@@ -149,16 +149,31 @@ impl Shell {
     /// Asks the chat or the terminal that has focus to find, as its own
     /// find bar's keys do: the action goes to whichever handles it.
     fn dispatch_find(&mut self, find: Find, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::changes as panel;
         use crate::chat::find as chat;
         use chasm_terminal_view as terminal;
-        let (in_chat, in_terminal): (Box<dyn gpui::Action>, Box<dyn gpui::Action>) = match find {
-            Find::Open => (Box::new(chat::FindInChat), Box::new(terminal::Find)),
-            Find::Next => (Box::new(chat::FindNext), Box::new(terminal::FindOlder)),
-            Find::Previous => (Box::new(chat::FindPrevious), Box::new(terminal::FindNewer)),
+        type Act = Box<dyn gpui::Action>;
+        let (in_chat, in_terminal, in_panel): (Act, Act, Act) = match find {
+            Find::Open => (
+                Box::new(chat::FindInChat),
+                Box::new(terminal::Find),
+                Box::new(panel::Find),
+            ),
+            Find::Next => (
+                Box::new(chat::FindNext),
+                Box::new(terminal::FindOlder),
+                Box::new(panel::FindNext),
+            ),
+            Find::Previous => (
+                Box::new(chat::FindPrevious),
+                Box::new(terminal::FindNewer),
+                Box::new(panel::FindPrevious),
+            ),
         };
         // An action no focused element handles does nothing.
         window.dispatch_action(in_chat, cx);
         window.dispatch_action(in_terminal, cx);
+        window.dispatch_action(in_panel, cx);
     }
 
     /// Runs `cmd`. While the popup is up only its own commands run; while
@@ -189,7 +204,17 @@ impl Shell {
             Cmd::TextLarger => return self.step_size(Some(true), window, cx),
             Cmd::TextSmaller => return self.step_size(Some(false), window, cx),
             Cmd::TextReset => return self.step_size(None, window, cx),
-            // Find acts on what has focus: the chat or the terminal.
+            // With the keys, the changes panel steps through what it
+            // showed before the window does through what it selected.
+            Cmd::Navigate { forward }
+                if self.panel_has_keys(window, cx)
+                    && (self.shown_changes())
+                        .is_some_and(|v| v.update(cx, |v, cx| v.step(forward, cx))) =>
+            {
+                return;
+            }
+            // Find acts on what has focus: the chat, the terminal or the
+            // changes panel.
             Cmd::Find => return self.dispatch_find(Find::Open, window, cx),
             Cmd::FindNext => return self.dispatch_find(Find::Next, window, cx),
             Cmd::FindPrev => return self.dispatch_find(Find::Previous, window, cx),
@@ -888,7 +913,7 @@ impl Shell {
             changes.open = false;
             changes.max = false;
             (changes.view).update(cx, |view, cx| {
-                view.close_local(cx);
+                view.reset_places(cx);
                 view.set_watching(false, cx);
                 view.set_maximised(false, cx);
             });

@@ -583,10 +583,8 @@ impl ChatView {
         Self::watch_quotes(&selection, cx);
         // What find found (`mark.fm`), and the match it is at (`.cur`).
         selection.update(cx, |s, _| {
-            s.set_found_colors(
-                style::alpha(style::wait(), 0.3).into(),
-                style::alpha(style::wait(), 0.75).into(),
-            )
+            let (found, current) = chasm_ui::find_bar::found_colors();
+            s.set_found_colors(found, current)
         });
         let mut view = Self {
             session,

@@ -294,10 +294,8 @@ impl ChatView {
         let selection = cx.new(TextSelection::new);
         selection.update(cx, |s, _| {
             s.set_scroller(Some(Scroller::List(list.clone())));
-            s.set_found_colors(
-                style::alpha(style::wait(), 0.3).into(),
-                style::alpha(style::wait(), 0.75).into(),
-            );
+            let (found, current) = chasm_ui::find_bar::found_colors();
+            s.set_found_colors(found, current);
         });
         // The keys that copy and select all work from the start.
         window.focus(&selection.focus_handle(cx), cx);
@@ -922,44 +920,32 @@ impl ChatView {
             let bar = find::bar(focused)
                 .id("output-find-bar")
                 .key_context(FIND_CONTEXT)
-                .child(
-                    div()
-                        .w(style::r(190.))
-                        .ml(style::space::S6)
-                        .overflow_hidden()
-                        .child(find.editor.clone()),
-                )
+                .child(find::find_bar::field(find.editor.clone()))
                 .child(find::count(find.count()).debug_selector(|| "output-find-count".to_owned()))
                 .child(
-                    find::button(
-                        "output-find-previous",
-                        Icon::ChevronDown,
-                        style::icon::I12,
-                        true,
-                    )
-                    .tooltip_beside(|_, cx| {
-                        crate::tooltip::command("Previous match", crate::prefix::Cmd::FindPrev, cx)
-                    })
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.step_output_find(false, cx)),
-                    ),
+                    find::button("output-find-previous", find::Glyph::Up)
+                        .tooltip_beside(|_, cx| {
+                            crate::tooltip::command(
+                                "Previous match",
+                                crate::prefix::Cmd::FindPrev,
+                                cx,
+                            )
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.step_output_find(false, cx)
+                        })),
                 )
                 .child(
-                    find::button(
-                        "output-find-next",
-                        Icon::ChevronDown,
-                        style::icon::I12,
-                        false,
-                    )
-                    .tooltip_beside(|_, cx| {
-                        crate::tooltip::command("Next match", crate::prefix::Cmd::FindNext, cx)
-                    })
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.step_output_find(true, cx)),
-                    ),
+                    find::button("output-find-next", find::Glyph::Down)
+                        .tooltip_beside(|_, cx| {
+                            crate::tooltip::command("Next match", crate::prefix::Cmd::FindNext, cx)
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.step_output_find(true, cx)
+                        })),
                 )
                 .child(
-                    find::button("output-find-close", Icon::X, style::icon::I11, false)
+                    find::button("output-find-close", find::Glyph::Close)
                         .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.close_output(&CloseOutput, window, cx)

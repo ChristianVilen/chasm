@@ -13,12 +13,13 @@
 //! first come into view, a few files at a time, and read again when they
 //! show after the files changed.
 //!
-//! A file a chat cites opens here ([`ChangesView::open_file`]): its
-//! branch diff at the line cited if it changed, else the file itself,
-//! read-only, in place of the diff. A local file a chat links to, which
-//! may be outside the worktree, shows alone in the panel the same way
-//! ([`ChangesView::view_local`]) until the panel closes; only its first
-//! [`VIEW_BYTES`] are read, and binary or non-UTF-8 files aren't shown.
+//! The panel shows the changes or one file ([`file_mode`]). A file a chat
+//! cites or links to opens here whole and read-only at its line
+//! ([`ChangesView::open_file`], [`ChangesView::view_local`]), wherever it
+//! is, under a bar of its own in place of the scopes and the tree. A file
+//! the branch changed can be switched to its diff there. Back and forward
+//! step through the files opened and the changes. `find` searches the
+//! file or the diff shown ([`find`]).
 //!
 //! A click on a line opens a comment on it under the diff; Enter adds it,
 //! Esc drops it. Comments are kept per worktree until sent: "Send N
@@ -30,6 +31,8 @@ mod commenting;
 pub mod comments;
 mod diff_view;
 mod file_list;
+mod file_mode;
+pub mod find;
 pub mod review;
 mod toolbar;
 mod tray;
@@ -53,6 +56,8 @@ use gpui::{
 };
 
 use self::comments::Comment;
+use self::file_mode::{Git, Mark, Place, Tab};
+pub use self::find::{Find, FindNext, FindPrevious};
 use self::review::{Anchor, Placed, Side};
 use self::tree::TreeRow;
 use chasm_ui::inline_text::InlineText;
@@ -104,7 +109,9 @@ actions!(
         CancelComment,
         ToggleScope,
         PageUp,
-        PageDown
+        PageDown,
+        /// Opens the find bar to take a line's number.
+        GoToLine,
     ]
 );
 
@@ -116,9 +123,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("tab", ToggleScope, panel),
         KeyBinding::new("pageup", PageUp, panel),
         KeyBinding::new("pagedown", PageDown, panel),
+        KeyBinding::new("ctrl-g", GoToLine, panel),
         KeyBinding::new("enter", AddComment, Some(comment.as_str())),
         KeyBinding::new("escape", CancelComment, Some(comment.as_str())),
     ]);
+    find::init(cx);
 }
 
 /// What the panel asks of the shell.
@@ -243,30 +252,44 @@ enum Goal {
     Line(Option<u32>),
 }
 
-/// A file that didn't change, shown whole and read-only in place of the
-/// diff.
+/// The file the panel shows in place of the changes: whole and
+/// read-only, or as its diff on the branch.
 struct Viewing {
     /// As shown: relative to the worktree, or for a local file, its path
     /// from the home directory.
     path: String,
-    /// A local file's path, which may be outside the worktree: the panel
-    /// shows only it, under its own header, until it closes.
+    /// A local file's path, which may be outside the worktree.
     local: Option<std::path::PathBuf>,
-    /// The line it was opened at, marked.
+    /// The line it was opened at or sent to, marked.
     line: Option<u32>,
+    /// Which of its two views shows.
+    tab: Tab,
     /// Its lines, once read.
     patch: Option<Patch>,
     /// The file's size, when larger than the [`VIEW_BYTES`] shown.
     cut: Option<u64>,
-    /// A local file the system's default app may open.
+    /// The system's default app may open it.
     external: bool,
     list: ListState,
     /// Over its code, a line's at the line's key.
     selection: Entity<TextSelection>,
-    /// The branch's changes, listed whole, don't have it. A list cut
-    /// short can't tell.
-    unchanged: bool,
-    /// Reading its lines: dropped with the view, the read is dropped.
+    /// The row to bring a third of the way down the view, once the view
+    /// knows its height.
+    land: Option<usize>,
+    /// The row to show at the top once its lines are read, coming back to
+    /// it.
+    top: Option<usize>,
+    /// What the branch did to it.
+    git: Git,
+    /// The lines the branch added or changed, and those after lines it
+    /// removed, by their number.
+    marks: HashMap<u32, Mark>,
+    /// The branch's changes asked for, to tell `git`.
+    git_req: Option<(FetchId, FetchReq)>,
+    /// Its patch on the branch asked for, to tell `marks`.
+    marks_req: Option<(FetchId, FetchReq)>,
+    /// Reading its lines, and again as the file changes: dropped with the
+    /// view.
     _read: Task<()>,
 }
 
@@ -400,8 +423,16 @@ pub struct ChangesView {
     nudged: usize,
     /// Where to bring into view once its file's rows are read.
     going: Option<(String, Goal)>,
-    /// A file that didn't change, shown in place of the diff.
+    /// The file shown in place of the changes.
     viewing: Option<Viewing>,
+    /// What the panel showed, in order, for back and forward; it always
+    /// has the place shown, at `place`.
+    places: Vec<Place>,
+    place: usize,
+    /// The find bar, while open.
+    find: Option<find::Bar>,
+    /// The file bar's menu is open.
+    file_menu: bool,
     /// Ids the next comment takes.
     next_id: u64,
     /// The comments are listed above the tray's bar.
@@ -500,6 +531,10 @@ impl ChangesView {
             nudged: 0,
             going: None,
             viewing: None,
+            places: vec![Place::Changes],
+            place: 0,
+            find: None,
+            file_menu: false,
             next_id: 0,
             tray_open: false,
             editor_focus: editor.read(cx).focus_handle(cx),
@@ -517,7 +552,7 @@ impl ChangesView {
     pub fn set_folder(&mut self, folder: Option<NoGit>, cx: &mut Context<Self>) {
         if folder != self.folder {
             self.folder = folder;
-            self.viewing = None;
+            self.reset_places(cx);
             cx.notify();
         }
     }
@@ -625,7 +660,7 @@ impl ChangesView {
             self.watch(cx);
             self.park(left, cx);
             self.going = None;
-            self.viewing = None;
+            self.reset_places(cx);
         }
         if moved || turn_gone {
             self.scope = ChangeScope::Uncommitted {};
@@ -713,6 +748,7 @@ impl ChangesView {
                 // it missed.
                 if self.moved.replace(*moved) != Some(*moved) {
                     self.moved_on(cx);
+                    self.ask_git(cx);
                 }
                 self.watch(cx);
             }
@@ -826,13 +862,13 @@ impl ChangesView {
     /// Shows `scope`, as picked: the sidebar's stats open the scope they
     /// count.
     pub fn show_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
-        self.viewing = None;
+        self.show_changes(cx);
         self.set_scope(scope, cx);
     }
 
     /// Switches between the uncommitted changes and the branch's.
     fn toggle_scope(&mut self, cx: &mut Context<Self>) {
-        if self.viewing_local() {
+        if self.viewing.is_some() {
             return;
         }
         self.set_scope(self.next_scope(), cx);
@@ -845,11 +881,9 @@ impl ChangesView {
         }
     }
 
-    /// Shows `scope`. A local file shown stays over it: the scope may
-    /// change as the list is read.
+    /// Shows `scope`. A file shown stays over it.
     fn set_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
         self.scope_default = false;
-        self.viewing.take_if(|v| v.local.is_none());
         if scope == self.scope {
             return self.refresh(cx);
         }
@@ -878,6 +912,9 @@ impl ChangesView {
     }
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
+        if self.git_fetched(fetched, cx) {
+            return;
+        }
         if self
             .listing_req
             .as_ref()
@@ -901,6 +938,7 @@ impl ChangesView {
             let asked = self.asked.remove(at);
             self.patched(asked, &fetched.body);
             self.arrive(cx);
+            self.refind(cx);
             self.pump(cx);
             self.prefetch(cx);
             cx.notify();
@@ -953,6 +991,8 @@ impl ChangesView {
         self.retree();
         self.relist();
         self.arrive(cx);
+        self.settle_tab(cx);
+        self.refind(cx);
         cx.notify();
     }
 
@@ -1046,7 +1086,7 @@ impl ChangesView {
     /// The file the tree marks: in the one scroll, the one a click went
     /// to until the diff scrolls, else the one at the top.
     fn current(&self) -> Option<usize> {
-        if !self.all_files {
+        if !self.one_scroll() {
             return self.selected;
         }
         (self.went_to)
@@ -1061,7 +1101,6 @@ impl ChangesView {
     /// the one scroll, unfolded at the top. A comment being written stays
     /// if the file does.
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.viewing = None;
         if !self.all_files && self.selected != Some(index) {
             self.scroll_x = px(0.);
         }
@@ -1113,7 +1152,7 @@ impl ChangesView {
 
     /// The files the diff shows, in the tree's order.
     fn shown_files(&self) -> Vec<usize> {
-        if !self.all_files {
+        if !self.one_scroll() {
             return self.selected.into_iter().collect();
         }
         (self.rows.iter())
@@ -1189,7 +1228,7 @@ impl ChangesView {
         };
         let file = &self.files()[index];
         let path = &file.path;
-        if self.all_files && self.folded.contains(path) {
+        if self.one_scroll() && self.folded.contains(path) {
             return none(items);
         }
         if self.ignore_whitespace && file.whitespace_only {
@@ -1366,7 +1405,7 @@ impl ChangesView {
     /// read before is shown as it was while it is read again. A fetch is
     /// always left free for the file picked next.
     fn prefetch(&mut self, cx: &mut Context<Self>) {
-        if self.all_files || self.viewing.is_some() {
+        if self.one_scroll() || self.viewing.is_some() {
             return;
         }
         let Some(selected) = self.selected else {
@@ -1444,6 +1483,12 @@ impl ChangesView {
         }
     }
 
+    /// Every file shows in one scroll: asked for, and no file is shown
+    /// in place of the changes, whose diff shows alone.
+    fn one_scroll(&self) -> bool {
+        self.all_files && self.viewing.is_none()
+    }
+
     /// Brings the lines of `anchor` in the file at `path` into view: on
     /// the branch's changes if this scope hasn't the file, unfolded, once
     /// its rows are read.
@@ -1451,22 +1496,14 @@ impl ChangesView {
         self.go_to(path, Goal::Comment(anchor), cx);
     }
 
-    /// Shows the file at `path`, relative to the worktree, at `line`: its
-    /// diff on the branch's changes if it changed, scrolled to the row of
-    /// that line or the nearest one the diff has, else the file itself.
-    /// A folder project's file shows itself, a folder having no changes.
-    pub fn open_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
-        if let Some(folder) = &self.folder {
-            let path = std::path::Path::new(&folder.path).join(path);
-            return self.view_local(path, line, cx);
-        }
-        self.go_to(path, Goal::Line(line), cx);
-    }
-
     /// Goes to `goal` in the file at `path`: a line on the branch's
     /// changes, a comment in this scope if it has the file.
     fn go_to(&mut self, path: String, goal: Goal, cx: &mut Context<Self>) {
-        self.viewing = None;
+        // The diff of the file shown is where its own comments are.
+        let here = (self.viewing.as_ref()).is_some_and(|v| v.tab == Tab::Diff && v.path == path);
+        if !here {
+            self.show_changes(cx);
+        }
         if self.hide_tests && review::is_test(&path) {
             self.set_tests(false, cx);
         }
@@ -1500,8 +1537,7 @@ impl ChangesView {
     }
 
     /// Goes where [`Self::go_to`] was asked to, if its file is listed;
-    /// when its rows are read, scrolls them into view. A line of a file
-    /// the branch didn't change shows the file instead.
+    /// when its rows are read, scrolls them into view.
     fn arrive(&mut self, cx: &mut Context<Self>) {
         let Some((path, _)) = &self.going else {
             return;
@@ -1509,15 +1545,12 @@ impl ChangesView {
         let Some(index) = self.files().iter().position(|f| f.path == *path) else {
             // A list being read again may have it.
             if matches!(self.listing, Listing::Ready(_)) && self.listing_req.is_none() {
-                let (path, goal) = self.going.take().expect("checked");
-                if let Goal::Line(line) = goal {
-                    self.view(path, line, cx);
-                }
+                self.going = None;
             }
             return;
         };
         let path = path.clone();
-        if self.all_files {
+        if self.one_scroll() {
             if self.folded.remove(&path) {
                 self.relist_file(index);
             }
@@ -1526,7 +1559,7 @@ impl ChangesView {
             self.scroll_x = px(0.);
             self.relist();
         }
-        self.went_to = self.all_files.then_some(index);
+        self.went_to = self.one_scroll().then_some(index);
         let Some((_, goal)) = &self.going else {
             return;
         };
@@ -1565,56 +1598,6 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// Shows the file at `path` whole, read-only, at `line`, reading it
-    /// off the main thread.
-    fn view(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
-        let Some(worktree) = self.worktree.clone() else {
-            return;
-        };
-        let read = {
-            let path = path.clone();
-            cx.background_spawn(
-                async move { read_whole(std::path::Path::new(&worktree.path), &path) },
-            )
-        };
-        let unchanged = matches!(&self.listing, Listing::Ready(c) if c.omitted == 0);
-        self.show_read(path, None, line, unchanged, read, cx);
-    }
-
-    /// Shows the local file at `path`, which may be outside the worktree,
-    /// whole and read-only at `line`, alone in the panel until it closes.
-    /// A file in the worktree shows as a citation of it does.
-    pub fn view_local(
-        &mut self,
-        path: std::path::PathBuf,
-        line: Option<u32>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.folder.is_none()
-            && let Some(worktree) = &self.worktree
-            && let (Ok(root), Ok(file)) = (
-                std::path::Path::new(&worktree.path).canonicalize(),
-                path.canonicalize(),
-            )
-            && let Ok(inside) = file.strip_prefix(&root)
-            && let Some(inside) = inside.to_str()
-            && !inside.is_empty()
-        {
-            return self.open_file(inside.to_owned(), line, cx);
-        }
-        self.going = None;
-        let shown = crate::paths::tilde(&path.to_string_lossy());
-        let external = crate::chat::opens_externally(&path);
-        let read = {
-            let path = path.clone();
-            cx.background_spawn(async move { read_text(&path) })
-        };
-        self.show_read(shown, Some(path), line, false, read, cx);
-        if let Some(viewing) = &mut self.viewing {
-            viewing.external = external;
-        }
-    }
-
     /// The file in view and the line to open it at, with the worktree it
     /// is in: the file viewed, at its marked line until it scrolls away,
     /// else its first line in view; or the diff's file at the top, at the
@@ -1623,7 +1606,7 @@ impl ChangesView {
         let first_new = |prepared: &Prepared, from: usize| {
             (from..prepared.rows.len()).find_map(|row| review::line(prepared, row)?.new)
         };
-        if let Some(viewing) = &self.viewing {
+        if let Some(viewing) = self.whole() {
             // A local file is in whichever worktree holds it, if any.
             let (path, worktree) = match &viewing.local {
                 Some(local) => (local.clone(), None),
@@ -1675,70 +1658,6 @@ impl ChangesView {
             .find_map(|row| review::line(prepared, row)?.new)
             .or_else(|| first_new(prepared, rows.last().unwrap_or(0)));
         Some((path, line, Some(worktree.clone())))
-    }
-
-    /// Drops the local file shown, if one is.
-    pub fn close_local(&mut self, cx: &mut Context<Self>) {
-        if self.viewing.take_if(|v| v.local.is_some()).is_some() {
-            cx.notify();
-        }
-    }
-
-    /// Whether the panel shows only a local file.
-    fn viewing_local(&self) -> bool {
-        self.viewing.as_ref().is_some_and(|v| v.local.is_some())
-    }
-
-    /// Shows the file `read` reads, as `path`, in place of the diff.
-    fn show_read(
-        &mut self,
-        path: String,
-        local: Option<std::path::PathBuf>,
-        line: Option<u32>,
-        unchanged: bool,
-        read: Task<Result<Text, &'static str>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.scroll_x = px(0.);
-        let shown = path.clone();
-        let read = cx.spawn(async move |this, cx| {
-            let (patch, cut) = shown_whole(&shown, read.await);
-            this.update(cx, |this, cx| this.viewed(patch, cut, cx)).ok();
-        });
-        let list = ListState::new(0, ListAlignment::Top, px(200.));
-        self.viewing = Some(Viewing {
-            path,
-            local,
-            line,
-            patch: None,
-            cut: None,
-            external: false,
-            selection: code_selection(&list, cx),
-            list,
-            unchanged,
-            _read: read,
-        });
-        cx.notify();
-    }
-
-    /// The file being viewed was read as `patch`, cut short of `cut`
-    /// bytes: shows its lines, a few above the one it was opened at.
-    fn viewed(&mut self, patch: Patch, cut: Option<u64>, cx: &mut Context<Self>) {
-        let Some(viewing) = self.viewing.as_mut() else {
-            return;
-        };
-        if let Patch::Ready { prepared, .. } = &patch {
-            viewing.list.reset(prepared.rows.len());
-            if let Some(row) = viewing.line.and_then(|l| review::nearest_row(prepared, l)) {
-                viewing.list.scroll_to(ListOffset {
-                    item_ix: row.saturating_sub(3),
-                    offset_in_item: px(0.),
-                });
-            }
-        }
-        viewing.patch = Some(patch);
-        viewing.cut = cut;
-        cx.notify();
     }
 
     /// The item drawing row `row` of the file at `index`, `path`: its own,
@@ -1928,6 +1847,8 @@ fn code_selection(list: &ListState, cx: &mut Context<ChangesView>) -> Entity<Tex
     let selection = cx.new(|cx| {
         let mut selection = TextSelection::new(cx);
         selection.set_scroller(Some(Scroller::List(list.clone())));
+        let (found, current) = chasm_ui::find_bar::found_colors();
+        selection.set_found_colors(found, current);
         selection
     });
     cx.observe(&selection, |_, _, cx| cx.notify()).detach();
@@ -2105,7 +2026,13 @@ impl Render for ChangesView {
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(ChangesEvent::Close)))
+            .on_action(cx.listener(|this, _: &Close, window, cx| {
+                // Esc closes the find bar first.
+                match this.find.is_some() {
+                    true => this.close_find(window, cx),
+                    false => cx.emit(ChangesEvent::Close),
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleScope, _, cx| this.toggle_scope(cx)))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| {
                 this.pending_pages -= 1;
@@ -2119,17 +2046,38 @@ impl Render for ChangesView {
             .flex()
             .flex_col()
             .bg(style::bg())
-            .map(|d| match self.folder.clone() {
-                _ if self.viewing_local() => d.child(self.viewing_view(cx)),
-                Some(folder) => d
-                    .child(self.header(cx))
-                    .child(self.folder_note(&folder, cx)),
-                None => d
-                    .child(self.header(cx))
-                    .children(self.controls(cx))
-                    .child(self.file_tree(cx))
-                    .child(self.diff_view(cx))
-                    .children(self.tray(window, cx)),
+            .on_action(
+                cx.listener(|this, _: &GoToLine, window, cx| this.open_find(Some(":"), window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(None, window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.step_find(true, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.step_find(false, cx)))
+            .map(|d| {
+                let tab = self.viewing.as_ref().map(|v| v.tab);
+                match (tab, self.folder.clone()) {
+                    (Some(Tab::File), _) => {
+                        let file = self.file_view(cx);
+                        d.child(self.file_bar(window, cx))
+                            .child(self.searched(file, window, cx))
+                    }
+                    (Some(Tab::Diff), _) => {
+                        let diff = self.diff_view(cx);
+                        d.child(self.file_bar(window, cx))
+                            .child(self.searched(diff, window, cx))
+                            .children(self.tray(window, cx))
+                    }
+                    (None, Some(folder)) => d
+                        .child(self.header(cx))
+                        .child(self.folder_note(&folder, cx)),
+                    (None, None) => {
+                        let diff = self.diff_view(cx);
+                        d.child(self.header(cx))
+                            .children(self.controls(cx))
+                            .child(self.file_tree(cx))
+                            .child(self.searched(diff, window, cx))
+                            .children(self.tray(window, cx))
+                    }
+                }
             })
     }
 }
@@ -2988,92 +2936,121 @@ mod tests {
         });
     }
 
-    /// A file a chat cites opens on the branch's changes, scrolled to the
-    /// row of its line: a few rows of what leads to it show above.
-    #[gpui::test]
-    fn a_cited_changed_file_opens_at_its_line(cx: &mut TestAppContext) {
+    /// A panel on the worktree at `dir`, its uncommitted changes listed
+    /// as `changed`.
+    fn file_panel<'a>(
+        dir: &std::path::Path,
+        changed: &[&str],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
         cx.update(|cx| {
             SyncHub::init_offline(cx);
             crate::actions::Actions::init(cx);
-        });
-        let (view, cx) =
-            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
-        view.update(cx, |view, cx| {
-            view.set_target(Some(worktree()), Some(recipient(false)), cx);
-        });
-        listed(&view, cx);
-        view.update(cx, |view, cx| {
-            view.set_scope(ChangeScope::Uncommitted {}, cx)
-        });
-        listed(&view, cx);
-        view.update(cx, |view, cx| view.open_file("a.txt".into(), Some(150), cx));
-        assert_eq!(
-            view.read_with(cx, |view, _| view.scope.clone()),
-            ChangeScope::Branch {}
-        );
-        listed(&view, cx);
-        let mut lines: Vec<String> = (1..150).map(|n| format!(" l{n}")).collect();
-        lines.extend(["-old".into(), "+l150".into()]);
-        lines.extend((151..=400).map(|n| format!(" l{n}")));
-        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        patched_latest(&view, &lines, cx);
-        view.read_with(cx, |view, _| {
-            assert!(view.going.is_none() && view.viewing.is_none());
-            let top = view.list.logical_scroll_top().item_ix;
-            let Item::Row(0, row) = view.items[top + 3] else {
-                panic!("not a row: {:?}", view.items[top + 3]);
-            };
-            let Some(Patch::Ready { prepared, .. }) = view.patches.get("a.txt") else {
-                panic!("not read");
-            };
-            assert_eq!(review::line(prepared, row).unwrap().new, Some(150));
-        });
-    }
-
-    /// A file the branch didn't change shows whole, read-only, from a few
-    /// lines above the one cited; one that leads out of the worktree
-    /// doesn't show.
-    #[gpui::test]
-    fn a_cited_unchanged_file_shows_whole(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let text: String = (1..=500).map(|n| format!("line {n}\n")).collect();
-        std::fs::write(dir.path().join("b.txt"), text).unwrap();
-        let outside = tempfile::NamedTempFile::new().unwrap();
-        std::os::unix::fs::symlink(outside.path(), dir.path().join("out.txt")).unwrap();
-        cx.update(|cx| {
-            SyncHub::init_offline(cx);
-            crate::actions::Actions::init(cx);
+            chasm_editor::init(cx);
             init(cx);
         });
         let (view, cx) =
             cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
         let worktree = WorktreeRef {
             project: ProjectId("p".into()),
-            path: dir.path().to_str().unwrap().into(),
+            path: dir.to_str().unwrap().into(),
         };
-        view.update(cx, |view, cx| {
+        view.update_in(cx, |view, window, cx| {
             view.set_target(Some(worktree), Some(recipient(false)), cx);
-            view.open_file("b.txt".into(), Some(20), cx);
+            window.focus(&view.focus, cx);
         });
-        // It waits for the list to say whether the file changed.
-        assert!(view.read_with(cx, |view, _| view.viewing.is_none()));
-        // The file isn't in the uncommitted list, so it moves to the branch's.
-        listed(&view, cx);
-        listed(&view, cx);
-        view.update(cx, |view, cx| {
-            view.set_watching(false, cx);
-            view.set_watching(true, cx);
-        });
-        view.read_with(cx, |view, _| {
+        listed_files(&view, changed, cx);
+        (view, cx)
+    }
+
+    fn numbered(path: &std::path::Path, lines: u32) {
+        let text: String = (1..=lines).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// Answers what the file shown asked of the branch: that it changed
+    /// `changed`.
+    fn branch_changed(view: &Entity<ChangesView>, changed: &[&str], cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let req = view.read_with(cx, |view, _| {
             let viewing = view.viewing.as_ref().expect("viewing");
+            viewing.git_req.as_ref().map(|(id, _)| *id)
+        });
+        let changes = Changes {
+            files: changed
+                .iter()
+                .map(|path| ChangedFile {
+                    path: (*path).into(),
+                    old_path: None,
+                    status: 'M',
+                    lines: Some((1, 1)),
+                    whitespace_only: false,
+                })
+                .collect(),
+            live: true,
+            ..Changes::default()
+        };
+        let body = Ok(FetchBody::Changes { changes });
+        answer(view, req.expect("the branch asked"), body, cx);
+    }
+
+    /// The path shown whole and its marked line, or none on the changes.
+    fn shown(
+        view: &Entity<ChangesView>,
+        cx: &mut VisualTestContext,
+    ) -> Option<(String, Option<u32>)> {
+        view.read_with(cx, |view, _| {
+            view.viewing.as_ref().map(|v| (v.path.clone(), v.line))
+        })
+    }
+
+    fn count(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<String> {
+        view.read_with(cx, |view, _| {
+            view.find.as_ref().and_then(|f| f.count()).map(|(c, _)| c)
+        })
+    }
+
+    fn find(view: &Entity<ChangesView>, query: &str, cx: &mut VisualTestContext) {
+        view.update_in(cx, |view, window, cx| {
+            view.open_find(Some(query), window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    /// A file a chat cites shows whole in place of the changes, read-only,
+    /// its line marked and in view, whatever scope the changes are on; one
+    /// that leads out of the worktree doesn't show.
+    #[gpui::test]
+    fn a_cited_file_shows_whole_at_its_line(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        numbered(&dir.path().join("b.txt"), 500);
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("out.txt")).unwrap();
+        let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+        view.update(cx, |view, cx| view.open_file("b.txt".into(), Some(20), cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.scope, ChangeScope::Uncommitted {});
+            let viewing = view.whole().expect("the whole file");
             let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
                 panic!("not read");
             };
             assert_eq!(prepared.rows.len(), 500);
-            assert_eq!(viewing.list.logical_scroll_top().item_ix, 16);
             let row = review::nearest_row(prepared, 20).unwrap();
             assert_eq!(prepared.text(row), Some("line 20"));
+            let top = viewing.list.logical_scroll_top().item_ix;
+            assert!(top <= row && row < top + 40, "line 20 off the top at {top}");
+            assert_eq!(viewing.git, Git::Unknown);
         });
+        // The branch left it alone: it has no diff to switch to.
+        branch_changed(&view, &["a.txt"], cx);
+        view.update(cx, |view, cx| view.show_tab(Tab::Diff, cx));
+        view.read_with(cx, |view, _| {
+            let viewing = view.whole().expect("still the whole file");
+            assert_eq!(viewing.git, Git::Unchanged);
+            assert!(viewing.marks.is_empty());
+        });
+        // The keys scroll the file, not the changes under it.
         let (whole, hidden) = view.update_in(cx, |view, window, cx| {
             window.focus(&view.focus, cx);
             (
@@ -3081,10 +3058,15 @@ mod tests {
                 view.list.clone(),
             )
         });
-        let before = hidden.logical_scroll_top();
+        let (was, before) = (whole.logical_scroll_top(), hidden.logical_scroll_top());
         cx.simulate_keystrokes("pagedown");
-        assert!(whole.logical_scroll_top().item_ix > 16);
+        assert!(whole.logical_scroll_top().item_ix > was.item_ix);
         assert_eq!(hidden.logical_scroll_top(), before);
+        // A line past the end is the last one.
+        view.update(cx, |view, cx| view.open_file("b.txt".into(), Some(900), cx));
+        cx.run_until_parked();
+        let went = view.update(cx, |view, cx| view.go_to_line(900, cx));
+        assert_eq!(went, Some((500, Some(500))));
         view.update(cx, |view, cx| view.open_file("out.txt".into(), None, cx));
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
@@ -3092,81 +3074,164 @@ mod tests {
             assert!(matches!(&viewing.patch, Some(Patch::Note(n)) if n.contains("outside")));
         });
         // Picking a changed file goes back to the changes.
-        view.update(cx, |view, cx| view.select(0, cx));
-        assert!(view.read_with(cx, |view, _| view.viewing.is_none()));
-        // While the list is read again, it may yet have the file: the
-        // file shows once it doesn't.
         view.update(cx, |view, cx| {
-            view.refresh(cx);
-            view.open_file("b.txt".into(), None, cx);
+            view.go_to("a.txt".into(), Goal::Line(None), cx)
         });
-        assert!(view.read_with(cx, |view, _| view.viewing.is_none()));
-        listed(&view, cx);
-        assert!(view.read_with(cx, |view, _| view.viewing.is_some()));
+        assert_eq!(shown(&view, cx), None);
     }
 
-    /// A local file outside the worktree shows alone in the panel at its
-    /// line, staying as the scope moves on and the list is read, until
-    /// the panel closes it; one inside the worktree shows as a citation.
+    /// A file the branch changed shows whole too, with a mark at each
+    /// line the branch touched, and switches to its diff on the branch and
+    /// back; the diff goes when the branch no longer changes the file.
     #[gpui::test]
-    fn a_local_file_outside_the_worktree_shows_at_its_line(cx: &mut TestAppContext) {
+    fn a_changed_file_switches_between_its_lines_and_its_diff(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        numbered(&dir.path().join("a.txt"), 400);
+        let (view, cx) = file_panel(dir.path(), &["a.txt", "z.txt"], cx);
+        view.update(cx, |view, cx| view.open_file("a.txt".into(), Some(150), cx));
+        branch_changed(&view, &["a.txt", "z.txt"], cx);
+        // The branch's patch says which lines to mark.
+        let req = view.read_with(cx, |view, _| {
+            let viewing = view.whole().expect("the whole file");
+            assert!(matches!(viewing.git, Git::Changed(_)));
+            viewing.marks_req.as_ref().map(|(id, _)| *id)
+        });
+        let mut lines: Vec<String> = (1..150).map(|n| format!(" line {n}")).collect();
+        lines.extend(["-old".into(), "+line 150".into(), "+line 151".into()]);
+        lines.extend((152..=200).map(|n| format!(" line {n}")));
+        lines.push("-gone".into());
+        lines.extend((201..=400).map(|n| format!(" line {n}")));
+        let hunk = chasm_model::Hunk {
+            old_start: 1,
+            new_start: 1,
+            lines: lines.clone(),
+        };
+        let patch = FilePatch::Hunks {
+            hunks: vec![hunk],
+            truncated: false,
+        };
+        let body = Ok(FetchBody::ChangedFile { patch });
+        answer(&view, req.expect("the patch asked for"), body, cx);
+        view.read_with(cx, |view, _| {
+            let marks = &view.whole().unwrap().marks;
+            assert_eq!(marks.get(&150), Some(&Mark::Changed));
+            assert_eq!(marks.get(&151), Some(&Mark::Added));
+            assert_eq!(marks.get(&201), Some(&Mark::RemovedAbove));
+            assert_eq!(marks.len(), 3);
+            // The changes under it are as they were.
+            assert_eq!(view.scope, ChangeScope::Uncommitted {});
+        });
+
+        view.update(cx, |view, cx| {
+            view.all_files = true;
+            view.show_tab(Tab::Diff, cx)
+        });
+        assert_eq!(
+            view.read_with(cx, |view, _| view.scope.clone()),
+            ChangeScope::Branch {}
+        );
+        listed_files(&view, &["a.txt", "z.txt"], cx);
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        patched_latest(&view, &lines, cx);
+        view.read_with(cx, |view, _| {
+            let viewing = view.viewing.as_ref().expect("viewing");
+            assert_eq!(viewing.tab, Tab::Diff);
+            assert!(view.whole().is_none() && view.going.is_none());
+            // Only its diff shows, though every file's would.
+            assert!(view.all_files && !view.one_scroll());
+            assert_eq!(view.shown_files(), [0]);
+            assert!(view.items.iter().all(|item| item.file() == 0));
+        });
+        view.update(cx, |view, cx| view.show_tab(Tab::File, cx));
+        assert!(view.read_with(cx, |view, _| view.whole().is_some()));
+
+        // The branch stops changing it while its diff shows.
+        view.update(cx, |view, cx| {
+            view.show_tab(Tab::Diff, cx);
+            view.refresh(cx);
+        });
+        listed_files(&view, &["z.txt"], cx);
+        assert!(view.read_with(cx, |view, _| view.whole().is_some()));
+    }
+
+    /// Back and forward step through the files opened and the changes; a
+    /// file opened drops what was ahead, and one comes back where it was
+    /// scrolled to. Closing the panel forgets them.
+    #[gpui::test]
+    fn back_and_forward_step_through_what_the_panel_showed(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let log = outside.path().join("run.log");
-        let text: String = (1..=100).map(|n| format!("line {n}\n")).collect();
-        std::fs::write(&log, text).unwrap();
-        std::fs::write(dir.path().join("b.txt"), "b\n").unwrap();
-        cx.update(|cx| {
-            SyncHub::init_offline(cx);
-            crate::actions::Actions::init(cx);
-            init(cx);
-        });
-        let (view, cx) =
-            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
-        let worktree = WorktreeRef {
-            project: ProjectId("p".into()),
-            path: dir.path().to_str().unwrap().into(),
+        for path in [
+            dir.path().join("b.txt"),
+            dir.path().join("c.txt"),
+            log.clone(),
+        ] {
+            numbered(&path, 300);
+        }
+        let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+        let step = |forward: bool, cx: &mut VisualTestContext| {
+            let stepped = view.update(cx, |view, cx| view.step(forward, cx));
+            cx.run_until_parked();
+            stepped
         };
+        assert!(!step(false, cx) && !step(true, cx));
+
+        view.update(cx, |view, cx| view.open_file("b.txt".into(), Some(20), cx));
+        cx.run_until_parked();
+        // Another line of the file shown is the same place.
+        view.update(cx, |view, cx| view.open_file("b.txt".into(), Some(30), cx));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.places.len()), 2);
+        let list = view.read_with(cx, |view, _| view.whole().unwrap().list.clone());
+        list.scroll_to(ListOffset {
+            item_ix: 200,
+            offset_in_item: px(0.),
+        });
+        view.update(cx, |view, cx| view.open_file("c.txt".into(), None, cx));
+        // A local file in the worktree is the worktree's; one outside
+        // shows by its own path.
         view.update(cx, |view, cx| {
-            view.set_target(Some(worktree), Some(recipient(false)), cx);
+            view.view_local(dir.path().join("c.txt"), Some(7), cx);
             view.view_local(log.clone(), Some(11), cx);
         });
         cx.run_until_parked();
-        // Nothing is uncommitted: the panel moves on to the branch's.
-        listed_files(&view, &[], cx);
-        listed(&view, cx);
         view.read_with(cx, |view, _| {
-            assert!(view.viewing_local());
-            let viewing = view.viewing.as_ref().unwrap();
+            assert_eq!(view.places.len(), 4);
+            let viewing = view.whole().expect("the log");
             assert_eq!(viewing.local.as_deref(), Some(log.as_path()));
-            let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
-                panic!("not read");
-            };
-            assert_eq!(viewing.list.logical_scroll_top().item_ix, 7);
-            let row = review::nearest_row(prepared, 11).unwrap();
-            assert_eq!(prepared.text(row), Some("line 11"));
-            assert_eq!(viewing.cut, None);
+            assert_eq!(viewing.git, Git::Unknown);
+            assert!(viewing.git_req.is_none());
+            assert!(view.can_step(false) && !view.can_step(true));
         });
-        // The scope, hidden under it, doesn't change.
-        let scope = view.update(cx, |view, cx| {
-            view.toggle_scope(cx);
-            view.scope.clone()
-        });
-        assert_eq!(scope, ChangeScope::Branch {});
-        view.update(cx, |view, cx| view.close_local(cx));
-        assert!(view.read_with(cx, |view, _| view.viewing.is_none()));
 
-        // In the worktree, it opens as a citation of it would.
-        let inside = dir.path().join("b.txt");
-        view.update(cx, |view, cx| view.view_local(inside, Some(1), cx));
-        cx.run_until_parked();
-        view.read_with(cx, |view, _| {
-            let viewing = view.viewing.as_ref().expect("viewing");
-            assert_eq!(
-                (viewing.path.as_str(), viewing.local.is_none()),
-                ("b.txt", true)
-            );
+        assert!(step(false, cx));
+        assert_eq!(shown(&view, cx), Some(("c.txt".into(), Some(7))));
+        assert!(step(false, cx));
+        assert_eq!(shown(&view, cx), Some(("b.txt".into(), Some(30))));
+        let top = view.read_with(cx, |view, _| {
+            view.whole().unwrap().list.logical_scroll_top().item_ix
         });
+        assert_eq!(top, 200);
+        assert!(step(false, cx));
+        assert_eq!(shown(&view, cx), None);
+        assert!(!step(false, cx));
+        assert!(step(true, cx) && step(true, cx));
+        assert_eq!(shown(&view, cx), Some(("c.txt".into(), Some(7))));
+
+        // Going to the changes from a file is a place too, and drops the
+        // log ahead.
+        view.update(cx, |view, cx| {
+            view.go_to("a.txt".into(), Goal::Line(None), cx)
+        });
+        assert_eq!(shown(&view, cx), None);
+        assert!(view.read_with(cx, |view, _| !view.can_step(true)));
+        assert!(step(false, cx));
+        assert_eq!(shown(&view, cx), Some(("c.txt".into(), Some(7))));
+
+        view.update(cx, |view, cx| view.reset_places(cx));
+        assert_eq!(shown(&view, cx), None);
+        assert!(view.read_with(cx, |view, _| !view.can_step(false) && !view.can_step(true)));
 
         // A folder has no changes: a file cited in it shows itself.
         view.update(cx, |view, cx| {
@@ -3189,6 +3254,123 @@ mod tests {
             assert!(viewing.external);
             assert!(matches!(viewing.patch, Some(Patch::Ready { .. })));
         });
+    }
+
+    /// Find counts the matches in the file shown and steps through them,
+    /// wrapping; a query that is a line's number goes to the line.
+    #[gpui::test]
+    fn find_steps_through_a_file_and_goes_to_a_line(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let text: String = (1..=44)
+            .map(|n| match n % 10 {
+                0 => format!("the Needle of line {n}\n"),
+                _ => format!("line {n}\n"),
+            })
+            .collect();
+        std::fs::write(dir.path().join("b.txt"), text).unwrap();
+        let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+        view.update(cx, |view, cx| view.open_file("b.txt".into(), None, cx));
+        cx.run_until_parked();
+
+        find(&view, "needle", cx);
+        assert_eq!(count(&view, cx).as_deref(), Some("1/4"));
+        view.read_with(cx, |view, _| {
+            let find = view.find.as_ref().unwrap();
+            let rows: Vec<_> = find.hits.iter().map(|h| (h.file, h.row)).collect();
+            assert_eq!(rows, [(None, 9), (None, 19), (None, 29), (None, 39)]);
+            assert_eq!(find.hits[0].range, 4..10);
+            assert_eq!(find.ticks.len(), 4);
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(count(&view, cx).as_deref(), Some("2/4"));
+        cx.simulate_keystrokes("shift-enter shift-enter");
+        assert_eq!(count(&view, cx).as_deref(), Some("4/4"));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(count(&view, cx).as_deref(), Some("1/4"));
+        find(&view, "nothing like it", cx);
+        assert_eq!(count(&view, cx).as_deref(), Some("No matches"));
+
+        // Esc closes the bar, not the file.
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |view, _| {
+            assert!(view.find.is_none() && view.whole().is_some());
+        });
+        assert!(view.update_in(cx, |view, window, _| view.focus.is_focused(window)));
+
+        // ⌃G opens it asking for a line.
+        cx.simulate_keystrokes("ctrl-g");
+        let query = view.read_with(cx, |view, cx| {
+            let find = view.find.as_ref().expect("the bar");
+            find.editor.read(cx).text().to_owned()
+        });
+        assert_eq!(query, ":");
+        assert_eq!(count(&view, cx), None);
+        find(&view, ":40", cx);
+        assert_eq!(count(&view, cx).as_deref(), Some("line 40 of 44"));
+        assert_eq!(shown(&view, cx), Some(("b.txt".into(), Some(40))));
+        find(&view, ":900", cx);
+        assert_eq!(count(&view, cx).as_deref(), Some("line 44 of 44"));
+        // Enter on a line is done with the bar.
+        cx.simulate_keystrokes("enter");
+        assert!(view.read_with(cx, |view, _| view.find.is_none()));
+        assert_eq!(shown(&view, cx), Some(("b.txt".into(), Some(44))));
+    }
+
+    /// In the changes, find searches the rows of the diffs shown, and
+    /// again as they are read.
+    #[gpui::test]
+    fn find_searches_the_diffs_shown(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+        find(&view, "beta", cx);
+        assert_eq!(count(&view, cx).as_deref(), Some("No matches"));
+        patched_with(&view, &[" alpha", "-beta", "+beta beta", " gamma"], cx);
+        assert_eq!(count(&view, cx).as_deref(), Some("1/3"));
+        view.read_with(cx, |view, _| {
+            let find = view.find.as_ref().unwrap();
+            assert!(find.hits.iter().all(|hit| hit.file == Some(0)));
+        });
+        view.update(cx, |view, cx| view.step_find(false, cx));
+        assert_eq!(count(&view, cx).as_deref(), Some("3/3"));
+    }
+
+    /// The file shown is read again when it changes on disk, staying
+    /// where it is scrolled.
+    #[gpui::test]
+    fn a_viewed_file_is_read_again_as_it_changes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("b.txt");
+        numbered(&file, 300);
+        let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+        view.update(cx, |view, cx| view.open_file("b.txt".into(), Some(100), cx));
+        branch_changed(&view, &[], cx);
+        let list = view.read_with(cx, |view, _| view.whole().unwrap().list.clone());
+        list.scroll_to(ListOffset {
+            item_ix: 120,
+            offset_in_item: px(0.),
+        });
+        numbered(&file, 280);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let viewing = view.whole().expect("the whole file");
+            let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
+                panic!("not read");
+            };
+            assert_eq!(prepared.rows.len(), 280);
+            assert_eq!(viewing.list.logical_scroll_top().item_ix, 120);
+            // What the branch did to it is asked again.
+            assert!(viewing.git_req.is_some());
+        });
+        // Gone, it says so.
+        std::fs::remove_file(&file).unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| {
+            matches!(view.viewing.as_ref().unwrap().patch, Some(Patch::Note(_)))
+        }));
     }
 
     #[test]

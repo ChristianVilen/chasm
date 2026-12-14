@@ -24,19 +24,20 @@ use chasm_ui::tip::Beside as _;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use chasm_editor::{Editor, EditorEvent, EditorStyle};
+use chasm_editor::{Editor, EditorEvent};
 use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId, SpoolPos};
 use chasm_protocol::TimelineRow;
 use chasm_ui::selectable::{FoundParagraphs, FoundRanges, Key, Pos};
 use gpui::{
     App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Window,
-    actions, div, prelude::*, px,
+    actions, div, prelude::*,
 };
+
+pub(super) use chasm_ui::find_bar::{self, Glyph, bar, button, count, query_style};
 
 use super::ChatView;
 use super::model::{Row, RowKey};
 use super::rows::Well;
-use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
 
@@ -340,7 +341,7 @@ impl Find {
 /// The ranges of `hay` that match `needle` in either case, in order and
 /// without overlapping. Offsets are `hay`'s own, whatever lowercasing
 /// does to lengths.
-pub(super) fn matches(hay: &str, needle: &str) -> Vec<Range<usize>> {
+pub(crate) fn matches(hay: &str, needle: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     if needle.is_empty() {
         return out;
@@ -982,30 +983,24 @@ impl ChatView {
             .on_action(cx.listener(Self::close_find))
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_previous))
-            .child(
-                div()
-                    .w(style::r(190.))
-                    .ml(style::space::S6)
-                    .overflow_hidden()
-                    .child(find.editor.clone()),
-            )
+            .child(find_bar::field(find.editor.clone()))
             .child(count(find.count()))
             .child(
-                button("find-previous", Icon::ChevronDown, style::icon::I12, true)
+                button("find-previous", Glyph::Up)
                     .tooltip_beside(|_, cx| {
                         crate::tooltip::command("Previous match", crate::prefix::Cmd::FindPrev, cx)
                     })
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(false, cx))),
             )
             .child(
-                button("find-next", Icon::ChevronDown, style::icon::I12, false)
+                button("find-next", Glyph::Down)
                     .tooltip_beside(|_, cx| {
                         crate::tooltip::command("Next match", crate::prefix::Cmd::FindNext, cx)
                     })
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(true, cx))),
             )
             .child(
-                button("find-close", Icon::X, style::icon::I11, false)
+                button("find-close", Glyph::Close)
                     .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_find(&CloseFind, window, cx)
@@ -1033,91 +1028,6 @@ impl ChatView {
     }
 }
 
-/// A find bar (`.findbar`) with its glyph, to hold a query, a [`count`]
-/// and [`button`]s; its edge says whether the query has focus.
-pub(super) fn bar(focused: bool) -> gpui::Div {
-    div()
-        .occlude()
-        .h(style::height::H32)
-        .pl(style::space::S10)
-        .pr(style::space::S4)
-        .flex()
-        .items_center()
-        .gap(style::space::S2)
-        .bg(style::panel2())
-        .border_1()
-        .border_color(if focused {
-            style::accent()
-        } else {
-            style::edge()
-        })
-        .rounded(style::radius::R8)
-        .shadow_lg()
-        .text_color(style::faint())
-        .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
-}
-
-/// A find bar's count of matches, `label`, which says that nothing
-/// matches if the flag with it is set.
-pub(super) fn count(label: Option<(String, bool)>) -> gpui::Div {
-    div()
-        .min_w(style::r(52.))
-        .mr(style::space::S4)
-        .flex_none()
-        .whitespace_nowrap()
-        .text_right()
-        .ty(style::ty::CAPTION)
-        .children(label.map(|(label, none)| {
-            if none {
-                div().text_color(style::fail()).child(label)
-            } else {
-                div().ty(style::ty::CAPTION.mono()).child(label)
-            }
-        }))
-}
-
-/// A square button of the bar showing `glyph`, turned over if `up`.
-pub(super) fn button(
-    id: &'static str,
-    glyph: Icon,
-    size: gpui::Rems,
-    up: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let mut glyph = icon(glyph, size).text_color(style::muted());
-    if up {
-        glyph = glyph.with_transformation(gpui::Transformation::rotate(gpui::radians(
-            std::f32::consts::PI,
-        )));
-    }
-    div()
-        .id(id)
-        .flex_none()
-        .size(style::height::H24)
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(style::radius::R5)
-        .cursor_pointer()
-        .hover(|s| s.bg(style::hover()))
-        .child(glyph)
-}
-
-pub(super) fn query_style() -> EditorStyle {
-    let palette = chasm_ui::theme::Palette::dark();
-    EditorStyle {
-        font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: style::ty::LABEL.design_size(),
-        line_height: style::ty::LABEL.design_line(),
-        padding_x: px(0.),
-        padding_top: px(0.),
-        padding_bottom: px(0.),
-        text: style::text().into(),
-        caret: style::accent().into(),
-        grow_rows: Some((1, 1)),
-        ..palette.editor_style()
-    }
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use chasm_model::{Item, ItemBody, ItemId, ItemStatus, ScopeId};
@@ -1128,6 +1038,7 @@ pub(super) mod tests {
     use super::super::{ChatView, timeline};
     use super::*;
     use crate::sync::SyncHub;
+    use gpui::px;
 
     pub(in crate::chat) fn prompt(pos: u64, text: &str) -> TimelineRow {
         TimelineRow {

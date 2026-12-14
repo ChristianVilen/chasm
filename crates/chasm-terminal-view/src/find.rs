@@ -12,14 +12,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chasm_client::terminal::{FindMatch, FindQuery, Found, MAX_FIND_QUERY, SendError, Viewer};
-use chasm_editor::{Editor, EditorEvent, EditorStyle};
+use chasm_editor::{Editor, EditorEvent};
+use chasm_ui::find_bar::{self, Glyph};
 use chasm_ui::tip::Beside as _;
-use chasm_ui::tokens::ty::{self, Typed};
-use chasm_ui::tokens::{border, color, height, r, radius, space};
+use chasm_ui::tokens::{r, space};
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, actions, div, prelude::FluentBuilder,
+    Window, actions,
 };
 
 use crate::pane::TerminalPane;
@@ -284,7 +284,7 @@ impl Search {
 
 impl FindBar {
     pub(crate) fn new(cx: &mut Context<TerminalPane>) -> Self {
-        let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| query_style(), cx));
+        let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| find_bar::query_style(), cx));
         let edits = cx.subscribe(&editor, |pane: &mut TerminalPane, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
                 pane.find_edited(cx);
@@ -527,16 +527,16 @@ impl TerminalPane {
     }
 
     /// The find bar, over the terminal's top right corner.
-    pub(crate) fn render_find(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(crate) fn render_find(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let bar = self.find.as_ref()?;
         let count = bar.count(cx);
-        let toggle = |id: &'static str, label: &'static str, on: bool, tip: Tip| {
-            button(id, label, tip)
-                .ty(ty::CODE)
-                .when(on, |b| b.bg(color::sel()).text_color(color::text()))
-        };
+        let focused = bar.editor.focus_handle(cx).contains_focused(window, cx);
         Some(
-            div()
+            find_bar::bar(focused)
                 .id("terminal-find")
                 .key_context(FIND_CONTEXT)
                 .on_action(cx.listener(Self::open_find))
@@ -545,53 +545,14 @@ impl TerminalPane {
                 .on_action(cx.listener(Self::find_newer))
                 .on_action(cx.listener(Self::toggle_regex))
                 .on_action(cx.listener(Self::toggle_case))
-                .occlude()
                 .absolute()
                 .top(space::S8)
                 .right(r(18.))
-                .h(height::H32)
-                .pl(space::S10)
-                .pr(space::S4)
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .bg(color::panel2())
-                .border(border::HAIRLINE)
-                .border_color(color::accent())
-                .rounded(radius::R8)
-                .shadow_lg()
-                .text_color(color::faint())
+                .child(find_bar::field(bar.editor.clone()))
+                .child(find_bar::count(count))
                 .child(
-                    div()
-                        .w(r(190.))
-                        .ml(space::S2)
-                        .overflow_hidden()
-                        .child(bar.editor.clone()),
-                )
-                .child(
-                    div()
-                        .min_w(r(52.))
-                        .max_w(r(200.))
-                        .mr(space::S4)
-                        .flex_none()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_right()
-                        .ty(ty::CAPTION)
-                        .children(count.map(|(label, bad)| {
-                            if bad {
-                                div().text_color(color::fail()).child(label)
-                            } else {
-                                div().ty(ty::CAPTION.mono()).child(label)
-                            }
-                        })),
-                )
-                .child(
-                    toggle(
-                        "find-case",
-                        "Aa",
-                        bar.case_sensitive,
+                    tipped(
+                        find_bar::toggle("find-case", "Aa", bar.case_sensitive),
                         Tip::Fixed("Match case", CASE),
                     )
                     .on_click(cx.listener(
@@ -601,10 +562,8 @@ impl TerminalPane {
                     )),
                 )
                 .child(
-                    toggle(
-                        "find-regex",
-                        ".*",
-                        bar.regex,
+                    tipped(
+                        find_bar::toggle("find-regex", ".*", bar.regex),
                         Tip::Fixed("Regular expression", REGEX),
                     )
                     .on_click(cx.listener(
@@ -614,15 +573,19 @@ impl TerminalPane {
                     )),
                 )
                 .child(
-                    button("find-older", "↑", Tip::Older)
+                    tipped(find_bar::button("find-older", Glyph::Up), Tip::Older)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(true, cx))),
                 )
                 .child(
-                    button("find-newer", "↓", Tip::Newer)
+                    tipped(find_bar::button("find-newer", Glyph::Down), Tip::Newer)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(false, cx))),
                 )
                 .child(
-                    button("find-close", "✕", Tip::Fixed("Close", "esc")).on_click(cx.listener(
+                    tipped(
+                        find_bar::button("find-close", Glyph::Close),
+                        Tip::Fixed("Close", "esc"),
+                    )
+                    .on_click(cx.listener(
                         |this, _: &ClickEvent, window, cx| this.close_find(&CloseFind, window, cx),
                     )),
                 ),
@@ -630,29 +593,16 @@ impl TerminalPane {
     }
 }
 
-fn button(id: &'static str, label: &'static str, tip: Tip) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .w(height::H24)
-        .h(height::H24)
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(radius::R5)
-        .ty(ty::LABEL)
-        .text_color(color::muted())
-        .cursor_pointer()
-        .hover(|s| s.bg(color::hover()).text_color(color::text()))
-        .tooltip_beside(move |_, cx| {
-            let (label, key) = match tip {
-                Tip::Fixed(label, key) => (label, Some(chasm_config::display_key(key))),
-                Tip::Older => ("Older match", FindKeys::of(cx).older),
-                Tip::Newer => ("Newer match", FindKeys::of(cx).newer),
-            };
-            chasm_ui::tip::labelled(label, key, cx)
-        })
-        .child(label)
+/// `button` of the find bar with the tooltip `tip` describes.
+fn tipped(button: gpui::Stateful<gpui::Div>, tip: Tip) -> gpui::Stateful<gpui::Div> {
+    button.tooltip_beside(move |_, cx| {
+        let (label, key) = match tip {
+            Tip::Fixed(label, key) => (label, Some(chasm_config::display_key(key))),
+            Tip::Older => ("Older match", FindKeys::of(cx).older),
+            Tip::Newer => ("Newer match", FindKeys::of(cx).newer),
+        };
+        chasm_ui::tip::labelled(label, key, cx)
+    })
 }
 
 /// What a find bar button's tooltip says, and the key it names.
@@ -683,10 +633,6 @@ impl FindKeys {
             newer: Some("⇧↵".to_owned()),
         })
     }
-}
-
-fn query_style() -> EditorStyle {
-    chasm_ui::theme::Palette::dark().inline_editor_style(ty::LABEL)
 }
 
 #[cfg(test)]

@@ -1,11 +1,11 @@
-//! The diff itself: the list of files, their headers and code rows, and
-//! the view of a whole file.
+//! The diff itself: the list of files, their headers and code rows.
 
 use super::*;
 
 impl ChangesView {
-    fn shown_list(&self) -> &ListState {
-        self.viewing.as_ref().map_or(&self.list, |v| &v.list)
+    /// The list drawn: the file's lines, or the diff's items.
+    pub(super) fn shown_list(&self) -> &ListState {
+        self.whole().map_or(&self.list, |v| &v.list)
     }
 
     pub(super) fn apply_paging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -13,17 +13,14 @@ impl ChangesView {
         if pages == 0 {
             return;
         }
-        let selection = self
-            .viewing
-            .as_ref()
-            .map_or(&self.selection, |v| &v.selection);
+        let selection = self.whole().map_or(&self.selection, |v| &v.selection);
         if !self.focus.is_focused(window) && !selection.focus_handle(cx).is_focused(window) {
             return;
         }
         let list = self.shown_list().clone();
         let viewport = list.viewport_bounds().size;
         let mut height = viewport.height;
-        if self.viewing.is_none() && self.all_files {
+        if self.one_scroll() {
             // The pinned file header covers the top of the list.
             height -= style::height::H30.to_pixels(window.rem_size());
             self.went_to = None;
@@ -39,7 +36,7 @@ impl ChangesView {
         let mut top = list.logical_scroll_top();
         // bounds_for_item only reports rows at or below the logical top.
         list.scroll_to(ListOffset::default());
-        let path = self.viewing.as_ref().map(|v| v.path.clone());
+        let path = self.whole().map(|v| v.path.clone());
         let mut row_height = |ix| {
             use gpui::AvailableSpace::{Definite, MinContent};
             if let Some(bounds) = list.bounds_for_item(ix) {
@@ -96,15 +93,13 @@ impl ChangesView {
                 viewing.list.remeasure();
             }
         }
+        self.land(window);
     }
 
     /// The diff: one list of every file shown, the file whose rows are at
     /// the top held above them in the one scroll. Long lines scroll
     /// sideways under a wheel moving more across than down.
     pub(super) fn diff_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.viewing.is_some() {
-            return self.viewing_view(cx);
-        }
         let ch = self.ch;
         let wrap_on = self.wrap_on;
         if self.items.is_empty() {
@@ -126,7 +121,7 @@ impl ChangesView {
             false => (ch * widest as f32 - px(120.)).max(px(0.)),
         };
         self.scroll_x = self.scroll_x.min(max_x);
-        let sticky = (self.all_files)
+        let sticky = (self.one_scroll())
             .then(|| self.items.get(self.list.logical_scroll_top().item_ix))
             .flatten()
             .map(|item| self.file_header(item.file(), true, cx));
@@ -168,211 +163,6 @@ impl ChangesView {
             .into_any_element()
     }
 
-    /// The file viewed: a header like a changed file's, which says it
-    /// didn't change and closes it, over its lines.
-    pub(super) fn viewing_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(viewing) = &self.viewing else {
-            return div().into_any_element();
-        };
-        let path = viewing.path.clone();
-        let dir = path.len() - basename(&path).len();
-        let header = div()
-            .w_full()
-            .h(style::height::H30)
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(style::space::S7)
-            .pl(style::space::S12)
-            .pr(style::space::S8)
-            .bg(style::panel2())
-            .border_b_1()
-            .border_color(style::border())
-            .ty(style::ty::CAPTION.code())
-            .whitespace_nowrap()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis_start()
-                    .text_color(style::text())
-                    .child(
-                        StyledText::new(SharedString::from(path.clone()))
-                            .with_highlights([(0..dir, style::faint().into())]),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .when(viewing.unchanged, |el| el.child("Unchanged")),
-            )
-            .child({
-                let button = |id: &'static str, label: &'static str| {
-                    div()
-                        .id(id)
-                        .flex_none()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::muted())
-                        .cursor_pointer()
-                        .hover(|d| d.text_color(style::text()))
-                        .child(label)
-                };
-                let local = viewing.local.clone();
-                let external = viewing.external;
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap(style::space::S7)
-                    .child(
-                        button("changes-view-edit", "Edit")
-                            .tooltip_beside(|_, cx| {
-                                crate::tooltip::command(
-                                    "Open in the editor at this line",
-                                    crate::prefix::Cmd::OpenInEditor,
-                                    cx,
-                                )
-                            })
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Edit))),
-                    )
-                    .children(local.clone().filter(|_| external).map(|local| {
-                        button("changes-view-open", "Open")
-                            .tooltip_beside(|_, cx| {
-                                crate::tooltip::text("Open in the default app", cx)
-                            })
-                            .on_click(move |_, _, cx| crate::chat::open_externally(&local, cx))
-                    }))
-                    .children(local.map(|local| {
-                        button("changes-view-reveal", "Reveal")
-                            .tooltip_beside(|_, cx| {
-                                crate::tooltip::text(crate::open_in::REVEAL, cx)
-                            })
-                            .on_click(move |_, _, cx| crate::shell::reveal(&local, cx))
-                    }))
-            })
-            .child({
-                let local = viewing.local.is_some();
-                div()
-                    .id("changes-view-close")
-                    .flex_none()
-                    .text_color(style::faint())
-                    .cursor_pointer()
-                    .hover(|d| d.text_color(style::text()))
-                    .tooltip_beside(move |_, cx| {
-                        crate::tooltip::text(
-                            if local {
-                                "Close"
-                            } else {
-                                "Back to the changes"
-                            },
-                            cx,
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if local {
-                            return cx.emit(ChangesEvent::Close);
-                        }
-                        this.viewing = None;
-                        cx.notify();
-                    }))
-                    .child(
-                        crate::icons::icon(crate::icons::Icon::X, style::icon::I11)
-                            .text_color(style::faint()),
-                    )
-            });
-        let cut = viewing.cut.map(|size| {
-            div()
-                .flex_none()
-                .px(style::space::S12)
-                .py(style::space::S4)
-                .bg(style::panel2())
-                .border_b_1()
-                .border_color(style::border())
-                .ty(style::ty::CAPTION)
-                .text_color(style::muted())
-                .child(format!(
-                    "The file is {}: only its first {} are read and shown.",
-                    crate::fmt::bytes(size),
-                    crate::fmt::bytes(VIEW_BYTES),
-                ))
-        });
-        let body = match &viewing.patch {
-            None => message("Reading the file…"),
-            Some(Patch::Note(note)) => match viewing.local.clone() {
-                None => message(note),
-                // It may open in another app: one picked, never launched.
-                Some(local) => div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(style::space::S8)
-                    .child(message(note))
-                    .child(
-                        div()
-                            .id("changes-view-reveal-note")
-                            .px(style::space::S8)
-                            .py(style::space::S4)
-                            .rounded(style::radius::R4)
-                            .border_1()
-                            .border_color(style::border())
-                            .ty(style::ty::LABEL)
-                            .text_color(style::text())
-                            .cursor_pointer()
-                            .hover(|d| d.bg(style::hover()))
-                            .child(crate::open_in::REVEAL)
-                            .on_click(move |_, _, cx| crate::shell::reveal(&local, cx)),
-                    )
-                    .into_any_element(),
-            },
-            Some(Patch::Ready { widest, .. }) => {
-                let max_x = match self.wrap_on {
-                    true => px(0.),
-                    false => (self.ch * *widest as f32 - px(120.)).max(px(0.)),
-                };
-                self.scroll_x = self.scroll_x.min(max_x);
-                let path = path.clone();
-                div()
-                    .id("changes-view")
-                    .flex_1()
-                    .min_h_0()
-                    .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        if delta.x.abs() > delta.y.abs() {
-                            this.scroll_x = (this.scroll_x - delta.x).clamp(px(0.), max_x);
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        selectable::area(&viewing.selection, cx).size_full().child(
-                            list(
-                                viewing.list.clone(),
-                                cx.processor(move |this, ix: usize, _, cx| {
-                                    this.code_row(None, &path, ix, None, cx)
-                                }),
-                            )
-                            .size_full()
-                            .pb(style::space::S8),
-                        ),
-                    )
-                    .child(chasm_ui::scroll_edges::scroll_edges(&viewing.list))
-                    .into_any_element()
-            }
-        };
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(header)
-            .children(cut)
-            .child(body)
-            .into_any_element()
-    }
-
     pub(super) fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(&item) = self.items.get(ix) else {
             return div().into_any_element();
@@ -382,6 +172,8 @@ impl ChangesView {
             return div().into_any_element();
         };
         match item {
+            // The file's bar names it.
+            Item::Header(_) if self.viewing.is_some() => div().into_any_element(),
             Item::Header(_) => self.file_header(file, false, cx),
             Item::Note(_) => {
                 self.want(file, cx);
@@ -536,7 +328,7 @@ impl ChangesView {
             .group(group.clone())
             .child(Hover::probe(group.clone()))
             .on_mouse_down(MouseButton::Right, self.file_menu_listener(index, cx))
-            .when(self.all_files, |d| {
+            .when(self.one_scroll(), |d| {
                 d.cursor_pointer()
                     .hover(|d| d.bg(style::mix(style::panel2(), 0.7, style::hover())))
                     .on_click(cx.listener(move |this, _, _, cx| this.fold(index, cx)))
@@ -584,11 +376,12 @@ impl ChangesView {
             .into_any_element()
     }
 
-    /// Row `row` of the patch of the file at `file`, or of the file
-    /// viewed: its number and sign held at the left, its code scrolled
+    /// Row `row` of the patch of the file at `file`, or of the file shown
+    /// whole: its number and sign held at the left, its code scrolled
     /// sideways with the others. In a diff, a press on its number picks it
-    /// for a comment and a drag over the rows after picks a range; the
-    /// line a viewed file was opened at is marked.
+    /// for a comment and a drag over the rows after picks a range. In a
+    /// whole file, the line it was opened at is marked, and a line the
+    /// branch touched has a bar that opens the diff there.
     pub(super) fn code_row(
         &mut self,
         file: Option<usize>,
@@ -620,6 +413,9 @@ impl ChangesView {
             .as_ref()
             .and_then(|v| v.line)
             .filter(|_| file.is_none());
+        let touched = (self.viewing.as_ref())
+            .filter(|v| file.is_none() && !v.marks.is_empty())
+            .map(|v| v.marks.clone());
         let selection = match file {
             Some(_) => self.selection.clone(),
             None => (self.viewing.as_ref()).map_or(self.selection.clone(), |v| v.selection.clone()),
@@ -661,6 +457,14 @@ impl ChangesView {
         let marked = covered(false);
         let sign = line.map_or(diff::Sign::Same, |l| l.sign);
         let (bg, bar, tint) = diff::tint(sign);
+        // What the branch did at a line of the whole file.
+        let mark =
+            (line.and_then(|l| l.new)).and_then(|new| Some((new, *touched.as_ref()?.get(&new)?)));
+        let bar = match mark {
+            Some((_, Mark::Added)) => style::diff_added(),
+            Some((_, Mark::Changed)) => style::wait(),
+            _ => bar,
+        };
         let number = line.and_then(|l| match column {
             Some(Side::Old) => l.old,
             Some(Side::New) => l.new,
@@ -712,6 +516,18 @@ impl ChangesView {
                     }),
             )
             .child(div().w(style::r(2. * 7.25)).child(sign_glyph(sign)))
+            .when_some(mark, |d, (line, _)| {
+                d.cursor_pointer().on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(viewing) = &mut this.viewing {
+                            viewing.line = Some(line);
+                        }
+                        this.show_tab(Tab::Diff, cx);
+                    }),
+                )
+            })
             .when_some(file.filter(|_| commentable), |d, file| {
                 d.cursor_pointer().on_mouse_down(
                     gpui::MouseButton::Left,
@@ -732,6 +548,19 @@ impl ChangesView {
                 style::alpha(accent, 0.2)
             } else {
                 bg
+            })
+            .when(matches!(mark, Some((_, Mark::RemovedAbove))), |d| {
+                // A notch at the line's top: lines were removed above it.
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(-2.))
+                        .top(px(-1.))
+                        .w(style::r(7.))
+                        .h(px(2.))
+                        .bg(style::diff_removed()),
+                )
+                .relative()
             })
             .when(marked && !picked, |d| {
                 // An inset bar inside the sign's: the comment's lines.

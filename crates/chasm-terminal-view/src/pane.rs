@@ -848,7 +848,7 @@ impl Render for TerminalPane {
             .relative()
             .size_full()
             .child(terminal)
-            .children(self.render_find(cx))
+            .children(self.render_find(window, cx))
     }
 }
 

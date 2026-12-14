@@ -161,10 +161,19 @@ In the sidebar, bright diff counts show uncommitted edits and dimmed counts show
 
 ### Viewing cited and local files
 
-Plain-clicking a file link or citation in a chat opens it in the changes panel:
+Plain-clicking a file link or citation in a chat opens the file in the changes panel in place of the changes. The whole file shows read-only with the cited line marked, about a third of the way down. Files outside the worktree open the same way. Chasm reads up to 2 MiB and does not show binary or non-UTF-8 files. A file that changes on disk while it is shown is read again and keeps its scroll position.
 
-- If the file changed on the branch, Chasm jumps to its branch diff at the cited line.
-- Otherwise, Chasm opens the file itself read-only at that line. Local files outside the worktree open read-only the same way until the panel closes (up to 2 MiB; binary and non-UTF-8 files are not shown).
+The bar above the file shows:
+
+- **‹** and **›**: Step back and forward through the files you opened and the changes. `navigate-back` and `navigate-forward` (`⌘[` and `⌘]` on macOS, `Ctrl+PageUp` and `Ctrl+PageDown` on Linux) do the same while the panel has focus. Closing the panel clears this history.
+- **Git state**: **Unchanged**, **Outside the worktree**, or a **File | Diff** switch when the branch changed the file. **File** marks added and changed lines in the gutter, and marks where lines were removed. Click a marked line's gutter to switch to **Diff**, which shows the file's diff in the **Branch** scope, where you can add comments.
+- **Find**, **Edit** and a **⋯** menu with **Copy path**, **Copy absolute path**, **Go to line…**, **Wrap long lines** and reveal in Finder or your File Manager.
+
+### Find and go to line
+
+Press `find` (`⌘F` on macOS, `Ctrl+Shift+F` on Linux) while the panel has focus to search the file shown, or the diffs shown in the changes. The bar shows the match count, and marks down the right edge show where the matches are. `↵` and `⇧↵`, or `find-next` and `find-prev`, step through the matches. `Esc` closes the bar; press it again to close the panel.
+
+Type `:` and a line number in the find bar to go to that line, or press `⌃G` to open the bar with the colon typed. In a diff, Chasm goes to the nearest line the diff shows.
 
 Right-click any changed file in the tree for **Open in editor**.
 
@@ -181,7 +190,7 @@ Click a line's gutter in a diff (or drag, or Shift-click to extend a range withi
 ### Ways to open
 
 - **`open-in-editor`** (`⌘O` on macOS, or prefix `e`): Opens the selected worktree in your editor. When the changes panel has focus, it opens the file currently in view instead — at its marked line until you scroll away, or the first line on screen.
-- **Viewer Edit button**: The file viewer header's **Edit** button opens the file in view the same way.
+- **Viewer Edit button**: The **Edit** button on the bar above a viewed file opens the file in view the same way.
 - **Chat links and citations**: `⌘`-click (macOS) or `Ctrl`-click (Linux) a file link or citation in a chat to open it directly in your editor at its line (a plain click shows it in the changes viewer).
 - **Changed file menu**: Right-click a file in the changes tree and choose **Open in editor**.
 

@@ -114,3 +114,56 @@ fn the_feedback_field_keeps_the_keys_from_the_selected_chat(cx: &mut TestAppCont
     cx.run_until_parked();
     assert!(cx.update(|window, cx| chat.read(cx).feedback_focused(window, cx)));
 }
+
+/// With the keys, the panel steps back from the file a link opened to
+/// the changes and forward to it again, before the window steps through
+/// its chats; and find opens the panel's bar.
+#[gpui::test]
+fn back_forward_and_find_act_on_the_panel_with_the_keys(cx: &mut TestAppContext) {
+    cx.update(crate::changes::init);
+    let (shell, cx) = super::subagent_tests::shown(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("run.log");
+    let text: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(&log, text).unwrap();
+    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
+    shell.update(cx, |shell, cx| {
+        shell.focus_selected = true;
+        cx.notify();
+        chat.update(cx, |_, cx| {
+            cx.emit(crate::chat::ViewFile {
+                worktree: None,
+                path: log.clone(),
+                line: Some(11),
+            })
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let panel = shell.read_with(cx, |shell, _| shell.shown_changes().cloned().unwrap());
+    let steps = |cx: &mut gpui::VisualTestContext| {
+        panel.read_with(cx, |panel, _| (panel.can_step(false), panel.can_step(true)))
+    };
+    assert_eq!(steps(cx), (true, false));
+    let run = |cmd, cx: &mut gpui::VisualTestContext| {
+        shell.update_in(cx, |shell, window, cx| shell.run(cmd, window, cx));
+        cx.run_until_parked();
+    };
+    use crate::prefix::Cmd;
+    run(Cmd::Navigate { forward: false }, cx);
+    assert_eq!(steps(cx), (false, true));
+    assert!(panel.read_with(cx, |panel, _| panel.file_in_view().is_none()));
+    run(Cmd::Navigate { forward: true }, cx);
+    assert_eq!(steps(cx), (true, false));
+    assert!(panel.read_with(cx, |panel, _| panel.file_in_view().is_some()));
+
+    assert!(!panel.read_with(cx, |panel, _| panel.finding()));
+    run(Cmd::Find, cx);
+    assert!(panel.read_with(cx, |panel, _| panel.finding()));
+    // Esc closes the bar first, then the panel.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!panel.read_with(cx, |panel, _| panel.finding()));
+    assert!(shell.read_with(cx, |shell, _| shell.shown_changes().is_some()));
+}

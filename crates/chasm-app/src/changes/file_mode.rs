@@ -1,0 +1,1165 @@
+//! One file in place of the changes: its bar, its lines, and the places
+//! the panel showed.
+//!
+//! The panel is on a [`Place`]: the changes, or a file. Opening a file
+//! goes to a new place after the one shown, dropping those ahead of it;
+//! back and forward step through them, a file coming back where it was
+//! scrolled to. Closing the panel forgets them.
+//!
+//! A file shows whole and read-only, at the line it was opened at, which
+//! is marked. It is read again when it changes on disk, staying where it
+//! is scrolled. Only its first [`VIEW_BYTES`] are read, and binary or
+//! non-UTF-8 files aren't shown.
+//!
+//! The bar says what the branch did to a file of the worktree. One it
+//! changed shows bars beside the lines added and changed and a notch
+//! where lines were removed, and has a switch to its diff on the branch:
+//! the panel's own, with its comments, alone under the same bar.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
+use gpui::{anchored, deferred};
+
+use super::*;
+use crate::icons::{Icon, icon};
+use crate::prefix::Cmd;
+
+/// How often the file shown is checked for a change on disk.
+const REREAD: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The width under which a diff's bar drops the file's folder and its
+/// buttons' labels.
+const TIGHT: f32 = 620.;
+
+/// The places kept for back and forward.
+const PLACES: usize = 50;
+
+/// Which of a file's two views shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tab {
+    /// Its lines, whole.
+    File,
+    /// Its diff on the branch.
+    Diff,
+}
+
+/// What the branch did to the file shown.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Git {
+    /// Not known: not asked yet, not in a worktree, or the list of
+    /// changes was cut short of it.
+    Unknown,
+    Unchanged,
+    Changed(ChangedFile),
+}
+
+/// What the branch did at a line of the file shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mark {
+    Added,
+    Changed,
+    /// Lines before it were removed.
+    RemovedAbove,
+}
+
+/// A file the panel shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum FileRef {
+    /// Relative to the worktree.
+    Worktree(String),
+    /// Wherever it is.
+    Local(PathBuf),
+}
+
+/// Something the panel showed.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Place {
+    Changes,
+    File {
+        file: FileRef,
+        /// The line marked.
+        line: Option<u32>,
+        /// The row at the top when it was left.
+        top: Option<usize>,
+    },
+}
+
+/// What the file bar's menu does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuPick {
+    CopyPath,
+    CopyAbsolute,
+    GoToLine,
+    Wrap,
+    OpenExternally,
+    Reveal,
+}
+
+/// A file's modification time and size: it changed when they did.
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// The lines of the new file the branch touched, from its patch.
+pub(super) fn marks(prepared: &Prepared) -> HashMap<u32, Mark> {
+    let mut out = HashMap::new();
+    let line = |row: usize| review::line(prepared, row);
+    let n = prepared.rows.len();
+    let mut row = 0;
+    while row < n {
+        let Some(l) = line(row) else {
+            row += 1;
+            continue;
+        };
+        if l.sign == diff::Sign::Same {
+            row += 1;
+            continue;
+        }
+        // A block: the lines removed, then the lines put in their place.
+        let mut removed = 0;
+        while line(row).is_some_and(|l| l.sign == diff::Sign::Removed) {
+            removed += 1;
+            row += 1;
+        }
+        let mut added = 0;
+        while let Some(l) = line(row).filter(|l| l.sign == diff::Sign::Added) {
+            if let Some(new) = l.new {
+                let mark = match added < removed {
+                    true => Mark::Changed,
+                    false => Mark::Added,
+                };
+                out.insert(new, mark);
+            }
+            added += 1;
+            row += 1;
+        }
+        if added == 0
+            && let Some(new) = line(row).and_then(|l| l.new)
+        {
+            out.entry(new).or_insert(Mark::RemovedAbove);
+        }
+    }
+    out
+}
+
+impl ChangesView {
+    /// The file shown whole, if one is.
+    pub(super) fn whole(&self) -> Option<&Viewing> {
+        self.viewing.as_ref().filter(|v| v.tab == Tab::File)
+    }
+
+    /// Shows the file at `path`, relative to the worktree, whole at
+    /// `line`. A folder project's file shows the same way.
+    pub fn open_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+        if let Some(folder) = &self.folder {
+            let path = Path::new(&folder.path).join(path);
+            return self.visit(FileRef::Local(path), line, cx);
+        }
+        self.visit(FileRef::Worktree(path), line, cx);
+    }
+
+    /// Shows the local file at `path`, which may be outside the worktree,
+    /// whole at `line`. A file in the worktree shows as a citation of it
+    /// does.
+    pub fn view_local(&mut self, path: PathBuf, line: Option<u32>, cx: &mut Context<Self>) {
+        if self.folder.is_none()
+            && let Some(worktree) = &self.worktree
+            && let (Ok(root), Ok(file)) = (
+                Path::new(&worktree.path).canonicalize(),
+                path.canonicalize(),
+            )
+            && let Ok(inside) = file.strip_prefix(&root)
+            && let Some(inside) = inside.to_str()
+            && !inside.is_empty()
+        {
+            return self.open_file(inside.to_owned(), line, cx);
+        }
+        self.visit(FileRef::Local(path), line, cx);
+    }
+
+    /// Notes where the place shown is scrolled to, before leaving it.
+    fn leave(&mut self) {
+        let top = (self.whole()).map(|v| v.list.logical_scroll_top().item_ix);
+        let marked = self.viewing.as_ref().and_then(|v| v.line);
+        if let Some(Place::File { top: at, line, .. }) = self.places.get_mut(self.place) {
+            *at = top;
+            *line = marked;
+        }
+    }
+
+    /// Goes to `file` at `line` as a new place after the one shown; the
+    /// file shown already only moves to the line.
+    fn visit(&mut self, file: FileRef, line: Option<u32>, cx: &mut Context<Self>) {
+        self.leave();
+        let place = Place::File {
+            file: file.clone(),
+            line,
+            top: None,
+        };
+        let same = matches!(&self.places[self.place], Place::File { file: f, .. } if *f == file);
+        if same {
+            self.places[self.place] = place;
+        } else {
+            self.push(place);
+        }
+        self.show_place(cx);
+    }
+
+    fn push(&mut self, place: Place) {
+        self.places.truncate(self.place + 1);
+        self.places.push(place);
+        if self.places.len() > PLACES {
+            self.places.remove(0);
+        }
+        self.place = self.places.len() - 1;
+    }
+
+    /// Goes to the changes, as a new place if a file shows.
+    pub(super) fn show_changes(&mut self, cx: &mut Context<Self>) {
+        if self.viewing.is_none() {
+            return;
+        }
+        self.leave();
+        self.push(Place::Changes);
+        self.show_place(cx);
+    }
+
+    /// Whether there is a place to step back to, or forward.
+    pub fn can_step(&self, forward: bool) -> bool {
+        match forward {
+            true => self.place + 1 < self.places.len(),
+            false => self.place > 0,
+        }
+    }
+
+    /// Steps to the place before the one shown, or after it; false if
+    /// there is none.
+    pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if !self.can_step(forward) {
+            return false;
+        }
+        self.leave();
+        self.place = match forward {
+            true => self.place + 1,
+            false => self.place - 1,
+        };
+        self.show_place(cx);
+        true
+    }
+
+    /// Forgets the places and the file shown: the panel closed, or shows
+    /// another worktree.
+    pub fn reset_places(&mut self, cx: &mut Context<Self>) {
+        let was = self.viewing.take().is_some();
+        self.places = vec![Place::Changes];
+        self.place = 0;
+        self.file_menu = false;
+        self.drop_find(cx);
+        if was {
+            self.relist();
+        }
+        cx.notify();
+    }
+
+    /// Shows the place the panel is on.
+    fn show_place(&mut self, cx: &mut Context<Self>) {
+        self.file_menu = false;
+        self.scroll_x = px(0.);
+        match self.places[self.place].clone() {
+            Place::Changes => {
+                self.viewing = None;
+                self.going = None;
+                // Every file again, where only the file's diff showed.
+                self.relist();
+                if self.all_files
+                    && let Some(index) = self.selected
+                    && let Some(at) = self.items.iter().position(|i| *i == Item::Header(index))
+                {
+                    self.list.scroll_to(ListOffset {
+                        item_ix: at,
+                        offset_in_item: px(0.),
+                    });
+                }
+            }
+            Place::File { file, line, top } => {
+                let (shown, local, path, read): (_, _, _, Reader) = match file {
+                    FileRef::Worktree(path) => {
+                        let Some(worktree) = self.worktree.clone() else {
+                            return;
+                        };
+                        let root = PathBuf::from(&worktree.path);
+                        let absolute = root.join(&path);
+                        let inside = path.clone();
+                        let read = Arc::new(move || read_whole(&root, &inside));
+                        (path, None, absolute, read)
+                    }
+                    FileRef::Local(path) => {
+                        let shown = crate::paths::tilde(&path.to_string_lossy());
+                        let file = path.clone();
+                        let read = Arc::new(move || read_text(&file));
+                        (shown, Some(path.clone()), path, read)
+                    }
+                };
+                self.going = None;
+                self.show_read(shown, local, path, line, top, read, cx);
+                // The changes behind it show one file's diff at most.
+                self.relist();
+                self.ask_git(cx);
+            }
+        }
+        self.refind(cx);
+        cx.notify();
+    }
+
+    /// Shows the file `read` reads, at `absolute`, as `path`, and reads it
+    /// again whenever it changes.
+    #[allow(clippy::too_many_arguments)]
+    fn show_read(
+        &mut self,
+        path: String,
+        local: Option<PathBuf>,
+        absolute: PathBuf,
+        line: Option<u32>,
+        top: Option<usize>,
+        read: Reader,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = path.clone();
+        let external = crate::chat::opens_externally(&absolute);
+        let task = cx.spawn(async move |this, cx| {
+            let mut seen: Stamp = None;
+            let mut first = true;
+            loop {
+                let (now, text) = cx
+                    .background_spawn({
+                        let (absolute, read) = (absolute.clone(), read.clone());
+                        async move {
+                            let now = stamp(&absolute);
+                            (now, (first || now != seen).then(|| read()))
+                        }
+                    })
+                    .await;
+                if let Some(text) = text {
+                    let (patch, cut) = shown_whole(&shown, text);
+                    let shown = this.update(cx, |this, cx| this.viewed(patch, cut, first, cx));
+                    if shown.is_err() {
+                        return;
+                    }
+                }
+                seen = now;
+                first = false;
+                cx.background_executor().timer(REREAD).await;
+            }
+        });
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        let selection = code_selection(&list, cx);
+        self.viewing = Some(Viewing {
+            path,
+            local,
+            line,
+            tab: Tab::File,
+            patch: None,
+            cut: None,
+            external,
+            selection,
+            list,
+            land: None,
+            top,
+            git: Git::Unknown,
+            marks: HashMap::new(),
+            git_req: None,
+            marks_req: None,
+            _read: task,
+        });
+    }
+
+    /// The file shown was read as `patch`, cut short of `cut` bytes. Read
+    /// `first`, it shows where it was left, else its marked line a third
+    /// of the way down; read again, it stays where it is scrolled.
+    fn viewed(&mut self, patch: Patch, cut: Option<u64>, first: bool, cx: &mut Context<Self>) {
+        let Some(viewing) = self.viewing.as_mut() else {
+            return;
+        };
+        if let Patch::Ready { prepared, .. } = &patch {
+            let rows = prepared.rows.len();
+            let last = rows.saturating_sub(1);
+            let marked = viewing.line.and_then(|l| review::nearest_row(prepared, l));
+            let top = match (first, viewing.top.take()) {
+                (true, Some(top)) => ListOffset {
+                    item_ix: top.min(last),
+                    offset_in_item: px(0.),
+                },
+                (true, None) => {
+                    viewing.land = marked;
+                    ListOffset {
+                        item_ix: marked.unwrap_or(0).saturating_sub(3),
+                        offset_in_item: px(0.),
+                    }
+                }
+                (false, _) => {
+                    let top = viewing.list.logical_scroll_top();
+                    ListOffset {
+                        item_ix: top.item_ix.min(last),
+                        ..top
+                    }
+                }
+            };
+            viewing.list.reset(rows);
+            viewing.list.scroll_to(top);
+        }
+        viewing.patch = Some(patch);
+        viewing.cut = cut;
+        if !first {
+            // Its rows have other text under the keys they had.
+            viewing.selection.update(cx, |s, cx| s.clear(cx));
+            self.ask_git(cx);
+        }
+        self.refind(cx);
+        cx.notify();
+    }
+
+    /// Brings the row the file landed on a third of the way down its
+    /// view, once the view has a height.
+    pub(super) fn land(&mut self, window: &Window) {
+        let Some(viewing) = self.viewing.as_mut() else {
+            return;
+        };
+        let Some(row) = viewing.land else {
+            return;
+        };
+        let height = viewing.list.viewport_bounds().size.height;
+        if height <= px(0.) {
+            // The list learns its height as it is drawn: the next frame
+            // lands by it.
+            if viewing.tab == Tab::File && matches!(viewing.patch, Some(Patch::Ready { .. })) {
+                window.request_animation_frame();
+            }
+            return;
+        }
+        viewing.land = None;
+        let line = style::ty::CAPTION.code().line.to_pixels(window.rem_size());
+        let above = (height / line / 3.) as usize;
+        viewing.list.scroll_to(ListOffset {
+            item_ix: row.saturating_sub(above),
+            offset_in_item: px(0.),
+        });
+    }
+
+    /// Asks what the branch did to the file shown, if it is the
+    /// worktree's.
+    pub(super) fn ask_git(&mut self, cx: &mut Context<Self>) {
+        let Some(worktree) = self.worktree.clone() else {
+            return;
+        };
+        if self.folder.is_some() || self.viewing.as_ref().is_none_or(|v| v.local.is_some()) {
+            return;
+        }
+        let what = FetchReq::Changes {
+            worktree,
+            scope: ChangeScope::Branch {},
+            turns_of: None,
+            ignore_whitespace: false,
+        };
+        let me = cx.weak_entity();
+        let id = self
+            .hub
+            .update(cx, |hub, _| hub.fetch_to(what.clone(), me, Self::fetched));
+        if let Some(viewing) = &mut self.viewing {
+            viewing.git_req = Some((id, what));
+        }
+    }
+
+    /// Takes the answer `fetched` if it is one the file shown asked for.
+    pub(super) fn git_fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) -> bool {
+        let Some(viewing) = self.viewing.as_mut() else {
+            return false;
+        };
+        let is = |req: &Option<(FetchId, FetchReq)>| {
+            req.as_ref().is_some_and(|(id, _)| *id == fetched.req)
+        };
+        if is(&viewing.git_req) {
+            viewing.git_req = None;
+            let git = match &fetched.body {
+                Ok(FetchBody::Changes { changes }) => {
+                    match changes.files.iter().find(|f| f.path == viewing.path) {
+                        Some(file) => Git::Changed(file.clone()),
+                        None if changes.omitted == 0 && changes.unavailable.is_none() => {
+                            Git::Unchanged
+                        }
+                        None => Git::Unknown,
+                    }
+                }
+                _ => Git::Unknown,
+            };
+            viewing.git = git;
+            let want = match (&viewing.git, &self.worktree) {
+                (Git::Changed(file), Some(worktree)) if file.lines.is_some() => {
+                    Some(FetchReq::ChangedFile {
+                        worktree: worktree.clone(),
+                        scope: ChangeScope::Branch {},
+                        path: file.path.clone(),
+                        old_path: file.old_path.clone(),
+                        ignore_whitespace: false,
+                    })
+                }
+                _ => None,
+            };
+            match want {
+                Some(what) => {
+                    let me = cx.weak_entity();
+                    let id = self
+                        .hub
+                        .update(cx, |hub, _| hub.fetch_to(what.clone(), me, Self::fetched));
+                    if let Some(viewing) = &mut self.viewing {
+                        viewing.marks_req = Some((id, what));
+                    }
+                }
+                None => {
+                    viewing.marks.clear();
+                    viewing.marks_req = None;
+                }
+            }
+            self.settle_tab(cx);
+            cx.notify();
+            return true;
+        }
+        if is(&viewing.marks_req) {
+            viewing.marks_req = None;
+            viewing.marks = match &fetched.body {
+                Ok(FetchBody::ChangedFile {
+                    patch: FilePatch::Hunks { hunks, .. },
+                }) => marks(&Prepared::capped(
+                    &viewing.path,
+                    &diff::patch_hunks(hunks),
+                    usize::MAX,
+                )),
+                _ => HashMap::new(),
+            };
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// Goes back to the file's lines if its diff shows and the branch no
+    /// longer changes it.
+    pub(super) fn settle_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(viewing) = &self.viewing else {
+            return;
+        };
+        if viewing.tab != Tab::Diff {
+            return;
+        }
+        let listed = matches!(self.listing, Listing::Ready(_))
+            && self.listing_req.is_none()
+            && self.scope == (ChangeScope::Branch {});
+        let gone = listed && !self.files().iter().any(|f| f.path == viewing.path);
+        if gone || viewing.git == Git::Unchanged {
+            self.show_tab(Tab::File, cx);
+        }
+    }
+
+    /// Shows the file's lines, or its diff on the branch, at the line the
+    /// other had at the top.
+    pub(super) fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let line = self.file_in_view().and_then(|(_, line, _)| line);
+        let Some(viewing) = self.viewing.as_mut() else {
+            return;
+        };
+        if viewing.tab == tab {
+            return;
+        }
+        self.scroll_x = px(0.);
+        match tab {
+            Tab::Diff => {
+                if !matches!(viewing.git, Git::Changed(_)) {
+                    return;
+                }
+                viewing.tab = Tab::Diff;
+                let path = viewing.path.clone();
+                if self.hide_tests && review::is_test(&path) {
+                    self.set_tests(false, cx);
+                }
+                self.going = Some((path, Goal::Line(line)));
+                if self.scope != (ChangeScope::Branch {}) {
+                    self.set_scope(ChangeScope::Branch {}, cx);
+                } else {
+                    self.relist();
+                    self.arrive(cx);
+                }
+            }
+            Tab::File => {
+                viewing.tab = Tab::File;
+                self.going = None;
+                if let (Some(line), Some(Patch::Ready { prepared, .. })) = (line, &viewing.patch)
+                    && let Some(row) = review::nearest_row(prepared, line)
+                {
+                    viewing.list.scroll_to(ListOffset {
+                        item_ix: row,
+                        offset_in_item: px(0.),
+                    });
+                }
+            }
+        }
+        self.refind(cx);
+        cx.notify();
+    }
+
+    /// Sends the file shown to `line`, marked, a third of the way down;
+    /// in a diff, to the nearest line it has. The line it went to and,
+    /// of a whole file, how many it has.
+    pub(super) fn go_to_line(
+        &mut self,
+        line: u32,
+        cx: &mut Context<Self>,
+    ) -> Option<(u32, Option<u32>)> {
+        if let Some(viewing) = self.viewing.as_mut().filter(|v| v.tab == Tab::File) {
+            let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
+                return None;
+            };
+            let lines = prepared.rows.len() as u32;
+            let line = line.clamp(1, lines.max(1));
+            viewing.line = Some(line);
+            viewing.land = review::nearest_row(prepared, line);
+            cx.notify();
+            return Some((line, Some(lines)));
+        }
+        let index = self.current()?;
+        let path = self.files().get(index)?.path.clone();
+        let Some(Patch::Ready { prepared, .. }) = self.patches.get(&path) else {
+            return None;
+        };
+        let row = review::nearest_row(prepared, line)?;
+        let line = review::line(prepared, row)?.new?;
+        if let Some(at) = self.item_of(index, &path, row) {
+            self.list.scroll_to(ListOffset {
+                item_ix: at.saturating_sub(3),
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+        Some((line, None))
+    }
+
+    /// The file shown: its path in the worktree if it is the worktree's,
+    /// and its whole path.
+    fn shown_paths(&self) -> Option<(Option<String>, PathBuf)> {
+        let viewing = self.viewing.as_ref()?;
+        match &viewing.local {
+            Some(local) => Some((None, local.clone())),
+            None => {
+                let root = Path::new(&self.worktree.as_ref()?.path);
+                Some((Some(viewing.path.clone()), root.join(&viewing.path)))
+            }
+        }
+    }
+
+    fn picked(&mut self, pick: MenuPick, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_menu = false;
+        cx.notify();
+        let Some((inside, absolute)) = self.shown_paths() else {
+            return;
+        };
+        let copy = |text: String, cx: &mut Context<Self>| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        };
+        match pick {
+            MenuPick::CopyPath => {
+                let path = inside.unwrap_or_else(|| absolute.to_string_lossy().into_owned());
+                copy(path, cx)
+            }
+            MenuPick::CopyAbsolute => copy(absolute.to_string_lossy().into_owned(), cx),
+            MenuPick::GoToLine => self.open_find(Some(":"), window, cx),
+            MenuPick::Wrap => self.wrap = Some(!self.wrap_on),
+            MenuPick::OpenExternally => crate::chat::open_externally(&absolute, cx),
+            MenuPick::Reveal => crate::shell::reveal(&absolute, cx),
+        }
+    }
+
+    fn menu_items(&self) -> Vec<MenuItem<MenuPick>> {
+        let item = |label: &'static str, pick: Option<MenuPick>| MenuItem {
+            label: label.into(),
+            checked: false,
+            enabled: pick.is_some(),
+            action: pick,
+            detail: None,
+            heading: false,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            danger: false,
+            icon_image: false,
+        };
+        let separator = || item("", None);
+        let Some(viewing) = &self.viewing else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        if viewing.local.is_none() {
+            items.push(item("Copy path", Some(MenuPick::CopyPath)));
+            items.push(item("Copy absolute path", Some(MenuPick::CopyAbsolute)));
+        } else {
+            items.push(item("Copy path", Some(MenuPick::CopyAbsolute)));
+        }
+        items.push(separator());
+        items.push(MenuItem {
+            detail: Some(chasm_config::display_key("ctrl-g").into()),
+            ..item("Go to line…", Some(MenuPick::GoToLine))
+        });
+        items.push(MenuItem {
+            checked: self.wrap_on,
+            enabled: !self.split_on || viewing.tab == Tab::File,
+            ..item("Wrap long lines", Some(MenuPick::Wrap))
+        });
+        items.push(separator());
+        if viewing.external {
+            items.push(item(
+                "Open in the default app",
+                Some(MenuPick::OpenExternally),
+            ));
+        }
+        items.push(item(crate::open_in::REVEAL, Some(MenuPick::Reveal)));
+        items
+    }
+
+    /// The bar over a file: back and forward, its name and folder, what
+    /// the branch did to it, and what can be done with it; then the
+    /// panel's own maximise and close.
+    pub(super) fn file_bar(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(viewing) = &self.viewing else {
+            return div().into_any_element();
+        };
+        let narrow = self.narrow();
+        // A diff's switches leave the bar room for less beside them.
+        let tight = narrow || (viewing.tab == Tab::Diff && self.width < px(TIGHT));
+        let button = |id: &'static str, glyph: Icon, on: bool, enabled: bool| {
+            let color = match (on, enabled) {
+                (_, false) => style::alpha(style::muted(), 0.35),
+                (true, true) => style::accent(),
+                (false, true) => style::muted(),
+            };
+            div()
+                .id(id)
+                .flex_none()
+                .size(style::height::H26)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(style::radius::R6)
+                .when(on && enabled, |d| d.bg(style::alpha(style::accent(), 0.14)))
+                .when(enabled, |d| {
+                    d.cursor_pointer().hover(|d| d.bg(style::hover()))
+                })
+                .child(icon(glyph, style::icon::I13).text_color(color))
+        };
+        let step = |id: &'static str, forward: bool, this: &Self| {
+            let can = this.can_step(forward);
+            let to = match forward {
+                true => this.places.get(this.place + 1),
+                false => this.place.checked_sub(1).and_then(|i| this.places.get(i)),
+            };
+            let tip: SharedString = match to {
+                Some(Place::Changes) if forward => "Forward to the changes".into(),
+                Some(Place::Changes) => "Back to the changes".into(),
+                Some(Place::File { file, .. }) => {
+                    let path = match file {
+                        FileRef::Worktree(path) => path.clone(),
+                        FileRef::Local(path) => path.to_string_lossy().into_owned(),
+                    };
+                    let way = if forward { "Forward" } else { "Back" };
+                    format!("{way} to {}", basename(&path)).into()
+                }
+                None if forward => "Forward".into(),
+                None => "Back".into(),
+            };
+            let glyph = if forward {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronLeft
+            };
+            button(id, glyph, false, can)
+                .tooltip_beside(move |_, cx| {
+                    crate::tooltip::command(tip.clone(), Cmd::Navigate { forward }, cx)
+                })
+                .when(can, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.step(forward, cx);
+                    }))
+                })
+        };
+        let base = basename(&viewing.path).to_owned();
+        let dir = viewing.path[..viewing.path.len() - base.len()].to_owned();
+        let marked = (viewing.line)
+            .filter(|_| viewing.tab == Tab::File)
+            .map(|line| format!(":{line}"));
+        let name = div()
+            .flex()
+            .items_baseline()
+            .gap(style::space::S8)
+            .min_w_0()
+            .ml(style::space::S4)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .ty(style::ty::LABEL.code())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(style::strong())
+                    .child(SharedString::from(base))
+                    .children(marked.map(|line| {
+                        div()
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(style::accent())
+                            .child(line)
+                    })),
+            )
+            .when(!tight && !dir.is_empty(), |d| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .ty(style::ty::CAPTION.code())
+                        .text_color(style::faint())
+                        .child(SharedString::from(dir)),
+                )
+            });
+        let chip = |label: &'static str| {
+            div()
+                .flex_none()
+                .ml(style::space::S10)
+                .h(style::height::H20)
+                .px(style::space::S7)
+                .flex()
+                .items_center()
+                .rounded(style::radius::R5)
+                .border_1()
+                .border_color(style::border())
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child(label)
+        };
+        let seg = |id: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .h(style::height::H20)
+                .px(style::space::S8)
+                .flex()
+                .items_center()
+                .gap(style::space::S6)
+                .rounded(style::radius::R5)
+                .ty(style::ty::CAPTION)
+                .text_color(if on { style::text() } else { style::muted() })
+                .when(on, |d| d.bg(style::sel()))
+                .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(style::hover())))
+                .child(label)
+        };
+        let outside = viewing.local.is_some() && self.folder.is_none() && self.worktree.is_some();
+        let state = match &viewing.git {
+            _ if outside => Some(chip("Outside the worktree").into_any_element()),
+            Git::Unknown => None,
+            Git::Unchanged => Some(chip("Unchanged").into_any_element()),
+            Git::Changed(file) => Some(
+                div()
+                    .flex_none()
+                    .ml(style::space::S10)
+                    .flex()
+                    .p(style::space::S2)
+                    .gap(style::space::S2)
+                    .rounded(style::radius::R7)
+                    .bg(style::bg())
+                    .border_1()
+                    .border_color(style::border())
+                    .child(
+                        seg("changes-file-tab", "File", viewing.tab == Tab::File)
+                            .tooltip_beside(|_, cx| crate::tooltip::text("The whole file", cx))
+                            .on_click(cx.listener(|this, _, _, cx| this.show_tab(Tab::File, cx))),
+                    )
+                    .child(
+                        seg("changes-diff-tab", "Diff", viewing.tab == Tab::Diff)
+                            .children(file.lines.filter(|_| !narrow).map(counts))
+                            .tooltip_beside(|_, cx| {
+                                crate::tooltip::text("What the branch changed in it", cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.show_tab(Tab::Diff, cx))),
+                    )
+                    .into_any_element(),
+            ),
+        };
+        let diff_controls = (viewing.tab == Tab::Diff).then(|| {
+            let fits = self.split_fits(self.ch);
+            let split = control(
+                "changes-file-split",
+                Icon::SideBySide,
+                self.split_on,
+                fits,
+                match (fits, self.split_on) {
+                    (true, true) => "Show the diff stacked",
+                    (true, false) => "Show the diff side by side",
+                    (false, _) => "Side by side needs more room: maximise the panel",
+                },
+            )
+            .when(fits, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| {
+                    this.split = !this.split_on;
+                    cx.notify();
+                }))
+            });
+            let wrap_on = self.wrap_on;
+            let wrap = control(
+                "changes-file-wrap",
+                Icon::Wrap,
+                wrap_on,
+                !self.split_on,
+                match (self.split_on, wrap_on) {
+                    (true, _) => "Side by side always wraps long lines",
+                    (false, true) => "Scroll long lines",
+                    (false, false) => "Wrap long lines",
+                },
+            )
+            .when(!self.split_on, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    this.wrap = Some(!wrap_on);
+                    cx.notify();
+                }))
+            });
+            [split, wrap]
+        });
+        let find = button("changes-file-find", Icon::Search, self.find.is_some(), true)
+            .tooltip_beside(|_, cx| crate::tooltip::command("Find in the file", Cmd::Find, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.open_find(None, window, cx)));
+        let edit = div()
+            .id("changes-view-edit")
+            .flex_none()
+            .h(style::height::H24)
+            .px(style::space::S8)
+            .flex()
+            .items_center()
+            .gap(style::space::S4)
+            .rounded(style::radius::R6)
+            .ty(style::ty::LABEL)
+            .text_color(style::text2())
+            .cursor_pointer()
+            .hover(|d| d.bg(style::hover()).text_color(style::text()))
+            .tooltip_beside(|_, cx| {
+                crate::tooltip::command("Open in the editor at this line", Cmd::OpenInEditor, cx)
+            })
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Edit)))
+            .child(icon(Icon::Pencil, style::icon::I12).text_color(style::muted()))
+            .when(!tight, |d| d.child("Edit"));
+        let owner = (cx.entity_id(), "changes-file-menu");
+        let menu = self.file_menu.then(|| {
+            let this = cx.entity().downgrade();
+            let dismiss = this.clone();
+            deferred(
+                anchored()
+                    .anchor(gpui::Anchor::TopLeft)
+                    // Offset rather than spaced, so the box kept in the
+                    // window is the menu alone.
+                    .offset(gpui::point(
+                        px(0.),
+                        style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
+                    ))
+                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
+                    .child(
+                        div().id("changes-file-menu").child(
+                            menu_panel(
+                                &chasm_ui::theme::Palette::dark(),
+                                &self.menu_items(),
+                                move |pick: MenuPick, window, cx| {
+                                    this.update(cx, |this, cx| this.picked(pick, window, cx))
+                                        .ok();
+                                },
+                                move |_, cx| {
+                                    dismiss
+                                        .update(cx, |this, cx| {
+                                            this.file_menu = false;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                },
+                            )
+                            .owner(owner),
+                        ),
+                    ),
+            )
+            .with_priority(1)
+        });
+        let more = div()
+            .relative()
+            .flex_none()
+            .child(
+                button("changes-file-more", Icon::More, self.file_menu, true)
+                    .tooltip_beside(|_, cx| crate::tooltip::text("More", cx))
+                    .on_menu_click(owner, {
+                        let this = cx.entity().downgrade();
+                        move |_, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.file_menu = true;
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
+            )
+            .children(menu);
+        let max = self.maximised;
+        let maximise = button(
+            "changes-maximise",
+            if max { Icon::Restore } else { Icon::Maximise },
+            false,
+            true,
+        )
+        .tooltip_beside(move |_, cx| {
+            let label = if max {
+                "Back beside the chat"
+            } else {
+                "Maximise over the chat"
+            };
+            crate::tooltip::command(label, Cmd::MaximiseChanges, cx)
+        })
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChangesEvent::Maximise(!max))));
+        let close = button("changes-close", Icon::X, false, true)
+            .tooltip_beside(|_, cx| crate::tooltip::command("Close", Cmd::ToggleChanges, cx))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Close)));
+        div()
+            .id("changes-file-bar")
+            .flex_none()
+            .h(style::r(44.))
+            .flex()
+            .items_center()
+            .gap(style::space::S2)
+            .pl(style::space::S6)
+            .pr(style::space::S8)
+            .border_b_1()
+            .border_color(style::border())
+            .child(step("changes-back", false, self))
+            .child(step("changes-forward", true, self))
+            .child(name)
+            .children(state)
+            .child(div().flex_1())
+            .children(diff_controls.into_iter().flatten())
+            .child(find)
+            .child(edit)
+            .child(more)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h(style::r(16.))
+                    .mx(style::space::S4)
+                    .bg(style::border()),
+            )
+            .child(maximise)
+            .child(close)
+            .into_any_element()
+    }
+
+    /// The file shown whole: its lines, or why it has none to show.
+    pub(super) fn file_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(viewing) = &self.viewing else {
+            return div().into_any_element();
+        };
+        let path = viewing.path.clone();
+        let cut = viewing.cut.map(|size| {
+            div()
+                .flex_none()
+                .px(style::space::S12)
+                .py(style::space::S4)
+                .bg(style::panel2())
+                .border_b_1()
+                .border_color(style::border())
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(format!(
+                    "The file is {}: only its first {} are read and shown.",
+                    crate::fmt::bytes(size),
+                    crate::fmt::bytes(VIEW_BYTES),
+                ))
+        });
+        let body = match &viewing.patch {
+            None => message("Reading the file…"),
+            Some(Patch::Note(note)) => match viewing.local.clone() {
+                None => message(note),
+                // It may open in another app: one picked, never launched.
+                Some(local) => div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(style::space::S8)
+                    .child(message(note))
+                    .child(
+                        div()
+                            .id("changes-view-reveal-note")
+                            .px(style::space::S8)
+                            .py(style::space::S4)
+                            .rounded(style::radius::R4)
+                            .border_1()
+                            .border_color(style::border())
+                            .ty(style::ty::LABEL)
+                            .text_color(style::text())
+                            .cursor_pointer()
+                            .hover(|d| d.bg(style::hover()))
+                            .child(crate::open_in::REVEAL)
+                            .on_click(move |_, _, cx| crate::shell::reveal(&local, cx)),
+                    )
+                    .into_any_element(),
+            },
+            Some(Patch::Ready { widest, .. }) => {
+                let max_x = match self.wrap_on {
+                    true => px(0.),
+                    false => (self.ch * *widest as f32 - px(120.)).max(px(0.)),
+                };
+                self.scroll_x = self.scroll_x.min(max_x);
+                let path = path.clone();
+                div()
+                    .id("changes-view")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        if delta.x.abs() > delta.y.abs() {
+                            this.scroll_x = (this.scroll_x - delta.x).clamp(px(0.), max_x);
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        selectable::area(&viewing.selection, cx).size_full().child(
+                            list(
+                                viewing.list.clone(),
+                                cx.processor(move |this, ix: usize, _, cx| {
+                                    this.code_row(None, &path, ix, None, cx)
+                                }),
+                            )
+                            .size_full()
+                            .pt(style::space::S4)
+                            .pb(style::space::S8),
+                        ),
+                    )
+                    .child(chasm_ui::scroll_edges::scroll_edges(&viewing.list))
+                    .into_any_element()
+            }
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .children(cut)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+/// Reads a file's lines, off the main thread.
+type Reader = Arc<dyn Fn() -> Result<Text, &'static str> + Send + Sync>;

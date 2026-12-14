@@ -14,8 +14,19 @@ pub const ALERT_IMPORTANT_ICON: &str = "icons/alert-important.svg";
 pub const ALERT_WARNING_ICON: &str = "icons/alert-warning.svg";
 pub const ALERT_CAUTION_ICON: &str = "icons/alert-caution.svg";
 
+/// The find bar's glyphs.
+pub const SEARCH_ICON: &str = "icons/search.svg";
+pub const CHEVRON_DOWN_ICON: &str = "icons/chevron-down.svg";
+pub const X_ICON: &str = "icons/x.svg";
+
 const ASSETS: &[(&str, &[u8])] = &[
     (CHECK_ICON, include_bytes!("../assets/icons/check.svg")),
+    (SEARCH_ICON, include_bytes!("../assets/icons/search.svg")),
+    (
+        CHEVRON_DOWN_ICON,
+        include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (X_ICON, include_bytes!("../assets/icons/x.svg")),
     (
         ALERT_NOTE_ICON,
         include_bytes!("../assets/icons/alert-note.svg"),
