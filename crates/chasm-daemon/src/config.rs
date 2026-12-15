@@ -137,6 +137,9 @@ impl Settings {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             editor: current.config.editor.clone(),
+            theme: current.config.ui.theme,
+            light_theme: current.config.ui.light_theme,
+            dark_theme: current.config.ui.dark_theme,
             text_size: current.config.ui.text_size,
             cursor_blink: current.config.terminal.cursor_blink,
             option_as_meta: current.config.terminal.option_as_meta,

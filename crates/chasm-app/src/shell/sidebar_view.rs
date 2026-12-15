@@ -920,6 +920,9 @@ pub(super) mod tests {
                 config: Some(Box::new(AppConfig {
                     path: "/c.yaml".into(),
                     editor: Default::default(),
+                    theme: Default::default(),
+                    light_theme: chasm_config::Ui::DEFAULT_LIGHT_THEME,
+                    dark_theme: chasm_config::Ui::DEFAULT_DARK_THEME,
                     text_size,
                     cursor_blink: false,
                     option_as_meta: false,
@@ -1022,6 +1025,9 @@ pub(super) mod tests {
                 config: Some(Box::new(AppConfig {
                     path: "/c.yaml".into(),
                     editor: Default::default(),
+                    theme: Default::default(),
+                    light_theme: chasm_config::Ui::DEFAULT_LIGHT_THEME,
+                    dark_theme: chasm_config::Ui::DEFAULT_DARK_THEME,
                     text_size: 14,
                     cursor_blink: false,
                     option_as_meta: false,

@@ -1948,3 +1948,332 @@ fn scripts_bind_only_personal_names_without_arguments() {
     assert!(!cfg.keys.prefix.contains_key("b"));
     assert!(!cfg.keys.direct.contains_key("cmd-y"));
 }
+
+#[test]
+fn theme_types_parse_format_and_resolve() {
+    let expected = [
+        (ThemeId::Default, "default", "Default Dark", true, true),
+        (
+            ThemeId::CatppuccinLatte,
+            "catppuccin-latte",
+            "Catppuccin Latte",
+            false,
+            false,
+        ),
+        (
+            ThemeId::CatppuccinFrappe,
+            "catppuccin-frappe",
+            "Catppuccin Frappé",
+            true,
+            false,
+        ),
+        (
+            ThemeId::CatppuccinMacchiato,
+            "catppuccin-macchiato",
+            "Catppuccin Macchiato",
+            true,
+            false,
+        ),
+        (
+            ThemeId::CatppuccinMocha,
+            "catppuccin-mocha",
+            "Catppuccin Mocha",
+            true,
+            false,
+        ),
+    ];
+    assert_eq!(ThemeId::ALL.len(), expected.len());
+    for (id, slug, label, dark, is_default) in expected {
+        assert!(ThemeId::ALL.contains(&id));
+        assert_eq!(id.as_str(), slug);
+        assert_eq!(id.to_string(), slug);
+        assert_eq!(id.label(), label);
+        assert_eq!(id.is_dark(), dark);
+        assert_eq!(id.is_default(), is_default);
+        assert_eq!(ThemeId::parse(slug), Some(id));
+
+        let setting = ThemeSetting::Fixed(id);
+        assert_eq!(setting.as_str(), slug);
+        assert_eq!(setting.to_string(), slug);
+        assert_eq!(setting.label(), label);
+        assert_eq!(setting.is_default(), is_default);
+        assert_eq!(ThemeSetting::parse(slug), Some(setting));
+        assert_eq!(
+            setting.resolve(false, ThemeId::CatppuccinLatte, ThemeId::CatppuccinMocha),
+            id
+        );
+        assert_eq!(
+            setting.resolve(true, ThemeId::CatppuccinLatte, ThemeId::CatppuccinMocha),
+            id
+        );
+    }
+
+    assert_eq!(ThemeId::default(), ThemeId::Default);
+    assert_eq!(
+        ThemeSetting::default(),
+        ThemeSetting::Fixed(ThemeId::Default)
+    );
+    assert_eq!(
+        ThemeSetting::ALL,
+        &[
+            ThemeSetting::Fixed(ThemeId::Default),
+            ThemeSetting::System,
+            ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+            ThemeSetting::Fixed(ThemeId::CatppuccinFrappe),
+            ThemeSetting::Fixed(ThemeId::CatppuccinMacchiato),
+            ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
+        ]
+    );
+    assert_eq!(ThemeSetting::System.as_str(), "system");
+    assert_eq!(ThemeSetting::System.to_string(), "system");
+    assert_eq!(ThemeSetting::System.label(), "Follow system");
+    assert!(!ThemeSetting::System.is_default());
+    assert_eq!(ThemeSetting::parse("system"), Some(ThemeSetting::System));
+    assert_eq!(
+        ThemeSetting::System.resolve(false, ThemeId::CatppuccinLatte, ThemeId::CatppuccinMocha),
+        ThemeId::CatppuccinLatte
+    );
+    assert_eq!(
+        ThemeSetting::System.resolve(true, ThemeId::CatppuccinLatte, ThemeId::CatppuccinMocha),
+        ThemeId::CatppuccinMocha
+    );
+
+    for bad in ["", "unknown", "Default", "catppuccin-frappé", "mocha"] {
+        assert_eq!(ThemeId::parse(bad), None, "{bad}");
+        assert_eq!(ThemeSetting::parse(bad), None, "{bad}");
+    }
+    assert_eq!(ThemeId::parse("system"), None);
+}
+
+#[test]
+fn theme_keys_parse_override_and_diagnose() {
+    // Defaults
+    let defaults = config("");
+    assert_eq!(defaults.ui.theme, ThemeSetting::Fixed(ThemeId::Default));
+    assert_eq!(defaults.ui.light_theme, ThemeId::CatppuccinLatte);
+    assert_eq!(defaults.ui.dark_theme, ThemeId::Default);
+
+    // All valid slugs for ui.theme
+    for (slug, expected) in [
+        ("default", ThemeSetting::Fixed(ThemeId::Default)),
+        ("system", ThemeSetting::System),
+        (
+            "catppuccin-latte",
+            ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+        ),
+        (
+            "catppuccin-frappe",
+            ThemeSetting::Fixed(ThemeId::CatppuccinFrappe),
+        ),
+        (
+            "catppuccin-macchiato",
+            ThemeSetting::Fixed(ThemeId::CatppuccinMacchiato),
+        ),
+        (
+            "catppuccin-mocha",
+            ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
+        ),
+    ] {
+        let parsed = parse(&format!("ui:\n  theme: {slug}\n"));
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{slug}: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(parsed.config.unwrap().ui.theme, expected, "{slug}");
+    }
+
+    // All valid built-in slugs for ui.light_theme and ui.dark_theme
+    for &id in ThemeId::ALL {
+        let slug = id.as_str();
+        let parsed = parse(&format!(
+            "ui:\n  light_theme: {slug}\n  dark_theme: {slug}\n"
+        ));
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{slug}: {:?}",
+            parsed.diagnostics
+        );
+        let cfg = parsed.config.unwrap();
+        assert_eq!(cfg.ui.light_theme, id, "{slug}");
+        assert_eq!(cfg.ui.dark_theme, id, "{slug}");
+    }
+
+    // Reject "system" for light_theme/dark_theme and unknown names, keeping other valid keys
+    let parsed = parse(
+        "ui:\n  theme: system\n  light_theme: system\n  dark_theme: unknown\n  text_size: 16\n",
+    );
+    let cfg = parsed.config.as_ref().unwrap();
+    assert_eq!(cfg.ui.theme, ThemeSetting::System);
+    assert_eq!(cfg.ui.light_theme, ThemeId::CatppuccinLatte);
+    assert_eq!(cfg.ui.dark_theme, ThemeId::Default);
+    assert_eq!(cfg.ui.text_size, 16);
+    assert_eq!(parsed.source("ui.theme"), Source::File);
+    assert_eq!(parsed.source("ui.light_theme"), Source::Default);
+    assert_eq!(parsed.source("ui.dark_theme"), Source::Default);
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:3: ui.light_theme: expected a built-in theme (default, catppuccin-latte, catppuccin-frappe, catppuccin-macchiato or catppuccin-mocha), not \"system\"",
+            "config.yaml:4: ui.dark_theme: expected default, catppuccin-latte, catppuccin-frappe, catppuccin-macchiato or catppuccin-mocha, not \"unknown\"",
+        ]
+    );
+
+    let bad_theme = parse("ui:\n  theme: solarized\n  dark_theme: system\n");
+    assert_eq!(
+        rendered(&bad_theme),
+        [
+            "config.yaml:2: ui.theme: expected default, system, catppuccin-latte, catppuccin-frappe, catppuccin-macchiato or catppuccin-mocha, not \"solarized\"",
+            "config.yaml:3: ui.dark_theme: expected a built-in theme (default, catppuccin-latte, catppuccin-frappe, catppuccin-macchiato or catppuccin-mocha), not \"system\"",
+        ]
+    );
+
+    // Non-scalar values are diagnosed cleanly
+    let non_scalar = parse("ui:\n  theme: [default]\n  light_theme: { a: b }\n");
+    assert_eq!(non_scalar.diagnostics.len(), 2);
+    assert!(rendered(&non_scalar)[0].contains("not a list"));
+    assert!(rendered(&non_scalar)[1].contains("not a mapping"));
+
+    // Channel override precedence (and invalid channel value falls back to file value)
+    let overridden = parse(
+        "ui:\n  theme: catppuccin-mocha\n  light_theme: catppuccin-latte\n  dark_theme: catppuccin-frappe\n\
+         channels:\n  dev-x:\n    ui:\n      theme: system\n      light_theme: default\n      dark_theme: catppuccin-macchiato\n",
+    );
+    assert!(
+        overridden.diagnostics.is_empty(),
+        "{:?}",
+        overridden.diagnostics
+    );
+    let cfg = overridden.config.as_ref().unwrap();
+    assert_eq!(cfg.ui.theme, ThemeSetting::System);
+    assert_eq!(cfg.ui.light_theme, ThemeId::Default);
+    assert_eq!(cfg.ui.dark_theme, ThemeId::CatppuccinMacchiato);
+    assert_eq!(overridden.source("ui.theme"), Source::Channel);
+    assert_eq!(overridden.source("ui.light_theme"), Source::Channel);
+    assert_eq!(overridden.source("ui.dark_theme"), Source::Channel);
+
+    let bad_channel = parse(
+        "ui:\n  dark_theme: catppuccin-mocha\n\
+         channels:\n  dev-x:\n    ui:\n      dark_theme: system\n",
+    );
+    assert_eq!(bad_channel.diagnostics.len(), 1);
+    assert_eq!(
+        bad_channel.diagnostics[0].key.as_deref(),
+        Some("channels.dev-x.ui.dark_theme")
+    );
+    assert_eq!(
+        bad_channel.config.as_ref().unwrap().ui.dark_theme,
+        ThemeId::CatppuccinMocha
+    );
+    assert_eq!(bad_channel.source("ui.dark_theme"), Source::File);
+}
+
+#[test]
+fn theme_keys_show_settings_and_with_setting_round_trip() {
+    let home = Path::new(HOME);
+    let defaults = Parsed::defaults();
+    let default_cfg = defaults.config.as_ref().unwrap();
+
+    let shown = show(default_cfg, &defaults);
+    let shown_row = |key: &str| shown.iter().find(|r| r.key == key).unwrap();
+    assert_eq!(
+        (
+            shown_row("ui.theme").value.as_str(),
+            shown_row("ui.theme").source
+        ),
+        ("default", Source::Default)
+    );
+    assert_eq!(
+        (
+            shown_row("ui.light_theme").value.as_str(),
+            shown_row("ui.light_theme").source
+        ),
+        ("catppuccin-latte", Source::Default)
+    );
+    assert_eq!(
+        (
+            shown_row("ui.dark_theme").value.as_str(),
+            shown_row("ui.dark_theme").source
+        ),
+        ("default", Source::Default)
+    );
+
+    let rows = settings(default_cfg, &defaults);
+    for (key, value) in [
+        ("ui.theme", "default"),
+        ("ui.light_theme", "catppuccin-latte"),
+        ("ui.dark_theme", "default"),
+    ] {
+        let row = rows.iter().find(|r| r.key == key).unwrap();
+        assert_eq!(row.value, value, "{key}");
+        assert!(!row.unset, "{key}");
+        assert_eq!(row.source, Source::Default, "{key}");
+        assert_eq!(row.line, None, "{key}");
+        assert_eq!(row.lock, None, "{key}");
+    }
+
+    // with_setting edits and resets for all three keys
+    let mut text = "# top\nui:\n  text_size: 14 # keep\n".to_owned();
+    text = with_setting(&text, "stable", home, "ui.theme", Some("system")).unwrap();
+    text = with_setting(
+        &text,
+        "stable",
+        home,
+        "ui.light_theme",
+        Some("catppuccin-latte"),
+    )
+    .unwrap();
+    text = with_setting(
+        &text,
+        "stable",
+        home,
+        "ui.dark_theme",
+        Some("catppuccin-mocha"),
+    )
+    .unwrap();
+    assert_eq!(
+        text,
+        "# top\nui:\n  text_size: 14 # keep\n  theme: system\n  light_theme: catppuccin-latte\n  dark_theme: catppuccin-mocha\n"
+    );
+
+    let parsed = super::parse(&text, "stable", home);
+    let rows = settings(parsed.config.as_ref().unwrap(), &parsed);
+    let row = |key: &str| rows.iter().find(|r| r.key == key).unwrap();
+    assert_eq!(
+        (
+            row("ui.theme").value.as_str(),
+            row("ui.theme").source,
+            row("ui.theme").line
+        ),
+        ("system", Source::File, Some(4))
+    );
+    assert_eq!(
+        (
+            row("ui.light_theme").value.as_str(),
+            row("ui.light_theme").source,
+            row("ui.light_theme").line
+        ),
+        ("catppuccin-latte", Source::File, Some(5))
+    );
+    assert_eq!(
+        (
+            row("ui.dark_theme").value.as_str(),
+            row("ui.dark_theme").source,
+            row("ui.dark_theme").line
+        ),
+        ("catppuccin-mocha", Source::File, Some(6))
+    );
+
+    // Update in place, then reject invalid values
+    text = with_setting(&text, "stable", home, "ui.theme", Some("catppuccin-frappe")).unwrap();
+    assert!(text.contains("  theme: catppuccin-frappe\n"));
+    assert!(with_setting(&text, "stable", home, "ui.light_theme", Some("system")).is_err());
+    assert!(with_setting(&text, "stable", home, "ui.dark_theme", Some("system")).is_err());
+    assert!(with_setting(&text, "stable", home, "ui.theme", Some("bogus")).is_err());
+
+    // Reset all three keys
+    text = with_setting(&text, "stable", home, "ui.theme", None).unwrap();
+    text = with_setting(&text, "stable", home, "ui.light_theme", None).unwrap();
+    text = with_setting(&text, "stable", home, "ui.dark_theme", None).unwrap();
+    assert_eq!(text, "# top\nui:\n  text_size: 14 # keep\n");
+}

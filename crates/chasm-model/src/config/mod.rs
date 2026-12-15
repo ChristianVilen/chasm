@@ -13,6 +13,156 @@ pub use popups::{Dim, Dims, Dir, POPUP_SHELL_PRESET, Paste, Popup, SizeSpec};
 /// Default value of `ui.inactive_pane_opacity`.
 pub const DEFAULT_INACTIVE_PANE_OPACITY: f32 = 0.62;
 
+/// Default value of `ui.light_theme`.
+pub const DEFAULT_LIGHT_THEME: ThemeId = ThemeId::CatppuccinLatte;
+
+/// Default value of `ui.dark_theme`.
+pub const DEFAULT_DARK_THEME: ThemeId = ThemeId::Default;
+
+/// A built-in colour theme for the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThemeId {
+    /// `default`: chasm's built-in dark theme.
+    #[default]
+    Default,
+    /// `catppuccin-latte`: Catppuccin Latte (light).
+    CatppuccinLatte,
+    /// `catppuccin-frappe`: Catppuccin Frappé (dark).
+    CatppuccinFrappe,
+    /// `catppuccin-macchiato`: Catppuccin Macchiato (dark).
+    CatppuccinMacchiato,
+    /// `catppuccin-mocha`: Catppuccin Mocha (dark).
+    CatppuccinMocha,
+}
+
+impl ThemeId {
+    /// All built-in themes in display order.
+    pub const ALL: &[ThemeId] = &[
+        Self::Default,
+        Self::CatppuccinLatte,
+        Self::CatppuccinFrappe,
+        Self::CatppuccinMacchiato,
+        Self::CatppuccinMocha,
+    ];
+
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::CatppuccinLatte => "catppuccin-latte",
+            Self::CatppuccinFrappe => "catppuccin-frappe",
+            Self::CatppuccinMacchiato => "catppuccin-macchiato",
+            Self::CatppuccinMocha => "catppuccin-mocha",
+        }
+    }
+
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Default => "Default Dark",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::CatppuccinFrappe => "Catppuccin Frappé",
+            Self::CatppuccinMacchiato => "Catppuccin Macchiato",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+        }
+    }
+
+    pub const fn is_dark(self) -> bool {
+        match self {
+            Self::CatppuccinLatte => false,
+            Self::Default
+            | Self::CatppuccinFrappe
+            | Self::CatppuccinMacchiato
+            | Self::CatppuccinMocha => true,
+        }
+    }
+
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Default)
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|id| id.as_str() == s)
+    }
+}
+
+impl std::fmt::Display for ThemeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The values of `ui.theme`: a fixed built-in theme, or `system` to follow
+/// the OS appearance using `ui.light_theme` and `ui.dark_theme`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThemeSetting {
+    /// A fixed built-in theme.
+    Fixed(ThemeId),
+    /// `system`: follow the OS light/dark appearance.
+    System,
+}
+
+impl Default for ThemeSetting {
+    fn default() -> Self {
+        Self::Fixed(ThemeId::Default)
+    }
+}
+
+impl ThemeSetting {
+    /// All `ui.theme` options in display order.
+    pub const ALL: &[ThemeSetting] = &[
+        Self::Fixed(ThemeId::Default),
+        Self::System,
+        Self::Fixed(ThemeId::CatppuccinLatte),
+        Self::Fixed(ThemeId::CatppuccinFrappe),
+        Self::Fixed(ThemeId::CatppuccinMacchiato),
+        Self::Fixed(ThemeId::CatppuccinMocha),
+    ];
+
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Fixed(id) => id.as_str(),
+            Self::System => "system",
+        }
+    }
+
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Fixed(id) => id.label(),
+            Self::System => "Follow system",
+        }
+    }
+
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Fixed(ThemeId::Default))
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "system" => Some(Self::System),
+            other => ThemeId::parse(other).map(Self::Fixed),
+        }
+    }
+
+    /// Resolves the active built-in theme for the current OS appearance.
+    pub const fn resolve(self, system_dark: bool, light: ThemeId, dark: ThemeId) -> ThemeId {
+        match self {
+            Self::Fixed(id) => id,
+            Self::System => {
+                if system_dark {
+                    dark
+                } else {
+                    light
+                }
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for ThemeSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A personal command invoked from the palette or a key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Script {

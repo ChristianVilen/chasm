@@ -145,6 +145,26 @@ pub struct AppConfig {
     /// `editor`, what opens a worktree or a file and where it runs.
     #[serde(default, skip_serializing_if = "is_default_editor")]
     pub editor: chasm_model::config::Editor,
+    /// `ui.theme`, the app's colour theme or `system` to follow the OS.
+    #[serde(
+        default,
+        skip_serializing_if = "chasm_model::config::ThemeSetting::is_default"
+    )]
+    pub theme: chasm_model::config::ThemeSetting,
+    /// `ui.light_theme`, the built-in theme used when `ui.theme` is `system`
+    /// and the OS appearance is light.
+    #[serde(
+        default = "default_light_theme",
+        skip_serializing_if = "is_default_light_theme"
+    )]
+    pub light_theme: chasm_model::config::ThemeId,
+    /// `ui.dark_theme`, the built-in theme used when `ui.theme` is `system`
+    /// and the OS appearance is dark.
+    #[serde(
+        default = "default_dark_theme",
+        skip_serializing_if = "is_default_dark_theme"
+    )]
+    pub dark_theme: chasm_model::config::ThemeId,
     /// `ui.text_size`, the app's text size before ⌘= and ⌘- change it.
     pub text_size: u8,
     /// `terminal.cursor_blink`, whether a focused terminal's cursor blinks
@@ -337,6 +357,22 @@ pub struct PageCursor {
 // Its opacity is a number chasmd checked, and JSON has no NaN.
 impl Eq for AppConfig {}
 
+fn default_light_theme() -> chasm_model::config::ThemeId {
+    chasm_model::config::DEFAULT_LIGHT_THEME
+}
+
+fn is_default_light_theme(theme: &chasm_model::config::ThemeId) -> bool {
+    *theme == default_light_theme()
+}
+
+fn default_dark_theme() -> chasm_model::config::ThemeId {
+    chasm_model::config::DEFAULT_DARK_THEME
+}
+
+fn is_default_dark_theme(theme: &chasm_model::config::ThemeId) -> bool {
+    *theme == default_dark_theme()
+}
+
 fn inactive_pane_opacity() -> f32 {
     chasm_model::config::DEFAULT_INACTIVE_PANE_OPACITY
 }
@@ -355,4 +391,77 @@ fn is_yes(b: &bool) -> bool {
 
 fn is_default_editor(editor: &chasm_model::config::Editor) -> bool {
     *editor == chasm_model::config::Editor::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::config::{ThemeId, ThemeSetting};
+
+    use super::*;
+
+    fn sample_app_config() -> AppConfig {
+        AppConfig {
+            path: "/c.yaml".into(),
+            editor: Default::default(),
+            theme: ThemeSetting::default(),
+            light_theme: chasm_model::config::DEFAULT_LIGHT_THEME,
+            dark_theme: chasm_model::config::DEFAULT_DARK_THEME,
+            text_size: 14,
+            cursor_blink: false,
+            option_as_meta: false,
+            copy_on_select: true,
+            padding_color: Default::default(),
+            usage_meters: Default::default(),
+            inactive_pane_opacity: chasm_model::config::DEFAULT_INACTIVE_PANE_OPACITY,
+            terminal_font: Default::default(),
+            interaction: Default::default(),
+            idle_stop_secs: None,
+            outside_processes: Default::default(),
+            notification_sounds: Default::default(),
+            default_modes: Default::default(),
+            hide_older_codex_models: false,
+            diagnostics: Vec::new(),
+            settings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn app_config_theme_fields_omit_defaults_and_round_trip() {
+        let default = sample_app_config();
+        let value = serde_json::to_value(&default).unwrap();
+        let obj = value.as_object().unwrap();
+        assert!(!obj.contains_key("theme"), "{value}");
+        assert!(!obj.contains_key("light_theme"), "{value}");
+        assert!(!obj.contains_key("dark_theme"), "{value}");
+
+        // Backward-compatible deserialization when all theme fields are omitted.
+        let decoded: AppConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, default);
+        assert_eq!(decoded.theme, ThemeSetting::Fixed(ThemeId::Default));
+        assert_eq!(decoded.light_theme, ThemeId::CatppuccinLatte);
+        assert_eq!(decoded.dark_theme, ThemeId::Default);
+
+        // Non-default values serialize and round-trip cleanly.
+        let custom = AppConfig {
+            theme: ThemeSetting::System,
+            light_theme: ThemeId::Default,
+            dark_theme: ThemeId::CatppuccinMocha,
+            ..sample_app_config()
+        };
+        let value = serde_json::to_value(&custom).unwrap();
+        let obj = value.as_object().unwrap();
+        assert!(obj.contains_key("theme"), "{value}");
+        assert!(obj.contains_key("light_theme"), "{value}");
+        assert!(obj.contains_key("dark_theme"), "{value}");
+        let decoded: AppConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, custom);
+
+        let fixed = AppConfig {
+            theme: ThemeSetting::Fixed(ThemeId::CatppuccinFrappe),
+            ..sample_app_config()
+        };
+        let encoded = serde_json::to_string(&fixed).unwrap();
+        let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, fixed);
+    }
 }

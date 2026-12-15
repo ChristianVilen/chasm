@@ -70,7 +70,8 @@ pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile
 use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
     Diagnostic, Lock, NotificationSound, NotificationSounds, OutsideProcesses, PaddingColor,
-    PopupScope, Script, Setting, Severity, Source, TerminalFont, UsageMeters,
+    PopupScope, Script, Setting, Severity, Source, TerminalFont, ThemeId, ThemeSetting,
+    UsageMeters,
 };
 
 /// Names the config file instead of the default location.
@@ -217,6 +218,16 @@ impl Worktree {
 /// `ui`: the app's look.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ui {
+    /// `ui.theme`: the app's colour theme: a built-in theme name, or `system`
+    /// to follow the OS appearance using `ui.light_theme` and `ui.dark_theme`.
+    /// Default `default`.
+    pub theme: ThemeSetting,
+    /// `ui.light_theme`: the built-in theme used when `ui.theme` is `system`
+    /// and the OS appearance is light. Default `catppuccin-latte`.
+    pub light_theme: ThemeId,
+    /// `ui.dark_theme`: the built-in theme used when `ui.theme` is `system`
+    /// and the OS appearance is dark. Default `default`.
+    pub dark_theme: ThemeId,
     /// `ui.text_size`: the size in pixels of the app's body text, from
     /// [`Ui::MIN_TEXT_SIZE`] to [`Ui::MAX_TEXT_SIZE`]; the rest of its
     /// text, and the rows and icons around it, scale with it; terminals
@@ -512,6 +523,8 @@ impl History {
 }
 
 impl Ui {
+    pub const DEFAULT_LIGHT_THEME: ThemeId = chasm_model::config::DEFAULT_LIGHT_THEME;
+    pub const DEFAULT_DARK_THEME: ThemeId = chasm_model::config::DEFAULT_DARK_THEME;
     pub const DEFAULT_TEXT_SIZE: u8 = 14;
     pub const MIN_TEXT_SIZE: u8 = 11;
     pub const MAX_TEXT_SIZE: u8 = 22;
@@ -547,6 +560,9 @@ impl Default for Config {
                 remove_on_merge: Vec::new(),
             },
             ui: Ui {
+                theme: ThemeSetting::default(),
+                light_theme: Ui::DEFAULT_LIGHT_THEME,
+                dark_theme: Ui::DEFAULT_DARK_THEME,
                 text_size: Ui::DEFAULT_TEXT_SIZE,
                 usage_meters: UsageMeters::default(),
                 inactive_pane_opacity: Ui::DEFAULT_INACTIVE_PANE_OPACITY,
@@ -1003,6 +1019,33 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(format!("[{}]", c.worktree.remove_on_merge.join(", "))),
+        default: "",
+    },
+    Key {
+        path: "ui.theme",
+        set: |c, n, _| {
+            c.ui.theme = theme_setting(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.theme.as_str().to_owned()),
+        default: "",
+    },
+    Key {
+        path: "ui.light_theme",
+        set: |c, n, _| {
+            c.ui.light_theme = theme_id(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.light_theme.as_str().to_owned()),
+        default: "",
+    },
+    Key {
+        path: "ui.dark_theme",
+        set: |c, n, _| {
+            c.ui.dark_theme = theme_id(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.dark_theme.as_str().to_owned()),
         default: "",
     },
     Key {
@@ -1528,6 +1571,48 @@ fn number(node: &Node, expected: &str, min: f32, max: f32) -> Result<f32, String
         .ok()
         .filter(|n| (min..=max).contains(n))
         .ok_or_else(|| format!("expected {expected} from {min} to {max}, not {text:?}"))
+}
+
+fn join_or(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        Some((only, _)) => (*only).to_owned(),
+        None => String::new(),
+    }
+}
+
+fn theme_setting(node: &Node) -> Result<ThemeSetting, String> {
+    let expected = || {
+        let names: Vec<_> = ThemeSetting::ALL.iter().map(ThemeSetting::as_str).collect();
+        join_or(&names)
+    };
+    let text = match &node.kind {
+        Kind::Scalar { text, .. } => text.as_str(),
+        _ => return Err(format!("expected {}, not {}", expected(), node.kind_name())),
+    };
+    ThemeSetting::parse(text.trim()).ok_or_else(|| format!("expected {}, not {text:?}", expected()))
+}
+
+fn theme_id(node: &Node) -> Result<ThemeId, String> {
+    let expected = || {
+        let names: Vec<_> = ThemeId::ALL.iter().map(ThemeId::as_str).collect();
+        join_or(&names)
+    };
+    let text = match &node.kind {
+        Kind::Scalar { text, .. } => text.as_str(),
+        _ => return Err(format!("expected {}, not {}", expected(), node.kind_name())),
+    };
+    let trimmed = text.trim();
+    if let Some(theme) = ThemeId::parse(trimmed) {
+        return Ok(theme);
+    }
+    if trimmed == ThemeSetting::System.as_str() {
+        return Err(format!(
+            "expected a built-in theme ({}), not {text:?}",
+            expected()
+        ));
+    }
+    Err(format!("expected {}, not {text:?}", expected()))
 }
 
 fn text_size(node: &Node) -> Result<u8, String> {
