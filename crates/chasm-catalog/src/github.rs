@@ -622,28 +622,67 @@ impl fmt::Display for GhError {
 /// and `None` when GitHub's answer for it is incomplete.
 pub type Answers = Vec<Option<Option<PullRequest>>>;
 
+/// Hosts whose GitHub rejected the card's fields in [`query`], such as an
+/// older GitHub Enterprise Server: their pull requests are read with the
+/// summary's fields alone.
+#[derive(Clone, Debug, Default)]
+pub struct SummaryHosts(BTreeSet<String>);
+
+impl SummaryHosts {
+    pub fn contains(&self, host: &str) -> bool {
+        self.0.contains(&host.to_ascii_lowercase())
+    }
+}
+
 /// Looks up `lookups`, all on one host, with one `gh api graphql` run,
-/// which gets SIGTERM after `timeout`.
+/// which gets SIGTERM after `timeout`. A host that rejects the card's
+/// fields is asked again without them, and from then on, through
+/// `summary_hosts`.
 pub fn pull_requests(
     tools: &Tools,
     gh: &Path,
+    summary_hosts: &mut SummaryHosts,
     lookups: &[Lookup],
     timeout: Duration,
 ) -> Result<Answers, GhError> {
     if lookups.is_empty() {
         return Ok(Vec::new());
     }
-    let (query, vars) = query(lookups);
-    let out = graphql(tools, gh, &lookups[0].head.host, &query, &vars, timeout)?;
-    // A partial answer exits 1 too: what came back still counts.
-    let parsed = parse(&out.stdout, lookups);
-    if out.status.success() {
-        return parsed;
+    let host = &lookups[0].head.host;
+    let mut card = !summary_hosts.contains(host);
+    loop {
+        let (query, vars) = query(lookups, card);
+        let out = graphql(tools, gh, host, &query, &vars, timeout)?;
+        if card && !out.status.success() && rejects_fields(&out.stdout) {
+            summary_hosts.0.insert(host.to_ascii_lowercase());
+            card = false;
+            continue;
+        }
+        // A partial answer exits 1 too: what came back still counts.
+        let parsed = parse(&out.stdout, lookups);
+        if out.status.success() {
+            return parsed;
+        }
+        return match parsed {
+            Ok(answers) if answers.iter().any(Option::is_some) => Ok(answers),
+            _ => Err(out.error()),
+        };
     }
-    match parsed {
-        Ok(answers) if answers.iter().any(Option::is_some) => Ok(answers),
-        _ => Err(out.error()),
-    }
+}
+
+/// Whether GitHub refused a query for naming a field, argument or type its
+/// schema lacks.
+fn rejects_fields(stdout: &[u8]) -> bool {
+    let Ok(response) = serde_json::from_slice::<Response>(stdout) else {
+        return false;
+    };
+    response.data.is_none()
+        && response.errors.iter().any(|e| {
+            matches!(
+                e.extensions.as_ref().and_then(|x| x.code.as_deref()),
+                Some("undefinedField" | "argumentNotAccepted" | "undefinedType")
+            )
+        })
 }
 
 /// What a `gh` run printed, and how it exited.
@@ -716,8 +755,9 @@ pub(crate) fn graphql(
 
 /// The GraphQL document and its variables: per base repository `rI`, one
 /// `pullRequests` connection `bJ` per lookup `J` into it. Names and
-/// branches go only in variables.
-pub fn query(lookups: &[Lookup]) -> (String, Vec<(String, String)>) {
+/// branches go only in variables. Without `card`, it asks only for the
+/// fields of the badge's summary, which any GitHub has.
+pub fn query(lookups: &[Lookup], card: bool) -> (String, Vec<(String, String)>) {
     let mut bases: Vec<&Repo> = Vec::new();
     for base in lookups.iter().flat_map(|l| &l.bases) {
         if !bases.contains(&base) {
@@ -746,16 +786,25 @@ pub fn query(lookups: &[Lookup]) -> (String, Vec<(String, String)>) {
         }
         body.push('}');
     }
+    let summary = "number url state isDraft createdAt reviewDecision headRefOid \
+                   baseRefName headRepository{nameWithOwner} \
+                   baseRepository{nameWithOwner}";
+    let fragment = if card {
+        format!(
+            "{summary} title updatedAt mergeable headRefName statusCheckRollup{{state \
+             contexts(first:{CHECKS_READ}){{checkRunCountsByState{{state count}} \
+             statusContextCountsByState{{state count}} nodes{{__typename \
+             ...on CheckRun{{name status conclusion detailsUrl}} \
+             ...on StatusContext{{context state targetUrl}}}}}}}} \
+             latestOpinionatedReviews(first:{REVIEWERS_READ},writersOnly:true){{nodes{{state \
+             author{{login}}}}}} reviewRequests(first:{REVIEWERS_READ}){{nodes{{requestedReviewer{{\
+             ...on User{{login}} ...on Team{{name}} ...on Mannequin{{login}}}}}}}}"
+        )
+    } else {
+        format!("{summary} statusCheckRollup{{state}}")
+    };
     let query = format!(
-        "query({}){{{body}}}fragment P on PullRequest{{number url title state isDraft \
-         createdAt updatedAt reviewDecision mergeable headRefOid headRefName baseRefName \
-         headRepository{{nameWithOwner}} baseRepository{{nameWithOwner}} \
-         statusCheckRollup{{state contexts(first:{CHECKS_READ}){{nodes{{__typename \
-         ...on CheckRun{{name status conclusion detailsUrl}} \
-         ...on StatusContext{{context state targetUrl}}}}}}}} \
-         latestOpinionatedReviews(first:{REVIEWERS_READ},writersOnly:true){{nodes{{state \
-         author{{login}}}}}} reviewRequests(first:{REVIEWERS_READ}){{nodes{{requestedReviewer{{\
-         ...on User{{login}} ...on Team{{name}} ...on Mannequin{{login}}}}}}}}}}",
+        "query({}){{{body}}}fragment P on PullRequest{{{fragment}}}",
         params.join(",")
     );
     (query, vars)
@@ -775,6 +824,36 @@ struct GraphError {
     kind: Option<String>,
     #[serde(default)]
     path: Vec<serde_json::Value>,
+    #[serde(default)]
+    extensions: Option<Extensions>,
+}
+
+#[derive(Deserialize)]
+struct Extensions {
+    #[serde(default)]
+    code: Option<String>,
+}
+
+/// The fields of a pull request that only the card shows. An answer
+/// without them, or with an error inside one, still gives the summary.
+const CARD_FIELDS: &[&str] = &[
+    "title",
+    "updatedAt",
+    "mergeable",
+    "headRefName",
+    "latestOpinionatedReviews",
+    "reviewRequests",
+];
+
+/// Reads a field only the card shows, which an older GitHub may leave
+/// out, null or shape otherwise: what doesn't read is `None`.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Deserialize)]
@@ -800,18 +879,18 @@ struct Node {
     base_repository: Option<HeadRepo>,
     #[serde(default)]
     status_check_rollup: Option<Rollup>,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    head_ref_name: String,
+    #[serde(default, deserialize_with = "lenient")]
+    title: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    head_ref_name: Option<String>,
     /// ISO 8601 in UTC.
-    #[serde(default)]
-    updated_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
+    updated_at: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
     mergeable: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     latest_opinionated_reviews: Option<Nodes<ReviewNode>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     review_requests: Option<Nodes<RequestNode>>,
 }
 
@@ -824,8 +903,27 @@ struct HeadRepo {
 #[derive(Deserialize)]
 struct Rollup {
     state: String,
-    #[serde(default)]
-    contexts: Option<Nodes<Context>>,
+    #[serde(default, deserialize_with = "lenient")]
+    contexts: Option<Contexts>,
+}
+
+/// The first of a rollup's contexts, and how many of all of them are in
+/// each state.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Contexts {
+    #[serde(default, deserialize_with = "lenient")]
+    check_run_counts_by_state: Option<Vec<StateCount>>,
+    #[serde(default, deserialize_with = "lenient")]
+    status_context_counts_by_state: Option<Vec<StateCount>>,
+    #[serde(default, deserialize_with = "lenient")]
+    nodes: Option<Vec<Option<Context>>>,
+}
+
+#[derive(Deserialize)]
+struct StateCount {
+    state: String,
+    count: u32,
 }
 
 #[derive(Deserialize)]
@@ -859,26 +957,38 @@ impl Context {
         let (name, state, url) = match (self.name, self.context) {
             (Some(name), _) => {
                 let state = match (self.status.as_deref(), self.conclusion.as_deref()) {
-                    (Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL" | "SKIPPED" | "STALE")) => {
-                        Checks::Passing
-                    }
-                    (Some("COMPLETED"), _) => Checks::Failing,
+                    (Some("COMPLETED"), Some(conclusion)) => check_run_state(conclusion),
+                    (Some("COMPLETED"), None) => Checks::Failing,
                     _ => Checks::Pending,
                 };
                 (name, state, self.details_url)
             }
             (None, Some(context)) => {
-                let state = match self.state.as_deref() {
-                    Some("SUCCESS") => Checks::Passing,
-                    Some("FAILURE" | "ERROR") => Checks::Failing,
-                    _ => Checks::Pending,
-                };
+                let state = status_state(self.state.as_deref().unwrap_or_default());
                 (context, state, self.target_url)
             }
             (None, None) => return None,
         };
         let url = url.filter(|u| u.starts_with("https://"));
         Some(CheckRun { name, state, url })
+    }
+}
+
+/// A check run's conclusion, or its state in `checkRunCountsByState`.
+fn check_run_state(state: &str) -> Checks {
+    match state {
+        "SUCCESS" | "NEUTRAL" | "SKIPPED" | "STALE" => Checks::Passing,
+        "IN_PROGRESS" | "PENDING" | "QUEUED" | "WAITING" | "REQUESTED" => Checks::Pending,
+        _ => Checks::Failing,
+    }
+}
+
+/// A commit status's state.
+fn status_state(state: &str) -> Checks {
+    match state {
+        "SUCCESS" => Checks::Passing,
+        "FAILURE" | "ERROR" => Checks::Failing,
+        _ => Checks::Pending,
     }
 }
 
@@ -931,11 +1041,13 @@ pub fn parse(stdout: &[u8], lookups: &[Lookup]) -> Result<Answers, GhError> {
         })
     };
     // An error inside a lookup's connection, such as on a field of one of
-    // its pull requests, leaves that lookup unknown.
-    let failed = |alias: &str, branch: &str| {
+    // its pull requests, leaves that lookup unknown, unless it is on a
+    // field only the card shows and GitHub nulled no more than that.
+    let failed = |alias: &str, branch: &str, repo: &serde_json::Value| {
         response.errors.iter().any(|e| {
             e.path.first().and_then(|p| p.as_str()) == Some(alias)
                 && e.path.get(1).and_then(|p| p.as_str()) == Some(branch)
+                && !card_only(&e.path, repo)
         })
     };
     let answers = lookups
@@ -950,7 +1062,7 @@ pub fn parse(stdout: &[u8], lookups: &[Lookup]) -> Result<Answers, GhError> {
                     Some(serde_json::Value::Null) if missing(&alias) => continue,
                     Some(repo) => {
                         let branch = format!("b{j}");
-                        if failed(&alias, &branch) {
+                        if failed(&alias, &branch, repo) {
                             return None;
                         }
                         let conn = repo.get(&branch)?;
@@ -964,6 +1076,33 @@ pub fn parse(stdout: &[u8], lookups: &[Lookup]) -> Result<Answers, GhError> {
         })
         .collect();
     Ok(answers)
+}
+
+/// Whether an error at `path`, `[rI, bJ, "nodes", K, ...]`, is on a field
+/// only the card shows, under a pull request or rollup still in `repo`.
+fn card_only(path: &[serde_json::Value], repo: &serde_json::Value) -> bool {
+    let name = |at: usize| path.get(at).and_then(|p| p.as_str());
+    let parent = match (name(4), name(5)) {
+        (Some(field), _) if CARD_FIELDS.contains(&field) => 4,
+        (Some("statusCheckRollup"), Some("contexts")) => 5,
+        _ => return false,
+    };
+    if name(2) != Some("nodes") {
+        return false;
+    }
+    let mut at = repo;
+    for step in &path[1..parent] {
+        let next = match step {
+            serde_json::Value::String(key) => at.get(key),
+            serde_json::Value::Number(i) => i.as_u64().and_then(|i| at.get(i as usize)),
+            _ => None,
+        };
+        match next {
+            Some(value) if !value.is_null() => at = value,
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// The pull request from the lookup's head repository: the newest open
@@ -1013,19 +1152,48 @@ fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
                 })
                 .filter(|_| !n.base_ref_name.is_empty())
                 .map(|repo| (repo, n.base_ref_name));
-            let runs: Vec<CheckRun> = (contexts.into_iter())
-                .flat_map(|c| c.nodes)
+            let (by_state, runs) = match contexts {
+                Some(c) => (
+                    c.check_run_counts_by_state
+                        .zip(c.status_context_counts_by_state),
+                    c.nodes.unwrap_or_default(),
+                ),
+                None => (None, Vec::new()),
+            };
+            let runs: Vec<CheckRun> = runs
+                .into_iter()
                 .flatten()
                 .filter_map(Context::read)
                 .collect();
-            let count = |s: Checks| runs.iter().filter(|r| r.state == s).count() as u32;
-            let check_counts = (!runs.is_empty()).then(|| {
-                [
-                    count(Checks::Passing),
-                    count(Checks::Failing),
-                    count(Checks::Pending),
-                ]
-            });
+            // All the checks, not only those read, are counted where GitHub
+            // says how many are in each state.
+            let check_counts = match by_state {
+                Some((check_runs, statuses)) => {
+                    let mut counts = [0; 3];
+                    let states = (check_runs
+                        .iter()
+                        .map(|c| (check_run_state(&c.state), c.count)))
+                    .chain(statuses.iter().map(|c| (status_state(&c.state), c.count)));
+                    for (state, count) in states {
+                        let at = match state {
+                            Checks::Passing => 0,
+                            Checks::Failing => 1,
+                            Checks::Pending => 2,
+                        };
+                        counts[at] += count;
+                    }
+                    Some(counts)
+                }
+                None => {
+                    let count = |s: Checks| runs.iter().filter(|r| r.state == s).count() as u32;
+                    Some([
+                        count(Checks::Passing),
+                        count(Checks::Failing),
+                        count(Checks::Pending),
+                    ])
+                }
+            }
+            .filter(|counts| counts.iter().any(|&c| c > 0));
             let mut check_runs: Vec<CheckRun> = Vec::new();
             for wanted in [Checks::Failing, Checks::Pending] {
                 let more = runs.iter().filter(|r| r.state == wanted);
@@ -1067,9 +1235,9 @@ fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
                     .map(|oid| oid.to_ascii_lowercase())
                     .unwrap_or_default(),
                 base,
-                title: n.title,
-                head_branch: n.head_ref_name,
-                updated_ms: unix_ms(&n.updated_at),
+                title: n.title.unwrap_or_default(),
+                head_branch: n.head_ref_name.unwrap_or_default(),
+                updated_ms: n.updated_at.as_deref().and_then(unix_ms),
                 mergeable: match n.mergeable.as_deref() {
                     Some("MERGEABLE") if open => Some(true),
                     Some("CONFLICTING") if open => Some(false),
@@ -1402,7 +1570,7 @@ local\t/srv/git/widget.git (fetch)
             lookup("acme/widget", "feat/a", &["acme/widget"]),
             lookup("contrib/widget", "c", &["contrib/widget", "acme/widget"]),
         ];
-        let (query, vars) = query(&lookups);
+        let (query, vars) = query(&lookups, true);
         assert!(query.starts_with(
             "query($b0:String!,$b1:String!,$o0:String!,$n0:String!,$o1:String!,$n1:String!){"
         ));
@@ -1419,6 +1587,12 @@ local\t/srv/git/widget.git (fetch)
         assert_eq!(vars["b0"], "feat/a");
         assert_eq!(vars["o0"], "acme");
         assert_eq!(vars["o1"], "contrib");
+        let (summary, _) = super::query(&lookups, false);
+        let (_, summary) = summary.split_once("fragment P").unwrap();
+        assert!(summary.contains("statusCheckRollup{state}"));
+        for field in CARD_FIELDS {
+            assert!(!summary.contains(field), "{field}");
+        }
     }
 
     // Shapes of `gh api graphql` answers to `query`, recorded from GitHub
@@ -1559,6 +1733,135 @@ local\t/srv/git/widget.git (fetch)
                 ("core".to_owned(), Review::Required),
             ]
         );
+    }
+
+    #[test]
+    fn counts_cover_every_check_not_only_those_read() {
+        let answer = r#"{"data":{"r0":{"b0":{"nodes":[{"number":9,"url":"https://github.com/acme/widget/pull/9",
+            "state":"OPEN","isDraft":false,"headRepository":{"nameWithOwner":"acme/widget"},
+            "statusCheckRollup":{"state":"FAILURE","contexts":{
+                "checkRunCountsByState":[{"state":"SUCCESS","count":11},{"state":"SKIPPED","count":41},
+                    {"state":"FAILURE","count":2},{"state":"TIMED_OUT","count":1},{"state":"QUEUED","count":3},
+                    {"state":"IN_PROGRESS","count":0}],
+                "statusContextCountsByState":[{"state":"SUCCESS","count":2},{"state":"ERROR","count":1},
+                    {"state":"EXPECTED","count":1}],
+                "nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":null}]}}}]}}}}"#;
+        let one = [lookup("acme/widget", "feat", &["acme/widget"])];
+        let pr = parse(answer.as_bytes(), &one).unwrap()[0]
+            .clone()
+            .unwrap()
+            .unwrap();
+        assert_eq!(pr.check_counts, Some([54, 4, 4]));
+        assert_eq!(pr.check_runs.len(), 1);
+    }
+
+    #[test]
+    fn missing_card_fields_leave_the_summary() {
+        // Null, absent, misshapen, or nulled by an error: each card field
+        // alone goes, and the pull request stays.
+        let answer = r#"{"data":{"r0":{"b0":{"nodes":[{"number":9,"url":"https://github.com/acme/widget/pull/9",
+            "title":null,"state":"OPEN","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","updatedAt":5,
+            "mergeable":null,"headRepository":{"nameWithOwner":"acme/widget"},
+            "statusCheckRollup":{"state":"FAILURE","contexts":{"checkRunCountsByState":null,"nodes":null}},
+            "latestOpinionatedReviews":null,"reviewRequests":{"nodes":[{"requestedReviewer":"core"}]}}]},
+            "b1":{"nodes":[{"number":8,"url":"https://github.com/acme/widget/pull/8",
+            "state":"OPEN","isDraft":true,"headRepository":{"nameWithOwner":"acme/widget"},
+            "statusCheckRollup":{"state":"PENDING","contexts":null}}]},
+            "b2":{"nodes":[null]}}},
+            "errors":[{"type":"INTERNAL","path":["r0","b0","nodes",0,"latestOpinionatedReviews"]},
+                {"type":"INTERNAL","path":["r0","b1","nodes",0,"statusCheckRollup","contexts"]},
+                {"type":"INTERNAL","path":["r0","b2","nodes",0,"title"]}]}"#;
+        let three = [
+            lookup("acme/widget", "a", &["acme/widget"]),
+            lookup("acme/widget", "b", &["acme/widget"]),
+            lookup("acme/widget", "c", &["acme/widget"]),
+        ];
+        let answers = parse(answer.as_bytes(), &three).unwrap();
+        let a = answers[0].clone().unwrap().unwrap();
+        assert_eq!(
+            (a.number, a.state, a.checks, a.review),
+            (
+                9,
+                PrState::Open,
+                Some(Checks::Failing),
+                Some(Review::Required)
+            )
+        );
+        assert_eq!(a.title, "");
+        assert_eq!(a.updated_ms, None);
+        assert_eq!(a.mergeable, None);
+        assert_eq!(a.check_counts, None);
+        assert!(a.check_runs.is_empty() && a.reviewers.is_empty());
+        let b = answers[1].clone().unwrap().unwrap();
+        assert_eq!(
+            (b.number, b.state, b.checks),
+            (8, PrState::Draft, Some(Checks::Pending))
+        );
+        // An error that nulled the whole pull request leaves it unknown.
+        assert_eq!(answers[2], None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_rejecting_card_fields_is_asked_for_the_summary_from_then_on() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let gh = dir.path().join("gh");
+        let script = format!(
+            r#"#!/bin/sh
+case "$*" in
+*latestOpinionatedReviews*)
+    echo card >>'{log}'
+    echo '{{"errors":[{{"path":["query","r0"],"extensions":{{"code":"undefinedField","typeName":"PullRequest","fieldName":"latestOpinionatedReviews"}},"message":"Field doesnt exist"}}]}}'
+    exit 1;;
+esac
+echo summary >>'{log}'
+echo '{{"data":{{"r0":{{"b0":{{"nodes":[{{"number":7,"url":"https://ghe.example/acme/widget/pull/7","state":"OPEN","isDraft":false,"reviewDecision":"APPROVED","headRepository":{{"nameWithOwner":"acme/widget"}},"statusCheckRollup":{{"state":"SUCCESS"}}}}]}}}}}}}}'
+"#,
+            log = log.display()
+        );
+        std::fs::write(&gh, script).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let one = [Lookup {
+            head: Repo::on("ghe.example", "acme", "widget"),
+            branch: "a".into(),
+            bases: vec![Repo::on("ghe.example", "acme", "widget")],
+        }];
+        let mut summary_hosts = SummaryHosts::default();
+        let timeout = Duration::from_secs(10);
+        for _ in 0..2 {
+            let answers =
+                pull_requests(&Tools::inherit(), &gh, &mut summary_hosts, &one, timeout).unwrap();
+            let pr = answers[0].clone().unwrap().unwrap();
+            assert_eq!(
+                (pr.number, pr.checks, pr.review),
+                (7, Some(Checks::Passing), Some(Review::Approved))
+            );
+        }
+        assert!(summary_hosts.contains("ghe.example"));
+        assert!(!summary_hosts.contains(GITHUB_COM));
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "card\nsummary\nsummary\n"
+        );
+    }
+
+    #[test]
+    fn only_schema_errors_reject_the_card_fields() {
+        assert!(rejects_fields(
+            br#"{"errors":[{"extensions":{"code":"undefinedField"},"message":"x"}]}"#
+        ));
+        assert!(rejects_fields(
+            br#"{"errors":[{"extensions":{"code":"argumentNotAccepted"},"message":"x"}]}"#
+        ));
+        assert!(!rejects_fields(
+            br#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#
+        ));
+        assert!(!rejects_fields(
+            br#"{"data":{"r0":null},"errors":[{"type":"NOT_FOUND","path":["r0"]}]}"#
+        ));
+        assert!(!rejects_fields(b"gh: not json"));
     }
 
     #[test]

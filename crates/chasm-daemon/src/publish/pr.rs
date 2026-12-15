@@ -375,6 +375,8 @@ struct Worker {
     projects: HashMap<ProjectId, Project>,
     /// The last failure logged, so a repeated one isn't.
     logged: Option<String>,
+    /// Hosts that don't answer the card's fields.
+    summary_hosts: github::SummaryHosts,
 }
 
 /// Where `gh` can't answer, as the poller last found: missing, or not
@@ -451,6 +453,7 @@ pub fn spawn(
             schedule: Schedule::default(),
             projects: HashMap::new(),
             logged: None,
+            summary_hosts: Default::default(),
         };
         loop {
             let now = Instant::now();
@@ -764,7 +767,19 @@ impl Worker {
                 if signed_out.iter().any(|(a, h)| *a == account && h == host) {
                     continue;
                 }
-                let answers = github::pull_requests(&tools, &self.gh, batch, GH_TIMEOUT);
+                let summary_only = self.summary_hosts.contains(host);
+                let answers = github::pull_requests(
+                    &tools,
+                    &self.gh,
+                    &mut self.summary_hosts,
+                    batch,
+                    GH_TIMEOUT,
+                );
+                if !summary_only && self.summary_hosts.contains(host) {
+                    self.log(&format!(
+                        "{host} has no pull request card fields; reading summaries only"
+                    ));
+                }
                 let now = Instant::now();
                 let answers = match answers {
                     Ok(answers) => answers,
