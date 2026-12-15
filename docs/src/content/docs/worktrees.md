@@ -194,12 +194,14 @@ Chasm merges linked worktrees into their base branch by fast-forward. Neither th
 - `merge-and-remove-worktree` (prefix `Ctrl+M` on macOS and Linux): opens the Remove worktree sheet set to merge first. Branch deletion is enabled by default (press `b` to keep the branch). Press `Enter` to confirm and return to your workspace while hooks, merge and removal run; the sidebar line shows `merging…` and then `removing…` (click it to inspect each step). After the merge succeeds, Chasm re-inspects the worktree: if work exists only there or a new process started, the line shows `review` so you can confirm. If either step fails, click the line to see why and retry.
 - `rebase-worktree` (command palette): rebases the selected worktree onto its base.
 
-### Composer `/merge` and `/rebase`
+### Composer `/merge`, `/rebase`, `/worktree` and `/coordinator`
 
 In any agent chat composer (see [Agents](/agents/#chat-and-composer)):
 
 - `/merge` asks the agent to commit any remaining changes, run `chasm worktree merge`, handle hook failures or conflicts, and remove the worktree. Pass `/merge --keep` (or `/merge -k`) to keep the worktree, branch, agents and terminals.
 - `/rebase [target]` asks the agent to stash uncommitted edits, run `chasm worktree rebase` (fetching remotes when given `origin` or `<remote>/<branch>`), resolve any conflicts and restore the stash.
+- `/worktree <tasks>` asks the agent to write a prompt for each task and start it with `chasm agent new --branch <name> --detach`, one new worktree and agent per task, without exploring the code itself. `-a <preset or harness>`, `--harness`, `--model`, `--effort`, `--base` and `--project` pass through to `chasm agent new`; `--merge` tells each new agent to merge its branch when done. The new agents are your own sessions; ask the dispatching agent to coordinate them if you want their results reported back to it.
+- `/coordinator [first request]` makes the agent your coordinator for the project: it answers questions itself, hands bugs and changes to an existing worker for that area or a new worktree agent with your words, attachment paths and leads, asks workers for the root cause, tests and a verified result, and tells you in a line or two what landed or needs you. It follows `chasm skill coordinator` for dispatch, merges and reports.
 
 ### CLI commands
 

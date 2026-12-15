@@ -3,7 +3,9 @@
 //! chasmd's plugin. [`COORDINATOR`] teaches running work across agents,
 //! also a skill, [`COORDINATOR_SKILL_MD`]; [`MERGE`] is the steps a worker
 //! follows to merge its own branch, which a coordinator tells it to read
-//! with `chasm skill merge`.
+//! with `chasm skill merge`. [`MERGE`], [`REBASE`], [`WORKTREE`] and
+//! [`COORDINATOR_ROLE`] are also what chasmd puts ahead of a typed `/merge`,
+//! `/rebase`, `/worktree` or `/coordinator`.
 
 /// The guide.
 pub const BODY: &str = include_str!("skill.md");
@@ -46,12 +48,24 @@ pub const MERGE: &str = include_str!("skill_merge.md");
 /// The steps for rebasing the current worktree with its local edits.
 pub const REBASE: &str = include_str!("skill_rebase.md");
 
+/// The steps for starting tasks in new worktrees, each with its own agent.
+pub const WORKTREE: &str = include_str!("skill_worktree.md");
+
+/// The role a typed `/coordinator` gives the agent: coordinating the
+/// project's work for the user, with [`COORDINATOR`] for the mechanics.
+pub const COORDINATOR_ROLE: &str = include_str!("skill_coordinator_role.md");
+
 /// Instructions chasm puts ahead of a typed skill invocation.
 pub fn prompt_prefix(text: &str) -> &'static str {
     let command = text.split(char::is_whitespace).next().unwrap_or_default();
     match command {
         "/merge" => concat!(include_str!("skill_merge.md"), "\nUser invocation: "),
         "/rebase" => concat!(include_str!("skill_rebase.md"), "\nUser invocation: "),
+        "/worktree" => concat!(include_str!("skill_worktree.md"), "\nUser invocation: "),
+        "/coordinator" => concat!(
+            include_str!("skill_coordinator_role.md"),
+            "\nUser invocation: "
+        ),
         _ => "",
     }
 }

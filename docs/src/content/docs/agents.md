@@ -106,7 +106,7 @@ Press `stash-draft` (**Cmd+S** on macOS; **Ctrl+S** on Linux) to move the curren
 
 ### Mentions, commands and attachments
 
-- Type `@` at the start of a word to open the worktree file completion menu. Type `/` at the start of the prompt to list the agent's slash commands along with Chasm's own composer commands (`/side`, `/btw`, `/merge`, `/rebase`).
+- Type `@` at the start of a word to open the worktree file completion menu. Type `/` at the start of the prompt to list the agent's slash commands along with Chasm's own composer commands (`/side`, `/btw`, `/merge`, `/rebase`, `/worktree`, `/coordinator`).
 - While a completion menu is open, **Up** / **Down** move, **Enter** chooses, **Tab** chooses or enters a directory, and **Esc** closes it. Resolved file mentions and commands render as pills; **Backspace** after a mention removes the whole pill.
 - Paste or drop images into the composer (or attach videos by path) to send them with your prompt. Pasting more than 10,000 characters collapses the paste into a chip so the composer stays readable; use plain-text paste (**Shift+Cmd+V** on macOS; **Ctrl+Shift+V** on Linux) to keep long text inline.
 
@@ -145,10 +145,12 @@ Both the name and `--purpose` are public and appear in a masked input card in th
 - `chasmd` deletes the file automatically when the turn ends, after 30 minutes, or when `chasmd` shuts down.
 - Exit codes: `0` path printed, `1` unavailable in this session, `2` invalid name or purpose, `3` declined, `4` timed out, `5` cancelled or disconnected, `6` another secret request is already pending for this session.
 
-### Composer `/merge` and `/rebase`
+### Composer `/merge`, `/rebase`, `/worktree` and `/coordinator`
 
 - `/merge` asks the current agent to commit its changes and run `chasm worktree merge`, which lands the branch and removes the worktree. Use `/merge --keep` to keep the worktree open.
 - `/rebase` updates the current branch onto its base (or a target such as `/rebase origin/main`), keeping the worktree open and stashing and restoring local edits.
+- `/worktree <tasks>` starts each task in a new worktree with its own agent. The current agent only writes the prompts and runs `chasm agent new`; see [Composer commands](/worktrees/#composer-merge-rebase-worktree-and-coordinator) for its flags.
+- `/coordinator` makes the current agent coordinate the project's work across worker agents for you.
 
 See [Merging and rebasing](/worktrees/#merging-and-rebasing) for how worktree merges and hooks behave.
 

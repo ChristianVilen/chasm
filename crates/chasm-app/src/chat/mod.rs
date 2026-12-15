@@ -4388,11 +4388,13 @@ pub(crate) mod tests {
                 "/btw",
                 "Explore",
                 "/merge",
-                "/rebase"
+                "/rebase",
+                "/worktree",
+                "/coordinator"
             ]
         );
         // The shorter name the query starts first.
-        cx.simulate_input("co");
+        cx.simulate_input("com");
         assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
         cx.simulate_keystrokes("down");
         assert_eq!(menu(&chat, cx), ["/commit", "[/compact]"]);
@@ -4470,7 +4472,7 @@ pub(crate) mod tests {
         // Another command than the one typed in full: `/co` lists both.
         cx.simulate_keystrokes("backspace");
         cx.simulate_keystrokes("down");
-        assert_eq!(menu(&chat, cx), ["/commit", "[/compact]"]);
+        assert_eq!(menu(&chat, cx), ["/commit", "[/compact]", "/coordinator"]);
         assert!(!enter_sends(&chat, cx));
         cx.simulate_keystrokes("enter");
         assert_eq!(text(&chat, cx), "/compact ");
@@ -4897,7 +4899,7 @@ pub(crate) mod tests {
         assert!(!shows("commands-loading", cx));
         assert_eq!(menu(&chat, cx), Vec::<String>::new());
         cx.simulate_keystrokes("backspace backspace");
-        cx.simulate_input("co");
+        cx.simulate_input("com");
         assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
         assert!(!shows("commands-refreshing", cx));
 
@@ -5481,14 +5483,14 @@ pub(crate) mod tests {
     #[gpui::test]
     fn up_and_down_stay_in_an_open_menu(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());
-        cx.simulate_input("/co");
+        cx.simulate_input("/com");
         assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
         cx.simulate_keystrokes("down");
         assert_eq!(menu(&chat, cx), ["/commit", "[/compact]"]);
         cx.simulate_keystrokes("up");
         assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
         assert!(!asked_prompts(&chat, cx));
-        assert_eq!(text(&chat, cx), "/co");
+        assert_eq!(text(&chat, cx), "/com");
         // A recalled command opens no menu, so ↑ walks on.
         cx.simulate_keystrokes("escape");
         cx.simulate_keystrokes("up");
@@ -5681,7 +5683,7 @@ pub(crate) mod tests {
     fn commands_dont_answer_a_file_mention(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());
         cx.simulate_input("/co");
-        assert_eq!(menu(&chat, cx).len(), 2);
+        assert_eq!(menu(&chat, cx).len(), 3);
         // Without a worktree there are no files to list.
         cx.simulate_input(" @co");
         assert_eq!(menu(&chat, cx), Vec::<String>::new());

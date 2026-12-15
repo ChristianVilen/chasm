@@ -121,12 +121,17 @@ fn user_texts(items: &[(u64, Item)]) -> Vec<String> {
 }
 
 #[test]
-fn worktree_commands_send_the_chasm_skill_and_keep_the_typed_prompt() {
-    let live = Live::new(&["### respond", "### respond"]);
+fn typed_chasm_commands_send_their_guide_and_keep_the_typed_prompt() {
+    let live = Live::new(&["### respond"; 4]);
     let mut app = App::new(&live);
     for (typed, guide) in [
         ("/merge -k", chasm_core::skill::MERGE),
         ("/rebase origin/main", chasm_core::skill::REBASE),
+        ("/worktree add a footer", chasm_core::skill::WORKTREE),
+        (
+            "/coordinator fix the crash",
+            chasm_core::skill::COORDINATOR_ROLE,
+        ),
     ] {
         let session = new_session(&live, &mut app);
         let id = session.to_string();
@@ -5652,7 +5657,7 @@ fn a_model_choice_applies_from_the_next_turn() {
 /// session's newest first, a repeated or blank prompt once.
 #[test]
 fn prompt_history_lists_sessions_prompts_newest_first() {
-    let live = Live::new(&["### respond", "### respond"]);
+    let live = Live::new(&["### respond"; 4]);
     let mut app = App::new(&live);
     let own = new_session(&live, &mut app);
     let other = new_session(&live, &mut app);
@@ -5830,7 +5835,7 @@ fn refused_auto_holds_prompts_until_the_user_confirms_another_mode() {
 fn stopped_auto(refuse: bool) -> (Live, App, SessionId, String) {
     use chasm_client::ctl::{Request, Response};
     use chasm_model::{AgentMode, RunState};
-    let live = Live::new(&["### respond", "### respond"]);
+    let live = Live::new(&["### respond"; 4]);
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app);
     let id = session.to_string();

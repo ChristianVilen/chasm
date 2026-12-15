@@ -1,19 +1,19 @@
 use std::process::ExitCode;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
 use chasm_core::channel::ChannelPaths;
+use clap::{Parser, Subcommand};
 
 mod act;
 mod agent;
 mod browser;
+mod chasmd;
 mod closed_stdout;
 mod config;
 mod ctl;
 mod daemon;
 mod fmt;
 mod fold;
-mod chasmd;
 mod history;
 mod launch_agent;
 mod layout;
@@ -60,7 +60,8 @@ enum Commands {
     Config(config::ConfigCmd),
     /// Print a guide for agents using chasm: by default the one on agents,
     /// history and terminals; `coordinator` for running work across agents,
-    /// `merge` or `rebase` for working on the current branch
+    /// `merge` or `rebase` for working on the current branch, `worktree` for
+    /// starting tasks in new worktrees
     Skill {
         #[arg(value_enum)]
         topic: Option<SkillTopic>,
@@ -106,6 +107,7 @@ enum SkillTopic {
     Coordinator,
     Merge,
     Rebase,
+    Worktree,
 }
 
 fn docs(page: Option<&str>, search: Option<&str>) -> ExitCode {
@@ -153,6 +155,7 @@ fn run() -> Result<ExitCode> {
                 Some(SkillTopic::Coordinator) => chasm_core::skill::COORDINATOR,
                 Some(SkillTopic::Merge) => chasm_core::skill::MERGE,
                 Some(SkillTopic::Rebase) => chasm_core::skill::REBASE,
+                Some(SkillTopic::Worktree) => chasm_core::skill::WORKTREE,
             }
         );
         return Ok(ExitCode::SUCCESS);
@@ -212,6 +215,7 @@ mod tests {
             chasm_core::skill::COORDINATOR,
             chasm_core::skill::MERGE,
             chasm_core::skill::REBASE,
+            chasm_core::skill::WORKTREE,
         ];
         let mut seen = 0;
         for guide in guides {

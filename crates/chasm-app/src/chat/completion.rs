@@ -38,7 +38,7 @@ pub(super) static CODEX_COMMANDS: LazyLock<[AgentCommand; 3]> = LazyLock::new(||
 });
 
 /// Skills chasmd expands before the harness receives the prompt.
-pub(super) static CHASM_SKILLS: LazyLock<[AgentCommand; 2]> = LazyLock::new(|| {
+pub(super) static CHASM_SKILLS: LazyLock<[AgentCommand; 4]> = LazyLock::new(|| {
     [
         (
             "merge",
@@ -49,6 +49,16 @@ pub(super) static CHASM_SKILLS: LazyLock<[AgentCommand; 2]> = LazyLock::new(|| {
             "rebase",
             "Rebase this worktree onto its base or another branch",
             "[target]",
+        ),
+        (
+            "worktree",
+            "Start each task in a new worktree with its own agent",
+            "[-a agent] [--merge] <tasks>",
+        ),
+        (
+            "coordinator",
+            "Coordinate this project's work across agents for you",
+            "[first request]",
         ),
     ]
     .map(|(name, description, hint)| AgentCommand {
@@ -673,6 +683,12 @@ mod tests {
             "workmux-status:rebase",
             "skill:workmux:rebase",
             "other:rebase",
+            "worktree",
+            "workmux:worktree",
+            "other:worktree",
+            "coordinator",
+            "skill:workmux:coordinator",
+            "chasm:chasm-coordinator",
         ]
         .map(|name| AgentCommand {
             kind: CommandKind::Skill,
@@ -681,11 +697,16 @@ mod tests {
         });
         for harness in Harness::ALL {
             let commands: Vec<_> = prompt_commands(&reported).collect();
-            assert_eq!(commands.len(), 4);
+            assert_eq!(commands.len(), 8);
             assert_eq!(commands[0].name, "other:merge");
             assert_eq!(commands[1].name, "other:rebase");
-            assert_eq!(commands[2].invocation(harness), "/merge");
-            assert_eq!(commands[3].invocation(harness), "/rebase");
+            assert_eq!(commands[2].name, "other:worktree");
+            // The skill that teaches coordinating isn't the role.
+            assert_eq!(commands[3].name, "chasm:chasm-coordinator");
+            assert_eq!(commands[4].invocation(harness), "/merge");
+            assert_eq!(commands[5].invocation(harness), "/rebase");
+            assert_eq!(commands[6].invocation(harness), "/worktree");
+            assert_eq!(commands[7].invocation(harness), "/coordinator");
         }
     }
 

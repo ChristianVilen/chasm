@@ -367,6 +367,11 @@ mod tests {
             ("/merge\n-k", crate::skill::MERGE),
             ("/rebase", crate::skill::REBASE),
             ("/rebase origin/main", crate::skill::REBASE),
+            (
+                "/worktree -a codex fix the login bug",
+                crate::skill::WORKTREE,
+            ),
+            ("/coordinator", crate::skill::COORDINATOR_ROLE),
         ] {
             let parts = content(&paths, text, &[]);
             assert!(
@@ -381,6 +386,8 @@ mod tests {
             "/rebase/file",
             "explain /rebase",
             " /rebase",
+            "/worktrees",
+            "/coordinator-x",
         ] {
             assert_eq!(
                 content(&paths, text, &[]),

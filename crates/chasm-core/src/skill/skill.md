@@ -152,6 +152,8 @@ with `chasm worktree rebase`, resolve, then merge. In the Chasm composer,
 `/rebase` updates the current branch onto its base and keeps the worktree
 open. Give it a target such as `/rebase main` or `/rebase origin/main`
 to rebase elsewhere. The agent stashes and restores local edits.
+`/worktree <tasks>` starts each task in a new worktree with its own
+agent, and `/coordinator` makes the agent coordinate the project's work.
 
 ## Come back later
 
