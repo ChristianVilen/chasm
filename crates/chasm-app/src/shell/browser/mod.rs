@@ -11,26 +11,28 @@ mod host;
 #[cfg(target_os = "linux")]
 #[path = "offscreen.rs"]
 mod host;
+mod notes;
 #[cfg(test)]
 mod tests;
 mod view;
 
+use super::toasts::ToastAction;
 use super::*;
 use crate::actions::Busy;
 use crate::chat::attachments::{self, Pending};
 use capture::{Crop, Frame};
+use chasm_protocol::SendMode;
+use chasm_protocol::layout::Direction;
 pub(super) use divider::Divider;
 #[cfg(test)]
 use divider::split_layout;
-use chasm_protocol::SendMode;
-use chasm_protocol::layout::Direction;
 use gpui::{Bounds, EventEmitter, Size};
 use host::Host;
 use std::cell::Cell;
 
 type Rect = Bounds<Pixels>;
 
-actions!(browser, [OpenAddress]);
+actions!(browser, [OpenAddress, SaveNote]);
 
 /// The status of a page on its way, here and from `WebView.m`: the
 /// address's ring turns for it, where any other status is a line of
@@ -56,11 +58,10 @@ enum Event {
 }
 
 pub(super) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(
-        "enter",
-        OpenAddress,
-        Some("BrowserAddress > Editor"),
-    )]);
+    cx.bind_keys([
+        KeyBinding::new("enter", OpenAddress, Some("BrowserAddress > Editor")),
+        KeyBinding::new("enter", SaveNote, Some("BrowserNoteField > Editor")),
+    ]);
 }
 
 impl Shell {
@@ -75,6 +76,14 @@ impl Shell {
             shell.browsers.remove(&id);
             shell.focus_selected = true;
             cx.notify();
+        })
+        .detach();
+        cx.subscribe(&browser, move |shell, _, NotesRemoved(count), cx| {
+            let text = match count {
+                1 => "Note removed".to_owned(),
+                n => format!("{n} notes removed"),
+            };
+            shell.toast(text, Some(ToastAction::RestoreNotes(id)), cx)
         })
         .detach();
         self.browsers.insert(id, browser.clone());
@@ -177,6 +186,32 @@ impl Shell {
         }
     }
 
+    /// Opens the kept notes' tray beside the chat and gives the keyboard
+    /// to its first row.
+    pub(super) fn show_browser_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.browser_shown_for(cx) {
+            let browser = self.browsers[&id].clone();
+            browser.update(cx, |b, cx| b.show_notes(window, cx));
+        }
+    }
+
+    /// Why `toggle-browser-notes` can't run now: the browser beside the
+    /// chat must have notes kept.
+    pub(super) fn browser_notes_blocked(&self, cx: &App) -> Option<&'static str> {
+        let Some(id) = self.browser_shown_for(cx) else {
+            return Some("No local page is open beside the chat.");
+        };
+        (self.browsers[&id].read(cx).notes.notes.is_empty())
+            .then_some("No notes are kept for this page; Add note in Annotate keeps one.")
+    }
+
+    /// Puts back the notes `id`'s browser last removed, from the toast.
+    pub(super) fn restore_browser_notes(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if let Some(browser) = self.browsers.get(&id) {
+            browser.update(cx, |b, cx| b.restore_notes(cx));
+        }
+    }
+
     pub(super) fn browser_split(
         &mut self,
         pane: AnyElement,
@@ -251,6 +286,10 @@ impl Shell {
 struct Close;
 impl EventEmitter<Close> for Browser {}
 
+/// Kept notes were removed, this many: a toast offers to put them back.
+struct NotesRemoved(usize);
+impl EventEmitter<NotesRemoved> for Browser {}
+
 enum Mode {
     Address,
     Live,
@@ -316,6 +355,17 @@ pub(super) struct Browser {
     /// of this browser's pages; a new page's start above it, so an old
     /// one never names an element of the new.
     refs_given: u64,
+    /// The notes kept to send together, and the tray that lists them.
+    notes: notes::Tray,
+    /// The field a kept note's text turns into, to edit it.
+    row_editor: Entity<Editor>,
+    /// The tray's, while the keyboard moves between its rows.
+    tray_focus: FocusHandle,
+    /// Closing the pane would discard kept notes, and asks first.
+    confirm_close: bool,
+    /// The pane's height as last laid out, which the open tray takes a
+    /// share of.
+    pane_height: Rc<Cell<Pixels>>,
 }
 
 /// A field's editor, `rows` tall, its text in `role`.
@@ -373,6 +423,8 @@ impl Browser {
                 b.delivery = Delivery::Idle;
                 match &acked.result {
                     ActResult::Done { .. } => {
+                        // Every kept note went with it.
+                        b.notes.clear(cx);
                         if b.focus.contains_focused(window, cx) {
                             b.stop_annotating(window, cx)
                         } else {
@@ -397,7 +449,8 @@ impl Browser {
             b.host.hide(cx);
             #[cfg(target_os = "linux")]
             b.host.drop_frame(cx);
-            b.discard(cx)
+            b.discard(cx);
+            b.notes.clear(cx)
         })
         .detach();
         Self {
@@ -424,6 +477,27 @@ impl Browser {
             refs_given: 0,
             error: None,
             delivery: Delivery::Idle,
+            notes: Default::default(),
+            row_editor: cx.new(|cx| {
+                chasm_ui::theme::editor(
+                    "",
+                    |_| {
+                        let role = style::ty::UI;
+                        chasm_editor::EditorStyle {
+                            grow_rows: Some((1, 4)),
+                            font: gpui::Font {
+                                features: role.features(),
+                                ..gpui::font(role.family())
+                            },
+                            ..chasm_ui::theme::Palette::current().inline_editor_style(role)
+                        }
+                    },
+                    cx,
+                )
+            }),
+            tray_focus: cx.focus_handle(),
+            confirm_close: false,
+            pane_height: Default::default(),
         }
     }
 
@@ -556,6 +630,10 @@ impl Browser {
         self.epoch += 1;
         self.discard(cx);
         self.error = None;
+        // Kept notes stay, folded to one row, for the live page.
+        self.notes.open = false;
+        self.notes.editing = None;
+        self.notes.hovered = None;
         self.editor.update(cx, |e, cx| {
             e.set_read_only(false, cx);
             e.set_text("", cx)
@@ -712,20 +790,30 @@ impl Browser {
         cx.notify();
     }
 
+    /// Sends every kept note and the card's, if one is open, as one
+    /// prompt queued to the chat: their text numbered, each crop with its
+    /// layout. One note alone sends as its text.
     fn send(&mut self, cx: &mut Context<Self>) {
-        let Mode::Frozen {
-            crop: Some(crop), ..
-        } = &self.mode
-        else {
-            return;
-        };
         if self.delivery != Delivery::Idle || self.editor.read(cx).is_composing() {
             return;
         }
-        let comment = self.editor.read(cx).text();
-        if comment.trim().is_empty() {
+        let card = match &self.mode {
+            Mode::Frozen {
+                crop: Some(crop), ..
+            } => Some(crop),
+            _ => None,
+        };
+        let comment = self.editor.read(cx).text().trim().to_owned();
+        if card.is_some() && comment.is_empty() {
             self.error = Some("Write a comment first.".into());
             cx.notify();
+            return;
+        }
+        let mut sent: Vec<(String, Option<String>, &Crop)> = (self.notes.notes.iter())
+            .map(|n| (n.text.clone(), n.address.clone(), &n.crop))
+            .collect();
+        sent.extend(card.map(|crop| (comment, self.page.clone(), crop)));
+        if sent.is_empty() {
             return;
         }
         if !SyncHub::global(cx).read(cx).state().can_act() {
@@ -734,33 +822,42 @@ impl Browser {
         let Some(paths) = attachments::paths(cx) else {
             return self.failed("Image storage unavailable.".into(), cx);
         };
-        let prompt = comment.trim().to_owned();
-        let layout = crop.layout.clone();
-        let image = crop.image.clone();
+        let texts: Vec<(&str, Option<&str>)> = (sent.iter())
+            .map(|(text, page, _)| (text.as_str(), page.as_deref()))
+            .collect();
+        let prompt = notes::prompt(&texts);
+        let crops: Vec<_> = (sent.iter())
+            .map(|(_, _, crop)| (crop.image.clone(), crop.layout.clone()))
+            .collect();
         self.error = None;
         self.delivery = Delivery::Encoding;
         self.editor.update(cx, |e, cx| e.set_read_only(true, cx));
+        self.notes.editing = None;
         cx.notify();
         let task = cx.background_spawn(async move {
-            let bytes = capture::png(&image)?;
-            let mut attachment = attachments::import(
-                &paths,
-                Pending::Image {
-                    bytes,
-                    name: Some("browser-note.png".into()),
-                },
-            )?;
-            // The layout goes with the crop, out of the text a composer
-            // edits.
-            if let chasm_model::Attachment::Image { layout: slot, .. } = &mut attachment {
-                *slot = Some(layout);
+            let mut attached = Vec::with_capacity(crops.len());
+            for (image, layout) in crops {
+                let bytes = capture::png(&image)?;
+                let mut attachment = attachments::import(
+                    &paths,
+                    Pending::Image {
+                        bytes,
+                        name: Some("browser-note.png".into()),
+                    },
+                )?;
+                // The layout goes with the crop, out of the text a
+                // composer edits.
+                if let chasm_model::Attachment::Image { layout: slot, .. } = &mut attachment {
+                    *slot = Some(layout);
+                }
+                attached.push(attachment);
             }
-            Ok(attachment)
+            Ok::<_, String>(attached)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {
-                let attachment = match result {
+                let attachments = match result {
                     Ok(a) => a,
                     Err(error) => return b.failed(error, cx),
                 };
@@ -768,7 +865,7 @@ impl Browser {
                     a.send_prompt(
                         Busy::BrowserNote(b.owner),
                         prompt,
-                        vec![attachment],
+                        attachments,
                         SendMode::Queue,
                         cx,
                     )
@@ -780,5 +877,15 @@ impl Browser {
             });
         })
         .detach();
+    }
+
+    /// Closes the pane, once asked whether to discard the notes kept.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.notes.notes.is_empty() || self.confirm_close {
+            cx.emit(Close)
+        } else {
+            self.confirm_close = true;
+            cx.notify()
+        }
     }
 }

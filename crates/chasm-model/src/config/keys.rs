@@ -333,6 +333,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "recently-removed",
     "close-project",
     "annotate-page",
+    "toggle-browser-notes",
 ];
 
 /// The commands a key of `keys.composer` can name.

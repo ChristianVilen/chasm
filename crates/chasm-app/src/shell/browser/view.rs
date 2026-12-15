@@ -14,7 +14,7 @@ const NOTE_GAP: f32 = 8.;
 const NARROW: f32 = 340.;
 /// The note's field sends with the key that submits a field: ⌘↵ on
 /// macOS and ⌃↵ elsewhere.
-const SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
+pub(super) const SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
 /// What the pane is for, as it says before a page opens. Only the page's
 /// own address is held to this computer.
 #[cfg(target_os = "macos")]
@@ -28,7 +28,7 @@ const INTRO: &str = "Pages served from this computer open here, beside the chat.
 
 /// Dims the frozen page around the marked area, enough that the area
 /// reads as the lit part on a light page and a dark one.
-fn veil(strength: f32) -> gpui::Rgba {
+pub(super) fn veil(strength: f32) -> gpui::Rgba {
     style::alpha(style::annotate_veil(), strength)
 }
 
@@ -89,7 +89,7 @@ fn text_button(id: &'static str, label: &'static str, key: &'static str) -> gpui
 
 /// A line of trouble: what went wrong with the page, the address or the
 /// note.
-fn trouble(message: &str) -> Div {
+pub(super) fn trouble(message: &str) -> Div {
     div()
         .flex()
         .gap(style::space::S6)
@@ -166,7 +166,27 @@ fn shown_page(page: &str, narrow: bool) -> Div {
 impl Browser {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if self.editor.read(cx).is_composing() || self.address.read(cx).is_composing() {
+        if self.editor.read(cx).is_composing()
+            || self.address.read(cx).is_composing()
+            || self.row_editor.read(cx).is_composing()
+        {
+            return;
+        }
+        // A kept note's text being edited: ↵ saves it, Esc gives it up.
+        if self.notes.editing.is_some() && self.row_editor.focus_handle(cx).is_focused(window) {
+            match key.key.as_str() {
+                "escape" => {
+                    cx.stop_propagation();
+                    return self.end_edit(false, window, cx);
+                }
+                _ => return,
+            }
+        }
+        if key.key == "enter" && key.modifiers.secondary(cx) && self.sends_from_here(window, cx) {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.send(cx)
+            }
             return;
         }
         match (&self.mode, key.key.as_str()) {
@@ -177,10 +197,12 @@ impl Browser {
                 self.revert_address(cx);
                 self.focus(window, cx);
             }
-            (Mode::Frozen { crop: Some(_), .. }, "enter") if key.modifiers.secondary(cx) => {
+            (Mode::Frozen { crop: Some(_), .. }, "enter")
+                if key.modifiers.alt && !key.modifiers.secondary(cx) =>
+            {
                 cx.stop_propagation();
                 if !event.is_held {
-                    self.send(cx)
+                    self.keep_note(window, cx)
                 }
             }
             (Mode::Capturing | Mode::Frozen { .. }, "escape") => {
@@ -216,11 +238,17 @@ impl Browser {
             });
         let close = || {
             icon_button("browser-close", Icon::X)
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Close)))
+                .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.close(cx)))
         };
+        // With notes kept, leaving keeps them: it is done, not cancelled.
+        let done = !self.notes.notes.is_empty();
         let cancel = || {
-            text_button("browser-cancel", "Cancel", "esc")
-                .on_click(cx.listener(|b, _: &ClickEvent, w, cx| b.stop_annotating(w, cx)))
+            text_button(
+                "browser-cancel",
+                if done { "Done" } else { "Cancel" },
+                "esc",
+            )
+            .on_click(cx.listener(|b, _: &ClickEvent, w, cx| b.stop_annotating(w, cx)))
         };
         let label = |text: &'static str| div().flex_1().min_w_0().truncate().child(text);
         match &self.mode {
@@ -245,11 +273,13 @@ impl Browser {
             Mode::Frozen { crop, .. } => bar
                 .relative()
                 .child(icon(Icon::Region, style::icon::I14).text_color(style::accent()))
-                .child(label(if crop.is_some() {
-                    "Drag to mark another area"
-                } else {
-                    "Drag to mark an area"
-                }))
+                .child(label(
+                    if crop.is_some() || self.notes.notes.iter().any(|n| n.frame == self.epoch) {
+                        "Drag to mark another area"
+                    } else {
+                        "Drag to mark an area"
+                    },
+                ))
                 .children(maybe_target(|| "browser-frozen"))
                 .map(|bar| match self.delivery {
                     Delivery::Idle => bar.child(cancel()),
@@ -733,9 +763,14 @@ impl Browser {
         let focused = self.editor.focus_handle(cx).is_focused(window);
         let empty = self.editor.read(cx).text().is_empty();
         let sending = self.delivery != Delivery::Idle;
+        let kept = self.notes.notes.len();
         let send = ui::button(
             "browser-send",
-            if sending { "Sending…" } else { "Send" },
+            match (sending, kept) {
+                (true, _) => "Sending…".to_owned(),
+                (false, 0) => "Send".to_owned(),
+                (false, kept) => format!("Send {}", kept + 1),
+            },
             ui::Tone::Primary,
             !sending,
         )
@@ -779,7 +814,10 @@ impl Browser {
                     .ty(style::ty::CAPTION)
                     .text_color(style::muted())
                     .child(icon(Icon::Messages, style::icon::I12).text_color(style::faint()))
-                    .child(div().flex_none().child("Note to"))
+                    .child(div().flex_none().child(match kept {
+                        0 => "Note to".to_owned(),
+                        kept => format!("Note {} to", kept + 1),
+                    }))
                     .child(
                         div()
                             .min_w_0()
@@ -854,8 +892,75 @@ impl Browser {
                             )
                             .child(div().min_w_0().truncate().child(crop.summary.clone())),
                     )
+                    .child(self.keep_button(sending, cx))
                     .child(send),
             )
+    }
+}
+
+impl Browser {
+    /// The card's Add note: keeps its note for later and marks another.
+    /// At the most notes a prompt takes, it says so instead.
+    fn keep_button(&self, sending: bool, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let room = self.notes.has_room();
+        let enabled = room && !sending;
+        ui::button("browser-keep", "Add note", ui::Tone::Secondary, enabled)
+            .relative()
+            .children(maybe_target(|| "browser-keep"))
+            .child(ui::kbd(notes::KEEP_KEY, ui::Cap::Fill))
+            .map(|button| match enabled {
+                true => button
+                    .on_click(cx.listener(|b, _: &ClickEvent, window, cx| b.keep_note(window, cx))),
+                false if !room => button.tooltip(|_, cx| {
+                    crate::tooltip::text(
+                        format!("One prompt takes at most {} notes.", notes::MAX_NOTES),
+                        cx,
+                    )
+                }),
+                false => button,
+            })
+    }
+
+    /// Asks whether to close the pane and discard the notes kept.
+    fn confirm_close_banner(&self, cx: &Context<Self>) -> Div {
+        let count = self.notes.notes.len();
+        div()
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .px(style::space::S10)
+            .py(style::space::S6)
+            .bg(style::panel_low())
+            .border_b_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .ty(style::ty::LABEL)
+                    .text_color(style::text())
+                    .child(match count {
+                        1 => "Discard 1 note?".to_owned(),
+                        n => format!("Discard {n} notes?"),
+                    }),
+            )
+            .child(
+                ui::button("browser-keep-notes", "Keep", ui::Tone::Secondary, true).on_click(
+                    cx.listener(|b, _: &ClickEvent, _, cx| {
+                        b.confirm_close = false;
+                        cx.notify()
+                    }),
+                ),
+            )
+            .child(
+                ui::button("browser-discard-notes", "Discard", ui::Tone::Primary, true)
+                    .relative()
+                    .children(maybe_target(|| "browser-discard-notes"))
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Close))),
+            )
+            .children(maybe_target(|| "browser-confirm-close"))
     }
 }
 
@@ -934,10 +1039,13 @@ impl Render for Browser {
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_drag))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_drag));
+                let pins = self.pins(scale, window, cx);
                 match drag {
                     Some((start, end)) => {
                         let rect = capture::selection(*start, *end, *size);
-                        body = body.children(self.marked(rect, *size, scale, window));
+                        body = body
+                            .children(self.marked(rect, *size, scale, window))
+                            .children(pins);
                         if let Some(crop) = crop {
                             noted = true;
                             let shown = Rect::from_corners(
@@ -947,8 +1055,13 @@ impl Render for Browser {
                             body = body.child(self.note(crop, shown, window, cx))
                         }
                     }
-                    // A light veil says the page is held still.
-                    None => body = body.child(div().absolute().inset_0().bg(veil(0.2))),
+                    // A light veil says the page is held still, under the
+                    // pins of the notes kept.
+                    None => {
+                        body = body
+                            .child(div().absolute().inset_0().bg(veil(0.2)))
+                            .children(pins)
+                    }
                 }
             }
             Mode::Live if self.annotate_blocked().is_none() => {
@@ -957,7 +1070,28 @@ impl Render for Browser {
             _ => {}
         }
         let live = matches!(self.mode, Mode::Live | Mode::Capturing);
-        let status = (self.error.as_deref().filter(|_| !noted)).or(self
+        // A send that failed without a card says so in the tray, beside
+        // the notes it was for.
+        let error = self.error.as_deref().filter(|_| !noted);
+        let (error, tray_error) = match error {
+            Some(e) if e.starts_with("Not sent.") && !self.notes.notes.is_empty() => {
+                (None, Some(e))
+            }
+            e => (e, None),
+        };
+        let tray = self.tray(tray_error, window, cx);
+        // While marking it lies over the bottom of the frozen picture,
+        // which keeps its size so areas and pins stay put; over the live
+        // page it is docked, and the page is shorter for it.
+        let (docked, tray) = match matches!(self.mode, Mode::Frozen { .. }) {
+            true => (None, tray),
+            false => (tray, None),
+        };
+        if let Some(tray) = tray {
+            body = body.child(div().absolute().left_0().right_0().bottom_0().child(tray));
+        }
+        let pane_height = self.pane_height.clone();
+        let status = error.or(self
             .status
             .as_deref()
             .filter(|status| live && *status != LOADING));
@@ -969,7 +1103,19 @@ impl Render for Browser {
             .bg(style::bg())
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
+            .relative()
+            .child(
+                gpui::canvas(
+                    move |r, _, _| pane_height.set(r.size.height),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(self.toolbar(window, cx))
+            .when(self.confirm_close && !self.notes.notes.is_empty(), |pane| {
+                pane.child(self.confirm_close_banner(cx))
+            })
             .children(status.map(|message| {
                 trouble(message)
                     .relative()
@@ -984,6 +1130,7 @@ impl Render for Browser {
                     })
             }))
             .child(body)
+            .children(docked)
     }
 }
 

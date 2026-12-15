@@ -612,6 +612,7 @@ impl Cmd {
             "recently-removed" => RecentlyRemoved,
             "close-project" => CloseProject,
             "annotate-page" => AnnotatePage,
+            "toggle-browser-notes" => ToggleBrowserNotes,
             _ => return None,
         })
     }

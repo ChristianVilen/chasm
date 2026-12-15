@@ -246,6 +246,233 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
     }
 }
 
+/// A pane on `owner`'s chat, connected, with a frozen 600 × 400 page.
+fn frozen_pane<'a>(
+    owner: SessionId,
+    home: &std::path::Path,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Browser>,
+    Entity<SyncHub>,
+    &'a mut gpui::VisualTestContext,
+) {
+    let hub = cx.update(|cx| {
+        chasm_editor::init(cx);
+        bind_keys(cx);
+        let hub = SyncHub::init_offline(cx);
+        Actions::init(cx);
+        attachments::init(
+            ChannelPaths::new(Channel::parse("dev-notes").unwrap(), home, 501),
+            cx,
+        );
+        hub.update(cx, |h, cx| {
+            h.apply_events(vec![Event::DaemonReady, Event::State(ConnState::Ready)], cx)
+        });
+        hub
+    });
+    let (pane, cx) = cx.add_window_view(|w, cx| Browser::new(owner, w, cx));
+    freeze_pane(&pane, cx);
+    (pane, hub, cx)
+}
+
+fn freeze_pane(pane: &Entity<Browser>, cx: &mut gpui::VisualTestContext) {
+    let frame = Frame::new(
+        600,
+        400,
+        vec![255; 600 * 400 * 4],
+        br#"{"width":600,"height":400,"elements":[{"bounds":[20,20,50,48],"selector":"button"}]}"#,
+    )
+    .unwrap();
+    pane.update(cx, |b, cx| {
+        b.page = Some("localhost:5173/usage".into());
+        b.mode = Mode::Frozen {
+            frame,
+            size: size(px(600.), px(400.)),
+            drag: None,
+            crop: None,
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+fn mark(
+    pane: &Entity<Browser>,
+    from: (f32, f32),
+    to: (f32, f32),
+    cx: &mut gpui::VisualTestContext,
+) {
+    let origin = pane.read_with(cx, |b, _| b.bounds.get().origin);
+    let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
+    cx.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(at(to), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn kept_notes_go_together_numbered_in_one_prompt(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let owner: SessionId = format!("{:026}", 1).parse().unwrap();
+    let (pane, hub, cx) = frozen_pane(owner, home.path(), cx);
+    // Add note needs words, as Send does.
+    mark(&pane, (10., 10.), (160., 80.), cx);
+    cx.simulate_keystrokes("alt-enter");
+    pane.read_with(cx, |b, _| {
+        assert_eq!(b.error.as_deref(), Some("Write a comment first."));
+        assert!(b.notes.notes.is_empty());
+    });
+    cx.simulate_keystrokes("o n e alt-enter");
+    pane.read_with(cx, |b, cx| {
+        assert_eq!(b.notes.notes.len(), 1);
+        assert!(b.notes.open);
+        assert!(matches!(
+            b.mode,
+            Mode::Frozen {
+                crop: None,
+                drag: None,
+                ..
+            }
+        ));
+        assert_eq!(b.editor.read(cx).text(), "");
+        assert_eq!(b.notes.notes[0].frame, b.epoch);
+    });
+    mark(&pane, (300., 200.), (400., 260.), cx);
+    cx.simulate_keystrokes("t w o alt-enter");
+    // Leaving keeps them, folded, for the live page.
+    cx.simulate_keystrokes("escape");
+    pane.read_with(cx, |b, _| {
+        assert!(matches!(b.mode, Mode::Live));
+        assert_eq!(b.notes.notes.len(), 2);
+        assert!(!b.notes.open);
+    });
+    // Marked again, the earlier notes have no pin: the page may have
+    // changed since.
+    freeze_pane(&pane, cx);
+    pane.read_with(cx, |b, _| {
+        assert!(b.notes.notes.iter().all(|n| n.frame != b.epoch))
+    });
+    mark(&pane, (20., 300.), (120., 360.), cx);
+    cx.simulate_keystrokes("t h r e e");
+    pane.update(cx, |b, _| b.page = Some("localhost:5173/invoices".into()));
+    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+    cx.run_until_parked();
+    let action_id = pane.read_with(cx, |b, cx| {
+        let actions = Actions::global(cx).read(cx);
+        let prompts = actions.prompts.all(owner).collect::<Vec<_>>();
+        assert_eq!(prompts.len(), 1, "{:?}", b.error);
+        let sent = prompts[0];
+        assert_eq!(sent.mode, SendMode::Queue);
+        assert_eq!(
+            sent.text,
+            "3 notes on localhost:5173/usage\n\n1. one\n2. two\n3. (/invoices) three"
+        );
+        let sizes: Vec<_> = (sent.attachments.iter())
+            .map(|a| match a {
+                chasm_model::Attachment::Image {
+                    width,
+                    height,
+                    layout: Some(_),
+                    ..
+                } => (*width, *height),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sizes, [(150, 70), (100, 60), (100, 60)]);
+        sent.id
+    });
+    hub.update(cx, |h, cx| {
+        h.apply_events(
+            vec![Event::Ack {
+                action_id,
+                result: ActResult::Done {
+                    created: None,
+                    draft_rev: None,
+                },
+            }],
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |b, _| {
+        assert!(matches!(b.mode, Mode::Live));
+        assert!(b.notes.notes.is_empty());
+    });
+}
+
+#[gpui::test]
+fn removed_notes_come_back_and_closing_with_notes_asks(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let owner: SessionId = format!("{:026}", 1).parse().unwrap();
+    let (pane, _, cx) = frozen_pane(owner, home.path(), cx);
+    for (n, word) in ["a l p h a", "b e t a", "g a m m a"].iter().enumerate() {
+        let y = 10. + 100. * n as f32;
+        mark(&pane, (10., y), (100., y + 50.), cx);
+        cx.simulate_keystrokes(word);
+        cx.simulate_keystrokes("alt-enter");
+    }
+    let removed = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let removed = removed.clone();
+        cx.subscribe(&pane, move |_, NotesRemoved(n), _| removed.set(*n))
+            .detach()
+    });
+    let texts = |cx: &mut gpui::VisualTestContext| {
+        pane.read_with(cx, |b, _| {
+            b.notes
+                .notes
+                .iter()
+                .map(|n| n.text.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    // The keys move between rows, edit one and remove another.
+    pane.update_in(cx, |b, w, cx| b.show_notes(w, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    pane.read_with(cx, |b, _| {
+        assert_eq!(b.notes.editing, Some(b.notes.notes[1].id))
+    });
+    cx.simulate_keystrokes("backspace backspace backspace o t a enter");
+    assert_eq!(texts(cx), ["alpha", "bota", "gamma"]);
+    cx.simulate_keystrokes("down enter x escape");
+    assert_eq!(texts(cx), ["alpha", "bota", "gamma"]);
+    cx.simulate_keystrokes("up backspace");
+    assert_eq!(texts(cx), ["alpha", "gamma"]);
+    assert_eq!(removed.get(), 1);
+    pane.update(cx, |b, cx| b.restore_notes(cx));
+    assert_eq!(texts(cx), ["alpha", "bota", "gamma"]);
+    // Closing with notes kept asks first; asked, it closes.
+    let closed = Rc::new(Cell::new(false));
+    cx.update(|_, cx| {
+        let closed = closed.clone();
+        cx.subscribe(&pane, move |_, _: &Close, _| closed.set(true))
+            .detach()
+    });
+    pane.update(cx, |b, cx| b.close(cx));
+    assert!(!closed.get());
+    pane.read_with(cx, |b, _| assert!(b.confirm_close));
+    pane.update(cx, |b, cx| b.close(cx));
+    assert!(closed.get());
+}
+
+#[gpui::test]
+fn the_card_keeps_room_for_itself_within_a_prompt(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let owner: SessionId = format!("{:026}", 1).parse().unwrap();
+    let (pane, _, cx) = frozen_pane(owner, home.path(), cx);
+    for n in 0..notes::MAX_NOTES {
+        let x = 10. + 25. * n as f32;
+        mark(&pane, (x, 10.), (x + 20., 50.), cx);
+        cx.simulate_keystrokes("n alt-enter");
+    }
+    // The last note can only be sent: one prompt takes 20.
+    pane.read_with(cx, |b, _| {
+        assert_eq!(b.notes.notes.len(), notes::MAX_NOTES - 1);
+        assert_eq!(b.sending_count(), notes::MAX_NOTES);
+    });
+}
+
 #[gpui::test]
 fn agent_browser_requests_reveal_the_pane_without_replacing_work(cx: &mut TestAppContext) {
     cx.update(|cx| {

@@ -274,6 +274,7 @@ impl Shell {
             }
             Cmd::ToggleChanges => return self.toggle_changes(window, cx),
             Cmd::AnnotatePage => return self.annotate_page(window, cx),
+            Cmd::ToggleBrowserNotes => return self.show_browser_notes(window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
             Cmd::CommandPalette => return self.open_palette(None, window, cx),
@@ -1508,12 +1509,22 @@ mod tests {
             shell.open_settings(window, cx);
             assert!(shell.page_open());
             // The config file is in no worktree: the selected one hosts it.
-            shell.edit("/home/u/.config/chasm/config.yaml".into(), Some(3), None, cx);
+            shell.edit(
+                "/home/u/.config/chasm/config.yaml".into(),
+                Some(3),
+                None,
+                cx,
+            );
             assert!(!shell.page_open());
             // With no worktree there is no terminal, and the page stays.
             shell.worktree = None;
             shell.open_settings(window, cx);
-            shell.edit("/home/u/.config/chasm/config.yaml".into(), Some(3), None, cx);
+            shell.edit(
+                "/home/u/.config/chasm/config.yaml".into(),
+                Some(3),
+                None,
+                cx,
+            );
             assert!(shell.page_open() && shell.hint.is_none());
         });
     }

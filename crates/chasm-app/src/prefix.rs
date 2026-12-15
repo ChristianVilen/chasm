@@ -243,6 +243,9 @@ pub enum Cmd {
     /// Freezes the local page shown beside the chat to mark an area of
     /// it, as its toolbar's Annotate does.
     AnnotatePage,
+    /// Opens the notes kept on the local page beside the chat and gives
+    /// the keyboard to the first.
+    ToggleBrowserNotes,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     Script(usize),

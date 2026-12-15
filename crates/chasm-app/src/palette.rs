@@ -370,6 +370,12 @@ const SPECS: &[Spec] = &[
         "browser web page mark area region screenshot capture note comment",
     ),
     spec(
+        "toggle-browser-notes",
+        "Show browser notes",
+        Group::Panes,
+        "browser web page annotate tray notes kept marked areas",
+    ),
+    spec(
         "toggle-popup",
         "Popup shell",
         Group::Panes,
@@ -1903,7 +1909,10 @@ mod tests {
             }
         }
         for (name, _) in COMPOSER {
-            assert!(chasm_config::COMPOSER_COMMAND_NAMES.contains(name), "{name}");
+            assert!(
+                chasm_config::COMPOSER_COMMAND_NAMES.contains(name),
+                "{name}"
+            );
         }
     }
 
