@@ -1,10 +1,4 @@
-//! Where the transcript is held while it isn't simply following its end.
-//!
-//! A prompt the user sends is pinned near the top of the view once its row
-//! arrives, with room left below the rows for the reply to fill. When the
-//! reply reaches the bottom the list follows its tail again, from where it
-//! already stands. Scrolling up lets the pin go, and back at the end,
-//! before the reply has filled the view, the prompt is held again.
+//! The pill back to the transcript's end.
 //!
 //! Read from above, a pill over the transcript's foot goes back to the end:
 //! it names a question waiting there, or says "Jump to bottom". It shows a
@@ -13,12 +7,9 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, Context, FollowMode, ListOffset, Pixels, Task, div, prelude::*, px};
-
-use chasm_model::{ItemId, ScopeId};
+use gpui::{AnyElement, Context, FollowMode, Task, div, prelude::*, px};
 
 use super::ChatView;
-use super::model::RowKey;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
@@ -28,153 +19,17 @@ pub(super) const PILL_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
 pub(super) struct Follow {
-    sent: Sent,
-    /// The room left below the rows for the sent prompt's reply.
-    room: Pixels,
     /// The pill is up.
     pill: bool,
     /// Puts the pill up once the reader has been off the end a moment.
     showing: Option<Task<()>>,
 }
 
-#[derive(Default, Clone, PartialEq, Debug)]
-enum Sent {
-    #[default]
-    None,
-    /// A prompt was sent and its row hasn't arrived: the newest prompt row
-    /// as it was then.
-    Awaiting(Option<RowKey>),
-    /// The sent prompt's row, held near the top of the view.
-    Pinned(RowKey),
-    /// The sent prompt's row, let go by scrolling up, while the room left
-    /// below it isn't filled yet: back at the end it is held again.
-    Loose(RowKey),
-}
-
 impl ChatView {
-    /// The user sent a prompt: the transcript follows its end until the
-    /// prompt's row arrives, and then holds it near the top.
-    pub(super) fn await_sent(&mut self) {
-        let newest = self.newest_prompt(&self.minimap.prompts);
-        self.follow.sent = Sent::Awaiting(newest.map(|ix| self.rows[ix].key.clone()));
-    }
-
-    /// The last row of a prompt, of the user messages at `prompts` and the
-    /// prompts on their way.
-    fn newest_prompt(&self, prompts: &[usize]) -> Option<usize> {
-        let on_the_way = self.rows.iter().rposition(|r| match &r.key {
-            RowKey::Item(ScopeId::Main {}, id) => {
-                self.sent.iter().any(|p| ItemId::for_action(p.id) == *id)
-            }
-            _ => false,
-        });
-        on_the_way.max(prompts.last().copied())
-    }
-
-    /// After the rows are synced: pins the sent prompt once its row is in,
-    /// unless the reader has scrolled away from the end meanwhile.
-    pub(super) fn pin_sent(&mut self, prompts: &[usize]) {
-        let Sent::Awaiting(before) = &self.follow.sent else {
-            return;
-        };
-        if !self.list.is_following_tail() {
-            self.follow.sent = Sent::None;
-            return;
-        }
-        let Some(ix) = self.newest_prompt(prompts) else {
-            return;
-        };
-        let key = self.rows[ix].key.clone();
-        if before.as_ref() == Some(&key) {
-            return;
-        }
-        // Out of tail mode the list doesn't take itself back to the end
-        // while it sits at the end of the room left below the rows.
-        self.list.set_follow_mode(FollowMode::Normal);
-        self.list.scroll_to(self.prompt_offset(ix));
-        self.follow.sent = Sent::Pinned(key);
-    }
-
-    /// Before the list lays out: holds the pinned prompt in place and says
-    /// how much room the list leaves below its rows, at least `end`.
-    pub(super) fn place_sent(&mut self, end: Pixels) -> Pixels {
-        let (key, mut pinned) = match &self.follow.sent {
-            Sent::Pinned(key) => (key.clone(), true),
-            Sent::Loose(key) => (key.clone(), false),
-            _ => return end,
-        };
-        let ix = self.rows.iter().position(|r| r.key == key);
-        let Some(ix) = ix.filter(|_| !self.rewinding() && !self.jumping()) else {
-            if pinned {
-                self.loosen();
-            }
-            self.follow.sent = Sent::None;
-            return end;
-        };
-        let pin = self.prompt_offset(ix);
-        let top = self.list.logical_scroll_top();
-        if pinned && (top.item_ix, top.offset_in_item) < (pin.item_ix, pin.offset_in_item) {
-            // The reader scrolled up.
-            self.loosen();
-            pinned = false;
-        } else if !pinned && self.list.is_following_tail() {
-            // Back at the end, which the room puts where the pin was.
-            self.list.set_follow_mode(FollowMode::Normal);
-            self.follow.sent = Sent::Pinned(key);
-            pinned = true;
-        }
-        let viewport = self.list.viewport_bounds().size.height;
-        // Rows not measured, or above the view's top, count for nothing,
-        // which leaves too much room rather than too little: what is in
-        // view stays where it is.
-        let below: Pixels = (ix..self.rows.len())
-            .filter_map(|ix| self.list.bounds_for_item(ix))
-            .map(|b| b.size.height)
-            .sum();
-        // The list draws no rows when its padding is the view's height.
-        let mut room = (viewport - (below - pin.offset_in_item)).min(viewport - px(1.));
-        if !pinned {
-            // The reply only grows into the room left for it.
-            room = room.min(self.follow.room);
-        }
-        if viewport > px(0.) && room <= end {
-            // The reply fills the view: following the tail from here moves
-            // nothing that its growth wouldn't.
-            self.follow.sent = Sent::None;
-            if pinned {
-                self.list.set_follow_mode(FollowMode::Tail);
-            }
-            return end;
-        }
-        if pinned && top != pin {
-            self.list.scroll_to(pin);
-        }
-        self.follow.room = room;
-        room.max(end)
-    }
-
-    /// Lets go of the pinned prompt where the view is, in tail mode, so
-    /// scrolling back to the end follows it again. The room below stays.
-    fn loosen(&mut self) {
-        if let Sent::Pinned(key) = &self.follow.sent {
-            self.follow.sent = Sent::Loose(key.clone());
-        }
-        let top = self.list.logical_scroll_top();
-        self.list.set_follow_mode(FollowMode::Tail);
-        self.list.scroll_to(top);
-    }
-
-    /// Whether a sent prompt is held near the top of the view.
-    #[cfg(test)]
-    pub(super) fn pinned(&self) -> bool {
-        matches!(self.follow.sent, Sent::Pinned(_))
-    }
-
     /// Whether the reader has scrolled up from the transcript's end.
     fn scrolled_up(&self) -> bool {
         let list = &self.list;
-        !matches!(self.follow.sent, Sent::Pinned(_))
-            && !list.is_following_tail()
+        !list.is_following_tail()
             && list.logical_scroll_top().item_ix < list.item_count()
             && list.max_offset_for_scrollbar().y > px(0.)
             && list.is_scrolled_to_end() != Some(true)
@@ -278,18 +133,6 @@ impl ChatView {
                 .into_any_element(),
         )
     }
-
-    /// Where the list's top goes to hold prompt row `ix` near the top of
-    /// the view, as a jump to it from the minimap does.
-    fn prompt_offset(&self, ix: usize) -> ListOffset {
-        let gap = self.rows.get(ix).map_or(px(0.), |r| {
-            super::rows::row_gap(r.gap).to_pixels(chasm_ui::tokens::REM * self.zoom)
-        });
-        ListOffset {
-            item_ix: ix,
-            offset_in_item: (gap - super::minimap::JUMP_MARGIN).max(px(0.)),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -316,7 +159,8 @@ mod tests {
     }
 
     /// The pill shows only after the reader has been off the end for a
-    /// moment, goes the moment they are back, and its click follows the end.
+    /// moment, goes the moment they are back, and its click follows the end,
+    /// the last row at the view's foot.
     #[gpui::test]
     fn the_jump_pill_waits_to_show_and_goes_at_once(cx: &mut TestAppContext) {
         let (chats, cx) = mount_split(cx);
@@ -351,5 +195,14 @@ mod tests {
         frames(cx);
         assert!(chat.read_with(cx, |c, _| c.list.is_following_tail()));
         assert!(pill(cx).is_none());
+        // The latest reply's foot, not room left below it, ends the view.
+        let foot = cx.update(|window, _| style::r(32.).to_pixels(window.rem_size()));
+        let reply = cx.debug_bounds("latest-reply").expect("the reply shows");
+        let view = chat.read_with(cx, |c, _| c.list.viewport_bounds());
+        let below = view.bottom() - reply.bottom();
+        assert!(
+            below >= foot && below < foot + px(24.),
+            "{below:?} below the reply"
+        );
     }
 }

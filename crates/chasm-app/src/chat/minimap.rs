@@ -90,7 +90,7 @@ const LIST_ROW: f32 = 26.;
 const REPLY_CHARS: usize = 400;
 const PROMPT_CHARS: usize = 200;
 /// The space a jump leaves above the prompt it goes to.
-pub(super) const JUMP_MARGIN: Pixels = px(16.);
+const JUMP_MARGIN: Pixels = px(16.);
 
 /// The prompts the rail's ticks stand for, of `prompts`: each one up to
 /// [`MAX_TICKS`], else that many sampled evenly, the first and last
