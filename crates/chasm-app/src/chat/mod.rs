@@ -441,7 +441,12 @@ impl<'a> Reply<'a> {
         })
     }
 
-    fn versions(&self, markdown: &mut MarkdownCache, shown: &reveal::Shown<'_>) -> Vec<u64> {
+    fn versions(
+        &self,
+        markdown: &mut MarkdownCache,
+        reveals: Option<&mut reveal::Reveals>,
+        shown: &reveal::Shown<'_>,
+    ) -> Vec<u64> {
         let Self {
             id,
             text,
@@ -454,6 +459,9 @@ impl<'a> Reply<'a> {
         } else {
             markdown.get(id, shown.text, shown.status == ItemStatus::Streaming)
         };
+        if let Some(reveals) = reveals {
+            reveals.parsed(id, shown.text, &parsed);
+        }
         let status = shown.status;
         let streaming = status == ItemStatus::Streaming;
         let mut vers = parsed.vers.to_vec();
@@ -1505,7 +1513,7 @@ impl ChatView {
                 self.reply_projections += 1;
             }
             let parts = model::split([first.clone()], |_, _, _| {
-                reply.versions(&mut self.markdown, &shown)
+                reply.versions(&mut self.markdown, Some(&mut self.reveals), &shown)
             });
             let mut end = start + 1;
             while matches!(self.rows.get(end).map(|r| &r.key), Some(RowKey::Part(..))) {
@@ -1816,7 +1824,7 @@ impl ChatView {
             {
                 self.reply_projections += 1;
             }
-            reply.versions(markdown, &shown)
+            reply.versions(markdown, Some(&mut *reveals), &shown)
         });
         markdown.end_projection();
         reveals.end_projection();

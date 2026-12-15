@@ -106,11 +106,11 @@ impl Parsed {
         let mut parts = Vec::new();
         for (tail, doc) in docs {
             for (block, b) in doc.into_iter().flat_map(|d| d.blocks.iter().enumerate()) {
-                parts.extend(chasm_markup_view::parts(b).into_iter().map(|part| TextPart {
-                    tail,
-                    block,
-                    part,
-                }));
+                parts.extend(
+                    chasm_markup_view::parts(b)
+                        .into_iter()
+                        .map(|part| TextPart { tail, block, part }),
+                );
             }
         }
         parts
@@ -121,6 +121,17 @@ impl Parsed {
             (true, Some(doc)) => doc,
             _ => &self.settled,
         }
+    }
+
+    /// How many characters the text draws, as the renderer counts them to
+    /// fade them.
+    pub fn chars(&self) -> usize {
+        [Some(&self.settled), self.tail.as_ref()]
+            .into_iter()
+            .flatten()
+            .flat_map(|doc| chasm_markup_view::doc_texts(doc))
+            .map(|text| text.chars().count())
+            .sum()
     }
 
     pub fn block(&self, part: &TextPart) -> &Block {

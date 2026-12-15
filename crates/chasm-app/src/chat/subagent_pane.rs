@@ -603,7 +603,7 @@ impl ChatView {
                 text: reply.text,
                 status: reply.status,
             };
-            reply.versions(markdown, &shown)
+            reply.versions(markdown, None, &shown)
         });
         let pane = &mut self.agent_pane;
         if std::mem::take(&mut pane.fresh) {
@@ -1094,7 +1094,9 @@ impl ChatView {
                             .track_scroll(&self.agent_pane.tabs)
                             .children(tabs),
                     )
-                    .child(chasm_ui::scroll_edges::scroll_edges(&self.agent_pane.tabs).horizontal()),
+                    .child(
+                        chasm_ui::scroll_edges::scroll_edges(&self.agent_pane.tabs).horizontal(),
+                    ),
             )
             .child(close)
     }
