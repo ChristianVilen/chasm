@@ -484,7 +484,7 @@ fn a_missing_file_is_every_default() {
             &dir.path().join("config.yaml"),
             "x",
             dir.path(),
-            dir.path(),
+            &env(dir.path(), dir.path()),
             &NoFonts
         ),
         Parsed::defaults()
@@ -1058,12 +1058,21 @@ fn parse_fonts(text: &str, installed: &[&str]) -> Parsed {
     super::parse_with_fonts(text, "dev-x", Path::new(HOME), &fonts)
 }
 
+/// Ghostty's files under `home` and `xdg` only, without bundled themes.
+fn env(home: &Path, xdg: &Path) -> ghostty::Env {
+    ghostty::Env {
+        home: home.to_owned(),
+        xdg: xdg.to_owned(),
+        theme_dirs: Vec::new(),
+    }
+}
+
 fn from_home(home: &Path) -> Parsed {
     load_with_fonts(
         &home.join("config.yaml"),
         "dev-x",
         home,
-        &home.join("xdg"),
+        &env(home, &home.join("xdg")),
         &TestFonts {
             installed: Some(names(&["Menlo", "Iosevka", "Courier New", "Helvetica"])),
             proportional: names(&["Helvetica"]),
@@ -1115,7 +1124,7 @@ fn terminal_defaults_follow_ghostty_in_file_order_then_alacritty() {
             &home.join("config.yaml"),
             "dev-x",
             home,
-            &home.join("xdg"),
+            &env(home, &home.join("xdg")),
             &unlisted
         ),
         Parsed::defaults()
@@ -2365,4 +2374,172 @@ fn theme_keys_show_settings_and_with_setting_round_trip() {
     text = with_setting(&text, "stable", home, "ui.light_theme", None).unwrap();
     text = with_setting(&text, "stable", home, "ui.dark_theme", None).unwrap();
     assert_eq!(text, "# top\nui:\n  text_size: 14 # keep\n");
+}
+
+/// A Ghostty config under `home/xdg/ghostty` with a theme of its own.
+fn ghostty_fixture(home: &Path) -> PathBuf {
+    let dir = home.join("xdg/ghostty");
+    fs::create_dir_all(dir.join("themes")).unwrap();
+    fs::write(
+        dir.join("themes/Fixture"),
+        "background = #202020\nforeground = c0c0c0\npalette = 1=#00ff00\npalette = 2=#0000ff\ncursor-color = #ff00ff\nfont-size = 30\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config"),
+        "font-family = Iosevka\nfont-family = Missing\nfont-family = Menlo\nfont-size = 15\n\
+         theme = Fixture\npalette = 1=#ff0000\nbackground = \"#101010\"\n\
+         unfocused-split-opacity = 0.05\nconfig-file = ?extra\nconfig-file = ?absent\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("extra"),
+        "cursor-style-blink = false\nconfig-file = config\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn terminals_follow_ghostty_under_explicit_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let ghostty = ghostty_fixture(home);
+    let chasm = home.join("config.yaml");
+    fs::write(&chasm, "terminal: {theme: ghostty, font_size: 11}\n").unwrap();
+    let parsed = from_home(home);
+    assert_eq!(parsed.diagnostics, []);
+    let config = parsed.config.clone().unwrap();
+    let found = config.terminal.ghostty.as_deref().unwrap();
+    assert_eq!(
+        found.files,
+        [ghostty.join("config"), ghostty.join("extra")].map(|p| p.display().to_string())
+    );
+    assert_eq!(found.theme.as_deref(), Some("Fixture"));
+    let colors = found.dark;
+    assert_eq!(found.light, colors);
+    assert_eq!(colors.background, [0x10; 3]);
+    assert_eq!(colors.foreground, [0xc0; 3]);
+    assert_eq!(colors.ansi[1], [0xff, 0, 0], "the config's palette wins");
+    assert_eq!(colors.ansi[2], [0, 0, 0xff], "the theme's fills in");
+    assert_eq!(colors.ansi[3], [0xf0, 0xc6, 0x74], "Ghostty's default");
+    assert_eq!(colors.cursor, [0xff, 0, 0xff]);
+    assert_eq!(colors.cursor_text, [0x10; 3]);
+    assert_eq!(colors.bold, colors.foreground);
+    let font = &config.terminal.font;
+    assert_eq!(font.family, ["Iosevka", "Menlo"]);
+    assert_eq!(font.size, 11.);
+    assert_eq!(font.line_height, TerminalFont::MIN_LINE_HEIGHT);
+    assert!(!config.terminal.cursor_blink);
+    assert_eq!(
+        config.ui.inactive_pane_opacity, 0.15,
+        "clamped as Ghostty does"
+    );
+    assert_eq!(parsed.source("terminal.font_size"), Source::File);
+    for key in [
+        "terminal.font_family",
+        "terminal.line_height",
+        "terminal.cursor_blink",
+        "ui.inactive_pane_opacity",
+    ] {
+        assert_eq!(parsed.source(key), Source::Ghostty, "{key}");
+    }
+    for watched in [
+        "config",
+        "config.ghostty",
+        "extra",
+        "absent",
+        "themes/Fixture",
+    ] {
+        assert!(parsed.watch.contains(&ghostty.join(watched)), "{watched}");
+    }
+
+    // Unset in Ghostty's config: Ghostty's defaults.
+    fs::write(ghostty.join("config"), "theme = Fixture\n").unwrap();
+    let config = from_home(home).config.unwrap();
+    assert!(config.terminal.cursor_blink);
+    assert_eq!(config.ui.inactive_pane_opacity, 0.7);
+    assert_eq!(config.terminal.ghostty.unwrap().dark.background, [0x20; 3]);
+
+    // `app` leaves every key and colour to chasm.
+    fs::write(&chasm, "terminal: {theme: app}\n").unwrap();
+    let parsed = from_home(home);
+    assert_eq!(parsed.config.unwrap().terminal.ghostty, None);
+    assert_eq!(parsed.watch, Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_ghostty_theme_pair_gives_each_appearance_its_colours() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let ghostty = ghostty_fixture(home);
+    let bundled = home.join("bundled");
+    fs::create_dir_all(&bundled).unwrap();
+    fs::write(
+        bundled.join("Day"),
+        "background=#eeeeee\nforeground=#111111",
+    )
+    .unwrap();
+    fs::write(ghostty.join("config"), "theme = dark:Fixture, light:Day\n").unwrap();
+    fs::write(home.join("config.yaml"), "terminal:\n  theme: ghostty\n").unwrap();
+    let mut env = env(home, &home.join("xdg"));
+    env.theme_dirs = vec![bundled.clone()];
+    let parsed = load_with_fonts(
+        &home.join("config.yaml"),
+        "dev-x",
+        home,
+        &env,
+        &TestFonts {
+            installed: Some(names(&["Menlo"])),
+            proportional: Vec::new(),
+        },
+    );
+    assert_eq!(parsed.diagnostics, []);
+    let found = parsed.config.unwrap().terminal.ghostty.unwrap();
+    assert_eq!(found.dark.background, [0x20; 3]);
+    assert_eq!(found.light.background, [0xee; 3]);
+    assert_eq!(found.light.foreground, [0x11; 3]);
+    // A user theme of the same name would shadow the bundled one.
+    assert!(parsed.watch.contains(&ghostty.join("themes/Day")));
+    assert!(parsed.watch.contains(&bundled.join("Day")));
+}
+
+#[test]
+fn ghostty_problems_are_warnings_on_terminal_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::write(home.join("config.yaml"), "terminal:\n  theme: ghostty\n").unwrap();
+    let parsed = from_home(home);
+    let shown = rendered(&parsed);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(
+        shown[0].starts_with("config.yaml:2: warning: terminal.theme: no Ghostty config in "),
+        "{shown:?}"
+    );
+    assert!(shown[0].ends_with("; terminals use the app theme's colours"));
+    let config = parsed.config.unwrap();
+    assert_eq!(config.terminal.ghostty, None);
+    assert_eq!(config.terminal.font.size, TerminalFont::DEFAULT_SIZE);
+    assert!(parsed.watch.contains(&home.join("xdg/ghostty/config")));
+
+    let ghostty = home.join("xdg/ghostty");
+    fs::create_dir_all(&ghostty).unwrap();
+    fs::write(
+        ghostty.join("config"),
+        "theme = Nowhere\nconfig-file = gone\n",
+    )
+    .unwrap();
+    let parsed = from_home(home);
+    assert_eq!(
+        rendered(&parsed),
+        [
+            format!(
+                "config.yaml:2: warning: terminal.theme: Ghostty: config-file {} not found",
+                ghostty.join("gone").display()
+            ),
+            "config.yaml:2: warning: terminal.theme: Ghostty: theme \"Nowhere\" not found; using Ghostty's default colours".to_owned(),
+        ]
+    );
+    let found = parsed.config.unwrap().terminal.ghostty.unwrap();
+    assert_eq!(found.dark.background, [0x28, 0x2c, 0x34]);
 }

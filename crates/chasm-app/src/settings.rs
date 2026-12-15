@@ -248,6 +248,12 @@ const APPEARANCE: &[Row] = &[
 
 const TERMINAL: &[Row] = &[
     row(
+        "terminal.theme",
+        "Colours",
+        "The app theme's terminal colours, or Ghostty's config with its theme, font size and cursor, kept in step as it changes. Keys set here win over Ghostty's.",
+        Control::Segments(&[("app", "App theme"), ("ghostty", "Ghostty")]),
+    ),
+    row(
         "terminal.font_family",
         "Font",
         "A monospaced family, or a list tried in order. Also the font of code, diffs and tool output.",
@@ -1207,8 +1213,12 @@ impl SettingsPage {
                             },
                         )
                     }))
+                    .children(refused.map(|why| note(style::fail(), format!("Not written: {why}"))))
                     .children(
-                        refused.map(|why| note(style::fail(), format!("Not written: {why}"))),
+                        (key == "terminal.theme")
+                            .then(|| config.ghostty.as_deref().map(ghostty_found))
+                            .flatten()
+                            .map(|found| note(style::muted(), found)),
                     ),
             )
             .child(
@@ -1689,6 +1699,22 @@ fn problem<'a>(diagnostics: &'a [Diagnostic], key: &str) -> Option<&'a Diagnosti
     })
 }
 
+/// "Found: <file>, theme: <name>" for what `terminal.theme: ghostty` read.
+fn ghostty_found(ghostty: &chasm_config::GhosttyTerminal) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let shown = |path: &str| match path.strip_prefix(home.as_str()) {
+        Some(rest) if !home.is_empty() && rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_owned(),
+    };
+    let files: Vec<String> = ghostty.files.iter().map(|f| shown(f)).collect();
+    let mut found = format!("Found: {}", files.join(", "));
+    match &ghostty.theme {
+        Some(theme) => found.push_str(&format!(", theme: {theme}")),
+        None => found.push_str(", no theme"),
+    }
+    found
+}
+
 fn file_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map_or_else(
         || "config.yaml".to_owned(),
@@ -1888,6 +1914,7 @@ mod tests {
             padding_color: cfg.terminal.padding_color,
             usage_meters: cfg.ui.usage_meters,
             inactive_pane_opacity: cfg.ui.inactive_pane_opacity,
+            ghostty: cfg.terminal.ghostty,
             terminal_font: cfg.terminal.font,
             interaction: Box::default(),
             idle_stop_secs: cfg.agents.idle_stop.map(|d| d.as_secs()),

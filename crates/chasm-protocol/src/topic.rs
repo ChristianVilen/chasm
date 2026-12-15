@@ -199,6 +199,10 @@ pub struct AppConfig {
         skip_serializing_if = "is_inactive_pane_opacity"
     )]
     pub inactive_pane_opacity: f32,
+    /// The terminal colours `terminal.theme: ghostty` read from Ghostty's
+    /// config; `None` while terminals take the app theme's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghostty: Option<Box<chasm_model::config::GhosttyTerminal>>,
     /// `terminal.font_family`, `font_size` and `line_height`, the families
     /// those installed.
     pub terminal_font: chasm_model::config::TerminalFont,
@@ -413,6 +417,7 @@ mod tests {
             padding_color: Default::default(),
             usage_meters: Default::default(),
             inactive_pane_opacity: chasm_model::config::DEFAULT_INACTIVE_PANE_OPACITY,
+            ghostty: None,
             terminal_font: Default::default(),
             interaction: Default::default(),
             idle_stop_secs: None,

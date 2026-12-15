@@ -91,7 +91,7 @@ Only the active channel's entry is evaluated; other channels' entries are ignore
 
 Settings merge in order from lowest to highest priority:
 
-1. Built-in default (or inherited terminal font from Ghostty or Alacritty)
+1. Built-in default (or a value inherited from Ghostty or Alacritty: the terminal font, and with `terminal.theme: ghostty` the keys listed in [Following Ghostty](/configuration/#following-ghostty))
 2. Top-level `config.yaml`
 3. `channels.<channel>`
 
@@ -108,7 +108,7 @@ Each row printed by `chasm config show` ends with a comment naming its source:
 | Tag | Meaning |
 | --- | --- |
 | `default` | Built-in default. |
-| `ghostty` | `terminal.font_family` inherited from Ghostty's configuration. |
+| `ghostty` | Inherited from Ghostty's configuration: `terminal.font_family`, and with `terminal.theme: ghostty` the keys listed in [Following Ghostty](/configuration/#following-ghostty). |
 | `alacritty` | `terminal.font_family` inherited from Alacritty's configuration. |
 | `file` | Set at the top level of `config.yaml`. |
 | `channels.<name>` | Set under `channels.<name>` for the running channel. |
@@ -202,6 +202,7 @@ See [Terminals](/workspace/#terminals) and [Popup shell](/popups/#popup-shell) f
 | `terminal.scrollback` | Non-negative integer (`0` for none) | `10000` (capped at `1000000` lines and `4000000` cells) | Lines of primary-screen scrollback history kept by new terminals. Very wide terminals keep fewer lines to stay within the cell cap. |
 | `terminal.cursor_blink` | Boolean | `false` | Whether a focused terminal's cursor blinks by default. Programs can still request blinking through `DECSCUSR`. |
 | `terminal.option_as_meta` | Boolean | `false` on macOS, `true` on Linux | Send Option/Alt chords as Meta (`Esc`-prefixed) to the terminal program instead of composing characters. |
+| `terminal.theme` | `app` \| `ghostty` | `app` | Where terminals take their colours from: the app theme (`ui.theme`), or your Ghostty config, which also supplies some terminal settings. See [Following Ghostty](/configuration/#following-ghostty). |
 | `terminal.padding_color` | `background` \| `extend` \| `extend-always` | `extend` | How padding around the terminal grid is colored: `background` uses the terminal (or OSC 11) background; `extend` extends edge cell colors (keeping top/bottom rows as terminal background when mixed or containing powerline glyphs); `extend-always` extends unconditionally. |
 | `terminal.font_family` | Font family string or non-empty list of them | Ghostty, then Alacritty, else first installed of `[JetBrains Mono, SF Mono, Menlo]` | Monospaced font stack for terminals and chat code blocks, inline code, diffs, and tool output. The first installed family renders primary text and later ones act as fallbacks. On macOS, missing families are skipped with a warning and a non-monospaced primary family warns. |
 | `terminal.font_size` | Number, `6`–`72` (points) | `12` | Base terminal font size, independent of `ui.text_size`. Zoom shortcuts in a focused terminal adjust from this size. |
@@ -213,13 +214,44 @@ See [Terminals](/workspace/#terminals) and [Popup shell](/popups/#popup-shell) f
 
 When `terminal.font_family` is unset (or none of the configured families are installed), Chasm looks for an installed monospaced family in Ghostty (`$XDG_CONFIG_HOME/ghostty/{config,config.ghostty}`, plus `~/Library/Application Support/com.mitchellh.ghostty/` on macOS) and then Alacritty (`alacritty.toml` in `$XDG_CONFIG_HOME/alacritty/`, `$XDG_CONFIG_HOME/`, `~/.config/alacritty/`, or `~/.alacritty.toml`) before falling back to its built-in stack.
 
+### Following Ghostty
+
+With `terminal.theme: ghostty`, terminals look the way they do in Ghostty. Chasm reads your Ghostty config when it starts and again whenever the config, a file it includes or its theme file changes, and updates open terminals at once.
+
+```yaml
+terminal:
+  theme: ghostty
+  font_size: 14 # keys you set here win over Ghostty's
+```
+
+Chasm finds the config the way Ghostty does:
+
+- **Files**: `config`, then `config.ghostty`, in `$XDG_CONFIG_HOME/ghostty/` (default `~/.config/ghostty/`), then on macOS the same two files in `~/Library/Application Support/com.mitchellh.ghostty/`. A later file wins.
+- **Includes**: `config-file` entries load after all of those files, resolved against the file that names them. A `?` prefix marks a file that may be missing.
+- **Theme**: `theme = Name` is looked up in `ghostty/themes/` under the config directory, then in Ghostty's bundled themes (`$GHOSTTY_RESOURCES_DIR/themes`, else `Ghostty.app` in `/Applications` or `~/Applications` on macOS, or `ghostty/themes` under `$XDG_DATA_DIRS`, `~/.local/share` and the snap on Linux). A path starting with `/` or `~/` names the file itself. With `theme = light:A,dark:B`, terminals switch with the OS appearance. Colours set in the config override the theme's.
+
+What Chasm takes from Ghostty, unless you set the Chasm key yourself:
+
+| Ghostty | Chasm | Where Ghostty's config doesn't set it |
+| --- | --- | --- |
+| `background`, `foreground`, `palette` 0–15, `cursor-color`, `cursor-text`, `selection-background`, `bold-color` | Terminal colours | Ghostty's default colours. Without `selection-background`, Chasm blends the foreground into the background, because it keeps the text's own colour under a selection. |
+| `font-family` | `terminal.font_family`: every installed family, in order | Chasm's default stack |
+| `font-size` | `terminal.font_size` | `13` on macOS, `12` on Linux |
+| (cell height) | `terminal.line_height`: `1`, the font's own height, as Ghostty draws it | |
+| `cursor-style-blink` | `terminal.cursor_blink`: on unless `false` | On, as in Ghostty |
+| `unfocused-split-opacity` | `ui.inactive_pane_opacity`, clamped to `0.15`–`1` | `0.7` |
+
+If Chasm finds no Ghostty config, terminals keep the app theme's colours and the Settings page and config banner show a warning on `terminal.theme`. A theme or included file that can't be found is a warning too; the rest of the config still applies. The Settings page lists the Ghostty files read and the theme.
+
+Not supported: X11 colour names and `cell-foreground`/`cell-background` colour values (the colour underneath applies instead), `selection-foreground`, `cursor-style`, `font-weight`, `adjust-cell-height`, `window-padding-x`/`window-padding-y`, `background-opacity` and blur, keybinds, and shell integration. Only terminals follow Ghostty: to match the rest of the app, pick a similar built-in theme with `ui.theme` (for example `catppuccin-mocha`).
+
 ## UI, sidebar and notifications
 
 See [Tabs and splits](/workspace/#tabs-and-splits), [Processes and ports](/workspace/#processes-and-ports), and [Lifecycle and titles](/agents/#lifecycle-and-titles).
 
 | Key | Type / values | Default | Effect |
 | --- | --- | --- | --- |
-| `ui.theme` | `default` \| `system` \| built-in theme slug | `default` | Color theme for the app UI and terminals, or `system` to follow the OS light/dark appearance using `ui.light_theme` and `ui.dark_theme`. |
+| `ui.theme` | `default` \| `system` \| built-in theme slug | `default` | Color theme for the app UI and, unless `terminal.theme` is `ghostty`, terminals, or `system` to follow the OS light/dark appearance using `ui.light_theme` and `ui.dark_theme`. |
 | `ui.light_theme` | Any built-in theme slug (see [Themes](/configuration/#themes)) | `catppuccin-latte` | Theme used when `ui.theme` is `system` and the OS is in light mode. |
 | `ui.dark_theme` | Any built-in theme slug (see [Themes](/configuration/#themes)) | `default` | Theme used when `ui.theme` is `system` and the OS is in dark mode. |
 | `ui.text_size` | Integer, `11`–`22` (pixels) | `14` | Body text size for the app UI (rows and icons scale with it; terminals use `terminal.font_size`). Zoom shortcuts outside a terminal adjust from this size. |
@@ -427,7 +459,8 @@ history:
 | `CHASM_CHANNEL` | Overrides the channel name (1–48 chars of `a-z`, `0-9`, `_`, `-`, starting with a letter or digit), ahead of the bundle/install channel and build default (`stable` for release builds, `dev-<checkout>` for debug builds). |
 | `CHASM_CONFIG` | Overrides the path to `config.yaml` when non-empty. |
 | `CHASM_SHELL_ENV` | `1` makes `chasmd` take `PATH` from your login shell at startup and `0` stops it. Unset, an installed Chasm does and a development build doesn't (see [Agent CLIs](/overview/#agent-clis)). |
-| `XDG_CONFIG_HOME` | When an absolute path, sets the config directory for `config.yaml` (`$XDG_CONFIG_HOME/chasm/config.yaml`), global workmux config (`$XDG_CONFIG_HOME/workmux/config.yaml`), Ghostty/Alacritty font inheritance, and `gh` config lookup. Defaults to `~/.config`. |
+| `XDG_CONFIG_HOME` | When an absolute path, sets the config directory for `config.yaml` (`$XDG_CONFIG_HOME/chasm/config.yaml`), global workmux config (`$XDG_CONFIG_HOME/workmux/config.yaml`), Ghostty and Alacritty config lookup, and `gh` config lookup. Defaults to `~/.config`. |
+| `GHOSTTY_RESOURCES_DIR` | Where `terminal.theme: ghostty` looks for Ghostty's bundled themes (`$GHOSTTY_RESOURCES_DIR/themes`), instead of the app bundle on macOS or `$XDG_DATA_DIRS` on Linux. |
 | `XDG_DATA_HOME` | On Linux, when an absolute path, sets the channel data directory root (`$XDG_DATA_HOME/chasm/<channel>`, default `~/.local/share/chasm/<channel>`). On macOS, data lives in `~/Library/Application Support/chasm/<channel>`. |
 | `XDG_RUNTIME_DIR` | On Linux, when an absolute private (`0700`) directory with room for socket paths, sets the runtime directory root (`$XDG_RUNTIME_DIR/chasm/<channel>`, falling back to `/tmp/chasm-<uid>/<channel>`). |
 | `XDG_STATE_HOME` | When an absolute path, sets the state root used by the default `consult-llm` entries in `history.hidden_sources` (`$XDG_STATE_HOME/consult-llm/sessions`, default `~/.local/state`). |

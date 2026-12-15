@@ -3,8 +3,6 @@
 //! instead, and the config keeps only the installed ones. A family in use
 //! that isn't monospaced is a warning too.
 
-use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use crate::yaml::{Kind, Node};
@@ -115,64 +113,6 @@ pub(crate) fn families(node: &Node) -> Result<Vec<String>, String> {
         .collect()
 }
 
-/// Only read small regular files. Check again after opening and bound
-/// the read in case the path is replaced or the file grows.
-fn read_config(path: &Path) -> Option<String> {
-    const LIMIT: u64 = 256 * 1024;
-    let meta = path.metadata().ok()?;
-    if !meta.is_file() || meta.len() > LIMIT {
-        return None;
-    }
-    let file = std::fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut text = String::new();
-    let bytes = file.take(LIMIT + 1).read_to_string(&mut text).ok()?;
-    (bytes <= LIMIT as usize).then_some(text)
-}
-
-/// Ghostty appends across files. An empty assignment clears even
-/// families from earlier files, so finish the list before choosing.
-fn ghostty(home: &Path, xdg: &Path) -> Vec<String> {
-    let mut families = Vec::new();
-    let support = home.join("Library/Application Support/com.mitchellh.ghostty");
-    let dirs = [
-        Some(xdg.join("ghostty")),
-        cfg!(target_os = "macos").then_some(support),
-    ];
-    for dir in dirs.into_iter().flatten() {
-        for name in ["config", "config.ghostty"] {
-            let Some(text) = read_config(&dir.join(name)) else {
-                continue;
-            };
-            for line in text.lines() {
-                let Some((key, value)) = line.split_once('=') else {
-                    continue;
-                };
-                if key.trim() != "font-family" {
-                    continue;
-                }
-                let value = value.trim();
-                let family = value
-                    .strip_prefix('"')
-                    .and_then(|v| v.strip_suffix('"'))
-                    .unwrap_or(value);
-                if family.is_empty() {
-                    families.clear();
-                } else {
-                    families.push(family.to_owned());
-                }
-            }
-        }
-    }
-    families
-}
-
 fn alacritty(home: &Path, xdg: &Path) -> Option<String> {
     let path = [
         xdg.join("alacritty/alacritty.toml"),
@@ -182,7 +122,7 @@ fn alacritty(home: &Path, xdg: &Path) -> Option<String> {
     ]
     .into_iter()
     .find(|p| p.exists())?;
-    let config: toml::Table = toml::from_str(&read_config(&path)?).ok()?;
+    let config: toml::Table = toml::from_str(&crate::ghostty::read_file(&path)?).ok()?;
     Some(
         config
             .get("font")?
@@ -193,24 +133,45 @@ fn alacritty(home: &Path, xdg: &Path) -> Option<String> {
     )
 }
 
+/// The installed monospaced families another terminal's config names:
+/// Ghostty's, all of them while terminals follow it, else its first usable
+/// one, else Alacritty's.
 fn inherited(
-    home: &Path,
-    xdg: &Path,
+    env: &crate::ghostty::Env,
+    ghostty: Option<&crate::ghostty::Config>,
+    follow: bool,
     usable: impl Fn(&str) -> Option<String>,
-) -> Option<(Source, String)> {
-    for family in ghostty(home, xdg) {
-        if let Some(name) = usable(&family) {
-            return Some((Source::Ghostty, name));
+) -> Option<(Source, Vec<String>)> {
+    let families = ghostty.map_or(&[][..], |g| &g.font_family[..]);
+    let mut found: Vec<String> = Vec::new();
+    for name in families.iter().filter_map(|family| usable(family)) {
+        if !found.contains(&name) {
+            found.push(name);
+        }
+        if !follow {
+            break;
         }
     }
-    usable(&alacritty(home, xdg)?).map(|name| (Source::Alacritty, name))
+    if !found.is_empty() {
+        return Some((Source::Ghostty, found));
+    }
+    if follow {
+        return None;
+    }
+    usable(&alacritty(&env.home, &env.xdg)?).map(|name| (Source::Alacritty, vec![name]))
 }
 
 impl Merge<'_> {
     /// Keeps the installed families of the `terminal.font_family` in
     /// force, warning about each of the others. Only file loads pass an
-    /// XDG directory to look for an inherited default.
-    pub(crate) fn check_fonts(&mut self, xdg: Option<&Path>) {
+    /// environment to look for an inherited default; `follow` takes every
+    /// usable family of Ghostty's.
+    pub(crate) fn check_fonts(
+        &mut self,
+        env: Option<&crate::ghostty::Env>,
+        ghostty: Option<&crate::ghostty::Config>,
+        follow: bool,
+    ) {
         let fonts = self.fonts;
         let installed = std::cell::LazyCell::new(|| fonts.installed());
         let (label, lines) = self.font_lines.take().unwrap_or_default();
@@ -240,9 +201,11 @@ impl Merge<'_> {
                 let name = find(installed.as_deref()?, family)?;
                 fonts.monospaced(name).then(|| name.clone())
             };
-            if let Some((source, name)) = xdg.and_then(|dir| inherited(self.home, dir, usable)) {
+            if let Some((source, names)) =
+                env.and_then(|env| inherited(env, ghostty, follow, usable))
+            {
                 self.sources.insert(TerminalFont::FAMILY_KEY, source);
-                found.push(name);
+                found = names;
             }
         }
         let used = match found.first() {

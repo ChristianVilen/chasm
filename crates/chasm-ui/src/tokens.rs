@@ -39,7 +39,7 @@ pub mod color {
     use chasm_config::ThemeId;
     use gpui::Rgba;
 
-    use crate::scheme::{self, ColorScheme};
+    use crate::scheme::{self, ColorScheme, TerminalScheme};
 
     pub use crate::scheme::{alpha, mix};
 
@@ -47,6 +47,21 @@ pub mod color {
         static ACTIVE: Cell<&'static ColorScheme> = const { Cell::new(&scheme::DEFAULT) };
         static PUBLISHED: Cell<&'static ColorScheme> = const { Cell::new(&scheme::DEFAULT) };
         static OVERRIDE_DEPTH: Cell<usize> = const { Cell::new(0) };
+        static TERMINAL: Cell<Option<TerminalScheme>> = const { Cell::new(None) };
+    }
+
+    /// The terminal colours in force on this thread: those set in place of
+    /// the scheme's ([`crate::theme::set_terminal_colors`]), else the
+    /// active scheme's. Inside [`with_scheme`], always that scheme's.
+    pub fn terminal() -> TerminalScheme {
+        match TERMINAL.get() {
+            Some(colors) if OVERRIDE_DEPTH.get() == 0 => colors,
+            _ => current().terminal,
+        }
+    }
+
+    pub(crate) fn set_terminal(colors: Option<TerminalScheme>) {
+        TERMINAL.set(colors);
     }
 
     /// The [`ColorScheme`] currently active on this thread.
@@ -183,10 +198,10 @@ pub mod color {
         annotate_veil,
     }
 
-    /// The active colour scheme's terminal canvas background.
+    /// The terminal canvas background in force ([`terminal`]).
     #[inline]
     pub fn terminal_bg() -> Rgba {
-        let [r, g, b] = current().terminal.background;
+        let [r, g, b] = terminal().background;
         Rgba {
             r: f32::from(r) / 255.,
             g: f32::from(g) / 255.,

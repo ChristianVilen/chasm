@@ -1287,6 +1287,15 @@ impl Shell {
         // The stored folds and text size, first; then another's, unless
         // the app's own are on their way. An unchanged `ui_state` leaves
         // those the app couldn't store in it.
+        // `terminal.theme: ghostty`'s colours, per OS appearance.
+        let terminal_colors = view.config.as_ref().map(|c| {
+            (c.ghostty.as_deref()).map(|g| {
+                (
+                    style::terminal_scheme(&g.dark),
+                    style::terminal_scheme(&g.light),
+                )
+            })
+        });
         let theme_config = view
             .config
             .as_ref()
@@ -1432,6 +1441,9 @@ impl Shell {
         self.keep_live_projects(cx);
         self.save_ui_state(cx);
         self.save_display_state(cx);
+        if let Some(colors) = terminal_colors {
+            chasm_ui::theme::set_terminal_colors(colors, cx);
+        }
         if let Some((theme, light_theme, dark_theme)) = theme_config {
             chasm_ui::theme::set_theme_config(theme, light_theme, dark_theme, cx);
         }
@@ -4771,6 +4783,7 @@ pub(crate) mod tests {
             padding_color: Default::default(),
             usage_meters: Default::default(),
             inactive_pane_opacity: chasm_config::Ui::DEFAULT_INACTIVE_PANE_OPACITY,
+            ghostty: None,
             terminal_font: Default::default(),
             interaction: Box::default(),
             idle_stop_secs: None,

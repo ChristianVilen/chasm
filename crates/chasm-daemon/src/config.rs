@@ -13,7 +13,10 @@
 //!
 //! The watcher looks at the file's metadata every [`POLL`], so a save by
 //! rename, a symlink pointed elsewhere and a file created later are all
-//! seen, and reads it once it has stopped changing for [`SETTLE`].
+//! seen, and reads it once it has stopped changing for [`SETTLE`]. It
+//! looks the same way at the other files the last reading named
+//! (`Parsed::watch`): Ghostty's config and theme with
+//! `terminal.theme: ghostty`.
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -51,6 +54,8 @@ pub struct Settings {
     /// The file as chasmd last wrote and read it, which the watcher has
     /// no need to read again.
     written: Mutex<Option<Stamp>>,
+    /// The other files the last reading depends on.
+    watch: Mutex<Vec<PathBuf>>,
 }
 
 /// What a reading of the file changed.
@@ -95,6 +100,7 @@ impl Default for Settings {
             hosts: Default::default(),
             io: Mutex::new(()),
             written: Mutex::new(None),
+            watch: Mutex::new(Vec::new()),
         }
     }
 }
@@ -112,6 +118,7 @@ impl Settings {
             hosts: Default::default(),
             io: Mutex::new(()),
             written: Mutex::new(None),
+            watch: Mutex::new(Vec::new()),
         };
         settings.reload();
         settings
@@ -147,6 +154,7 @@ impl Settings {
             padding_color: current.config.terminal.padding_color,
             usage_meters: current.config.ui.usage_meters,
             inactive_pane_opacity: current.config.ui.inactive_pane_opacity,
+            ghostty: current.config.terminal.ghostty.clone(),
             terminal_font: current.config.terminal.font.clone(),
             interaction: Box::new(chasm_protocol::Interaction {
                 keys: current.config.keys.clone(),
@@ -263,6 +271,7 @@ impl Settings {
         for diagnostic in &parsed.diagnostics {
             eprintln!("chasmd: {}", diagnostic.render(file));
         }
+        *self.watch.lock().unwrap() = parsed.watch.clone();
         let mut current = self.current.lock().unwrap();
         // A file that doesn't read keeps the settings of the last that did.
         let settings = match &parsed.config {
@@ -376,41 +385,63 @@ impl Stamp {
     }
 }
 
-/// Watches the file while chasmd runs, publishing the `Workspace` topic
-/// again when what it holds changes.
+/// Watches the file, and the others its last reading depends on, while
+/// chasmd runs, publishing the `Workspace` topic again when what it holds
+/// changes.
 pub(crate) fn watch(shared: Weak<Shared>) {
     let Some(path) = shared.upgrade().and_then(|s| s.settings.path.clone()) else {
         return;
     };
+    // The file first, then the others.
+    let watched = move |settings: &Settings| {
+        let mut paths = vec![path.clone()];
+        paths.extend(settings.watch.lock().unwrap().iter().cloned());
+        paths
+    };
+    let stamps = |paths: &[PathBuf]| paths.iter().map(|p| Stamp::of(p)).collect::<Vec<_>>();
     let _ = thread::Builder::new()
         .name("chasmd-config".into())
         .spawn(move || {
-            let mut seen = Stamp::of(&path);
+            let Some(first) = shared.upgrade() else {
+                return;
+            };
+            let mut paths = watched(&first.settings);
+            drop(first);
+            let mut seen = stamps(&paths);
             loop {
                 thread::sleep(POLL);
-                let mut now = Stamp::of(&path);
-                if now == seen {
-                    if shared.strong_count() == 0 {
-                        return;
-                    }
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                let now_paths = watched(&shared.settings);
+                let mut now = stamps(&now_paths);
+                if now_paths == paths && now == seen {
                     continue;
                 }
                 loop {
                     thread::sleep(SETTLE);
-                    let settled = Stamp::of(&path);
+                    let settled = stamps(&now_paths);
                     if settled == now {
                         break;
                     }
                     now = settled;
                 }
+                // Only chasmd's own write, which it has read.
+                let written = now_paths == paths
+                    && now[1..] == seen[1..]
+                    && shared.settings.written.lock().unwrap().as_ref() == Some(&now[0]);
+                paths = now_paths;
                 seen = now;
-                let Some(shared) = shared.upgrade() else {
-                    return;
-                };
-                if shared.settings.written.lock().unwrap().as_ref() == Some(&seen) {
+                if written {
                     continue;
                 }
                 applied(&shared, shared.settings.reload());
+                // The reading may depend on other files now.
+                let next = watched(&shared.settings);
+                if next != paths {
+                    seen = stamps(&next);
+                    paths = next;
+                }
             }
         });
 }

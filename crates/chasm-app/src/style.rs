@@ -168,6 +168,23 @@ pub(crate) fn modal_shadow() -> Vec<gpui::BoxShadow> {
     ]
 }
 
+/// Terminal colours chasmd read from elsewhere (`terminal.theme: ghostty`)
+/// as the theme draws them: bold in the bold colour, a hollow cursor in
+/// the cursor's, dim text toward the background.
+pub fn terminal_scheme(c: &chasm_config::TerminalColors) -> chasm_ui::scheme::TerminalScheme {
+    chasm_ui::scheme::TerminalScheme {
+        foreground: c.foreground,
+        background: c.background,
+        bright_foreground: c.bold,
+        cursor: c.cursor,
+        cursor_text: c.cursor_text,
+        hollow_cursor: c.cursor,
+        selection: c.selection,
+        ansi: c.ansi,
+        dim_toward_bg: true,
+    }
+}
+
 /// `ui.inactive_pane_opacity`: how opaque a split's panes other than the
 /// selected one are drawn, terminals and chats alike.
 #[derive(Clone, Copy, Debug, PartialEq)]

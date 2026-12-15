@@ -10,10 +10,10 @@
 use std::rc::Rc;
 
 use crate::menu::{MenuItem, menu_panel};
-use crate::scheme::{self, ColorScheme};
+use crate::scheme::{self, ColorScheme, TerminalScheme};
 use crate::system;
-use editor::{ContextMenuItem, Editor, EditorStyle};
 use chasm_config::{ThemeId, ThemeSetting};
+use editor::{ContextMenuItem, Editor, EditorStyle};
 use gpui::{AnyElement, App, Context, Global, Hsla, IntoElement, Window};
 
 pub struct Theme {
@@ -32,8 +32,14 @@ pub struct Theme {
     /// The active built-in theme resolved from `setting`, `system_dark`,
     /// `light_theme`, and `dark_theme`.
     pub resolved: ThemeId,
-    /// Monotonically incremented only when [`Self::resolved`] changes.
+    /// Monotonically incremented only when [`Self::resolved`] or the
+    /// terminal colours in force change.
     pub color_revision: u64,
+    /// Terminal colours in place of the scheme's, for a dark and a light
+    /// OS appearance: `terminal.theme: ghostty`'s.
+    pub terminal_colors: Option<(TerminalScheme, TerminalScheme)>,
+    /// Which of [`Self::terminal_colors`] is in force, if any.
+    terminal_active: Option<TerminalScheme>,
     pub palette: Palette,
     /// The size of the UI's text relative to the design's: windows set
     /// their rem from it ([`rem`]), and editors made or styled here, and
@@ -56,6 +62,7 @@ impl Global for Theme {}
 impl Drop for Theme {
     fn drop(&mut self) {
         crate::tokens::color::set_current(&scheme::DEFAULT);
+        crate::tokens::color::set_terminal(None);
     }
 }
 
@@ -135,6 +142,8 @@ pub fn init(cx: &mut App) {
         dark_theme,
         resolved,
         color_revision: 0,
+        terminal_colors: None,
+        terminal_active: None,
         palette: Palette::from_scheme(active),
         zoom: 1.,
         terminal_offset: 0.,
@@ -233,9 +242,47 @@ fn apply_resolved(
         }
     }
 
-    if colors_changed {
+    if sync_terminal(cx) || colors_changed {
         cx.refresh_windows();
     }
+}
+
+/// Puts the terminal colours of [`Theme::terminal_colors`] for the OS
+/// appearance in force; true if that changed them.
+fn sync_terminal(cx: &mut App) -> bool {
+    let theme = cx.global_mut::<Theme>();
+    let next =
+        (theme.terminal_colors).map(|(dark, light)| if theme.system_dark { dark } else { light });
+    crate::tokens::color::set_terminal(next);
+    if next == theme.terminal_active {
+        return false;
+    }
+    theme.terminal_active = next;
+    theme.color_revision = (theme.color_revision)
+        .checked_add(1)
+        .expect("theme color revision overflow");
+    true
+}
+
+/// Sets terminal colours in place of the scheme's, `(dark, light)` by OS
+/// appearance, or `None` for the scheme's, and redraws every window if
+/// that changes them; nothing before [`init`].
+pub fn set_terminal_colors(colors: Option<(TerminalScheme, TerminalScheme)>, cx: &mut App) {
+    if !cx.has_global::<Theme>() || get(cx).terminal_colors == colors {
+        return;
+    }
+    cx.global_mut::<Theme>().terminal_colors = colors;
+    if sync_terminal(cx) {
+        cx.refresh_windows();
+    }
+}
+
+/// The terminal colours in force: [`set_terminal_colors`]'s for the OS
+/// appearance, else the active scheme's.
+pub fn terminal(cx: &App) -> TerminalScheme {
+    cx.try_global::<Theme>()
+        .and_then(|t| t.terminal_active)
+        .unwrap_or_else(|| scheme(cx).terminal)
 }
 
 /// Sets the text zoom and redraws every window at it; nothing before
@@ -481,6 +528,37 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("menu-panel").is_none(), "the menu stayed");
         assert!(focused(cx), "focus didn't come back");
+    }
+
+    #[gpui::test]
+    fn terminal_colours_replace_the_schemes_by_appearance(cx: &mut gpui::TestAppContext) {
+        cx.update(init);
+        cx.update(|cx| {
+            let mut dark = scheme::DEFAULT.terminal;
+            dark.background = [1, 2, 3];
+            let mut light = dark;
+            light.background = [250, 251, 252];
+            set_system_dark(true, cx);
+            let before = color_revision(cx);
+            set_terminal_colors(Some((dark, light)), cx);
+            assert_eq!(terminal(cx), dark);
+            assert_eq!(crate::tokens::color::terminal(), dark);
+            assert_eq!(color_revision(cx), before + 1);
+            // The app's own scheme stays.
+            assert_eq!(scheme(cx).terminal, scheme::DEFAULT.terminal);
+
+            set_system_dark(false, cx);
+            assert_eq!(terminal(cx), light);
+            assert_eq!(color_revision(cx), before + 2);
+            crate::tokens::color::with_scheme(ThemeId::Nord, || {
+                assert_eq!(crate::tokens::color::terminal(), scheme::NORD.terminal);
+            });
+
+            set_terminal_colors(None, cx);
+            assert_eq!(terminal(cx), scheme(cx).terminal);
+            assert_eq!(crate::tokens::color::terminal(), scheme(cx).terminal);
+            assert_eq!(color_revision(cx), before + 3);
+        });
     }
 
     #[gpui::test]

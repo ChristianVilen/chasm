@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use chasm_shim_protocol::{Color, NamedColor, Rgb};
-use chasm_ui::scheme::ColorScheme;
+use chasm_ui::scheme::{ColorScheme, TerminalScheme};
 use gpui::{Hsla, Rgba};
 
 /// How much dim text and the `Dim*` named colours keep of their colour.
@@ -82,7 +82,11 @@ impl Default for TerminalTheme {
 impl TerminalTheme {
     /// Builds a terminal theme from `scheme`'s terminal palette.
     pub fn from_scheme(scheme: &ColorScheme) -> Self {
-        let t = &scheme.terminal;
+        Self::from_terminal(&scheme.terminal)
+    }
+
+    /// Builds a terminal theme from a terminal palette.
+    pub fn from_terminal(t: &TerminalScheme) -> Self {
         Self {
             foreground: rgb_from_bytes(t.foreground),
             background: rgb_from_bytes(t.background),
@@ -96,10 +100,15 @@ impl TerminalTheme {
         }
     }
 
-    /// Builds a terminal theme from the colour scheme currently active on this
-    /// thread.
+    /// Builds the terminal theme in force on this thread: the active colour
+    /// scheme's, or the colours set in its place.
     pub fn from_current() -> Self {
-        Self::from_scheme(chasm_ui::tokens::color::current())
+        Self::from_terminal(&chasm_ui::tokens::color::terminal())
+    }
+
+    /// The terminal theme in force: [`chasm_ui::theme::terminal`].
+    pub fn in_force(cx: &gpui::App) -> Self {
+        Self::from_terminal(&chasm_ui::theme::terminal(cx))
     }
 
     /// The colour `color` stands for, given the program's palette changes.

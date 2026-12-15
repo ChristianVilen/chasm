@@ -34,6 +34,7 @@
 mod edit;
 mod editor;
 mod fonts;
+pub mod ghostty;
 mod hidden;
 pub use chasm_model::config::keys;
 pub use chasm_model::config::popups;
@@ -69,9 +70,9 @@ pub use crate::popups::{
 pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile, profile_ids};
 use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
-    Diagnostic, Lock, NotificationSound, NotificationSounds, OutsideProcesses, PaddingColor,
-    PopupScope, Script, Setting, Severity, Source, TerminalFont, ThemeId, ThemeSetting,
-    UsageMeters,
+    Diagnostic, GhosttyTerminal, Lock, NotificationSound, NotificationSounds, OutsideProcesses,
+    PaddingColor, PopupScope, Script, Setting, Severity, Source, TerminalColors, TerminalFont,
+    TerminalThemeSetting, ThemeId, ThemeSetting, UsageMeters,
 };
 
 /// Names the config file instead of the default location.
@@ -152,6 +153,22 @@ pub struct Terminal {
     /// `terminal.padding_color`: what colours the space round a
     /// terminal's grid. Default `extend`.
     pub padding_color: PaddingColor,
+    /// `terminal.theme`: where terminals take their colours from, `app`
+    /// (the app theme's) or `ghostty`. With `ghostty`, a file load reads
+    /// the user's Ghostty config ([`ghostty`]) into [`Terminal::ghostty`]
+    /// and gives each of these keys Ghostty's value, its default where
+    /// Ghostty's config sets none, unless chasm's file sets the key:
+    /// `terminal.font_family` (`font-family`, every installed one),
+    /// `terminal.font_size` (`font-size`), `terminal.line_height` (1, the
+    /// font's own, as Ghostty draws it), `terminal.cursor_blink`
+    /// (`cursor-style-blink`, on unless `false`) and
+    /// `ui.inactive_pane_opacity` (`unfocused-split-opacity`). Without a
+    /// Ghostty config terminals keep the app theme's colours, with a
+    /// warning. Default `app`.
+    pub theme: TerminalThemeSetting,
+    /// The colours and sources `terminal.theme: ghostty` found; `None`
+    /// otherwise, or without a Ghostty config.
+    pub ghostty: Option<Box<GhosttyTerminal>>,
     pub font: TerminalFont,
     /// `terminal.remain_on_exit`: a terminal whose process exits by itself
     /// keeps its pane, showing how it ended, with ↵ to open a new shell
@@ -547,6 +564,8 @@ impl Default for Config {
                 cursor_blink: false,
                 option_as_meta: cfg!(target_os = "linux"),
                 padding_color: PaddingColor::default(),
+                theme: TerminalThemeSetting::default(),
+                ghostty: None,
                 font: TerminalFont::default(),
                 remain_on_exit: false,
                 copy_on_select: true,
@@ -607,6 +626,10 @@ pub struct Parsed {
     /// them or their section, in a flow mapping or as a quoted scalar.
     pub unwritable: BTreeSet<&'static str>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Other files whose change changes what this reading gives: the
+    /// Ghostty config and theme files `terminal.theme: ghostty` reads or
+    /// would read.
+    pub watch: Vec<PathBuf>,
 }
 
 impl Parsed {
@@ -621,6 +644,7 @@ impl Parsed {
             channel_sections: BTreeMap::new(),
             unwritable: BTreeSet::new(),
             diagnostics: Vec::new(),
+            watch: Vec::new(),
         }
     }
 
@@ -634,6 +658,7 @@ impl Parsed {
             channel_sections: BTreeMap::new(),
             unwritable: BTreeSet::new(),
             diagnostics: vec![diagnostic],
+            watch: Vec::new(),
         }
     }
 
@@ -673,14 +698,15 @@ pub fn path_from_process() -> Option<PathBuf> {
 /// user's terminal configs even when there is no chasm file.
 pub fn load(path: &Path, channel: &str, home: &Path) -> Parsed {
     let xdg = config_home(std::env::var_os("XDG_CONFIG_HOME"), home);
-    load_with_fonts(path, channel, home, &xdg, &SystemFonts)
+    let env = ghostty::Env::from_process(home, &xdg);
+    load_with_fonts(path, channel, home, &env, &SystemFonts)
 }
 
 fn load_with_fonts(
     path: &Path,
     channel: &str,
     home: &Path,
-    xdg: &Path,
+    env: &ghostty::Env,
     fonts: &dyn Fonts,
 ) -> Parsed {
     let text = match fs::read_to_string(path) {
@@ -690,7 +716,7 @@ fn load_with_fonts(
             return Parsed::broken(Diagnostic::error(None, None, format!("cannot read: {e}")));
         }
     };
-    parse_inner(&text, channel, home, fonts, Some(xdg))
+    parse_inner(&text, channel, home, fonts, Some(env))
 }
 
 /// Reads `text` for `channel`; `home` is what `~` stands for. The fonts
@@ -710,7 +736,7 @@ fn parse_inner(
     channel: &str,
     home: &Path,
     fonts: &dyn Fonts,
-    xdg: Option<&Path>,
+    env: Option<&ghostty::Env>,
 ) -> Parsed {
     let (root, more) = match yaml::parse(text) {
         Ok(parsed) => parsed,
@@ -757,7 +783,13 @@ fn parse_inner(
         merge.channels(&channels.value, channel);
     }
     merge.check_bindings();
-    merge.check_fonts(xdg);
+    let follow = merge.config.terminal.theme == TerminalThemeSetting::Ghostty;
+    let ghostty = env.and_then(ghostty::read);
+    let watch = match env {
+        Some(env) if follow => merge.follow_ghostty(env, ghostty.as_ref()),
+        _ => Vec::new(),
+    };
+    merge.check_fonts(env, ghostty.as_ref(), follow);
     merge.check_profiles();
     // Errors first, then by line, as the banner lists them.
     merge
@@ -783,6 +815,7 @@ fn parse_inner(
         channel_sections: merge.channel_sections,
         unwritable,
         diagnostics: merge.diagnostics,
+        watch,
     }
 }
 
@@ -898,6 +931,20 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.terminal.padding_color.as_str().to_owned()),
+        default: "",
+    },
+    Key {
+        path: "terminal.theme",
+        set: |c, n, _| {
+            let text = scalar(n, "app or ghostty")?;
+            c.terminal.theme = match text.trim() {
+                "app" => TerminalThemeSetting::App,
+                "ghostty" => TerminalThemeSetting::Ghostty,
+                _ => return Err(format!("expected app or ghostty, not {text:?}")),
+            };
+            Ok(())
+        },
+        get: |c| Some(c.terminal.theme.as_str().to_owned()),
         default: "",
     },
     Key {

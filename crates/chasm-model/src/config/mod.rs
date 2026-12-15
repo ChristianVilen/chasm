@@ -264,6 +264,63 @@ impl PopupScope {
     }
 }
 
+/// The values of `terminal.theme`: where terminals take their colours from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TerminalThemeSetting {
+    /// `app`: the app theme's terminal colours (`ui.theme`).
+    #[default]
+    App,
+    /// `ghostty`: the user's Ghostty config, read again whenever it or its
+    /// theme file changes.
+    Ghostty,
+}
+
+impl TerminalThemeSetting {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Ghostty => "ghostty",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A terminal's colours as `#rrggbb` bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TerminalColors {
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+    /// What bold text in the default foreground is drawn in.
+    pub bold: [u8; 3],
+    pub cursor: [u8; 3],
+    /// Text under a block cursor.
+    pub cursor_text: [u8; 3],
+    /// The background of selected text.
+    pub selection: [u8; 3],
+    /// Palette entries 0-15: normal then bright.
+    pub ansi: [[u8; 3]; 16],
+}
+
+/// What `terminal.theme: ghostty` found: the terminal colours for each OS
+/// appearance and where they came from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GhosttyTerminal {
+    /// The Ghostty config files read, in the order they apply.
+    pub files: Vec<String>,
+    /// `theme` as the config writes it, e.g. `Dracula` or
+    /// `light:Rose Pine Dawn,dark:Rose Pine`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// The colours while the OS appearance is dark.
+    pub dark: TerminalColors,
+    /// The colours while it is light; the same as `dark` unless `theme`
+    /// names a theme for each.
+    pub light: TerminalColors,
+}
+
 /// The values of `terminal.padding_color`, Ghostty's
 /// `window-padding-color`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
