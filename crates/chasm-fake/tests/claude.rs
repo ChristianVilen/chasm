@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
-use chasm_claude_rpc::protocol::{result_error, user_message};
+use chasm_claude::protocol::{result_error, user_message};
 use chasm_fake::claude;
 use chasm_model::PromptContent;
 use serde_json::{Value, json};

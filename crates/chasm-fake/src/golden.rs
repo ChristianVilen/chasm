@@ -137,9 +137,13 @@ impl Played {
 }
 
 /// One run's evidence and how it ended.
+///
+/// When `end_ms` is `Some`, [`check_run`] times `At::End` at that offset;
+/// otherwise at the run's last stdout event's offset.
 pub struct Run {
     pub evidence: Vec<(At, Vec<u8>)>,
     pub ended: RunOutcome,
+    pub end_ms: Option<i64>,
 }
 
 /// A script as the evidence of one run: each message as one line, as it
@@ -182,7 +186,11 @@ pub fn run_of(script: &str) -> Run {
             }
         }
     }
-    Run { evidence, ended }
+    Run {
+        evidence,
+        ended,
+        end_ms: None,
+    }
 }
 
 /// The run's time for evidence: its stdout offset so far, so item times
@@ -252,10 +260,29 @@ fn evidence(run: RunSeq, at: At, last: u64, end_ms: i64) -> Evidence {
 /// form, by seq, and the live state at the end. Panics if an ID gets a
 /// second seq.
 pub fn reduce(runs: &[(RunSeq, &Decoded)]) -> (Vec<Item>, LiveState) {
+    reduce_with(runs, |_| {})
+}
+
+/// [`reduce`], calling `each` with the state after every event.
+pub fn reduce_with(
+    runs: &[(RunSeq, &Decoded)],
+    each: impl FnMut(&State),
+) -> (Vec<Item>, LiveState) {
+    let runs: Vec<_> = runs
+        .iter()
+        .map(|&(run, decoded)| (run, None, decoded))
+        .collect();
+    reduce_runs(&runs, each)
+}
+
+fn reduce_runs(
+    runs: &[(RunSeq, Option<i64>, &Decoded)],
+    mut each: impl FnMut(&State),
+) -> (Vec<Item>, LiveState) {
     let mut state = State::default();
     let mut items = BTreeMap::new();
     let mut seqs = BTreeMap::new();
-    for (run, decoded) in runs {
+    for (run, end_ms, decoded) in runs {
         assert!(
             matches!(
                 decoded.first(),
@@ -263,14 +290,16 @@ pub fn reduce(runs: &[(RunSeq, &Decoded)]) -> (Vec<Item>, LiveState) {
             ),
             "a run's first event starts it"
         );
-        let end = decoded
-            .iter()
-            .filter_map(|(at, _)| match at {
-                At::Out { offset, .. } => Some(*offset as i64),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
+        let end = end_ms.unwrap_or_else(|| {
+            decoded
+                .iter()
+                .filter_map(|(at, _)| match at {
+                    At::Out { offset, .. } => Some(*offset as i64),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0)
+        });
         let mut last = 0;
         for (at, event) in decoded.iter().cloned() {
             if let At::Out { offset, .. } = at {
@@ -287,8 +316,9 @@ pub fn reduce(runs: &[(RunSeq, &Decoded)]) -> (Vec<Item>, LiveState) {
                     ItemChange::Append {
                         id, base_len, text, ..
                     } => {
-                        let item = items
-                            .get_mut(&seqs[&id])
+                        let item = seqs
+                            .get(&id)
+                            .and_then(|seq| items.get_mut(seq))
                             .unwrap_or_else(|| panic!("{id} appended before it showed"));
                         let (ItemBody::AssistantText { text: shown, .. }
                         | ItemBody::Reasoning { text: shown }) = &mut item.body
@@ -300,6 +330,7 @@ pub fn reduce(runs: &[(RunSeq, &Decoded)]) -> (Vec<Item>, LiveState) {
                     }
                 }
             }
+            each(&state);
         }
     }
     (items.into_values().collect(), state.live().clone())
@@ -366,20 +397,34 @@ pub fn check<M: RunMapper>(
     make: impl Fn(RunSeq) -> M,
 ) -> (Decoded, Vec<Item>) {
     let run = run_of(script);
-    let decoded = decode(make(RunSeq(1)), &run);
-    let again = decode(make(RunSeq(1)), &run);
+    check_run(name, &run, golden, make, |_| {})
+}
+
+/// Decodes one [`Run`] with the mapper `make` builds, checks it decodes
+/// the same twice, runs `validate` before touching snapshots, and writes
+/// or compares its snapshots at `golden`.
+pub fn check_run<M: RunMapper>(
+    name: &str,
+    run: &Run,
+    golden: &Path,
+    make: impl Fn(RunSeq) -> M,
+    validate: impl FnOnce(&Decoded),
+) -> (Decoded, Vec<Item>) {
+    let decoded = decode(make(RunSeq(1)), run);
+    let again = decode(make(RunSeq(1)), run);
     assert_eq!(
         format!("{again:?}"),
         format!("{decoded:?}"),
         "{name}: decodes differ"
     );
+    validate(&decoded);
     snapshot(
         &golden.with_extension("events.jsonl"),
         decoded
             .iter()
             .map(|(at, event)| json!({"at": at_label(*at), "event": event})),
     );
-    let (items, live) = reduce(&[(RunSeq(1), &decoded)]);
+    let (items, live) = reduce_runs(&[(RunSeq(1), run.end_ms, &decoded)], |_| {});
     snapshot(
         &golden.with_extension("items.jsonl"),
         items

@@ -2218,20 +2218,11 @@ dependencies = [
 name = "chasm-claude"
 version = "0.1.0"
 dependencies = [
- "chasm-claude-rpc",
  "chasm-fake",
  "chasm-model",
  "chasm-run",
  "serde_json",
  "tempfile",
-]
-
-[[package]]
-name = "chasm-claude-rpc"
-version = "0.1.0"
-dependencies = [
- "chasm-model",
- "serde_json",
 ]
 
 [[package]]
@@ -2298,7 +2289,6 @@ dependencies = [
  "chasm-build",
  "chasm-catalog",
  "chasm-claude",
- "chasm-claude-rpc",
  "chasm-client",
  "chasm-codex",
  "chasm-config",
@@ -2347,7 +2337,7 @@ name = "chasm-fake"
 version = "0.1.0"
 dependencies = [
  "chasm-acp",
- "chasm-claude-rpc",
+ "chasm-claude",
  "chasm-model",
  "libc",
  "serde_json",

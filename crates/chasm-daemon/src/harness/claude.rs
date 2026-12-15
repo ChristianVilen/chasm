@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use chasm_claude_rpc::protocol::user_message;
+use chasm_claude::protocol::user_message;
 use chasm_model::AlwaysOffer;
 use chasm_model::PromptContent;
 use chasm_model::{ActionId, AgentMode, CommandKind, Request, RunMapper, RunSeq, TaskId, TurnCause};

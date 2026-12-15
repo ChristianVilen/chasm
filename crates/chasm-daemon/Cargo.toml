@@ -15,7 +15,6 @@ chasm-codex = { path = "../chasm-codex" }
 chasm-build = { path = "../chasm-build" }
 chasm-catalog = { path = "../chasm-catalog" }
 chasm-claude = { path = "../chasm-claude" }
-chasm-claude-rpc = { path = "../chasm-claude-rpc" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
 chasm-history = { path = "../chasm-history" }

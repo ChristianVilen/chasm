@@ -1,6 +1,6 @@
 //! The checked-in `fake-claude` scenarios.
 //!
-//! A scenario is a directory of scripts under `chasm-claude-rpc`'s
+//! A scenario is a directory of scripts under `chasm-claude`'s
 //! `scenarios/`: `script-0` for the first process started, `script-1` for
 //! the next, and so on. [`install`] copies one into the directory a test
 //! points `FAKE_CLAUDE_DIR` at. The script format is documented in
@@ -26,7 +26,7 @@ pub const NAMES: &[&str] = &[
 /// The directory holding scenario `name`.
 pub fn dir(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../chasm-claude-rpc/scenarios")
+        .join("../chasm-claude/scenarios")
         .join(name)
 }
 

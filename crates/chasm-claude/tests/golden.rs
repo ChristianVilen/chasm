@@ -1,142 +1,61 @@
 //! Decodes every recorded Claude Code stdout and every fake-claude scenario
 //! into committed snapshots, then folds the events through the reducer.
 //!
-//! Each input has two snapshots under `tests/golden/`: `.events.jsonl`, one
-//! event per line with the spool position it came from, and `.items.jsonl`,
-//! the transcript the reducer builds from them. Run with `CHASM_BLESS=1` to
-//! rewrite them.
+//! See `chasm_fake::golden` for the snapshots' format and `CHASM_BLESS`.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use chasm_claude::Mapper;
-use chasm_claude_rpc::protocol::user_message;
-use chasm_fake::golden::snapshot;
-use chasm_model::reducer::{Evidence, ItemChange, State};
+use chasm_claude::protocol::user_message;
+use chasm_fake::golden::{self, At, Decoded, Run, at_label, check_run, reduce, reduce_with};
 use chasm_model::{
-    CanonicalEvent, Item, ItemBody, ItemId, LiveState, PromptContent, RunOutcome, RunSeq, ScopeId,
-    SpoolFile, SpoolPos, StepKind, SubagentOutcome, TaskKind, TaskStatus, ToolOutcome,
+    CanonicalEvent, Item, ItemBody, ItemId, PromptContent, RunOutcome, RunSeq, ScopeId, StepKind,
+    SubagentOutcome, TaskKind, TaskStatus, ToolOutcome,
 };
 use chasm_run::lines::{LineSplitter, Record};
-use serde_json::json;
-
-/// Where an event came from: a stdout line, or the run's exit.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum At {
-    Out { offset: u64, len: u64 },
-    End,
-}
-
-type Decoded = Vec<(At, CanonicalEvent)>;
 
 fn manifest() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Splits raw `stdout` into [`Run`] evidence, fed `chunk` bytes at a time,
+/// ending as `ended`.
+fn run_of_stdout(stdout: &[u8], ended: &RunOutcome, chunk: usize) -> Run {
+    let mut splitter = LineSplitter::default();
+    let mut evidence = Vec::new();
+    let mut record = |offset, record: Record<'_>| {
+        let Record::Line(bytes) = record else {
+            panic!("a fixture line over the limit at {offset}");
+        };
+        evidence.push((
+            At::Out {
+                offset,
+                len: bytes.len() as u64,
+            },
+            bytes.to_vec(),
+        ));
+    };
+    for part in stdout.chunks(chunk.max(1)) {
+        splitter.push(part, &mut record);
+    }
+    if let Some((offset, tail)) = splitter.tail() {
+        record(offset, tail);
+    }
+    Run {
+        evidence,
+        ended: ended.clone(),
+        end_ms: Some(stdout.len() as i64),
+    }
 }
 
 /// Decodes `stdout` as run `run`, fed `chunk` bytes at a time, ending as
 /// `ended`. Each line's time is its offset, so item times show which line
 /// they came from.
 fn decode(run: RunSeq, stdout: &[u8], ended: &RunOutcome, chunk: usize) -> Decoded {
-    let mut mapper = Mapper::new(run);
-    let mut splitter = LineSplitter::default();
-    let mut out = Vec::new();
-    let mut line = |mapper: &mut Mapper, offset: u64, line: &[u8]| {
-        let at = At::Out {
-            offset,
-            len: line.len() as u64,
-        };
-        for event in mapper.line(offset, line, offset as i64) {
-            out.push((at, event));
-        }
-    };
-    for part in stdout.chunks(chunk.max(1)) {
-        splitter.push(part, |offset, record| {
-            let Record::Line(bytes) = record else {
-                panic!("a fixture line over the limit at {offset}");
-            };
-            line(&mut mapper, offset, bytes)
-        });
-    }
-    let (offset, tail) = match splitter.tail() {
-        Some((offset, Record::Line(tail))) => (offset, tail.to_vec()),
-        Some((offset, _)) => panic!("a fixture line over the limit at {offset}"),
-        None => (splitter.next(), Vec::new()),
-    };
-    line(&mut mapper, offset, &tail);
-    for event in mapper.end(ended.clone()) {
-        out.push((At::End, event));
-    }
-    out
-}
-
-fn evidence(run: RunSeq, at: At, end_ms: i64) -> Evidence {
-    match at {
-        At::Out { offset, len } => Evidence {
-            pos: SpoolPos {
-                run,
-                file: SpoolFile::Out,
-                offset,
-                len,
-            },
-            at_ms: offset as i64,
-        },
-        At::End => Evidence {
-            pos: SpoolPos {
-                run,
-                file: SpoolFile::Life,
-                offset: 0,
-                len: 0,
-            },
-            at_ms: end_ms,
-        },
-    }
-}
-
-/// Folds runs of one session through the reducer and returns each item in
-/// its final form, by seq, and the live state at the end. Panics if an ID
-/// gets a second seq: item IDs are unique within a session.
-fn reduce(runs: &[(RunSeq, &[u8], &Decoded)]) -> (Vec<Item>, LiveState) {
-    reduce_with(runs, |_| {})
-}
-
-/// [`reduce`], calling `each` with the state after every event.
-fn reduce_with(
-    runs: &[(RunSeq, &[u8], &Decoded)],
-    mut each: impl FnMut(&State),
-) -> (Vec<Item>, LiveState) {
-    let mut state = State::default();
-    let mut items = BTreeMap::new();
-    let mut seqs = BTreeMap::new();
-    for (run, stdout, decoded) in runs {
-        assert!(
-            matches!(
-                decoded.first(),
-                Some((_, CanonicalEvent::RunStarted { .. }))
-            ),
-            "a run's first event starts it"
-        );
-        for (at, event) in decoded.iter().cloned() {
-            for change in state.apply(&evidence(*run, at, stdout.len() as i64), event) {
-                if let ItemChange::Upsert { seq, item } = change {
-                    let first = *seqs.entry(item.id.clone()).or_insert(seq);
-                    assert_eq!(first, seq, "{} has two seqs", item.id);
-                    items.insert(seq, item);
-                }
-            }
-            each(&state);
-        }
-    }
-    (items.into_values().collect(), state.live().clone())
-}
-
-fn at_label(at: At) -> String {
-    match at {
-        At::Out { offset, .. } => format!("out:{offset}"),
-        At::End => "end".to_owned(),
-    }
+    golden::decode(Mapper::new(run), &run_of_stdout(stdout, ended, chunk))
 }
 
 /// How a recorded run ended: Claude Code exits 0 once its input closes.
@@ -147,51 +66,26 @@ const EXITED: RunOutcome = RunOutcome::Exited {
 
 /// Checks one input and writes or compares its snapshots at `golden`.
 fn check(name: &str, stdout: &[u8], ended: &RunOutcome, golden: &Path) {
-    let run = RunSeq(1);
-    let decode = |chunk| decode(run, stdout, ended, chunk);
-    let decoded = decode(usize::MAX);
-    let lines = |decoded: &Decoded| -> Vec<String> {
-        decoded
-            .iter()
-            .map(|(at, event)| format!("{at:?} {}", serde_json::to_string(event).unwrap()))
-            .collect()
-    };
-    assert_eq!(
-        lines(&decode(usize::MAX)),
-        lines(&decoded),
-        "{name}: decodes differ"
-    );
-    assert_eq!(
-        lines(&decode(1)),
-        lines(&decoded),
-        "{name}: one-byte chunks differ"
-    );
-    for (at, event) in &decoded {
-        // Only output that isn't stream-json at all, kept as its text.
-        if let CanonicalEvent::Raw { json, .. } = event {
-            assert!(
-                json.0.get().starts_with('"'),
-                "{name}: known frame at {} kept raw: {}",
-                at_label(*at),
-                json.0.get()
-            );
+    let run = run_of_stdout(stdout, ended, usize::MAX);
+    check_run(name, &run, golden, Mapper::new, |decoded| {
+        let one_byte = decode(RunSeq(1), stdout, ended, 1);
+        assert_eq!(
+            format!("{one_byte:?}"),
+            format!("{decoded:?}"),
+            "{name}: one-byte chunks differ"
+        );
+        for (at, event) in decoded {
+            // Only output that isn't stream-json at all, kept as its text.
+            if let CanonicalEvent::Raw { json, .. } = event {
+                assert!(
+                    json.0.get().starts_with('"'),
+                    "{name}: known frame at {} kept raw: {}",
+                    at_label(*at),
+                    json.0.get()
+                );
+            }
         }
-    }
-    snapshot(
-        &golden.with_extension("events.jsonl"),
-        decoded
-            .iter()
-            .map(|(at, event)| json!({"at": at_label(*at), "event": event})),
-    );
-    // The transcript, then the live state the run left.
-    let (items, live) = reduce(&[(run, stdout, &decoded)]);
-    snapshot(
-        &golden.with_extension("items.jsonl"),
-        items
-            .iter()
-            .map(|item| serde_json::to_value(item).unwrap())
-            .chain([json!({"live": live})]),
-    );
+    });
 }
 
 fn stdout_captures(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -326,7 +220,7 @@ fn resumed_runs_share_a_session() {
     ] {
         let one = decode(RunSeq(1), &first.0, &first.1, usize::MAX);
         let two = decode(RunSeq(2), &resumed.0, &resumed.1, usize::MAX);
-        let (items, _) = reduce(&[(RunSeq(1), &first.0, &one), (RunSeq(2), &resumed.0, &two)]);
+        let (items, _) = reduce(&[(RunSeq(1), &one), (RunSeq(2), &two)]);
         let prompts: Vec<_> = items
             .iter()
             .filter(|item| item.id.to_string().starts_with("user:"))
@@ -366,7 +260,7 @@ fn a_background_subagent_s_frames_out_of_order_leave_one_report() {
 
     let run = RunSeq(1);
     let decoded = decode(run, &stdout, &EXITED, usize::MAX);
-    let (items, _) = reduce(&[(run, &stdout, &decoded)]);
+    let (items, _) = reduce(&[(run, &decoded)]);
     let reports: Vec<_> = (items.iter())
         .filter_map(|i| match &i.body {
             chasm_model::ItemBody::SubagentReport { text, model, .. } => Some((text, model)),
@@ -427,7 +321,7 @@ fn a_background_subagent_shows_its_progress_then_leaves_one_report() {
     }
     let mut seen_working = Vec::new();
     // What the live task tells while the subagent works.
-    let (items, _) = reduce_with(&[(run, &stdout, &decoded)], |state| {
+    let (items, _) = reduce_with(&[(run, &decoded)], |state| {
         for task in &state.live().tasks {
             if task.kind == TaskKind::Subagent
                 && task.status == TaskStatus::Running

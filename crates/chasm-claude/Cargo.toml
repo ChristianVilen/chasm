@@ -8,7 +8,6 @@ license.workspace = true
 # Claude Code's stream-json output as chasm-model events. Pure: no I/O,
 # clocks or process handling.
 [dependencies]
-chasm-claude-rpc = { path = "../chasm-claude-rpc" }
 chasm-model = { path = "../chasm-model" }
 serde_json.workspace = true
 

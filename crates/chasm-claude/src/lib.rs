@@ -81,6 +81,7 @@
 
 mod commands;
 mod mapper;
+pub mod protocol;
 mod tools;
 
 pub use commands::initialize_commands;

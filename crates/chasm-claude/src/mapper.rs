@@ -3,7 +3,7 @@
 use chasm_model::{raw_json, raw_json_or_text};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use chasm_claude_rpc::protocol::{result_aborted, result_error};
+use crate::protocol::{result_aborted, result_error};
 use chasm_model::{
     AgentInfo, AlwaysOffer, CanonicalEvent, Delta, FileStat, Harness, Hunk, Item, ItemBody, ItemId,
     ItemKind, ItemStatus, Notice, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, Request,

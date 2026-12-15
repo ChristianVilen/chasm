@@ -557,12 +557,11 @@ mod tests {
             .collect()
     }
 
-    const APPROVAL: &str =
-        include_str!("../../chasm-claude-rpc/scenarios/approval-pending/script-0");
-    const RESUME_1: &str = include_str!("../../chasm-claude-rpc/scenarios/resume/script-0");
-    const RESUME_2: &str = include_str!("../../chasm-claude-rpc/scenarios/resume/script-1");
-    const TASKS_1: &str = include_str!("../../chasm-claude-rpc/scenarios/task-list/script-0");
-    const TASKS_2: &str = include_str!("../../chasm-claude-rpc/scenarios/task-list/script-1");
+    const APPROVAL: &str = include_str!("../../chasm-claude/scenarios/approval-pending/script-0");
+    const RESUME_1: &str = include_str!("../../chasm-claude/scenarios/resume/script-0");
+    const RESUME_2: &str = include_str!("../../chasm-claude/scenarios/resume/script-1");
+    const TASKS_1: &str = include_str!("../../chasm-claude/scenarios/task-list/script-0");
+    const TASKS_2: &str = include_str!("../../chasm-claude/scenarios/task-list/script-1");
 
     type Items = BTreeMap<ItemSeq, Item>;
 

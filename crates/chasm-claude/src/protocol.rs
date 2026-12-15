@@ -1,5 +1,14 @@
-//! Envelopes of the stream-json control protocol and the few frame fields
-//! that need interpreting.
+//! Envelopes of Claude Code's stream-json control protocol and the few frame
+//! fields that need interpreting.
+//!
+//! Protocol notes, as observed (against Claude Code 2.1.293):
+//!
+//! - Permission callbacks (`can_use_tool`) arrive as control requests on
+//!   stdout and block the run until answered. The CLI withdraws a pending
+//!   one with `control_cancel_request`.
+//! - Closing stdin doesn't cancel a run; the CLI finishes it first.
+//! - `--resume <id>` keeps the session id. Synthetic lines for a call cut
+//!   off by a crash go to the session JSONL only, never to stdout.
 
 use chasm_model::PromptContent;
 use serde_json::{Value, json};
