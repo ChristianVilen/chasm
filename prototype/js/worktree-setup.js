@@ -18,11 +18,10 @@ function setupHtml(s) {
   const log = u.shown.slice(stopped ? -10 : -4);
   const btns = (stopped ? `<button class="btn pri" data-act="setupRetry">${u.steps[at] && u.steps[at].hook ? 'Retry hook' : 'Retry'}</button>` : '')
     + `<button class="btn" data-act="term">${mi(MI.term, 13)}Open terminal</button>`
-    + (stopped ? '<button class="btn" data-act="setupGoOn">Continue anyway</button><span class="sp"></span><button class="btn quiet drop" data-act="setupDrop">Remove worktree…</button>' : '<button class="btn quiet" data-act="setupStop">Stop</button>');
-  const n0 = s.queue.length, ask = u.drop ? `<div class="rmask"><span>Remove <span class="mono">${esc(wtName(s))}</span> and its branch?${n0 ? ` Your ${n0 > 1 ? n0 + ' prompts go' : 'prompt goes'} back to a draft.` : ''}</span><span class="sp"></span><button class="btn" data-act="setupDropNo">Cancel</button><button class="btn pri" data-act="setupDropYes">Remove</button></div>` : '';
+    + (stopped ? '<button class="btn" data-act="setupGoOn">Continue anyway</button>' : '<button class="btn quiet" data-act="setupStop">Stop</button>');
   return `<div class="wsetup ${u.stop === 'failed' ? 'bad' : ''}" id="setup"><div class="sth ${tone}">${title}<span class="mono">${esc(wtName(s))}</span><span class="sp"></span><span class="pc">${Math.min(at + 1, n)} of ${n}</span></div><div class="pbar ${u.stop === 'failed' ? 'bad' : ''}"><i style="width:${Math.round(at / n * 100)}%"></i></div>
     ${u.steps.map((x, k) => `<div class="s s-${k < at ? 'ok' : k === at ? (u.stop === 'failed' ? 'bad' : u.stop ? 'int' : 'now') : 'todo'}">${glyph(k)}<span class="t">${x.t}</span><span class="e">${x.dur ? fmtMs(x.dur) : k === at && x.t0 && !stopped ? fmtDur((now - x.t0) / 1000) : ''}</span></div>${k === at && log.length ? `<pre class="mono ${stopped ? 'long' : ''}">${esc(log.join('\n'))}</pre>` : ''}`).join('')}
-    ${u.why ? `<div class="why">${esc(u.why)}</div>` : ''}${ask || `<div class="sbtn">${btns}</div>`}</div>`;
+    ${u.why ? `<div class="why">${esc(u.why)}</div>` : ''}<div class="sbtn">${btns}</div></div>`;
 }
 function stepSetup(s, now) {
   const u = s.setup, st = u.steps[u.i], vis = current() === s;
@@ -40,18 +39,6 @@ function setupStop(s) { const u = s.setup; u.stop = 'interrupted'; u.why = 'Stop
 // Retry runs the step it stopped at again; Continue anyway skips it and goes on with the rest
 function setupRetry(s) { const u = s.setup, st = u.steps[u.i]; Object.assign(u, { stop: null, why: '', fails: false, shown: [] }); st.t0 = null; renderList(); renderChrome(); renderMain(); }
 function setupGoOn(s) { const u = s.setup; u.steps[u.i].dur = 0; Object.assign(u, { stop: null, why: '', shown: [] }); if (++u.i >= u.steps.length) return finishSetup(s, true); renderList(); renderChrome(); renderMain(); }
-// Removing a worktree whose setup stopped: the session never ran, so it goes too, and its prompts come back as a blank
-// session's draft in the main checkout, the first in the composer and the rest stashed.
-function setupDrop(s) {
-  const w = wtOf(s), main = WORKTREES.find(x => x.project === w.project && x.main), q = s.queue.splice(0);
-  s.setup = null; dropWt(w.id); SESSIONS.splice(SESSIONS.indexOf(s), 1);
-  newAdhoc(main.id);
-  const b = current(); locOf(b).mode = 'new'; // the worktree form is on again, so sending makes it anew
-  q.slice(1).reverse().forEach(x => b.stash.unshift({ t: x.user, at: Date.now(), attachments: x.attachments, paste: x.paste }));
-  if (q[0]) { $('input').value = S.drafts[b.id] = q[0].user; S.attachments = q[0].attachments || []; S.paste = q[0].paste; }
-  toast(`Removed ${w.name} and its branch`, q.length ? 'Your prompts are back in this draft' : 'Nothing had run in it');
-  render(); $('input').focus();
-}
 function finishSetup(s, vis) {
   s.setup = null;
   const held = s.msgs.find(m => m.held);

@@ -290,6 +290,3 @@
 
 /* an opened subagent's transcript, under its row */
 .subin { display: flex; flex-direction: column; gap: 18px; margin: -6px 0 0 7px; padding: 6px 0 4px 14px; border-left: 1px solid var(--border); }
-.wsetup .sbtn .sp { flex: 1; }
-.wsetup .sbtn .drop { color: var(--fail); }
-.wsetup .rmask { display: flex; align-items: center; gap: 8px; margin-top: 9px; color: var(--text2); } .wsetup .rmask .sp { flex: 1; }
