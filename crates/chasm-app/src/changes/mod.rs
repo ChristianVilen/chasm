@@ -39,6 +39,9 @@ pub mod review;
 mod toolbar;
 mod tray;
 pub mod tree;
+mod tree_split;
+
+pub use self::tree_split::TreeShare;
 
 use chasm_ui::tip::Beside as _;
 use std::collections::{HashMap, HashSet};
@@ -380,6 +383,8 @@ pub struct ChangesView {
     tree_open: bool,
     /// Where the file tree is scrolled to.
     tree_scroll: gpui::UniformListScrollHandle,
+    /// The line between the file tree and the diff.
+    tree_split: tree_split::TreeSplit,
     /// Where the comments and the comment being written are in each
     /// file's diff, by path: their rows, the column each was picked in,
     /// and whether it is the one being written.
@@ -521,6 +526,7 @@ impl ChangesView {
             graveyard: Default::default(),
             tree_open: true,
             tree_scroll: gpui::UniformListScrollHandle::new(),
+            tree_split: tree_split::TreeSplit::default(),
             marks: HashMap::new(),
             pairs: HashMap::new(),
             split_on: false,
@@ -2107,10 +2113,11 @@ impl Render for ChangesView {
                         .child(self.folder_note(&folder, cx)),
                     (None, None) => {
                         let diff = self.diff_view(cx);
+                        let tree = self.file_tree(cx);
+                        let diff = self.searched(diff, window, cx);
                         d.child(self.header(cx))
                             .children(self.controls(cx))
-                            .child(self.file_tree(cx))
-                            .child(self.searched(diff, window, cx))
+                            .child(self.tree_and_diff(tree, diff, cx))
                             .children(self.tray(window, cx))
                     }
                 }
@@ -2520,6 +2527,120 @@ mod tests {
 
         let list = view.read_with(cx, |view, _| view.list.clone());
         (view, list, cx)
+    }
+
+    /// Drags the line under the tree by `dy`.
+    fn drag_tree_line(cx: &mut VisualTestContext, dy: f32) {
+        let from = cx.debug_bounds("changes-tree-line").unwrap().center();
+        let to = gpui::point(from.x, from.y + px(dy));
+        let (left, none) = (MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_down(from, left, none);
+        // GPUI starts the drag in the move past its threshold, then
+        // reports the moves after it.
+        cx.simulate_mouse_move(gpui::point(from.x, from.y + px(dy / 2.)), left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        cx.run_until_parked();
+    }
+
+    fn tree_height(cx: &mut VisualTestContext) -> Pixels {
+        cx.debug_bounds("changes-tree").unwrap().size.height
+    }
+
+    fn tree_panel<'a>(
+        paths: &[&str],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            Actions::init(cx);
+            chasm_editor::init(cx);
+            init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+        cx.simulate_resize(gpui::size(px(900.), px(1000.)));
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx)
+        });
+        listed_files(&view, paths, cx);
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    /// The line under the tree sizes it for every file shown, within a
+    /// few rows and the diff's least, and a double-click puts it back.
+    #[gpui::test]
+    fn dragging_the_tree_line_sizes_the_tree_and_a_double_click_resets_it(cx: &mut TestAppContext) {
+        let paths: Vec<String> = (0..60).map(|i| format!("f{i:02}.txt")).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let (view, cx) = tree_panel(&paths, cx);
+        let kept = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.try_global::<TreeShare>().copied().unwrap_or_default())
+        };
+        let auto = tree_height(cx);
+        assert_eq!(kept(cx), TreeShare(None));
+        // The line sits on the tree's bottom border.
+        let line = cx.debug_bounds("changes-tree-line").unwrap();
+        let tree = cx.debug_bounds("changes-tree").unwrap();
+        assert!((line.center().y - (tree.bottom() - px(0.5))).abs() <= px(1.));
+
+        // Dragged down, the tree grows by as much and the share is kept.
+        drag_tree_line(cx, 150.);
+        assert!((tree_height(cx) - (auto + px(150.))).abs() <= px(1.));
+        assert!(kept(cx).0.is_some());
+        let dragged = tree_height(cx);
+
+        // Another file shown keeps it, and so does folding the tree.
+        view.update(cx, |view, cx| view.select(5, cx));
+        cx.run_until_parked();
+        assert_eq!(tree_height(cx), dragged);
+        view.update(cx, |view, cx| {
+            view.tree_open = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("changes-tree-line").is_none());
+        view.update(cx, |view, cx| {
+            view.tree_open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(tree_height(cx), dragged);
+
+        // Far down, the diff keeps its least; far up, the tree its rows.
+        drag_tree_line(cx, 2000.);
+        let room = cx.update(|window, _| window.viewport_size().height);
+        assert!(tree_height(cx) < room - px(100.));
+        drag_tree_line(cx, -2000.);
+        let rem = cx.update(|window, _| window.rem_size());
+        let least = style::r(tree_split::least_height()).to_pixels(rem);
+        assert!((tree_height(cx) - least).abs() <= px(1.));
+
+        // A double-click goes back to the automatic height.
+        let at = cx.debug_bounds("changes-tree-line").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        let (left, none) = (MouseButton::Left, gpui::Modifiers::none());
+        // The second press of a double click.
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            button: left,
+            modifiers: none,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(at, left, none);
+        cx.run_until_parked();
+        assert_eq!(kept(cx), TreeShare(None));
+        assert_eq!(tree_height(cx), auto);
+    }
+
+    /// A tree of few files is never dragged taller than its rows.
+    #[gpui::test]
+    fn a_short_tree_is_never_taller_than_its_rows(cx: &mut TestAppContext) {
+        let (_, cx) = tree_panel(&["a.txt", "b.txt"], cx);
+        let auto = tree_height(cx);
+        drag_tree_line(cx, 300.);
+        assert!((tree_height(cx) - auto).abs() <= px(1.), "{auto:?}");
     }
 
     #[gpui::test]

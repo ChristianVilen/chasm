@@ -19,10 +19,22 @@ impl ChangesView {
             return div().into_any_element();
         }
         let count = self.rows.len();
+        let share = self.tree_share(cx);
+        let content = tree_split::content_height(count, self.hide_tests);
         div()
+            .debug_selector(|| "changes-tree".into())
             .flex()
             .flex_col()
-            .max_h(relative(0.32))
+            .map(|d| match share {
+                None => d.max_h(relative(0.32)),
+                // Never taller than its rows, nor kept taller by its
+                // least; the line keeps the share between the two.
+                Some(share) => d
+                    .flex_none()
+                    .h(relative(share))
+                    .max_h(style::r(content + 1.))
+                    .min_h(style::r(content.min(tree_split::least_height()))),
+            })
             .py(style::space::S4)
             .border_b_1()
             .border_color(style::border())
@@ -35,7 +47,10 @@ impl ChangesView {
                     }),
                 )
                 .track_scroll(&self.tree_scroll)
-                .h(style::r(22. * count.min(12) as f32)),
+                .map(|list| match share {
+                    None => list.h(style::r(tree_split::ROW * count.min(12) as f32)),
+                    Some(_) => list.flex_1().min_h_0(),
+                }),
             )
             .child(chasm_ui::scroll_edges::scroll_edges(&self.tree_scroll))
             .when(self.hide_tests, |d| {
@@ -71,7 +86,7 @@ impl ChangesView {
         let base = div()
             .id(("changes-row", i))
             .w_full()
-            .h(style::r(22.))
+            .h(style::r(tree_split::ROW))
             .flex()
             .items_center()
             .gap(style::space::S6)

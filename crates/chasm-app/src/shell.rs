@@ -508,6 +508,8 @@ pub struct Shell {
     /// The agent pane's width as last read or stored, which the chats'
     /// global follows.
     pane_width: chat::PaneWidth,
+    /// The changes panel's tree's share, as dragged.
+    tree_share: crate::changes::TreeShare,
     /// The `display` the sizes were last read from; `None` before the
     /// first `Workspace`.
     display_seen: Option<Option<String>>,
@@ -624,6 +626,16 @@ impl Shell {
             let width = *cx.global::<chat::PaneWidth>();
             if width != this.pane_width {
                 this.pane_width = width;
+                this.display_dirty = true;
+                this.save_display_state(cx);
+            }
+        })
+        .detach();
+        // The changes panel's tree dragged to another height is stored.
+        cx.observe_global::<crate::changes::TreeShare>(|this, cx| {
+            let share = *cx.global::<crate::changes::TreeShare>();
+            if share != this.tree_share {
+                this.tree_share = share;
                 this.display_dirty = true;
                 this.save_display_state(cx);
             }
@@ -868,6 +880,7 @@ impl Shell {
             ui_dirty: false,
             display_dirty: false,
             pane_width: chat::PaneWidth::default(),
+            tree_share: crate::changes::TreeShare::default(),
             display_seen: None,
             display_sent: None,
             ui_state_seen: None,
@@ -1316,6 +1329,7 @@ impl Shell {
                 text_size.offset = text_size::parse(view.display.as_deref());
                 terminal_size.offset = text_size::parse_terminal(view.display.as_deref());
                 self.pane_width = chat::PaneWidth::parse(view.display.as_deref());
+                self.tree_share = crate::changes::TreeShare::parse(view.display.as_deref());
                 self.sidebar_hidden = sidebar::hidden_in(view.display.as_deref());
                 self.display_dirty = false;
             }
@@ -1403,6 +1417,9 @@ impl Shell {
         chasm_ui::theme::set_terminal_offset(f32::from(self.terminal_size.offset), cx);
         if cx.try_global::<chat::PaneWidth>() != Some(&self.pane_width) {
             cx.set_global(self.pane_width);
+        }
+        if cx.try_global::<crate::changes::TreeShare>() != Some(&self.tree_share) {
+            cx.set_global(self.tree_share);
         }
         if cx.try_global::<chasm_terminal_view::TerminalSettings>() != Some(&terminal_settings) {
             cx.set_global(terminal_settings);
@@ -2124,9 +2141,9 @@ impl Shell {
         self.ui_sent = Some(self.act_then(action, cx, Self::ui_state_saved));
     }
 
-    /// Stores the sizes and the agent pane's width if they changed, one
-    /// `SetDisplayState` at a time, into the `display` as last seen so the
-    /// rest of it stays.
+    /// Stores the sizes, the agent pane's width and the changes tree's
+    /// share if they changed, one `SetDisplayState` at a time, into the
+    /// `display` as last seen so the rest of it stays.
     fn save_display_state(&mut self, cx: &mut Context<Self>) {
         if !self.display_dirty || self.display_sent.is_some() || !self.workspace_loaded {
             return;
@@ -2143,6 +2160,7 @@ impl Shell {
         let Some(blob) = text_size::patch(self.text_size.offset, current)
             .and_then(|blob| text_size::patch_terminal(self.terminal_size.offset, Some(&blob)))
             .and_then(|blob| self.pane_width.patch(Some(&blob)))
+            .and_then(|blob| self.tree_share.patch(Some(&blob)))
             .and_then(|blob| sidebar::patch_hidden(self.sidebar_hidden, Some(&blob)))
         else {
             return;
