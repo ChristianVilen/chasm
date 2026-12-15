@@ -3603,7 +3603,7 @@ impl Shell {
                     .child(
                         button(
                             "empty-open-project",
-                            match crate::keymap::prefix_shortcut(prefix::Cmd::NewShellIn, cx) {
+                            match self.keymap.shortcut(prefix::Cmd::NewShellIn) {
                                 Some(key) => format!("Open project… {key}"),
                                 None => "Open project…".to_owned(),
                             },

@@ -1705,10 +1705,6 @@ mod tests {
         assert_eq!(map.direct_command(&ks("alt-cmd-a")), Some(Cmd::ChooseAgent));
         assert_eq!(map.direct_command(&ks("cmd-a")), None);
         assert_eq!(map.shortcut(Cmd::ArchiveSession).as_deref(), Some("⌃⌘A"));
-        assert_eq!(
-            map.prefix_shortcut(Cmd::ArchiveSession).as_deref(),
-            Some("⌃F ⌃A")
-        );
 
         let (map, popups) = configured(
             "keys:\n  prefix:\n    ctrl-a: none\n    y: archive-session\n  direct:\n    ctrl-cmd-a: none\n    cmd-y: archive-session\n",

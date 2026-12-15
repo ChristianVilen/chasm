@@ -357,12 +357,6 @@ impl Keymap {
         }
     }
 
-    /// Like `shortcut`, but the prefix and its key come first when there is
-    /// a prefix, as in the hints that teach the prefix.
-    pub fn prefix_shortcut(&self, cmd: Cmd) -> Option<String> {
-        self.prefixed(cmd).or_else(|| self.shortcut(cmd))
-    }
-
     /// The built-in keys after `leader`, with their commands' names.
     pub fn defaults_after<'a>(
         &'a self,
@@ -696,11 +690,6 @@ pub struct PromptKeys {
 
 pub fn prompt_keys(cx: &App) -> PromptKeys {
     with_current(cx, Keymap::prompt_keys)
-}
-
-/// `Keymap::prefix_shortcut` of the keymap in force.
-pub fn prefix_shortcut(cmd: Cmd, cx: &App) -> Option<String> {
-    cx.try_global::<Current>()?.0.prefix_shortcut(cmd)
 }
 
 pub use chasm_config::RESTART_KEY;
@@ -1354,19 +1343,30 @@ mod tests {
     }
 
     #[test]
-    fn prefix_shortcut_prefers_the_prefix_and_falls_back_to_a_chord() {
+    fn shortcut_names_a_direct_key_before_the_prefix_chord() {
         let keymap = Keymap::default();
-        assert_eq!(
-            keymap.prefix_shortcut(Cmd::NewShellIn).as_deref(),
-            Some(by_platform!("⌃F ⌃I", "Ctrl+Shift+Space Ctrl+I"))
-        );
+        // macOS binds ⇧⌘I directly; Linux has only the prefix chord.
         assert_eq!(
             keymap.shortcut(Cmd::NewShellIn).as_deref(),
             Some(by_platform!("⇧⌘I", "Ctrl+Shift+Space Ctrl+I"))
         );
+        // A command with only a prefix key shows the chord everywhere.
+        assert_eq!(
+            keymap.shortcut(Cmd::LastProject).as_deref(),
+            Some(by_platform!("⌃F ⌃L", "Ctrl+Shift+Space Ctrl+L"))
+        );
+        // A direct key bound in the config wins over the chord.
+        let keymap = configured(by_platform!(
+            "keys:\n  direct:\n    alt-cmd-l: last-project\n",
+            "keys:\n  direct:\n    ctrl-shift-y: last-project\n"
+        ));
+        assert_eq!(
+            keymap.shortcut(Cmd::LastProject).as_deref(),
+            Some(by_platform!("⌥⌘L", "Ctrl+Shift+Y"))
+        );
         let keymap = configured("keys:\n  prefix_key: none\n");
         assert_eq!(
-            keymap.prefix_shortcut(Cmd::NewShellIn).as_deref(),
+            keymap.shortcut(Cmd::NewShellIn).as_deref(),
             by_platform!(Some("⇧⌘I"), None)
         );
     }

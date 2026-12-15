@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix: The main area's "Open project…" button shows the same shortcut as the sidebar's, the direct key (⇧⌘I on macOS) before the prefix chord.
+
 ## v0.1.0 (2026-12-15)
 
 - New: First release of Chasm, a native desktop app for running coding agents in git worktrees, backed by a local daemon that keeps agents and terminals running when the window closes.
