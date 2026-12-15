@@ -144,7 +144,7 @@ fn shown_page(page: &str, narrow: bool) -> Div {
         .flex()
         .items_center()
         .overflow_hidden()
-        .ty(style::ty::CODE)
+        .ty(style::ty::LABEL)
         .child(
             div()
                 .min_w_0()
@@ -378,7 +378,7 @@ impl Browser {
                                 .absolute()
                                 .top_0()
                                 .left_0()
-                                .ty(style::ty::CODE)
+                                .ty(style::ty::LABEL)
                                 .text_color(style::faint())
                                 .child("localhost:3000"),
                         )

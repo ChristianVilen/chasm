@@ -318,14 +318,12 @@ pub(super) struct Browser {
     refs_given: u64,
 }
 
-/// A field's editor, `rows` tall: the note's in the UI font, the
-/// address's in the chrome's mono, as paths are.
-fn editor(rows: usize, mono: bool, cx: &mut App) -> Entity<Editor> {
+/// A field's editor, `rows` tall, its text in `role`.
+fn editor(rows: usize, role: style::ty::Type, cx: &mut App) -> Entity<Editor> {
     cx.new(|cx| {
         chasm_ui::theme::editor(
             "",
             move |_| {
-                let role = if mono { style::ty::CODE } else { style::ty::UI };
                 let field = chasm_ui::theme::Palette::dark().inline_editor_style(role);
                 chasm_editor::EditorStyle {
                     grow_rows: Some((rows, rows)),
@@ -389,7 +387,7 @@ impl Browser {
         .detach();
         // Leaving the field, other than by opening what it holds, leaves
         // the page where it was and shows its address again.
-        let address = editor(1, true, cx);
+        let address = editor(1, style::ty::LABEL, cx);
         address.update(cx, |e, _| e.set_select_all_on_focus_click(true));
         cx.on_blur(&address.focus_handle(cx), window, |b, _, cx| {
             b.revert_address(cx)
@@ -416,7 +414,7 @@ impl Browser {
             address,
             page: None,
             pending: None,
-            editor: editor(3, false, cx),
+            editor: editor(3, style::ty::UI, cx),
             focus,
             restore: None,
             mode: Mode::Address,
