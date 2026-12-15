@@ -129,6 +129,7 @@ Click any image thumbnail in a chat—attached images, images in replies, or lin
 ### Approvals and inline questions
 
 - **Blocking approvals and question forms**: When a tool call needs approval or an agent asks a blocking question form, the chat shows an approval bar or switches the composer into answering mode (your in-progress follow-up draft is preserved and returns when the form closes). You can also respond from the CLI with `chasm agent approve <agent> [--always]`, `chasm agent deny <agent> [--reason <text>]` or `chasm agent answer <agent> <choices...>`.
+- **Sending a follow-up while the agent waits**: A follow-up you send while a blocking question is open answers it in your own words, as its **Something else** row does. A question that accepts only its listed options, such as Pi's selection and confirmation dialogs, is declined instead, and your follow-up goes as a prompt. While an approval is open, sending a follow-up denies the approval. On `claude`, your text becomes the reason for the denial. On other harnesses, your follow-up goes to the agent as a prompt after the denial.
 - **Non-blocking inline questions**: An agent can attach inline question cards to a message without pausing its work. Unanswered inline questions put a `?` badge on the session in the sidebar even while the agent keeps running; opening the chat leaves `?` there until you answer each question (or press a number key for the newest open question when the composer is unfocused) or send a regular follow-up to move on.
 
 ### Requesting temporary secrets

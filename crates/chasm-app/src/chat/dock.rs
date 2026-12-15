@@ -821,8 +821,9 @@ impl ChatView {
                         }))
                     })
                 });
-                let options = (questions.get(pick_target(questions, picks, None)))
-                    .map_or(0, |q| q.options.len().min(9));
+                let target = questions.get(pick_target(questions, picks, None));
+                let options = target.map_or(0, |q| q.options.len().min(9));
+                let own = target.is_some_and(|q| self.harness().takes_own_answer(q));
                 let keyed = self.keyed(&open.id, cx);
                 let keys = keyed && enabled && !unsupported && options > 0;
                 card.children(
@@ -834,7 +835,9 @@ impl ChatView {
                     ui::card_foot(true)
                         .children(submit)
                         // The number after the options is the own answer's.
-                        .children(keys.then(|| key_hint((options + 1).min(9), typing)))
+                        .children(
+                            keys.then(|| key_hint((options + usize::from(own)).min(9), typing)),
+                        )
                         .child(div().flex_1())
                         .child(deny),
                 )
@@ -1068,13 +1071,14 @@ impl ChatView {
                 )
             })
             .children(options)
-            .child(something_else)
+            .children(something_else)
             .into_any_element()
     }
 
     /// The last row of question `qi`'s options: its answer in the user's
     /// own words, written in the composer, which the number after the
-    /// options or a click starts.
+    /// options or a click starts. None for a question that takes only its
+    /// options.
     fn something_else(
         &self,
         open: &OpenRequest,
@@ -1083,7 +1087,10 @@ impl ChatView {
         enabled: bool,
         busy: bool,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        if !self.harness().takes_own_answer(q) {
+            return None;
+        }
         let own = self
             .forms
             .get(&open.id)
@@ -1147,6 +1154,7 @@ impl ChatView {
             )
         })
         .into_any_element()
+        .into()
     }
 
     /// A form question that isn't open: its answer, or that it has none
@@ -1340,7 +1348,7 @@ impl ChatView {
                             }))
                         })
                     }))
-                    .child(self.something_else(open, qi, q, enabled, busy, cx)),
+                    .children(self.something_else(open, qi, q, enabled, busy, cx)),
             )
             .into_any_element()
     }
@@ -1483,7 +1491,10 @@ impl ChatView {
             self.forms.get(&request),
         );
         // Past the options, its own answer: written in the composer.
-        if questions.get(qi).is_some_and(|q| n == q.options.len() + 1) {
+        if questions
+            .get(qi)
+            .is_some_and(|q| n == q.options.len() + 1 && self.harness().takes_own_answer(q))
+        {
             cx.stop_propagation();
             if !event.is_held {
                 self.write_own(&request, qi, window, cx);
@@ -2019,6 +2030,77 @@ impl ChatView {
         if self.answered(&request, qi) {
             self.advance(&request, &questions, cx);
         }
+    }
+
+    /// A follow-up sent while the agent waits on a request goes to that
+    /// request first. It answers an open question in the user's own
+    /// words, or declines one that takes only its options. It denies an
+    /// open approval; for Claude its text is the denial's feedback.
+    /// Whether that took the follow-up; if not, it still goes as a prompt.
+    pub(super) fn follow_up_to_request(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(live) = self.live_ref(cx) else {
+            return false;
+        };
+        let state = &live.state;
+        let Some(open) = key_target(&state.open_requests)
+            .or_else(|| {
+                (state.open_requests.iter()).find(|r| {
+                    matches!(r.req, Request::Approval { .. }) && state.blocks_agent(&r.req)
+                })
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        if self.actions.read(cx).request_busy(self.session, &open.id) {
+            return false;
+        }
+        let text = self.draft_text(cx);
+        let attachments = self.draft_attachments(cx);
+        if text.trim().is_empty() && attachments.is_empty() {
+            return false;
+        }
+        match &open.req {
+            Request::Question { questions } => {
+                let picks = self.picks.get(&open.id);
+                let qi = pick_target(questions, picks, self.forms.get(&open.id));
+                let own = (questions.get(qi)).is_some_and(|q| self.harness().takes_own_answer(q));
+                if !own {
+                    self.deny(&open.id, None, cx);
+                    return false;
+                }
+                *self.own_mut(&open.id, qi) = OwnAnswer {
+                    text,
+                    attachments,
+                    importing: 0,
+                };
+                self.own_replaces_pick(&open.id, qi, cx);
+                self.clear_follow_up(cx);
+                let questions = questions.clone();
+                self.advance(&open.id, &questions, cx);
+                true
+            }
+            Request::Approval { .. } if self.is_claude() && attachments.is_empty() => {
+                if self.deny(&open.id, Some(text.trim().to_owned()), cx) {
+                    self.clear_follow_up(cx);
+                }
+                true
+            }
+            _ => {
+                self.deny(&open.id, None, cx);
+                false
+            }
+        }
+    }
+
+    /// Empties the follow-up draft, its text and attachments.
+    fn clear_follow_up(&mut self, cx: &mut Context<Self>) {
+        let session = self.session;
+        self.editor.update(cx, |e, cx| e.set_text("", cx));
+        self.actions.update(cx, |a, cx| {
+            a.edited(session, "", cx);
+            a.set_attachments(session, Vec::new(), cx);
+        });
     }
 
     /// Whether question `qi` has an answer: a pick or the user's own.

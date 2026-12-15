@@ -431,6 +431,66 @@ fn a_form_question_is_answered() {
     );
 }
 
+/// agy refuses a prompt while its running prompt waits on a question: a
+/// steer sent meanwhile goes out after the answer.
+#[test]
+fn a_steer_waits_for_an_open_question() {
+    let live = Live::agy(&scripts("question"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(
+        &mut app,
+        session,
+        "In a single ask_question call, ask me two questions",
+    );
+    let open = wait_request(&live, &session_id);
+    let Request::Question { questions } = &open.req else {
+        panic!("{open:?}");
+    };
+    let steer = app.act(Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: "Actually, never mind".into(),
+        mode: SendMode::Steer,
+        consumes_draft_rev: None,
+        from: None,
+    });
+    assert!(matches!(steer, ActResult::Done { .. }), "{steer:?}");
+    let prompts = |live: &Live| {
+        methods(&written(live, &session_id, "1"))
+            .into_iter()
+            .filter(|m| m == "session/prompt")
+            .count()
+    };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(prompts(&live), 1, "the steer waits for the answer");
+    // The answers the recorded agy takes.
+    let answers = vec![
+        QuestionAnswer {
+            question: questions[0].question.clone(),
+            labels: vec!["Red".into()],
+            text: None,
+        },
+        QuestionAnswer {
+            question: questions[1].question.clone(),
+            labels: vec!["Cats".into()],
+            text: None,
+        },
+    ];
+    let answered = app.act(Action::Answer {
+        session,
+        request: open.id.clone(),
+        answers,
+    });
+    assert!(matches!(answered, ActResult::Done { .. }), "{answered:?}");
+    wait_until("the steer to go out", || prompts(&live) == 2);
+    let writes = methods(&written(&live, &session_id, "1"));
+    let reply = writes.iter().position(|m| m == "reply \"1\"");
+    let steer = writes.iter().rposition(|m| m == "session/prompt");
+    assert!(reply < steer, "{writes:?}");
+}
+
 /// An interrupt cancels the agy session's turn; the next prompt goes out
 /// once it ended.
 #[test]

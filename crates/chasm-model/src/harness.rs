@@ -159,6 +159,19 @@ impl Harness {
         }
     }
 
+    /// Whether question `q` takes an answer in the user's own words. Pi's
+    /// selection and confirmation dialogs take only one of their options.
+    pub fn takes_own_answer(self, q: &crate::Question) -> bool {
+        self != Self::Pi || q.options.is_empty()
+    }
+
+    /// Whether the agent takes a prompt while one of its requests is
+    /// open. Antigravity refuses a prompt while its running prompt waits
+    /// for a permission or an answer.
+    pub fn prompts_while_asking(self) -> bool {
+        self != Self::Agy
+    }
+
     /// The context command a prompt is, when it is one alone with no
     /// arguments: its whole outcome is a notice, not a turn's work.
     pub fn context_command(self, prompt: &str) -> Option<ContextCommand> {

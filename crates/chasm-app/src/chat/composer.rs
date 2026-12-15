@@ -1580,6 +1580,10 @@ impl ChatView {
         if self.start_side_chat(cx) || self.send_goal(cx) {
             return;
         }
+        if self.follow_up_to_request(cx) {
+            self.follow_sent(cx);
+            return;
+        }
         // A steer needs a turn to land in; without one it is a prompt.
         let mode = match (mode, turn.running) {
             (SendMode::Steer, None) => SendMode::Queue,

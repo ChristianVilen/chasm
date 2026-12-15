@@ -57,6 +57,9 @@ pub struct Pending {
 pub struct Gate {
     /// The session's worktree is still being set up: prompts wait for it.
     pub held: bool,
+    /// The agent takes no prompt while one of its requests is open
+    /// ([`chasm_model::Harness::prompts_while_asking`]).
+    pub asking_holds: bool,
 }
 
 #[derive(Debug, Default)]
@@ -80,6 +83,7 @@ pub fn needs_recovery(row: &OutboxRow) -> bool {
 fn goes_now(live: &LiveSnapshot, gate: Gate, mode: SendMode, in_flight: bool) -> bool {
     let blocked = gate.held
         || live.resume_blocked.is_some()
+        || (gate.asking_holds && !live.state.open_requests.is_empty())
         || live
             .state
             .open_requests
@@ -340,7 +344,10 @@ mod tests {
         }
     }
 
-    const GATE: Gate = Gate { held: false };
+    const GATE: Gate = Gate {
+        held: false,
+        asking_holds: false,
+    };
 
     fn add(p: &mut Prompts, mode: SendMode) -> ActionId {
         let id = chasm_client::new_action_id();
@@ -549,7 +556,7 @@ mod tests {
         let mut p = Prompts::default();
         let id = add(&mut p, SendMode::Queue);
         let mut l = live();
-        let held = Gate { held: true };
+        let held = Gate { held: true, ..GATE };
         assert!(p.transcript(session(), &l, held).is_empty());
         l.resume_blocked = Some("changed".into());
         assert!(p.transcript(session(), &l, GATE).is_empty());

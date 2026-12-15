@@ -1739,6 +1739,7 @@ impl ChatView {
     fn gate(&self) -> Gate {
         Gate {
             held: self.setup_row().is_some(),
+            asking_holds: !self.harness().prompts_while_asking(),
         }
     }
 
@@ -6279,6 +6280,139 @@ pub(crate) mod tests {
         });
         assert_eq!(sent(cx), 0);
         assert_eq!(follow_up(cx), "follow-up");
+    }
+
+    /// `session(1)` showing `live` with its draft `draft`, run by `harness`.
+    fn asked_of<'a>(
+        cx: &'a mut TestAppContext,
+        harness: chasm_model::Harness,
+        mut live: chasm_protocol::LiveSnapshot,
+        draft: &str,
+    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+        live.draft.text = draft.into();
+        let (chat, cx) = asked(cx, live);
+        chat.update(cx, |chat, cx| {
+            chat.facts = Some(facts(harness, String::new()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (chat, cx)
+    }
+
+    fn acted(cx: &mut VisualTestContext) -> Vec<chasm_protocol::Action> {
+        cx.update(|_, cx| {
+            let hub = SyncHub::global(cx);
+            (hub.read(cx).acted().iter())
+                .map(|(_, action)| action.clone())
+                .collect()
+        })
+    }
+
+    /// The follow-up sent while a card question is open answers it in the
+    /// user's own words, as its "Something else" row would, instead of
+    /// going to an agent that waits on the answer.
+    fn follow_up_answers(cx: &mut TestAppContext, harness: chasm_model::Harness) {
+        let live = if harness == chasm_model::Harness::Pi {
+            // Pi's text dialog has no options.
+            asking(&[(0, false)])
+        } else {
+            asking(&[(2, false)])
+        };
+        let (chat, cx) = asked_of(cx, harness, live, "Yes, add it");
+        cx.simulate_keystrokes("enter");
+        let answers: Vec<_> = (acted(cx).into_iter())
+            .filter_map(|action| match action {
+                chasm_protocol::Action::Answer { answers, .. } => Some(answers),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers.len(), 1);
+        assert!(answers[0][0].labels.is_empty());
+        assert_eq!(answers[0][0].text.as_deref(), Some("Yes, add it"));
+        assert_eq!(sent(cx), 0);
+        assert_eq!(follow_up(cx), "");
+        assert_eq!(text(&chat, cx), "");
+    }
+
+    #[gpui::test]
+    fn an_agy_follow_up_answers_its_question(cx: &mut TestAppContext) {
+        follow_up_answers(cx, chasm_model::Harness::Agy);
+    }
+
+    #[gpui::test]
+    fn a_claude_follow_up_answers_its_question(cx: &mut TestAppContext) {
+        follow_up_answers(cx, chasm_model::Harness::Claude);
+    }
+
+    #[gpui::test]
+    fn a_codex_follow_up_answers_its_question(cx: &mut TestAppContext) {
+        follow_up_answers(cx, chasm_model::Harness::Codex);
+    }
+
+    #[gpui::test]
+    fn a_pi_follow_up_answers_its_text_dialog(cx: &mut TestAppContext) {
+        follow_up_answers(cx, chasm_model::Harness::Pi);
+    }
+
+    /// A question that takes only its options, as Pi's selection does,
+    /// offers no own answer: a follow-up declines it and goes as a prompt.
+    #[gpui::test]
+    fn a_follow_up_declines_a_question_without_an_own_answer(cx: &mut TestAppContext) {
+        let (chat, cx) = asked_of(cx, chasm_model::Harness::Pi, asking(&[(2, false)]), "no");
+        cx.simulate_keystrokes("escape 3");
+        assert!(!answering(cx), "the number after the options is no row");
+        chat.update_in(cx, |chat, window, cx| {
+            let focus = chat.editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        let actions = acted(cx);
+        assert!(
+            (actions.iter())
+                .any(|a| matches!(a, chasm_protocol::Action::Deny { message: None, .. })),
+            "{actions:?}"
+        );
+        assert!(!(actions.iter()).any(|a| matches!(a, chasm_protocol::Action::Answer { .. })));
+        assert_eq!(sent(cx), 1);
+    }
+
+    /// A follow-up sent while an approval is open denies it: Claude takes
+    /// the text as the denial's feedback, the others get it as a prompt
+    /// after the denial.
+    fn follow_up_denies(cx: &mut TestAppContext, harness: chasm_model::Harness) {
+        let mut live = live(1, "");
+        live.state.open_requests = vec![approval("perm-1", "rm -rf build")];
+        let (_chat, cx) = asked_of(cx, harness, live, "use cargo clean");
+        cx.simulate_keystrokes("enter");
+        let denials: Vec<_> = (acted(cx).into_iter())
+            .filter_map(|action| match action {
+                chasm_protocol::Action::Deny { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        if harness == chasm_model::Harness::Claude {
+            assert_eq!(denials, [Some("use cargo clean".to_owned())]);
+            assert_eq!(sent(cx), 0);
+        } else {
+            assert_eq!(denials, [None]);
+            assert_eq!(sent(cx), 1);
+        }
+        assert_eq!(follow_up(cx), "");
+    }
+
+    #[gpui::test]
+    fn a_claude_follow_up_denies_an_approval_with_feedback(cx: &mut TestAppContext) {
+        follow_up_denies(cx, chasm_model::Harness::Claude);
+    }
+
+    #[gpui::test]
+    fn an_agy_follow_up_denies_an_approval_then_goes(cx: &mut TestAppContext) {
+        follow_up_denies(cx, chasm_model::Harness::Agy);
+    }
+
+    #[gpui::test]
+    fn a_codex_follow_up_denies_an_approval_then_goes(cx: &mut TestAppContext) {
+        follow_up_denies(cx, chasm_model::Harness::Codex);
     }
 
     /// Picking an option instead gives the follow-up back.

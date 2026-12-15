@@ -549,6 +549,14 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
     {
         return Ok(None);
     }
+    // An agent that refuses a prompt while it asks gets it once answered.
+    if !live.open_requests.is_empty()
+        && !crate::harness::session_harness(&shared.db(), session)
+            .map_err(|e| e.to_string())?
+            .prompts_while_asking()
+    {
+        return Ok(None);
+    }
     if choice_unanswered(&shared.db(), session, run, &live)? {
         return Ok(None);
     }
