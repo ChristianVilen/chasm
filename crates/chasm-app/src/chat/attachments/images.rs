@@ -194,6 +194,17 @@ pub(super) fn for_bounds(a: &Attachment, bounds: Size, cx: &mut App) -> Option<A
     existing
 }
 
+/// The pixels per point of image attachment `a` at its actual size, from
+/// its file's header.
+pub(in crate::chat) fn density(a: &Attachment, cx: &App) -> f32 {
+    let Attachment::Image { blob, .. } = a else {
+        return 1.;
+    };
+    (paths(cx).map(|paths| chasm_core::attachments::path(&paths, blob.as_str())))
+        .and_then(|path| File::open(path).ok())
+        .map_or(1., |file| crate::image_stage::density(BufReader::new(file)))
+}
+
 pub(in crate::chat) fn load(
     a: &Attachment,
     bounds: Option<Size>,

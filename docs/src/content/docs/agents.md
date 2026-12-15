@@ -112,7 +112,7 @@ Press `stash-draft` (**Cmd+S** on macOS; **Ctrl+S** on Linux) to move the curren
 
 ### Image viewer
 
-Click any image thumbnail in a chat—attached images, images in replies, or linked PNG and JPEG files—to open it over the window. Click, pinch, scroll or drag to zoom and pan. Its keys are fixed:
+Click any image thumbnail in a chat—attached images, images in replies, or linked PNG and JPEG files—to open it over the window. It opens fitted to the window, enlarged up to twice its actual size when it is smaller. Actual size is the size the image was taken at: a Retina screenshot, which records 144 dpi, shows at half its pixel dimensions, and an image without a density shows a pixel per point. Click, pinch, scroll or drag to zoom and pan. Its keys are fixed:
 
 | Key | Action |
 | --- | --- |
@@ -120,7 +120,7 @@ Click any image thumbnail in a chat—attached images, images in replies, or lin
 | **Up** / **Down** | Pan a magnified image up or down |
 | **Shift+Arrows** | Pan a magnified image in any direction |
 | **+** or **=**, **-** | Zoom in, zoom out |
-| **1** | Actual size (1:1 pixels) |
+| **1** | Actual size |
 | **0** | Fit to window |
 | **Esc** | Close |
 

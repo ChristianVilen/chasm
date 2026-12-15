@@ -89,8 +89,9 @@ const PAN_STEP: Pixels = px(96.);
 
 /// The image the viewer shows.
 enum Picture {
-    /// One the user sent, from the attachment store.
-    Sent(Attachment),
+    /// One the user sent, from the attachment store, and its pixels per
+    /// point at its actual size.
+    Sent(Attachment, f32),
     /// One a reply's Markdown names, from the file at `path`.
     Local {
         path: PathBuf,
@@ -100,13 +101,15 @@ enum Picture {
         natural: (u32, u32),
         /// Whether any of its pixels lets what is behind it show.
         translucent: bool,
+        /// Its pixels per point at its actual size.
+        density: f32,
     },
 }
 
 impl Picture {
     fn shot(&self) -> Shot {
         match self {
-            Picture::Sent(image) => Shot::Sent(image.clone()),
+            Picture::Sent(image, _) => Shot::Sent(image.clone()),
             Picture::Local { path, .. } => Shot::File(vec![path.clone()]),
         }
     }
@@ -189,9 +192,16 @@ impl Viewer {
     /// The image's own size in pixels.
     fn natural(&self) -> (u32, u32) {
         match &self.picture {
-            Picture::Sent(Attachment::Image { width, height, .. }) => (*width, *height),
-            Picture::Sent(_) => (1, 1),
+            Picture::Sent(Attachment::Image { width, height, .. }, _) => (*width, *height),
+            Picture::Sent(..) => (1, 1),
             Picture::Local { natural, .. } => *natural,
+        }
+    }
+
+    /// The image's pixels per point at its actual size.
+    fn density(&self) -> f32 {
+        match &self.picture {
+            Picture::Sent(_, density) | Picture::Local { density, .. } => *density,
         }
     }
 
@@ -210,6 +220,7 @@ impl Viewer {
                 ),
             ),
             scale: window.scale_factor(),
+            density: self.density(),
         }
     }
 
@@ -219,7 +230,7 @@ impl Viewer {
     /// once read.
     fn bitmap(&self, across: f32, cx: &App) -> Option<Arc<RenderImage>> {
         let preview = match &self.picture {
-            Picture::Sent(image) => image
+            Picture::Sent(image, _) => image
                 .blob()
                 .and_then(|b| super::attachments::images::cached(b, cx)),
             Picture::Local { preview, .. } => Some(preview.clone()),
@@ -266,6 +277,7 @@ fn local_picture(
         image: preview,
         natural,
         translucent,
+        density,
     } = shown;
     let drawn = preview.size(0);
     // A file no larger than its preview is already at its own pixels.
@@ -278,6 +290,7 @@ fn local_picture(
         preview,
         natural,
         translucent,
+        density,
     };
     (picture, read)
 }
@@ -348,7 +361,8 @@ impl ChatView {
             return;
         }
         let read = super::attachments::images::load(&image, None, cx);
-        self.show_picture(Picture::Sent(image), read, window, cx);
+        let density = super::attachments::images::density(&image, cx);
+        self.show_picture(Picture::Sent(image, density), read, window, cx);
     }
 
     /// Shows the image file at `path`, which the transcript draws as
@@ -530,7 +544,8 @@ impl ChatView {
         match shot {
             Shot::Sent(image) => {
                 let read = super::attachments::images::load(&image, None, cx);
-                self.swap_picture(Picture::Sent(image), read, window, cx);
+                let density = super::attachments::images::density(&image, cx);
+                self.swap_picture(Picture::Sent(image, density), read, window, cx);
             }
             Shot::File(paths) => {
                 let read = super::attachments::images::local::first_original(paths, cx);
@@ -731,12 +746,12 @@ impl ChatView {
         let viewport = window.viewport_size();
 
         let (name, detail, path) = match &viewer.picture {
-            Picture::Sent(Attachment::Image { name, bytes, .. }) => (
+            Picture::Sent(Attachment::Image { name, bytes, .. }, _) => (
                 name.clone().unwrap_or_else(|| "Image".to_owned()),
                 Some(crate::fmt::bytes(*bytes)),
                 None,
             ),
-            Picture::Sent(_) => return None,
+            Picture::Sent(..) => return None,
             Picture::Local { path, .. } => (
                 path.file_name().map_or_else(
                     || "Image".to_owned(),
@@ -843,10 +858,10 @@ impl ChatView {
         };
         let at_fit = zoom.level.is_none();
         let reset = match at_fit {
-            // An image that fits at its own pixels has nothing to go to.
+            // An image that fits at its actual size has nothing to go to.
             true => button("image-actual", "Actual size")
                 .child("1:1")
-                .when(stage.fit() >= 1., |d| d.opacity(0.4))
+                .when(stage.fits_actual(), |d| d.opacity(0.4))
                 .tooltip_beside(|_, cx| crate::tooltip::keyed("Actual size", Some("1"), cx))
                 .on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| this.actual_image(window, cx)),
@@ -1107,17 +1122,19 @@ mod tests {
     use super::{Stage, Zoom};
     use crate::image_stage::MAX_LEVEL;
 
-    /// A stage of 1000 × 600 points at two screen pixels a point.
+    /// A stage of 1000 × 600 points at two screen pixels a point, for an
+    /// image of two pixels a point.
     fn stage(w: f32, h: f32) -> Stage {
         Stage {
             image: size(w, h),
             area: Bounds::new(point(px(24.), px(56.)), size(px(1000.), px(600.))),
             scale: 2.,
+            density: 2.,
         }
     }
 
     #[test]
-    fn an_image_fits_whole_at_its_own_shape_and_never_past_its_pixels() {
+    fn an_image_fits_whole_at_its_own_shape() {
         let large = stage(2720., 1720.);
         let zoom = Zoom::default();
         let bounds = large.bounds(&zoom);
@@ -1128,10 +1145,10 @@ mod tests {
         assert_eq!(large.detail(), 1.);
 
         let small = stage(400., 200.);
-        assert_eq!(small.fit(), 1.);
-        assert_eq!(small.bounds(&zoom).size, size(px(200.), px(100.)));
+        assert_eq!(small.fit(), 2.);
+        assert_eq!(small.bounds(&zoom).size, size(px(400.), px(200.)));
         assert_eq!(small.bounds(&zoom).center(), small.area.center());
-        assert_eq!(small.detail(), 2.);
+        assert_eq!(small.detail(), 1.);
     }
 
     #[test]
@@ -1154,7 +1171,8 @@ mod tests {
             assert!((before.0 - after.0).abs() < 1e-3, "{level}");
             assert!((before.1 - after.1).abs() < 1e-3, "{level}");
         }
-        // At 100% each image pixel is one screen pixel, on the pixel grid.
+        // At 100% each pixel of a Retina image is one screen pixel, on the
+        // pixel grid.
         stage.zoom_to(&mut zoom, 1., at);
         let bounds = stage.bounds(&zoom);
         assert_eq!(bounds.size, size(px(1360.), px(860.)));
@@ -1287,8 +1305,7 @@ mod tests {
         assert_eq!(full.size(0), gpui::size(4800.into(), 3000.into()));
 
         // Fitted: whole, in shape, inside the window, which it covers.
-        let (viewport, scale) =
-            cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
+        let viewport = cx.update(|window, _| window.viewport_size());
         let fitted = cx.debug_bounds("image-picture").unwrap();
         assert_eq!(level(&chat, cx), None);
         assert!((f32::from(fitted.size.width) / f32::from(fitted.size.height) - 1.6).abs() < 0.01);
@@ -1296,13 +1313,14 @@ mod tests {
         assert!(window.contains(&fitted.origin) && window.contains(&fitted.bottom_right()));
         assert!(fitted.size.width > inline.size.width);
 
-        // A click on it shows its own pixels, the clicked point in place.
+        // A click on it shows it at its actual size, a pixel a point for a
+        // file that gives no density, the clicked point in place.
         let at = fitted.origin + point(fitted.size.width * 0.25, fitted.size.height * 0.75);
         cx.simulate_click(at, none);
         frames(cx);
         assert_eq!(level(&chat, cx), Some(1.));
         let actual = cx.debug_bounds("image-picture").unwrap();
-        assert_eq!(actual.size, size(px(4800. / scale), px(3000. / scale)));
+        assert_eq!(actual.size, size(px(4800.), px(3000.)));
         let under = actual.origin + point(actual.size.width * 0.25, actual.size.height * 0.75);
         assert!((under.x - at.x).abs() <= px(1.) && (under.y - at.y).abs() <= px(1.));
 
@@ -1316,14 +1334,15 @@ mod tests {
         assert_eq!(moved.origin, actual.origin + point(px(40.), px(-25.)));
         assert_eq!(level(&chat, cx), Some(1.));
 
-        // The keys step, fit and return to 100%.
+        // The keys step, fit and return to actual size.
         cx.simulate_keystrokes("=");
         assert_eq!(level(&chat, cx), Some(1.5));
         cx.simulate_keystrokes("0");
         assert_eq!(level(&chat, cx), None);
         cx.simulate_keystrokes("1");
         assert_eq!(level(&chat, cx), Some(1.));
-        cx.simulate_keystrokes("- -");
+        // Down through every step to the fit, where it stops.
+        cx.simulate_keystrokes("- - - - - - - -");
         assert_eq!(level(&chat, cx), None);
         frames(cx);
         assert_eq!(cx.debug_bounds("image-picture").unwrap(), fitted);
@@ -1566,7 +1585,7 @@ mod tests {
     fn shown(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> String {
         chat.read_with(cx, |c, _| {
             match &c.viewer.as_ref().expect("viewer open").picture {
-                super::Picture::Sent(_) => "sent".to_owned(),
+                super::Picture::Sent(..) => "sent".to_owned(),
                 super::Picture::Local { path, .. } => {
                     path.file_name().unwrap().to_string_lossy().into_owned()
                 }

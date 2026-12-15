@@ -1,8 +1,9 @@
 //! Files the viewer shows as a picture rather than as lines.
 //!
 //! An image shows fitted to the pane, on a checkerboard where it is
-//! translucent. A click shows it at its own pixels, or twice them for one
-//! that fits at them, and back; magnified, a drag or a scroll moves it.
+//! translucent, enlarged up to twice its actual size where it is smaller.
+//! A click shows it at its actual size, or twice it for one that fits at
+//! it, and back; magnified, a drag or a scroll moves it.
 //! The bar gives its size in pixels and bytes. On macOS a video, a PDF and
 //! an image only Quick Look reads show a still Quick Look makes: the
 //! video's start, the document's first page. Both are read off the main
@@ -23,7 +24,7 @@ use gpui::{
 use super::*;
 use crate::chat::attachments::images::{Held, local};
 use crate::chat::attachments::video;
-use crate::image_stage::{PanZoomGesture, Stage, Zoom};
+use crate::image_stage::{MAX_FIT, PanZoomGesture, Stage, Zoom};
 
 /// How a file shows as a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +100,8 @@ pub(super) struct Loaded {
     image: Arc<RenderImage>,
     /// The image's own size in pixels; a still has none.
     natural: Option<(u32, u32)>,
+    /// The image's pixels per point at its actual size.
+    density: f32,
     translucent: bool,
     bytes: u64,
 }
@@ -112,6 +115,7 @@ pub(super) type Graveyard = Rc<RefCell<Vec<Arc<RenderImage>>>>;
 pub(super) struct Bitmap {
     image: Arc<RenderImage>,
     natural: Option<(u32, u32)>,
+    density: f32,
     translucent: bool,
     bytes: u64,
     _held: Held,
@@ -124,6 +128,7 @@ impl Bitmap {
             _held: Held::new(&loaded.image),
             image: loaded.image,
             natural: loaded.natural,
+            density: loaded.density,
             translucent: loaded.translucent,
             bytes: loaded.bytes,
             graveyard: graveyard.clone(),
@@ -141,12 +146,18 @@ impl Bitmap {
         }
     }
 
-    /// Its header, at `level` of [`Bitmap::size`]'s pixels.
-    fn header(&self, level: Option<f32>) -> String {
+    /// [`Bitmap::size`]'s pixels per point at the image's actual size,
+    /// counting those an SVG is drawn larger with.
+    fn density(&self) -> f32 {
         let own = self
             .natural
             .map_or(1., |(w, _)| self.size().0 as f32 / w.max(1) as f32);
-        header(self.natural, self.bytes, level.map(|level| level * own))
+        self.density * own
+    }
+
+    /// Its header, at `level` of its actual size.
+    fn header(&self, level: Option<f32>) -> String {
+        header(self.natural, self.bytes, level)
     }
 }
 
@@ -180,6 +191,7 @@ pub(super) fn load(
             let decoded = local::read(path, bounds, svg).ok_or(UNDECODED)?;
             Ok(Loaded {
                 natural: Some(decoded.natural),
+                density: decoded.density,
                 translucent: decoded.translucent,
                 image: decoded.image,
                 bytes,
@@ -191,6 +203,7 @@ pub(super) fn load(
             let decoded = local::read_bytes(png, None, svg).ok_or(none)?;
             Ok(Loaded {
                 natural: None,
+                density: 1.,
                 translucent: decoded.translucent,
                 image: decoded.image,
                 bytes,
@@ -199,7 +212,8 @@ pub(super) fn load(
     }
 }
 
-const UNDECODED: &str = "The image can't be shown: it is too large, or not in a format Chasm reads.";
+const UNDECODED: &str =
+    "The image can't be shown: it is too large, or not in a format Chasm reads.";
 
 /// The image at `path` in `rev` of the repository at `root`, within
 /// `bounds`. It reads git's object and never checks anything out.
@@ -239,6 +253,7 @@ fn load_revision(
     let decoded = local::read_bytes(blob, Some(bounds), svg).ok_or(UNDECODED)?;
     Ok(Loaded {
         natural: Some(decoded.natural),
+        density: decoded.density,
         translucent: decoded.translucent,
         image: decoded.image,
         bytes,
@@ -281,15 +296,16 @@ impl Picture {
             return None;
         };
         Some(stage(
-            bitmap.size(),
+            (bitmap.size(), bitmap.density()),
             self.area.get()?,
             window.scale_factor(),
         ))
     }
 }
 
-/// A picture of `size` pixels in `area`, kept [`MARGIN`] from its edges.
-fn stage(size: (u32, u32), area: Bounds<Pixels>, scale: f32) -> Stage {
+/// A picture of `size` pixels, `density` of them a point at its actual
+/// size, in `area`, kept [`MARGIN`] from its edges.
+fn stage((size, density): ((u32, u32), f32), area: Bounds<Pixels>, scale: f32) -> Stage {
     let inset = |side: Pixels| (side - MARGIN * 2.).max(px(1.));
     Stage {
         image: gpui::size(size.0.max(1) as f32, size.1.max(1) as f32),
@@ -298,15 +314,16 @@ fn stage(size: (u32, u32), area: Bounds<Pixels>, scale: f32) -> Stage {
             gpui::size(inset(area.size.width), inset(area.size.height)),
         ),
         scale,
+        density,
     }
 }
 
-/// Draws `image`, `size` pixels, in `clip` at `zoom`, a translucent one
-/// on a checkerboard.
+/// Draws `image`, `size` pixels at `density` a point, in `clip` at
+/// `zoom`, a translucent one on a checkerboard.
 fn paint(
     window: &mut Window,
     clip: Bounds<Pixels>,
-    (image, size, translucent): (&Arc<RenderImage>, (u32, u32), bool),
+    (image, size, translucent): (&Arc<RenderImage>, ((u32, u32), f32), bool),
     mut zoom: Zoom,
 ) {
     let stage = stage(size, clip, window.scale_factor());
@@ -360,7 +377,8 @@ fn stage_element(
     zoom: Zoom,
     area: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
 ) -> impl IntoElement {
-    let (image, size, translucent) = (bitmap.image.clone(), bitmap.size(), bitmap.translucent);
+    let (image, translucent) = (bitmap.image.clone(), bitmap.translucent);
+    let size = (bitmap.size(), bitmap.density());
     canvas(
         move |bounds, _, _| {
             if let Some(area) = &area {
@@ -596,7 +614,7 @@ impl ChangesView {
         }
     }
 
-    /// A click goes between the fit and the image's own pixels, around
+    /// A click goes between the fit and the image's actual size, around
     /// the point clicked. The end of a drag does neither.
     fn release_picture(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((picture, stage)) = self.image_stage(window) else {
@@ -764,7 +782,7 @@ impl ChangesView {
             Side::Shown(bitmap) => {
                 let (w, h) = bitmap.size();
                 let fitted = half * (h.max(1) as f32 / w.max(1) as f32);
-                fitted.min(px(h as f32 / self.scale))
+                fitted.min(px(h as f32 / bitmap.density() * MAX_FIT))
             }
             _ => px(120.),
         };

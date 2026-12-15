@@ -238,6 +238,8 @@ pub(crate) struct Decoded {
     pub natural: Size,
     /// Whether any of its pixels lets what is behind it show.
     pub translucent: bool,
+    /// Its pixels per point at its actual size.
+    pub density: f32,
 }
 
 /// Whether any pixel of `image`'s first frame is less than opaque.
@@ -305,12 +307,14 @@ pub(crate) fn read_bytes(
     bounds: Option<Size>,
     svg: &gpui::SvgRenderer,
 ) -> Option<Decoded> {
+    let density = crate::image_stage::density(Cursor::new(&bytes));
     let (image, natural) = decode(bytes, bounds, svg)?;
     let translucent = translucent(&image);
     Some(Decoded {
         image,
         natural,
         translucent,
+        density,
     })
 }
 
