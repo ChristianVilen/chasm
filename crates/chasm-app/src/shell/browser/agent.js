@@ -458,7 +458,8 @@ function snapshot() {
 // --- Acting ---------------------------------------------------------------
 
 // Rings the element for a moment, so whoever watches the page sees what
-// was acted on.
+// was acted on. The amber highlight overlays arbitrary webpage content,
+// independently of the surrounding app's colour scheme.
 function mark(el) {
     const r = el.getBoundingClientRect();
     const ring = document.createElement("div");

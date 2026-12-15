@@ -2043,7 +2043,7 @@ fn comment_style() -> EditorStyle {
         padding_top: px(6.),
         padding_bottom: px(6.),
         grow_rows: Some((2, 8)),
-        ..chasm_ui::theme::Palette::dark().inline_editor_style(style::ty::UI)
+        ..chasm_ui::theme::Palette::current().inline_editor_style(style::ty::UI)
     }
 }
 

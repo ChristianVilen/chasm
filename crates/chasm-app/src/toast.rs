@@ -180,6 +180,17 @@ impl<A> Toasts<A> {
     }
 }
 
+/// The soft drop shadow under a toast card.
+fn toast_shadow() -> Vec<gpui::BoxShadow> {
+    let shadow = style::shadows::float_shadow();
+    vec![chasm_ui::shadow(
+        style::alpha(shadow, shadow.a * 0.7).into(),
+        6.,
+        18.,
+        0.,
+    )]
+}
+
 /// A toast's card, saying `text` on one line: add its buttons after it.
 pub fn card(id: impl Into<ElementId>, text: SharedString) -> Stateful<gpui::Div> {
     div()
@@ -195,12 +206,7 @@ pub fn card(id: impl Into<ElementId>, text: SharedString) -> Stateful<gpui::Div>
         .border_1()
         .border_color(style::edge())
         .bg(style::panel2())
-        .shadow(vec![chasm_ui::shadow(
-            style::alpha(style::shadow(), 0.35).into(),
-            6.,
-            18.,
-            0.,
-        )])
+        .shadow(toast_shadow())
         .ty(style::ty::LABEL)
         .text_color(style::text2())
         .child(
@@ -385,5 +391,23 @@ mod tests {
         toasts.push("d", None, at(t0, 5_000));
         toasts.push("e", None, at(t0, 5_000));
         assert_eq!(shown(&toasts), ["c", "d", "e"]);
+    }
+
+    #[test]
+    fn toast_shadow_preserves_default_and_adapts_to_latte() {
+        use chasm_config::ThemeId;
+        use chasm_ui::scheme;
+
+        let dark = style::with_scheme(ThemeId::Default, toast_shadow);
+        assert_eq!(dark.len(), 1);
+        assert_eq!(dark[0].color, gpui::black().opacity(0.35));
+
+        let latte = style::with_scheme(ThemeId::CatppuccinLatte, toast_shadow);
+        let expected = style::alpha(
+            scheme::LATTE.float_shadow,
+            scheme::LATTE.float_shadow.a * 0.7,
+        );
+        assert_eq!(latte[0].color, gpui::Hsla::from(expected));
+        assert_ne!(dark[0].color, latte[0].color);
     }
 }

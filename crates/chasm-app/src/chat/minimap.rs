@@ -1054,9 +1054,14 @@ impl ChatView {
     }
 }
 
-/// A popup's shadow (`0 12px 32px rgba(0,0,0,.5)`).
+/// A floating popup's shadow.
 fn popup_shadow() -> Vec<gpui::BoxShadow> {
-    vec![chasm_ui::shadow(gpui::black().opacity(0.5), 12., 32., 0.)]
+    vec![chasm_ui::shadow(
+        style::shadows::float_shadow().into(),
+        12.,
+        32.,
+        0.,
+    )]
 }
 
 /// What the chat shows of a prompt of `text` from `source`, sent with
@@ -1660,5 +1665,20 @@ mod tests {
         let (prompt, reply) = chat.update(cx, |c, cx| c.turn_preview(5, cx)).unwrap();
         assert_eq!(prompt.as_ref(), "Question 5");
         assert_eq!(reply.unwrap().as_ref(), "Answer 5. And more.");
+    }
+
+    #[test]
+    fn minimap_popup_shadow_adapts_between_default_and_latte() {
+        use chasm_config::ThemeId;
+        use chasm_ui::scheme;
+
+        let dark = style::with_scheme(ThemeId::Default, popup_shadow);
+        assert_eq!(dark.len(), 1);
+        assert_eq!(dark[0].color, gpui::black().opacity(0.5));
+
+        let latte = style::with_scheme(ThemeId::CatppuccinLatte, popup_shadow);
+        assert_eq!(latte.len(), 1);
+        assert_eq!(latte[0].color, gpui::Hsla::from(scheme::LATTE.float_shadow));
+        assert_ne!(dark[0].color, latte[0].color);
     }
 }

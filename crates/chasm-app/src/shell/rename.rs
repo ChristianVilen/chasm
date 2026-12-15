@@ -40,7 +40,7 @@ pub(super) fn header_rename_style() -> chasm_editor::EditorStyle {
 }
 
 pub(super) fn rename_style_of(ty: style::ty::Type) -> chasm_editor::EditorStyle {
-    chasm_ui::theme::Palette::dark().inline_editor_style(ty)
+    chasm_ui::theme::Palette::current().inline_editor_style(ty)
 }
 
 impl Renaming {

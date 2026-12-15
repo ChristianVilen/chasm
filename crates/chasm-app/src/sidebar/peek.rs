@@ -645,8 +645,8 @@ fn card(
         .border_color(style::edge())
         .bg(style::panel2())
         .shadow(vec![
-            chasm_ui::shadow(style::shadow().into(), 0., 0., 1.),
-            chasm_ui::shadow(style::alpha(style::shadow(), 0.55).into(), 16., 40., 0.),
+            chasm_ui::shadow(style::shadows::popup_ring().into(), 0., 0., 1.),
+            chasm_ui::shadow(style::shadows::popup_shadow().into(), 16., 40., 0.),
         ])
         .ty(style::ty::LABEL)
         .when(titled, |card| {

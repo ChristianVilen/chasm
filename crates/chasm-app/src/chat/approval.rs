@@ -35,7 +35,7 @@ pub(super) fn card_editor(text: &str, cx: &mut Context<ChatView>) -> Entity<chas
             text,
             |_| EditorStyle {
                 grow_rows: Some((1, 3)),
-                ..chasm_ui::theme::Palette::dark().inline_editor_style(style::ty::UI)
+                ..chasm_ui::theme::Palette::current().inline_editor_style(style::ty::UI)
             },
             cx,
         )
@@ -255,7 +255,7 @@ impl RenderOnce for Review {
         // The enclosing review is keyed by the full request id. Selection
         // belongs to this card, independently of the transcript's rows.
         let state = window.use_keyed_state("review-selection", cx, |_, cx| TextSelection::new(cx));
-        let color = chasm_ui::theme::Palette::dark().selection;
+        let color = chasm_ui::theme::Palette::current().selection;
         let mut body = selectable::area(&state, cx)
             .debug_selector(|| "approval-rich".into())
             .flex_none()

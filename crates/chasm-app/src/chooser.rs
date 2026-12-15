@@ -33,7 +33,7 @@ use chasm_ui::reveal::Reveal;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
     MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString, Subscription, Task, Window,
-    actions, div, font, prelude::*, px,
+    actions, div, prelude::*,
 };
 
 use crate::icons::{Icon, status_icon};
@@ -1847,19 +1847,7 @@ pub(crate) fn tag(text: &'static str) -> impl IntoElement {
 }
 
 pub(crate) fn query_style() -> EditorStyle {
-    let palette = chasm_ui::theme::Palette::dark();
-    EditorStyle {
-        font: font(chasm_editor::platform::ui_font()),
-        font_size: style::ty::TITLE.design_size(),
-        line_height: style::ty::TITLE.design_line(),
-        padding_x: px(0.),
-        padding_top: px(0.),
-        padding_bottom: px(0.),
-        text: style::text().into(),
-        caret: style::accent().into(),
-        grow_rows: Some((1, 1)),
-        ..palette.editor_style()
-    }
+    chasm_ui::theme::Palette::current().inline_editor_style(style::ty::TITLE)
 }
 
 pub(crate) fn key_hint<T: Into<SharedString> + Clone>(
@@ -2511,7 +2499,7 @@ mod tests {
         // It opens scrolled to what the window shows, highlighted.
         let opened = state(cx);
         assert_eq!(opened.0, Some(Target::Worktree(wt("/b/16"))));
-        assert!(opened.1.y < px(0.), "scrolled to it: {:?}", opened.1);
+        assert!(opened.1.y < gpui::px(0.), "scrolled to it: {:?}", opened.1);
         // Every profile's list keeps both: the rows above stay put.
         toggle(cx);
         assert_eq!(state(cx), opened);
@@ -3184,5 +3172,25 @@ mod offer_tests {
         let model = SidebarModel::default();
         let rows = checked_rows(&model, Some(&repos), &[root(&code, None)], None, "Acme");
         assert!(rows.iter().all(|r| !r.target.makes()));
+    }
+
+    #[test]
+    fn query_style_follows_active_scheme() {
+        use chasm_config::ThemeId;
+        use chasm_ui::scheme;
+
+        let dark = style::with_scheme(ThemeId::Default, query_style);
+        let latte = style::with_scheme(ThemeId::CatppuccinLatte, query_style);
+        assert_eq!(
+            dark.selection,
+            gpui::Hsla::from(scheme::DEFAULT.highlights.selection)
+        );
+        assert_eq!(
+            latte.selection,
+            gpui::Hsla::from(scheme::LATTE.highlights.selection)
+        );
+        assert_eq!(latte.text, gpui::Hsla::from(scheme::LATTE.text));
+        assert_eq!(latte.caret, gpui::Hsla::from(scheme::LATTE.accent));
+        assert_ne!(dark.selection, latte.selection);
     }
 }

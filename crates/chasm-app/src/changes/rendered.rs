@@ -402,7 +402,7 @@ impl ChangesView {
         let select = SelectBody {
             state: rendered.selection.clone(),
             body: ix,
-            color: chasm_ui::theme::Palette::dark().selection,
+            color: chasm_ui::theme::Palette::current().selection,
             registry: None,
         };
         let body = chasm_markup_view::render_part(

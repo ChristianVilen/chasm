@@ -1128,6 +1128,9 @@ pub(super) fn video_card(
             )
             .child(div().flex_none().text_color(style::faint()).child(detail));
     };
+    // Translucent black pills and white ink sit directly over arbitrary video
+    // frames, so they stay theme-independent for legibility on both light and
+    // dark UI themes.
     let play = div()
         .absolute()
         .inset_0()

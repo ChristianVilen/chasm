@@ -324,7 +324,7 @@ fn editor(rows: usize, role: style::ty::Type, cx: &mut App) -> Entity<Editor> {
         chasm_ui::theme::editor(
             "",
             move |_| {
-                let field = chasm_ui::theme::Palette::dark().inline_editor_style(role);
+                let field = chasm_ui::theme::Palette::current().inline_editor_style(role);
                 chasm_editor::EditorStyle {
                     grow_rows: Some((rows, rows)),
                     font: gpui::Font {

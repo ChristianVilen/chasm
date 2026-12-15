@@ -12,6 +12,14 @@ use chasm_terminal_view::START_GRACE;
 
 use super::*;
 
+/// The dark ring and drop shadow under a floating popup card.
+fn popup_shadows() -> Vec<gpui::BoxShadow> {
+    vec![
+        chasm_ui::shadow(style::shadows::popup_ring().into(), 0., 0., 1.),
+        chasm_ui::shadow(style::shadows::popup_shadow().into(), 24., 64., 0.),
+    ]
+}
+
 impl Shell {
     /// The popup shell ⌃F p shows over `worktree`, the selected one, as
     /// `terminal.popup_scope` says; `None` for the worktree's own when
@@ -395,10 +403,7 @@ impl Shell {
                         .border_color(style::edge())
                         .rounded(style::radius::R10)
                         .overflow_hidden()
-                        .shadow(vec![
-                            chasm_ui::shadow(gpui::black().opacity(0.5), 0., 0., 1.),
-                            chasm_ui::shadow(gpui::black().opacity(0.55), 24., 64., 0.),
-                        ])
+                        .shadow(popup_shadows())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         // A command that failed stays until a key.
                         .when(failed.is_some(), |card| {
@@ -812,5 +817,23 @@ mod tests {
         cx.executor().advance_clock(START_GRACE * 2);
         cx.run_until_parked();
         assert!(!says_starting(&shell, cx));
+    }
+
+    #[test]
+    fn popup_shadows_adapt_between_default_and_latte() {
+        use chasm_config::ThemeId;
+        use chasm_ui::scheme;
+
+        let dark = style::with_scheme(ThemeId::Default, popup_shadows);
+        assert_eq!(dark.len(), 2);
+        assert_eq!(dark[0].color, gpui::black().opacity(0.5));
+        assert_eq!(dark[1].color, gpui::black().opacity(0.55));
+
+        let latte = style::with_scheme(ThemeId::CatppuccinLatte, popup_shadows);
+        assert_eq!(latte.len(), 2);
+        assert_eq!(latte[0].color, gpui::Hsla::from(scheme::LATTE.popup_ring));
+        assert_eq!(latte[1].color, gpui::Hsla::from(scheme::LATTE.popup_shadow));
+        assert_ne!(dark[0].color, latte[0].color);
+        assert_ne!(dark[1].color, latte[1].color);
     }
 }

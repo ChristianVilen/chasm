@@ -1746,7 +1746,7 @@ impl HistoryBrowser {
         let Some(row) = preview.rows.get(ix - 1).cloned() else {
             return div().into_any_element();
         };
-        let color = chasm_ui::theme::Palette::dark().selection;
+        let color = chasm_ui::theme::Palette::current().selection;
         let at = match row {
             Shown::Calls(calls) => {
                 let first = preview.first_id(&Shown::Calls(calls.clone()));

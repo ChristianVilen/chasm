@@ -126,7 +126,7 @@ impl ChatView {
                         "",
                         |_| EditorStyle {
                             grow_rows: Some((1, 5)),
-                            ..chasm_ui::theme::Palette::dark().inline_editor_style(style::ty::UI)
+                            ..chasm_ui::theme::Palette::current().inline_editor_style(style::ty::UI)
                         },
                         cx,
                     )

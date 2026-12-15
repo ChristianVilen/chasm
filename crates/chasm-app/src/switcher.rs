@@ -343,7 +343,7 @@ impl Render for Switcher {
                     .border_1()
                     .border_color(style::edge())
                     .rounded(style::radius::R9)
-                    .shadow_lg()
+                    .shadow(switcher_shadows())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(self.asking.as_ref().map(|path| {
                         div()
@@ -604,6 +604,17 @@ fn keycap(key: &'static str) -> Div {
         .child(key)
 }
 
+/// The profile switcher's drop shadows, matching GPUI's `shadow_lg` geometry
+/// while following the active colour scheme.
+fn switcher_shadows() -> Vec<gpui::BoxShadow> {
+    let shadow = style::shadows::float_shadow();
+    let color: gpui::Hsla = style::alpha(shadow, shadow.a * 0.2).into();
+    vec![
+        chasm_ui::shadow(color, 10., 15., -3.),
+        chasm_ui::shadow(color, 4., 6., -4.),
+    ]
+}
+
 /// A profile's `#rrggbb`, or the accent if it can't be read.
 fn color(hex: &str) -> Rgba {
     hex.strip_prefix('#')
@@ -669,5 +680,25 @@ mod tests {
     fn colors_fall_back_to_the_accent() {
         assert_eq!(color("#ff0000"), gpui::rgb(0xff0000));
         assert_eq!(color("red"), style::accent());
+    }
+
+    #[test]
+    fn switcher_shadows_adapt_between_default_and_latte() {
+        use chasm_config::ThemeId;
+        use chasm_ui::scheme;
+
+        let dark = style::with_scheme(ThemeId::Default, switcher_shadows);
+        assert_eq!(dark.len(), 2);
+        assert_eq!(dark[0].color, gpui::black().opacity(0.1));
+        assert_eq!(dark[1].color, gpui::black().opacity(0.1));
+
+        let latte = style::with_scheme(ThemeId::CatppuccinLatte, switcher_shadows);
+        let expected = style::alpha(
+            scheme::LATTE.float_shadow,
+            scheme::LATTE.float_shadow.a * 0.2,
+        );
+        assert_eq!(latte[0].color, gpui::Hsla::from(expected));
+        assert_eq!(latte[1].color, gpui::Hsla::from(expected));
+        assert_ne!(dark[0].color, latte[0].color);
     }
 }

@@ -286,6 +286,7 @@ struct DragChip(SharedString);
 
 impl Render for DragChip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let shadow = style::shadows::float_shadow();
         div()
             .px(style::r(8.))
             .h(style::r(24.))
@@ -300,7 +301,7 @@ impl Render for DragChip {
             .whitespace_nowrap()
             .text_ellipsis()
             .shadow(vec![chasm_ui::shadow(
-                style::alpha(style::shadow(), 0.35).into(),
+                style::alpha(shadow, shadow.a * 0.7).into(),
                 6.,
                 18.,
                 0.,

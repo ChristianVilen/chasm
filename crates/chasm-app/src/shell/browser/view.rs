@@ -29,7 +29,15 @@ const INTRO: &str = "Pages served from this computer open here, beside the chat.
 /// Dims the frozen page around the marked area, enough that the area
 /// reads as the lit part on a light page and a dark one.
 fn veil(strength: f32) -> gpui::Rgba {
-    style::alpha(style::well(), strength)
+    style::alpha(style::annotate_veil(), strength)
+}
+
+/// The ring and drop shadow under the annotation note popover.
+fn note_shadows() -> Vec<gpui::BoxShadow> {
+    vec![
+        chasm_ui::shadow(style::shadow().into(), 0., 0., 1.),
+        chasm_ui::shadow(style::shadows::float_shadow().into(), 12., 32., 0.),
+    ]
 }
 
 /// A square button of the toolbar that is only an icon. A tooltip under
@@ -677,7 +685,7 @@ impl Browser {
                 .w(rect.size.width + px(2.))
                 .h(rect.size.height + px(2.))
                 .border_1()
-                .border_color(style::shadow()),
+                .border_color(veil(0.5)),
             div()
                 .absolute()
                 .left(rect.origin.x)
@@ -758,10 +766,7 @@ impl Browser {
             .border_1()
             .border_color(style::edge())
             .rounded(style::radius::R10)
-            .shadow(vec![
-                chasm_ui::shadow(style::shadow().into(), 0., 0., 1.),
-                chasm_ui::shadow(gpui::black().opacity(0.5), 12., 32., 0.),
-            ])
+            .shadow(note_shadows())
             // A press on the card is not one on the page under it.
             .occlude()
             .children(maybe_target(|| "browser-note"))
@@ -977,5 +982,50 @@ impl Render for Browser {
                     })
             }))
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chasm_config::ThemeId;
+    use chasm_ui::scheme;
+
+    #[test]
+    fn annotate_veil_stays_dark_in_light_theme() {
+        let dark = style::with_scheme(ThemeId::Default, || veil(0.42));
+        assert_eq!(dark, style::alpha(scheme::DEFAULT.well, 0.42));
+        assert_eq!(dark, style::alpha(scheme::DEFAULT.annotate_veil, 0.42));
+
+        let latte = style::with_scheme(ThemeId::CatppuccinLatte, || veil(0.42));
+        assert_eq!(latte, style::alpha(scheme::LATTE.annotate_veil, 0.42));
+        assert_ne!(latte, style::alpha(scheme::LATTE.well, 0.42));
+        let luma = 0.2126 * latte.r + 0.7152 * latte.g + 0.0722 * latte.b;
+        assert!(luma < 0.2, "latte veil should stay dark, got luma={luma}");
+
+        let hairline = style::with_scheme(ThemeId::CatppuccinLatte, || veil(0.5));
+        assert_eq!(hairline.a, 0.5);
+        assert_eq!(
+            (hairline.r, hairline.g, hairline.b),
+            (
+                scheme::LATTE.annotate_veil.r,
+                scheme::LATTE.annotate_veil.g,
+                scheme::LATTE.annotate_veil.b,
+            )
+        );
+    }
+
+    #[test]
+    fn note_shadows_adapt_between_default_and_latte() {
+        let dark = style::with_scheme(ThemeId::Default, note_shadows);
+        assert_eq!(dark.len(), 2);
+        assert_eq!(dark[0].color, gpui::Hsla::from(scheme::DEFAULT.shadow));
+        assert_eq!(dark[1].color, gpui::black().opacity(0.5));
+
+        let latte = style::with_scheme(ThemeId::CatppuccinLatte, note_shadows);
+        assert_eq!(latte.len(), 2);
+        assert_eq!(latte[0].color, gpui::Hsla::from(scheme::LATTE.shadow));
+        assert_eq!(latte[1].color, gpui::Hsla::from(scheme::LATTE.float_shadow));
+        assert_ne!(dark[1].color, latte[1].color);
     }
 }

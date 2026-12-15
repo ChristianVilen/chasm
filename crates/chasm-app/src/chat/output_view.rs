@@ -645,7 +645,7 @@ impl ChatView {
         let select = Select {
             state: view.selection.clone(),
             key: (0, ix),
-            color: chasm_ui::theme::Palette::dark().selection,
+            color: chasm_ui::theme::Palette::current().selection,
             registry: None,
         };
         let digits = view.lines.len().to_string().len().max(3);

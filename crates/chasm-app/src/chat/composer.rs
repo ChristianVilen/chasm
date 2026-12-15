@@ -256,9 +256,9 @@ const PAD_TOP: f32 = 11.;
 const PAD_BOTTOM: f32 = 4.;
 const MIN_ROWS: usize = 2;
 
-/// The dark prototype's composer text.
+/// The composer's text style.
 fn editor_style() -> EditorStyle {
-    let palette = chasm_ui::theme::Palette::dark();
+    let palette = chasm_ui::theme::Palette::current();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
         font_size: style::ty::BODY.design_size(),
@@ -266,8 +266,6 @@ fn editor_style() -> EditorStyle {
         padding_x: px(14.),
         padding_top: px(PAD_TOP),
         padding_bottom: px(PAD_BOTTOM),
-        text: style::text().into(),
-        caret: style::accent().into(),
         grow_rows: Some((MIN_ROWS, 12)),
         ..palette.editor_style()
     }
@@ -1288,7 +1286,7 @@ impl ChatView {
             let select = chasm_ui::selectable::Select {
                 state: self.draft_pasted_selection.clone(),
                 key: (0, 0),
-                color: chasm_ui::theme::Palette::dark().selection,
+                color: chasm_ui::theme::Palette::current().selection,
                 registry: None,
             };
             let body = chasm_ui::selectable::area(&self.draft_pasted_selection, cx)

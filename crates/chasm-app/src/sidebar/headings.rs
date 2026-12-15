@@ -176,7 +176,7 @@ pub(crate) fn text_width(
     let run = gpui::TextRun {
         len: text.len(),
         font,
-        color: gpui::black(),
+        color: style::text().into(),
         background_color: None,
         underline: None,
         strikethrough: None,

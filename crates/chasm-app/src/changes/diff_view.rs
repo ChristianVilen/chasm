@@ -433,7 +433,7 @@ impl ChangesView {
         let select = Some(Select {
             state: selection,
             key: (key, 0),
-            color: chasm_ui::theme::Palette::dark().selection,
+            color: chasm_ui::theme::Palette::current().selection,
             registry: None,
         });
         let patch = match file {

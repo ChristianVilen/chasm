@@ -1688,7 +1688,7 @@ impl ChatView {
         SelectBody {
             state: self.row_selection().clone(),
             body: ix * 2 + part,
-            color: chasm_ui::theme::Palette::dark().selection,
+            color: chasm_ui::theme::Palette::current().selection,
             registry: None,
         }
     }
