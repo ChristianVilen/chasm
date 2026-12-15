@@ -1,0 +1,50 @@
+{
+  "FetchResult": {
+    "req": 16,
+    "body": {
+      "Ok": {
+        "Repos": {
+          "repos": [],
+          "roots": [
+            {
+              "path": "/Users/me/old",
+              "status": {
+                "type": "missing"
+              }
+            },
+            {
+              "path": "/Users/me/work/acme",
+              "profile": "work",
+              "of_profile": "work",
+              "status": {
+                "type": "scanned",
+                "count": 0
+              }
+            }
+          ],
+          "suggestions": {
+            "repos": [
+              {
+                "path": "/Users/me/src/invoice",
+                "name": "invoice",
+                "last": {
+                  "harness": "Codex",
+                  "at_ms": 1764979200000
+                }
+              }
+            ],
+            "roots": [
+              {
+                "path": "/Users/me/src",
+                "repos": [
+                  "invoice",
+                  "ripgrep"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

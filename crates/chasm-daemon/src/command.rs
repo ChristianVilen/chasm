@@ -1391,6 +1391,8 @@ fn decide(
         | Action::StopJob { .. }
         | Action::SetDefaultMode { .. }
         | Action::SetConfig { .. }
+        | Action::AddProjectRoot { .. }
+        | Action::RemoveProjectRoot { .. }
         | Action::RecheckHarnesses {}
         | Action::MoveProjectProfile { .. }
         | Action::AssignPlaceProfile { .. } => {

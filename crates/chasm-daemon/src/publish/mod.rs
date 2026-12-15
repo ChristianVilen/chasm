@@ -1361,9 +1361,19 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 conn,
                 req,
                 Disconnect::Skip,
+                move || crate::repos::list(&paths, &config),
+            );
+        }
+        FetchReq::RootPreview { path } => {
+            let config = shared.settings.config();
+            submit_fetch(
+                &shared.pools.repo_listings,
+                conn,
+                req,
+                Disconnect::Skip,
                 move || {
-                    let roots = crate::repos::roots(config.project_roots.as_deref());
-                    crate::repos::list(&paths, &roots, &config)
+                    let preview = crate::repos::preview(&config, std::path::Path::new(&path));
+                    Ok(FetchBody::RootPreview { preview })
                 },
             );
         }

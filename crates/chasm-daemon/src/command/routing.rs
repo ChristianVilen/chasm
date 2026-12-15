@@ -98,6 +98,8 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::DeleteHistory { .. }
         | Action::SetDefaultMode { .. }
         | Action::SetConfig { .. }
+        | Action::AddProjectRoot { .. }
+        | Action::RemoveProjectRoot { .. }
         | Action::RecheckHarnesses {}
         | Action::Layout(_) => ActionTarget::Global,
     }
@@ -162,6 +164,11 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         Action::SetDefaultMode { .. } | Action::SetConfig { .. } => {
             Route::Detached(|shared, id, action| {
                 crate::config::set(shared, id, action).map(|()| None)
+            })
+        }
+        Action::AddProjectRoot { .. } | Action::RemoveProjectRoot { .. } => {
+            Route::Detached(|shared, id, action| {
+                crate::config::project_root(shared, id, action).map(|()| None)
             })
         }
         Action::RecheckHarnesses {} => Route::Detached(|shared, _, _| {

@@ -12,10 +12,13 @@ use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_client::{TopicHandle, View};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchReq, ProjectId, ProjectKind, ProjectRow, Rejection,
-    Repo, Row, SessionSummary, Topic, WorktreeRow,
+    Repo, RootPreview, RootStatus, Row, SessionSummary, Topic, WorktreeRow,
 };
 use support::app::App;
 use support::live::Live;
+
+/// A config with `~/code` as the project root.
+const ROOTS: &str = "project_roots: [~/code]\n";
 
 fn git(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
@@ -113,8 +116,7 @@ fn new_session(live: &Live, cwd: &Path) -> String {
 
 #[test]
 fn opens_a_repository_found_under_the_project_roots() {
-    let live = Live::new(&[]);
-    // `~/code` is the default root.
+    let live = Live::with_config(&[], &[], ROOTS);
     let code = live.env.home.path().join("code");
     let repo = code.join("checkle");
     fs::create_dir_all(&repo).unwrap();
@@ -416,7 +418,7 @@ fn log(dir: &Path) -> String {
 /// a git project with its id; the roots it may be made in are offered.
 #[test]
 fn creates_a_project_or_sets_git_up_in_a_folder() {
-    let live = Live::new(&[]);
+    let live = Live::with_config(&[], &[], ROOTS);
     let home = fs::canonicalize(live.env.home.path()).unwrap();
     fs::write(
         home.join(".gitconfig"),
@@ -519,7 +521,7 @@ fn creating_without_a_git_identity_makes_nothing() {
 /// or under `--root`.
 #[test]
 fn ctl_makes_a_project_by_name_in_a_root() {
-    let live = Live::new(&[]);
+    let live = Live::with_config(&[], &[], ROOTS);
     let home = fs::canonicalize(live.env.home.path()).unwrap();
     fs::write(
         home.join(".gitconfig"),
@@ -1025,4 +1027,96 @@ fn done(draft_rev: Option<chasm_protocol::DraftRev>) -> ActResult {
         created: None,
         draft_rev,
     }
+}
+
+fn preview(app: &mut App, path: &Path) -> RootPreview {
+    let path = path.to_string_lossy().into_owned();
+    match app.fetch(FetchReq::RootPreview { path }) {
+        Ok(FetchBody::RootPreview { preview }) => preview,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// With no project roots, none is scanned and the common folders holding
+/// repositories are suggested; a root added from the app is written into
+/// the config file, scanned, and taken out again with its key.
+#[test]
+fn project_roots_are_suggested_added_and_removed() {
+    let live = Live::new(&[]);
+    let home = fs::canonicalize(live.env.home.path()).unwrap();
+    let code = home.join("code");
+    for name in ["beta", "alpha"] {
+        let repo = code.join(name);
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+    }
+    let (mut app, _) = app_with_index(&live);
+    let fetch = |app: &mut App| match app.fetch(FetchReq::Repos {}) {
+        Ok(FetchBody::Repos {
+            repos,
+            roots,
+            suggestions,
+        }) => (repos, roots, suggestions),
+        other => panic!("{other:?}"),
+    };
+    let (repos, roots, suggestions) = fetch(&mut app);
+    assert!(
+        repos.iter().all(|r| r.kind == ProjectKind::Home),
+        "{repos:?}"
+    );
+    assert!(roots.is_empty(), "{roots:?}");
+    let suggested: Vec<_> = (suggestions.roots.iter())
+        .map(|r| (r.path.clone(), r.repos.clone()))
+        .collect();
+    let at = code.to_string_lossy().into_owned();
+    assert_eq!(
+        suggested,
+        [(at.clone(), vec!["alpha".into(), "beta".into()])]
+    );
+
+    assert_eq!(preview(&mut app, &home), RootPreview::Home {});
+    assert_eq!(
+        preview(&mut app, &home.join("gone")),
+        RootPreview::Missing {}
+    );
+    assert_eq!(
+        preview(&mut app, &code),
+        RootPreview::Found {
+            repos: vec!["alpha".into(), "beta".into()]
+        }
+    );
+    match app.act(Action::AddProjectRoot { path: at.clone() }) {
+        ActResult::Done { .. } => {}
+        other => panic!("{other:?}\n{}", live.log()),
+    }
+    let written = fs::read_to_string(live.env.config_path()).unwrap();
+    assert_eq!(written, "project_roots:\n  - ~/code\n");
+    let (repos, roots, suggestions) = fetch(&mut app);
+    let names: Vec<_> = (repos.iter())
+        .filter(|r| r.kind != ProjectKind::Home)
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(names, ["alpha", "beta"]);
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].status, RootStatus::Scanned { count: 2 });
+    assert!(suggestions.is_empty(), "{suggestions:?}");
+    assert_eq!(preview(&mut app, &code), RootPreview::Already {});
+    match app.act(Action::AddProjectRoot { path: at.clone() }) {
+        ActResult::Rejected {
+            reason: Rejection::BadProjectRoot { .. },
+        } => {}
+        other => panic!("{other:?}"),
+    }
+
+    match app.act(Action::RemoveProjectRoot { path: at }) {
+        ActResult::Done { .. } => {}
+        other => panic!("{other:?}\n{}", live.log()),
+    }
+    assert_eq!(fs::read_to_string(live.env.config_path()).unwrap(), "");
+    let (repos, roots, _) = fetch(&mut app);
+    assert!(
+        repos.iter().all(|r| r.kind == ProjectKind::Home),
+        "{repos:?}"
+    );
+    assert!(roots.is_empty());
 }

@@ -44,6 +44,7 @@ pub fn rejection(reason: &Rejection) -> String {
         | Rejection::CannotRewind { reason }
         | Rejection::CannotDelete { reason }
         | Rejection::CannotWriteConfig { reason }
+        | Rejection::BadProjectRoot { reason }
         | Rejection::CannotChangeProfile { reason } => reason.clone(),
         Rejection::CannotHandOver { reason } => format!("can't hand it over: {reason}"),
         Rejection::ProfileRequired { path } => format!("choose a profile for {path} first"),
@@ -94,7 +95,9 @@ pub fn rejection(reason: &Rejection) -> String {
             conflicts.join(", ")
         ),
         Rejection::WorktreeBusy {} => "another worktree operation is running".to_owned(),
-        Rejection::Archived {} => "the agent is archived; `chasm agent restore` it first".to_owned(),
+        Rejection::Archived {} => {
+            "the agent is archived; `chasm agent restore` it first".to_owned()
+        }
         Rejection::Busy {
             reason,
             agent: Some(agent),

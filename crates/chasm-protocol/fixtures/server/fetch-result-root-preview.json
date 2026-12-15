@@ -1,0 +1,18 @@
+{
+  "FetchResult": {
+    "req": 15,
+    "body": {
+      "Ok": {
+        "RootPreview": {
+          "preview": {
+            "type": "found",
+            "repos": [
+              "billing-api",
+              "web-console"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

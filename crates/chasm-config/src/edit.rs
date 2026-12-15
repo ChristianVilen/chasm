@@ -2,17 +2,19 @@
 //! one line changed, or the missing keys added at the end of their
 //! section, every other line, comment and blank kept as it was.
 //!
-//! Only block mappings are edited. A setting the file spells another way,
-//! in a flow mapping (`agents: {…}`) or a block scalar, is refused rather
-//! than rewritten; so is an edit the running channel's entry would
-//! override, and one after which the file doesn't read back as the
-//! document it was with only that key changed, as when it holds YAML the
-//! line editor misreads.
+//! Only block mappings are edited, and the `project_roots` list, written
+//! as a block list or a flow list on one line. A setting the file spells
+//! another way, in a flow mapping (`agents: {…}`) or a block scalar, is
+//! refused rather than rewritten; so is an edit the running channel's
+//! entry would override, and one after which the file doesn't read back
+//! as the document it was with only that key changed, as when it holds
+//! YAML the line editor misreads.
 
-use std::path::Path;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 
-use crate::Source;
 use crate::yaml::{self, Entry, Kind, Node};
+use crate::{Parsed, Source, expand_home};
 
 /// `text` with the setting `key`, a fixed key's dotted path, set to
 /// `value`, or taken out of the file with `None`, which leaves it to its
@@ -83,7 +85,7 @@ fn reads_as(root: Option<&Node>, edited: &str, path: &[&str], value: Option<&str
     };
     let mut expected = root.cloned();
     let changed = match value {
-        Some(value) => put(&mut expected, path, value),
+        Some(value) => put(&mut expected, path, plain_scalar(value)),
         None => take(&mut expected, path),
     };
     changed && said(expected) == said(after)
@@ -138,10 +140,20 @@ fn empty_section() -> Node {
     }
 }
 
-/// Sets the scalar at `path` in `root`, adding the sections it lacks at
+fn plain_scalar(text: &str) -> Node {
+    Node {
+        line: 0,
+        kind: Kind::Scalar {
+            text: text.to_owned(),
+            plain: true,
+        },
+    }
+}
+
+/// Sets the value at `path` in `root`, adding the sections it lacks at
 /// the end of theirs; false if a key on the way is there twice or isn't a
 /// section.
-fn put(root: &mut Option<Node>, path: &[&str], value: &str) -> bool {
+fn put(root: &mut Option<Node>, path: &[&str], value: Node) -> bool {
     if root.as_ref().is_none_or(Node::is_null) {
         *root = Some(empty_section());
     }
@@ -162,13 +174,7 @@ fn put(root: &mut Option<Node>, path: &[&str], value: &str) -> bool {
             return false;
         };
         if last {
-            found.value = Node {
-                line: 0,
-                kind: Kind::Scalar {
-                    text: value.to_owned(),
-                    plain: true,
-                },
-            };
+            found.value = value;
             return true;
         }
         if found.value.is_null() {
@@ -401,6 +407,445 @@ pub(crate) fn unset_scalar(text: &str, path: &[&str]) -> Result<Option<String>, 
         (lo, hi) = (at + 1, end);
     }
     unreachable!("a path has keys")
+}
+
+const ROOTS: &str = "project_roots";
+
+fn roots_refused() -> String {
+    format!("{ROOTS} is written in a form chasm doesn't edit")
+}
+
+/// `text` with the absolute directory `path` added to (`add: true`) or
+/// taken out of `project_roots`. A directory under `home` is written as
+/// `~/…`, one the list already holds isn't added again, and taking out
+/// its last item takes the key out of the file. The edit is read back to
+/// check that the file then says what it said before with only that list
+/// changed, and that it reads as that list with no new problems.
+pub fn with_project_root(
+    text: &str,
+    channel: &str,
+    home: &Path,
+    path: &Path,
+    add: bool,
+) -> Result<String, String> {
+    let before = crate::parse(text, channel, home);
+    if before.source(ROOTS) == Source::Channel {
+        return Err(format!(
+            "{ROOTS} is set elsewhere in the file, under channels.{channel}"
+        ));
+    }
+    let unread = || format!("{ROOTS} can't be written: the file doesn't read");
+    if before.config.is_none() {
+        return Err(unread());
+    }
+    let (root, more) = yaml::parse(text).map_err(|_| unread())?;
+    if more {
+        return Err(roots_refused());
+    }
+    let Some(edited) = edit_roots(text, root.as_ref(), home, path, add)? else {
+        return Ok(text.to_owned());
+    };
+    let after = crate::parse(&edited.text, channel, home);
+    let roots = after.config.as_ref().map(|c| &c.project_roots);
+    match roots == Some(&edited.roots) && no_new_problems(&before, &after) {
+        true => Ok(edited.text),
+        false => Err(roots_refused()),
+    }
+}
+
+/// Whether every problem `after` has, `before` had too, wherever its line.
+fn no_new_problems(before: &Parsed, after: &Parsed) -> bool {
+    let mut had: Vec<_> = before.diagnostics.iter().collect();
+    after.diagnostics.iter().all(|d| {
+        let same = |h: &&crate::Diagnostic| {
+            (h.severity, &h.key, &h.message) == (d.severity, &d.key, &d.message)
+        };
+        had.iter().position(same).map(|i| had.remove(i)).is_some()
+    })
+}
+
+/// Whether the list editor can't add a directory to `project_roots` in
+/// `text`, the document `root`: the file spells the list, or the document
+/// around it, in a form it doesn't edit.
+pub(crate) fn roots_unwritable(text: &str, root: Option<&Node>, home: &Path) -> bool {
+    // The first of `/x`, `/x/x`, … the list doesn't hold, so the probe
+    // edits.
+    let mut probe = PathBuf::from("/");
+    loop {
+        probe.push("x");
+        match edit_roots(text, root, home, &probe, true) {
+            Ok(Some(_)) => return false,
+            Ok(None) => continue,
+            Err(_) => return true,
+        }
+    }
+}
+
+/// An edit of `project_roots` and the directories it then holds, `None`
+/// once the key is out of the file.
+struct RootsEdit {
+    text: String,
+    roots: Option<Vec<PathBuf>>,
+}
+
+/// How the file writes `project_roots`, and the lines and bytes an edit
+/// touches.
+enum RootsForm {
+    /// No key: a new one goes at the end of the file, indented as the
+    /// file's keys are.
+    Unset { indent: usize },
+    /// The key on line `at` with no value, `~` or `null`.
+    Bare { at: usize },
+    /// `- item` lines under the key on line `at`, each item on its own
+    /// line and all at one indent.
+    Block {
+        at: usize,
+        indent: usize,
+        items: Vec<usize>,
+    },
+    /// `[a, b]` on the key's line `at`: the bytes of its brackets and of
+    /// each item in the line.
+    Flow {
+        at: usize,
+        open: usize,
+        close: usize,
+        items: Vec<Range<usize>>,
+    },
+}
+
+/// `text`, the document `root`, with `path` added to or taken out of
+/// `project_roots`; `None` if the list already says so.
+fn edit_roots(
+    text: &str,
+    root: Option<&Node>,
+    home: &Path,
+    path: &Path,
+    add: bool,
+) -> Result<Option<RootsEdit>, String> {
+    if !path.is_absolute() {
+        return Err(format!(
+            "expected an absolute directory, not {:?}",
+            path.display().to_string()
+        ));
+    }
+    let entries = match root {
+        None => &[][..],
+        Some(root) if root.is_null() => &[][..],
+        Some(Node {
+            kind: Kind::Map(entries),
+            ..
+        }) => entries,
+        Some(_) => return Err(roots_refused()),
+    };
+    let mut found = entries.iter().filter(|e| e.key == ROOTS);
+    let value = match (found.next(), found.next()) {
+        (entry, None) => entry.map(|e| &e.value),
+        _ => return Err(roots_refused()),
+    };
+    let items: &[Node] = match value {
+        None => &[],
+        Some(value) if value.is_null() => &[],
+        Some(Node {
+            kind: Kind::Seq(items),
+            ..
+        }) => items,
+        Some(_) => return Err(roots_refused()),
+    };
+    let held = items
+        .iter()
+        .map(|item| match &item.kind {
+            Kind::Scalar { text, .. } => Ok(expand_home(text, home)),
+            _ => Err(roots_refused()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let at = held.iter().position(|p| p == path);
+    let (index, new) = match (add, at) {
+        (true, Some(_)) | (false, None) => return Ok(None),
+        (true, None) => (items.len(), Some(root_item(path, home)?)),
+        (false, Some(at)) => (at, None),
+    };
+
+    let mut lines = split(text);
+    let nl = ending(text);
+    let form = roots_form(&lines, value.is_some()).ok_or_else(roots_refused)?;
+    let count = match &form {
+        RootsForm::Unset { .. } | RootsForm::Bare { .. } => 0,
+        RootsForm::Block { items, .. } => items.len(),
+        RootsForm::Flow { items, .. } => items.len(),
+    };
+    if count != items.len() {
+        return Err(roots_refused());
+    }
+    let mut expected: Vec<Node> = items.to_vec();
+    let mut roots = held;
+    match &new {
+        Some((written, node)) => {
+            expected.push(node.clone());
+            roots.push(path.to_owned());
+            match form {
+                RootsForm::Unset { indent } => {
+                    let pad = " ".repeat(indent);
+                    let added = format!("{pad}{ROOTS}:{nl}{pad}  - {written}{nl}");
+                    let end = file_end(&lines);
+                    lines.insert(end, added);
+                }
+                RootsForm::Bare { at } => {
+                    let line = &lines[at];
+                    let (_, comment) = split_comment(after_key(line));
+                    let item = format!("{}  - {written}{nl}", " ".repeat(indent_of(line)));
+                    lines[at] = match comment {
+                        Some(comment) => format!("{} {comment}{nl}", key_head(line)),
+                        None => format!("{}{nl}", key_head(line)),
+                    };
+                    lines.insert(at + 1, item);
+                }
+                RootsForm::Block { indent, items, .. } => {
+                    let last = *items.last().expect("a block list has items");
+                    let item = format!("{}- {written}{nl}", " ".repeat(indent));
+                    lines.insert(last + 1, item);
+                }
+                RootsForm::Flow {
+                    at,
+                    open,
+                    close,
+                    items,
+                } => {
+                    let line = &lines[at];
+                    lines[at] = match items.last() {
+                        Some(last) => {
+                            format!("{}, {written}{}", &line[..last.end], &line[last.end..])
+                        }
+                        None => format!("{}{written}{}", &line[..=open], &line[close..]),
+                    };
+                }
+            }
+        }
+        None => {
+            expected.remove(index);
+            roots.remove(index);
+            match form {
+                RootsForm::Block { at, items, .. } if items.len() == 1 => {
+                    lines.drain(at..=items[0]);
+                }
+                RootsForm::Block { items, .. } => {
+                    lines.remove(items[index]);
+                }
+                RootsForm::Flow { at, items, .. } if items.len() == 1 => {
+                    lines.remove(at);
+                }
+                RootsForm::Flow { at, items, .. } => {
+                    // The item and the comma after it, or before the last.
+                    let cut = match items.get(index + 1) {
+                        Some(next) => items[index].start..next.start,
+                        None => items[index - 1].end..items[index].end,
+                    };
+                    lines[at].replace_range(cut, "");
+                }
+                RootsForm::Unset { .. } | RootsForm::Bare { .. } => {
+                    unreachable!("a list with no items holds no directory")
+                }
+            }
+        }
+    }
+    let edited = lines.concat();
+    let mut tree = root.cloned();
+    let changed = match expected.is_empty() {
+        true => take(&mut tree, &[ROOTS]),
+        false => {
+            let list = Node {
+                line: 0,
+                kind: Kind::Seq(expected),
+            };
+            put(&mut tree, &[ROOTS], list)
+        }
+    };
+    let Ok((after, false)) = yaml::parse(&edited) else {
+        return Err(roots_refused());
+    };
+    if !changed || said(tree) != said(after) {
+        return Err(roots_refused());
+    }
+    Ok(Some(RootsEdit {
+        text: edited,
+        roots: (!roots.is_empty()).then_some(roots),
+    }))
+}
+
+/// How `lines` write the top-level `project_roots`, which the document
+/// has if `held`; `None` for a form the list editor doesn't edit.
+fn roots_form(lines: &[String], held: bool) -> Option<RootsForm> {
+    let (found, indent) = find_key(lines, 0, lines.len(), ROOTS);
+    let Some(at) = found else {
+        // A key spelled a way the line editor doesn't find would be added
+        // a second time.
+        return (!held).then_some(RootsForm::Unset {
+            indent: indent.unwrap_or(0),
+        });
+    };
+    let own = indent_of(&lines[at]);
+    let (inline, _) = split_comment(after_key(&lines[at]));
+    // The lines under the key, items at its own indent among them.
+    let under: Vec<usize> = ((at + 1)..lines.len())
+        .take_while(|&i| {
+            let line = &lines[i];
+            is_blank_or_comment(line) || indent_of(line) > own || dash_item(line).is_some()
+        })
+        .filter(|&i| !is_blank_or_comment(&lines[i]))
+        .collect();
+    if inline.starts_with('[') {
+        let (open, close, items) = flow_items(&lines[at])?;
+        return under.is_empty().then_some(RootsForm::Flow {
+            at,
+            open,
+            close,
+            items,
+        });
+    }
+    if !matches!(inline, "" | "~" | "null" | "Null" | "NULL") {
+        return None;
+    }
+    let Some(&first) = under.first() else {
+        return Some(RootsForm::Bare { at });
+    };
+    let indent = indent_of(&lines[first]);
+    let block = inline.is_empty()
+        && under.iter().all(|&i| {
+            let item = dash_item(&lines[i]);
+            indent_of(&lines[i]) == indent && item.is_some_and(|v| !v.starts_with(ITEM_FORMS))
+        });
+    block.then_some(RootsForm::Block {
+        at,
+        indent,
+        items: under,
+    })
+}
+
+/// What an item that isn't a plain or quoted scalar on its line starts
+/// with, or one the list editor would misread.
+const ITEM_FORMS: [char; 11] = ['{', '[', '|', '>', '&', '*', '!', '-', '?', ':', '#'];
+
+/// The value of the block list item on `line`, `- value`, its line ending
+/// dropped; `None` if it isn't one or has no value on its line.
+fn dash_item(line: &str) -> Option<&str> {
+    let value = line.trim_start_matches(' ').strip_prefix("- ")?;
+    let value = value.trim_end_matches(['\n', '\r']).trim();
+    (!value.is_empty()).then_some(value)
+}
+
+/// The bytes of the `[` and `]` of the flow list that is the value on
+/// the key's `line`, and of each of its items, if it starts and ends on
+/// that line with no more than a comment after it.
+fn flow_items(line: &str) -> Option<(usize, usize, Vec<Range<usize>>)> {
+    let body = line.trim_end_matches(['\n', '\r']);
+    let start = key_head(line).len();
+    let open = start + body[start..].find(|c: char| c != ' ' && c != '\t')?;
+    if !body[open..].starts_with('[') {
+        return None;
+    }
+    let trimmed = |range: Range<usize>| {
+        let s = &body[range.clone()];
+        let lead = s.len() - s.trim_start().len();
+        range.start + lead..range.start + lead + s.trim().len()
+    };
+    let mut items = Vec::new();
+    let mut from = open + 1;
+    let mut close = None;
+    let mut chars = body
+        .char_indices()
+        .skip_while(|&(i, _)| i <= open)
+        .peekable();
+    while let Some((i, c)) = chars.next() {
+        let first = body[from..i].trim().is_empty();
+        match c {
+            '"' if first => loop {
+                match chars.next()?.1 {
+                    '\\' => _ = chars.next()?,
+                    '"' => break,
+                    _ => {}
+                }
+            },
+            '\'' if first => loop {
+                if chars.next()?.1 == '\'' {
+                    match chars.peek() {
+                        Some((_, '\'')) => _ = chars.next(),
+                        _ => break,
+                    }
+                }
+            },
+            '[' | '{' => return None,
+            '#' if body[..i].ends_with([' ', '\t']) => return None,
+            ',' | ']' => {
+                items.push(trimmed(from..i));
+                from = i + 1;
+                if c == ']' {
+                    close = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let tail = &body[close + 1..];
+    let comment = tail.trim_start().starts_with('#') && tail.starts_with([' ', '\t']);
+    if !(tail.trim().is_empty() || comment) {
+        return None;
+    }
+    // `[]` holds no items, and `[a, ]` one the editor would misplace.
+    if items.len() == 1 && items[0].is_empty() {
+        items.clear();
+    }
+    let forms = |r: &Range<usize>| r.is_empty() || body[r.clone()].starts_with(ITEM_FORMS);
+    match items.iter().any(forms) {
+        true => None,
+        false => Some((open, close, items)),
+    }
+}
+
+/// `path` as the list writes it, `~/…` under `home`, and the node that
+/// reads as: a plain scalar if it reads back as itself in a block or flow
+/// list and holds no space, else double-quoted.
+fn root_item(path: &Path, home: &Path) -> Result<(String, Node), String> {
+    let text = match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => Some("~".to_owned()),
+        Ok(rest) => rest.to_str().map(|rest| format!("~/{rest}")),
+        Err(_) => path.to_str().map(str::to_owned),
+    };
+    let Some(text) = text else {
+        return Err(format!("{ROOTS} can't be written with {}", path.display()));
+    };
+    let specials = [',', '[', ']', '{', '}', '#'];
+    let quote = text.contains(char::is_whitespace) || text.contains(specials);
+    let written = match plain(&text).is_some() && !quote {
+        true => text.clone(),
+        false => double_quoted(&text),
+    };
+    let node = Node {
+        line: 0,
+        kind: Kind::Scalar {
+            plain: written == text,
+            text,
+        },
+    };
+    Ok((written, node))
+}
+
+/// `text` as a double-quoted YAML scalar.
+fn double_quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The lines of `lines` holding a key or value, with their indexes.
@@ -745,6 +1190,311 @@ mod tests {
         assert_eq!(
             size("ui:\n  text_size: # none\n"),
             "ui:\n  text_size: 16 # none\n"
+        );
+    }
+
+    fn add(text: &str, path: &str) -> Result<String, String> {
+        with_project_root(text, "stable", Path::new("/home/u"), Path::new(path), true)
+    }
+
+    fn remove(text: &str, path: &str) -> Result<String, String> {
+        with_project_root(text, "stable", Path::new("/home/u"), Path::new(path), false)
+    }
+
+    #[test]
+    fn a_root_starts_a_block_list_at_the_end_of_the_file() {
+        assert_eq!(
+            add("", "/home/u/work").unwrap(),
+            "project_roots:\n  - ~/work\n"
+        );
+        assert_eq!(
+            add("# mine\nui:\n  text_size: 14", "/home/u/work").unwrap(),
+            "# mine\nui:\n  text_size: 14\nproject_roots:\n  - ~/work\n"
+        );
+        assert_eq!(
+            add("---\nui:\n  text_size: 14\n...\n", "/home/u/work").unwrap(),
+            "---\nui:\n  text_size: 14\nproject_roots:\n  - ~/work\n...\n"
+        );
+        // A key with no value is filled, keeping its comment.
+        for (text, written) in [
+            ("project_roots:\n", "project_roots:\n  - ~/work\n"),
+            ("project_roots: ~\n", "project_roots:\n  - ~/work\n"),
+            (
+                "project_roots: null  # later\nui:\n  text_size: 14\n",
+                "project_roots: # later\n  - ~/work\nui:\n  text_size: 14\n",
+            ),
+        ] {
+            assert_eq!(add(text, "/home/u/work").unwrap(), written, "{text:?}");
+        }
+        // An empty flow list stays one.
+        assert_eq!(
+            add("project_roots: [] # none yet\n", "/home/u/work").unwrap(),
+            "project_roots: [~/work] # none yet\n"
+        );
+    }
+
+    #[test]
+    fn a_root_goes_after_the_last_item_of_a_block_list() {
+        let text = "project_roots:\n  - ~/code\n  # - ~/old\n\nui:\n  text_size: 14\n";
+        assert_eq!(
+            add(text, "/srv/work").unwrap(),
+            "project_roots:\n  - ~/code\n  - /srv/work\n  # - ~/old\n\nui:\n  text_size: 14\n"
+        );
+        // Items at the key's own indent, and a list that ends the file.
+        assert_eq!(
+            add("project_roots:\n- ~/code # main\n- /a\n", "/home/u/work").unwrap(),
+            "project_roots:\n- ~/code # main\n- /a\n- ~/work\n"
+        );
+        assert_eq!(
+            add("project_roots:\n    - \"/a\"", "/b").unwrap(),
+            "project_roots:\n    - \"/a\"\n    - /b\n"
+        );
+    }
+
+    #[test]
+    fn a_root_goes_at_the_end_of_a_flow_list() {
+        assert_eq!(
+            add("project_roots: [~/code, /a]  # mine\n", "/home/u/work").unwrap(),
+            "project_roots: [~/code, /a, ~/work]  # mine\n"
+        );
+        assert_eq!(
+            add("project_roots: [ \"/a, b\" ]\n", "/c").unwrap(),
+            "project_roots: [ \"/a, b\", /c ]\n"
+        );
+    }
+
+    #[test]
+    fn a_root_the_list_holds_is_not_added_again() {
+        for text in [
+            "project_roots: [~/work]\n",
+            "project_roots: [/home/u/work/]\n",
+            "project_roots:\n  - '~/work'\n",
+            "project_roots:\n  - \"/home/u/work\"\n",
+        ] {
+            assert_eq!(add(text, "/home/u/work").unwrap(), text, "{text:?}");
+            assert_eq!(add(text, "/home/u/work/").unwrap(), text, "{text:?}");
+        }
+        // As is one not there taken out.
+        for text in [
+            "",
+            "ui:\n  text_size: 14\n",
+            "project_roots: []\n",
+            "project_roots:\n",
+        ] {
+            assert_eq!(remove(text, "/home/u/work").unwrap(), text, "{text:?}");
+        }
+        assert_eq!(
+            remove("project_roots: [/a]\n", "/home/u/work").unwrap(),
+            "project_roots: [/a]\n"
+        );
+    }
+
+    #[test]
+    fn roots_under_home_are_written_with_a_tilde() {
+        assert_eq!(add("", "/home/u").unwrap(), "project_roots:\n  - \"~\"\n");
+        assert_eq!(
+            add("", "/home/u/a/b").unwrap(),
+            "project_roots:\n  - ~/a/b\n"
+        );
+        assert_eq!(
+            add("", "/home/user").unwrap(),
+            "project_roots:\n  - /home/user\n"
+        );
+        assert_eq!(
+            add("", "relative").unwrap_err(),
+            "expected an absolute directory, not \"relative\""
+        );
+    }
+
+    #[test]
+    fn a_root_yaml_would_misread_is_quoted_and_reads_back() {
+        let home = Path::new("/home/u");
+        for (path, written) in [
+            ("/home/u/my work", "\"~/my work\""),
+            ("/home/u/a #b", "\"~/a #b\""),
+            ("/srv/a#b", "\"/srv/a#b\""),
+            ("/srv/a: b", "\"/srv/a: b\""),
+            ("/srv/a,b", "\"/srv/a,b\""),
+            ("/srv/[x]", "\"/srv/[x]\""),
+            // Plain where quotes and backslashes read as themselves.
+            ("/srv/\"q\"\\", "/srv/\"q\"\\"),
+            ("/srv/\"q\" #\\", "\"/srv/\\\"q\\\" #\\\\\""),
+            ("/srv/tab\there", "\"/srv/tab\\there\""),
+            ("/srv/x ", "\"/srv/x \""),
+        ] {
+            for text in ["", "project_roots: [/a]\n", "project_roots:\n  - /a\n"] {
+                let added = add(text, path).unwrap();
+                assert!(added.contains(written), "{added:?} lacks {written:?}");
+                let roots = crate::parse(&added, "stable", home)
+                    .config
+                    .unwrap()
+                    .project_roots;
+                assert!(roots.unwrap().contains(&PathBuf::from(path)), "{added:?}");
+                // And it can be found again to take out.
+                assert_eq!(remove(&added, path).unwrap(), text, "{added:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_root_is_taken_out_of_its_list() {
+        let text = "project_roots:\n  - /a\n  - ~/work # main\n  - \"/b\"\nui:\n  text_size: 14\n";
+        assert_eq!(
+            remove(text, "/home/u/work").unwrap(),
+            "project_roots:\n  - /a\n  - \"/b\"\nui:\n  text_size: 14\n"
+        );
+        assert_eq!(
+            remove(text, "/b").unwrap(),
+            "project_roots:\n  - /a\n  - ~/work # main\nui:\n  text_size: 14\n"
+        );
+        let flow = "project_roots: [/a, ~/work, '/b']  # mine\n";
+        assert_eq!(
+            remove(flow, "/a").unwrap(),
+            "project_roots: [~/work, '/b']  # mine\n"
+        );
+        assert_eq!(
+            remove(flow, "/home/u/work/").unwrap(),
+            "project_roots: [/a, '/b']  # mine\n"
+        );
+        assert_eq!(
+            remove(flow, "/b").unwrap(),
+            "project_roots: [/a, ~/work]  # mine\n"
+        );
+    }
+
+    #[test]
+    fn taking_out_the_last_root_takes_out_the_key() {
+        assert_eq!(
+            remove("project_roots: [~/work]\n", "/home/u/work").unwrap(),
+            ""
+        );
+        assert_eq!(
+            remove("ui:\n  text_size: 14\nproject_roots: [/a] # one\n", "/a").unwrap(),
+            "ui:\n  text_size: 14\n"
+        );
+        assert_eq!(
+            remove(
+                "project_roots: # mine\n  # the one\n  - /a\n\n# after\nui:\n  text_size: 14\n",
+                "/a"
+            )
+            .unwrap(),
+            "\n# after\nui:\n  text_size: 14\n"
+        );
+        assert_eq!(remove("project_roots:\n- /a\n", "/a").unwrap(), "");
+        // Which reads as no roots.
+        let parsed = crate::parse("", "stable", Path::new("/home/u"));
+        assert_eq!(parsed.config.unwrap().project_roots, None);
+    }
+
+    #[test]
+    fn roots_keep_crlf_line_endings() {
+        assert_eq!(
+            add("ui:\r\n  text_size: 14", "/a").unwrap(),
+            "ui:\r\n  text_size: 14\r\nproject_roots:\r\n  - /a\r\n"
+        );
+        assert_eq!(
+            add(
+                "project_roots:\r\n  - /a\r\nui:\r\n  text_size: 14\r\n",
+                "/b"
+            )
+            .unwrap(),
+            "project_roots:\r\n  - /a\r\n  - /b\r\nui:\r\n  text_size: 14\r\n"
+        );
+        assert_eq!(
+            add("project_roots: [/a] # x\r\n", "/b").unwrap(),
+            "project_roots: [/a, /b] # x\r\n"
+        );
+        assert_eq!(
+            add("project_roots: ~\r\n", "/b").unwrap(),
+            "project_roots:\r\n  - /b\r\n"
+        );
+        assert_eq!(
+            remove("project_roots:\r\n  - /a\r\n  - /b\r\n", "/a").unwrap(),
+            "project_roots:\r\n  - /b\r\n"
+        );
+    }
+
+    #[test]
+    fn roots_the_channel_sets_are_refused() {
+        let text = "project_roots: [/a]\nchannels:\n  stable:\n    project_roots: [/b]\n";
+        let channel = "project_roots is set elsewhere in the file, under channels.stable";
+        assert_eq!(add(text, "/c").unwrap_err(), channel);
+        assert_eq!(remove(text, "/a").unwrap_err(), channel);
+        // Another channel's entry doesn't apply.
+        let other = "project_roots: [/a]\nchannels:\n  dev:\n    project_roots: [/b]\n";
+        assert_eq!(
+            add(other, "/c").unwrap(),
+            "project_roots: [/a, /c]\nchannels:\n  dev:\n    project_roots: [/b]\n"
+        );
+    }
+
+    #[test]
+    fn roots_in_forms_it_cant_edit_are_refused() {
+        let form = "project_roots is written in a form chasm doesn't edit";
+        for text in [
+            // A flow list over lines, and one with a comment inside.
+            "project_roots: [/a,\n  /b]\n",
+            "project_roots: [\n  /a\n]\n",
+            // Anchors, aliases and tags.
+            "project_roots: &r [/a]\n",
+            "base: &r /a\nproject_roots: [*r]\n",
+            "base: &r /a\nproject_roots:\n  - *r\n",
+            "project_roots:\n  - &r /a\n",
+            "project_roots: !!seq [/a]\n",
+            "project_roots:\n  - !!str /a\n",
+            // An item over two lines, and one on the line after its dash.
+            "project_roots:\n  - /a\n    b\n",
+            "project_roots:\n  -\n    /a\n",
+            // Items at two indents.
+            "project_roots:\n  - /a\n   - /b\n",
+            // The key twice, spelled another way, and a later document.
+            "project_roots: [/a]\nproject_roots: [/b]\n",
+            "\"project_roots\": [/a]\n",
+            "project_roots : [/a]\n",
+            "project_roots: [/a]\n---\nui:\n  text_size: 14\n",
+            // A mapping where the list goes.
+            "project_roots:\n  a: /a\n",
+        ] {
+            assert_eq!(add(text, "/c").unwrap_err(), form, "{text:?}");
+        }
+        // A flow list over lines can't lose an item either.
+        assert_eq!(
+            remove("project_roots: [/a,\n  /b]\n", "/a").unwrap_err(),
+            form
+        );
+        // A list that doesn't read as directories, and a file that doesn't
+        // read.
+        assert!(add("project_roots: ~/code\n", "/c").is_err());
+        assert!(add("project_roots: [code]\n", "/c").is_err());
+        assert!(add("project_roots: |\n  /a\n", "/c").is_err());
+        assert_eq!(
+            add("ui: [\n", "/c").unwrap_err(),
+            "project_roots can't be written: the file doesn't read"
+        );
+    }
+
+    #[test]
+    fn the_roots_setting_is_locked_as_the_list_editor_would_refuse_it() {
+        use crate::Lock;
+        let home = Path::new("/home/u");
+        let lock = |text: &str| {
+            let parsed = crate::parse(text, "stable", home);
+            let rows = crate::settings(parsed.config.as_ref().unwrap(), &parsed);
+            let row = rows.iter().find(|r| r.key == "project_roots").unwrap();
+            (row.lock, row.value.clone())
+        };
+        assert_eq!(lock(""), (None, "none".to_owned()));
+        assert_eq!(lock("project_roots: []\n").0, None);
+        assert_eq!(lock("project_roots:\n  - /x\n  - /x/x\n").0, None);
+        assert_eq!(lock("project_roots: [/a]  # mine\n").0, None);
+        assert_eq!(lock("project_roots: [/a,\n  /b]\n").0, Some(Lock::Form));
+        assert_eq!(
+            lock("project_roots: [/a]\n---\nui: {}\n").0,
+            Some(Lock::Form)
+        );
+        assert_eq!(
+            lock("channels:\n  stable:\n    project_roots: [/b]\n").0,
+            Some(Lock::Channel)
         );
     }
 

@@ -610,8 +610,9 @@ pub enum Lock {
     /// The running channel's entry sets it, so the top-level key wouldn't
     /// apply.
     Channel,
-    /// The file writes it, or its section, in a form `with_setting`
-    /// doesn't edit.
+    /// The file writes it, or its section, in a form the editor that
+    /// writes it (`with_setting`, or `with_project_root` for
+    /// `project_roots`) doesn't edit.
     Form,
 }
 
@@ -631,8 +632,7 @@ pub struct Setting {
     /// section's line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
-    /// Why `with_setting` would refuse it; `None` for a fixed key it
-    /// can write.
+    /// Why its editor would refuse it; `None` for a key it can write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<Lock>,
 }

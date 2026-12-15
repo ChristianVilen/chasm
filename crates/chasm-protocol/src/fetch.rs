@@ -146,6 +146,9 @@ pub enum FetchReq {
     /// root is still there, and the git repositories directly under
     /// chasmd's project roots, by path.
     Repos {},
+    /// What adding the directory `path`, absolute, as a project root would
+    /// list, or why it can't be one.
+    RootPreview { path: String },
     /// The models a new session of `harness` in `cwd` can start on, as
     /// its agent lists them (the composer's picker's list), for checking
     /// a model or effort before anything starts: the list last read for
@@ -287,10 +290,18 @@ pub enum FetchBody {
     },
     Repos {
         repos: Vec<Repo>,
-        /// Where a new project can be made by its name: each profile's
-        /// roots and the project roots.
+        /// The roots scanned, which are where a new project can be made
+        /// by its name: each profile's roots and the project roots, with
+        /// what each scan found.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         roots: Vec<RepoRoot>,
+        /// While nothing but Home is listed: what the user may mean to
+        /// open or scan, offered rather than listed.
+        #[serde(default, skip_serializing_if = "Suggestions::is_empty")]
+        suggestions: Suggestions,
+    },
+    RootPreview {
+        preview: RootPreview,
     },
     StartModels {
         /// Empty when they can't be known: the agent can't be started,
@@ -1134,7 +1145,8 @@ pub struct Repo {
     pub profile: Option<String>,
 }
 
-/// A directory new projects are made in.
+/// A directory whose repositories are listed, and new projects are made
+/// in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoRoot {
     /// As configured, `~` expanded.
@@ -1143,6 +1155,71 @@ pub struct RepoRoot {
     /// `None` when its roots don't decide one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The profile whose `roots` name it; `None` for one of the
+    /// `project_roots`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of_profile: Option<String>,
+    pub status: RootStatus,
+}
+
+/// What scanning a root found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RootStatus {
+    /// `count` git repositories directly inside it.
+    Scanned {
+        count: usize,
+    },
+    Missing {},
+    Unreadable {
+        message: String,
+    },
+}
+
+/// What the user may mean to open or scan, found outside every root.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggestions {
+    /// Repositories the harnesses' history ran sessions in, the most
+    /// recent first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<Repo>,
+    /// Directories with repositories directly inside them, offered as
+    /// project roots while none is configured.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<SuggestedRoot>,
+}
+
+impl Suggestions {
+    pub fn is_empty(&self) -> bool {
+        self.repos.is_empty() && self.roots.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestedRoot {
+    /// Absolute.
+    pub path: String,
+    /// The names of the repositories directly inside it, by name.
+    pub repos: Vec<String>,
+}
+
+/// What a directory would give as a project root.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RootPreview {
+    /// The names of the git repositories directly inside it, by name;
+    /// none for a folder that has none yet.
+    Found {
+        repos: Vec<String>,
+    },
+    /// One of the project roots already.
+    Already {},
+    Missing {},
+    Unreadable {
+        message: String,
+    },
+    /// The home directory, too broad to scan.
+    Home {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -818,6 +818,18 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<String>,
     },
+    /// Adds the directory `path`, absolute, to `project_roots` in the
+    /// config file, the rest of the file kept as it is. Rejected as
+    /// `BadProjectRoot` for one [`FetchReq::RootPreview`] says can't be
+    /// one, and as `CannotWriteConfig` for a file that can't take it.
+    ///
+    /// [`FetchReq::RootPreview`]: crate::FetchReq::RootPreview
+    AddProjectRoot { path: String },
+    /// Takes the directory `path` out of `project_roots`, and the key out
+    /// of the file with its last root. Projects opened from it stay
+    /// registered. Rejected as `CannotWriteConfig` for a file that can't
+    /// take it.
+    RemoveProjectRoot { path: String },
     /// Looks again at whether each harness's agents can start, in every
     /// profile, as after installing or updating one, and publishes the
     /// daemon row with what it finds before the `Ack`.
@@ -1124,6 +1136,10 @@ pub enum Rejection {
     },
     /// The config file can't be written, for `reason`.
     CannotWriteConfig {
+        reason: String,
+    },
+    /// The directory can't be a project root, for `reason`.
+    BadProjectRoot {
         reason: String,
     },
     /// The project or place can't take that profile now, for `reason`.

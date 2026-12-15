@@ -125,14 +125,14 @@ pub(crate) fn path_for(
         return Ok(root.join(target));
     }
     let home = crate::folder::home();
-    let roots = crate::repos::create_roots(config);
+    let roots = crate::repos::roots(config);
     match roots.as_slice() {
-        [(root, _)] => Ok(root.join(target)),
+        [root] => Ok(root.path.join(target)),
         [] => Err("no project roots are configured: pass --root or a path".into()),
         several => Err(format!(
             "new projects can be made in several roots: pass --root with one of {}",
             (several.iter())
-                .map(|(r, _)| tilde(r, home.as_deref()))
+                .map(|r| tilde(&r.path, home.as_deref()))
                 .collect::<Vec<_>>()
                 .join(", ")
         )),

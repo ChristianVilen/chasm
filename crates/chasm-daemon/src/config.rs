@@ -177,17 +177,36 @@ impl Settings {
     /// Writes `value` into the file as the setting `key`, or takes the
     /// key out of it with `None`, and reads the file again.
     fn set(&self, key: &str, value: Option<&str>) -> Result<Change, String> {
+        self.edit(|text, channel, home| chasm_config::with_setting(text, channel, home, key, value))
+    }
+
+    /// Adds `root` to `project_roots` in the file, or with `add` false
+    /// takes it out, and reads the file again.
+    fn project_root(&self, root: &Path, add: bool) -> Result<Change, String> {
+        self.edit(|text, channel, home| {
+            chasm_config::with_project_root(text, channel, home, root, add)
+        })
+    }
+
+    /// Writes the file as `edit` makes its text, and reads it again.
+    fn edit(
+        &self,
+        edit: impl Fn(&str, &str, &Path) -> Result<String, String>,
+    ) -> Result<Change, String> {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        self.write(key, value)?;
+        self.write(&edit)?;
         Ok(self.read())
     }
 
     /// Writes the edited file where a symlink at the path points, replacing
     /// it whole so a reader never sees half of it. A save by hand made
     /// while it works is edited in turn rather than replaced.
-    fn write(&self, key: &str, value: Option<&str>) -> Result<(), String> {
+    fn write(
+        &self,
+        edit: &dyn Fn(&str, &str, &Path) -> Result<String, String>,
+    ) -> Result<(), String> {
         for _ in 0..3 {
-            if self.write_once(key, value)? {
+            if self.write_once(edit)? {
                 return Ok(());
             }
         }
@@ -195,7 +214,10 @@ impl Settings {
     }
 
     /// [`Self::write`], false if the file changed after it was read.
-    fn write_once(&self, key: &str, value: Option<&str>) -> Result<bool, String> {
+    fn write_once(
+        &self,
+        edit: &dyn Fn(&str, &str, &Path) -> Result<String, String>,
+    ) -> Result<bool, String> {
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let path = self
@@ -209,7 +231,7 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(format!("cannot read {}: {e}", target.display())),
         };
-        let edited = chasm_config::with_setting(&text, &self.channel, &self.home, key, value)?;
+        let edited = edit(&text, &self.channel, &self.home)?;
         if edited == text {
             return Ok(true);
         }
@@ -318,6 +340,54 @@ pub(crate) fn set(shared: &Arc<Shared>, _: ActionId, action: &Action) -> Result<
         _ => unreachable!("only SetConfig and SetDefaultMode come here"),
     };
     let changed = (shared.settings.set(&key, value.as_deref()))
+        .map_err(|reason| Rejection::CannotWriteConfig { reason })?;
+    applied(shared, changed);
+    Ok(())
+}
+
+/// Adds or removes the project root `AddProjectRoot` or
+/// `RemoveProjectRoot` names, and publishes the file as read again. A
+/// root is added only where [`crate::repos::preview`] finds a folder that
+/// can be one.
+pub(crate) fn project_root(
+    shared: &Arc<Shared>,
+    _: ActionId,
+    action: &Action,
+) -> Result<(), Rejection> {
+    let (path, add) = match action {
+        Action::AddProjectRoot { path } => (path, true),
+        Action::RemoveProjectRoot { path } => (path, false),
+        _ => unreachable!("only AddProjectRoot and RemoveProjectRoot come here"),
+    };
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err(Rejection::BadProjectRoot {
+            reason: format!("{} isn't an absolute path", path.display()),
+        });
+    }
+    if add {
+        let config = shared.settings.config();
+        let shown = chasm_core::new_project::tilde(path, crate::folder::home().as_deref());
+        let reason = match crate::repos::preview(&config, path) {
+            chasm_protocol::RootPreview::Found { .. } => None,
+            chasm_protocol::RootPreview::Already {} => {
+                Some(format!("{shown} is already a project root"))
+            }
+            chasm_protocol::RootPreview::Missing {} => {
+                Some(format!("there's no folder at {shown}"))
+            }
+            chasm_protocol::RootPreview::Unreadable { message } => {
+                Some(format!("can't read {shown}: {message}"))
+            }
+            chasm_protocol::RootPreview::Home {} => {
+                Some("your home folder is too broad to be a project root".to_owned())
+            }
+        };
+        if let Some(reason) = reason {
+            return Err(Rejection::BadProjectRoot { reason });
+        }
+    }
+    let changed = (shared.settings.project_root(path, add))
         .map_err(|reason| Rejection::CannotWriteConfig { reason })?;
     applied(shared, changed);
     Ok(())

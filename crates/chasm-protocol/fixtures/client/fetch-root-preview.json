@@ -1,0 +1,10 @@
+{
+  "Fetch": {
+    "req": 15,
+    "what": {
+      "RootPreview": {
+        "path": "/Users/me/work"
+      }
+    }
+  }
+}

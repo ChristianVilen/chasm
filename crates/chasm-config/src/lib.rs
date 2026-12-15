@@ -55,7 +55,7 @@ use std::time::Duration;
 
 use chasm_model::{AgentMode, Harness};
 
-pub use crate::edit::with_setting;
+pub use crate::edit::{with_project_root, with_setting};
 pub use crate::editor::{Editor, Fill, Place, Template};
 pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::hidden::{HarnessOf, HiddenSource};
@@ -92,7 +92,7 @@ pub struct Config {
     pub editor: Editor,
     /// `project_roots`: the directories whose git repositories, those
     /// directly inside them, the app offers to open, e.g. `[~/code,
-    /// ~/work]`. Default `~/code`, as `None`.
+    /// ~/work]`. Default: none, as `None`.
     pub project_roots: Option<Vec<PathBuf>>,
     pub retention: Retention,
     pub terminal: Terminal,
@@ -622,8 +622,9 @@ pub struct Parsed {
     pub sections: BTreeMap<String, u32>,
     /// The line of each key at the top of the running channel's entry.
     pub channel_sections: BTreeMap<String, u32>,
-    /// The fixed keys [`with_setting`] can't write as the file spells
-    /// them or their section, in a flow mapping or as a quoted scalar.
+    /// The fixed keys [`with_setting`], or [`with_project_root`] for
+    /// `project_roots`, can't write as the file spells them or their
+    /// section, in a flow mapping or as a quoted scalar.
     pub unwritable: BTreeSet<&'static str>,
     pub diagnostics: Vec<Diagnostic>,
     /// Other files whose change changes what this reading gives: the
@@ -800,7 +801,10 @@ fn parse_inner(
         .filter(|key| merge.sources.get(key.path) != Some(&Source::Channel))
         .filter(|key| {
             let path: Vec<&str> = key.path.split('.').collect();
-            more || edit::unwritable(text, root.as_ref(), &path)
+            more || match key.path {
+                "project_roots" => edit::roots_unwritable(text, root.as_ref(), home),
+                _ => edit::unwritable(text, root.as_ref(), &path),
+            }
         })
         .map(|key| key.path)
         .collect();
@@ -858,7 +862,7 @@ const KEYS: &[Key] = &[
             let shown: Vec<_> = roots.iter().map(|p| p.display().to_string()).collect();
             Some(format!("[{}]", shown.join(", ")))
         },
-        default: "~/code",
+        default: "none",
     },
     Key {
         path: "retention.keep",
