@@ -1551,6 +1551,22 @@ impl Actor {
             .ok()
     }
 
+    /// The agent's sessions this session has held, for its observer;
+    /// none where they can't be read, said why.
+    fn conversations(&mut self) -> Vec<String> {
+        let session = self.session.clone();
+        let db = match self.db() {
+            Ok(db) => db,
+            Err(e) => {
+                eprintln!("chasmd: session {session}: {e}");
+                return Vec::new();
+            }
+        };
+        crate::harness::provider_sessions(db, &session)
+            .inspect_err(|e| eprintln!("chasmd: session {session}: {e}"))
+            .unwrap_or_default()
+    }
+
     /// Takes a lease ([`Leases`]) unless the actor holds one.
     fn lease(&mut self) {
         if !self.leased {
@@ -1670,10 +1686,14 @@ impl Actor {
             projector.warmed();
             self.io = Some(io);
         }
+        let conversations = self.conversations();
         self.observer = self.profile().and_then(|profile| {
-            projector
-                .driver()
-                .observer(self.engine.source(), &self.session, &profile)
+            projector.driver().observer(
+                self.engine.source(),
+                &self.session,
+                &profile,
+                conversations,
+            )
         });
         self.projector = Some(projector);
         // A fork's timeline starts with what it copied; once a run's
@@ -1867,6 +1887,7 @@ impl Actor {
             .db()
             .and_then(|db| crate::harness::session_driver(db, &session));
         let profile = self.profile();
+        let conversations = self.conversations();
         let projector = self.projector.as_mut().expect("loaded");
         match driver {
             Ok(driver) => projector.set_driver(driver),
@@ -1874,9 +1895,12 @@ impl Actor {
         }
         projector.begin_run(run);
         self.observer = profile.and_then(|profile| {
-            projector
-                .driver()
-                .observer(self.engine.source(), &self.session, &profile)
+            projector.driver().observer(
+                self.engine.source(),
+                &self.session,
+                &profile,
+                conversations,
+            )
         });
         self.settle_until = None;
         self.io = Some(RunIo::new(run));

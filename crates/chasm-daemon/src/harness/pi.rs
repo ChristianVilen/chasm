@@ -430,6 +430,7 @@ impl HarnessDriver for Pi {
         _source: &std::sync::Arc<RunSource>,
         _session: &str,
         profile: &Profile,
+        _conversations: Vec<String>,
     ) -> Option<Box<dyn Observer>> {
         Some(Box::new(Files {
             env: profile.harness_env(),
@@ -748,7 +749,8 @@ mod tests {
     #[test]
     fn a_whole_session_forks_from_its_file() {
         let file = Some("/s/1_S.jsonl");
-        let args = |r: Result<Option<Resume<'_>>, String>| r.map(|r| chasm_pi::launch::args(r, &[]));
+        let args =
+            |r: Result<Option<Resume<'_>>, String>| r.map(|r| chasm_pi::launch::args(r, &[]));
         assert_eq!(
             args(resume(Some("S"), Some(ForkAt::Whole), file)).unwrap(),
             ["--mode", "rpc", "--fork", "/s/1_S.jsonl"]

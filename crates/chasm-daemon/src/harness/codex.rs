@@ -623,6 +623,7 @@ impl HarnessDriver for Codex {
         _source: &std::sync::Arc<RunSource>,
         _session: &str,
         profile: &crate::profile::Profile,
+        _conversations: Vec<String>,
     ) -> Option<Box<dyn Observer>> {
         Some(Box::new(Names {
             index: session_index(&profile.harness_env()),

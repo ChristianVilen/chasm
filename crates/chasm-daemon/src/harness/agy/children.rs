@@ -282,6 +282,93 @@ impl Observed for Children {
     }
 }
 
+/// The children of each agy conversation a chasm session has held: the
+/// current one's, and those of the conversations it held before, as when
+/// a rewind or a failed resume opened a new one. The subagents an earlier
+/// conversation launched stay in the timeline, so their work is read
+/// too; their run is gone, and they with it.
+#[derive(Default)]
+pub(super) struct Conversations {
+    current: Children,
+    /// The earlier conversations read, by parent. Read once: nothing
+    /// writes to a conversation whose run is gone.
+    earlier: BTreeMap<String, Children>,
+    /// The earlier conversations not yet read.
+    unread: Vec<String>,
+}
+
+impl Conversations {
+    /// Reads the children of earlier conversations `earlier` beside the
+    /// current one's.
+    pub(super) fn new(earlier: Vec<String>) -> Self {
+        Self {
+            unread: earlier,
+            ..Self::default()
+        }
+    }
+
+    /// Reads what changed of the children of current conversation
+    /// `parent`, and of the earlier ones not yet read, in the store at
+    /// `root`. A conversation that was current and no longer is keeps what
+    /// was read of it. Returns whether the work changed.
+    pub(super) fn refresh(&mut self, root: &Path, parent: &str) -> bool {
+        let mut changed = false;
+        if self.current.parent != parent {
+            let was = std::mem::take(&mut self.current);
+            if !was.parent.is_empty() {
+                changed |= !was.work.is_empty();
+                self.earlier.insert(was.parent.clone(), was);
+            }
+            if let Some(again) = self.earlier.remove(parent) {
+                changed |= !again.work.is_empty();
+                self.current = again;
+            }
+        }
+        for id in std::mem::take(&mut self.unread) {
+            if id == parent || self.earlier.contains_key(&id) {
+                continue;
+            }
+            let mut children = Children::default();
+            changed |= children.refresh(root, &id);
+            self.earlier.insert(id, children);
+        }
+        changed | self.current.refresh(root, parent)
+    }
+
+    /// Adds the children's work to `live`: the current conversation's as
+    /// [`Children::apply`] does, then the earlier ones', ended. A call the
+    /// current conversation's children name is its own.
+    pub(super) fn apply(&self, live: &mut LiveState) {
+        self.current.apply(live);
+        for children in self.earlier.values() {
+            for w in &children.work {
+                if live.children.iter().any(|c| c.call == w.call) {
+                    continue;
+                }
+                let mut w = w.clone();
+                if w.status == ChildStatus::Working {
+                    w.status = ChildStatus::Stopped;
+                }
+                live.children.push(w);
+            }
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Children> {
+        std::iter::once(&self.current).chain(self.earlier.values())
+    }
+}
+
+impl Observed for Conversations {
+    fn scope(&self, scope: &ScopeId) -> Option<&[Item]> {
+        self.all().find_map(|c| c.scope(scope))
+    }
+
+    fn item(&self, id: &ItemId) -> Option<&Item> {
+        self.all().find_map(|c| c.item(id))
+    }
+}
+
 /// What one child's files said when last read.
 #[derive(Default)]
 struct Child {

@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use chasm_claude::protocol::user_message;
 use chasm_model::AlwaysOffer;
 use chasm_model::PromptContent;
-use chasm_model::{ActionId, AgentMode, CommandKind, Request, RunMapper, RunSeq, TaskId, TurnCause};
+use chasm_model::{
+    ActionId, AgentMode, CommandKind, Request, RunMapper, RunSeq, TaskId, TurnCause,
+};
 use chasm_protocol::QuestionAnswer;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -507,6 +509,7 @@ impl HarnessDriver for Claude {
         source: &std::sync::Arc<RunSource>,
         session: &str,
         profile: &crate::profile::Profile,
+        _conversations: Vec<String>,
     ) -> Option<Box<dyn Observer>> {
         Some(Box::new(title::Transcript::new(
             source.clone(),

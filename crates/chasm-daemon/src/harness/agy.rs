@@ -383,9 +383,14 @@ impl HarnessDriver for Agy {
         _source: &std::sync::Arc<RunSource>,
         _session: &str,
         profile: &crate::profile::Profile,
+        conversations: Vec<String>,
     ) -> Option<Box<dyn Observer>> {
+        let earlier = (conversations.into_iter())
+            .filter(|c| self.valid_native_id(c))
+            .collect();
         Some(Box::new(Transcript {
             root: crate::import::agy::store(&profile.harness_env())?,
+            children: children::Conversations::new(earlier),
             ..Transcript::default()
         }))
     }
@@ -408,7 +413,7 @@ struct Transcript {
     call: Option<ModelCall>,
     title: Option<String>,
     title_read: Option<Instant>,
-    children: children::Children,
+    children: children::Conversations,
 }
 
 impl Observer for Transcript {
@@ -422,6 +427,7 @@ impl Observer for Transcript {
             *self = Self {
                 root: std::mem::take(&mut self.root),
                 provider: provider.to_owned(),
+                children: std::mem::take(&mut self.children),
                 ..Self::default()
             };
         }

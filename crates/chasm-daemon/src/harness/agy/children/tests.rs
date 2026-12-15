@@ -472,3 +472,76 @@ fn a_working_child_runs_as_a_task_while_its_run_does() {
     assert_eq!(ended.children[0].status, ChildStatus::Stopped);
     assert!(ended.tasks.is_empty());
 }
+
+/// The conversation a rewind's next run opens.
+const NEXT: &str = "5c4b3a29-1807-4f6e-9d5c-4b3a29180716";
+
+/// A child of `PARENT` that reported and ended its turn, and one still at
+/// work.
+fn finished_and_working(store: &Store) {
+    store.list(CHILD, "Reviewer", "SUBAGENT_STATE_ALIVE");
+    store.launch(CHILD, "call_1", LAUNCHED);
+    store.step(CHILD, assigned(0, LAUNCHED));
+    store.step(CHILD, calls(1, LAUNCHED, read("/w/a.rs")));
+    store.step(CHILD, result(2, LAUNCHED, "DONE"));
+    store.step(CHILD, reply(3, REPORTED, "Sent the findings."));
+    store.report(CHILD, "m1", REPORTED, REPORT);
+    store.list(TWIN, "Tester", "SUBAGENT_STATE_ALIVE");
+    store.launch(TWIN, "call_2", LAUNCHED);
+    store.step(TWIN, assigned(0, LAUNCHED));
+}
+
+fn running() -> LiveState {
+    LiveState {
+        run: RunState::Running {
+            run: chasm_model::RunSeq(2),
+        },
+        ..LiveState::default()
+    }
+}
+
+/// After a rewind agy goes on in a new conversation, and its children
+/// are the new one's. Those of the conversation the session held before
+/// keep how they ended and the model they ran, and one at work there was
+/// stopped with its run: none runs as a task of the new run.
+#[test]
+fn an_earlier_conversations_children_stay_ended_in_the_next() {
+    let store = Store::new();
+    finished_and_working(&store);
+    let check = |conversations: &Conversations| {
+        let mut live = running();
+        conversations.apply(&mut live);
+        let ended: Vec<_> = (live.children.iter())
+            .map(|w| (w.call.as_str(), w.status.clone(), w.model.as_deref()))
+            .collect();
+        assert_eq!(
+            ended,
+            [
+                ("call_1", ChildStatus::Idle, Some("gemini-4-neon-medium")),
+                ("call_2", ChildStatus::Stopped, None),
+            ]
+        );
+        assert!(live.tasks.is_empty(), "{:?}", live.tasks);
+        // Its transcript is still served.
+        let scope = ScopeId::Agent {
+            task: TaskId::detached("call_1"),
+        };
+        assert!(!conversations.scope(&scope).unwrap_or_default().is_empty());
+    };
+
+    // Read afresh, as once the next run starts or chasmd restarts: the
+    // session's earlier conversations are named.
+    let mut fresh = Conversations::new(vec![PARENT.into(), NEXT.into()]);
+    assert!(fresh.refresh(store.root(), NEXT));
+    check(&fresh);
+    assert!(!fresh.refresh(store.root(), NEXT));
+
+    // Read on as the conversation changes under it.
+    let mut on = Conversations::default();
+    on.refresh(store.root(), PARENT);
+    let mut live = running();
+    on.apply(&mut live);
+    assert_eq!(live.tasks.len(), 1, "the working child runs as a task");
+    assert!(on.refresh(store.root(), NEXT));
+    check(&on);
+}

@@ -333,11 +333,14 @@ pub(crate) trait HarnessDriver: Sync {
     /// What reads the agent's own files beside `session`'s evidence, which
     /// `source` reads, for a harness that keeps something there its runs'
     /// output doesn't say: in the directories of the session's `profile`.
+    /// `conversations` are the agent's sessions it has held
+    /// ([`provider_sessions`]).
     fn observer(
         &self,
         _source: &Arc<RunSource>,
         _session: &str,
         _profile: &crate::profile::Profile,
+        _conversations: Vec<String>,
     ) -> Option<Box<dyn Observer>> {
         None
     }
@@ -649,6 +652,17 @@ pub(crate) fn session_driver(
 ) -> Result<&'static dyn HarnessDriver, String> {
     let harness = session_harness(db, session).map_err(|e| e.to_string())?;
     Ok(driver(harness))
+}
+
+/// The agent's sessions chasm `session` has held, as its runs named them:
+/// more than one where it went on in a new one, as after a rewind the
+/// agent can't continue from.
+pub(crate) fn provider_sessions(db: &Connection, session: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT provider_session_id FROM provider_sessions WHERE session_id = ?1 \
+         ORDER BY provider_session_id",
+    )?;
+    stmt.query_map([session], |r| r.get(0))?.collect()
 }
 
 /// Whether `driver`'s write of a prompt of `content` takes at most `max`
