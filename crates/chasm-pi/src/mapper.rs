@@ -233,16 +233,17 @@ impl PiMapper {
                 // to have been refused.
                 let ask = self.asks.iter().find(|(a, ..)| *a == id);
                 let unsupported = ask.is_some_and(|(.., unsupported)| *unsupported);
-                // The option picked: a confirmation's by the name chasm
-                // offered it under. What the user typed isn't kept.
+                // The option picked, a confirmation's by the name chasm
+                // offered it under, or what the user typed.
                 let method = ask.and_then(|(_, req, ..)| req.provider.split_once(':'));
                 let picked = match method {
                     Some(("confirm", _)) => msg["confirmed"]
                         .as_bool()
                         .map(|yes| if yes { CONFIRM_YES } else { CONFIRM_NO }),
-                    Some(("select", _)) => msg["value"].as_str(),
+                    Some(("select" | "input" | "editor", _)) => msg["value"].as_str(),
                     _ => None,
-                };
+                }
+                .filter(|picked| !picked.is_empty());
                 let how = if msg["cancelled"] == true && unsupported {
                     Resolution::Refused {}
                 } else if msg["cancelled"] == true {

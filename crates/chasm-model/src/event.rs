@@ -624,10 +624,10 @@ pub enum Resolution {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
-    /// A question was answered. `answers` holds what was picked of each
-    /// question's options, in the questions' order, for an agent whose
-    /// answer says: several picks joined by `, `, and an empty string for
-    /// a question answered in the user's own words, which aren't kept.
+    /// A question was answered. `answers` holds the answer to each
+    /// question, in the questions' order, for an agent whose answer says:
+    /// the options picked and the user's own words, joined by `, `, and an
+    /// empty string for a question left unanswered.
     Answered {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<ActionId>,

@@ -49,6 +49,13 @@ pub trait Dialect: Send {
         None
     }
 
+    /// What an accepted elicitation's `content` answers each of the
+    /// questions [`Self::questions`] read with, in their order; empty if
+    /// it can't say.
+    fn answers(&self, _questions: &[Question], _content: &Value) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether assistant text the turn ends on reports a failure rather
     /// than an answer, and the error to show for it.
     fn turn_failure(&self, _text: &str) -> Option<String> {

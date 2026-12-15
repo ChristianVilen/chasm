@@ -179,14 +179,21 @@ fn each_scenario_shows_what_it_is_for() {
     assert!(input[0].options.is_empty());
     assert_eq!(confirm[0].options[0].label, "Yes");
     assert!(confirm[0].question.contains("echo chasm-guarded"));
-    // An option picked is kept; what the user typed into the input isn't.
+    // An option picked is kept, and so is what the user typed.
     let picked: Vec<&[String]> = (p.resolutions().into_iter())
         .map(|how| match how {
             Resolution::Answered { answers, .. } => answers.as_slice(),
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(picked, [&["Blue".to_owned()][..], &[], &["No".to_owned()]]);
+    assert_eq!(
+        picked,
+        [
+            &["Blue".to_owned()][..],
+            &["Sky".to_owned()],
+            &["No".to_owned()]
+        ]
+    );
     // Two commands the extension handled, each answered with its output,
     // then an agent run whose tool the extension blocked.
     assert_eq!(p.turn_ends(), [completed(), completed(), completed()]);

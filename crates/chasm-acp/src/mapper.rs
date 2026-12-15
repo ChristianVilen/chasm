@@ -5,9 +5,9 @@ use std::collections::HashMap;
 
 use chasm_model::{
     AgentCommand, AlwaysOffer, ApprovalOptions, AtKind, CanonicalEvent, CommandKind, Delta,
-    Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus, Request, RequestId, Resolution,
-    RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine, Todo, TodoOp,
-    TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus, Question, Request, RequestId,
+    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine, Todo,
+    TodoOp, TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -111,7 +111,10 @@ enum Ask {
     Permission {
         options: Value,
     },
-    Question,
+    /// A question request and the questions it asked.
+    Question {
+        questions: Vec<Question>,
+    },
     Unsupported,
 }
 
@@ -284,7 +287,16 @@ impl<D: Dialect> AcpMapper<D> {
                         Some("cancel") => Resolution::Cancelled {},
                         _ => Resolution::Answered {
                             action: None,
-                            answers: Vec::new(),
+                            answers: match ask {
+                                Ask::Question { questions } => {
+                                    let answers = self.dialect.answers(questions, &r["content"]);
+                                    match answers.iter().all(String::is_empty) {
+                                        true => Vec::new(),
+                                        false => answers,
+                                    }
+                                }
+                                _ => Vec::new(),
+                            },
                         },
                     },
                 };
@@ -592,9 +604,12 @@ impl<D: Dialect> AcpMapper<D> {
                     },
                 )
             }
-            "elicitation/create" if let Some(questions) = self.dialect.questions(params) => {
-                (Ask::Question, Request::Question { questions })
-            }
+            "elicitation/create" if let Some(questions) = self.dialect.questions(params) => (
+                Ask::Question {
+                    questions: questions.clone(),
+                },
+                Request::Question { questions },
+            ),
             _ => (
                 Ask::Unsupported,
                 Request::Unsupported {

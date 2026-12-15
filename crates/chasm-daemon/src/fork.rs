@@ -149,9 +149,10 @@ pub(crate) fn timeline(shared: &Shared, session: &str) -> Result<Vec<Item>, Reje
     }
 }
 
-/// The items a fork shows of `items`: the conversation, without what
-/// belonged to the source's runs alone (requests, notices, unrecognized
-/// frames, unfinished items), under IDs of their own. They belong to no
+/// The items a fork shows of `items`: the conversation, answered
+/// questions included, without what belonged to the source's runs alone
+/// (other requests, notices, unrecognized frames, unfinished items),
+/// under IDs of their own. They belong to no
 /// turn of the fork, and none is a reply to fork again from or a prompt
 /// chasm sent the fork.
 pub(crate) fn copied(items: &[Item]) -> Vec<Item> {
@@ -159,6 +160,11 @@ pub(crate) fn copied(items: &[Item]) -> Vec<Item> {
     let mut out = Vec::new();
     for item in items {
         let shown = match &item.body {
+            ItemBody::Request {
+                req: chasm_model::Request::Question { .. },
+                resolution: Some(chasm_model::Resolution::Answered { .. }),
+                ..
+            } => true,
             ItemBody::Request { .. }
             | ItemBody::Notice { .. }
             | ItemBody::Raw { .. }

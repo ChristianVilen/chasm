@@ -131,6 +131,10 @@ impl Dialect for Agy {
         form::questions(params)
     }
 
+    fn answers(&self, questions: &[Question], content: &Value) -> Vec<String> {
+        form::answers(questions, content)
+    }
+
     /// A message that is agy's own notice, not one quoting it.
     fn turn_failure(&self, text: &str) -> Option<String> {
         let text = text.trim();

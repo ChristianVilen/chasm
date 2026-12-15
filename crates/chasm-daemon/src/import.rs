@@ -139,16 +139,64 @@ pub(crate) fn claude_from(mut reader: impl BufRead) -> Option<Vec<Item>> {
         .map(|(_, e)| e)
         .collect();
     let (messages, omitted) = cap(messages, |e| is_prompt(e));
-    let frames = messages
-        .iter()
-        .filter_map(|message| {
-            let at_ms = message["timestamp"]
-                .as_str()
-                .and_then(chasm_history::adapters::parse_time);
-            Some((Wire::Out(frame(message)?), at_ms))
-        })
-        .collect();
+    let mut questions: HashMap<&str, &Value> = HashMap::new();
+    let mut frames = Vec::new();
+    for message in &messages {
+        let at_ms = message["timestamp"]
+            .as_str()
+            .and_then(chasm_history::adapters::parse_time);
+        let blocks = message["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten();
+        for block in blocks {
+            match block["type"].as_str() {
+                Some("tool_use") if block["name"] == "AskUserQuestion" => {
+                    if let Some(id) = block["id"].as_str() {
+                        questions.insert(id, &block["input"]);
+                    }
+                }
+                Some("tool_result") => {
+                    let asked = (block["tool_use_id"].as_str())
+                        .and_then(|id| Some((id, questions.remove(id)?)));
+                    if let Some((id, input)) = asked {
+                        let answered = &message["toolUseResult"];
+                        frames.extend(
+                            asked_and_answered(id, input, answered)
+                                .into_iter()
+                                .map(|f| (f, at_ms)),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(frame) = frame(message) {
+            frames.push((Wire::Out(frame), at_ms));
+        }
+    }
     finish(Harness::Claude, replay(Harness::Claude, frames), omitted)
+}
+
+/// The request a live run sends for `AskUserQuestion` call `id` asking
+/// `input`, and the echo of the answer that gave the call its result
+/// `answered`, `{"questions", "answers"}`, so an answered question shows
+/// as a live run's does. None for a result that answers nothing.
+fn asked_and_answered(id: &str, input: &Value, answered: &Value) -> Vec<Wire> {
+    if !answered["answers"].is_object() {
+        return Vec::new();
+    }
+    let request_id = format!("import-{id}");
+    vec![
+        Wire::Out(json!({"type": "control_request", "request_id": request_id,
+            "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+                "input": input, "tool_use_id": id}})),
+        Wire::Out(
+            json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": request_id,
+            "response": {"behavior": "allow", "updatedInput": answered}}}),
+        ),
+    ]
 }
 
 /// The last [`MAX_ENTRIES`] of `messages`, from a prompt on so no card
@@ -606,6 +654,35 @@ mod tests {
 
     /// Edits keep their diff and a subagent shows as its card with the
     /// result it returned, as in a live run.
+    #[test]
+    fn an_answered_question_shows_its_answers() {
+        let input = json!({"questions": [
+            {"question": "Colour?", "options": [{"label": "Red"}, {"label": "Blue"}]},
+            {"question": "Name?", "options": [{"label": "Rex"}]}]});
+        let ask = json!({"type": "tool_use", "id": "q1", "name": "AskUserQuestion",
+            "input": input});
+        let mut answered = result("u3", "a2", "q1", "Your questions have been answered");
+        answered["toolUseResult"] = json!({"questions": input["questions"],
+            "answers": {"Colour?": "Blue", "Name?": "Fido the third"}});
+        let entries = vec![
+            user("u1", None, "ask me"),
+            assistant("a2", "u1", "m1", ask),
+            answered,
+        ];
+        let items = claude_from(lines(&entries)).unwrap();
+        let answers = items.iter().find_map(|i| match &i.body {
+            ItemBody::Request {
+                resolution: Some(chasm_model::Resolution::Answered { answers, .. }),
+                ..
+            } => Some(answers.clone()),
+            _ => None,
+        });
+        assert_eq!(answers.unwrap(), ["Blue", "Fido the third"]);
+        // The call keeps its card.
+        assert!(items.iter().any(|i| matches!(&i.body,
+            ItemBody::ToolCall { name, result: Some(_), .. } if name == "AskUserQuestion")));
+    }
+
     #[test]
     fn edits_and_subagents_show_as_cards() {
         let entries = [

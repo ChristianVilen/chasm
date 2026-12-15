@@ -96,6 +96,28 @@ pub fn content(questions: &[Question], answers: &[Answer]) -> Map<String, Value>
     content
 }
 
+/// What form `content` answers each of `questions` with, as [`content`]
+/// writes it: the picked options' labels and the free text, joined by
+/// `, `.
+pub fn answers(questions: &[Question], content: &Value) -> Vec<String> {
+    (questions.iter().enumerate())
+        .map(|(i, q)| {
+            let key = format!("q{}", i + 1);
+            let label = |value: &Value| {
+                let ix: usize = value.as_str()?.parse().ok()?;
+                Some(q.options.get(ix.checked_sub(1)?)?.label.as_str())
+            };
+            let mut parts: Vec<&str> = match &content[&key] {
+                Value::Array(values) => values.iter().filter_map(label).collect(),
+                value => label(value).into_iter().collect(),
+            };
+            let text = content[format!("{key}_other")].as_str();
+            parts.extend(text.filter(|t| !t.is_empty()));
+            parts.join(", ")
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +168,14 @@ mod tests {
             Value::Object(content(&qs[..1], &text_only)),
             json!({"q1_other": "green"})
         );
+        // An answer reads back as the labels picked and the words typed.
+        let content = json!({"q1": "2", "q1_other": "green", "q2": ["1", "3"]});
+        assert_eq!(
+            super::answers(&qs, &content),
+            ["Blue, green", "Cats, Birds"]
+        );
+        let content = json!({"q1_other": "green", "q2": ["9"]});
+        assert_eq!(super::answers(&qs, &content), ["green", ""]);
     }
 
     #[test]

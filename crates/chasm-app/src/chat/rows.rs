@@ -4750,22 +4750,33 @@ fn request_line(
                 let asked::Receipt { asked, answer, .. } = receipt;
                 // A heading of several lines reads on as one.
                 let heading = asked.heading.lines().collect::<Vec<_>>().join(" ");
-                // The heading keeps its place before what follows it does.
-                let heading = if answer.is_some() || asked.detail.is_some() {
-                    ellipsis(heading).flex_none().max_w(relative(0.55))
-                } else {
-                    ellipsis(heading)
+                // The heading keeps its place before a detail does, and
+                // gives way to an answer.
+                let heading = match (&answer, &asked.detail) {
+                    (Some(_), _) => ellipsis(heading).max_w(relative(0.55)),
+                    (None, Some(_)) => ellipsis(heading).flex_none().max_w(relative(0.55)),
+                    (None, None) => ellipsis(heading),
                 };
                 let row = match answer {
-                    // The answer says the question was answered.
+                    // The answer says the question was answered; the whole
+                    // question shows on hover.
                     Some(answer) => row
-                        .child(heading)
+                        .child(
+                            heading
+                                .debug_selector(|| "asked-heading".into())
+                                .id(SharedString::from(format!("asked-{}", asked.heading)))
+                                .tooltip_beside({
+                                    let question = SharedString::from(asked.heading.clone());
+                                    move |_, cx| crate::tooltip::text(question.clone(), cx)
+                                }),
+                        )
                         .child(div().flex_none().text_color(style::faint()).child("→"))
                         .child(
-                            ellipsis(answer)
+                            ellipsis(answer.lines().collect::<Vec<_>>().join(" "))
                                 .flex_none()
-                                .max_w(relative(0.25))
-                                .text_color(style::text()),
+                                .max_w(relative(0.6))
+                                .text_color(style::text())
+                                .debug_selector(|| "asked-answer".into()),
                         ),
                     None => row.child(label).child(heading.text_color(style::soft())),
                 };

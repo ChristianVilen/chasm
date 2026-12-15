@@ -98,6 +98,9 @@ pub struct CodexMapper {
     stopping: std::collections::BTreeMap<String, ToolResult>,
     /// Codex's requests of chasm awaiting an answer.
     asks: Vec<RequestId>,
+    /// The IDs of the questions of each question request in `asks`, in
+    /// order, by provider ID.
+    question_ids: HashMap<String, Vec<String>>,
     /// The subagents of the run's thread, and theirs, by thread ID.
     agents: HashMap<String, Agent>,
     /// The nicknames Codex gave threads as they started.
@@ -314,6 +317,7 @@ impl CodexMapper {
             tools: HashMap::new(),
             stopping: Default::default(),
             asks: Vec::new(),
+            question_ids: HashMap::new(),
             agents: HashMap::new(),
             nicknames: HashMap::new(),
         }
@@ -504,7 +508,7 @@ impl CodexMapper {
             },
             None => Resolution::Answered {
                 action: None,
-                answers: Vec::new(),
+                answers: self.answers(id, &msg["result"]["answers"]),
             },
         };
         self.resolve(id, how, out);
@@ -1600,6 +1604,10 @@ impl CodexMapper {
             run: self.run.seq,
             provider: wire::provider_id(id),
         };
+        if let Request::Question { questions } = &req {
+            let ids = questions.iter().filter_map(|q| q.id.clone()).collect();
+            self.question_ids.insert(req_id.provider.clone(), ids);
+        }
         out.push(CanonicalEvent::RequestOpened {
             id: req_id.clone(),
             req,
@@ -1608,7 +1616,26 @@ impl CodexMapper {
         true
     }
 
+    /// What chasm's answer `by_id`, `{id: {"answers": [...]}}`, says of
+    /// each question of request `provider`, in the questions' order: its
+    /// picks and words joined by `, `.
+    fn answers(&self, provider: &str, by_id: &Value) -> Vec<String> {
+        let ids = self.question_ids.get(provider).into_iter().flatten();
+        let answers: Vec<String> = ids
+            .map(|id| {
+                let given = by_id[id]["answers"].as_array().into_iter().flatten();
+                let given: Vec<&str> = given.filter_map(Value::as_str).collect();
+                given.join(", ")
+            })
+            .collect();
+        match answers.iter().all(String::is_empty) {
+            true => Vec::new(),
+            false => answers,
+        }
+    }
+
     fn resolve(&mut self, provider: &str, how: Resolution, out: &mut Vec<CanonicalEvent>) {
+        self.question_ids.remove(provider);
         if let Some(ix) = self.asks.iter().position(|r| r.provider == provider) {
             let id = self.asks.remove(ix);
             out.push(CanonicalEvent::RequestResolved { id, how });

@@ -318,7 +318,7 @@ fn each_scenario_shows_what_it_is_for() {
         p.resolutions(),
         [&Resolution::Answered {
             action: None,
-            answers: Vec::new(),
+            answers: vec!["Teal".into()],
         }]
     );
     assert_eq!(p.texts(), ["Teal."]);

@@ -1261,7 +1261,7 @@ impl Mapper {
             match answer["behavior"].as_str() {
                 Some("allow") if asked == Asked::Question => Resolution::Answered {
                     action: None,
-                    answers: Vec::new(),
+                    answers: tools::answers(&answer["updatedInput"]),
                 },
                 Some("allow") => {
                     let rules = granted_rules(&answer["updatedPermissions"]);

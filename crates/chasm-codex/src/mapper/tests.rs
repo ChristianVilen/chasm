@@ -1089,7 +1089,7 @@ fn a_question_answered_with_nothing_is_denied() {
             },
             Resolution::Answered {
                 action: None,
-                answers: Vec::new(),
+                answers: vec!["teal".into()],
             },
         ]
     );

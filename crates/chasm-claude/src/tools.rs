@@ -335,6 +335,23 @@ pub fn questions(input: &Value) -> Option<Vec<Question>> {
     (!questions.is_empty()).then_some(questions)
 }
 
+/// What an answered `AskUserQuestion` input, `{"questions", "answers":
+/// {question: answer}}`, says of each question, in the questions' order:
+/// an empty string for one it has no answer to.
+pub fn answers(input: &Value) -> Vec<String> {
+    let answers = &input["answers"];
+    let answers: Vec<String> = (input["questions"].as_array().into_iter().flatten())
+        .map(|q| {
+            let question = q["question"].as_str().unwrap_or_default();
+            answers[question].as_str().unwrap_or_default().to_owned()
+        })
+        .collect();
+    match answers.iter().all(String::is_empty) {
+        true => Vec::new(),
+        false => answers,
+    }
+}
+
 /// A `tool_result` block's outcome and output preview. `cut` is set when
 /// the preview leaves out some of the output: it is too long, or has blocks
 /// a preview can't show.
@@ -410,6 +427,25 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn an_answered_input_says_each_question_s_answer_in_order() {
+        let input = json!({
+            "questions": [
+                {"question": "Colour?", "options": [{"label": "Red"}, {"label": "Blue"}]},
+                {"question": "Pets?", "multiSelect": true,
+                 "options": [{"label": "Cats"}, {"label": "Dogs"}]},
+                {"question": "Name?", "options": []},
+                {"question": "Skipped?", "options": []}
+            ],
+            "answers": {"Name?": "Rex the second", "Colour?": "Red", "Pets?": "Cats, Dogs"}
+        });
+        assert_eq!(answers(&input), ["Red", "Cats, Dogs", "Rex the second", ""]);
+        // An input with no answers says nothing.
+        let unanswered = json!({"questions": input["questions"], "answers": {}});
+        assert!(answers(&unanswered).is_empty());
+        assert!(answers(&json!({})).is_empty());
+    }
 
     #[test]
     fn a_subagent_call_keeps_its_type_model_and_background_flag() {

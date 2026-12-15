@@ -18,7 +18,7 @@
 {"at":"out:12535","event":{"ItemStarted":{"id":"tool:1:call_2856190817576649833","kind":{"ToolCall":{"name":"ask_question","tool":"Other"}},"scope":{"Main":{}}}}}
 {"at":"out:12535","event":{"ItemCompleted":{"item":{"at_ms":12535,"body":{"ToolCall":{"input":{"questions":[{"is_multi_select":false,"options":["Red","Blue"],"question":"Do you prefer red or blue?"},{"is_multi_select":true,"options":["Cats","Dogs","Birds"],"question":"Which of these animals do you like?"}]},"name":"ask_question","tool":"Other"}},"id":"tool:1:call_2856190817576649833","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:13978","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"Red"},{"label":"Blue"}],"question":"Do you prefer red or blue?"},{"multi_select":true,"options":[{"label":"Cats"},{"label":"Dogs"},{"label":"Birds"}],"question":"Which of these animals do you like?"}]}}}}}
-{"at":"in:4","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"1","run":1}}}}
+{"at":"in:4","event":{"RequestResolved":{"how":{"Answered":{"answers":["Red","Cats"]}},"id":{"provider":"1","run":1}}}}
 {"at":"out:14789","event":{"WorkObserved":{}}}
 {"at":"out:15516","event":{"ItemResult":{"id":"tool:1:call_2856190817576649833","result":{"outcome":"Success","preview":""}}}}
 {"at":"out:16241","event":{"ItemStarted":{"id":"text:1:out:16241","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}

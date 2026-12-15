@@ -323,6 +323,18 @@ mod tests {
                 (Some("No".into()), false)
             ]
         );
+        // The user's own words and several picks read as they were given.
+        assert_eq!(
+            said(
+                &form,
+                Some(&answered(&["Red, Blue", "Rex", "Some, oat milk"]))
+            ),
+            [
+                (Some("Red, Blue".into()), false),
+                (Some("Rex".into()), false),
+                (Some("Some, oat milk".into()), false)
+            ]
+        );
         let approval = Request::Interactive {};
         assert!(receipts(&approval, None).is_empty());
     }
@@ -363,6 +375,58 @@ mod tests {
         serve_timeline(cx, 1, vec![row]);
         find::tests::frames(cx);
         cx
+    }
+
+    /// `req` answered with `answers`, as the transcript's only row.
+    fn answered_with<'a>(
+        cx: &'a mut TestAppContext,
+        req: Request,
+        answers: &[&str],
+    ) -> &'a mut gpui::VisualTestContext {
+        let (_chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut row = reply(1, "", ItemStatus::Complete);
+        row.item.body = ItemBody::Request {
+            id: ask_id(),
+            req,
+            resolution: Some(Resolution::Answered {
+                action: None,
+                answers: answers.iter().map(|a| (*a).to_owned()).collect(),
+            }),
+        };
+        serve_timeline(cx, 1, vec![row]);
+        find::tests::frames(cx);
+        cx
+    }
+
+    #[gpui::test]
+    fn a_long_question_gives_way_to_its_answer(cx: &mut TestAppContext) {
+        let long = "Step 5/9: Should the markup overlay also open from the image viewer, \
+            for images you already sent and images you are about to send, or only from \
+            the composer where you attach them?";
+        let req = Request::Question {
+            questions: vec![question(long, &["Yes", "Not now"])],
+        };
+        let cx = answered_with(cx, req, &["Not now, but keep the idea around"]);
+        let heading = cx.debug_bounds("asked-heading").expect("the question");
+        let answer = cx.debug_bounds("asked-answer").expect("the answer");
+        // One line: the answer follows the question, and the question is
+        // the one cut short.
+        assert_eq!(heading.top(), answer.top());
+        assert!(answer.left() > heading.right());
+        assert!(
+            answer.size.width > heading.size.width / 2.0,
+            "{answer:?} {heading:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn an_unanswered_question_s_row_says_answered(cx: &mut TestAppContext) {
+        let req = Request::Question {
+            questions: vec![question("Which colour?", &["Red", "Blue"])],
+        };
+        let cx = answered_with(cx, req, &[]);
+        assert!(cx.debug_bounds("asked-answer").is_none());
     }
 
     #[gpui::test]
