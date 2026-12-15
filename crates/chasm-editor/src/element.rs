@@ -373,6 +373,11 @@ impl Element for EditorElement {
         let focused = focus_handle.is_focused(window) && window.is_window_active();
         let caret_on = editor.caret_on;
         let read_only = editor.read_only;
+        let placeholder = if editor.buffer.text().is_empty() && editor.buffer.marked().is_none() {
+            editor.placeholder.clone()
+        } else {
+            None
+        };
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.editor.clone()),
@@ -442,6 +447,41 @@ impl Element for EditorElement {
                         cx,
                     )
                     .ok();
+            }
+
+            if let Some(placeholder) = placeholder {
+                let run = TextRun {
+                    len: placeholder.len(),
+                    font: style.font.clone(),
+                    color: style.faint,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                if let Ok(lines) = window.text_system().shape_text(
+                    placeholder,
+                    style.font_size,
+                    &[run],
+                    Some(layout.wrap_width),
+                    None,
+                ) {
+                    let mut y = layout.origin.y;
+                    for line in lines {
+                        let height = layout.line_height * (line.wrap_boundaries().len() + 1);
+                        if y + height >= bounds.top() && y <= bounds.bottom() {
+                            line.paint(
+                                point(layout.origin.x, y),
+                                layout.line_height,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            )
+                            .ok();
+                        }
+                        y += height;
+                    }
+                }
             }
 
             if focused && selection.is_empty() && caret_on && !read_only {

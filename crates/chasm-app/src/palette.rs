@@ -29,7 +29,7 @@ use gpui::{
 use chasm_editor::{Editor, EditorEvent};
 
 use crate::chooser::{self, Complete, Confirm, Dismiss, Next, Previous};
-use crate::icons::{Icon, icon};
+use crate::icons::Icon;
 use crate::keymap::{Bound, Call, Keymap, Lost, display_key, prefix_label};
 use crate::prefix::Cmd;
 use crate::style;
@@ -1691,7 +1691,6 @@ impl Palette {
 
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let typed = !self.query.read(cx).text().is_empty();
         let list = self.list();
         let rows: Vec<gpui::AnyElement> = match &self.listing {
             Some((List::Ports, listed)) => (listed.iter().enumerate())
@@ -1704,87 +1703,33 @@ impl Render for Palette {
         };
         let none = rows.is_empty();
         let max_h = chooser::list_max_h(window);
-        div()
-            .id("chooser-backdrop")
-            .key_context(chooser::KEY_CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &Confirm, _, cx| {
-                if this.listing.is_some() {
-                    this.choose_listed(this.selected, Some("enter"), cx)
-                } else {
-                    this.choose(this.selected, Some("enter"), cx)
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                if this.listing.is_some() && !this.straight {
-                    this.show(None, cx)
-                } else {
-                    cx.emit(PaletteEvent::Dismissed(Some("escape")))
-                }
-            }))
-            .on_action(cx.listener(|_, _: &Complete, _, _| {}))
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(window.viewport_size().height * 0.13)
-            .bg(style::modal_scrim())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed(None))),
-            )
-            .child(
-                div()
-                    .id("palette")
-                    .w(style::r(620.))
-                    .max_w(window.viewport_size().width - gpui::px(48.))
-                    .flex()
-                    .flex_col()
-                    .rounded(style::radius::R12)
-                    .border_1()
-                    .border_color(style::edge())
-                    .bg(style::panel())
-                    .shadow(crate::style::modal_shadow())
-                    .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(style::r(48.))
-                            .px(style::r(16.))
-                            .flex()
-                            .items_center()
-                            .gap(style::r(10.))
-                            .child(
-                                icon(Icon::Terminal, style::icon::I14).text_color(style::faint()),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(self.query.clone())
-                                    .when(!typed, |d| {
-                                        d.child(
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .left_0()
-                                                .ty(style::ty::TITLE)
-                                                .text_color(style::faint())
-                                                .child(match list {
-                                                    Some(List::Ports) => "Open a port",
-                                                    Some(List::Jobs) => "Stop a process",
-                                                    None => "Run a command",
-                                                }),
-                                        )
-                                    }),
-                            ),
-                    )
+        let placeholder = match list {
+            Some(List::Ports) => "Open a port",
+            Some(List::Jobs) => "Stop a process",
+            None => "Run a command",
+        };
+        self.query
+            .update(cx, |e, _| e.sync_placeholder(placeholder));
+        let query_field = self.query.clone().into_any_element();
+        crate::sheet::modal_shell(
+            crate::sheet::ModalShell {
+                backdrop_id: "palette-backdrop".into(),
+                panel_id: "palette".into(),
+                key_context: chooser::KEY_CONTEXT,
+                focus: &self.focus,
+                width: style::r(620.),
+                align: crate::sheet::ModalAlign::Top(0.13),
+                clip: true,
+                stop_panel_click: true,
+            },
+            window,
+            |panel| {
+                panel
+                    .child(crate::sheet::picker_header(
+                        Icon::Terminal,
+                        query_field,
+                        None,
+                    ))
                     .child(
                         div()
                             .id("palette-list")
@@ -1859,8 +1804,31 @@ impl Render for Palette {
                                     "close"
                                 },
                             )),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            },
+        )
+        .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+        .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+        .on_action(cx.listener(|this, _: &Confirm, _, cx| {
+            if this.listing.is_some() {
+                this.choose_listed(this.selected, Some("enter"), cx)
+            } else {
+                this.choose(this.selected, Some("enter"), cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+            if this.listing.is_some() && !this.straight {
+                this.show(None, cx)
+            } else {
+                cx.emit(PaletteEvent::Dismissed(Some("escape")))
+            }
+        }))
+        .on_action(cx.listener(|_, _: &Complete, _, _| {}))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed(None))),
+        )
     }
 }
 

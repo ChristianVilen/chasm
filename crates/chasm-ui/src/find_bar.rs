@@ -5,10 +5,12 @@
 
 use editor::EditorStyle;
 use gpui::{
-    Div, Hsla, IntoElement, Rems, SharedString, Stateful, Transformation, div, prelude::*, svg,
+    Action, AnyElement, AnyView, App, ClickEvent, Div, Hsla, IntoElement, KeyBinding, Rems,
+    SharedString, Stateful, Transformation, Window, div, prelude::*, svg,
 };
 
 use crate::assets::{CHEVRON_DOWN_ICON, SEARCH_ICON, X_ICON};
+use crate::tip::Beside as _;
 use crate::tokens::ty::{self, Typed};
 use crate::tokens::{color, height, icon, r, radius, space};
 
@@ -143,4 +145,98 @@ pub fn query_style() -> EditorStyle {
         caret: color::accent().into(),
         ..palette.inline_editor_style(ty::LABEL)
     }
+}
+
+/// Binds `enter` (`next`), `shift-enter` (`previous`), and `escape` (`close`)
+/// in both `context` and `"{context} > Editor"`. Call after `chasm_editor::init`.
+pub fn bind_keys(
+    cx: &mut App,
+    context: &str,
+    next: impl Action + Clone,
+    previous: impl Action + Clone,
+    close: impl Action + Clone,
+) {
+    let field = format!("{context} > Editor");
+    for ctx in [Some(context), Some(field.as_str())] {
+        cx.bind_keys([
+            KeyBinding::new("enter", next.clone(), ctx),
+            KeyBinding::new("shift-enter", previous.clone(), ctx),
+            KeyBinding::new("escape", close.clone(), ctx),
+        ]);
+    }
+}
+
+/// Formats a match count for [`count`]: `None` when the query is empty,
+/// `("No matches", true)` when `total == 0`, `("{i+1}/{total}", false)`
+/// when `current` is `Some(i)`, and `("{total}", false)` otherwise.
+pub fn format_count(query: &str, current: Option<usize>, total: usize) -> Option<(String, bool)> {
+    if query.is_empty() {
+        return None;
+    }
+    Some(match (current, total) {
+        (_, 0) => ("No matches".to_owned(), true),
+        (Some(i), n) => (format!("{}/{n}", i + 1), false),
+        (None, n) => (n.to_string(), false),
+    })
+}
+
+/// Tooltip builder closure for a find bar button.
+pub type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView>;
+
+/// Click handler closure for a find bar button.
+pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Configuration for a composite find bar rendered with [`compose`].
+pub struct FindBar {
+    pub id: &'static str,
+    pub context: &'static str,
+    pub focused: bool,
+    pub editor: AnyElement,
+    pub count: Option<(SharedString, bool)>,
+    pub count_selector: Option<&'static str>,
+    pub toggles: Vec<AnyElement>,
+    pub previous_id: &'static str,
+    pub previous_tooltip: TooltipBuilder,
+    pub on_previous: ClickHandler,
+    pub next_id: &'static str,
+    pub next_tooltip: TooltipBuilder,
+    pub on_next: ClickHandler,
+    pub close_id: &'static str,
+    pub on_close: ClickHandler,
+}
+
+/// Renders a complete find bar with query field, match count, optional toggles,
+/// previous/next buttons, and a close button. Callers attach action listeners
+/// and positioning on the returned [`Stateful<Div>`].
+pub fn compose(spec: FindBar) -> Stateful<Div> {
+    let mut count_el = count(spec.count);
+    if let Some(selector) = spec.count_selector {
+        count_el = count_el.debug_selector(move || selector.to_owned());
+    }
+    let prev_tip = spec.previous_tooltip;
+    let next_tip = spec.next_tooltip;
+    let on_prev = spec.on_previous;
+    let on_next = spec.on_next;
+    let on_close = spec.on_close;
+    bar(spec.focused)
+        .id(spec.id)
+        .key_context(spec.context)
+        .child(field(spec.editor))
+        .child(count_el)
+        .children(spec.toggles)
+        .child(
+            button(spec.previous_id, Glyph::Up)
+                .tooltip_beside(move |window, cx| prev_tip(window, cx))
+                .on_click(move |event, window, cx| on_prev(event, window, cx)),
+        )
+        .child(
+            button(spec.next_id, Glyph::Down)
+                .tooltip_beside(move |window, cx| next_tip(window, cx))
+                .on_click(move |event, window, cx| on_next(event, window, cx)),
+        )
+        .child(
+            button(spec.close_id, Glyph::Close)
+                .tooltip_beside(|_, cx| crate::tip::labelled("Close", Some("esc"), cx))
+                .on_click(move |event, window, cx| on_close(event, window, cx)),
+        )
 }

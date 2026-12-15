@@ -2,7 +2,6 @@
 //! their own size for the viewer a click on one opens.
 
 use std::{
-    collections::VecDeque,
     fs::File,
     io::{Cursor, Read},
     os::unix::fs::OpenOptionsExt,
@@ -14,11 +13,12 @@ use std::{
 use chasm_markup_view::{ImagePreview, Preview as Shown};
 use chasm_ui::fade::Hover;
 use chasm_ui::inline_text::{Link, LinkAction};
-use gpui::{App, Global, ObjectFit, RenderImage, SharedString, Task, Window, div, img, prelude::*};
+use gpui::{App, ObjectFit, RenderImage, SharedString, Task, Window, div, img, prelude::*};
 use image::{ImageDecoder, ImageFormat, ImageReader};
 
+use super::super::{MediaRead, MediaReadQueue};
 use super::{PngRows, Size, animation, fit, png_preview};
-use crate::chat::{ChatView, model};
+use crate::chat::ChatView;
 use crate::icons::{Icon, icon};
 use crate::style;
 
@@ -83,35 +83,9 @@ impl Preview {
     fn render(self, window: &mut Window, cx: &mut App) -> Option<Shown> {
         let (path, chat) = (self.path.clone(), self.chat.clone());
         let owner = chat.clone();
-        let version = self
-            .chat
-            .read_with(cx, |chat, _| {
-                chat.rows
-                    .get(self.ix)
-                    .map(|row| model::rehash(row.ver, &row.key))
-            })
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let id = model::rehash(version, &self.path);
-        let state = window.use_keyed_state(("markdown-image", id as usize), cx, |_, cx| {
-            cx.on_release(|state: &mut State, cx| {
-                if let Some(decoded) = state.0.take() {
-                    let image = decoded.image;
-                    cx.default_global::<Reads>().bytes -= image.as_bytes(0).unwrap().len();
-                    cx.drop_image(image, None);
-                }
-            })
-            .detach();
-            let state = cx.weak_entity();
-            let reads = cx.default_global::<Reads>();
-            if reads.queue.len() < 1024 {
-                reads.queue.push_back((state, self));
-                start(cx);
-            }
-            State(None)
-        });
-        let decoded = state.read(cx).0.clone()?;
+        let (id, decoded) =
+            MediaReadQueue::<Decoded>::load(self.path, self.chat, self.ix, window, cx);
+        let decoded = decoded?;
         let (image, natural) = (decoded.image.clone(), decoded.natural);
         // Its own size, as an SVG's bitmap is drawn denser than that.
         let (w, _) = fit(natural, (640, 420));
@@ -220,62 +194,27 @@ pub(crate) fn translucent(image: &RenderImage) -> bool {
     })
 }
 
-// The row owns both successful and failed reads while it is on screen.
-// A new reply or a return to the row reads the current file at that path.
-struct State(Option<Decoded>);
+impl MediaRead for Decoded {
+    const KEY: &'static str = "markdown-image";
+    const BUDGET: Option<usize> = Some(BUDGET);
 
-#[derive(Default)]
-struct Reads {
-    queue: VecDeque<(gpui::WeakEntity<State>, Preview)>,
-    active: usize,
-    bytes: usize,
+    fn spawn(path: PathBuf, cx: &App) -> Task<Option<Self>> {
+        let svg = cx.svg_renderer();
+        cx.background_spawn(async move { read(&path, Some(BOUNDS), &svg) })
+    }
+
+    fn decoded_bytes(&self) -> usize {
+        self.image.as_bytes(0).unwrap().len()
+    }
+
+    fn drop_images(self, cx: &mut App) {
+        cx.drop_image(self.image, None);
+    }
 }
-impl Global for Reads {}
 
 /// The decoded bytes of the Markdown images rows on screen keep.
 pub(in crate::chat) fn decoded_bytes(cx: &App) -> usize {
-    cx.try_global::<Reads>().map_or(0, |r| r.bytes)
-}
-
-fn start(cx: &mut App) {
-    let reads = cx.default_global::<Reads>();
-    if reads.active >= 2 {
-        return;
-    }
-    while let Some((state, preview)) = reads.queue.pop_front() {
-        if state.upgrade().is_none() {
-            continue;
-        }
-        reads.active += 1;
-        let Preview { path, chat, ix } = preview;
-        let svg = cx.svg_renderer();
-        let task = cx.background_spawn(async move { read(&path, Some(BOUNDS), &svg) });
-        cx.spawn(async move |cx| {
-            let image = task.await;
-            cx.update(|cx| {
-                cx.default_global::<Reads>().active -= 1;
-                if let Some(image) = image {
-                    let _ = state.update(cx, |state, cx| {
-                        let bytes = image.image.as_bytes(0).unwrap().len();
-                        let reads = cx.default_global::<Reads>();
-                        if reads.bytes + bytes <= BUDGET {
-                            reads.bytes += bytes;
-                            state.0 = Some(image);
-                            let _ = chat.update(cx, |chat, cx| {
-                                if ix < chat.rows.len() {
-                                    chat.list.remeasure_items(ix..ix + 1);
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    });
-                }
-                start(cx);
-            });
-        })
-        .detach();
-        break;
-    }
+    MediaReadQueue::<Decoded>::decoded_bytes(cx)
 }
 
 /// The image at `path`, scaled down to `bounds` if given.

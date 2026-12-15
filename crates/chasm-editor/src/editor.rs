@@ -372,6 +372,8 @@ pub struct Editor {
     reported_head: usize,
     /// Text the next layout scrolls into view.
     pub(crate) reveal: Option<Range<usize>>,
+    /// Placeholder text drawn in `style.faint` when empty and not composing.
+    pub(crate) placeholder: Option<SharedString>,
 }
 
 /// Builds the view of a chip's tooltip from its text and the chip's
@@ -443,6 +445,7 @@ impl Editor {
             chip_tip: None,
             reported_head: 0,
             reveal: None,
+            placeholder: None,
         }
     }
 
@@ -509,6 +512,28 @@ impl Editor {
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
         self.style = style;
         cx.notify();
+    }
+
+    /// Sets placeholder text drawn in `style.faint` when the editor is empty
+    /// and not composing. Passing an empty string clears it.
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        if self.sync_placeholder(text) {
+            cx.notify();
+        }
+    }
+
+    /// Updates placeholder text without notifying, for use during a parent
+    /// view's `render` before the editor paints in the same frame. Returns
+    /// `true` if the placeholder changed.
+    pub fn sync_placeholder(&mut self, text: impl Into<SharedString>) -> bool {
+        let text: SharedString = text.into();
+        let next = (!text.is_empty()).then_some(text);
+        if self.placeholder != next {
+            self.placeholder = next;
+            true
+        } else {
+            false
+        }
     }
 
     /// Loads `text` with an empty undo history and the caret at the start.

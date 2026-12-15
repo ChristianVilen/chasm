@@ -20,7 +20,6 @@
 //!
 //! [`selectable`]: chasm_ui::selectable
 
-use chasm_ui::tip::Beside as _;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -29,11 +28,11 @@ use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId, SpoolPos};
 use chasm_protocol::TimelineRow;
 use chasm_ui::selectable::{FoundParagraphs, FoundRanges, Key, Pos};
 use gpui::{
-    App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Window,
-    actions, div, prelude::*,
+    App, ClickEvent, Context, Entity, FocusHandle, Focusable, Subscription, Window, actions, div,
+    prelude::*,
 };
 
-pub(super) use chasm_ui::find_bar::{self, Glyph, bar, button, count, query_style};
+pub(super) use chasm_ui::find_bar::{self, query_style};
 
 use super::ChatView;
 use super::model::{Row, RowKey};
@@ -63,14 +62,7 @@ pub(super) const FIND_CONTEXT: &str = "ChatFind";
 /// Binds the find bar's keys, over the editor's own: call after
 /// [`chasm_editor::init`].
 pub fn init(cx: &mut App) {
-    let field = format!("{FIND_CONTEXT} > Editor");
-    for ctx in [Some(FIND_CONTEXT), Some(field.as_str())] {
-        cx.bind_keys([
-            KeyBinding::new("enter", FindNext, ctx),
-            KeyBinding::new("shift-enter", FindPrevious, ctx),
-            KeyBinding::new("escape", CloseFind, ctx),
-        ]);
-    }
+    find_bar::bind_keys(cx, FIND_CONTEXT, FindNext, FindPrevious, CloseFind);
 }
 
 /// One match: where it is in the transcript and in its paragraph.
@@ -976,36 +968,35 @@ impl ChatView {
                 .text_color(style::faint())
                 .child("Searching loaded output only")
         });
-        let bar = bar(focused)
-            .id("chat-find")
-            .key_context(FIND_CONTEXT)
-            .on_action(cx.listener(Self::open_find))
-            .on_action(cx.listener(Self::close_find))
-            .on_action(cx.listener(Self::find_next))
-            .on_action(cx.listener(Self::find_previous))
-            .child(find_bar::field(find.editor.clone()))
-            .child(count(find.count()))
-            .child(
-                button("find-previous", Glyph::Up)
-                    .tooltip_beside(|_, cx| {
-                        crate::tooltip::command("Previous match", crate::prefix::Cmd::FindPrev, cx)
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(false, cx))),
-            )
-            .child(
-                button("find-next", Glyph::Down)
-                    .tooltip_beside(|_, cx| {
-                        crate::tooltip::command("Next match", crate::prefix::Cmd::FindNext, cx)
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(true, cx))),
-            )
-            .child(
-                button("find-close", Glyph::Close)
-                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.close_find(&CloseFind, window, cx)
-                    })),
-            );
+        let bar = find_bar::compose(find_bar::FindBar {
+            id: "chat-find",
+            context: FIND_CONTEXT,
+            focused,
+            editor: find.editor.clone().into_any_element(),
+            count: find.count().map(|(label, none)| (label.into(), none)),
+            count_selector: None,
+            toggles: Vec::new(),
+            previous_id: "find-previous",
+            previous_tooltip: Box::new(|_, cx| {
+                crate::tooltip::command("Previous match", crate::prefix::Cmd::FindPrev, cx)
+            }),
+            on_previous: Box::new(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(false, cx)),
+            ),
+            next_id: "find-next",
+            next_tooltip: Box::new(|_, cx| {
+                crate::tooltip::command("Next match", crate::prefix::Cmd::FindNext, cx)
+            }),
+            on_next: Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(true, cx))),
+            close_id: "find-close",
+            on_close: Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.close_find(&CloseFind, window, cx)
+            })),
+        })
+        .on_action(cx.listener(Self::open_find))
+        .on_action(cx.listener(Self::close_find))
+        .on_action(cx.listener(Self::find_next))
+        .on_action(cx.listener(Self::find_previous));
         Some(
             div()
                 .absolute()
@@ -1038,6 +1029,7 @@ pub(super) mod tests {
     use super::super::{ChatView, timeline};
     use super::*;
     use crate::sync::SyncHub;
+    use gpui::KeyBinding;
     use gpui::px;
 
     pub(in crate::chat) fn prompt(pos: u64, text: &str) -> TimelineRow {
@@ -1540,11 +1532,12 @@ pub(super) mod tests {
         let chat = &chats[0];
         let patch = |pos, path, output: &str, outcome| {
             let mut row = prompt(pos, "");
-            let call = chasm_codex::tools::call(&serde_json::json!({"type":"fileChange","changes":[
-                {"path":"src/a.rs","kind":{"type":"update"}},
-                {"path":path,"kind":{"type":"add"}}
-            ]}))
-            .unwrap();
+            let call =
+                chasm_codex::tools::call(&serde_json::json!({"type":"fileChange","changes":[
+                    {"path":"src/a.rs","kind":{"type":"update"}},
+                    {"path":path,"kind":{"type":"add"}}
+                ]}))
+                .unwrap();
             row.item.body = ItemBody::ToolCall {
                 tool: call.kind,
                 name: call.name,

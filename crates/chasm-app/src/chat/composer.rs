@@ -1748,8 +1748,11 @@ impl ChatView {
             }
             None => empty && draft.is_none_or(|d| d.text().is_empty()),
         };
-        let placeholder = bare.then(|| {
-            let label = match &answering {
+        let has_attachments = !self.shown_attachments(cx).is_empty();
+        let placeholder_for_editor = if has_attachments {
+            SharedString::default()
+        } else {
+            match &answering {
                 Some(_) => SharedString::from("Type your own answer"),
                 _ if held => {
                     let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
@@ -1760,25 +1763,20 @@ impl ChatView {
                     })
                 }
                 None => self.placeholder(follow_up, cx),
-            };
-            div()
-                .debug_selector(|| label.to_string())
-                .absolute()
-                .top(style::r(PAD_TOP))
-                .left(style::space::S14)
-                .right(style::space::S14)
-                .truncate()
-                .ty(style::ty::BODY)
-                .text_color(style::faint())
-                .child(label)
+            }
+        };
+        self.editor.update(cx, |e, _| {
+            e.sync_placeholder(placeholder_for_editor.clone())
         });
+        let placeholder_label = bare.then_some(placeholder_for_editor);
         let squeeze = self.foot_squeeze(window, cx);
         // A create on its way took the agent's settings as they were.
         let settable = can_act && !self.launching();
         let text = div()
-            .relative()
-            .child(self.editor.clone())
-            .children(placeholder);
+            .when_some(placeholder_label, |d, label| {
+                d.debug_selector(move || label.to_string())
+            })
+            .child(self.editor.clone());
         // A follow-up put back as a form closes flashes as it returns.
         let text = match self.restored {
             0 => text.into_any_element(),

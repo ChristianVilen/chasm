@@ -336,49 +336,43 @@ impl Render for UpdateSheet {
             }
         };
         let viewport = window.viewport_size();
-        let panel = div()
-            .id("update-panel")
-            .w(style::r(if small { 480. } else { 640. }))
-            .max_w(viewport.width - px(48.))
-            .max_h((viewport.height - px(72.)).min(px(660.)))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(style::radius::R12)
-            .border_1()
-            .border_color(style::edge())
-            .bg(style::panel())
-            .shadow(style::modal_shadow())
-            // A click inside doesn't reach the scrim.
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .children(body);
-        div()
-            .id("update-sheet")
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus)
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_center()
-            .bg(style::modal_scrim())
-            .on_click(cx.listener(|this, _, _, cx| this.later(cx)))
-            .on_action(cx.listener(|this, _: &Later, _, cx| this.later(cx)))
-            .on_action(cx.listener(|this, _: &RestartApp, _, cx| this.restart(cx)))
-            .on_action(cx.listener(|this, _: &LineDown, _, cx| this.scroll_by(LINE, cx)))
-            .on_action(cx.listener(|this, _: &LineUp, _, cx| this.scroll_by(-LINE, cx)))
-            .on_action(cx.listener(|this, _: &PageDown, _, cx| {
-                let page = this.page();
-                this.scroll_by(page, cx)
-            }))
-            .on_action(cx.listener(|this, _: &PageUp, _, cx| {
-                let page = this.page();
-                this.scroll_by(-page, cx)
-            }))
-            .on_action(cx.listener(|this, _: &Top, _, cx| this.scroll_by(-1e7, cx)))
-            .on_action(cx.listener(|this, _: &Bottom, _, cx| this.scroll_by(1e7, cx)))
-            .child(panel)
+        let max_h = (viewport.height - px(72.)).min(px(660.));
+        crate::sheet::modal_shell(
+            crate::sheet::ModalShell {
+                backdrop_id: "update-sheet".into(),
+                panel_id: "update-panel".into(),
+                key_context: KEY_CONTEXT,
+                focus: &self.focus,
+                width: style::r(if small { 480. } else { 640. }),
+                align: crate::sheet::ModalAlign::Center,
+                clip: true,
+                stop_panel_click: false,
+            },
+            window,
+            |panel| {
+                panel
+                    .max_h(max_h)
+                    // A click inside doesn't reach the scrim.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .children(body)
+                    .into_any_element()
+            },
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.later(cx)))
+        .on_action(cx.listener(|this, _: &Later, _, cx| this.later(cx)))
+        .on_action(cx.listener(|this, _: &RestartApp, _, cx| this.restart(cx)))
+        .on_action(cx.listener(|this, _: &LineDown, _, cx| this.scroll_by(LINE, cx)))
+        .on_action(cx.listener(|this, _: &LineUp, _, cx| this.scroll_by(-LINE, cx)))
+        .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+            let page = this.page();
+            this.scroll_by(page, cx)
+        }))
+        .on_action(cx.listener(|this, _: &PageUp, _, cx| {
+            let page = this.page();
+            this.scroll_by(-page, cx)
+        }))
+        .on_action(cx.listener(|this, _: &Top, _, cx| this.scroll_by(-1e7, cx)))
+        .on_action(cx.listener(|this, _: &Bottom, _, cx| this.scroll_by(1e7, cx)))
     }
 }
 

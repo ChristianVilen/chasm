@@ -23,7 +23,7 @@ use gpui::{
 use super::*;
 use crate::chat::attachments::images::{Held, local};
 use crate::chat::attachments::video;
-use crate::chat::viewer::{Stage, Zoom};
+use crate::image_stage::{PanZoomGesture, Stage, Zoom};
 
 /// How a file shows as a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,10 +53,6 @@ const CHECKER: Pixels = px(8.);
 
 /// The room a fitted image leaves at the pane's edges.
 const MARGIN: Pixels = px(16.);
-
-/// How far the pointer moves with the button down before the press is a
-/// drag rather than a click.
-const DRAG_SLOP: Pixels = px(3.);
 
 /// How the file at `path` shows as a picture, if it does.
 pub(super) fn kind(path: &Path) -> Option<Kind> {
@@ -249,14 +245,6 @@ fn load_revision(
     })
 }
 
-/// A pressed button on a magnified picture.
-#[derive(Clone, Copy)]
-struct Press {
-    at: Point<Pixels>,
-    pan: Point<Pixels>,
-    dragged: bool,
-}
-
 /// The file the viewer shows as a picture.
 pub(super) struct Picture {
     pub kind: Kind,
@@ -265,7 +253,7 @@ pub(super) struct Picture {
     zoom: Zoom,
     /// Where the picture was drawn at the last frame.
     area: Rc<Cell<Option<Bounds<Pixels>>>>,
-    press: Option<Press>,
+    press: Option<PanZoomGesture>,
 }
 
 impl Picture {
@@ -579,14 +567,10 @@ impl ChangesView {
     }
 
     fn press_picture(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((picture, _)) = self.image_stage(window) else {
+        let Some((picture, stage)) = self.image_stage(window) else {
             return;
         };
-        picture.press = Some(Press {
-            at,
-            pan: picture.zoom.pan,
-            dragged: false,
-        });
+        picture.press = Some(PanZoomGesture::press(at, &stage, &mut picture.zoom));
         cx.notify();
     }
 
@@ -602,17 +586,13 @@ impl ChangesView {
         let Some(press) = &mut picture.press else {
             return;
         };
-        if event.pressed_button != Some(MouseButton::Left) {
-            // Released where the pane didn't see it.
-            picture.press = None;
-            return cx.notify();
-        }
-        let moved = event.position - press.at;
-        press.dragged |= moved.x.abs().max(moved.y.abs()) > DRAG_SLOP;
-        if press.dragged && picture.zoom.level.is_some() {
-            picture.zoom.pan = press.pan + moved;
-            stage.settle(&mut picture.zoom);
-            cx.notify();
+        match press.drag(event, &stage, &mut picture.zoom, true) {
+            None => {
+                picture.press = None;
+                cx.notify();
+            }
+            Some(true) => cx.notify(),
+            Some(false) => {}
         }
     }
 
@@ -625,14 +605,8 @@ impl ChangesView {
         let Some(press) = picture.press.take() else {
             return;
         };
+        press.release(at, &stage, &mut picture.zoom, false);
         cx.notify();
-        if press.dragged {
-            return;
-        }
-        match picture.zoom.level {
-            Some(_) => picture.zoom = Zoom::default(),
-            None => stage.zoom_to(&mut picture.zoom, stage.detail(), at),
-        }
     }
 
     /// A scroll moves a magnified image, as it would a page.

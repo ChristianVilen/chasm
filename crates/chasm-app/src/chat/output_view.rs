@@ -70,16 +70,8 @@ const FIND_CONTEXT: &str = "ChatOutputFind";
 /// Binds the view's keys, its find bar's over the editor's own: call
 /// after [`chasm_editor::init`].
 pub fn init(cx: &mut App) {
-    let field = format!("{FIND_CONTEXT} > Editor");
-    for ctx in [CONTEXT, FIND_CONTEXT, field.as_str()] {
-        cx.bind_keys([KeyBinding::new("escape", CloseOutput, Some(ctx))]);
-    }
-    for ctx in [FIND_CONTEXT, field.as_str()] {
-        cx.bind_keys([
-            KeyBinding::new("enter", FindNext, Some(ctx)),
-            KeyBinding::new("shift-enter", FindPrevious, Some(ctx)),
-        ]);
-    }
+    cx.bind_keys([KeyBinding::new("escape", CloseOutput, Some(CONTEXT))]);
+    chasm_ui::find_bar::bind_keys(cx, FIND_CONTEXT, FindNext, FindPrevious, CloseOutput);
     let text = Some(TEXT_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("home", OutputTop, text),
@@ -128,14 +120,7 @@ struct Find {
 impl Find {
     /// The count to show, and whether it says nothing matches.
     fn count(&self) -> Option<(String, bool)> {
-        if self.query.is_empty() {
-            return None;
-        }
-        Some(match (self.current, self.hits.len()) {
-            (_, 0) => ("No matches".to_owned(), true),
-            (Some(i), n) => (format!("{}/{n}", i + 1), false),
-            (None, n) => (n.to_string(), false),
-        })
+        chasm_ui::find_bar::format_count(&self.query, self.current, self.hits.len())
     }
 }
 
@@ -915,40 +900,33 @@ impl ChatView {
             .child(body);
         let find_bar = view.find.as_ref().map(|find| {
             let focused = find.editor.focus_handle(cx).contains_focused(window, cx);
-            let bar = find::bar(focused)
-                .id("output-find-bar")
-                .key_context(FIND_CONTEXT)
-                .child(find::find_bar::field(find.editor.clone()))
-                .child(find::count(find.count()).debug_selector(|| "output-find-count".to_owned()))
-                .child(
-                    find::button("output-find-previous", find::Glyph::Up)
-                        .tooltip_beside(|_, cx| {
-                            crate::tooltip::command(
-                                "Previous match",
-                                crate::prefix::Cmd::FindPrev,
-                                cx,
-                            )
-                        })
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.step_output_find(false, cx)
-                        })),
-                )
-                .child(
-                    find::button("output-find-next", find::Glyph::Down)
-                        .tooltip_beside(|_, cx| {
-                            crate::tooltip::command("Next match", crate::prefix::Cmd::FindNext, cx)
-                        })
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.step_output_find(true, cx)
-                        })),
-                )
-                .child(
-                    find::button("output-find-close", find::Glyph::Close)
-                        .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.close_output(&CloseOutput, window, cx)
-                        })),
-                );
+            let bar = chasm_ui::find_bar::compose(chasm_ui::find_bar::FindBar {
+                id: "output-find-bar",
+                context: FIND_CONTEXT,
+                focused,
+                editor: find.editor.clone().into_any_element(),
+                count: find.count().map(|(label, none)| (label.into(), none)),
+                count_selector: Some("output-find-count"),
+                toggles: Vec::new(),
+                previous_id: "output-find-previous",
+                previous_tooltip: Box::new(|_, cx| {
+                    crate::tooltip::command("Previous match", crate::prefix::Cmd::FindPrev, cx)
+                }),
+                on_previous: Box::new(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.step_output_find(false, cx)),
+                ),
+                next_id: "output-find-next",
+                next_tooltip: Box::new(|_, cx| {
+                    crate::tooltip::command("Next match", crate::prefix::Cmd::FindNext, cx)
+                }),
+                on_next: Box::new(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.step_output_find(true, cx)),
+                ),
+                close_id: "output-find-close",
+                on_close: Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_output(&CloseOutput, window, cx)
+                })),
+            });
             div()
                 .absolute()
                 .top(style::space::S8)

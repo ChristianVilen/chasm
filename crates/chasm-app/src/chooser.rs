@@ -1947,7 +1947,6 @@ impl Render for Chooser {
         // Nor while what the query offers to make is being checked.
         let query = self.query.read(cx).text();
         let checking = (self.picker.as_ref()).is_some_and(|p| !p.checked(query));
-        let typed = !self.query.read(cx).text().is_empty();
         let rows: Vec<_> = self
             .shown
             .iter()
@@ -1974,100 +1973,47 @@ impl Render for Chooser {
                 };
                 key_hint(&[SharedString::from(key)], what)
             });
-        div()
-            .id("chooser-backdrop")
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &Confirm, _, cx| {
-                this.choose(this.selected, false, Some("enter"), cx)
-            }))
-            .on_action(cx.listener(|this, _: &ConfirmOther, _, cx| {
-                this.choose(this.selected, true, Some("enter"), cx)
-            }))
-            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(Some("escape"), cx)))
-            .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleProfiles, _, cx| this.toggle_profiles(cx)))
-            .when(settling, |d| d.opacity(0.))
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(window.viewport_size().height * 0.13)
-            .bg(style::modal_scrim())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.dismiss(None, cx)),
+        self.query
+            .update(cx, |e, _| e.sync_placeholder(placeholder));
+        let glyph = if self.mode == Mode::Windows {
+            Icon::Search
+        } else {
+            Icon::Repo
+        };
+        let trailing = self.scopes.as_ref().map(|scopes| {
+            let this = cx.entity().downgrade();
+            crate::switcher::all_profiles_toggle(
+                "chooser-all-profiles",
+                scopes.everywhere,
+                move |window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        let query = this.query.read(cx).focus_handle(cx);
+                        window.focus(&query, cx);
+                        this.toggle_profiles(cx);
+                    });
+                },
             )
-            .child(
-                div()
-                    .id("chooser")
-                    .w(style::r(760.))
-                    .max_w(window.viewport_size().width - px(48.))
-                    .flex()
-                    .flex_col()
-                    .rounded(style::radius::R12)
-                    .border_1()
-                    .border_color(style::edge())
-                    .bg(style::panel())
-                    .shadow(crate::style::modal_shadow())
-                    .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(style::r(48.))
-                            .px(style::r(16.))
-                            .flex()
-                            .items_center()
-                            .gap(style::r(10.))
-                            .child(
-                                icon(
-                                    if self.mode == Mode::Windows {
-                                        Icon::Search
-                                    } else {
-                                        Icon::Repo
-                                    },
-                                    style::icon::I14,
-                                )
-                                .text_color(style::faint()),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(self.query.clone())
-                                    .when(!typed, |d| {
-                                        d.child(
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .left_0()
-                                                .ty(style::ty::TITLE)
-                                                .text_color(style::faint())
-                                                .child(placeholder),
-                                        )
-                                    }),
-                            )
-                            .children(self.scopes.as_ref().map(|scopes| {
-                                let this = cx.entity().downgrade();
-                                crate::switcher::all_profiles_toggle(
-                                    "chooser-all-profiles",
-                                    scopes.everywhere,
-                                    move |window, cx| {
-                                        let _ = this.update(cx, |this, cx| {
-                                            let query = this.query.read(cx).focus_handle(cx);
-                                            window.focus(&query, cx);
-                                            this.toggle_profiles(cx);
-                                        });
-                                    },
-                                )
-                            })),
-                    )
+            .into_any_element()
+        });
+        crate::sheet::modal_shell(
+            crate::sheet::ModalShell {
+                backdrop_id: "chooser-backdrop".into(),
+                panel_id: "chooser".into(),
+                key_context: KEY_CONTEXT,
+                focus: &self.focus,
+                width: style::r(760.),
+                align: crate::sheet::ModalAlign::Top(0.13),
+                clip: true,
+                stop_panel_click: true,
+            },
+            window,
+            |panel| {
+                panel
+                    .child(crate::sheet::picker_header(
+                        glyph,
+                        self.query.clone().into_any_element(),
+                        trailing,
+                    ))
                     .children(unmade.map(|e| {
                         div()
                             .debug_selector(|| "chooser-unmade".to_owned())
@@ -2143,8 +2089,26 @@ impl Render for Chooser {
                             .children(profiles_hint)
                             .child(div().flex_1())
                             .child(key_hint(&["esc"], "close")),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            },
+        )
+        .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+        .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+        .on_action(cx.listener(|this, _: &Confirm, _, cx| {
+            this.choose(this.selected, false, Some("enter"), cx)
+        }))
+        .on_action(cx.listener(|this, _: &ConfirmOther, _, cx| {
+            this.choose(this.selected, true, Some("enter"), cx)
+        }))
+        .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(Some("escape"), cx)))
+        .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
+        .on_action(cx.listener(|this, _: &ToggleProfiles, _, cx| this.toggle_profiles(cx)))
+        .when(settling, |d| d.opacity(0.))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.dismiss(None, cx)),
+        )
     }
 }
 

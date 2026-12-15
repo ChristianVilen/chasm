@@ -12,6 +12,132 @@ mod import_image;
 mod png_rows;
 pub(crate) mod video;
 
+/// A local media preview read off the main thread for a chat row.
+pub(super) trait MediaRead: Clone + 'static {
+    const KEY: &'static str;
+    const BUDGET: Option<usize> = None;
+
+    fn spawn(path: PathBuf, cx: &App) -> gpui::Task<Option<Self>>;
+    fn decoded_bytes(&self) -> usize {
+        0
+    }
+    fn drop_images(self, cx: &mut App);
+}
+
+struct MediaSlot<T>(Option<T>);
+
+struct MediaJob {
+    path: PathBuf,
+    chat: gpui::WeakEntity<crate::chat::ChatView>,
+    ix: usize,
+}
+
+/// Bounded concurrent read queue for local media previews in chat rows.
+pub(super) struct MediaReadQueue<T: MediaRead> {
+    queue: VecDeque<(gpui::WeakEntity<MediaSlot<T>>, MediaJob)>,
+    active: usize,
+    bytes: usize,
+}
+
+impl<T: MediaRead> Default for MediaReadQueue<T> {
+    fn default() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            active: 0,
+            bytes: 0,
+        }
+    }
+}
+
+impl<T: MediaRead> Global for MediaReadQueue<T> {}
+
+impl<T: MediaRead> MediaReadQueue<T> {
+    pub(super) fn decoded_bytes(cx: &App) -> usize {
+        cx.try_global::<Self>().map_or(0, |r| r.bytes)
+    }
+
+    pub(super) fn load(
+        path: PathBuf,
+        chat: gpui::WeakEntity<crate::chat::ChatView>,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (u64, Option<T>) {
+        let version = chat
+            .read_with(cx, |chat, _| {
+                chat.rows
+                    .get(ix)
+                    .map(|row| crate::chat::model::rehash(row.ver, &row.key))
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let id = crate::chat::model::rehash(version, &path);
+        let state = window.use_keyed_state((T::KEY, id as usize), cx, |_, cx| {
+            cx.on_release(|state: &mut MediaSlot<T>, cx| {
+                if let Some(value) = state.0.take() {
+                    if T::BUDGET.is_some() {
+                        cx.default_global::<Self>().bytes -= value.decoded_bytes();
+                    }
+                    value.drop_images(cx);
+                }
+            })
+            .detach();
+            let state = cx.weak_entity();
+            let reads = cx.default_global::<Self>();
+            if reads.queue.len() < 1024 {
+                reads.queue.push_back((state, MediaJob { path, chat, ix }));
+                Self::start(cx);
+            }
+            MediaSlot(None)
+        });
+        (id, state.read(cx).0.clone())
+    }
+
+    fn start(cx: &mut App) {
+        let reads = cx.default_global::<Self>();
+        if reads.active >= 2 {
+            return;
+        }
+        while let Some((state, job)) = reads.queue.pop_front() {
+            if state.upgrade().is_none() {
+                continue;
+            }
+            reads.active += 1;
+            let MediaJob { path, chat, ix } = job;
+            let task = T::spawn(path, cx);
+            cx.spawn(async move |cx| {
+                let value = task.await;
+                cx.update(|cx| {
+                    cx.default_global::<Self>().active -= 1;
+                    if let Some(value) = value {
+                        let _ = state.update(cx, |state, cx| {
+                            if let Some(budget) = T::BUDGET {
+                                let bytes = value.decoded_bytes();
+                                let reads = cx.default_global::<Self>();
+                                if reads.bytes + bytes > budget {
+                                    return;
+                                }
+                                reads.bytes += bytes;
+                            }
+                            state.0 = Some(value);
+                            let _ = chat.update(cx, |chat, cx| {
+                                if ix < chat.rows.len() {
+                                    chat.list.remeasure_items(ix..ix + 1);
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    }
+                    Self::start(cx);
+                });
+            })
+            .detach();
+            break;
+        }
+    }
+}
+
 use std::collections::{HashMap, VecDeque};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};

@@ -297,6 +297,88 @@ fn button_face(
         .child(label.into())
 }
 
+/// Vertical placement of a modal panel within its backdrop.
+#[derive(Clone, Copy)]
+pub(crate) enum ModalAlign {
+    /// Near the top of the viewport, offset by a fraction of viewport height.
+    Top(f32),
+    /// Centered vertically in the viewport.
+    Center,
+}
+
+/// Configuration for [`modal_shell`]: backdrop + panel chrome shared by
+/// sheets, dialogs, and searchable pickers.
+pub(crate) struct ModalShell<'a> {
+    pub backdrop_id: gpui::ElementId,
+    pub panel_id: gpui::ElementId,
+    pub key_context: &'static str,
+    pub focus: &'a FocusHandle,
+    pub width: gpui::Rems,
+    pub align: ModalAlign,
+    pub clip: bool,
+    pub stop_panel_click: bool,
+}
+
+/// The scrim and modal panel frame shared by sheets and pickers.
+pub(crate) fn modal_shell(
+    spec: ModalShell<'_>,
+    window: &Window,
+    build_panel: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::AnyElement,
+) -> gpui::Stateful<gpui::Div> {
+    let viewport = window.viewport_size();
+    let mut panel = div()
+        .id(spec.panel_id)
+        .w(spec.width)
+        .max_w(viewport.width - px(48.))
+        .flex()
+        .flex_col()
+        .rounded(style::radius::R12)
+        .border_1()
+        .border_color(style::edge())
+        .bg(style::panel())
+        .shadow(modal_shadow());
+    if spec.clip {
+        panel = panel.overflow_hidden();
+    }
+    if spec.stop_panel_click {
+        panel = panel.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    }
+    let backdrop = div()
+        .id(spec.backdrop_id)
+        .key_context(spec.key_context)
+        .track_focus(spec.focus)
+        .occlude()
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_center()
+        .bg(style::modal_scrim());
+    let backdrop = match spec.align {
+        ModalAlign::Top(frac) => backdrop.items_start().pt(viewport.height * frac),
+        ModalAlign::Center => backdrop.items_center(),
+    };
+    backdrop.child(build_panel(panel))
+}
+
+/// The 48px search-input header row shared by searchable pickers
+/// (`SearchPalette`, `Palette`, `Chooser`).
+pub(crate) fn picker_header(
+    glyph: crate::icons::Icon,
+    editor: gpui::AnyElement,
+    trailing: Option<gpui::AnyElement>,
+) -> gpui::Div {
+    div()
+        .flex_none()
+        .h(style::r(48.))
+        .px(style::r(16.))
+        .flex()
+        .items_center()
+        .gap(style::r(10.))
+        .child(crate::icons::icon(glyph, style::icon::I14).text_color(style::faint()))
+        .child(div().flex_1().min_w_0().child(editor))
+        .children(trailing)
+}
+
 /// The scrim and centered panel of a sheet.
 pub(crate) fn sheet(
     key_context: &'static str,
@@ -304,40 +386,33 @@ pub(crate) fn sheet(
     window: &Window,
     content: impl IntoElement,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id("remove-backdrop")
-        .key_context(key_context)
-        .track_focus(focus)
-        .occlude()
-        .absolute()
-        .inset_0()
-        .flex()
-        .justify_center()
-        .items_start()
-        .pt(window.viewport_size().height * 0.13)
-        .bg(style::modal_scrim())
-        .child(
+    let max_h = window.viewport_size().height * 0.8;
+    modal_shell(
+        ModalShell {
+            backdrop_id: SharedString::from(format!("{key_context}-backdrop")).into(),
+            panel_id: SharedString::from(format!("{key_context}-panel")).into(),
+            key_context,
+            focus,
+            width: style::r(520.),
+            align: ModalAlign::Top(0.13),
+            clip: false,
+            stop_panel_click: false,
+        },
+        window,
+        |panel| {
             chasm_ui::scroll_edges::shaded(
-                div()
-                    .id("remove-panel")
-                    .w(style::r(520.))
-                    .max_w(window.viewport_size().width - px(48.))
-                    .max_h(window.viewport_size().height * 0.8)
+                panel
+                    .max_h(max_h)
                     .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
                     .gap(style::r(12.))
                     .px(style::r(18.))
                     .py(style::r(16.))
-                    .rounded(style::radius::R12)
-                    .border_1()
-                    .border_color(style::edge())
-                    .bg(style::panel())
-                    .shadow(modal_shadow())
                     .child(content),
             )
-            .rounded(style::radius::R12),
-        )
+            .rounded(style::radius::R12)
+            .into_any_element()
+        },
+    )
 }
 
 pub(crate) fn title(prefix: &str, name: &str) -> gpui::Div {

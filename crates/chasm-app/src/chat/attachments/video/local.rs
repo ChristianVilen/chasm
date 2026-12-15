@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use chasm_markup_view::{Preview as Shown, RenderPreview};
-use gpui::{App, Global, ObjectFit, RenderImage, SharedString, Window, div, img, prelude::*};
+use gpui::{App, ObjectFit, RenderImage, SharedString, Window, div, img, prelude::*};
 
-use super::super::{thumbnail_size, video_card};
-use crate::chat::{ChatView, model};
+use super::super::{MediaRead, MediaReadQueue, thumbnail_size, video_card};
+use crate::chat::ChatView;
 use crate::style;
 
 /// How many videos' cards are kept once read.
@@ -71,33 +71,8 @@ struct Read {
 }
 
 fn render(read: Read, label: SharedString, window: &mut Window, cx: &mut App) -> Option<Shown> {
-    let version = read
-        .chat
-        .read_with(cx, |chat, _| {
-            chat.rows
-                .get(read.ix)
-                .map(|row| model::rehash(row.ver, &row.key))
-        })
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let id = model::rehash(version, &read.path);
-    let state = window.use_keyed_state(("markdown-video", id as usize), cx, |_, cx| {
-        cx.on_release(|state: &mut State, cx| {
-            if let Some(still) = state.0.take().and_then(|card| card.still) {
-                cx.drop_image(still, None);
-            }
-        })
-        .detach();
-        let state = cx.weak_entity();
-        let reads = cx.default_global::<Reads>();
-        if reads.queue.len() < 1024 {
-            reads.queue.push_back((state, read));
-            start(cx);
-        }
-        State(None)
-    });
-    let card = state.read(cx).0.clone()?;
+    let (_, card) = MediaReadQueue::<Card>::load(read.path, read.chat, read.ix, window, cx);
+    let card = card?;
     let still = card.still.as_ref().map(|still| {
         let size = still.size(0);
         let (w, h) = thumbnail_size(size.width.0 as u32, size.height.0 as u32);
@@ -124,47 +99,17 @@ fn render(read: Read, label: SharedString, window: &mut Window, cx: &mut App) ->
     })
 }
 
-// The row owns its card while it is on screen. A new reply or a return
-// to the row looks at the file again.
-struct State(Option<Card>);
+impl MediaRead for Card {
+    const KEY: &'static str = "markdown-video";
 
-#[derive(Default)]
-struct Reads {
-    queue: VecDeque<(gpui::WeakEntity<State>, Read)>,
-    active: usize,
-}
-impl Global for Reads {}
-
-fn start(cx: &mut App) {
-    let reads = cx.default_global::<Reads>();
-    if reads.active >= 2 {
-        return;
+    fn spawn(path: PathBuf, cx: &App) -> gpui::Task<Option<Self>> {
+        cx.background_spawn(async move { read_card(&path) })
     }
-    while let Some((state, read)) = reads.queue.pop_front() {
-        if state.upgrade().is_none() {
-            continue;
+
+    fn drop_images(self, cx: &mut App) {
+        if let Some(still) = self.still {
+            cx.drop_image(still, None);
         }
-        reads.active += 1;
-        let Read { path, chat, ix } = read;
-        let task = cx.background_spawn(async move { read_card(&path) });
-        cx.spawn(async move |cx| {
-            let card = task.await;
-            cx.update(|cx| {
-                cx.default_global::<Reads>().active -= 1;
-                if let Some(card) = card {
-                    let _ = state.update(cx, |state, _| state.0 = Some(card));
-                    let _ = chat.update(cx, |chat, cx| {
-                        if ix < chat.rows.len() {
-                            chat.list.remeasure_items(ix..ix + 1);
-                            cx.notify();
-                        }
-                    });
-                }
-                start(cx);
-            });
-        })
-        .detach();
-        break;
     }
 }
 

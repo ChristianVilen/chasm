@@ -13,7 +13,7 @@
 //! then closes the bar.
 
 use chasm_editor::{Editor, EditorEvent};
-use chasm_ui::find_bar::{self, Glyph};
+use chasm_ui::find_bar;
 use chasm_ui::selectable::{FoundRanges, Key, Pos};
 use gpui::Subscription;
 
@@ -46,14 +46,7 @@ const TICKS: usize = 300;
 /// Binds the find bar's keys, over the editor's own: call after
 /// [`chasm_editor::init`].
 pub(super) fn init(cx: &mut App) {
-    let field = format!("{FIND_CONTEXT} > Editor");
-    for ctx in [Some(FIND_CONTEXT), Some(field.as_str())] {
-        cx.bind_keys([
-            KeyBinding::new("enter", FindNext, ctx),
-            KeyBinding::new("shift-enter", FindPrevious, ctx),
-            KeyBinding::new("escape", CloseFind, ctx),
-        ]);
-    }
+    find_bar::bind_keys(cx, FIND_CONTEXT, FindNext, FindPrevious, CloseFind);
 }
 
 /// One match: its row and where it is in the row's text.
@@ -103,11 +96,7 @@ impl Bar {
                 (line, None) => (format!("line {line}"), false),
             });
         }
-        Some(match (self.current, self.hits.len()) {
-            (_, 0) => ("No matches".to_owned(), true),
-            (Some(i), n) => (format!("{}/{n}", i + 1), false),
-            (None, n) => (n.to_string(), false),
-        })
+        find_bar::format_count(&self.query, self.current, self.hits.len())
     }
 }
 
@@ -466,50 +455,40 @@ impl ChangesView {
     ) -> AnyElement {
         let bar = self.find.as_ref().map(|find| {
             let focused = find.editor.focus_handle(cx).contains_focused(window, cx);
-            find_bar::bar(focused)
-                .id("changes-find")
-                .key_context(FIND_CONTEXT)
-                .on_action(
-                    cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx)),
-                )
-                .on_action(cx.listener(|this, _: &FindNext, window, cx| {
-                    // A line's number is gone to already.
-                    let line =
-                        (this.find.as_ref()).is_some_and(|f| Bar::asks_line(&f.query).is_some());
-                    match line {
-                        true => this.close_find(window, cx),
-                        false => this.step_find(true, cx),
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.step_find(false, cx)))
-                .absolute()
-                .top(style::space::S8)
-                .right(style::r(18.))
-                .child(find_bar::field(find.editor.clone()))
-                .child(find_bar::count(find.count()).debug_selector(|| "changes-find-count".into()))
-                .child(
-                    find_bar::button("changes-find-previous", Glyph::Up)
-                        .tooltip_beside(|_, cx| {
-                            crate::tooltip::command(
-                                "Previous match",
-                                crate::prefix::Cmd::FindPrev,
-                                cx,
-                            )
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
-                )
-                .child(
-                    find_bar::button("changes-find-next", Glyph::Down)
-                        .tooltip_beside(|_, cx| {
-                            crate::tooltip::command("Next match", crate::prefix::Cmd::FindNext, cx)
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
-                )
-                .child(
-                    find_bar::button("changes-find-close", Glyph::Close)
-                        .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
-                )
+            find_bar::compose(find_bar::FindBar {
+                id: "changes-find",
+                context: FIND_CONTEXT,
+                focused,
+                editor: find.editor.clone().into_any_element(),
+                count: find.count().map(|(label, none)| (label.into(), none)),
+                count_selector: Some("changes-find-count"),
+                toggles: Vec::new(),
+                previous_id: "changes-find-previous",
+                previous_tooltip: Box::new(|_, cx| {
+                    crate::tooltip::command("Previous match", crate::prefix::Cmd::FindPrev, cx)
+                }),
+                on_previous: Box::new(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
+                next_id: "changes-find-next",
+                next_tooltip: Box::new(|_, cx| {
+                    crate::tooltip::command("Next match", crate::prefix::Cmd::FindNext, cx)
+                }),
+                on_next: Box::new(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
+                close_id: "changes-find-close",
+                on_close: Box::new(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+            })
+            .on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, window, cx| {
+                // A line's number is gone to already.
+                let line = (this.find.as_ref()).is_some_and(|f| Bar::asks_line(&f.query).is_some());
+                match line {
+                    true => this.close_find(window, cx),
+                    false => this.step_find(true, cx),
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.step_find(false, cx)))
+            .absolute()
+            .top(style::space::S8)
+            .right(style::r(18.))
         });
         let ticks = (self.find.as_ref())
             .filter(|find| !find.ticks.is_empty())

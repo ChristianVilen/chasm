@@ -13,13 +13,12 @@ use std::time::Duration;
 
 use chasm_client::terminal::{FindMatch, FindQuery, Found, MAX_FIND_QUERY, SendError, Viewer};
 use chasm_editor::{Editor, EditorEvent};
-use chasm_ui::find_bar::{self, Glyph};
+use chasm_ui::find_bar;
 use chasm_ui::tip::Beside as _;
 use chasm_ui::tokens::{r, space};
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, actions,
+    KeyBinding, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions,
 };
 
 use crate::pane::TerminalPane;
@@ -50,12 +49,10 @@ pub const FIND_CONTEXT: &str = "TerminalFind";
 /// the bar and stepping through matches from outside it is left to the
 /// embedder to bind: [`Find`], [`FindOlder`] and [`FindNewer`].
 pub(crate) fn bind_keys(cx: &mut App) {
+    find_bar::bind_keys(cx, FIND_CONTEXT, FindOlder, FindNewer, CloseFind);
     let field = format!("{FIND_CONTEXT} > Editor");
     for ctx in [Some(FIND_CONTEXT), Some(field.as_str())] {
         cx.bind_keys([
-            KeyBinding::new("enter", FindOlder, ctx),
-            KeyBinding::new("shift-enter", FindNewer, ctx),
-            KeyBinding::new("escape", CloseFind, ctx),
             KeyBinding::new(REGEX, ToggleRegex, ctx),
             KeyBinding::new(CASE, ToggleCase, ctx),
         ]);
@@ -536,73 +533,69 @@ impl TerminalPane {
         let count = bar.count(cx);
         let focused = bar.editor.focus_handle(cx).contains_focused(window, cx);
         Some(
-            find_bar::bar(focused)
-                .id("terminal-find")
-                .key_context(FIND_CONTEXT)
-                .on_action(cx.listener(Self::open_find))
-                .on_action(cx.listener(Self::close_find))
-                .on_action(cx.listener(Self::find_older))
-                .on_action(cx.listener(Self::find_newer))
-                .on_action(cx.listener(Self::toggle_regex))
-                .on_action(cx.listener(Self::toggle_case))
-                .absolute()
-                .top(space::S8)
-                .right(r(18.))
-                .child(find_bar::field(bar.editor.clone()))
-                .child(find_bar::count(count))
-                .child(
+            find_bar::compose(find_bar::FindBar {
+                id: "terminal-find",
+                context: FIND_CONTEXT,
+                focused,
+                editor: bar.editor.clone().into_any_element(),
+                count,
+                count_selector: None,
+                toggles: vec![
                     tipped(
                         find_bar::toggle("find-case", "Aa", bar.case_sensitive),
                         Tip::Fixed("Match case", CASE),
                     )
-                    .on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| {
-                            this.toggle_case(&ToggleCase, window, cx)
-                        },
-                    )),
-                )
-                .child(
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.toggle_case(&ToggleCase, window, cx)
+                    }))
+                    .into_any_element(),
                     tipped(
                         find_bar::toggle("find-regex", ".*", bar.regex),
                         Tip::Fixed("Regular expression", REGEX),
                     )
-                    .on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| {
-                            this.toggle_regex(&ToggleRegex, window, cx)
-                        },
-                    )),
-                )
-                .child(
-                    tipped(find_bar::button("find-older", Glyph::Up), Tip::Older)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(true, cx))),
-                )
-                .child(
-                    tipped(find_bar::button("find-newer", Glyph::Down), Tip::Newer)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(false, cx))),
-                )
-                .child(
-                    tipped(
-                        find_bar::button("find-close", Glyph::Close),
-                        Tip::Fixed("Close", "esc"),
-                    )
-                    .on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| this.close_find(&CloseFind, window, cx),
-                    )),
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.toggle_regex(&ToggleRegex, window, cx)
+                    }))
+                    .into_any_element(),
+                ],
+                previous_id: "find-older",
+                previous_tooltip: Box::new(|_, cx| tip_view(Tip::Older, cx)),
+                on_previous: Box::new(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.step(true, cx)),
                 ),
+                next_id: "find-newer",
+                next_tooltip: Box::new(|_, cx| tip_view(Tip::Newer, cx)),
+                on_next: Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.step(false, cx))),
+                close_id: "find-close",
+                on_close: Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_find(&CloseFind, window, cx)
+                })),
+            })
+            .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::close_find))
+            .on_action(cx.listener(Self::find_older))
+            .on_action(cx.listener(Self::find_newer))
+            .on_action(cx.listener(Self::toggle_regex))
+            .on_action(cx.listener(Self::toggle_case))
+            .absolute()
+            .top(space::S8)
+            .right(r(18.)),
         )
     }
 }
 
+fn tip_view(tip: Tip, cx: &mut App) -> gpui::AnyView {
+    let (label, key) = match tip {
+        Tip::Fixed(label, key) => (label, Some(chasm_config::display_key(key))),
+        Tip::Older => ("Older match", FindKeys::of(cx).older),
+        Tip::Newer => ("Newer match", FindKeys::of(cx).newer),
+    };
+    chasm_ui::tip::labelled(label, key, cx)
+}
+
 /// `button` of the find bar with the tooltip `tip` describes.
 fn tipped(button: gpui::Stateful<gpui::Div>, tip: Tip) -> gpui::Stateful<gpui::Div> {
-    button.tooltip_beside(move |_, cx| {
-        let (label, key) = match tip {
-            Tip::Fixed(label, key) => (label, Some(chasm_config::display_key(key))),
-            Tip::Older => ("Older match", FindKeys::of(cx).older),
-            Tip::Newer => ("Newer match", FindKeys::of(cx).newer),
-        };
-        chasm_ui::tip::labelled(label, key, cx)
-    })
+    button.tooltip_beside(move |_, cx| tip_view(tip, cx))
 }
 
 /// What a find bar button's tooltip says, and the key it names.

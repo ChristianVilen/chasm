@@ -19,7 +19,7 @@ use gpui::{
 use crate::chooser::{self, Confirm, Dismiss, Next, Previous, key_hint, query_style};
 use crate::harness;
 use crate::history_hit;
-use crate::icons::{Icon, icon};
+use crate::icons::Icon;
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
@@ -477,93 +477,52 @@ impl Render for SearchPalette {
             (false, false) => Some("Recent sessions"),
         };
         let max_h = window.viewport_size().height * 0.6;
-        div()
-            .id("search-backdrop")
-            .key_context(chooser::KEY_CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm("enter", cx)))
-            .on_action(
-                cx.listener(|_, _: &Dismiss, _, cx| {
-                    cx.emit(SearchEvent::Dismissed(Some("escape")))
-                }),
+        let placeholder = self.placeholder();
+        self.query
+            .update(cx, |e, _| e.sync_placeholder(placeholder));
+        let query_field = div()
+            .relative()
+            .child(self.query.clone())
+            .when(query_ready, |d| {
+                d.children(crate::dev_control::maybe_target(|| "search-query"))
+            })
+            .into_any_element();
+        let trailing = self.profile.is_some().then(|| {
+            let this = cx.entity().downgrade();
+            crate::switcher::all_profiles_toggle(
+                "search-all-profiles",
+                self.everywhere,
+                move |window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        let query = this.query.read(cx).focus_handle(cx);
+                        window.focus(&query, cx);
+                        this.everywhere = !this.everywhere;
+                        this.search(cx);
+                        cx.notify();
+                    });
+                },
             )
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(window.viewport_size().height * 0.11)
-            .bg(style::modal_scrim())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Dismissed(None))),
-            )
-            .child(
-                div()
-                    .id("search")
-                    .w(style::r(820.))
-                    .max_w(window.viewport_size().width - px(48.))
-                    .flex()
-                    .flex_col()
-                    .rounded(style::radius::R12)
-                    .border_1()
-                    .border_color(style::edge())
-                    .bg(style::panel())
-                    .shadow(crate::style::modal_shadow())
-                    .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(style::r(48.))
-                            .px(style::r(16.))
-                            .flex()
-                            .items_center()
-                            .gap(style::r(10.))
-                            .child(icon(Icon::Search, style::icon::I14).text_color(style::faint()))
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(self.query.clone())
-                                    .when(query_ready, |d| {
-                                        d.children(crate::dev_control::maybe_target(
-                                            || "search-query",
-                                        ))
-                                    })
-                                    .when(self.query.read(cx).text().is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .left_0()
-                                                .ty(style::ty::TITLE)
-                                                .text_color(style::faint())
-                                                .child(self.placeholder()),
-                                        )
-                                    }),
-                            )
-                            .children(self.profile.is_some().then(|| {
-                                let this = cx.entity().downgrade();
-                                crate::switcher::all_profiles_toggle(
-                                    "search-all-profiles",
-                                    self.everywhere,
-                                    move |window, cx| {
-                                        let _ = this.update(cx, |this, cx| {
-                                            let query = this.query.read(cx).focus_handle(cx);
-                                            window.focus(&query, cx);
-                                            this.everywhere = !this.everywhere;
-                                            this.search(cx);
-                                            cx.notify();
-                                        });
-                                    },
-                                )
-                            })),
-                    )
+            .into_any_element()
+        });
+        crate::sheet::modal_shell(
+            crate::sheet::ModalShell {
+                backdrop_id: "search-backdrop".into(),
+                panel_id: "search".into(),
+                key_context: chooser::KEY_CONTEXT,
+                focus: &self.focus,
+                width: style::r(820.),
+                align: crate::sheet::ModalAlign::Top(0.11),
+                clip: true,
+                stop_panel_click: true,
+            },
+            window,
+            |panel| {
+                panel
+                    .child(crate::sheet::picker_header(
+                        Icon::Search,
+                        query_field,
+                        trailing,
+                    ))
                     .child(
                         div()
                             .flex_none()
@@ -611,8 +570,20 @@ impl Render for SearchPalette {
                             .child(key_hint(&["↵"], "continue"))
                             .child(div().flex_1())
                             .child(key_hint(&["esc"], "close")),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            },
+        )
+        .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+        .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+        .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm("enter", cx)))
+        .on_action(
+            cx.listener(|_, _: &Dismiss, _, cx| cx.emit(SearchEvent::Dismissed(Some("escape")))),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Dismissed(None))),
+        )
     }
 }
 

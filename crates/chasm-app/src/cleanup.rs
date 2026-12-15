@@ -1586,33 +1586,23 @@ impl Render for Cleanup {
         let columns = self.column_heads();
         let body = self.list_body(cx);
         let buttons = self.action_buttons(cx);
-        div()
-            .id("cleanup-backdrop")
-            .key_context("CleanupSheet")
-            .track_focus(&self.focus)
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(viewport.height * 0.1)
-            .bg(style::modal_scrim())
-            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
-            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.remove(cx)))
-            .child(
-                div()
-                    .id("cleanup-panel")
-                    .w(style::r(960.))
-                    .max_w(viewport.width - px(48.))
-                    .max_h(viewport.height * 0.84)
-                    .flex()
-                    .flex_col()
-                    .rounded(style::radius::R12)
-                    .border_1()
-                    .border_color(style::edge())
-                    .bg(style::panel())
-                    .shadow(modal_shadow())
+        let max_h = viewport.height * 0.84;
+        let header = self.header(cx);
+        crate::sheet::modal_shell(
+            crate::sheet::ModalShell {
+                backdrop_id: "cleanup-backdrop".into(),
+                panel_id: "cleanup-panel".into(),
+                key_context: "CleanupSheet",
+                focus: &self.focus,
+                width: style::r(960.),
+                align: crate::sheet::ModalAlign::Top(0.1),
+                clip: false,
+                stop_panel_click: false,
+            },
+            window,
+            |panel| {
+                panel
+                    .max_h(max_h)
                     .child(
                         div()
                             .flex()
@@ -1622,7 +1612,7 @@ impl Render for Cleanup {
                             .pt(style::r(16.))
                             .pb(style::r(10.))
                             .child(title)
-                            .child(self.header(cx)),
+                            .child(header),
                     )
                     .child(columns)
                     .child(chasm_ui::scroll_edges::shaded(
@@ -1651,8 +1641,12 @@ impl Render for Cleanup {
                                     .child(SharedString::from(e))
                             }))
                             .child(buttons),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            },
+        )
+        .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+        .on_action(cx.listener(|this, _: &Confirm, _, cx| this.remove(cx)))
     }
 }
 
