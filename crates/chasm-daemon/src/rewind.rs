@@ -349,7 +349,12 @@ pub(crate) fn target(
         return Err(cannot("that prompt didn't start a turn"));
     }
     let cut_run = parse_run(&run).ok_or_else(|| internal(format!("bad run {run}")))?;
-    let cut_seq = accepted(shared, &id, cut_run, crate::outbox::req_id(&intent))
+    // The outbox retains the request ID even after clearing its payload.
+    // A pruned intent can still have a prompt with attachments.
+    let req_id = crate::outbox::get(&shared.db(), &intent)
+        .map_err(|e| internal(e.to_string()))?
+        .map_or_else(|| crate::outbox::req_id(&intent), |row| row.req_id);
+    let (cut_seq, payload) = accepted(shared, &id, cut_run, req_id)
         .map_err(internal)?
         .ok_or_else(|| cannot("the run has no record of the prompt's write"))?;
     let provider = live
@@ -364,7 +369,7 @@ pub(crate) fn target(
             &crate::harness::Prompt {
                 action: *prompt,
                 run: cut_run,
-                intent: &intent,
+                payload: &payload,
             },
         )
         .map_err(|reason| Rejection::CannotRewind { reason })?;
@@ -401,13 +406,13 @@ pub(crate) fn kept(
         .all(|r| (cut_run, cut_seq) < (r.cut_run, r.cut_seq) || cut_run > r.after_run))
 }
 
-/// The `obs_seq` of the `Accepted` record of write `req_id` to `run`.
+/// The sequence and bytes the shim accepted for this write.
 fn accepted(
     shared: &Shared,
     session: &str,
     run: RunSeq,
     req_id: u128,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<(u64, Vec<u8>)>, String> {
     use chasm_run::session_dir::InRecord;
     let mut found = None;
     let mut log = Default::default();
@@ -416,12 +421,15 @@ fn accepted(
         .source()
         .visit_in(session, run, &mut log, 0, &mut |record| {
             if let InRecord::Accepted {
-                req_id: r, obs_seq, ..
+                req_id: r,
+                obs_seq,
+                payload,
+                ..
             } = record
                 && r == req_id
                 && found.is_none()
             {
-                found = Some(obs_seq);
+                found = Some((obs_seq, payload));
             }
         })
         .map_err(|e| format!("cannot read in.log of run {run}: {e}"))?;

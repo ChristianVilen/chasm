@@ -2634,6 +2634,18 @@ fn a_rewind_forks_codex_s_thread_before_the_prompt_s_turn() {
         "{refused:?}"
     );
     fs::write(&file, kept).unwrap();
+    // The intent key alone needn't reproduce the IDs recorded by the
+    // shim and Codex. Keep the write and its response under a different key.
+    let mut db = live.env.db();
+    let tx = db.transaction().unwrap();
+    for sql in [
+        "UPDATE outbox SET intent_id = 'recorded' WHERE intent_id = \
+         (SELECT intent_id FROM prompts WHERE action_id = ?1)",
+        "UPDATE prompts SET intent_id = 'recorded' WHERE action_id = ?1",
+    ] {
+        assert_eq!(tx.execute(sql, [first.to_string()]).unwrap(), 1);
+    }
+    tx.commit().unwrap();
     let rewind = app.act(rewind_to_first());
     assert!(
         matches!(rewind, ActResult::Done { .. }),

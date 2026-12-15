@@ -573,8 +573,12 @@ impl HarnessDriver for Codex {
     ) -> Result<Option<String>, String> {
         let profile = crate::profile::of_session_now(shared, session)?;
         self.fork_check(shared, &profile, session, native, ForkAt::Whole)?;
-        let id = rpc_id(prompt.intent);
-        let (turn, joined) = turn_of(shared, session, prompt.run, &id)
+        let request: Value = serde_json::from_slice(prompt.payload)
+            .map_err(|e| format!("cannot read Codex prompt: {e}"))?;
+        let id = request["id"]
+            .as_str()
+            .ok_or("Codex prompt has no request ID")?;
+        let (turn, joined) = turn_of(shared, session, prompt.run, id)
             .map_err(|e| format!("cannot read run {}: {e}", prompt.run))?
             .ok_or("Codex didn't start a turn for that prompt")?;
         if joined {
@@ -696,8 +700,8 @@ fn turn_of(
     let mut found = None;
     let mut line = Vec::new();
     let mut take = |line: &[u8]| {
-        const PREFIX: &[u8] = b"\"chasm-";
-        if found.is_some() || !line.windows(PREFIX.len()).any(|w| w == PREFIX) {
+        const TURN: &[u8] = b"\"turn\"";
+        if found.is_some() || !line.windows(TURN.len()).any(|w| w == TURN) {
             return;
         }
         let Ok(msg) = serde_json::from_slice::<Value>(line) else {

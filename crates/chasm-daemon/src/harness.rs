@@ -405,8 +405,8 @@ pub(crate) struct Prompt<'a> {
     pub action: ActionId,
     /// The run it was written to.
     pub run: RunSeq,
-    /// The outbox intent that wrote it ([`rpc_id`] for a JSON-RPC agent).
-    pub intent: &'a str,
+    /// The bytes the shim accepted for the prompt.
+    pub payload: &'a [u8],
 }
 
 /// How a run starts.
