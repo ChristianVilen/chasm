@@ -29,6 +29,7 @@ pub use element::{TerminalElement, font_metrics};
 pub use find::{
     CloseFind, FIND_CONTEXT, Find, FindKeys, FindNewer, FindOlder, ToggleCase, ToggleRegex,
 };
+pub use chasm_shim_protocol::Rgb;
 pub use geometry::{CellGeometry, FontMetrics};
 pub use keyboard::{KEY_CONTEXT, PASTE_KEY, Paste, bind_keys, key_events};
 pub use pane::{START_GRACE, TerminalPane, TerminalPaneEvent, TerminalSettings};

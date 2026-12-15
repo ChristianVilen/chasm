@@ -25,7 +25,6 @@ chrono = { workspace = true, features = ["clock"] }
 futures-lite.workspace = true
 chasm-build = { path = "../chasm-build" }
 chasm-client = { path = "../chasm-client" }
-chasm-codex = { path = "../chasm-codex" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
 chasm-editor = { path = "../chasm-editor" }
@@ -33,7 +32,6 @@ chasm-markup-view = { path = "../chasm-markup-view" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
-chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 chasm-terminal-view = { path = "../chasm-terminal-view" }
 chasm-ui = { path = "../chasm-ui" }
 chasm-update = { path = "../chasm-update" }
@@ -79,6 +77,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["
 raw-window-handle.workspace = true
 
 [dev-dependencies]
+chasm-codex = { path = "../chasm-codex" }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 

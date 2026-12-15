@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
+shlex.workspace = true
 ulid.workspace = true
 
 [dev-dependencies]

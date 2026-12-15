@@ -389,7 +389,7 @@ impl MarkupStyle {
         };
         Self {
             background: c(0xffffffff, 0x0d1117ff),
-            font_family: editor::platform::ui_font(),
+            font_family: chasm_ui::tokens::font::ui_font(),
             mono_family: chasm_ui::tokens::font::code_mono(),
             mono_features: FontFeatures::default(),
             text_features: FontFeatures::default(),

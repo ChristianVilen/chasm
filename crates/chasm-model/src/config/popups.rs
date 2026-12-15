@@ -143,7 +143,7 @@ impl SizeSpec {
 }
 
 /// A size as the file writes it.
-pub(crate) fn show_size(size: &SizeSpec) -> String {
+pub fn show_size(size: &SizeSpec) -> String {
     match size {
         SizeSpec::Preset(name) => name.clone(),
         SizeSpec::Dims(dims) => show_dims(*dims),
@@ -151,7 +151,7 @@ pub(crate) fn show_size(size: &SizeSpec) -> String {
 }
 
 /// Dimensions as the file writes them: one value when both are the same.
-pub(crate) fn show_dims(dims: Dims) -> String {
+pub fn show_dims(dims: Dims) -> String {
     let dim = |d: Dim| match d {
         Dim::Percent(p) => format!("{p}%"),
         Dim::Cells(n) => n.to_string(),

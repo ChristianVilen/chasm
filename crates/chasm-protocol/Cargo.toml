@@ -6,7 +6,6 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-chasm-config = { path = "../chasm-config" }
 chasm-model = { path = "../chasm-model" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 serde = { workspace = true, features = ["derive"] }

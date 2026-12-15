@@ -62,8 +62,7 @@ use chasm_protocol::{
     ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, ProjectKind,
     Refusal, Rejection, Row, TerminalLifecycle, Topic, WorktreeRef,
 };
-use chasm_shim_protocol::Rgb;
-use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
+use chasm_terminal_view::{Rgb, TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EntityId, FocusHandle,
     Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton,

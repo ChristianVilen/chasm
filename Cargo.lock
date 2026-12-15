@@ -2162,7 +2162,6 @@ dependencies = [
  "chasm-model",
  "chasm-protocol",
  "chasm-run",
- "chasm-shim-protocol",
  "chasm-terminal-view",
  "chasm-ui",
  "chasm-update",
@@ -2261,9 +2260,7 @@ dependencies = [
  "humantime",
  "libc",
  "saphyr-parser",
- "serde",
  "serde_json",
- "shlex",
  "tempfile",
  "toml 0.8.23",
 ]
@@ -2375,7 +2372,6 @@ dependencies = [
 name = "chasm-markup-view"
 version = "0.1.0"
 dependencies = [
- "chasm-editor",
  "chasm-markup",
  "chasm-ui",
  "gpui",
@@ -2388,6 +2384,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "shlex",
  "ulid",
 ]
 
@@ -2405,7 +2402,6 @@ name = "chasm-protocol"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "chasm-config",
  "chasm-model",
  "chasm-shim-protocol",
  "proptest",

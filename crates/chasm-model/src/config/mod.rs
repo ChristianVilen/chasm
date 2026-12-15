@@ -1,0 +1,360 @@
+//! Pure serde config DTOs shared between `chasm-config` and `chasm-protocol`.
+
+pub mod editor;
+pub mod keys;
+pub mod popups;
+
+use serde::{Deserialize, Serialize};
+
+pub use editor::{Editor, Fill, Place, Template};
+pub use keys::{KeyBinding, Keys};
+pub use popups::{Dim, Dims, Dir, POPUP_SHELL_PRESET, Paste, Popup, SizeSpec};
+
+/// Default value of `ui.inactive_pane_opacity`.
+pub const DEFAULT_INACTIVE_PANE_OPACITY: f32 = 0.62;
+
+/// A personal command invoked from the palette or a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Script {
+    pub title: String,
+    pub command: String,
+}
+
+/// The values of `terminal.popup_scope`: which popup shell ⌃F p shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PopupScope {
+    /// `worktree`: each worktree has its own popup shell, started in it.
+    #[default]
+    Worktree,
+    /// `global`: one popup shell for the whole app (one per profile, with
+    /// that profile's accounts), started in the home directory and tied to
+    /// no worktree, so it stays the same across worktree and project
+    /// switches. The worktrees' own popup shells keep running, unshown,
+    /// until the scope is `worktree` again.
+    Global,
+}
+
+impl PopupScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Worktree => "worktree",
+            Self::Global => "global",
+        }
+    }
+}
+
+/// The values of `terminal.padding_color`, Ghostty's
+/// `window-padding-color`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PaddingColor {
+    /// `background`: the terminal's background, the program's own if it
+    /// set one (OSC 11).
+    Background,
+    /// `extend`: each edge's padding takes the background of the cells
+    /// beside it, so a full-screen program's colours reach the pane's
+    /// edges. The space above the first row or below the last takes
+    /// that row's background only when the whole row has one background
+    /// that isn't the terminal's and no powerline glyph, so prompts and
+    /// status lines don't spread into it; otherwise it takes the
+    /// terminal's background.
+    #[default]
+    Extend,
+    /// `extend-always`: like `extend`, without the exceptions.
+    ExtendAlways,
+}
+
+impl PaddingColor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Extend => "extend",
+            Self::ExtendAlways => "extend-always",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The font terminals are drawn in, which open terminals take up at once.
+/// Its family is also that of code blocks, inline code, diffs and tool
+/// output in chats; the app's own monospaced text, such as paths, branch
+/// names and key hints, keeps the built-in family. Its size and line
+/// height are the terminals' only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerminalFont {
+    /// `terminal.font_family`: a monospaced font family, or a list of them
+    /// tried in order, e.g. `[Iosevka, Menlo]`. The first installed one is
+    /// used and the others draw what it lacks. One that isn't installed is
+    /// left out with a warning, and the one used is a warning if it isn't
+    /// monospaced. With no installed choice, `load` tries Ghostty
+    /// then Alacritty for an installed monospaced family. Empty selects
+    /// the first installed of [`TerminalFont::DEFAULT_STACK`].
+    pub family: Vec<String>,
+    /// `terminal.font_size`: the size in points, from
+    /// [`TerminalFont::MIN_SIZE`] to [`TerminalFont::MAX_SIZE`]. Terminals
+    /// don't follow `ui.text_size`: ⌘= and ⌘- with a terminal focused
+    /// change their size from this, and ⌘0 goes back to it. Default 12.
+    pub size: f32,
+    /// `terminal.line_height`: the height of a line as a multiple of the
+    /// size, from [`TerminalFont::MIN_LINE_HEIGHT`] to
+    /// [`TerminalFont::MAX_LINE_HEIGHT`]; never less than the font's own.
+    /// Default 1.5.
+    pub line_height: f32,
+}
+
+// The sizes are checked to be finite numbers.
+impl Eq for TerminalFont {}
+
+impl TerminalFont {
+    /// The families tried, in order, without a configured or inherited family.
+    pub const DEFAULT_STACK: &[&str] = &["JetBrains Mono", "SF Mono", "Menlo"];
+    pub const DEFAULT_SIZE: f32 = 12.;
+    pub const MIN_SIZE: f32 = 6.;
+    pub const MAX_SIZE: f32 = 72.;
+    pub const DEFAULT_LINE_HEIGHT: f32 = 1.5;
+    pub const MIN_LINE_HEIGHT: f32 = 1.;
+    pub const MAX_LINE_HEIGHT: f32 = 3.;
+    pub const FAMILY_KEY: &str = "terminal.font_family";
+}
+
+impl Default for TerminalFont {
+    fn default() -> Self {
+        Self {
+            family: Vec::new(),
+            size: Self::DEFAULT_SIZE,
+            line_height: Self::DEFAULT_LINE_HEIGHT,
+        }
+    }
+}
+
+/// The values of `ui.usage_meters`. Either way a provider has one bar for
+/// each window it reports, the five-hour one before the weekly one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UsageMeters {
+    /// `columns`: upright bars side by side that fill from the bottom,
+    /// without a figure.
+    #[default]
+    Columns,
+    /// `stacked`: thin bars one over another, and one percentage: that of
+    /// the window furthest ahead of its pace, or of the fullest while
+    /// none is ahead.
+    Stacked,
+}
+
+impl UsageMeters {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Columns => "columns",
+            Self::Stacked => "stacked",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `notifications.sound`: macOS banner sounds, silent unless named.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationSounds {
+    pub needs_you: Option<NotificationSound>,
+    pub finished: Option<NotificationSound>,
+    pub shell: Option<NotificationSound>,
+}
+
+/// A built-in macOS sound name or a filename in the user's Library/Sounds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NotificationSound(String);
+
+impl NotificationSound {
+    pub const NAMES: &[&str] = &[
+        "Basso",
+        "Blow",
+        "Bottle",
+        "Frog",
+        "Funk",
+        "Glass",
+        "Hero",
+        "Morse",
+        "Ping",
+        "Pop",
+        "Purr",
+        "Sosumi",
+        "Submarine",
+        "Tink",
+    ];
+
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for NotificationSound {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let file = text.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty()
+                && !stem.starts_with('.')
+                && !stem.contains(['/', '\\', ':'])
+                && !stem.chars().any(char::is_control)
+                && matches!(ext, "wav" | "aiff" | "caf")
+        });
+        if Self::NAMES.contains(&text) || file {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(format!(
+                "unknown macOS sound {text:?}, expected a .wav, .aiff or .caf filename or one of {}",
+                Self::NAMES.join(", ")
+            ))
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for NotificationSound {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// The values of `sidebar.outside_processes`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OutsideProcesses {
+    /// `all`: every one.
+    All,
+    /// `none`: none.
+    #[default]
+    None,
+}
+
+impl OutsideProcesses {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::None => "none",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A problem with the file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    /// From 1; `None` when the problem is the whole file's.
+    pub line: Option<u32>,
+    /// The key's dotted path, e.g. `retention.keep`.
+    pub key: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Severity {
+    /// The file, or the key, isn't applied.
+    Error,
+    /// Applied, but likely not as meant: an unknown key, a font that
+    /// isn't installed.
+    Warning,
+}
+
+impl Diagnostic {
+    pub fn warning(line: u32, key: &str, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Warning,
+            line: Some(line),
+            key: Some(key.to_owned()),
+            message: message.into(),
+        }
+    }
+
+    pub fn error(line: Option<u32>, key: Option<String>, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Error,
+            line,
+            key,
+            message: message.into(),
+        }
+    }
+
+    /// `file:line: key: message`, warnings marked as such.
+    pub fn render(&self, file: &str) -> String {
+        let mut out = file.to_owned();
+        if let Some(line) = self.line {
+            out.push_str(&format!(":{line}"));
+        }
+        out.push_str(": ");
+        if self.severity == Severity::Warning {
+            out.push_str("warning: ");
+        }
+        if let Some(key) = &self.key {
+            out.push_str(key);
+            out.push_str(": ");
+        }
+        out.push_str(&self.message);
+        out
+    }
+}
+
+/// Where a key's effective value comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Source {
+    Default,
+    Ghostty,
+    Alacritty,
+    /// The file's top level.
+    File,
+    /// The running channel's entry under `channels`.
+    Channel,
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Source::Default => "default",
+            Source::Ghostty => "ghostty",
+            Source::Alacritty => "alacritty",
+            Source::File => "file",
+            Source::Channel => "channel",
+        })
+    }
+}
+
+/// Why chasmd can't write a setting into the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Lock {
+    /// The running channel's entry sets it, so the top-level key wouldn't
+    /// apply.
+    Channel,
+    /// The file writes it, or its section, in a form `with_setting`
+    /// doesn't edit.
+    Form,
+}
+
+/// A setting as the app's settings page shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Setting {
+    pub key: String,
+    /// The value in force as the file would spell it, or what the default
+    /// is in words when `unset`.
+    pub value: String,
+    /// The key has no value of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unset: bool,
+    pub source: Source,
+    /// The line that sets a fixed key, where the file does; for an entry
+    /// of a section keyed by the user's own names, its top-level
+    /// section's line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// Why `with_setting` would refuse it; `None` for a fixed key it
+    /// can write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<Lock>,
+}

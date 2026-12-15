@@ -67,9 +67,9 @@ use std::time::{Duration, Instant};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
-    ActionId, Attachment, CanonicalEvent, Harness, InterruptReason, Item, ItemBody, ItemStatus,
-    LiveState, PromptSource, Resolution, RunEvidence, RunOutcome, RunSeq, RunState, SessionId,
-    TurnId, TurnState,
+    ActionId, Attachment, CanonicalEvent, Harness, Item, ItemBody, ItemStatus, LiveState,
+    PromptSource, Resolution, RunEvidence, RunOutcome, RunSeq, RunState, SessionId, TurnId,
+    TurnState,
 };
 use chasm_protocol::{
     CommandCatalog, FetchId, FetchReq, LiveSnapshot, PageCursor, ProjectCloseActivity, SubId,
@@ -2319,12 +2319,7 @@ pub(crate) fn outcome(
             }
         }
         End::Exited { status, signal } => RunOutcome::Exited { status, signal },
-        End::Interrupted(reason) => RunOutcome::Interrupted {
-            reason: match reason {
-                recovery::InterruptReason::ShimCrash => InterruptReason::ShimCrash,
-                recovery::InterruptReason::HostRestart => InterruptReason::HostRestart,
-            },
-        },
+        End::Interrupted(reason) => RunOutcome::Interrupted { reason },
         End::SpawnFailed => RunOutcome::SpawnFailed {
             message: detail
                 .filter(|d| d != recovery::NEVER_STARTED)

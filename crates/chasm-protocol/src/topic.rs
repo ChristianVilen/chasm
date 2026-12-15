@@ -102,25 +102,25 @@ pub enum TopicSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interaction {
     #[serde(default)]
-    pub scripts: std::collections::BTreeMap<String, chasm_config::Script>,
-    pub keys: chasm_config::Keys,
-    pub popups: std::collections::BTreeMap<String, chasm_config::Popup>,
-    pub popup_sizes: std::collections::BTreeMap<String, chasm_config::Dims>,
+    pub scripts: std::collections::BTreeMap<String, chasm_model::config::Script>,
+    pub keys: chasm_model::config::Keys,
+    pub popups: std::collections::BTreeMap<String, chasm_model::config::Popup>,
+    pub popup_sizes: std::collections::BTreeMap<String, chasm_model::config::Dims>,
     /// `terminal.popup_size`, the popup shell's size.
     #[serde(default = "popup_shell_size")]
-    pub popup_shell_size: chasm_config::SizeSpec,
+    pub popup_shell_size: chasm_model::config::SizeSpec,
     /// `terminal.popup_scope`, which popup shell ⌃F p shows; absent for
     /// the default, the worktree's own.
     #[serde(default, skip_serializing_if = "is_worktree_scope")]
-    pub popup_shell_scope: chasm_config::PopupScope,
+    pub popup_shell_scope: chasm_model::config::PopupScope,
 }
 
-fn is_worktree_scope(scope: &chasm_config::PopupScope) -> bool {
-    *scope == chasm_config::PopupScope::Worktree
+fn is_worktree_scope(scope: &chasm_model::config::PopupScope) -> bool {
+    *scope == chasm_model::config::PopupScope::Worktree
 }
 
-fn popup_shell_size() -> chasm_config::SizeSpec {
-    chasm_config::SizeSpec::Preset(chasm_config::POPUP_SHELL_PRESET.to_owned())
+fn popup_shell_size() -> chasm_model::config::SizeSpec {
+    chasm_model::config::SizeSpec::Preset(chasm_model::config::POPUP_SHELL_PRESET.to_owned())
 }
 
 impl Default for Interaction {
@@ -144,7 +144,7 @@ pub struct AppConfig {
     pub path: String,
     /// `editor`, what opens a worktree or a file and where it runs.
     #[serde(default, skip_serializing_if = "is_default_editor")]
-    pub editor: chasm_config::Editor,
+    pub editor: chasm_model::config::Editor,
     /// `ui.text_size`, the app's text size before ⌘= and ⌘- change it.
     pub text_size: u8,
     /// `terminal.cursor_blink`, whether a focused terminal's cursor blinks
@@ -161,11 +161,17 @@ pub struct AppConfig {
     pub copy_on_select: bool,
     /// `terminal.padding_color`, what colours the space round a
     /// terminal's grid.
-    #[serde(default, skip_serializing_if = "chasm_config::PaddingColor::is_default")]
-    pub padding_color: chasm_config::PaddingColor,
+    #[serde(
+        default,
+        skip_serializing_if = "chasm_model::config::PaddingColor::is_default"
+    )]
+    pub padding_color: chasm_model::config::PaddingColor,
     /// `ui.usage_meters`, how the status bar draws plan usage.
-    #[serde(default, skip_serializing_if = "chasm_config::UsageMeters::is_default")]
-    pub usage_meters: chasm_config::UsageMeters,
+    #[serde(
+        default,
+        skip_serializing_if = "chasm_model::config::UsageMeters::is_default"
+    )]
+    pub usage_meters: chasm_model::config::UsageMeters,
     /// `ui.inactive_pane_opacity`, how opaque a split's unselected panes
     /// are drawn.
     #[serde(
@@ -175,7 +181,7 @@ pub struct AppConfig {
     pub inactive_pane_opacity: f32,
     /// `terminal.font_family`, `font_size` and `line_height`, the families
     /// those installed.
-    pub terminal_font: chasm_config::TerminalFont,
+    pub terminal_font: chasm_model::config::TerminalFont,
     /// `keys`, `popups`, `popup_sizes`, `terminal.popup_size` and
     /// `terminal.popup_scope`.
     pub interaction: Box<Interaction>,
@@ -187,11 +193,11 @@ pub struct AppConfig {
     /// line in the sidebar.
     #[serde(
         default,
-        skip_serializing_if = "chasm_config::OutsideProcesses::is_default"
+        skip_serializing_if = "chasm_model::config::OutsideProcesses::is_default"
     )]
-    pub outside_processes: chasm_config::OutsideProcesses,
+    pub outside_processes: chasm_model::config::OutsideProcesses,
     /// `notifications.sound`, per kind of banner.
-    pub notification_sounds: chasm_config::NotificationSounds,
+    pub notification_sounds: chasm_model::config::NotificationSounds,
     /// `agents.default_mode`: the mode new sessions of each harness start
     /// in, where the file names one.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -201,11 +207,11 @@ pub struct AppConfig {
     pub hide_older_codex_models: bool,
     /// The file's problems as of its last reading, for the app to show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub diagnostics: Vec<chasm_config::Diagnostic>,
+    pub diagnostics: Vec<chasm_model::config::Diagnostic>,
     /// Every setting in force with where the file sets it, for the
     /// settings page; those of the last reading that applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settings: Vec<chasm_config::Setting>,
+    pub settings: Vec<chasm_model::config::Setting>,
 }
 
 /// A change to a subscription's state.
@@ -332,7 +338,7 @@ pub struct PageCursor {
 impl Eq for AppConfig {}
 
 fn inactive_pane_opacity() -> f32 {
-    chasm_config::Ui::DEFAULT_INACTIVE_PANE_OPACITY
+    chasm_model::config::DEFAULT_INACTIVE_PANE_OPACITY
 }
 
 fn is_inactive_pane_opacity(o: &f32) -> bool {
@@ -347,6 +353,6 @@ fn is_yes(b: &bool) -> bool {
     *b
 }
 
-fn is_default_editor(editor: &chasm_config::Editor) -> bool {
-    *editor == chasm_config::Editor::default()
+fn is_default_editor(editor: &chasm_model::config::Editor) -> bool {
+    *editor == chasm_model::config::Editor::default()
 }

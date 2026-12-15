@@ -489,7 +489,7 @@ impl DiffCache {
             self.prepares += 1;
             let path = edit.input.get("file_path").and_then(Value::as_str);
             let hunks = match edit.cumulative {
-                Some((_, diff)) => patch_hunks(&chasm_codex::tools::hunks(diff)),
+                Some((_, diff)) => patch_hunks(&chasm_model::hunks(diff)),
                 None => hunks(edit.tool, edit.input, edit.result),
             };
             let prepared = Prepared::new(path.unwrap_or(""), &hunks);

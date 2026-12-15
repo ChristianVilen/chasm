@@ -307,6 +307,11 @@ pub mod font {
         *CHOSEN.write().unwrap_or_else(|e| e.into_inner()) = family;
     }
 
+    /// The platform's UI sans-serif family.
+    pub fn ui_font() -> SharedString {
+        editor::platform::ui_font()
+    }
+
     /// The chrome's monospaced family: paths, names, commands and
     /// figures in the app's own surfaces.
     pub fn mono() -> SharedString {

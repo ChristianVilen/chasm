@@ -692,24 +692,7 @@ impl fmt::Display for Pruned {
     }
 }
 
-/// Why a run ended without its shim recording an exit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename = "CtlInterruptReason")]
-pub enum InterruptReason {
-    /// The shim died on this boot.
-    ShimCrash,
-    /// The run is from an earlier boot.
-    HostRestart,
-}
-
-impl fmt::Display for InterruptReason {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::ShimCrash => "shim_crash",
-            Self::HostRestart => "host_restart",
-        })
-    }
-}
+pub use chasm_model::InterruptReason;
 
 /// How a resumed session's provider transcript compared with what chasm
 /// recorded of it.
@@ -934,5 +917,24 @@ mod tests {
         };
         let json = serde_json::to_string(&line).unwrap();
         assert_eq!(serde_json::from_str::<TailLine>(&json).unwrap(), line);
+    }
+
+    #[test]
+    fn interrupted_run_state_wire_json() {
+        for (reason, expected) in [
+            (
+                InterruptReason::ShimCrash,
+                r#"{"Interrupted":{"reason":"ShimCrash"}}"#,
+            ),
+            (
+                InterruptReason::HostRestart,
+                r#"{"Interrupted":{"reason":"HostRestart"}}"#,
+            ),
+        ] {
+            let state = RunState::Interrupted { reason };
+            let json = serde_json::to_string(&state).unwrap();
+            assert_eq!(json, expected);
+            assert_eq!(serde_json::from_str::<RunState>(&json).unwrap(), state);
+        }
     }
 }

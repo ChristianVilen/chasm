@@ -118,7 +118,7 @@ impl std::fmt::Debug for Token {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launch {
     pub name: String,
-    pub expected: chasm_config::Script,
+    pub expected: chasm_model::config::Script,
     pub worktree: WorktreeRef,
     pub window: WindowId,
     pub pane: PaneId,
