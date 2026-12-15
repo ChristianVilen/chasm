@@ -71,8 +71,7 @@ struct Read {
 }
 
 fn render(read: Read, label: SharedString, window: &mut Window, cx: &mut App) -> Option<Shown> {
-    let (_, card) = MediaReadQueue::<Card>::load(read.path, read.chat, read.ix, window, cx);
-    let card = card?;
+    let card = MediaReadQueue::<Card>::load(read.path, read.chat, read.ix, window, cx).read?;
     let still = card.still.as_ref().map(|still| {
         let size = still.size(0);
         let (w, h) = thumbnail_size(size.width.0 as u32, size.height.0 as u32);

@@ -295,3 +295,90 @@ fn live_tail_deadlines_follow_calls_even_when_the_live_row_is_reused(cx: &mut Te
     advance(cx, 200);
     assert!(cx.debug_bounds("live-tail").is_some());
 }
+
+/// A chat whose latest reply holds three large local screenshots, at the
+/// bottom and following.
+fn images_at_bottom(
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, Entity<ChatView>, &mut VisualTestContext) {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a", "b", "c"] {
+        image::RgbImage::from_pixel(2400, 1600, image::Rgb([40, 90, 160]))
+            .save(dir.path().join(format!("{name}.png")))
+            .unwrap();
+    }
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, vec![(1, live(0, ""))], 0);
+    let chat = chats[0].clone();
+    chat.update(cx, |chat, cx| {
+        let cwd = dir.path().display().to_string();
+        chat.facts = Some(super::tests::facts(chasm_model::Harness::Codex, cwd));
+        chat.style_links(false, cx);
+    });
+    let mut rows = turns(0, 12);
+    rows.push(prompt(24, "Show me"));
+    let text = "Here they are.\n\n![a](a.png)\n\nThe first.\n\n![b](b.png)\n\n\
+                The second.\n\n![c](c.png)\n\nApprove the look.";
+    rows.push(reply(25, text, ItemStatus::Complete));
+    serve(cx, rows, None);
+    frames(cx);
+    (dir, chat, cx)
+}
+
+/// How far the chat's view is above its end.
+fn above_end(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> f32 {
+    chat.read_with(cx, |c, _| {
+        let list = &c.list;
+        f32::from(list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y)
+    })
+}
+
+/// Images read as they come into view, and are let go as they leave it,
+/// without moving the transcript: a trackpad scroll over them moves the
+/// view by just as much, up past all of them and back down to the end.
+#[gpui::test]
+fn images_read_in_view_leave_a_scrolling_reader_in_place(cx: &mut TestAppContext) {
+    let (_dir, chat, cx) = images_at_bottom(cx);
+    assert!(chat.read_with(cx, |c, _| c.list.is_following_tail()));
+    let center = chat.read_with(cx, |c, _| c.list.viewport_bounds().center());
+    let mut trace = Vec::new();
+    let mut scroll = |cx: &mut VisualTestContext, dy: f32| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: center,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        // Frames go on being drawn, as for a spinner elsewhere.
+        for _ in 0..3 {
+            advance(cx, 16);
+            cx.update(|window, _| window.refresh());
+            frames(cx);
+        }
+        let now = above_end(&chat, cx);
+        if let Some(&was) = trace.last() {
+            assert_eq!(
+                now - was,
+                dy,
+                "a scroll by {dy} moved {}: {trace:?}",
+                now - was
+            );
+        }
+        trace.push(now);
+        now
+    };
+    scroll(cx, 4.);
+    for dy in [4.; 60].into_iter().chain([40.; 40]) {
+        scroll(cx, dy);
+    }
+    let read = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| super::attachments::images::local::decoded_bytes(cx))
+    };
+    assert_eq!(read(cx), 0, "the images were kept out of view");
+    for dy in [-40.; 50] {
+        if scroll(cx, dy) < 50. {
+            break;
+        }
+    }
+    assert!(read(cx) > 0, "the images were not read again");
+}

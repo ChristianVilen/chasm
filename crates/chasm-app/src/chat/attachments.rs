@@ -18,13 +18,33 @@ pub(super) trait MediaRead: Clone + 'static {
     const BUDGET: Option<usize> = None;
 
     fn spawn(path: PathBuf, cx: &App) -> gpui::Task<Option<Self>>;
+    /// The size in pixels the file at `path` will read as, from what is
+    /// cheap to read before the whole of it, if any.
+    fn probe(_path: &Path) -> Option<Size> {
+        None
+    }
     fn decoded_bytes(&self) -> usize {
         0
     }
     fn drop_images(self, cx: &mut App);
 }
 
-struct MediaSlot<T>(Option<T>);
+struct MediaSlot<T> {
+    read: Option<T>,
+    failed: bool,
+    size: Option<Size>,
+}
+
+/// A local media preview as far as it has been read.
+pub(super) struct Media<T> {
+    /// The preview's identity among those on screen.
+    pub id: u64,
+    pub read: Option<T>,
+    /// Whether the read is over and gave nothing to show.
+    pub failed: bool,
+    /// The size [`MediaRead::probe`] found before the read.
+    pub size: Option<Size>,
+}
 
 struct MediaJob {
     path: PathBuf,
@@ -62,7 +82,7 @@ impl<T: MediaRead> MediaReadQueue<T> {
         ix: usize,
         window: &mut Window,
         cx: &mut App,
-    ) -> (u64, Option<T>) {
+    ) -> Media<T> {
         let version = chat
             .read_with(cx, |chat, _| {
                 chat.rows
@@ -75,7 +95,7 @@ impl<T: MediaRead> MediaReadQueue<T> {
         let id = crate::chat::model::rehash(version, &path);
         let state = window.use_keyed_state((T::KEY, id as usize), cx, |_, cx| {
             cx.on_release(|state: &mut MediaSlot<T>, cx| {
-                if let Some(value) = state.0.take() {
+                if let Some(value) = state.read.take() {
                     if T::BUDGET.is_some() {
                         cx.default_global::<Self>().bytes -= value.decoded_bytes();
                     }
@@ -83,15 +103,26 @@ impl<T: MediaRead> MediaReadQueue<T> {
                 }
             })
             .detach();
+            let size = T::probe(&path);
             let state = cx.weak_entity();
             let reads = cx.default_global::<Self>();
             if reads.queue.len() < 1024 {
                 reads.queue.push_back((state, MediaJob { path, chat, ix }));
                 Self::start(cx);
             }
-            MediaSlot(None)
+            MediaSlot {
+                read: None,
+                failed: false,
+                size,
+            }
         });
-        (id, state.read(cx).0.clone())
+        let slot = state.read(cx);
+        Media {
+            id,
+            read: slot.read.clone(),
+            failed: slot.failed,
+            size: slot.size,
+        }
     }
 
     fn start(cx: &mut App) {
@@ -110,25 +141,28 @@ impl<T: MediaRead> MediaReadQueue<T> {
                 let value = task.await;
                 cx.update(|cx| {
                     cx.default_global::<Self>().active -= 1;
-                    if let Some(value) = value {
-                        let _ = state.update(cx, |state, cx| {
-                            if let Some(budget) = T::BUDGET {
-                                let bytes = value.decoded_bytes();
-                                let reads = cx.default_global::<Self>();
-                                if reads.bytes + bytes > budget {
-                                    return;
+                    let _ = state.update(cx, |state, cx| {
+                        match value {
+                            Some(value) => {
+                                if let Some(budget) = T::BUDGET {
+                                    let bytes = value.decoded_bytes();
+                                    let reads = cx.default_global::<Self>();
+                                    if reads.bytes + bytes > budget {
+                                        return;
+                                    }
+                                    reads.bytes += bytes;
                                 }
-                                reads.bytes += bytes;
+                                state.read = Some(value);
                             }
-                            state.0 = Some(value);
-                            let _ = chat.update(cx, |chat, cx| {
-                                if ix < chat.rows.len() {
-                                    chat.list.remeasure_items(ix..ix + 1);
-                                    cx.notify();
-                                }
-                            });
+                            None => state.failed = true,
+                        }
+                        let _ = chat.update(cx, |chat, cx| {
+                            if ix < chat.rows.len() {
+                                chat.list.remeasure_items(ix..ix + 1);
+                                cx.notify();
+                            }
                         });
-                    }
+                    });
                     Self::start(cx);
                 });
             })
@@ -141,6 +175,8 @@ impl<T: MediaRead> MediaReadQueue<T> {
 use std::collections::{HashMap, VecDeque};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+
+use png_rows::Size;
 
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{Attachment, BlobId};

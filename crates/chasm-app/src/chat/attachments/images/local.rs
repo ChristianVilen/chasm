@@ -83,12 +83,18 @@ impl Preview {
     fn render(self, window: &mut Window, cx: &mut App) -> Option<Shown> {
         let (path, chat) = (self.path.clone(), self.chat.clone());
         let owner = chat.clone();
-        let (id, decoded) =
-            MediaReadQueue::<Decoded>::load(self.path, self.chat, self.ix, window, cx);
-        let decoded = decoded?;
+        let read = MediaReadQueue::<Decoded>::load(self.path, self.chat, self.ix, window, cx);
+        let id = read.id;
+        let Some(decoded) = read.read else {
+            // The box the image will fill, so that the row keeps its height
+            // when the read lands and a reader scrolled over it stays put.
+            let natural = read.size.filter(|_| !read.failed)?;
+            return Some(Shown {
+                element: frame(natural),
+                zoom: None,
+            });
+        };
         let (image, natural) = (decoded.image.clone(), decoded.natural);
-        // Its own size, as an SVG's bitmap is drawn denser than that.
-        let (w, _) = fit(natural, (640, 420));
         let translucent = decoded.translucent;
         let zoom: chasm_markup_view::Zoom = Rc::new(move |window, cx| {
             let _ = chat.update(cx, |chat, cx| {
@@ -131,16 +137,8 @@ impl Preview {
                 }
             });
         Some(Shown {
-            element: div()
-                .relative()
+            element: frame(natural)
                 .group(group.clone())
-                .mt(style::space::S4)
-                .w(style::r(w as f32))
-                .max_w_full()
-                // The image's own shape, which `Contain` then fills
-                // exactly.
-                .aspect_ratio(natural.0.max(1) as f32 / natural.1.max(1) as f32)
-                .debug_selector(|| "markdown-image".to_owned())
                 // Light behind a transparent diagram. Never behind an opaque
                 // image, whose edges it would line where the box and the
                 // image land on different pixels.
@@ -151,6 +149,66 @@ impl Preview {
             zoom: Some(zoom),
         })
     }
+}
+
+/// The box a preview of an image `natural` pixels in size fills, read or
+/// not.
+fn frame(natural: Size) -> gpui::Div {
+    // Its own size, as an SVG's bitmap is drawn denser than that.
+    let (w, _) = fit(natural, (640, 420));
+    div()
+        .relative()
+        .mt(style::space::S4)
+        .w(style::r(w as f32))
+        .max_w_full()
+        // The image's own shape, which `Contain` then fills exactly.
+        .aspect_ratio(natural.0.max(1) as f32 / natural.1.max(1) as f32)
+        .debug_selector(|| "markdown-image".to_owned())
+}
+
+/// Whether images in `format` show in a preview.
+fn previewed(format: ImageFormat) -> bool {
+    matches!(
+        format,
+        ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::Gif
+            | ImageFormat::WebP
+            | ImageFormat::Bmp
+            | ImageFormat::Tiff
+    )
+}
+
+/// The size the file at `path` reads as, from its header, under the limits
+/// [`read`] reads it under. SVGs have no cheap header and give none.
+pub(crate) fn probe(path: &Path) -> Option<Size> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return None;
+    }
+    let reader = ImageReader::new(std::io::BufReader::new(file.take(MAX_FILE)))
+        .with_guessed_format()
+        .ok()?;
+    let format = reader.format()?;
+    if !previewed(format) {
+        return None;
+    }
+    let mut decoder = reader.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || w.max(h) > 16384 || u64::from(w) * u64::from(h) * 4 > MAX_DECODED {
+        return None;
+    }
+    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    let turned = matches!(
+        decoder.orientation(),
+        Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH)
+    );
+    Some(if turned { (h, w) } else { (w, h) })
 }
 
 /// The file at `path` at its own size, within the limits its preview was
@@ -201,6 +259,10 @@ impl MediaRead for Decoded {
     fn spawn(path: PathBuf, cx: &App) -> Task<Option<Self>> {
         let svg = cx.svg_renderer();
         cx.background_spawn(async move { read(&path, Some(BOUNDS), &svg) })
+    }
+
+    fn probe(path: &Path) -> Option<Size> {
+        probe(path)
     }
 
     fn decoded_bytes(&self) -> usize {
@@ -297,15 +359,7 @@ fn decode(
         return decode_svg(&bytes, bounds, svg);
     }
     let format = image::guess_format(&bytes).ok()?;
-    if !matches!(
-        format,
-        ImageFormat::Png
-            | ImageFormat::Jpeg
-            | ImageFormat::Gif
-            | ImageFormat::WebP
-            | ImageFormat::Bmp
-            | ImageFormat::Tiff
-    ) {
+    if !previewed(format) {
         return None;
     }
     if format == ImageFormat::Png
@@ -435,6 +489,26 @@ mod tests {
             .unwrap();
         drop(encoder);
         assert!(read(&path, Some(BOUNDS), &svg()).is_some());
+    }
+
+    /// A probe reads the size the whole file reads as, or none where the
+    /// read would give nothing.
+    #[test]
+    fn probes_read_the_size_from_the_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        assert_eq!(probe(&path), None);
+        image::RgbImage::new(2400, 1600).save(&path).unwrap();
+        assert_eq!(probe(&path), Some((2400, 1600)));
+        assert_eq!(
+            probe(&path),
+            read(&path, Some(BOUNDS), &svg()).map(|d| d.natural)
+        );
+        image::RgbaImage::new(16385, 1).save(&path).unwrap();
+        assert_eq!(probe(&path), None);
+        std::fs::write(&path, "broken").unwrap();
+        assert_eq!(probe(&path), None);
+        assert_eq!(probe(dir.path()), None);
     }
 
     #[test]
