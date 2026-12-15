@@ -27,8 +27,6 @@ const UNREADABLE = ['~/shared'];
 const isRepo = p => Object.entries(REPOS).some(([d, rs]) => rs.some(r => `${d}/${r}` === p));
 const isDir = p => PLAIN.includes(p) || p in REPOS || isRepo(p);
 const direct = p => (REPOS[p] || []).map(name => ({ name, path: `${p}/${name}` }));
-// the folders one level down that hold repositories, for a root chosen a level too high
-const nested = p => Object.keys(REPOS).filter(d => d.startsWith(p + '/') && !d.slice(p.length + 1).includes('/'));
 const parent = p => p.slice(0, p.lastIndexOf('/')) || '~';
 const base = p => p.slice(p.lastIndexOf('/') + 1);
 const norm = p => p.trim().replace(/\/+$/, '') || p.trim();
@@ -179,44 +177,29 @@ function openProject(path, agent) {
 }
 
 // ---- Add project root ----
-function openSheet(path, from) { S.sheet = { path, checked: {}, err: null, from: from || (S.settings ? 'settings' : 'picker') }; S.pickOn = false; render(); setTimeout(() => { const f = $('obRootPath'); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }); }
+function openSheet(path, from) { S.sheet = { path, err: null, from: from || (S.settings ? 'settings' : 'picker') }; S.pickOn = false; render(); setTimeout(() => { const f = $('obRootPath'); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }); }
+// What the chosen folder gives, in one line under the field. A folder with no repositories directly inside can still
+// be added: the line says so, and choosing a deeper folder is the user's next step if that's not what they meant.
 function sheetCase(p) {
-  if (!p) return { k: 'idle' };
-  if (p === '~') return { k: 'home' };
-  if (S.roots.includes(p)) return { k: 'already' };
-  if (!isDir(p)) return { k: 'missing' };
-  if (UNREADABLE.includes(p)) return { k: 'unreadable' };
-  if (isRepo(p)) return { k: 'repo' };
-  if (direct(p).length) return { k: 'found', list: direct(p) };
-  if (nested(p).length) return { k: 'nested', subs: nested(p) };
-  return { k: 'empty' };
+  if (!p) return { k: 'idle', say: 'Choose or type a folder to see what chasm finds in it.' };
+  if (p === '~') return { k: 'bad', say: 'Your home folder is too broad. Choose the folder that holds your repositories.' };
+  if (S.roots.includes(p)) return { k: 'bad', say: `<code>${esc(p)}</code> is already a project root.` };
+  if (!isDir(p)) return { k: 'bad', say: `There's no folder at <code>${esc(p)}</code>.` };
+  if (UNREADABLE.includes(p)) return { k: 'bad', say: `Can't read <code>${esc(p)}</code>: permission denied.` };
+  const n = direct(p).length;
+  if (n) { const names = direct(p).slice(0, 3).map(x => x.name).join(', ') + (n > 3 ? ` and ${n - 3} more` : ''); return { k: 'ok', say: `Found ${repos(n)}: ${esc(names)}` }; }
+  return { k: 'warn', say: `No Git repositories directly inside <code>${esc(p)}</code>.` };
 }
 function sheetHtml() {
   const sh = S.sheet, p = norm(sh.path), c = sheetCase(p);
-  let prev, btns;
-  const add = (label, paths, pri = true) => `<button class="btn ${pri ? 'pri' : ''}" data-addroots="${esc(JSON.stringify(paths))}">${label}</button>`;
-  switch (c.k) {
-    case 'idle': prev = '<div class="ob-prev idle">Choose or type a folder to see what chasm would find in it.</div>'; btns = '<button class="btn pri" disabled>Add root</button>'; break;
-    case 'found': { const n = c.list.length, names = c.list.slice(0, 3).map(x => x.name).join(', ') + (n > 3 ? ` and ${n - 3} more` : '');
-      prev = `<div class="ob-prev"><div class="h"><span class="dot"></span>Found ${repos(n)}</div><div class="names">${esc(names)}</div></div>`; btns = add('Add root', [p]); break; }
-    case 'repo': prev = `<div class="ob-prev warn"><div class="h"><span class="dot"></span><code>${esc(p)}</code> is a repository</div><div>Open it, or add <code>${esc(parent(p))}</code> to find the repositories beside it.</div></div>`;
-      btns = `<button class="btn" data-openpath="${esc(p)}">Open ${esc(base(p))}</button>` + add(`Use ${esc(parent(p))}`, [parent(p)]); break;
-    case 'nested': { if (!Object.keys(sh.checked).length) c.subs.forEach(s => sh.checked[s] = true); const on = c.subs.filter(s => sh.checked[s]);
-      prev = `<div class="ob-prev warn"><div class="h"><span class="dot"></span>No repositories directly inside <code>${esc(p)}</code></div><div>They're one level deeper. Add these folders as project roots instead:</div>`
-        + c.subs.map(s => `<div class="ob-chk ${sh.checked[s] ? 'on' : ''}" data-chk="${esc(s)}"><i>${sh.checked[s] ? '✓' : ''}</i><code>${esc(s)}</code><span class="n">· ${repos(direct(s).length)}</span></div>`).join('') + '</div>';
-      btns = add(`Add ${esc(p)} anyway`, [p], false) + (on.length ? add(on.length === 1 ? 'Add 1 root' : `Add ${on.length} roots`, on) : '<button class="btn pri" disabled>Add roots</button>'); break; }
-    case 'empty': prev = `<div class="ob-prev warn"><div class="h"><span class="dot"></span>No repositories in <code>${esc(p)}</code> yet</div><div>Add it to create projects in it later, or open it as a folder.</div></div>`;
-      btns = `<button class="btn" data-openpath="${esc(p)}">Open as folder</button>` + add('Add root', [p]); break;
-    case 'already': prev = `<div class="ob-prev"><div class="h"><span class="dot"></span><code>${esc(p)}</code> is already a project root</div></div>`; btns = '<button class="btn pri" data-ob="showroot">Show its projects</button>'; break;
-    case 'missing': prev = `<div class="ob-prev bad"><div class="h"><span class="dot"></span>Can't read <code>${esc(p)}</code></div><div>There's no folder there.</div></div>`; btns = '<button class="btn pri" disabled>Add root</button>'; break;
-    case 'unreadable': prev = `<div class="ob-prev bad"><div class="h"><span class="dot"></span>Can't read <code>${esc(p)}</code></div><div>Permission denied.</div></div>`; btns = '<button class="btn pri" disabled>Add root</button>'; break;
-    case 'home': prev = '<div class="ob-prev bad"><div class="h"><span class="dot"></span>Your home folder is too broad to search</div><div>Choose the folder that holds your repositories.</div></div>'; btns = '<button class="btn pri" disabled>Add root</button>'; break;
-  }
+  const prev = c.k === 'idle' ? `<div class="ob-prev idle">${c.say}</div>` : `<div class="ob-prev ${c.k}"><div class="h"><span class="dot"></span><span>${c.say}</span></div></div>`;
+  const can = c.k === 'ok' || c.k === 'warn';
+  const btn = can ? `<button class="btn pri" data-addroots="${esc(JSON.stringify([p]))}">Add root</button>` : '<button class="btn pri" disabled>Add root</button>';
   const err = sh.err ? `<div class="ob-err"><div>Couldn't add it to your config file: <code>project_roots</code> is set under <code>channels.stable</code>. Add <code>${esc(sh.err)}</code> under <code>project_roots</code> yourself.</div><div class="row"><button class="btn sm">Open config file</button><button class="btn sm quiet">Copy path</button></div></div>` : '';
   const pnote = sh.noPortal ? `<div class="ob-pnote">The folder dialog isn't available. Type the path; ⇥ completes it.</div>` : '';
-  return `<h2>Add project root</h2><div class="d">Choose the folder that holds your repositories. Chasm lists the Git repositories directly inside it: <code>~/work</code> finds <code>~/work/api</code>, not <code>~/work/client/api</code>.</div>`
+  return `<h2>Add project root</h2><div class="d">Chasm lists the Git repositories directly inside this folder.</div>`
     + `<div class="ob-field"><input id="obRootPath" placeholder="~/path/to/folder" spellcheck="false" autocomplete="off" value="${esc(sh.path)}"><button class="btn" data-ob="browse">Browse…</button></div>${pnote}${prev}${err}`
-    + `<div class="mfoot"><button class="btn quiet" data-ob="sheetCancel">Cancel<kbd>esc</kbd></button>${btns}</div>`;
+    + `<div class="mfoot"><button class="btn quiet" data-ob="sheetCancel">Cancel<kbd>esc</kbd></button>${btn}</div>`;
 }
 function addRoots(paths, from) {
   if (S.refuse) { if (!S.sheet) openSheet(paths[0], from); S.sheet.err = paths.join(', '); return render(); }
@@ -241,7 +224,7 @@ function dlgHtml() {
 function dlgOk() {
   const d = S.dlg; S.dlg = null;
   if (d.purpose === 'open') return openProject(d.sel);
-  S.sheet.path = d.sel; S.sheet.checked = {}; S.sheet.err = null; render();
+  S.sheet.path = d.sel; S.sheet.err = null; render();
 }
 
 // ---- sidebar, main area and settings ----
@@ -307,7 +290,7 @@ const SCENES = [
   ['Picker: roots find nothing', () => { S.roots = ['~/notes']; S.pickOn = true; }],
   ['Picker: projects listed', () => { S.roots = ['~/src', '~/old']; S.registered = [{ name: 'billing-api', path: '~/work/acme/billing-api', type: 'git' }]; S.pickOn = true; }],
   ['Picker: no match', () => { S.roots = ['~/src']; S.pickOn = true; S.q = 'invoice'; }],
-  ['Add project root', () => { S.sheet = { path: '~/work', checked: {}, err: null, from: 'picker' }; }],
+  ['Add project root', () => { S.sheet = { path: '~/src', err: null, from: 'picker' }; }],
   ['Linux, no folder dialog', () => { S.noPortal = true; S.pickOn = true; S.suggest = false; }],
   ['Settings', () => { S.roots = ['~/src', '~/work/personal', '~/old']; S.settings = true; }],
 ];
@@ -331,16 +314,14 @@ function render() { renderProto(); renderSide(); renderMain(); renderSettings();
 
 // ---- events ----
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-scene],[data-var],[data-spath],[data-ob],[data-pick],[data-addroots],[data-openpath],[data-chk],[data-dlg],[data-remove]');
+  const t = e.target.closest('[data-scene],[data-var],[data-spath],[data-ob],[data-pick],[data-addroots],[data-dlg],[data-remove]');
   if (!t) { if (e.target.classList.contains('scrim')) escape(); return; }
   const d = t.dataset;
   if (d.scene) { history.replaceState(null, '', '#' + d.scene); return scene(+d.scene); }
   if (d.var) { const [, r] = EMPTY_VARIANTS[+d.var]; S.roots = r || []; S.profile = !r; return render(); }
-  if (d.spath) { S.sheet = { ...S.sheet, path: d.spath, checked: {}, err: null }; return render(); }
+  if (d.spath) { S.sheet = { ...S.sheet, path: d.spath, err: null }; return render(); }
   if (d.pick) return activate(+d.pick, e.metaKey || e.ctrlKey);
   if (d.addroots) return addRoots(JSON.parse(d.addroots));
-  if (d.openpath) return openProject(d.openpath);
-  if (d.chk) { S.sheet.checked[d.chk] = !S.sheet.checked[d.chk]; return render(); }
   if (d.dlg) { S.dlg.sel = d.dlg; return render(); }
   if (d.remove) { S.confirm = d.remove; return render(); }
   switch (d.ob) {
@@ -353,8 +334,7 @@ document.addEventListener('click', e => {
       if (S.noPortal) { S.sheet.noPortal = true; render(); return $('obRootPath').focus(); }
       S.dlg = { purpose: 'root', sel: '~/work' }; return render();
     case 'sheetCancel': return closeSheet();
-    case 'showroot': { const p = norm(S.sheet.path); S.sheet = null; return openPicker(p + '/'); }
-    case 'dlgCancel': S.dlg = null; return render();
+        case 'dlgCancel': S.dlg = null; return render();
     case 'dlgOk': return dlgOk();
     case 'confirmNo': S.confirm = null; return render();
     case 'confirmYes': S.roots = S.roots.filter(r => r !== S.confirm); S.confirm = null; S.note = null; return render();
@@ -363,7 +343,7 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => { const k = e.target.dataset.tog; if (k) { S[k] = e.target.checked; render(); } });
 document.addEventListener('dblclick', e => { const t = e.target.closest('[data-dlg]'); if (t) { S.dlg.sel = t.dataset.dlg; dlgOk(); } });
 $('obQ').addEventListener('input', e => { S.q = e.target.value; S.sel = 0; if (S.note && S.note.t === 'warn' && !S.q.startsWith('~')) S.note = null; renderPicker(); });
-document.addEventListener('input', e => { if (e.target.id === 'obRootPath') { S.sheet.path = e.target.value; S.sheet.checked = {}; S.sheet.err = null; renderOverlays(); renderProto(); } });
+document.addEventListener('input', e => { if (e.target.id === 'obRootPath') { S.sheet.path = e.target.value; S.sheet.err = null; renderOverlays(); renderProto(); } });
 
 const ALL_DIRS = () => [...new Set([...PLAIN, ...Object.keys(REPOS), ...Object.entries(REPOS).flatMap(([d, rs]) => rs.map(r => `${d}/${r}`))])];
 // ⇥ completes a path to the longest prefix the matching folders share
@@ -382,7 +362,7 @@ document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'i') { e.preventDefault(); return openPicker(); }
   if (S.dlg) { if (e.key === 'Enter') dlgOk(); return; }
   if (S.sheet && e.target.id === 'obRootPath') {
-    if (e.key === 'Tab') { e.preventDefault(); S.sheet.path = complete(e.target.value); S.sheet.checked = {}; render(); }
+    if (e.key === 'Tab') { e.preventDefault(); S.sheet.path = complete(e.target.value); render(); }
     if (e.key === 'Enter') { const b = $('obSheetBody').querySelector('.mfoot .btn.pri:not([disabled])'); if (b) b.click(); }
     return;
   }
