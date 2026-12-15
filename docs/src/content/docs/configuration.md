@@ -119,7 +119,7 @@ See [Projects and sidebar](/workspace/#projects-and-sidebar) and [Opening files 
 
 | Key | Type / values | Default | Effect |
 | --- | --- | --- | --- |
-| `project_roots` | List of absolute directory paths (`~/` allowed) | `[~/code]` | Directories whose direct child git repositories the app discovers and offers to open. Missing directories are kept. |
+| `project_roots` | List of absolute directory paths (`~/` allowed) | None | Directories whose direct child git repositories the project picker lists, and where a project made by name goes. With profiles configured, the active profile's `roots` are listed as well. Missing directories are kept and shown as not found. **Settings → Projects and worktrees** adds and removes them. |
 | `editor` | Command string or mapping (see below) | Auto-detected | Command used to open worktrees and files, and where it runs. |
 
 When `editor` is unset, Chasm picks the first of `$VISUAL` and `$EDITOR` that names an editor it knows (GUI or terminal). If neither matches, it falls back on macOS to the first installed app bundle of Zed, Cursor, VS Code, or Sublime Text, and on Linux to the first installed GUI editor on `PATH` (`zed`, `zeditor`, `cursor`, `code`, `codium`, `subl`, `kate`, `kwrite`, `gedit`, `gnome-text-editor`).

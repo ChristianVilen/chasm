@@ -71,6 +71,17 @@ sha256sum -c "$archive.sha256" &&
 
 The installer puts Chasm in `~/.local/lib/chasm`, links the CLI as `~/.local/bin/chasm` and adds **chasm** to the applications menu. Add `~/.local/bin` to your PATH if it isn't there. The archive's `README.md` covers the requirements, other install locations and channels, and removal in detail.
 
+## Open your first project
+
+Click **Open project…** in the sidebar, or press `⇧⌘I` (on Linux, the prefix key then `Ctrl+I`). The picker lists Home and the Git repositories directly inside your project roots. There are no project roots until you add one, so at first it lists only Home and explains how to add more:
+
+- **Open folder…** opens any repository or folder you choose. You can also type a path such as `~/src/app`; `⇥` completes it.
+- **Add project root…** makes Chasm list every repository directly inside a folder. It shows what the folder holds before you add it, and writes it to `project_roots` in `config.yaml`.
+
+Only a root's direct children count: with `~/code` as a root, `~/code/app` is listed but `~/code/clients/app` isn't. Add `~/code/clients` as a root too, or open the repository by its path.
+
+The picker also suggests repositories your agent sessions have run in and common folders, such as `~/code`, that hold repositories. Manage the roots later in **Settings → Projects and worktrees**.
+
 ## Updating
 
 An installed release updates itself. The app checks for a new release in the background, downloads and verifies it, and offers it in the status bar with its release notes. It installs when you restart to update. Agents and terminals keep running through the restart. To stop the app from checking on its own, set `updates.check: false` in `config.yaml`.

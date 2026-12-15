@@ -9,7 +9,15 @@ Chasm arranges your work into projects in the left sidebar and per-worktree tabs
 
 ### Discovering and adding projects
 
-By default, Chasm scans direct child git repositories inside `~/code` when you open or create a project. Configure `project_roots` in `config.yaml` to list other directories (for example `[~/code, ~/work]`; see [Projects and editor](/configuration/#projects-and-editor)).
+Open project… (`new-shell-in`) lists Home, the projects you have opened, and the git repositories directly inside your project roots. Until you add a project root it lists only Home, and offers:
+
+- **Open folder…** to pick any repository or folder in the system's folder dialog.
+- **Add project root…** to have Chasm list every repository directly inside a folder. It previews the repositories it finds before writing the folder to `project_roots`.
+- Repositories your agent sessions have run in, and common folders such as `~/code` that hold repositories, as suggestions to open or add.
+
+Typing a path (`~/src/app`, with `⇥` to complete it) opens that repository or folder from the picker too. Typing a name that matches nothing offers to make a new project of that name in a project root.
+
+**Settings → Projects and worktrees** lists the project roots with how many repositories each holds, and adds and removes them. Removing a root stops listing its repositories; projects you have opened from it stay, and no files are touched. With profiles configured, each profile's `roots` are scanned too and shown there read-only. `project_roots` can also be edited in `config.yaml` (for example `[~/code, ~/work]`; see [Projects and editor](/configuration/#projects-and-editor)).
 
 Besides git repositories, Chasm supports two non-git project types:
 

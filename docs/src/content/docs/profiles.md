@@ -66,7 +66,7 @@ profiles:
 | --- | --- | --- | --- |
 | `label` | string | `<id>` capitalized | Display name shown in the sidebar and switcher. |
 | `color` | `#rrggbb` | Built-in palette by order | Accent color for the profile. |
-| `roots` | list of paths | `[]` | Directories whose projects belong to this profile (`~/` supported). |
+| `roots` | list of paths | `[]` | Directories whose projects belong to this profile (`~/` supported). The project picker lists the git repositories directly inside the active profile's roots, alongside `project_roots`. |
 | `claude_dir` | path | `~/.claude` | Directory used for Claude Code (`CLAUDE_CONFIG_DIR` when non-default). |
 | `pi_dir` | path | `~/.pi/agent` | Directory used for Pi (`PI_CODING_AGENT_DIR`). |
 | `codex_dir` | path | `~/.codex` | Directory used for Codex (`CODEX_HOME`). |
