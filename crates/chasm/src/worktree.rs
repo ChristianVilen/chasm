@@ -7,13 +7,13 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use clap::Subcommand;
 use chasm_core::channel::ChannelPaths;
 use chasm_model::SessionId;
 use chasm_protocol::{
     ActResult, Action, BusyReason, CleanupCandidate, CleanupReason, Created, FetchBody, FetchError,
     FetchReq, Hold, Rejection, RemovedBranch, WorktreeInspection, WorktreeRef, WorktreeSize,
 };
+use clap::Subcommand;
 
 use crate::act::{self, WorktreeArgs};
 use crate::chasmd::Chasmd;
@@ -399,11 +399,33 @@ fn caller() -> Option<SessionId> {
     crate::agent::me()
 }
 
-/// Why chasmd refused a rebase or merge.
-fn refusal(reason: &Rejection) -> String {
+/// Why chasmd refused a rebase or merge. A busy agent it names is named by
+/// its address, as `chasm agent` takes it, else its session ID.
+fn refusal(paths: &ChannelPaths, reason: &Rejection) -> String {
     match reason {
         Rejection::Busy {
+            reason,
+            agent: Some(agent),
+        } => {
+            let name = Chasmd::connect(paths)
+                .and_then(|mut chasmd| chasmd.index())
+                .ok()
+                .and_then(|rows| {
+                    let agents = crate::agent::address::Agents::of(&rows);
+                    (agents.agents.into_iter())
+                        .find(|a| a.id() == agent.session)
+                        .map(|a| a.address)
+                })
+                .unwrap_or_else(|| agent.session.to_string());
+            let text = crate::fmt::busy_agent(&name, agent, reason);
+            match reason {
+                BusyReason::Turn {} => format!("{text}; try again once its turn ends"),
+                _ => text,
+            }
+        }
+        Rejection::Busy {
             reason: BusyReason::Turn {},
+            agent: None,
         } => "an agent there is working; try again once its turn ends".to_owned(),
         other => crate::fmt::rejection(other),
     }
@@ -445,7 +467,7 @@ fn rebase(
         }
         ActResult::Done { .. } => Ok(true),
         ActResult::Rejected { reason } => {
-            eprintln!("chasm: not rebased: {}", refusal(&reason));
+            eprintln!("chasm: not rebased: {}", refusal(paths, &reason));
             Ok(false)
         }
     }
@@ -459,7 +481,8 @@ fn set_base(rev: &str, name: Option<String>, project: &std::path::Path) -> Resul
         bail!("HEAD is detached; there is no branch to give a base");
     };
     let root = &catalog.project.root;
-    let target = chasm_worktree::land::base_branch(&tools, root, rev).map_err(anyhow::Error::msg)?;
+    let target =
+        chasm_worktree::land::base_branch(&tools, root, rev).map_err(anyhow::Error::msg)?;
     match target {
         None => bail!(
             "{rev} isn't a local branch, or a remote's branch with a local one of its name; \
@@ -557,7 +580,7 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
         }
         ActResult::Done { .. } => {}
         ActResult::Rejected { reason } => {
-            eprintln!("chasm: not merged: {}", refusal(&reason));
+            eprintln!("chasm: not merged: {}", refusal(paths, &reason));
             return Ok(false);
         }
     }

@@ -1124,11 +1124,9 @@ fn a_worker_merges_while_unrelated_agents_and_coordinators_work_in_the_base() {
     let busy = || {
         let out = merge();
         assert!(!out.status.success(), "{}", text(&out));
-        assert!(
-            text(&out).contains("an agent there is working"),
-            "{}",
-            text(&out)
-        );
+        // It names the agent at work and its checkout.
+        let said = format!("kid/1 in {} is working", path.display());
+        assert!(text(&out).contains(&said), "{}", text(&out));
     };
     // Even the worker's parent blocks a rewrite of the source.
     chasm.ok(&["agent", "send", &middle, "work"]);
@@ -1142,7 +1140,10 @@ fn a_worker_merges_while_unrelated_agents_and_coordinators_work_in_the_base() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     let out = merge();
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("waits on a request"), "{}", text(&out));
+    // It names the coordinator and the base's checkout.
+    let said = text(&out);
+    assert!(said.contains("proj/1 in "), "{said}");
+    assert!(said.contains("/proj waits on a request"), "{said}");
     chasm.ok(&["agent", "send", &boss, "--interrupt", "work"]);
 
     let out = merge();

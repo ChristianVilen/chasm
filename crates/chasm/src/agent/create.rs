@@ -35,6 +35,7 @@ pub(super) fn archive(ctx: &mut Ctx<'_>, agent: &Agent, force: bool) -> Result<(
                 reason:
                     Rejection::Busy {
                         reason: BusyReason::Turn {},
+                        ..
                     },
             } if force && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(200));
@@ -67,6 +68,7 @@ pub(super) fn handoff(
                 reason:
                     Rejection::Busy {
                         reason: BusyReason::Turn {},
+                        ..
                     },
             } if force => match deadline {
                 None => {

@@ -223,7 +223,14 @@ pub(super) fn agents_busy(
             WorktreeAgentState::Waiting {} => BusyReason::Request {},
             WorktreeAgentState::Idle {} => continue,
         };
-        return Err(rejected(Rejection::Busy { reason }));
+        let agent = chasm_protocol::BusyAgent {
+            session: agent.session,
+            checkout: path.display().to_string(),
+        };
+        return Err(rejected(Rejection::Busy {
+            reason,
+            agent: Some(agent),
+        }));
     }
     Ok(())
 }

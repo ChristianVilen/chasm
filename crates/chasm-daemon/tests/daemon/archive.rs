@@ -264,7 +264,8 @@ fn an_archived_agent_leaves_its_split_stops_and_is_restored_by_id() {
     assert_eq!(
         rejection(app.act(archive(id))),
         Rejection::Busy {
-            reason: BusyReason::Request {}
+            reason: BusyReason::Request {},
+            agent: None,
         }
     );
     done(app.act(Action::Approve {
@@ -282,7 +283,8 @@ fn an_archived_agent_leaves_its_split_stops_and_is_restored_by_id() {
     assert_eq!(
         rejection(app.act(archive(id))),
         Rejection::Busy {
-            reason: BusyReason::Turn {}
+            reason: BusyReason::Turn {},
+            agent: None,
         }
     );
     fs::write(&go, "").unwrap();
@@ -511,7 +513,8 @@ fn a_forced_archive_takes_an_agent_waiting_on_a_request_and_keeps_its_queued_pro
             force: false
         })),
         Rejection::Busy {
-            reason: BusyReason::Request {}
+            reason: BusyReason::Request {},
+            agent: None,
         }
     );
     done(app.act(Action::Archive {

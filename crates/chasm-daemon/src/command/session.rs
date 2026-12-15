@@ -183,6 +183,7 @@ pub(super) fn decide(
             {
                 rejected(Rejection::Busy {
                     reason: BusyReason::Prompt {},
+                    agent: None,
                 })
             }
             Ok(((session, cwd, profile), handover)) => {
@@ -279,7 +280,10 @@ pub(super) fn decide(
                 } else {
                     BusyReason::Prompt {}
                 };
-                return Ok(rejected(Rejection::Busy { reason }));
+                return Ok(rejected(Rejection::Busy {
+                    reason,
+                    agent: None,
+                }));
             }
             if crate::disposition::is_archived(tx, &id)? {
                 return Ok(rejected(Rejection::Archived {}));
@@ -511,7 +515,12 @@ pub(super) fn quiet(
         resuming,
         ..
     } = env;
-    let busy = |reason| Ok(Err(Rejection::Busy { reason }));
+    let busy = |reason| {
+        Ok(Err(Rejection::Busy {
+            reason,
+            agent: None,
+        }))
+    };
     let current = session_row(tx, session)?.and_then(|(_, run)| run);
     let running = match &current {
         Some(run) if seal::ended(tx, session, run)?.is_none() => Some(run.as_str()),
@@ -605,7 +614,12 @@ pub(super) fn stop_agent(
     if stop::is_stopped(tx, &session, seq)? {
         return Ok(rejected(Rejection::StopPending {}));
     }
-    let busy = |reason| Ok(rejected(Rejection::Busy { reason }));
+    let busy = |reason| {
+        Ok(rejected(Rejection::Busy {
+            reason,
+            agent: None,
+        }))
+    };
     // Written to since its state was read: a prompt it may not show yet.
     let mark = crate::idle_stop::writes_mark(tx, &session)?;
     if seen.is_none_or(|s| s.writes_mark != mark) {

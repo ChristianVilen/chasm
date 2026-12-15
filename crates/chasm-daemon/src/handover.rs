@@ -115,16 +115,19 @@ pub(crate) fn prepare(
     if !live.open_requests.is_empty() {
         return Err(Rejection::Busy {
             reason: BusyReason::Request {},
+            agent: None,
         });
     }
     if matches!(live.turn, TurnState::Running { .. }) {
         return Err(Rejection::Busy {
             reason: BusyReason::Turn {},
+            agent: None,
         });
     }
     if waiting(&shared.db(), &session, &live).map_err(|e| internal(e.to_string()))? {
         return Err(Rejection::Busy {
             reason: BusyReason::Prompt {},
+            agent: None,
         });
     }
     let mut items = crate::fork::copied(&crate::fork::timeline(shared, &session)?);

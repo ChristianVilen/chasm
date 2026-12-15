@@ -2808,14 +2808,20 @@ fn an_agent_mid_turn_may_rebase_its_own_worktree() {
         assert!(Instant::now() < deadline, "the agent never worked");
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert_eq!(
-        app.act(rebase(worktree.clone())),
+    // The refusal names the agent at work and its checkout.
+    match app.act(rebase(worktree.clone())) {
         ActResult::Rejected {
-            reason: Rejection::Busy {
-                reason: chasm_protocol::BusyReason::Turn {}
-            }
+            reason:
+                Rejection::Busy {
+                    reason: chasm_protocol::BusyReason::Turn {},
+                    agent: Some(agent),
+                },
+        } => {
+            assert_eq!(agent.session, session);
+            assert_eq!(agent.checkout, worktree.path);
         }
-    );
+        other => panic!("{other:?}"),
+    }
     let own = Action::RebaseWorktree {
         worktree,
         onto: None,

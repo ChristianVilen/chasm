@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use chasm_protocol::{BusyReason, Rejection};
+use chasm_protocol::{BusyAgent, BusyReason, Rejection};
 
 /// Appends `text` with every non-empty line indented two spaces.
 pub fn indent(out: &mut String, text: &str) {
@@ -95,7 +95,14 @@ pub fn rejection(reason: &Rejection) -> String {
         ),
         Rejection::WorktreeBusy {} => "another worktree operation is running".to_owned(),
         Rejection::Archived {} => "the agent is archived; `chasm agent restore` it first".to_owned(),
-        Rejection::Busy { reason } => match reason {
+        Rejection::Busy {
+            reason,
+            agent: Some(agent),
+        } => busy_agent(&agent.session.to_string(), agent, reason),
+        Rejection::Busy {
+            reason,
+            agent: None,
+        } => match reason {
             BusyReason::Turn {} => "the agent is working; --force interrupts it".to_owned(),
             BusyReason::Request {} => "the agent waits on a request".to_owned(),
             BusyReason::Prompt {} => "the agent has prompts queued or on their way".to_owned(),
@@ -109,9 +116,43 @@ pub fn rejection(reason: &Rejection) -> String {
     }
 }
 
+/// Why `agent`, called `name`, keeps an action from going ahead: "chasm/2
+/// in /code/chasm waits on a request".
+pub fn busy_agent(name: &str, agent: &BusyAgent, reason: &BusyReason) -> String {
+    let doing = match reason {
+        BusyReason::Turn {} => "is working",
+        BusyReason::Request {} => "waits on a request (a question or an approval)",
+        BusyReason::Prompt {} => "has prompts queued or on their way",
+        BusyReason::Task {} => "has a background task running",
+        BusyReason::AlreadyRan {} => "has already run",
+    };
+    format!("{name} in {} {doing}", agent.checkout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another agent's work that refuses an action names that agent and
+    /// its checkout.
+    #[test]
+    fn a_busy_agent_is_named_with_its_checkout() {
+        let agent = BusyAgent {
+            session: "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap(),
+            checkout: "/code/chasm".to_owned(),
+        };
+        assert_eq!(
+            busy_agent("chasm/2", &agent, &BusyReason::Request {}),
+            "chasm/2 in /code/chasm waits on a request (a question or an approval)"
+        );
+        assert_eq!(
+            rejection(&Rejection::Busy {
+                reason: BusyReason::Turn {},
+                agent: Some(agent),
+            }),
+            "01JEB6R2A1B2C3D4E5F6G7H8J9 in /code/chasm is working"
+        );
+    }
 
     #[test]
     fn indent_adds_two_spaces_and_preserves_blank_lines() {

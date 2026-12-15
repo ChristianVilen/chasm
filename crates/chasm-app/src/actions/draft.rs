@@ -642,7 +642,7 @@ pub fn describe(reason: &Rejection) -> String {
         ),
         Rejection::WorktreeBusy {} => "the worktree is busy being created or removed".into(),
         Rejection::Archived {} => "the session is archived; restore it first".into(),
-        Rejection::Busy { reason } => match reason {
+        Rejection::Busy { reason, .. } => match reason {
             chasm_protocol::BusyReason::Turn {} => "a turn is running".into(),
             chasm_protocol::BusyReason::Request {} => "a request is waiting for you".into(),
             chasm_protocol::BusyReason::Prompt {} => "a prompt is on its way".into(),

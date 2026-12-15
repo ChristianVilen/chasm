@@ -657,6 +657,7 @@ mod tests {
         advance(&mut f, &mut sent, Readiness::Ready);
         let busy = rejected(Rejection::Busy {
             reason: chasm_protocol::BusyReason::Turn {},
+            agent: None,
         });
         f.acked(sent.last(), &busy, t1);
         assert_eq!(f.undo_offer().unwrap().session(), sid(2));

@@ -1216,9 +1216,13 @@ pub enum Rejection {
     /// it is restored.
     Archived {},
     /// The session can't be archived, or its process stopped, now: `reason`
-    /// is what it is busy with.
+    /// is what it is busy with. `agent` names the busy agent where it isn't
+    /// the session acted on, as for another agent in a checkout a worktree
+    /// operation changes.
     Busy {
         reason: BusyReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<BusyAgent>,
     },
     /// A run of the session is being stopped: a restore waits for it, and
     /// a prompt would only wait behind it. Not stored as the action's
@@ -1228,6 +1232,14 @@ pub enum Rejection {
     Internal {
         message: String,
     },
+}
+
+/// An agent whose work keeps another action from going ahead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BusyAgent {
+    pub session: SessionId,
+    /// The checkout it works in.
+    pub checkout: String,
 }
 
 /// What keeps a session from being archived.
