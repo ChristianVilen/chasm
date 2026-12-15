@@ -671,6 +671,7 @@ impl Browser {
                             .when(focused, |field| {
                                 field.child(chasm_ui::focus_ring(
                                     style::radius::R6,
+                                    px(1.),
                                     px(3.),
                                     style::ring().into(),
                                 ))
