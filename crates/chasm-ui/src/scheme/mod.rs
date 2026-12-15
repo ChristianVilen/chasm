@@ -1,12 +1,15 @@
-//! Built-in colour schemes for the app: chasm's default dark theme and the
-//! four official Catppuccin flavours.
+//! Built-in colour schemes for the app: chasm's default dark theme, the four
+//! official Catppuccin flavours, and 16 classic dark and light developer
+//! themes.
 //!
 //! Each scheme is a plain `'static` [`ColorScheme`] value holding every colour
 //! role used across UI chrome, overlays, shadows, selection/find highlights,
 //! syntax highlighting, markdown widgets, and terminals.
 
 pub mod catppuccin;
+mod contrast;
 pub mod default;
+pub mod presets;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +18,11 @@ use gpui::Rgba;
 
 pub use catppuccin::{FRAPPE, LATTE, MACCHIATO, MOCHA};
 pub use default::DEFAULT;
+pub use presets::{
+    DRACULA, GITHUB_DARK, GITHUB_LIGHT, GRUVBOX_DARK, GRUVBOX_LIGHT, KANAGAWA, NORD, ONE_DARK,
+    ROSE_PINE, ROSE_PINE_DAWN, ROSE_PINE_MOON, SOLARIZED_DARK, SOLARIZED_LIGHT, TOKYO_NIGHT,
+    TOKYO_NIGHT_DAY, TOKYO_NIGHT_STORM,
+};
 
 /// Opaque RGB colour from a `0xRRGGBB` hex literal.
 pub(crate) const fn rgb(hex: u32) -> Rgba {
@@ -224,5 +232,21 @@ pub const fn get(id: ThemeId) -> &'static ColorScheme {
         ThemeId::CatppuccinFrappe => &FRAPPE,
         ThemeId::CatppuccinMacchiato => &MACCHIATO,
         ThemeId::CatppuccinMocha => &MOCHA,
+        ThemeId::TokyoNight => &TOKYO_NIGHT,
+        ThemeId::TokyoNightStorm => &TOKYO_NIGHT_STORM,
+        ThemeId::TokyoNightDay => &TOKYO_NIGHT_DAY,
+        ThemeId::GruvboxDark => &GRUVBOX_DARK,
+        ThemeId::GruvboxLight => &GRUVBOX_LIGHT,
+        ThemeId::Nord => &NORD,
+        ThemeId::Dracula => &DRACULA,
+        ThemeId::RosePine => &ROSE_PINE,
+        ThemeId::RosePineMoon => &ROSE_PINE_MOON,
+        ThemeId::RosePineDawn => &ROSE_PINE_DAWN,
+        ThemeId::OneDark => &ONE_DARK,
+        ThemeId::SolarizedDark => &SOLARIZED_DARK,
+        ThemeId::SolarizedLight => &SOLARIZED_LIGHT,
+        ThemeId::GitHubDark => &GITHUB_DARK,
+        ThemeId::GitHubLight => &GITHUB_LIGHT,
+        ThemeId::Kanagawa => &KANAGAWA,
     }
 }

@@ -4,7 +4,8 @@ use gpui::{Hsla, Rgba};
 use super::catppuccin::{
     CatppuccinPalette, FRAPPE_PALETTE, LATTE_PALETTE, MACCHIATO_PALETTE, MOCHA_PALETTE,
 };
-use super::{ColorScheme, DEFAULT, FRAPPE, LATTE, MACCHIATO, MOCHA, get};
+use super::contrast::{self, SRGB_LUT};
+use super::{ColorScheme, DEFAULT, FRAPPE, LATTE, MACCHIATO, MOCHA, get, rgba_to_bytes};
 use crate::tokens::color;
 
 fn bits(c: Rgba) -> [u32; 4] {
@@ -451,30 +452,62 @@ fn catppuccin_palettes_match_official_palette_json() {
             0x585b70, 0xf37799, 0x89d88b, 0xebd391, 0x74a8fc, 0xf2aede, 0x6bd7ca, 0xbac2de,
         ],
     );
+}
 
+#[test]
+fn every_theme_resolves_to_its_static_scheme() {
+    assert_eq!(ThemeId::ALL.len(), 21);
     for &id in ThemeId::ALL {
         let s = get(id);
         assert_eq!(s.id, id);
         assert_eq!(s.is_dark, id.is_dark());
+        assert!(std::ptr::eq(s, get(id)));
+        color::with_scheme(id, || {
+            assert_eq!(color::current().id, id);
+            assert_eq!(color::bg(), s.bg);
+            assert_eq!(color::accent(), s.accent);
+        });
     }
 }
 
 #[test]
-fn catppuccin_schemes_meet_wcag_contrast_targets() {
-    let flavors = [
-        ThemeId::CatppuccinLatte,
-        ThemeId::CatppuccinFrappe,
-        ThemeId::CatppuccinMacchiato,
-        ThemeId::CatppuccinMocha,
+fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
+    // Frozen legacy DEFAULT values that sit below the 4.5:1 threshold enforced
+    // on all other themes; DEFAULT stays bit-for-bit unchanged.
+    #[allow(clippy::approx_constant)]
+    const DEFAULT_BASELINES: &[(&str, f64)] = &[
+        ("checkbox_check on checkbox_checked", 3.10),
+        ("syntax.heading", 3.75),
+        ("text on found_current@bg", 3.14),
+        ("text on found_current@panel2", 2.91),
+        ("text on find_bar_current@bg", 2.23),
+        ("text on find_bar_current@panel2", 2.14),
     ];
-    for id in flavors {
+
+    let mut seen_default_baselines = [false; DEFAULT_BASELINES.len()];
+    let mut failures = Vec::new();
+
+    for &id in ThemeId::ALL {
         let s = get(id);
-        let check = |label: &str, fg: Rgba, bg: Rgba, min: f64| {
+        let mut check = |label: &str, fg: Rgba, bg: Rgba, min: f64| {
             let ratio = contrast(fg, bg);
-            assert!(
-                ratio >= min,
-                "{id}: {label} contrast {ratio:.2}:1 is below {min:.1}:1"
-            );
+            if id == ThemeId::Default
+                && let Some(idx) = DEFAULT_BASELINES.iter().position(|&(k, _)| k == label)
+            {
+                seen_default_baselines[idx] = true;
+                let expected = DEFAULT_BASELINES[idx].1;
+                if (ratio - expected).abs() > 0.02 {
+                    failures.push(format!(
+                        "{id}: baseline {label} drifted to {ratio:.2}:1 (expected ~{expected:.2}:1)"
+                    ));
+                }
+                return;
+            }
+            if ratio < min {
+                failures.push(format!(
+                    "{id}: {label} contrast {ratio:.2}:1 is below {min:.1}:1"
+                ));
+            }
         };
 
         check("text on bg", s.text, s.bg, 4.5);
@@ -490,6 +523,7 @@ fn catppuccin_schemes_meet_wcag_contrast_targets() {
         check("soft on well", s.soft, s.well, 4.5);
         check("muted on bg", s.muted, s.bg, 4.0);
         check("faint on bg", s.faint, s.bg, 4.0);
+        check("draft on bg", s.draft, s.bg, 4.0);
         check("on_accent on accent", s.on_accent, s.accent, 4.5);
         check(
             "checkbox_check on checkbox_checked",
@@ -573,26 +607,406 @@ fn catppuccin_schemes_meet_wcag_contrast_targets() {
             4.5,
         );
         check(
+            "terminal bright_fg on bg",
+            bytes_to_rgba(s.terminal.bright_foreground),
+            bytes_to_rgba(s.terminal.background),
+            4.5,
+        );
+        check(
+            "terminal cursor on bg",
+            bytes_to_rgba(s.terminal.cursor),
+            bytes_to_rgba(s.terminal.background),
+            4.5,
+        );
+        check(
             "terminal cursor_text on cursor",
             bytes_to_rgba(s.terminal.cursor_text),
             bytes_to_rgba(s.terminal.cursor),
             4.5,
         );
+        check(
+            "terminal hollow_cursor on bg",
+            bytes_to_rgba(s.terminal.hollow_cursor),
+            bytes_to_rgba(s.terminal.background),
+            3.0,
+        );
+
+        for (hl_name, highlight) in [
+            ("selection", s.highlights.selection),
+            ("found", s.highlights.found),
+            ("found_current", s.highlights.found_current),
+            ("find_bar_found", s.highlights.find_bar_found),
+            ("find_bar_current", s.highlights.find_bar_current),
+        ] {
+            if highlight.a < 0.12 {
+                failures.push(format!(
+                    "{id}: {hl_name} alpha {:.3} is below 0.12 (invisible highlight)",
+                    highlight.a
+                ));
+            }
+        }
+        for (surface_name, surface) in [("bg", s.bg), ("panel2", s.panel2)] {
+            for (pair_name, ordinary, current) in [
+                (
+                    "found vs found_current",
+                    s.highlights.found,
+                    s.highlights.found_current,
+                ),
+                (
+                    "find_bar_found vs find_bar_current",
+                    s.highlights.find_bar_found,
+                    s.highlights.find_bar_current,
+                ),
+            ] {
+                if rgba_to_bytes(composite_over(ordinary, surface))
+                    == rgba_to_bytes(composite_over(current, surface))
+                {
+                    failures.push(format!(
+                        "{id}: {pair_name}@{surface_name} collapsed to identical rendered colour"
+                    ));
+                }
+            }
+        }
+
+        // Polarity invariants for every light and dark scheme.
+        assert_eq!(s.annotate_veil.a, 1.0, "{id}: annotate_veil must be opaque");
+        assert!(
+            luminance(s.annotate_veil) < 0.05,
+            "{id}: annotate_veil must stay dark to dim webpages"
+        );
+        if s.is_dark {
+            assert!(
+                luminance(composite_over(s.wash, s.bg)) > luminance(s.bg),
+                "{id}: dark wash must lighten dark surfaces"
+            );
+            assert!(
+                luminance(s.bg) < 0.15,
+                "{id}: dark bg luminance should stay low"
+            );
+            assert_eq!(
+                s.terminal.dim_toward_bg,
+                !id.is_default(),
+                "{id}: dark dim_toward_bg mismatch"
+            );
+        } else {
+            assert!(
+                luminance(composite_over(s.wash, s.bg)) < luminance(s.bg),
+                "{id}: light wash must darken light surfaces"
+            );
+            assert!(
+                luminance(s.bg) > 0.5,
+                "{id}: light bg luminance should stay high"
+            );
+            assert!(
+                luminance(s.panel2) > luminance(s.bg),
+                "{id}: light panel2 should lift above bg"
+            );
+            assert!(
+                s.modal_shadow.a < DEFAULT.modal_shadow.a,
+                "{id}: light modal_shadow should be softer than dark mode"
+            );
+            assert!(
+                s.popup_shadow.a < DEFAULT.popup_shadow.a,
+                "{id}: light popup_shadow should be softer than dark mode"
+            );
+            assert!(
+                s.float_shadow.a < DEFAULT.float_shadow.a,
+                "{id}: light float_shadow should be softer than dark mode"
+            );
+            assert!(
+                s.terminal.dim_toward_bg,
+                "{id}: light terminal must dim toward background"
+            );
+        }
     }
 
-    // Light-mode polarity checks on Latte.
     assert!(
-        luminance(composite_over(LATTE.wash, LATTE.bg)) < luminance(LATTE.bg),
-        "Latte wash must darken light surfaces"
+        seen_default_baselines.iter().all(|&seen| seen),
+        "stale DEFAULT contrast baseline entry: {seen_default_baselines:?}"
     );
     assert!(
-        luminance(LATTE.annotate_veil) < 0.05,
-        "Latte annotate_veil must stay dark to dim webpages"
+        failures.is_empty(),
+        "WCAG contrast failures:\n{}",
+        failures.join("\n")
     );
-    assert!(
-        LATTE.modal_shadow.a < DEFAULT.modal_shadow.a,
-        "Latte shadows should be softer than dark mode"
-    );
+}
+
+#[test]
+fn all_schemes_have_distinct_surfaces_borders_and_text_roles() {
+    fn assert_distinct(id: ThemeId, label: &str, a: Rgba, b: Rgba) {
+        assert_ne!(
+            rgba_to_bytes(a),
+            rgba_to_bytes(b),
+            "{id}: indistinguishable {label}"
+        );
+    }
+
+    for &id in ThemeId::ALL {
+        let s = get(id);
+        assert_distinct(id, "bg vs panel", s.bg, s.panel);
+        assert_distinct(id, "bg vs panel2", s.bg, s.panel2);
+        assert_distinct(id, "panel vs panel2", s.panel, s.panel2);
+        assert_distinct(id, "bg vs well", s.bg, s.well);
+        assert_distinct(id, "hover vs sel", s.hover, s.sel);
+        assert_distinct(id, "border vs edge", s.border, s.edge);
+        assert_distinct(id, "edge vs edge_hover", s.edge, s.edge_hover);
+        assert_distinct(id, "text vs text2", s.text, s.text2);
+        assert_distinct(id, "text2 vs muted", s.text2, s.muted);
+        assert_distinct(id, "text vs muted", s.text, s.muted);
+        assert_distinct(id, "muted vs faint", s.muted, s.faint);
+        assert_distinct(id, "accent vs on_accent", s.accent, s.on_accent);
+        assert_distinct(id, "accent vs bg", s.accent, s.bg);
+
+        let l_strong = luminance(s.strong);
+        let l_text = luminance(s.text);
+        let l_text2 = luminance(s.text2);
+        let l_muted = luminance(s.muted);
+        let l_faint = luminance(s.faint);
+        if s.is_dark {
+            assert!(
+                l_strong >= l_text && l_text > l_text2 && l_text2 > l_muted && l_muted > l_faint,
+                "{id}: dark text hierarchy not monotonic ({l_strong:.3}, {l_text:.3}, {l_text2:.3}, {l_muted:.3}, {l_faint:.3})"
+            );
+        } else {
+            assert!(
+                l_strong <= l_text && l_text < l_text2 && l_text2 < l_muted && l_muted < l_faint,
+                "{id}: light text hierarchy not monotonic ({l_strong:.3}, {l_text:.3}, {l_text2:.3}, {l_muted:.3}, {l_faint:.3})"
+            );
+        }
+
+        let statuses = [
+            ("run", s.run),
+            ("wait", s.wait),
+            ("fail", s.fail),
+            ("hot", s.hot),
+            ("merged", s.merged),
+            ("draft", s.draft),
+            ("done", s.done),
+            ("ask", s.ask),
+        ];
+        for i in 0..statuses.len() {
+            for j in (i + 1)..statuses.len() {
+                assert_distinct(
+                    id,
+                    &format!("status {} vs {}", statuses[i].0, statuses[j].0),
+                    statuses[i].1,
+                    statuses[j].1,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn const_contrast_lut_matches_exact_srgb_math() {
+    for (i, &entry) in SRGB_LUT.iter().enumerate() {
+        let c = i as f64 / 255.0;
+        let exact = if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        };
+        assert!(
+            (entry - exact).abs() < 1e-12,
+            "SRGB_LUT[{i}]={entry} differs from exact {exact}"
+        );
+    }
+
+    for &id in ThemeId::ALL {
+        let s = get(id);
+        for (fg, bg) in [
+            (s.text, s.bg),
+            (s.text2, s.panel),
+            (s.faint, s.bg),
+            (s.accent, s.panel),
+            (s.on_accent, s.accent),
+        ] {
+            let approx = contrast::contrast(fg, bg);
+            let exact = contrast(fg, bg);
+            assert!(
+                (approx - exact).abs() < 0.005,
+                "{id}: const contrast {approx:.4} differs from exact {exact:.4}"
+            );
+        }
+    }
+}
+
+#[test]
+fn preset_terminal_palettes_match_golden_tables() {
+    let cases: &[(ThemeId, u32, u32, u32, [u32; 16])] = &[
+        (
+            ThemeId::TokyoNight,
+            0x1a1b26,
+            0xc0caf5,
+            0x283457,
+            [
+                0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6,
+                0x414868, 0xff899d, 0x9fe044, 0xfaba4a, 0x8db0ff, 0xc7a9ff, 0xa4daff, 0xc0caf5,
+            ],
+        ),
+        (
+            ThemeId::TokyoNightStorm,
+            0x24283b,
+            0xc0caf5,
+            0x2e3c64,
+            [
+                0x1d202f, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6,
+                0x414868, 0xff899d, 0x9fe044, 0xfaba4a, 0x8db0ff, 0xc7a9ff, 0xa4daff, 0xc0caf5,
+            ],
+        ),
+        (
+            ThemeId::TokyoNightDay,
+            0xe1e2e7,
+            0x3760bf,
+            0xb7c1e3,
+            [
+                0xb4b5b9, 0xf52a65, 0x587539, 0x8c6c3e, 0x2e7de9, 0x9854f1, 0x007197, 0x6172b0,
+                0xa1a6c5, 0xff4774, 0x5c8524, 0xa27629, 0x358aff, 0xa463ff, 0x007ea8, 0x3760bf,
+            ],
+        ),
+        (
+            ThemeId::GruvboxDark,
+            0x282828,
+            0xebdbb2,
+            0x504945,
+            [
+                0x282828, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984,
+                0x928374, 0xfb4934, 0xb8bb26, 0xfabd2f, 0x83a598, 0xd3869b, 0x8ec07c, 0xebdbb2,
+            ],
+        ),
+        (
+            ThemeId::GruvboxLight,
+            0xfbf1c7,
+            0x3c3836,
+            0xd5c4a1,
+            [
+                0xfbf1c7, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0x7c6f64,
+                0x928374, 0x9d0006, 0x79740e, 0xb57614, 0x076678, 0x8f3f71, 0x427b58, 0x3c3836,
+            ],
+        ),
+        (
+            ThemeId::Nord,
+            0x2e3440,
+            0xd8dee9,
+            0x434c5e,
+            [
+                0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0,
+                0x4c566a, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4,
+            ],
+        ),
+        (
+            ThemeId::Dracula,
+            0x282a36,
+            0xf8f8f2,
+            0x44475a,
+            [
+                0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0xff79c6, 0x8be9fd, 0xf8f8f2,
+                0x6272a4, 0xff6e6e, 0x69ff94, 0xffffa5, 0xd6acff, 0xff92df, 0xa4ffff, 0xffffff,
+            ],
+        ),
+        (
+            ThemeId::RosePine,
+            0x191724,
+            0xe0def4,
+            0x403d52,
+            [
+                0x26233a, 0xeb6f92, 0x31748f, 0xf6c177, 0x9ccfd8, 0xc4a7e7, 0xebbcba, 0xe0def4,
+                0x6e6a86, 0xeb6f92, 0x31748f, 0xf6c177, 0x9ccfd8, 0xc4a7e7, 0xebbcba, 0xe0def4,
+            ],
+        ),
+        (
+            ThemeId::RosePineMoon,
+            0x232136,
+            0xe0def4,
+            0x44415a,
+            [
+                0x393552, 0xeb6f92, 0x3e8fb0, 0xf6c177, 0x9ccfd8, 0xc4a7e7, 0xea9a97, 0xe0def4,
+                0x6e6a86, 0xeb6f92, 0x3e8fb0, 0xf6c177, 0x9ccfd8, 0xc4a7e7, 0xea9a97, 0xe0def4,
+            ],
+        ),
+        (
+            ThemeId::RosePineDawn,
+            0xfaf4ed,
+            0x575279,
+            0xdfdad9,
+            [
+                0xf2e9e1, 0xb4637a, 0x286983, 0xea9d34, 0x56949f, 0x907aa9, 0xd7827e, 0x575279,
+                0x9893a5, 0xb4637a, 0x286983, 0xea9d34, 0x56949f, 0x907aa9, 0xd7827e, 0x575279,
+            ],
+        ),
+        (
+            ThemeId::OneDark,
+            0x282c34,
+            0xabb2bf,
+            0x3b3f4c,
+            [
+                0x181a1f, 0xe86671, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf,
+                0x5c6370, 0xe86671, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xdcdcdc,
+            ],
+        ),
+        (
+            ThemeId::SolarizedDark,
+            0x002b36,
+            0x839496,
+            0x073642,
+            [
+                0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+                0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+            ],
+        ),
+        (
+            ThemeId::SolarizedLight,
+            0xfdf6e3,
+            0x586e75,
+            0xeee8d5,
+            [
+                0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+                0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+            ],
+        ),
+        (
+            ThemeId::GitHubDark,
+            0x0d1117,
+            0xf0f6fc,
+            0x153b76,
+            [
+                0x3d444d, 0xf85149, 0x3fb950, 0xd29922, 0x58a6ff, 0xab7df8, 0x39c5cf, 0xb7bdc8,
+                0x656c76, 0xff7b72, 0x56d364, 0xe3b341, 0x79c0ff, 0xd2a8ff, 0x56d4dd, 0xf0f6fc,
+            ],
+        ),
+        (
+            ThemeId::GitHubLight,
+            0xffffff,
+            0x1f2328,
+            0xdae0e7,
+            [
+                0x25292e, 0xcf222e, 0x1a7f37, 0x9a6700, 0x0969da, 0x8250df, 0x1b7c83, 0x59636e,
+                0x454c54, 0xa40e26, 0x116329, 0x7d4e00, 0x218bff, 0xa475f9, 0x3192aa, 0x818b98,
+            ],
+        ),
+        (
+            ThemeId::Kanagawa,
+            0x1f1f28,
+            0xdcd7ba,
+            0x2d4f67,
+            [
+                0x16161d, 0xe46876, 0x98bb6c, 0xe6c384, 0x7e9cd8, 0x957fb8, 0x7aa89f, 0xc8c093,
+                0x727169, 0xff5d62, 0x98bb6c, 0xff9e3b, 0x7fb4ca, 0xd27e99, 0x7aa89f, 0xdcd7ba,
+            ],
+        ),
+    ];
+
+    let hex_bytes = |hex: u32| [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8];
+    assert_eq!(cases.len(), 16);
+
+    for &(id, bg, fg, sel, ansi) in cases {
+        let t = get(id).terminal;
+        assert_eq!(t.background, hex_bytes(bg), "{id} terminal background");
+        assert_eq!(t.foreground, hex_bytes(fg), "{id} terminal foreground");
+        assert_eq!(t.selection, hex_bytes(sel), "{id} terminal selection");
+        assert_eq!(t.ansi, ansi.map(hex_bytes), "{id} terminal ANSI");
+        assert!(t.dim_toward_bg, "{id} dim_toward_bg");
+    }
 }
 
 #[test]

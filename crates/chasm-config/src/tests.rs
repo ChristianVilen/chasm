@@ -1981,10 +1981,96 @@ fn theme_types_parse_format_and_resolve() {
             true,
             false,
         ),
+        (
+            ThemeId::TokyoNight,
+            "tokyo-night",
+            "Tokyo Night",
+            true,
+            false,
+        ),
+        (
+            ThemeId::TokyoNightStorm,
+            "tokyo-night-storm",
+            "Tokyo Night Storm",
+            true,
+            false,
+        ),
+        (
+            ThemeId::TokyoNightDay,
+            "tokyo-night-day",
+            "Tokyo Night Day",
+            false,
+            false,
+        ),
+        (
+            ThemeId::GruvboxDark,
+            "gruvbox-dark",
+            "Gruvbox Dark",
+            true,
+            false,
+        ),
+        (
+            ThemeId::GruvboxLight,
+            "gruvbox-light",
+            "Gruvbox Light",
+            false,
+            false,
+        ),
+        (ThemeId::Nord, "nord", "Nord", true, false),
+        (ThemeId::Dracula, "dracula", "Dracula", true, false),
+        (ThemeId::RosePine, "rose-pine", "Rosé Pine", true, false),
+        (
+            ThemeId::RosePineMoon,
+            "rose-pine-moon",
+            "Rosé Pine Moon",
+            true,
+            false,
+        ),
+        (
+            ThemeId::RosePineDawn,
+            "rose-pine-dawn",
+            "Rosé Pine Dawn",
+            false,
+            false,
+        ),
+        (ThemeId::OneDark, "one-dark", "One Dark", true, false),
+        (
+            ThemeId::SolarizedDark,
+            "solarized-dark",
+            "Solarized Dark",
+            true,
+            false,
+        ),
+        (
+            ThemeId::SolarizedLight,
+            "solarized-light",
+            "Solarized Light",
+            false,
+            false,
+        ),
+        (
+            ThemeId::GitHubDark,
+            "github-dark",
+            "GitHub Dark",
+            true,
+            false,
+        ),
+        (
+            ThemeId::GitHubLight,
+            "github-light",
+            "GitHub Light",
+            false,
+            false,
+        ),
+        (ThemeId::Kanagawa, "kanagawa", "Kanagawa", true, false),
     ];
+    assert_eq!(ThemeId::ALL.len(), 21);
     assert_eq!(ThemeId::ALL.len(), expected.len());
-    for (id, slug, label, dark, is_default) in expected {
-        assert!(ThemeId::ALL.contains(&id));
+    assert_eq!(ThemeId::ALL.iter().filter(|id| id.is_dark()).count(), 15);
+    assert_eq!(ThemeId::ALL.iter().filter(|id| !id.is_dark()).count(), 6);
+
+    for (index, (id, slug, label, dark, is_default)) in expected.into_iter().enumerate() {
+        assert_eq!(ThemeId::ALL[index], id);
         assert_eq!(id.as_str(), slug);
         assert_eq!(id.to_string(), slug);
         assert_eq!(id.label(), label);
@@ -2013,17 +2099,16 @@ fn theme_types_parse_format_and_resolve() {
         ThemeSetting::default(),
         ThemeSetting::Fixed(ThemeId::Default)
     );
-    assert_eq!(
-        ThemeSetting::ALL,
-        &[
-            ThemeSetting::Fixed(ThemeId::Default),
-            ThemeSetting::System,
-            ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
-            ThemeSetting::Fixed(ThemeId::CatppuccinFrappe),
-            ThemeSetting::Fixed(ThemeId::CatppuccinMacchiato),
-            ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
-        ]
+    let mut expected_settings = Vec::with_capacity(expected.len() + 1);
+    expected_settings.push(ThemeSetting::Fixed(ThemeId::Default));
+    expected_settings.push(ThemeSetting::System);
+    expected_settings.extend(
+        expected[1..]
+            .iter()
+            .map(|&(id, ..)| ThemeSetting::Fixed(id)),
     );
+    assert_eq!(ThemeSetting::ALL, expected_settings.as_slice());
+
     assert_eq!(ThemeSetting::System.as_str(), "system");
     assert_eq!(ThemeSetting::System.to_string(), "system");
     assert_eq!(ThemeSetting::System.label(), "Follow system");
@@ -2038,7 +2123,17 @@ fn theme_types_parse_format_and_resolve() {
         ThemeId::CatppuccinMocha
     );
 
-    for bad in ["", "unknown", "Default", "catppuccin-frappé", "mocha"] {
+    for bad in [
+        "",
+        "unknown",
+        "Default",
+        "catppuccin-frappé",
+        "mocha",
+        "solarized",
+        "github",
+        "gruvbox",
+        "rosé-pine",
+    ] {
         assert_eq!(ThemeId::parse(bad), None, "{bad}");
         assert_eq!(ThemeSetting::parse(bad), None, "{bad}");
     }
@@ -2054,26 +2149,8 @@ fn theme_keys_parse_override_and_diagnose() {
     assert_eq!(defaults.ui.dark_theme, ThemeId::Default);
 
     // All valid slugs for ui.theme
-    for (slug, expected) in [
-        ("default", ThemeSetting::Fixed(ThemeId::Default)),
-        ("system", ThemeSetting::System),
-        (
-            "catppuccin-latte",
-            ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
-        ),
-        (
-            "catppuccin-frappe",
-            ThemeSetting::Fixed(ThemeId::CatppuccinFrappe),
-        ),
-        (
-            "catppuccin-macchiato",
-            ThemeSetting::Fixed(ThemeId::CatppuccinMacchiato),
-        ),
-        (
-            "catppuccin-mocha",
-            ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
-        ),
-    ] {
+    for &expected in ThemeSetting::ALL {
+        let slug = expected.as_str();
         let parsed = parse(&format!("ui:\n  theme: {slug}\n"));
         assert!(
             parsed.diagnostics.is_empty(),
@@ -2099,6 +2176,14 @@ fn theme_keys_parse_override_and_diagnose() {
         assert_eq!(cfg.ui.dark_theme, id, "{slug}");
     }
 
+    let expected_builtins = join_or(&ThemeId::ALL.iter().map(ThemeId::as_str).collect::<Vec<_>>());
+    let expected_settings = join_or(
+        &ThemeSetting::ALL
+            .iter()
+            .map(ThemeSetting::as_str)
+            .collect::<Vec<_>>(),
+    );
+
     // Reject "system" for light_theme/dark_theme and unknown names, keeping other valid keys
     let parsed = parse(
         "ui:\n  theme: system\n  light_theme: system\n  dark_theme: unknown\n  text_size: 16\n",
@@ -2114,8 +2199,10 @@ fn theme_keys_parse_override_and_diagnose() {
     assert_eq!(
         rendered(&parsed),
         [
-            "config.yaml:3: ui.light_theme: expected a built-in theme (default, catppuccin-latte, catppuccin-frappe, catppuccin-macchiato or catppuccin-mocha), not \"system\"",
-            "config.yaml:4: ui.dark_theme: expected default, catppuccin-latte, catppuccin-frappe, catppuccin-macchiato or catppuccin-mocha, not \"unknown\"",
+            format!(
+                "config.yaml:3: ui.light_theme: expected a built-in theme ({expected_builtins}), not \"system\""
+            ),
+            format!("config.yaml:4: ui.dark_theme: expected {expected_builtins}, not \"unknown\""),
         ]
     );
 
@@ -2123,8 +2210,10 @@ fn theme_keys_parse_override_and_diagnose() {
     assert_eq!(
         rendered(&bad_theme),
         [
-            "config.yaml:2: ui.theme: expected default, system, catppuccin-latte, catppuccin-frappe, catppuccin-macchiato or catppuccin-mocha, not \"solarized\"",
-            "config.yaml:3: ui.dark_theme: expected a built-in theme (default, catppuccin-latte, catppuccin-frappe, catppuccin-macchiato or catppuccin-mocha), not \"system\"",
+            format!("config.yaml:2: ui.theme: expected {expected_settings}, not \"solarized\""),
+            format!(
+                "config.yaml:3: ui.dark_theme: expected a built-in theme ({expected_builtins}), not \"system\""
+            ),
         ]
     );
 

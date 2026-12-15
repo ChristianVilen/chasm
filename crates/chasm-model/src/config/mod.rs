@@ -33,6 +33,44 @@ pub enum ThemeId {
     CatppuccinMacchiato,
     /// `catppuccin-mocha`: Catppuccin Mocha (dark).
     CatppuccinMocha,
+    /// `tokyo-night`: Tokyo Night (dark).
+    TokyoNight,
+    /// `tokyo-night-storm`: Tokyo Night Storm (dark).
+    TokyoNightStorm,
+    /// `tokyo-night-day`: Tokyo Night Day (light).
+    TokyoNightDay,
+    /// `gruvbox-dark`: Gruvbox Dark (dark).
+    GruvboxDark,
+    /// `gruvbox-light`: Gruvbox Light (light).
+    GruvboxLight,
+    /// `nord`: Nord (dark).
+    Nord,
+    /// `dracula`: Dracula (dark).
+    Dracula,
+    /// `rose-pine`: Rosé Pine (dark).
+    RosePine,
+    /// `rose-pine-moon`: Rosé Pine Moon (dark).
+    RosePineMoon,
+    /// `rose-pine-dawn`: Rosé Pine Dawn (light).
+    RosePineDawn,
+    /// `one-dark`: One Dark (dark).
+    OneDark,
+    /// `solarized-dark`: Solarized Dark (dark).
+    SolarizedDark,
+    /// `solarized-light`: Solarized Light (light).
+    SolarizedLight,
+    /// `github-dark`: GitHub Dark (dark).
+    GitHubDark,
+    /// `github-light`: GitHub Light (light).
+    GitHubLight,
+    /// `kanagawa`: Kanagawa (dark).
+    Kanagawa,
+}
+
+struct ThemeMetadata {
+    slug: &'static str,
+    label: &'static str,
+    dark: bool,
 }
 
 impl ThemeId {
@@ -43,36 +81,65 @@ impl ThemeId {
         Self::CatppuccinFrappe,
         Self::CatppuccinMacchiato,
         Self::CatppuccinMocha,
+        Self::TokyoNight,
+        Self::TokyoNightStorm,
+        Self::TokyoNightDay,
+        Self::GruvboxDark,
+        Self::GruvboxLight,
+        Self::Nord,
+        Self::Dracula,
+        Self::RosePine,
+        Self::RosePineMoon,
+        Self::RosePineDawn,
+        Self::OneDark,
+        Self::SolarizedDark,
+        Self::SolarizedLight,
+        Self::GitHubDark,
+        Self::GitHubLight,
+        Self::Kanagawa,
     ];
 
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::CatppuccinLatte => "catppuccin-latte",
-            Self::CatppuccinFrappe => "catppuccin-frappe",
-            Self::CatppuccinMacchiato => "catppuccin-macchiato",
-            Self::CatppuccinMocha => "catppuccin-mocha",
+    const fn metadata(self) -> ThemeMetadata {
+        const fn entry(slug: &'static str, label: &'static str, dark: bool) -> ThemeMetadata {
+            ThemeMetadata { slug, label, dark }
         }
+        match self {
+            Self::Default => entry("default", "Default Dark", true),
+            Self::CatppuccinLatte => entry("catppuccin-latte", "Catppuccin Latte", false),
+            Self::CatppuccinFrappe => entry("catppuccin-frappe", "Catppuccin Frappé", true),
+            Self::CatppuccinMacchiato => {
+                entry("catppuccin-macchiato", "Catppuccin Macchiato", true)
+            }
+            Self::CatppuccinMocha => entry("catppuccin-mocha", "Catppuccin Mocha", true),
+            Self::TokyoNight => entry("tokyo-night", "Tokyo Night", true),
+            Self::TokyoNightStorm => entry("tokyo-night-storm", "Tokyo Night Storm", true),
+            Self::TokyoNightDay => entry("tokyo-night-day", "Tokyo Night Day", false),
+            Self::GruvboxDark => entry("gruvbox-dark", "Gruvbox Dark", true),
+            Self::GruvboxLight => entry("gruvbox-light", "Gruvbox Light", false),
+            Self::Nord => entry("nord", "Nord", true),
+            Self::Dracula => entry("dracula", "Dracula", true),
+            Self::RosePine => entry("rose-pine", "Rosé Pine", true),
+            Self::RosePineMoon => entry("rose-pine-moon", "Rosé Pine Moon", true),
+            Self::RosePineDawn => entry("rose-pine-dawn", "Rosé Pine Dawn", false),
+            Self::OneDark => entry("one-dark", "One Dark", true),
+            Self::SolarizedDark => entry("solarized-dark", "Solarized Dark", true),
+            Self::SolarizedLight => entry("solarized-light", "Solarized Light", false),
+            Self::GitHubDark => entry("github-dark", "GitHub Dark", true),
+            Self::GitHubLight => entry("github-light", "GitHub Light", false),
+            Self::Kanagawa => entry("kanagawa", "Kanagawa", true),
+        }
+    }
+
+    pub const fn as_str(&self) -> &'static str {
+        self.metadata().slug
     }
 
     pub const fn label(&self) -> &'static str {
-        match self {
-            Self::Default => "Default Dark",
-            Self::CatppuccinLatte => "Catppuccin Latte",
-            Self::CatppuccinFrappe => "Catppuccin Frappé",
-            Self::CatppuccinMacchiato => "Catppuccin Macchiato",
-            Self::CatppuccinMocha => "Catppuccin Mocha",
-        }
+        self.metadata().label
     }
 
     pub const fn is_dark(self) -> bool {
-        match self {
-            Self::CatppuccinLatte => false,
-            Self::Default
-            | Self::CatppuccinFrappe
-            | Self::CatppuccinMacchiato
-            | Self::CatppuccinMocha => true,
-        }
+        self.metadata().dark
     }
 
     pub const fn is_default(&self) -> bool {
@@ -107,15 +174,19 @@ impl Default for ThemeSetting {
 }
 
 impl ThemeSetting {
-    /// All `ui.theme` options in display order.
-    pub const ALL: &[ThemeSetting] = &[
-        Self::Fixed(ThemeId::Default),
-        Self::System,
-        Self::Fixed(ThemeId::CatppuccinLatte),
-        Self::Fixed(ThemeId::CatppuccinFrappe),
-        Self::Fixed(ThemeId::CatppuccinMacchiato),
-        Self::Fixed(ThemeId::CatppuccinMocha),
-    ];
+    /// All `ui.theme` options in display order: `Default`, `System`, then the
+    /// remaining built-in themes in [`ThemeId::ALL`] order.
+    pub const ALL: &[ThemeSetting] = &{
+        assert!(matches!(ThemeId::ALL[0], ThemeId::Default));
+        let mut settings = [Self::System; ThemeId::ALL.len() + 1];
+        settings[0] = Self::Fixed(ThemeId::Default);
+        let mut i = 1;
+        while i < ThemeId::ALL.len() {
+            settings[i + 1] = Self::Fixed(ThemeId::ALL[i]);
+            i += 1;
+        }
+        settings
+    };
 
     pub const fn as_str(&self) -> &'static str {
         match self {
