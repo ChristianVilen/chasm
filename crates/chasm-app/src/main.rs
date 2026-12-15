@@ -10,6 +10,7 @@ mod dev_control;
 mod file_actions;
 mod files;
 mod fmt;
+mod folder_dialog;
 mod harness;
 mod history;
 mod history_hit;
@@ -29,6 +30,7 @@ mod prefix;
 mod relaunch;
 mod remove_worktree;
 mod resources;
+mod root_sheet;
 mod search;
 mod settings;
 mod sheet;
@@ -276,7 +278,10 @@ mod tests {
             ("CODEX_THREAD_ID", "t"),
             ("CHASM_DEMO_VISIBLE", "0")
         ]));
-        assert!(!refused(&[("CLAUDECODE", "1"), ("CHASM_DEMO_VISIBLE", "1")]));
+        assert!(!refused(&[
+            ("CLAUDECODE", "1"),
+            ("CHASM_DEMO_VISIBLE", "1")
+        ]));
     }
 
     #[gpui::test]

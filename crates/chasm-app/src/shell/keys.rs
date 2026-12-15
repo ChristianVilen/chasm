@@ -117,6 +117,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::CheckForUpdates
         | Cmd::WhatsNew
         | Cmd::ShowSettings
+        | Cmd::AddProjectRoot
         | Cmd::CommandPalette
         | Cmd::SwitchProfile
         | Cmd::SwitchProject
@@ -290,6 +291,7 @@ impl Shell {
                 return;
             }
             Cmd::ShowSettings => return self.open_settings(window, cx),
+            Cmd::AddProjectRoot => return self.add_project_root(window, cx),
             Cmd::OpenInEditor => {
                 let worktree = self.selected_worktree();
                 let in_view = self.file_in_view(cx).is_some();
@@ -716,7 +718,9 @@ impl Shell {
                 };
                 let key = match event {
                     ChooserEvent::Chose(_, _, key) | ChooserEvent::Dismissed(key) => *key,
-                    ChooserEvent::Made { .. } => None,
+                    ChooserEvent::Made { .. }
+                    | ChooserEvent::ProjectRoots
+                    | ChooserEvent::OpenConfig => None,
                 };
                 // The key that ended it is still down: its repeats aren't
                 // for what gets focus next. With ⌘ down, no release of it
@@ -735,6 +739,8 @@ impl Shell {
                         this.open_in(worktree.clone(), *opens, cx);
                         this.toast(notice.clone(), None, cx);
                     }
+                    ChooserEvent::ProjectRoots => this.open_project_roots(window, cx),
+                    ChooserEvent::OpenConfig => this.open_config(None, cx),
                     ChooserEvent::Dismissed(_) => {
                         // Focus goes back where it was, unless the selection
                         // moved meanwhile.
@@ -852,6 +858,24 @@ impl Shell {
         });
         self.refresh_status(cx);
         cx.notify();
+    }
+
+    /// Shows the settings page at the project roots.
+    pub(super) fn open_project_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        if let Some(open) = &self.settings {
+            open.view.update(cx, |page, cx| {
+                page.show(crate::settings::Section::Projects, cx)
+            });
+        }
+    }
+
+    /// Opens the settings' project roots with the root sheet over them.
+    pub(super) fn add_project_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_project_roots(window, cx);
+        if let Some(open) = &self.settings {
+            open.view.update(cx, |page, cx| page.add_root(window, cx));
+        }
     }
 
     /// Whether History or the settings page shows in the main area.
@@ -1184,8 +1208,13 @@ impl Shell {
                 self.close_page(cx)
             }
             Target::Project(project) => self.switch_project(project, cx),
-            // The chooser makes the project before it ends.
-            Target::Create { .. } | Target::Unusable(_) => {}
+            // The chooser makes the project, or does what its actions
+            // do, before it ends.
+            Target::Create { .. }
+            | Target::Unusable(_)
+            | Target::OpenFolder
+            | Target::AddRoot
+            | Target::AddSuggestedRoot(_) => {}
         }
     }
 

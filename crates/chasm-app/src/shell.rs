@@ -3664,7 +3664,31 @@ impl Shell {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(placeholder("Nothing open"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(style::r(6.))
+                    .text_center()
+                    .child(icon(Icon::Repo, style::icon::I22).text_color(style::faint()))
+                    .child(
+                        div()
+                            .ty(style::ty::BODY)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(style::text2())
+                            .child("Open a project"),
+                    )
+                    .child(
+                        div()
+                            .max_w(style::r(360.))
+                            .ty(style::ty::LABEL)
+                            .text_color(style::faint())
+                            .child(
+                                "Open a Git repository or any folder to run agents and terminals in it.",
+                            ),
+                    ),
+            )
             .child(
                 div()
                     .flex()

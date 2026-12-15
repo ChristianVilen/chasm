@@ -672,6 +672,12 @@ const SPECS: &[Spec] = &[
         "preferences options config sound font text size terminal default mode",
     ),
     spec(
+        "add-project-root",
+        "Add project root…",
+        Group::App,
+        "projects folder scan repositories code directory list",
+    ),
+    spec(
         "open-config",
         "Open config file",
         Group::App,

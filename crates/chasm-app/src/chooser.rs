@@ -16,6 +16,11 @@
 //! An existing folder outside every repository is offered git, as chasmd
 //! would set it up. A name or path that can't be one says why on its row.
 //!
+//! Two actions end the list: Open folder…, the system's folder dialog,
+//! and, while nothing but Home is listed, Add project root…, the root
+//! sheet. Then the list says why: no project roots, or roots that find
+//! nothing, and offers what the harnesses' history suggests.
+//!
 //! The rows and their filtering don't need GPUI; the shell acts on what
 //! is chosen.
 
@@ -27,7 +32,7 @@ use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::WindowId;
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, ProjectId, ProjectKind,
-    PullRequest, Repo, RepoRoot, WorktreeRef,
+    PullRequest, Repo, RepoRoot, RootStatus, Suggestions, WorktreeRef,
 };
 use chasm_ui::reveal::Reveal;
 use gpui::{
@@ -37,6 +42,7 @@ use gpui::{
 };
 
 use crate::icons::{Icon, status_icon};
+use crate::root_sheet::{RootSheet, RootSheetEvent};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
@@ -102,12 +108,23 @@ pub enum Target {
     Create { path: String, init: bool },
     /// Says why nothing can be made there; it can't be picked.
     Unusable(String),
+    /// Opens the folder the system's folder dialog chooses.
+    OpenFolder,
+    /// Opens the root sheet.
+    AddRoot,
+    /// Adds the directory as a project root.
+    AddSuggestedRoot(String),
 }
 
 impl Target {
     /// A row offering to make a project.
     pub fn makes(&self) -> bool {
         matches!(self, Self::Create { .. } | Self::Unusable(_))
+    }
+
+    /// One of the picker's actions, listed whatever is typed.
+    pub fn is_action(&self) -> bool {
+        matches!(self, Self::OpenFolder | Self::AddRoot)
     }
 }
 
@@ -687,6 +704,12 @@ fn offers(query: &str, roots: &[PathBuf], home: Option<&Path>) -> Vec<Row> {
             .into_iter()
             .collect();
     }
+    if roots.is_empty() {
+        let why = "add a project root to make projects by name, or type a path";
+        return row(Path::new(query), Check::Unusable(why.into()))
+            .into_iter()
+            .collect();
+    }
     let mut checks: Vec<(PathBuf, Check)> = (roots.iter())
         .map(|root| {
             let path = root.join(query);
@@ -704,6 +727,160 @@ fn offers(query: &str, roots: &[PathBuf], home: Option<&Path>) -> Vec<Row> {
     (checks.into_iter())
         .filter_map(|(path, check)| row(&path, check))
         .collect()
+}
+
+/// Whether `rows`, the picker's for no query, list nothing but Home.
+fn only_home(rows: &[Row]) -> bool {
+    (rows.iter())
+        .filter(|r| !r.typed_only && !r.target.makes() && !r.target.is_action())
+        .all(|r| r.path == "~")
+}
+
+/// The roots the profile shown lists the repositories of: with several
+/// profiles, its own and those no profile's roots decide.
+fn shown_roots<'a>(roots: &'a [RepoRoot], profile: Option<&str>) -> Vec<&'a RepoRoot> {
+    (roots.iter())
+        .filter(|r| profile.is_none_or(|shown| r.profile.as_deref().is_none_or(|p| p == shown)))
+        .collect()
+}
+
+/// What heads the picker while it lists nothing but Home, and why: its
+/// title and text.
+pub fn explain(roots: &[RepoRoot], profile: Option<(&str, &str)>) -> (&'static str, String) {
+    const WHAT: &str =
+        "Open a folder, or add a project root: a folder whose Git repositories Chasm lists here.";
+    let roots = shown_roots(roots, profile.map(|(id, _)| id));
+    let at = |r: &RepoRoot| crate::paths::tilde(&r.path);
+    match roots.as_slice() {
+        [] => match profile {
+            Some((_, label)) => (
+                "No projects yet",
+                format!("The {label} profile has no project roots. {WHAT}"),
+            ),
+            None => ("No projects yet", WHAT.to_owned()),
+        },
+        [root] => (
+            "No projects found",
+            match &root.status {
+                RootStatus::Scanned { .. } => format!(
+                    "Your project root {} has no Git repositories directly inside it.",
+                    at(root)
+                ),
+                RootStatus::Missing {} => format!("Your project root {} doesn't exist.", at(root)),
+                RootStatus::Unreadable { message } => {
+                    format!("Couldn't read {}: {message}.", at(root))
+                }
+            },
+        ),
+        several => {
+            let named: Vec<String> = (several.iter())
+                .map(|r| match &r.status {
+                    RootStatus::Scanned { .. } => at(r),
+                    RootStatus::Missing {} => format!("{} (missing)", at(r)),
+                    RootStatus::Unreadable { .. } => format!("{} (can't be read)", at(r)),
+                })
+                .collect();
+            let (last, rest) = named.split_last().expect("several");
+            (
+                "No projects found",
+                format!(
+                    "Your project roots are {} and {last}. None has any Git repositories yet.",
+                    rest.join(", ")
+                ),
+            )
+        }
+    }
+}
+
+/// What says, under a list that has projects, which roots couldn't be
+/// scanned.
+fn root_trouble(roots: &[RepoRoot], profile: Option<&str>) -> Option<String> {
+    let said: Vec<String> = (shown_roots(roots, profile).into_iter())
+        .filter_map(|r| {
+            let at = crate::paths::tilde(&r.path);
+            match &r.status {
+                RootStatus::Scanned { .. } => None,
+                RootStatus::Missing {} => Some(format!("{at} doesn't exist")),
+                RootStatus::Unreadable { .. } => Some(format!("{at} couldn't be read")),
+            }
+        })
+        .collect();
+    (!said.is_empty()).then(|| said.join(" · "))
+}
+
+/// The rows before the picker's list while it lists nothing but Home:
+/// what the history and the common folders suggest.
+fn suggested_rows(suggestions: &Suggestions, profile: Option<&str>, now_ms: i64) -> Vec<Row> {
+    let elsewhere =
+        |r: &Repo| profile.is_some_and(|shown| r.profile.as_deref().is_some_and(|p| p != shown));
+    let repos = (suggestions.repos.iter())
+        .filter(|r| !elsewhere(r))
+        .map(|repo| {
+            let entry = Entry {
+                name: repo.name.clone(),
+                path: repo.path.clone(),
+                kind: repo.kind,
+                group: None,
+                root: None,
+                used_ms: None,
+                history: repo.last.clone(),
+                live: 0,
+            };
+            Row {
+                target: Target::OpenRepo(repo.path.clone()),
+                project: "From your agent sessions".into(),
+                glyph: Some((Icon::Repo, style::GlyphTone::Faint)),
+                title: repo.name.clone(),
+                detail: repo.name.clone(),
+                path: crate::paths::tilde(&repo.path),
+                tag: entry.tag(now_ms),
+                ..Row::default()
+            }
+        });
+    let roots = suggestions.roots.iter().map(|root| {
+        let n = root.repos.len();
+        Row {
+            target: Target::AddSuggestedRoot(root.path.clone()),
+            project: "Suggested project roots".into(),
+            glyph: Some((Icon::Folder, style::GlyphTone::Accent)),
+            title: crate::paths::tilde(&root.path),
+            detail: root.repos.join(" "),
+            path: format!(
+                "{}: {}",
+                crate::root_sheet::repositories(n),
+                crate::root_sheet::some_names(&root.repos)
+            ),
+            tag: Some("add as project root".into()),
+            ..Row::default()
+        }
+    });
+    repos.chain(roots).collect()
+}
+
+/// The picker's actions, after everything else.
+fn action_rows(only_home: bool) -> Vec<Row> {
+    let row = |target, glyph, title: &str, path: &str| Row {
+        target,
+        glyph: Some((glyph, style::GlyphTone::Faint)),
+        title: title.into(),
+        path: path.into(),
+        ..Row::default()
+    };
+    let mut rows = vec![row(
+        Target::OpenFolder,
+        Icon::Folder,
+        "Open folder…",
+        "Open a repository or any folder",
+    )];
+    if only_home {
+        rows.push(row(
+            Target::AddRoot,
+            Icon::Plus,
+            "Add project root…",
+            "Find the Git repositories inside a folder",
+        ));
+    }
+    rows
 }
 
 /// The picker's rows for `query`, with what it offers to make checked at
@@ -790,7 +967,7 @@ pub fn filter(rows: &[Row], query: &str) -> Vec<usize> {
         .filter(|(_, row)| !(row.typed_only && words.is_empty()))
         .filter(|(_, row)| {
             let text = format!("{} {} {}", row.detail, row.title, row.path).to_lowercase();
-            words.iter().all(|w| text.contains(w.as_str()))
+            row.target.is_action() || words.iter().all(|w| text.contains(w.as_str()))
         })
         .map(|(ix, _)| ix)
         .collect()
@@ -990,7 +1167,7 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
     let mut ranked: Vec<(i32, usize)> = rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| !row.target.makes())
+        .filter(|(_, row)| !row.target.makes() && !row.target.is_action())
         .filter_map(|(ix, row)| {
             let path = row.path.to_lowercase();
             // A worktree's project, and its project then branch.
@@ -1026,7 +1203,13 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
     let offers = (rows.iter().enumerate())
         .filter(|(_, row)| row.target.makes())
         .map(|(ix, _)| ix);
-    ranked.into_iter().map(|(_, ix)| ix).chain(offers).collect()
+    let actions = (rows.iter().enumerate())
+        .filter(|(_, row)| row.target.is_action())
+        .map(|(ix, _)| ix);
+    (ranked.into_iter().map(|(_, ix)| ix))
+        .chain(offers)
+        .chain(actions)
+        .collect()
 }
 
 /// What ended the chooser, with the key that did, if one did: it is
@@ -1042,6 +1225,10 @@ pub enum ChooserEvent {
         notice: String,
     },
     Dismissed(Option<&'static str>),
+    /// Asks for Settings at the project roots.
+    ProjectRoots,
+    /// Asks for the config file in the editor.
+    OpenConfig,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1095,8 +1282,16 @@ struct Picker {
     profile: Option<String>,
     /// chasmd's repositories: those it last listed until it answers again.
     repos: Option<Vec<Repo>>,
-    /// Where chasmd makes a new project by its name.
+    /// The roots chasmd scanned, where it makes a new project by its name.
     roots: Vec<RepoRoot>,
+    /// What chasmd suggests while nothing but Home is listed.
+    suggestions: Suggestions,
+    /// A line under the field: what was just done, or how to go on.
+    note: Option<Note>,
+    /// The root sheet, shown in the picker's place until it ends.
+    sheet: Option<(Entity<RootSheet>, Subscription)>,
+    /// A suggested root being added.
+    adding_root: bool,
     /// What the query, as it was, offers to make, once checked.
     offers: Option<(String, Vec<Row>)>,
     /// Checks what a query offers to make, off the UI thread; replaced,
@@ -1111,6 +1306,14 @@ struct Picker {
     /// Why chasmd couldn't list them.
     error: Option<String>,
     now_ms: i64,
+}
+
+/// A line under the picker's field.
+#[derive(Clone, Debug, PartialEq)]
+struct Note {
+    text: String,
+    /// What was asked went as asked, rather than a word on what to do.
+    done: bool,
 }
 
 /// The window chooser's two lists, with profiles to tell apart: the
@@ -1297,6 +1500,7 @@ impl Chooser {
         let now_ms = sidebar::now_ms();
         let repos = hub.read(cx).repos().map(<[Repo]>::to_vec);
         let roots = hub.read(cx).repo_roots().to_vec();
+        let suggestions = hub.read(cx).repo_suggestions().clone();
         let rows = project_rows(
             &model,
             repos.as_deref(),
@@ -1308,7 +1512,6 @@ impl Chooser {
         let mut this = Self::new(Mode::Projects(opens), rows, window, cx);
         this.selected = 0;
         this.scroll.scroll_to_item(0);
-        this.shown = rank(&this.rows, "");
         let me = cx.weak_entity();
         let req = hub.update(cx, |hub, _| {
             hub.fetch_to(FetchReq::Repos {}, me, Self::fetched)
@@ -1316,6 +1519,10 @@ impl Chooser {
         this.picker = Some(Picker {
             hub,
             roots,
+            suggestions,
+            note: None,
+            sheet: None,
+            adding_root: false,
             // An empty query offers nothing.
             offers: Some((String::new(), Vec::new())),
             checking: None,
@@ -1328,7 +1535,155 @@ impl Chooser {
             error: None,
             now_ms,
         });
+        this.rebuild(cx);
+        this.selected = 0;
         this
+    }
+
+    /// Whether the picker, with no query, lists nothing but Home.
+    fn lists_only_home(&self) -> bool {
+        let Some(picker) = &self.picker else {
+            return false;
+        };
+        let rows = project_rows(
+            &picker.model,
+            picker.repos.as_deref(),
+            picker.profile.as_deref(),
+            "",
+            &[],
+            picker.now_ms,
+        );
+        only_home(&rows)
+    }
+
+    /// Opens the root sheet in the picker's place.
+    fn add_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        let hub = picker.hub.clone();
+        let sheet = cx.new(|cx| RootSheet::new(hub, "", window, cx));
+        let ends = cx.subscribe_in(&sheet, window, |this, _, event, window, cx| {
+            match event {
+                RootSheetEvent::Added { path, repos } => {
+                    this.root_added(path, *repos, cx);
+                }
+                RootSheetEvent::Dismissed => {}
+                RootSheetEvent::OpenConfig => cx.emit(ChooserEvent::OpenConfig),
+            }
+            if let Some(picker) = this.picker.as_mut() {
+                picker.sheet = None;
+            }
+            window.focus(&this.query.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        });
+        picker.sheet = Some((sheet, ends));
+        cx.notify();
+    }
+
+    /// Says a root was added, and lists what it holds.
+    fn root_added(&mut self, path: &str, repos: usize, cx: &mut Context<Self>) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.note = Some(Note {
+                text: format!(
+                    "Added {} · {}",
+                    crate::paths::tilde(path),
+                    match repos {
+                        0 => "no repositories yet".to_owned(),
+                        n => crate::root_sheet::repositories(n),
+                    }
+                ),
+                done: true,
+            });
+        }
+        self.refetch(cx);
+    }
+
+    /// Adds the suggested root at `path` as it is, its repositories shown
+    /// on its row already.
+    fn add_suggested_root(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_mut().filter(|p| !p.adding_root) else {
+            return;
+        };
+        if !picker.hub.read(cx).state().can_act() {
+            return;
+        }
+        let repos = (picker.suggestions.roots.iter())
+            .find(|r| r.path == path)
+            .map_or(0, |r| r.repos.len());
+        picker.adding_root = true;
+        let me = cx.weak_entity();
+        let action = Action::AddProjectRoot { path: path.clone() };
+        picker.hub.update(cx, |hub, _| {
+            hub.act_then(action, me, move |this: &mut Self, _, result, cx| {
+                if let Some(picker) = this.picker.as_mut() {
+                    picker.adding_root = false;
+                }
+                match result {
+                    ActResult::Done { .. } => this.root_added(&path, repos, cx),
+                    ActResult::Rejected { reason } => {
+                        if let Some(picker) = this.picker.as_mut() {
+                            picker.unmade = Some(format!(
+                                "Couldn't add {}: {}",
+                                crate::paths::tilde(&path),
+                                crate::actions::draft::describe(&reason)
+                            ));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+        });
+        cx.notify();
+    }
+
+    /// Opens the folder the system's dialog chooses, as a typed path would
+    /// open; where there is no dialog, the field takes the path instead.
+    fn open_folder(&mut self, opens: Opens, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chosen) = crate::folder_dialog::choose("Open", cx) else {
+            return self.no_dialog(window, cx);
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Some(path)) => {
+                    let path = path.to_string_lossy().into_owned();
+                    cx.emit(ChooserEvent::Chose(Target::OpenRepo(path), opens, None));
+                }
+                Ok(None) => window.focus(&this.query.read(cx).focus_handle(cx), cx),
+                Err(()) => this.no_dialog(window, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Without a folder dialog, the field starts a path to type.
+    fn no_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.update(cx, |editor, cx| {
+            editor.replace_all("~/", cx);
+            editor.select_range(2..2, cx);
+        });
+        if let Some(picker) = self.picker.as_mut() {
+            picker.note = Some(Note {
+                text: "The folder dialog isn't available. Type a path above; ⇥ completes it."
+                    .into(),
+                done: false,
+            });
+        }
+        window.focus(&self.query.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Asks chasmd for the repositories again, as after a root is added.
+    fn refetch(&mut self, cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        picker.req = (picker.hub).update(cx, |hub, _| {
+            hub.fetch_to(FetchReq::Repos {}, me, Self::fetched)
+        });
     }
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
@@ -1336,9 +1691,15 @@ impl Chooser {
             return;
         };
         let error = match &fetched.body {
-            Ok(FetchBody::Repos { repos, roots }) => {
+            Ok(FetchBody::Repos {
+                repos,
+                roots,
+                suggestions,
+            }) => {
+                let first = picker.repos.is_none();
                 picker.repos = Some(repos.clone());
-                if picker.roots != *roots {
+                picker.suggestions = suggestions.clone();
+                if first || picker.roots != *roots {
                     picker.roots = roots.clone();
                     // Checked again in the roots as they are now.
                     picker.offers = None;
@@ -1362,7 +1723,10 @@ impl Chooser {
             .shown
             .get(self.selected)
             .and_then(|ix| self.rows.get(*ix))
-            .map(|r| r.target.clone());
+            .map(|r| r.target.clone())
+            // An action highlighted while nothing else was listed gives
+            // way to the list.
+            .filter(|t| !t.is_action());
         self.rebuild(cx);
         self.selected = kept
             .and_then(|t| self.shown.iter().position(|ix| self.rows[*ix].target == t))
@@ -1381,7 +1745,7 @@ impl Chooser {
                 let offers = (picker.offers.as_ref())
                     .filter(|(checked, _)| *checked == query)
                     .map_or(&[][..], |(_, rows)| rows.as_slice());
-                self.rows = project_rows(
+                let listed = project_rows(
                     &picker.model,
                     picker.repos.as_deref(),
                     picker.profile.as_deref(),
@@ -1389,6 +1753,18 @@ impl Chooser {
                     offers,
                     picker.now_ms,
                 );
+                let home_only = picker.repos.is_some() && self.lists_only_home();
+                let mut rows = match home_only {
+                    true => suggested_rows(
+                        &picker.suggestions,
+                        picker.profile.as_deref(),
+                        picker.now_ms,
+                    ),
+                    false => Vec::new(),
+                };
+                rows.extend(listed);
+                rows.extend(action_rows(home_only));
+                self.rows = rows;
                 self.shown = rank(&self.rows, &query);
                 self.ranked = !query.trim().is_empty();
             }
@@ -1421,11 +1797,18 @@ impl Chooser {
             return;
         }
         let roots = offer_roots(&picker.roots, picker.profile.as_deref());
+        // Until chasmd lists them, no roots isn't none.
+        let unknown = picker.repos.is_none() && roots.is_empty();
         let home = crate::paths::home_dir();
         let asked = query.to_owned();
         let task = cx.background_spawn({
             let asked = asked.clone();
-            async move { offers(&asked, &roots, home.as_deref()) }
+            async move {
+                match unknown {
+                    true => Vec::new(),
+                    false => offers(&asked, &roots, home.as_deref()),
+                }
+            }
         });
         let checking = cx.spawn({
             let asked = asked.clone();
@@ -1452,8 +1835,17 @@ impl Chooser {
         if self.making() {
             return;
         }
+        let query = self.query.read(cx).text().to_owned();
         if let Some(picker) = self.picker.as_mut() {
             picker.unmade = None;
+            // How to go on without the dialog holds while a path is typed.
+            if picker
+                .note
+                .as_ref()
+                .is_some_and(|n| n.done || !query.starts_with('~'))
+            {
+                picker.note = None;
+            }
         }
         self.rebuild(cx);
         self.selected = self.best;
@@ -1509,6 +1901,7 @@ impl Chooser {
         at: usize,
         other: bool,
         key: Option<&'static str>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let opens = match self.mode {
@@ -1525,6 +1918,12 @@ impl Chooser {
         };
         match &row.target {
             Target::Unusable(_) => {}
+            Target::OpenFolder => self.open_folder(opens, window, cx),
+            Target::AddRoot => self.add_root(window, cx),
+            Target::AddSuggestedRoot(path) => {
+                let path = path.clone();
+                self.add_suggested_root(path, cx);
+            }
             Target::Create { path, init } => {
                 let (path, init) = (path.clone(), *init);
                 self.make(row.target.clone(), path, init, opens, cx);
@@ -1611,6 +2010,8 @@ impl Chooser {
         let picker = self.picker.is_some();
         let switch = self.mode == Mode::Switch;
         let unusable = matches!(row.target, Target::Unusable(_));
+        // Its path column says what it does, in words.
+        let described = row.target.is_action() || matches!(row.target, Target::AddSuggestedRoot(_));
         // Being made: its tag says so.
         let making = (self.picker.as_ref()).is_some_and(|p| p.making.as_ref() == Some(&row.target));
         let said = match (&row.target, making) {
@@ -1704,9 +2105,9 @@ impl Chooser {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.choose(at, e.modifiers.secondary(cx), None, cx);
+                    this.choose(at, e.modifiers.secondary(cx), None, window, cx);
                 }),
             )
             .when(tab, |d| {
@@ -1759,7 +2160,9 @@ impl Chooser {
                                 .child(verb)
                                 .child(name);
                         }
-                        if project {
+                        if row.target.is_action() {
+                            d.ty(style::ty::UI).text_color(style::text2())
+                        } else if project {
                             d.ty(style::ty::UI).font_weight(FontWeight::SEMIBOLD)
                         } else if !tab || row.glyph.is_none() || picker {
                             d.ty(style::ty::CODE)
@@ -1779,7 +2182,7 @@ impl Chooser {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     // Why nothing can be made there, in words.
-                    .map(|d| match unusable {
+                    .map(|d| match unusable || described {
                         true => d.ty(style::ty::CAPTION).text_color(style::muted()),
                         false => d.ty(style::ty::CAPTION.mono()).text_color(style::faint()),
                     })
@@ -1805,6 +2208,15 @@ impl Chooser {
                     .text_color(style::faint())
                     .child(SharedString::from(c))
             }))
+            .children(
+                crate::dev_control::maybe_target(|| match &row.target {
+                    Target::OpenFolder => "picker-open-folder".to_owned(),
+                    Target::AddRoot => "picker-add-root".to_owned(),
+                    Target::AddSuggestedRoot(_) => format!("picker-suggested-root-{at}"),
+                    _ => format!("chooser-row-{at}"),
+                })
+                .filter(|_| described),
+            )
             .children(said.map(|t| {
                 div()
                     .flex_none()
@@ -1885,6 +2297,11 @@ pub(crate) fn key_hint<T: Into<SharedString> + Clone>(
 
 impl Render for Chooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The root sheet is shown in the picker's place, which it returns
+        // to.
+        if let Some((sheet, _)) = self.picker.as_ref().and_then(|p| p.sheet.as_ref()) {
+            return sheet.clone().into_any_element();
+        }
         let (placeholder, enter, other, empty) = match self.mode {
             Mode::Windows if self.everywhere() => (
                 "Choose a window in any profile: project, branch, tab or path",
@@ -1931,8 +2348,28 @@ impl Render for Chooser {
                 _ => (Some(enter), other),
             },
             Some(Target::Unusable(_)) => (None, None),
+            Some(Target::OpenFolder) => (Some("choose a folder"), None),
+            Some(Target::AddRoot) => (Some("add a project root"), None),
+            Some(Target::AddSuggestedRoot(_)) => (Some("add as project root"), None),
             _ => (Some(enter), other),
         };
+        let note = self.picker.as_ref().and_then(|p| p.note.clone());
+        let empty_query = self.query.read(cx).text().trim().is_empty();
+        // Why nothing but Home is listed, once chasmd has said what it is.
+        let explained = (self.picker.as_ref())
+            .filter(|p| p.repos.is_some() && empty_query && self.lists_only_home())
+            .map(|p| {
+                let profile = (p.profile.as_deref()).map(|id| {
+                    let label = (p.model.profile(id)).map_or(id, |row| row.label.as_str());
+                    (id, label)
+                });
+                explain(&p.roots, profile)
+            });
+        let has_explained = explained.is_some();
+        // Under a list with projects, the roots that couldn't be scanned.
+        let trouble = (self.picker.as_ref())
+            .filter(|p| p.repos.is_some() && explained.is_none() && !self.lists_only_home())
+            .and_then(|p| root_trouble(&p.roots, p.profile.as_deref()));
         // Until chasmd first lists the repositories, nothing shown isn't
         // nothing matching.
         let loading =
@@ -1946,7 +2383,13 @@ impl Render for Chooser {
             .enumerate()
             .filter_map(|(at, ix)| Some(self.row(at, self.rows.get(*ix)?, cx)))
             .collect();
-        let none = rows.is_empty();
+        // The actions are listed whatever is typed, and a name that can't
+        // be made only says why: neither is something to pick.
+        let none = (self.shown.iter()).all(|ix| {
+            let target = &self.rows[*ix].target;
+            target.is_action() || matches!(target, Target::Unusable(_))
+        });
+        let actions_only = !rows.is_empty();
         let max_h = list_max_h(window);
         self.scroll.retry(window);
         // Transparent until its list is scrolled to the row it opens on, so
@@ -2007,6 +2450,31 @@ impl Render for Chooser {
                         self.query.clone().into_any_element(),
                         trailing,
                     ))
+                    .children(note.map(|note| {
+                        div()
+                            .debug_selector(|| "chooser-note".to_owned())
+                            .flex_none()
+                            .px(style::r(16.))
+                            .py(style::r(8.))
+                            .border_t_1()
+                            .border_color(style::border())
+                            .flex()
+                            .items_center()
+                            .gap(style::r(8.))
+                            .ty(style::ty::LABEL)
+                            .text_color(if note.done {
+                                style::text2()
+                            } else {
+                                style::muted()
+                            })
+                            .when(note.done, |d| {
+                                d.child(
+                                    crate::icons::icon(Icon::Check, style::icon::I13)
+                                        .text_color(style::run()),
+                                )
+                            })
+                            .child(SharedString::from(note.text))
+                    }))
                     .children(unmade.map(|e| {
                         div()
                             .debug_selector(|| "chooser-unmade".to_owned())
@@ -2029,23 +2497,85 @@ impl Render for Chooser {
                             .gap(style::r(2.))
                             .border_t_1()
                             .border_color(style::border())
-                            .when(none && !(checking && !loading), |d| {
+                            .children(explained.map(|(title, text)| {
+                                div()
+                                    .debug_selector(|| "chooser-explain".to_owned())
+                                    .children(crate::dev_control::maybe_target(|| "picker-explain"))
+                                    .flex_none()
+                                    .px(style::r(10.))
+                                    .pt(style::r(8.))
+                                    .pb(style::r(10.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(style::r(3.))
+                                    .child(
+                                        div()
+                                            .ty(style::ty::UI)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(style::text())
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .ty(style::ty::LABEL)
+                                            .text_color(style::muted())
+                                            .child(SharedString::from(text)),
+                                    )
+                            }))
+                            .when(none && !has_explained && !(checking && !loading), |d| {
                                 let (selector, text) = if loading {
                                     ("chooser-loading", "Loading projects…")
                                 } else {
                                     ("chooser-empty", empty)
                                 };
+                                // In the picker, the way on from no match.
+                                let then = (self.picker.is_some() && !loading && actions_only)
+                                    .then_some("Type a path, or choose Open folder…");
                                 d.child(
                                     div()
                                         .debug_selector(move || selector.to_owned())
                                         .px(style::r(14.))
-                                        .py(style::r(18.))
+                                        .py(style::r(if then.is_some() { 10. } else { 18. }))
                                         .ty(style::ty::LABEL)
                                         .text_color(style::faint())
-                                        .child(text),
+                                        .child(text)
+                                        .children(then.map(|then| {
+                                            div().text_color(style::muted()).child(then)
+                                        })),
                                 )
                             })
                             .children(rows)
+                            .children(trouble.map(|trouble| {
+                                div()
+                                    .id("picker-root-trouble")
+                                    .debug_selector(|| "chooser-root-trouble".to_owned())
+                                    .children(crate::dev_control::maybe_target(
+                                        || "picker-root-trouble",
+                                    ))
+                                    .mt(style::r(4.))
+                                    .px(style::r(10.))
+                                    .py(style::r(6.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(style::r(7.))
+                                    .rounded(style::radius::R6)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(style::hover()))
+                                    .ty(style::ty::CAPTION)
+                                    .text_color(style::faint())
+                                    .child(
+                                        crate::icons::icon(Icon::Warn, style::icon::I12)
+                                            .text_color(style::wait()),
+                                    )
+                                    .child(SharedString::from(trouble))
+                                    .child(div().text_color(style::muted()).child("Project roots…"))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ChooserEvent::ProjectRoots)
+                                    }))
+                            }))
                             .children(error.map(|e| {
                                 div()
                                     .px(style::r(10.))
@@ -2088,11 +2618,11 @@ impl Render for Chooser {
         )
         .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
         .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-        .on_action(cx.listener(|this, _: &Confirm, _, cx| {
-            this.choose(this.selected, false, Some("enter"), cx)
+        .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+            this.choose(this.selected, false, Some("enter"), window, cx)
         }))
-        .on_action(cx.listener(|this, _: &ConfirmOther, _, cx| {
-            this.choose(this.selected, true, Some("enter"), cx)
+        .on_action(cx.listener(|this, _: &ConfirmOther, window, cx| {
+            this.choose(this.selected, true, Some("enter"), window, cx)
         }))
         .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(Some("escape"), cx)))
         .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
@@ -2102,6 +2632,7 @@ impl Render for Chooser {
             MouseButton::Left,
             cx.listener(|this, _, _, cx| this.dismiss(None, cx)),
         )
+        .into_any_element()
     }
 }
 
@@ -2109,7 +2640,9 @@ impl Render for Chooser {
 mod tests {
 
     use chasm_model::PaneId;
-    use chasm_protocol::layout::{Binding, LayoutRev, Node, Window as LayoutWindow, WorktreeLayout};
+    use chasm_protocol::layout::{
+        Binding, LayoutRev, Node, Window as LayoutWindow, WorktreeLayout,
+    };
     use chasm_protocol::{ProjectId, ProjectRow, Row as IndexRow, WorktreeRow};
 
     use super::*;
@@ -2209,8 +2742,12 @@ mod tests {
         }
     }
 
+    /// The titles of the rows shown, but for the picker's actions.
     fn titles(rows: &[Row], shown: &[usize]) -> Vec<String> {
-        shown.iter().map(|ix| rows[*ix].title.clone()).collect()
+        (shown.iter())
+            .filter(|ix| !rows[**ix].target.is_action())
+            .map(|ix| rows[*ix].title.clone())
+            .collect()
     }
 
     #[test]
@@ -2847,7 +3384,12 @@ mod tests {
                 init: false
             }]
         );
-        assert!(checked_rows(&model, Some(&[]), &[], None, "checkle").is_empty());
+        // With no roots, a name says how one could be made.
+        let named = checked_rows(&model, Some(&[]), &[], None, "checkle");
+        assert!(
+            matches!(&named[..], [Row { target: Target::Unusable(why), .. }] if why.starts_with("add a project root")),
+            "{named:?}"
+        );
 
         // The shared part of what starts with it, then the one match.
         assert_eq!(
@@ -2922,7 +3464,13 @@ mod tests {
             .expect("the repositories were asked for");
         cx.update(|_, cx| {
             SyncHub::global(cx).update(cx, |hub, cx| {
-                hub.answer(req, Ok(FetchBody::Repos { repos, roots }), cx)
+                let suggestions = Suggestions::default();
+                let body = FetchBody::Repos {
+                    repos,
+                    roots,
+                    suggestions,
+                };
+                hub.answer(req, Ok(body), cx)
             })
         });
         cx.run_until_parked();
@@ -2967,6 +3515,8 @@ mod tests {
             .map(|p| RepoRoot {
                 path: p.to_string_lossy().into_owned(),
                 profile: None,
+                of_profile: None,
+                status: RootStatus::Scanned { count: 0 },
             })
             .to_vec();
         let (chooser, cx) = open_picker_for(Opens::Agent, cx);
@@ -2981,7 +3531,10 @@ mod tests {
         cx.run_until_parked();
         assert!(!shows("chooser-empty", cx));
         chooser.read_with(cx, |c, _| {
-            let offered: Vec<&Target> = c.shown.iter().map(|ix| &c.rows[*ix].target).collect();
+            let offered: Vec<&Target> = (c.shown.iter())
+                .map(|ix| &c.rows[*ix].target)
+                .filter(|t| !t.is_action())
+                .collect();
             let at = crate::paths::tilde(&missing.to_string_lossy());
             assert_eq!(
                 offered,
@@ -3073,6 +3626,8 @@ mod offer_tests {
         RepoRoot {
             path: path.to_string_lossy().into_owned(),
             profile: profile.map(str::to_owned),
+            of_profile: None,
+            status: RootStatus::Scanned { count: 0 },
         }
     }
 

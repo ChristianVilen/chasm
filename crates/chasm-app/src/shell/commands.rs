@@ -67,7 +67,7 @@ impl Shell {
                 return self.project_blocked(cmd, cx).and_then(why);
             }
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
-            Cmd::ShowSettings => return None,
+            Cmd::ShowSettings | Cmd::AddProjectRoot => return None,
             Cmd::FocusComposer | Cmd::ShowHistory | Cmd::RevealInFileManager => {
                 return self.session_blocked(cmd, cx).map(Into::into);
             }

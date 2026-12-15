@@ -19,7 +19,7 @@ use chasm_config::{
     Diagnostic, Lock, NotificationSound, Setting, Severity, Source, ThemeId, ThemeSetting,
 };
 use chasm_model::Harness;
-use chasm_protocol::{ActResult, Action, AppConfig, Topic};
+use chasm_protocol::{ActResult, Action, AppConfig, FetchError, FetchReq, RootStatus, Topic};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
@@ -29,9 +29,10 @@ use gpui::{
 
 use crate::chooser::{Dismiss, key_hint};
 use crate::icons::{Icon, icon};
+use crate::root_sheet::{RootSheet, RootSheetEvent};
 use crate::style;
 use crate::style::Typed as _;
-use crate::sync::{Lease, SyncHub};
+use crate::sync::{Fetched, Lease, SyncHub};
 
 pub const KEY_CONTEXT: &str = "Settings";
 
@@ -470,7 +471,7 @@ impl Section {
             Self::Commands => under(&["scripts.", "popups.", "popup_sizes."]),
             Self::Projects => {
                 under(&["worktree.", "history."])
-                    || ["project_roots", "editor", "agents.direnv"].contains(&key)
+                    || ["editor", "agents.direnv"].contains(&key)
                     || key == "retention.prune_every"
             }
             Self::All => true,
@@ -517,7 +518,23 @@ pub struct SettingsPage {
     last_config: Option<AppConfig>,
     /// Monotonic counter incremented whenever `last_config` changes.
     config_rev: u64,
+    roots: Roots,
     _observe: [Subscription; 3],
+}
+
+/// The project roots block's state; the roots themselves are the hub's,
+/// as chasmd last listed them.
+#[derive(Default)]
+struct Roots {
+    /// Whether chasmd has listed them since the page asked.
+    listed: bool,
+    /// Why listing them failed.
+    failed: Option<String>,
+    /// The root whose removal awaits a second click.
+    confirming: Option<String>,
+    /// Why chasmd last refused to add or remove one.
+    refused: Option<String>,
+    sheet: Option<(Entity<RootSheet>, Subscription)>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -556,6 +573,7 @@ impl SettingsPage {
             next_pending: 0,
             last_config,
             config_rev: 0,
+            roots: Roots::default(),
             _observe: observe,
         }
     }
@@ -574,13 +592,75 @@ impl SettingsPage {
         whole_file(&config.diagnostics).then_some(Away::File)
     }
 
-    fn show(&mut self, section: Section, cx: &mut Context<Self>) {
+    pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section != section {
             self.section = section;
             self.menu = None;
             self.scroll = ScrollHandle::new();
             cx.notify();
         }
+        if section == Section::Projects {
+            self.list_roots(cx);
+        }
+    }
+
+    /// Asks chasmd to scan the project roots again.
+    fn list_roots(&mut self, cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        self.hub.update(cx, |hub, _| {
+            hub.fetch_to(FetchReq::Repos {}, me, Self::roots_listed)
+        });
+    }
+
+    fn roots_listed(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
+        self.roots.listed = true;
+        // A later list of them, superseding this one, fills the hub too.
+        self.roots.failed = match &fetched.body {
+            Err(FetchError::Internal { message }) => Some(message.clone()),
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    /// Stops listing the repositories in `root`, after a second click.
+    fn remove_root(&mut self, root: String, cx: &mut Context<Self>) {
+        self.roots.confirming = None;
+        self.roots.refused = None;
+        let this = cx.weak_entity();
+        self.hub.update(cx, |hub, _| {
+            hub.act_then(
+                Action::RemoveProjectRoot { path: root },
+                this,
+                move |this, _, result, cx| {
+                    if let ActResult::Rejected { reason } = result {
+                        this.roots.refused = Some(crate::actions::draft::describe(&reason));
+                    }
+                    this.list_roots(cx);
+                    cx.notify();
+                },
+            )
+        });
+        cx.notify();
+    }
+
+    /// Opens the root sheet over the page.
+    pub fn add_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.roots.confirming = None;
+        self.roots.refused = None;
+        let hub = self.hub.clone();
+        let sheet = cx.new(|cx| RootSheet::new(hub, "", window, cx));
+        let ends = cx.subscribe_in(&sheet, window, |this, _, event, window, cx| {
+            match event {
+                RootSheetEvent::Added { .. } => this.list_roots(cx),
+                RootSheetEvent::Dismissed => {}
+                RootSheetEvent::OpenConfig => cx.emit(SettingsEvent::OpenConfig(None)),
+            }
+            this.roots.sheet = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        self.roots.sheet = Some((sheet, ends));
+        cx.notify();
     }
 
     fn on_workspace_update(&mut self, cx: &App) -> bool {
@@ -958,6 +1038,9 @@ impl SettingsPage {
                 )
             })
             .child(div().h(style::r(10.)))
+            .when(section == Section::Projects, |d| {
+                d.child(self.project_roots(config, away, cx))
+            })
             .children(rows)
             .when(in_file, |d| {
                 d.child(
@@ -994,6 +1077,180 @@ impl SettingsPage {
                 )
                 .child(self.table(&listed, has_list, &config.diagnostics, cx))
             })
+    }
+
+    /// The roots chasmd lists repositories in, each with what scanning it
+    /// found: `project_roots` to add to and remove from, and the active
+    /// profiles' `roots`, read-only.
+    fn project_roots(&self, config: &AppConfig, away: Option<Away>, cx: &Context<Self>) -> Div {
+        let lock = (config.settings.iter())
+            .find(|s| s.key == "project_roots")
+            .and_then(|s| s.lock);
+        let locked: Option<&'static str> = match (away, lock) {
+            (Some(Away::Daemon), _) => Some("chasmd isn't connected, so the roots are read-only."),
+            (Some(Away::File), _) => Some("config.yaml doesn't read. Fix the file first."),
+            (None, Some(Lock::Channel)) => Some(
+                "This channel's entry under channels sets project_roots, so edit them in the file.",
+            ),
+            (None, Some(Lock::Form)) => Some(
+                "The file writes project_roots in a form Chasm doesn't edit, so edit them in the file.",
+            ),
+            (None, None) => None,
+        };
+        let roots = self.hub.read(cx).repo_roots();
+        let caption = |tone: gpui::Rgba, text: String| {
+            div()
+                .ty(style::ty::CAPTION)
+                .text_color(tone)
+                .child(SharedString::from(text))
+        };
+        let rows = roots.iter().enumerate().map(|(at, root)| {
+            let shown = crate::paths::tilde(&root.path);
+            let (tone, status) = match &root.status {
+                RootStatus::Scanned { count } => {
+                    (style::faint(), crate::root_sheet::repositories(*count))
+                }
+                RootStatus::Missing {} => (style::fail(), "not found".to_owned()),
+                RootStatus::Unreadable { message } => {
+                    (style::fail(), format!("can't be read: {message}"))
+                }
+            };
+            let confirming = self.roots.confirming.as_deref() == Some(root.path.as_str());
+            let removable = locked.is_none() && root.of_profile.is_none();
+            let path = root.path.clone();
+            let line = div()
+                .flex()
+                .items_center()
+                .gap(style::r(10.))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(gpui::relative(0.5))
+                        .truncate()
+                        .ty(style::ty::UI.mono())
+                        .text_color(style::text())
+                        .child(SharedString::from(shown.clone())),
+                )
+                .children(root.of_profile.as_ref().map(|profile| {
+                    caption(style::faint(), format!("· {} profile", capitalised(profile)))
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(caption(tone, status)))
+                .when(removable && !confirming, |d| {
+                    d.child(button(format!("settings-root-remove-{at}"), "Remove").on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.roots.confirming = Some(path.clone());
+                            cx.notify();
+                        }),
+                    ))
+                });
+            let path = root.path.clone();
+            let confirm = confirming.then(|| {
+                div()
+                    .pt(style::r(8.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .ty(style::ty::LABEL)
+                            .text_color(style::muted())
+                            .child(SharedString::from(format!(
+                                "Stop listing repositories in {shown}? Projects you've opened from it stay, and no files are touched."
+                            ))),
+                    )
+                    .child(button("settings-root-cancel", "Cancel").on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.roots.confirming = None;
+                            cx.notify();
+                        },
+                    )))
+                    .child(button("settings-root-confirm", "Remove").on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.remove_root(path.clone(), cx),
+                    )))
+            });
+            div()
+                .px(style::r(12.))
+                .py(style::r(8.))
+                .when(at > 0, |d| d.border_t_1().border_color(style::border()))
+                .child(line)
+                .children(confirm)
+        });
+        let empty = if !self.roots.listed && roots.is_empty() {
+            Some("Scanning…")
+        } else if roots.is_empty() {
+            Some("No project roots. Projects you open still stay listed.")
+        } else {
+            None
+        };
+        let card = div()
+            .flex()
+            .flex_col()
+            .rounded(style::radius::R8)
+            .border_1()
+            .border_color(style::border())
+            .bg(style::panel_low())
+            .overflow_hidden()
+            .children(empty.map(|text| {
+                div()
+                    .px(style::r(12.))
+                    .py(style::r(10.))
+                    .ty(style::ty::LABEL)
+                    .text_color(style::faint())
+                    .child(text)
+            }))
+            .children(rows);
+        let buttons = div()
+            .pt(style::r(10.))
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .when(locked.is_none(), |d| {
+                d.child(button("settings-add-root", "Add project root…").on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.add_root(window, cx)),
+                ))
+            })
+            .when(locked.is_some() && away != Some(Away::Daemon), |d| {
+                d.child(
+                    button("settings-roots-open-config", "Open config file").on_click(cx.listener(
+                        |_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::OpenConfig(None)),
+                    )),
+                )
+            });
+        div()
+            .pb(style::r(16.))
+            .mb(style::r(4.))
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .ty(style::ty::UI)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::text())
+                    .child("Project roots"),
+            )
+            .child(
+                div()
+                    .pb(style::r(8.))
+                    .max_w(style::r(460.))
+                    .ty(style::ty::LABEL)
+                    .text_color(style::muted())
+                    .child(
+                        "Chasm lists the Git repositories directly inside these folders. Projects you open from elsewhere stay listed too.",
+                    ),
+            )
+            .child(card)
+            .children(self.roots.failed.clone().map(|why| {
+                caption(style::fail(), format!("Couldn't scan them: {why}")).pt(style::r(6.))
+            }))
+            .children(self.roots.refused.clone().map(|why| {
+                caption(style::fail(), format!("Not written: {why}")).pt(style::r(6.))
+            }))
+            .children(locked.map(|why| caption(style::faint(), why.to_owned()).pt(style::r(6.))))
+            .child(buttons)
     }
 
     /// Settings as they are in force: the key, the value and where it
@@ -1646,7 +1903,9 @@ impl Render for SettingsPage {
                     .child("Waiting for chasmd's settings…"),
             );
         };
-        page.child(self.header(&config, cx))
+        let sheet = self.roots.sheet.as_ref().map(|(sheet, _)| sheet.clone());
+        page.relative()
+            .child(self.header(&config, cx))
             .children(self.problems(&config, cx))
             .child(
                 div()
@@ -1677,6 +1936,7 @@ impl Render for SettingsPage {
                             .child(chasm_ui::scroll_edges::scroll_edges(&self.scroll)),
                     ),
             )
+            .children(sheet)
     }
 }
 

@@ -901,16 +901,9 @@ fn empty_state(can_act: bool, open_key: Option<&str>, on_event: &OnEvent) -> Div
         .text_center()
         .child(
             div()
-                .ty(style::ty::UI)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(style::text2())
-                .child("Nothing open"),
-        )
-        .child(
-            div()
                 .ty(style::ty::LABEL)
                 .text_color(style::faint())
-                .child("Projects show here while they have agents or terminals."),
+                .child("Projects you're working in appear here."),
         )
         .child(
             div()

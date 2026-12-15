@@ -7,8 +7,8 @@ use chasm_client::{ChannelConnector, Client, Config, Event, Events, JobsWatch, T
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
 use chasm_protocol::{
-    ActResult, Action, ClientKind, FetchBody, FetchError, FetchId, FetchReq, Repo, RepoRoot, Topic,
-    WorktreeRef,
+    ActResult, Action, ClientKind, FetchBody, FetchError, FetchId, FetchReq, Repo, RepoRoot,
+    Suggestions, Topic, WorktreeRef,
 };
 use gpui::{
     App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, Task, WeakEntity,
@@ -53,6 +53,7 @@ pub struct SyncHub {
     repos: Option<Vec<Repo>>,
     /// The roots new projects are made in, from the same list.
     repo_roots: Vec<RepoRoot>,
+    repo_suggestions: Suggestions,
     /// What each window's open resource views have chasmd sample often.
     watches: HashMap<EntityId, JobsWatch>,
     /// Every fetch asked, for tests to read.
@@ -227,6 +228,7 @@ impl SyncHub {
             announced: (0, false),
             repos: None,
             repo_roots: Vec::new(),
+            repo_suggestions: Suggestions::default(),
             watches: HashMap::new(),
             #[cfg(test)]
             asked: Vec::new(),
@@ -327,9 +329,15 @@ impl SyncHub {
         body: Result<FetchBody, FetchError>,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(FetchBody::Repos { repos, roots }) = &body {
+        if let Ok(FetchBody::Repos {
+            repos,
+            roots,
+            suggestions,
+        }) = &body
+        {
             self.repos = Some(repos.clone());
             self.repo_roots = roots.clone();
+            self.repo_suggestions = suggestions.clone();
         }
         // Deferred like an action's reply: it may read the hub, which this
         // update holds.
@@ -354,9 +362,15 @@ impl SyncHub {
         self.repos.as_deref()
     }
 
-    /// The roots new projects are made in, as chasmd last listed them.
+    /// The roots scanned and new projects are made in, as chasmd last
+    /// listed them.
     pub fn repo_roots(&self) -> &[RepoRoot] {
         &self.repo_roots
+    }
+
+    /// What chasmd last suggested opening or scanning.
+    pub fn repo_suggestions(&self) -> &Suggestions {
+        &self.repo_suggestions
     }
 
     /// Tells stderr when chasmd welcomes a connection and when it is ready,
