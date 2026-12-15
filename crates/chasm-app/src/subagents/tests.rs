@@ -568,6 +568,9 @@ fn an_agy_subagent_is_named_by_the_model_its_variant_is_of() {
     let mut agent = all(&scene).remove(0);
     agent.name_model(Harness::Agy, &options);
     assert_eq!(agent.name(), "Gemini 4 Neon");
+    // The level its ID names is the effort it runs at, on its model's scale.
+    assert_eq!(agent.effort.as_deref(), Some("medium"));
+    assert_eq!(agent.efforts, ["medium", "high"]);
     // Launch details still say what the provider called it.
     assert_eq!(agent.model.as_deref(), Some("gemini-4-neon-medium"));
 }
@@ -631,4 +634,52 @@ fn its_clock_runs_on_from_its_launch_once_its_task_arrives() {
     let after = all(&working)[0].elapsed_ms(NOW_MS).unwrap();
     assert_eq!(after, before);
     assert_eq!(all(&working)[0].started_ms, Some(fixtures::STARTED_MS));
+}
+
+/// The effort a subagent's launch names is the one it runs at, unless its
+/// model, as its session lists it, takes none; with none named there is
+/// none to show.
+#[test]
+fn a_subagent_runs_at_the_effort_its_launch_names() {
+    let option = |id: &str, efforts: &[&str]| chasm_model::ModelOption {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+        provider: None,
+        default: false,
+        default_effort: None,
+        speeds: Vec::new(),
+    };
+    let options = [
+        option("gpt-6-astra", &["low", "high", "xhigh"]),
+        option("gpt-6-mini", &[]),
+    ];
+    let named = |harness: Harness, model: &str, effort: Option<&str>| {
+        let mut scene = one(State::Working);
+        scene.live.tasks[0].model = Some(model.into());
+        let ItemBody::Subagent { agent, .. } = &mut scene.rows[1].item.body else {
+            unreachable!()
+        };
+        agent.effort = effort.map(str::to_owned);
+        let mut agent = all(&scene).remove(0);
+        agent.name_model(harness, &options);
+        agent
+    };
+    let astra = named(Harness::Codex, "gpt-6-astra", Some("xhigh"));
+    assert_eq!(astra.effort.as_deref(), Some("xhigh"));
+    assert_eq!(astra.efforts, ["low", "high", "xhigh"]);
+    assert_eq!(
+        named(Harness::Codex, "gpt-6-mini", Some("high")).effort,
+        None
+    );
+    assert_eq!(named(Harness::Codex, "gpt-6-astra", None).effort, None);
+    // A model the session doesn't list keeps what its launch named, with
+    // no scale to draw it on. Claude lists no model's efforts, and its
+    // scale is its harness's.
+    let unlisted = named(Harness::Codex, "gpt-6-nova", Some("low"));
+    assert_eq!(unlisted.effort.as_deref(), Some("low"));
+    assert!(unlisted.efforts.is_empty());
+    let claude = named(Harness::Claude, "claude-opus-5-5", Some("max"));
+    assert_eq!(claude.effort.as_deref(), Some("max"));
+    assert_eq!(claude.efforts, Harness::Claude.efforts());
 }

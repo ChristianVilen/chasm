@@ -11,6 +11,10 @@ use serde_json::Value;
 /// them are dropped, so a large rewrite's diff shows its start.
 pub const PATCH_MAX: usize = 256 * 1024;
 
+/// The efforts an `Agent` call may name that are steps from the effort
+/// the agent would otherwise run at, not levels.
+const RELATIVE_EFFORTS: [&str; 2] = ["lower", "higher"];
+
 /// What `tool_use` block `name` with `input` becomes: a subagent (`Agent`,
 /// or `Task` before Claude Code renamed it), a todo list (`TodoWrite`), a
 /// plan (`ExitPlanMode`), or a plain tool call.
@@ -25,6 +29,10 @@ pub fn body(name: &str, input: &Value) -> ItemBody {
             ended_ms: None,
             agent: AgentInfo {
                 requested_model: text("model").filter(|m| !m.is_empty()),
+                // A level it names is the one it runs at; `lower` and
+                // `higher` are steps from one Claude doesn't report.
+                effort: text("effort")
+                    .filter(|e| !e.is_empty() && !RELATIVE_EFFORTS.contains(&e.as_str())),
                 agent_type: text("subagent_type").filter(|t| !t.is_empty()),
                 background: input["run_in_background"] == true,
                 ..Default::default()
@@ -413,10 +421,28 @@ mod tests {
         assert_eq!(agent.agent_type.as_deref(), Some("Explore"));
         assert_eq!(agent.requested_model.as_deref(), Some("haiku"));
         assert!(agent.background);
+        assert_eq!(agent.effort, None);
         let ItemBody::Subagent { agent, .. } = body("Task", &json!({"prompt": "p"})) else {
             panic!("not a subagent");
         };
         assert!(agent.is_empty());
+    }
+
+    /// A level an `Agent` call names is its effort; a step from the one
+    /// it would otherwise run at names none.
+    #[test]
+    fn a_subagent_call_keeps_the_effort_level_it_names() {
+        let effort = |e: &str| {
+            let input = json!({"description": "d", "prompt": "p", "effort": e});
+            match body("Agent", &input) {
+                ItemBody::Subagent { agent, .. } => agent.effort,
+                _ => panic!("not a subagent"),
+            }
+        };
+        assert_eq!(effort("xhigh").as_deref(), Some("xhigh"));
+        assert_eq!(effort("lower"), None);
+        assert_eq!(effort("higher"), None);
+        assert_eq!(effort(""), None);
     }
 
     #[test]

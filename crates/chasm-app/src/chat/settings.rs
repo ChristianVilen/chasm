@@ -19,7 +19,7 @@ use chasm_model::{AgentMode, ApprovalMode};
 use chasm_protocol::{Action, Preset, StartDefaults};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
-use gpui::{AnyElement, Context, Focusable, Window, div, prelude::*};
+use gpui::{AnyElement, Context, Focusable, SharedString, Window, div, prelude::*};
 
 use super::ChatView;
 use super::foot::{PillText, Squeeze};
@@ -363,8 +363,13 @@ pub(super) fn effort_bars_width(count: usize) -> f32 {
 /// Rising bars, one per effort `count` levels, the first `filled` lit
 /// (t3code's effort glyph), standing on the baseline of the pill's text.
 fn effort_bars(count: usize, filled: usize, cx: &gpui::App) -> gpui::Div {
+    effort_bars_on(count, filled, style::ty::LABEL, cx)
+}
+
+/// [`effort_bars`] standing on the baseline of text in `ty`.
+fn effort_bars_on(count: usize, filled: usize, ty: style::ty::Type, cx: &gpui::App) -> gpui::Div {
     let (max, box_h) = (10., 12.);
-    let lift = style::r(box_h / 2.).0 - style::ty::LABEL.baseline(cx).0;
+    let lift = style::r(box_h / 2.).0 - ty.baseline(cx).0;
     let step = (max / 2. / count.saturating_sub(1).max(1) as f32)
         .round()
         .max(1.);
@@ -383,6 +388,25 @@ fn effort_bars(count: usize, filled: usize, cx: &gpui::App) -> gpui::Div {
                 style::alpha(style::muted(), 0.4)
             })
         }))
+}
+
+/// Effort `effort` as the effort pill says it, for text in `ty`: the
+/// pill's bars, where `efforts`, its model's, list it, and its name.
+/// Beside a subagent's model, which runs at it.
+pub(super) fn effort_mark(
+    effort: &str,
+    efforts: &[String],
+    ty: style::ty::Type,
+    cx: &gpui::App,
+) -> gpui::Div {
+    let level = efforts.iter().position(|e| e == effort);
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::r(5.))
+        .children(level.map(|at| effort_bars_on(efforts.len(), at + 1, ty, cx)))
+        .child(SharedString::from(effort_label(effort)))
 }
 
 fn effort_label(effort: &str) -> String {

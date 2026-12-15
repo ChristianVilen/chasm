@@ -390,6 +390,36 @@ fn a_subagents_tool_reports_progress() {
     );
 }
 
+/// A spawned agent's card keeps the model and effort Codex says it runs
+/// at, after what it inherits from its parent.
+#[test]
+fn a_spawned_agent_keeps_its_model_and_effort() {
+    let mut steps = opened().to_vec();
+    steps.extend([
+        turn_start("s"),
+        (
+            false,
+            json!({"method": "item/completed", "params": {"threadId": "T", "turnId": "t",
+            "item": {"id": "spawn", "type": "collabAgentToolCall", "tool": "spawnAgent",
+                "status": "completed", "receiverThreadIds": ["child"],
+                "model": "gpt-6-astra", "reasoningEffort": "low"}}}),
+        ),
+    ]);
+    let events = feed(&steps);
+    let agent = events
+        .iter()
+        .find_map(|e| match e {
+            CanonicalEvent::ItemCompleted { item } => match &item.body {
+                chasm_model::ItemBody::Subagent { agent, .. } => Some(agent),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{events:?}"));
+    assert_eq!(agent.model.as_deref(), Some("gpt-6-astra"));
+    assert_eq!(agent.effort.as_deref(), Some("low"));
+}
+
 #[test]
 fn a_running_command_reports_its_output_and_exit_code() {
     let events = printing([(

@@ -70,7 +70,7 @@ SETTLE = 0.3
 # (kind, path, seconds, added, removed). Kinds: say, read, grep, edit, run.
 
 CARDS = {
-    "id": "a7f3c1e09b2d4", "title": "Implement redesigned question cards", "model": "sonnet",
+    "id": "a7f3c1e09b2d4", "title": "Implement redesigned question cards", "model": "sonnet", "effort": "high",
     "kind": "general-purpose", "launch": 16, "warm": 5, "relay": 11, "tok0": 14200, "rate": 148,
     "brief": f"""Implement the redesigned question cards in chasm-app.
 
@@ -129,7 +129,7 @@ Done when `just check` and the question tests pass. Report what you changed, any
 }
 
 TESTS = {
-    "id": "b19d04c7e5a61", "title": "Port the question dock tests", "model": "sonnet",
+    "id": "b19d04c7e5a61", "title": "Port the question dock tests", "model": "sonnet", "effort": "xhigh",
     "kind": "general-purpose", "launch": 15, "warm": 6, "relay": 9, "tok0": 12800, "rate": 131,
     "brief": f"""Port the question dock's tests to the new harness in chasm-app.
 
@@ -503,6 +503,8 @@ class Script:
                 "run_in_background": True}
         if model:
             call["model"] = agent["model"]
+        if agent.get("effort"):
+            call["effort"] = agent["effort"]
         ack = (f"Async agent launched successfully.\nagentId: {task} (internal ID - do not mention to user.)\n"
                f"The agent is working in the background. You will be notified automatically when it completes.\n"
                f"output_file: {output}")

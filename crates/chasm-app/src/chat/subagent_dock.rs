@@ -324,7 +324,23 @@ impl ChatView {
                         d.ty(style::ty::CAPTION).text_color(style::faint())
                     })
                     .when(!titled, |d| d.text_color(style::text()))
-                    .child(SharedString::from(name.clone())),
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S6)
+                    .child(SharedString::from(name.clone()))
+                    .children(agent.effort.as_deref().map(|effort| {
+                        let ty = if titled {
+                            style::ty::CAPTION
+                        } else {
+                            style::ty::LABEL
+                        };
+                        super::settings::effort_mark(effort, &agent.efforts, ty, cx)
+                            .when(!titled, |d| d.text_color(style::muted()))
+                            .debug_selector({
+                                let key = key.clone();
+                                move || format!("agents-dock-effort-{key}")
+                            })
+                    })),
             )
             .child(
                 div()

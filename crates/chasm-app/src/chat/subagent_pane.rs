@@ -1176,6 +1176,10 @@ impl ChatView {
                     cx,
                 ))
                 .child(SharedString::from(a.name()))
+                .children(a.effort.as_deref().map(|effort| {
+                    super::settings::effort_mark(effort, &a.efforts, style::ty::LABEL, cx)
+                        .debug_selector(|| "agent-pane-effort".to_owned())
+                }))
                 .children(kind.map(ui::kind_chip))
         });
         let crumbs = div()

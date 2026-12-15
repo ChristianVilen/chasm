@@ -66,6 +66,14 @@ pub struct Subagent {
     /// Its model's name as its session's harness and models give it,
     /// once [`Self::name_model`] has named it.
     pub model_name: Option<String>,
+    /// The reasoning effort it runs at, where its harness tells: as its
+    /// launch says, or as its model's ID names it once [`Self::name_model`]
+    /// has named it. `None` where nothing says, never a guess.
+    pub effort: Option<String>,
+    /// The efforts its model takes, lowest first, as its session's models
+    /// list them, or its harness's for one that lists none, once
+    /// [`Self::name_model`] has found them.
+    pub efforts: Vec<String>,
     pub phase: SubagentPhase,
     /// It was launched into the background.
     pub background: bool,
@@ -171,10 +179,33 @@ impl Subagent {
 
     /// Names its model as a session of `harness`, whose models are
     /// `options`, does ([`model_name_in`]).
+    /// An agy model ID naming an effort gives its effort; a listed model
+    /// that takes no effort has none.
     pub fn name_model(&mut self, harness: Harness, options: &[chasm_model::ModelOption]) {
-        self.model_name = (self.model.as_deref().map(str::trim))
-            .filter(|m| !m.is_empty())
-            .map(|m| model_name_in(m, harness, options));
+        let Some(model) = (self.model.as_deref().map(str::trim)).filter(|m| !m.is_empty()) else {
+            return;
+        };
+        self.model_name = Some(model_name_in(model, harness, options));
+        let listed = match harness {
+            Harness::Agy => {
+                if let (_, Some(effort)) = model_variant(model, options) {
+                    self.effort = Some(effort);
+                }
+                variant_of(model, options)
+            }
+            h if h.caps().reported_models => chasm_model::ModelOption::find(options, model),
+            // Its efforts are the harness's, as the effort pill's are.
+            h => {
+                self.efforts = h.efforts().iter().map(|e| (*e).to_owned()).collect();
+                None
+            }
+        };
+        if let Some(option) = listed {
+            if option.efforts.is_empty() {
+                self.effort = None;
+            }
+            self.efforts.clone_from(&option.efforts);
+        }
     }
 
     /// It hasn't ended.
@@ -388,6 +419,10 @@ impl Subagent {
             agent_type,
             model,
             model_name: None,
+            effort: (agent.and_then(|a| a.effort.as_deref()).map(str::trim))
+                .filter(|e| !e.is_empty())
+                .map(str::to_owned),
+            efforts: Vec::new(),
             phase,
             background: agent.is_some_and(|a| a.background) || task.is_some_and(|t| t.backgrounded),
             activity: (progress.and_then(|p| p.activity.clone())).filter(|_| phase.is_live()),
@@ -419,22 +454,39 @@ pub fn display_name(model: Option<&str>) -> String {
 /// does, names a model at an effort `<model>-<effort>`, at any effort of
 /// its own, listed for the session or not.
 pub fn model_variant(id: &str, options: &[chasm_model::ModelOption]) -> (String, Option<String>) {
-    if let Some(option) = options.iter().find(|o| o.id == id) {
-        return (option.name.clone(), None);
+    match listed_variant(id, options) {
+        Some((option, effort)) => (option.name.clone(), effort.map(str::to_owned)),
+        None => (chasm_model::model_short_name(id), None),
     }
-    for option in options {
-        let effort = (id.strip_prefix(option.id.as_str()))
+}
+
+/// The listed model agy model `id` is, or is of at an effort.
+fn variant_of<'a>(
+    id: &str,
+    options: &'a [chasm_model::ModelOption],
+) -> Option<&'a chasm_model::ModelOption> {
+    listed_variant(id, options).map(|(option, _)| option)
+}
+
+/// The option model `id` is, with no effort, or is of at the effort its
+/// ID names ([`model_variant`]).
+fn listed_variant<'a, 'i>(
+    id: &'i str,
+    options: &'a [chasm_model::ModelOption],
+) -> Option<(&'a chasm_model::ModelOption, Option<&'i str>)> {
+    if let Some(option) = options.iter().find(|o| o.id == id) {
+        return Some((option, None));
+    }
+    options.iter().find_map(|option| {
+        (id.strip_prefix(option.id.as_str()))
             .and_then(|rest| rest.strip_prefix('-'))
             .filter(|e| {
                 !option.efforts.is_empty()
                     && !e.is_empty()
                     && e.chars().all(|c| c.is_ascii_alphanumeric())
-            });
-        if let Some(effort) = effort {
-            return (option.name.clone(), Some(effort.to_owned()));
-        }
-    }
-    (chasm_model::model_short_name(id), None)
+            })
+            .map(|effort| (option, Some(effort)))
+    })
 }
 
 /// What subagent model `model` of a session of `harness` is called, with
@@ -442,7 +494,11 @@ pub fn model_variant(id: &str, options: &[chasm_model::ModelOption]) -> (String,
 /// lead's: by its listed name where the harness reports its models. agy
 /// names a model at an effort `<model>-<effort>`, which reads as the
 /// model it is of.
-pub fn model_name_in(model: &str, harness: Harness, options: &[chasm_model::ModelOption]) -> String {
+pub fn model_name_in(
+    model: &str,
+    harness: Harness,
+    options: &[chasm_model::ModelOption],
+) -> String {
     match harness {
         Harness::Agy => model_variant(model, options).0,
         h if h.caps().reported_models => chasm_model::ModelOption::find(options, model)
