@@ -37,22 +37,44 @@ pub(super) fn prompt(text: Option<String>, file: Option<PathBuf>) -> Result<Stri
 }
 
 /// Sends `text` to `agent`, then with `--wait` waits for the turn it
-/// starts and prints the digest.
+/// starts and prints the digest. From another agent, the turn that takes
+/// it is reported back when the sender started `agent`, or with `report`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn send(
     ctx: &mut Ctx<'_>,
     agent: &Agent,
     text: &str,
     mode: SendMode,
+    report: bool,
     wait: &Wait,
     json: bool,
 ) -> Result<ExitCode> {
-    send_as(ctx, agent, text, mode, wait, json, None, false)
+    let report = report || (me().is_some() && agent.summary.parent == me());
+    send_as(
+        ctx,
+        agent,
+        text,
+        mode,
+        wait,
+        json,
+        None,
+        Sent::Reported(report),
+    )
+}
+
+/// How a prompt from another agent names its sender, and whether the turn
+/// that takes it is reported back.
+#[derive(Clone, Copy)]
+pub(super) enum Sent {
+    /// From the sender, reported back to it if `true`.
+    Reported(bool),
+    /// The first prompt of a session started with `--detach`: it names its
+    /// sender only in its text, so its turn is reported to nobody.
+    Detached,
 }
 
 /// [`send`], whose `--json` output also has `started`, the start `new`
-/// chose, as `start`. A `detached` prompt, the first of a session started
-/// with `--detach`, names its sender only in its text, so its turn is
-/// reported to nobody.
+/// chose, as `start`, and whose prompt is `sent` as given.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn send_as(
     ctx: &mut Ctx<'_>,
@@ -62,7 +84,7 @@ pub(super) fn send_as(
     wait: &Wait,
     json: bool,
     started: Option<serde_json::Value>,
-    detached: bool,
+    sent_as: Sent,
 ) -> Result<ExitCode> {
     let json = match json {
         true => Some(started.unwrap_or(serde_json::Value::Null)),
@@ -71,7 +93,7 @@ pub(super) fn send_as(
     if me() == Some(agent.id()) {
         bail!("{} is you", agent.address);
     }
-    let (text, from) = sender_text(ctx, text, detached);
+    let (text, from) = sender_text(ctx, text, matches!(sent_as, Sent::Detached));
     let live = ctx.live(agent.id())?;
     let running = matches!(live.state.turn, TurnState::Running { .. });
     let ahead = live.queued.len();
@@ -97,6 +119,7 @@ pub(super) fn send_as(
         mode,
         consumes_draft_rev: None,
         from,
+        no_report: matches!(sent_as, Sent::Reported(false)),
     };
     match ctx.chasmd.act_with_id(id, action)? {
         ActResult::Done { .. } => {}

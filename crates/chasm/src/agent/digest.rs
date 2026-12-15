@@ -304,7 +304,7 @@ fn turns_text(out: &mut String, agents: &Agents, all: &[Turn<'_>], shown: Shown)
                 ..
             }) => {
                 match source {
-                    Some(PromptSource::Agent { session }) => {
+                    Some(PromptSource::Agent { session, .. }) => {
                         let from = agents.name(*session);
                         let _ = writeln!(out, "prompt (from agent {from}):");
                     }

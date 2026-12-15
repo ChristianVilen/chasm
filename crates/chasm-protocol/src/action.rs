@@ -188,6 +188,10 @@ pub enum Action {
         /// as given: it attributes, it doesn't authenticate.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
+        /// The turn that takes it isn't reported back to `from`: the sender
+        /// hands work or information over and needs no answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_report: bool,
     },
     /// Has chasm wake `session` with `prompt` on `cadence`. The prompt is
     /// sent once the session is idle and nothing of the user's waits ahead

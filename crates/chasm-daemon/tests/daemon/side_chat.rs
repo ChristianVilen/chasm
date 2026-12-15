@@ -183,6 +183,7 @@ fn send(session: SessionId, text: &str) -> Action {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     }
 }
 

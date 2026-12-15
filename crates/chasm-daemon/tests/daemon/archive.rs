@@ -334,6 +334,7 @@ fn an_archived_agent_leaves_its_split_stops_and_is_restored_by_id() {
             mode: SendMode::Queue,
             consumes_draft_rev: None,
             from: None,
+            no_report: false,
         })),
         Rejection::Archived {}
     );
@@ -493,6 +494,7 @@ fn a_forced_archive_takes_an_agent_waiting_on_a_request_and_keeps_its_queued_pro
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     }));
     let queued = |live: &Live| -> i64 {
         live.env

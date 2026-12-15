@@ -60,6 +60,7 @@ fn send_as(app: &mut App, session: SessionId, text: &str, mode: SendMode) -> Act
         mode,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     };
     assert!(
         matches!(app.act_as(id, action), ActResult::Done { .. }),
@@ -1137,6 +1138,7 @@ fn codex_compact_runs_on_an_idle_thread_and_recovers_from_refusal() {
         mode: SendMode::Steer,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     };
     assert_eq!(
         app.act(compact()),
@@ -1239,6 +1241,7 @@ fn a_prompt_sent_during_a_manual_compaction_waits_for_it() {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     }));
     wait_until("the compaction's turn", || {
         matches!(
@@ -1628,6 +1631,7 @@ fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
             mode: SendMode::Queue,
             consumes_draft_rev: None,
             from: Some(from),
+            no_report: false,
         }));
     };
     let coordinator = new_pi(&mut app, None);
@@ -2358,7 +2362,10 @@ fn a_request_chasm_does_not_serve_is_refused() {
     let writes = written(&live, &session_id, "1");
     let refusal = writes.last().unwrap();
     assert_eq!(refusal["id"], 7);
-    assert_eq!(refusal["error"]["code"], chasm_codex::wire::METHOD_NOT_FOUND);
+    assert_eq!(
+        refusal["error"]["code"],
+        chasm_codex::wire::METHOD_NOT_FOUND
+    );
     assert_eq!(
         texts(&live.timeline(&session_id)).last().unwrap().1,
         "Teal."
@@ -2643,6 +2650,7 @@ fn a_rewind_forks_codex_s_thread_before_the_prompt_s_turn() {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     };
     let mut sent = app.act(action());
     while sent

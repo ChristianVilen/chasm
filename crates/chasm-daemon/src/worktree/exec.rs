@@ -593,7 +593,10 @@ pub(super) fn reopen(
                     text,
                     attachments,
                     mode: SendMode::Queue,
-                    from: from.map(|session| chasm_model::PromptSource::Agent { session }),
+                    from: from.map(|session| chasm_model::PromptSource::Agent {
+                        session,
+                        no_report: false,
+                    }),
                 },
             )
             .map_err(internal)?;
@@ -681,7 +684,10 @@ pub(super) fn attach(
                     from: op
                         .request
                         .from
-                        .map(|session| chasm_model::PromptSource::Agent { session }),
+                        .map(|session| chasm_model::PromptSource::Agent {
+                            session,
+                            no_report: false,
+                        }),
                 },
             )?;
         }

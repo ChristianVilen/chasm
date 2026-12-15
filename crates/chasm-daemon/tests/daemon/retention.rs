@@ -216,6 +216,7 @@ fn prompts_pruned_with_their_rows_are_still_recalled() {
             mode: chasm_protocol::SendMode::Queue,
             consumes_draft_rev: None,
             from: None,
+            no_report: false,
         });
         assert!(done(&sent), "{sent:?}");
         support::wait_until("the turn to end", || {
@@ -291,6 +292,7 @@ fn a_sent_attachment_stays_a_window_past_its_send() {
         mode: chasm_protocol::SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     });
     assert!(done(&sent), "{sent:?}");
     let sid = session.to_string();

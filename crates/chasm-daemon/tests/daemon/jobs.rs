@@ -104,6 +104,7 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
             mode: SendMode::Queue,
             consumes_draft_rev: None,
             from: None,
+            no_report: false,
         }),
         ActResult::Done { .. }
     ));
@@ -229,6 +230,7 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
             mode: SendMode::Queue,
             consumes_draft_rev: None,
             from: None,
+            no_report: false,
         });
         assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
     };
@@ -272,6 +274,7 @@ fn ports_of_an_agent_s_command_and_a_stray_are_listed_and_probed() {
             mode: SendMode::Queue,
             consumes_draft_rev: None,
             from: None,
+            no_report: false,
         }),
         ActResult::Done { .. }
     ));
@@ -336,6 +339,7 @@ fn a_subagent_at_work_is_listed_in_its_sessions_row_until_it_ends() {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     });
     assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
     app.wait("the subagent in its session's row", |app| {
@@ -386,6 +390,7 @@ fn a_claude_background_task_is_stopped_by_claude_and_not_noted() {
             mode: SendMode::Queue,
             consumes_draft_rev: None,
             from: None,
+            no_report: false,
         });
         assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
     };

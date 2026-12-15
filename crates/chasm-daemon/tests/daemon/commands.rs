@@ -63,6 +63,7 @@ fn send(session: SessionId, text: &str, mode: SendMode) -> Action {
         mode,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     }
 }
 
@@ -329,6 +330,7 @@ fn receipts_drafts_and_marks() {
         mode: SendMode::Queue,
         consumes_draft_rev: Some(DraftRev(0)),
         from: None,
+        no_report: false,
     };
     assert_eq!(app.act(stale), conflict);
     assert!(app.live(handle).unwrap().queued.is_empty());
@@ -6275,6 +6277,7 @@ fn a_queued_prompt_keeps_its_attachments() {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     };
     // A file the store doesn't have is refused before anything is queued.
     let missing = Attachment::Text {
@@ -6420,6 +6423,7 @@ fn a_browser_note_keeps_its_layout_on_its_crop() {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     };
     assert!(matches!(
         app.act(with("x", vec![crop(Some("{\"viewport\":[1,1]}"))])),

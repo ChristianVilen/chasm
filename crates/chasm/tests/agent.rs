@@ -149,7 +149,8 @@ fn an_agent_s_prompt_names_its_sender() {
     assert_eq!(ids.len(), 2, "each run knows its session: {ids:?}");
     let sender_id = ids[0];
     assert_eq!(
-        chasm.ok(&["agent", "list", "--json"])
+        chasm
+            .ok(&["agent", "list", "--json"])
             .lines()
             .filter(|l| l.contains(sender_id))
             .count(),
@@ -254,8 +255,8 @@ fn send_says_how_the_prompt_was_delivered() {
     );
 }
 
-/// The end of a turn an agent's prompt started is reported to that agent,
-/// and an agent waiting on another stops waiting once the report reaches
+/// The end of a turn an agent's prompt sent with `--report` started is
+/// reported to that agent, and an agent waiting on another stops waiting once the report reaches
 /// it, exiting 6.
 #[test]
 fn a_report_reaches_the_agent_that_prompted_and_ends_its_wait() {
@@ -275,7 +276,7 @@ fn a_report_reaches_the_agent_that_prompted_and_ends_its_wait() {
         .unwrap();
     std::thread::sleep(std::time::Duration::from_secs(2));
     let out = chasm
-        .command(&["agent", "send", "proj/3", "done the task"])
+        .command(&["agent", "send", "--report", "proj/3", "done the task"])
         .env("CHASM_SESSION", &boss)
         .output()
         .unwrap();
@@ -295,11 +296,53 @@ fn a_report_reaches_the_agent_that_prompted_and_ends_its_wait() {
     );
 }
 
+/// Without `--report`, an agent's message is reported back only from an
+/// agent it started.
+#[test]
+fn a_message_is_reported_back_only_from_the_sender_s_own_worker() {
+    let chasm = Chasm::start("report-default", 3);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done other"]);
+    let boss = ids(&chasm)[0].clone();
+    let as_boss = |args: &[&str]| {
+        let out = chasm
+            .command(args)
+            .env("CHASM_SESSION", &boss)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    let reports = || {
+        chasm
+            .ok(&["agent", "read", "proj/1", "--turns", "20"])
+            .matches("finished its turn, sent through chasm.]")
+            .count()
+    };
+    let await_reports = |n: usize| {
+        let began = std::time::Instant::now();
+        while reports() < n && began.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(reports(), n);
+    };
+    // The worker's first turn is reported.
+    as_boss(&["agent", "new", "--wait", "--timeout", "60s", "done worker"]);
+    await_reports(1);
+    // A message to an agent the boss didn't start isn't; one to its own
+    // worker is.
+    let wait = ["--wait", "--timeout", "60s"];
+    as_boss(&[&["agent", "send"][..], &wait, &["proj/2", "done other"]].concat());
+    as_boss(&[&["agent", "send"][..], &wait, &["proj/3", "done again"]].concat());
+    await_reports(2);
+}
+
 /// Each agent's worktree, by address, from `agent list --json`.
 fn worktrees(chasm: &Chasm, args: &[&str]) -> Vec<(String, String)> {
     let mut all = vec!["agent", "list", "--json"];
     all.extend(args);
-    chasm.ok(&all)
+    chasm
+        .ok(&all)
         .lines()
         .map(|l| {
             let v: serde_json::Value = serde_json::from_str(l).unwrap();
@@ -1015,7 +1058,9 @@ fn a_detached_agent_has_no_parent_and_reports_nothing() {
         let read = chasm.ok(&["agent", "read", address]);
         assert!(!read.contains("parent:"), "{read}");
         assert!(
-            read.contains("[Message from agent proj/1, sent through chasm. It started this session"),
+            read.contains(
+                "[Message from agent proj/1, sent through chasm. It started this session"
+            ),
             "{read}"
         );
         let json = chasm.ok(&["agent", "read", address, "--json"]);
@@ -1025,7 +1070,8 @@ fn a_detached_agent_has_no_parent_and_reports_nothing() {
     // The worker's report is the only one the boss gets.
     from_boss(&[&["agent", "new"], &wait[..], &["done worker"]].concat());
     let reports = || {
-        chasm.ok(&["agent", "read", "proj/1", "--turns", "10"])
+        chasm
+            .ok(&["agent", "read", "proj/1", "--turns", "10"])
             .matches("finished its turn, sent through chasm.]")
             .count()
     };
@@ -1115,7 +1161,8 @@ fn a_worker_merges_while_unrelated_agents_and_coordinators_work_in_the_base() {
     }
 
     let merge = || {
-        chasm.command(&["worktree", "merge", "kid", "--keep"])
+        chasm
+            .command(&["worktree", "merge", "kid", "--keep"])
             .current_dir(path)
             .env("CHASM_SESSION", &worker)
             .output()
@@ -1194,7 +1241,8 @@ fn a_worker_s_merge_is_reported_to_its_parent() {
     let path = chasm.ok(&["worktree", "path", "kid"]);
     let path = Path::new(path.trim());
     let merge = || {
-        chasm.command(&["worktree", "merge", "kid"])
+        chasm
+            .command(&["worktree", "merge", "kid"])
             .env("CHASM_SESSION", &kid)
             .output()
             .unwrap()
@@ -1342,16 +1390,17 @@ fn wait_shares_the_index_and_follows_only_the_callers_timeline() {
     let ids = ids(&chasm);
     let (waiting, messages) = trace_command(
         &chasm,
-        chasm.command(&[
-            "agent",
-            "wait",
-            "proj/1",
-            "proj/2",
-            "--timeout",
-            "15s",
-            "--json",
-        ])
-        .env("CHASM_SESSION", &ids[2]),
+        chasm
+            .command(&[
+                "agent",
+                "wait",
+                "proj/1",
+                "proj/2",
+                "--timeout",
+                "15s",
+                "--json",
+            ])
+            .env("CHASM_SESSION", &ids[2]),
         |_| false,
     );
     let out = waiting.wait_with_output().unwrap();
@@ -1486,7 +1535,8 @@ fn an_agent_preset_sets_the_start_and_flags_override_it() {
     )
     .unwrap();
     let run = |args: &[&str]| {
-        chasm.command(args)
+        chasm
+            .command(args)
             .env("CHASM_CONFIG", &config)
             .output()
             .unwrap()
@@ -1571,7 +1621,8 @@ fn a_command_fails_at_once_with_a_hint_when_chasmd_is_not_running() {
 fn a_new_agent_takes_the_calling_session_s_harness_and_the_harness_s_own_model_and_effort() {
     let mut chasm = Chasm::prepare("inherit", 3);
     // These cases exercise an unavailable Pi, even on a developer's PATH.
-    chasm.vars
+    chasm
+        .vars
         .push(("CHASM_PI_BIN", chasm.home.path().join("missing-pi").into()));
     chasm.up();
     let config = chasm.home.path().join("config.yaml");

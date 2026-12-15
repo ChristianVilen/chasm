@@ -65,6 +65,7 @@ fn send(app: &mut App, session: SessionId, text: &str) -> ActionId {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     };
     assert!(
         matches!(app.act_as(id, action), ActResult::Done { .. }),
@@ -455,6 +456,7 @@ fn a_steer_waits_for_an_open_question() {
         mode: SendMode::Steer,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     });
     assert!(matches!(steer, ActResult::Done { .. }), "{steer:?}");
     let prompts = |live: &Live| {
@@ -1230,6 +1232,7 @@ fn a_rewind_starts_agy_afresh_with_the_conversation_kept() {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     };
     let mut sent = app.act(action());
     while sent

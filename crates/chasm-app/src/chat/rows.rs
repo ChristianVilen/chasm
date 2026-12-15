@@ -484,7 +484,7 @@ impl ChatView {
                     self.prompt_actions(item, rewind, text, &group_name("prompt", key), cx)
                 });
         let sender = source.map(|source| match source {
-            chasm_model::PromptSource::Agent { session } => Sender::Agent(*session),
+            chasm_model::PromptSource::Agent { session, .. } => Sender::Agent(*session),
             chasm_model::PromptSource::Chasm { reason } => Sender::Chasm(reason.clone()),
         });
         self.user(

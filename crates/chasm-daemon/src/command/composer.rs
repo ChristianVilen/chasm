@@ -115,6 +115,7 @@ pub(super) fn decide(
             mode,
             consumes_draft_rev,
             from,
+            no_report,
         } => {
             if let Some(reason) = fenced(tx, &session.to_string())? {
                 return Ok(rejected(reason));
@@ -184,7 +185,10 @@ pub(super) fn decide(
                     text,
                     attachments,
                     mode,
-                    from: from.map(|session| PromptSource::Agent { session }),
+                    from: from.map(|session| PromptSource::Agent {
+                        session,
+                        no_report: *no_report,
+                    }),
                 },
             )?;
             fx.poke = true;

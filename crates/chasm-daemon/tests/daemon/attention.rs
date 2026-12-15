@@ -502,7 +502,8 @@ enum Edge {
 
 /// Acts without waiting, so [`edges`] sees what the action causes.
 fn send(app: &App, action: Action) {
-    app.client.act_with_id(chasm_client::new_action_id(), action);
+    app.client
+        .act_with_id(chasm_client::new_action_id(), action);
 }
 
 /// Applies events until `want` edges arrived, checking that each raised
@@ -695,6 +696,7 @@ fn the_index_shows_codex_plan_usage_without_claude_usage() {
         mode: chasm_protocol::SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     });
     app.wait("codex's usage", |app| {
         harness_usage(app, handle, Harness::Codex) == Some(61)

@@ -59,6 +59,7 @@ fn send(app: &mut App, session: SessionId, text: &str) -> ActionId {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     };
     assert!(
         matches!(app.act_as(id, action), ActResult::Done { .. }),
@@ -707,6 +708,7 @@ fn a_rewind_starts_pi_afresh_with_the_conversation_kept() {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     };
     let mut sent = app.act(action());
     while sent
@@ -771,6 +773,7 @@ fn a_rewind_goes_back_to_before_a_prompt_of_an_attachment_alone() {
             mode: SendMode::Queue,
             consumes_draft_rev: None,
             from: None,
+            no_report: false,
         },
     );
     assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");

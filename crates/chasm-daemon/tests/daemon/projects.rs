@@ -729,6 +729,7 @@ fn project_close_rejects_changed_or_busy_work_and_commits_the_retry() {
             mode: chasm_protocol::SendMode::Queue,
             consumes_draft_rev: None,
             from: None,
+            no_report: false,
         }),
         done(None)
     );

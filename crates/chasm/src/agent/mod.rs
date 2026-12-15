@@ -10,7 +10,6 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use clap::{Args, Subcommand};
 use chasm_client::ctl::{self, Response};
 use chasm_core::channel::ChannelPaths;
 use chasm_core::clock::now_ms;
@@ -19,6 +18,7 @@ use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchReq, LiveSnapshot, Rejection, SendMode,
     TimelineRow, Topic, TopicSnapshot, WorktreeRef,
 };
+use clap::{Args, Subcommand};
 
 pub mod address;
 mod create;
@@ -102,8 +102,9 @@ enum Command {
     },
     /// Send an agent a prompt. From another agent (CHASM_SESSION) it goes
     /// into the receiver's running turn; otherwise it is queued after it.
-    /// The receiver's turn that takes it is reported back to the sending
-    /// agent when it ends
+    /// When the sender started the receiver (`chasm agent new`), the
+    /// receiver's turn that takes it is reported back to the sender when it
+    /// ends; to any other agent, only with --report
     Send {
         agent: String,
         /// The prompt; else --file, else stdin
@@ -120,6 +121,11 @@ enum Command {
         /// Interrupt the running turn, then send
         #[arg(long)]
         interrupt: bool,
+        /// Report the receiver's turn that takes it back to you when it
+        /// ends, also when you didn't start the receiver. Use it when you
+        /// will act on the answer
+        #[arg(long)]
+        report: bool,
         #[command(flatten)]
         wait: Wait,
         #[arg(long)]
@@ -482,6 +488,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             steer,
             queue,
             interrupt,
+            report,
             wait,
             json,
         } => {
@@ -496,7 +503,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             if interrupt {
                 interrupt_and_settle(&mut ctx, &agent)?;
             }
-            return send(&mut ctx, &agent, &text, mode, &wait, json);
+            return send(&mut ctx, &agent, &text, mode, report, &wait, json);
         }
         Command::Wait {
             agents,
@@ -660,7 +667,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 })?;
             }
             if let Some(text) = text {
-                return send(&mut ctx, &new, &text, SendMode::Queue, &wait, json);
+                return send(&mut ctx, &new, &text, SendMode::Queue, false, &wait, json);
             }
         }
         Command::Restore { agent } => {

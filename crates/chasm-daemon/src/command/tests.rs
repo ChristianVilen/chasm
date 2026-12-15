@@ -240,7 +240,10 @@ fn a_resent_prompt_keeps_the_agent_that_sent_it() {
             text: "hi",
             attachments: &[],
             mode: SendMode::Queue,
-            from: Some(PromptSource::Agent { session: sender }),
+            from: Some(PromptSource::Agent {
+                session: sender,
+                no_report: false,
+            }),
         },
     )
     .unwrap();
@@ -280,7 +283,10 @@ fn a_resent_prompt_keeps_the_agent_that_sent_it() {
         .unwrap();
     assert_eq!(
         from.as_deref().and_then(crate::prompts::source),
-        Some(PromptSource::Agent { session: sender })
+        Some(PromptSource::Agent {
+            session: sender,
+            no_report: false
+        })
     );
     let remembered: i64 = db
         .query_row("SELECT count(*) FROM prompt_history", [], |r| r.get(0))

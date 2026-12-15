@@ -3116,6 +3116,7 @@ fn an_untouched_blank_tab_leaves_no_trace() {
         mode: chasm_protocol::SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     });
     assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
     drop(app);
@@ -3256,6 +3257,7 @@ fn a_pane_opens_for_the_preferred_harness_when_none_are_ready() {
         mode: chasm_protocol::SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     });
     let ActResult::Rejected {
         reason: Rejection::HarnessUnavailable { harness, reason },

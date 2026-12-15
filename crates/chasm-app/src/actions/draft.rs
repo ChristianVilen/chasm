@@ -471,6 +471,7 @@ impl DraftMachine {
             mode,
             consumes_draft_rev,
             from: None,
+            no_report: false,
         };
         let action = match captured.goes {
             Goes::Prompt(mode) => send(mode),
@@ -607,7 +608,8 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::TaskNotRunning {} => "the task isn't running".into(),
         Rejection::DraftConflict { .. } => "the draft changed elsewhere".into(),
         Rejection::UnsupportedRequest {} => {
-            "the agent is waiting on a request Chasm doesn't understand: deny it or interrupt".into()
+            "the agent is waiting on a request Chasm doesn't understand: deny it or interrupt"
+                .into()
         }
         Rejection::Unsupported {} => "chasmd doesn't support this".into(),
         Rejection::BadAttachment { reason } | Rejection::BadHeartbeat { reason } => reason.clone(),
@@ -625,7 +627,10 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::RunNotEnded {} => "it is still running".into(),
         Rejection::CwdGone { path, .. } => format!("{path} no longer exists"),
         Rejection::NotARepository { path, .. } => {
-            format!("{} isn't a folder Chasm can open", crate::paths::tilde(path))
+            format!(
+                "{} isn't a folder Chasm can open",
+                crate::paths::tilde(path)
+            )
         }
         Rejection::CreateProjectFailed { message, .. } => message.clone(),
         Rejection::WorktreeFailed(f) => f.message.clone(),
@@ -937,6 +942,7 @@ mod tests {
                     mode: SendMode::Queue,
                     consumes_draft_rev: Some(DraftRev(4)),
                     from: None,
+                    no_report: false,
                 }
             ))
         );
@@ -977,6 +983,7 @@ mod tests {
                     mode: SendMode::Steer,
                     consumes_draft_rev: Some(DraftRev(2)),
                     from: None,
+                    no_report: false,
                 }
             )]
         );

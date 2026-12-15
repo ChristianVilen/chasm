@@ -44,12 +44,16 @@ chasm agent send feature-x --file notes.md
   queued after that turn. `--steer` and `--queue` choose; `--interrupt`
   stops the turn first. `send` prints which happened: `sent`, `steered` or
   `queued`.
-- The receiver sees who sent it. When the turn that took your prompt ends,
-  Chasm sends you that turn's last reply as a report: into your turn if you
-  are working, else starting one. You also get a report if the agent stops
-  to wait on the user or fails. Do independent work, then end your turn.
-  Don't wait or poll. Check children only after interruptions, to recover
-  context, for a missing report or before wrapping up.
+- The receiver sees who sent it. When you started the receiver, or you pass
+  `--report`, Chasm sends you the last reply of the turn that took your
+  prompt once it ends: into your turn if you are working, else starting
+  one. You also get a report if the agent stops to wait on the user or
+  fails. Do independent work, then end your turn. Don't wait or poll. Check
+  children only after interruptions, to recover context, for a missing
+  report or before wrapping up.
+- To an agent you didn't start, a message reports nothing back: use that
+  to hand over work or information you need no answer to. Add `--report`
+  when you will act on the answer, or `--wait` to get it now.
 - Answer another agent briefly in your final reply. Don't `chasm agent send`
   a reply or progress report. If merging removes your worktree, Chasm stops
   you and reports the merge to your parent automatically.
@@ -86,8 +90,8 @@ runs your harness, with that harness's default model and effort rather than
 yours. It prints the new agent's address and what it runs, and where that
 came from. Start agents only when the user asks for them.
 
-An agent you start is your worker: its turns are reported back to you and
-it lists under you. When the user asks for a separate session that they will
+An agent you start is your worker: the turns your prompts start are
+reported back to you and it lists under you. When the user asks for a separate session that they will
 continue themselves, such as "start a new session for the next ticket", add
 `--detach`. The new agent still sees that its first prompt came from you,
 but it isn't your child and reports nothing back to you. See `chasm skill coordinator` for dispatch examples. Include

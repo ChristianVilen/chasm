@@ -882,6 +882,7 @@ mod tests {
             mode: SendMode::Queue,
             consumes_draft_rev: Some(DraftRev(1)),
             from: None,
+            no_report: false,
         }
     }
 
@@ -1045,6 +1046,7 @@ mod tests {
             mode: SendMode::Queue,
             consumes_draft_rev: None,
             from: None,
+            no_report: false,
         };
         let fx = c.act(id(1), huge);
         assert!(fx.send.is_empty());

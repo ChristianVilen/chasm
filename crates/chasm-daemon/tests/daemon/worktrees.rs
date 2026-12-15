@@ -554,6 +554,7 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
         mode: chasm_protocol::SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     }));
     assert_eq!(
         app.act(Action::DismissWorktreeOp {
@@ -1630,6 +1631,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,
+        no_report: false,
     }));
     busy(app.act(Action::Restore { session }));
     // Nor does an answer that would wake its agent.
@@ -1790,6 +1792,7 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
                 mode: SendMode::Queue,
                 consumes_draft_rev: None,
                 from: None,
+                no_report: false,
             },
         ));
         id

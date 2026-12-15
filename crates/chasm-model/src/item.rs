@@ -328,8 +328,13 @@ pub struct FileStat {
 /// Who sent a prompt the user didn't.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PromptSource {
-    /// The agent of chasm session `session`.
-    Agent { session: SessionId },
+    /// The agent of chasm session `session`. Unless `no_report`, the turn
+    /// that takes the prompt is reported back to it.
+    Agent {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_report: bool,
+    },
     /// chasm itself.
     Chasm { reason: ChasmSource },
 }
@@ -357,7 +362,7 @@ impl PromptSource {
     /// The session whose agent sent it, if an agent did.
     pub fn session(&self) -> Option<SessionId> {
         match self {
-            Self::Agent { session } => Some(*session),
+            Self::Agent { session, .. } => Some(*session),
             Self::Chasm { .. } => None,
         }
     }

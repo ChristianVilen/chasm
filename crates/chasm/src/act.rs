@@ -4,7 +4,6 @@
 //! the stored result.
 
 use anyhow::{Result, bail};
-use clap::{Args, Subcommand};
 use chasm_client::ctl::{self, Response};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
@@ -12,6 +11,7 @@ use chasm_protocol::{
     ActResult, Action, DraftRev, FetchBody, FetchReq, ProjectId, QuestionAnswer, QueuePlace,
     SendMode, SnoozeUntil, WorktreeRef,
 };
+use clap::{Args, Subcommand};
 
 use crate::chasmd::Chasmd;
 
@@ -470,6 +470,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             },
             consumes_draft_rev: draft_rev.map(DraftRev),
             from: None,
+            no_report: false,
         },
         Command::Approve {
             session,

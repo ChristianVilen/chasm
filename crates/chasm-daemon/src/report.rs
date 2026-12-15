@@ -86,7 +86,11 @@ impl Turn {
         match &item.body {
             ItemBody::UserMessage {
                 action: Some(action),
-                source: Some(PromptSource::Agent { session }),
+                source:
+                    Some(PromptSource::Agent {
+                        session,
+                        no_report: false,
+                    }),
                 ..
             } => self.prompts.push((*action, *session)),
             ItemBody::AssistantText { text, .. }
@@ -626,6 +630,7 @@ mod tests {
     fn boss() -> Option<PromptSource> {
         Some(PromptSource::Agent {
             session: BOSS.parse().unwrap(),
+            no_report: false,
         })
     }
 
@@ -707,7 +712,10 @@ mod tests {
             &mut p,
             3,
             "turn/steer",
-            Some(PromptSource::Agent { session: other }),
+            Some(PromptSource::Agent {
+                session: other,
+                no_report: false,
+            }),
         );
         send(
             &mut p,
@@ -745,6 +753,27 @@ mod tests {
         let items = [prompt(1, 1, 5, boss())];
         let live = ended(1, 10, TurnOutcome::Completed {});
         assert!(reports(&live, 1, &items).is_empty());
+    }
+
+    #[test]
+    fn a_prompt_sent_without_a_report_is_owed_nothing() {
+        let quiet = Some(PromptSource::Agent {
+            session: BOSS.parse().unwrap(),
+            no_report: true,
+        });
+        let live = ended(1, NOW, TurnOutcome::Completed {});
+        let items = [
+            prompt(1, 1, NOW - 10, quiet.clone()),
+            reply(1, NOW - 5, "ok"),
+        ];
+        assert!(reports(&live, 1, &items).is_empty());
+        let items = [
+            prompt(1, 1, NOW - 10, quiet),
+            prompt(2, 1, NOW - 9, boss()),
+            reply(1, NOW - 5, "ok"),
+        ];
+        let owed = reports(&live, 1, &items);
+        assert_eq!(owed.len(), 1);
     }
 
     #[test]

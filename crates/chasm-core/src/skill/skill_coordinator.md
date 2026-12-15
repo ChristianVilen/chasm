@@ -57,7 +57,9 @@ reads and status checks after messages.
   has no separate report.
 - Leave source edits to the owner. No routine coordinator diff review,
   approval turn or repeat checks. Use `chasm agent send <agent> "<text>"`
-  for follow-ups. It steers a running turn. `chasm agent interrupt <agent>`
+  for follow-ups. It steers a running turn. Add `--report` when the agent
+  isn't one you started, such as a session the user started, or its reply
+  won't reach you. `chasm agent interrupt <agent>`
   stops one. Use `chasm agent approve`, `deny` or `answer` only as authorised
   by the user. Otherwise raise the blocker with them.
 - Check `chasm agent list --children` after an interruption, to recover

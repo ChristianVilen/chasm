@@ -95,7 +95,7 @@ impl Inbox {
 /// agents whose outcomes the wait itself won't report.
 fn arrival(source: &PromptSource, waited: &[Watch]) -> Option<Arrived> {
     match source {
-        PromptSource::Agent { session } => Some(Arrived::Message(*session)),
+        PromptSource::Agent { session, .. } => Some(Arrived::Message(*session)),
         PromptSource::Chasm {
             reason: ChasmSource::Report { session },
         } if !waited.iter().any(|w| w.session == *session) => Some(Arrived::Report(*session)),
@@ -648,7 +648,10 @@ mod tests {
             fence: None,
             failed_run: None,
         }];
-        let message = PromptSource::Agent { session };
+        let message = PromptSource::Agent {
+            session,
+            no_report: false,
+        };
         let report = PromptSource::Chasm {
             reason: ChasmSource::Report { session },
         };

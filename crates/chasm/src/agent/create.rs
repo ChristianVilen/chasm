@@ -14,7 +14,7 @@ use chasm_protocol::{
 use super::address::Agent;
 use super::remove;
 use super::send::{
-    SETTLE_WAIT, confirm_start, interrupt_and_settle, report_sent, send_as, sender_text,
+    SETTLE_WAIT, Sent, confirm_start, interrupt_and_settle, report_sent, send_as, sender_text,
 };
 use super::{Ctx, Wait, me, rejection, start, wait};
 
@@ -210,7 +210,10 @@ pub(super) fn new(
         wait,
         json,
         started,
-        start.detach,
+        match start.detach {
+            true => Sent::Detached,
+            false => Sent::Reported(true),
+        },
     )?;
     Ok(code)
 }

@@ -692,6 +692,7 @@ impl Actions {
             mode,
             consumes_draft_rev: None,
             from: None,
+            no_report: false,
         };
         let id = self.act(what, action, cx)?;
         self.prompts.add(session, id, text, attachments, mode);
