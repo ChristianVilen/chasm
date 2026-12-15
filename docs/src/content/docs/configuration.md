@@ -21,8 +21,8 @@ If the file does not exist, every setting uses its default.
 
 `chasmd` reads `config.yaml` at startup, polls its metadata every 250 ms, and reloads once the file stays unchanged for 50 ms. Atomic saves by rename, updated symlinks, and newly created files are all picked up automatically, and changes are published to the desktop app.
 
-- UI, sidebar, notification sound, terminal appearance (`cursor_blink`, `option_as_meta`, `padding_color`, `copy_on_select`, font settings), keymap, popup, script, and `agents.hide_older_models.codex` changes take effect immediately in the app.
-- Process-level settings such as `terminal.shell`, `terminal.scrollback`, `agents.direnv`, and `worktree.hook_timeout` apply to what starts afterwards. Running terminals and hooks keep the settings they started with, and `retention.prune_every` takes effect after the current wait.
+- UI (including [themes](/configuration/#themes)), sidebar, notification sound, terminal appearance (`cursor_blink`, `option_as_meta`, `padding_color`, `copy_on_select`, font settings), keymap, popup, script, and `agents.hide_older_models.codex` changes take effect immediately in the app.
+- Process-level settings such as `terminal.shell`, `terminal.scrollback`, `agents.direnv`, and `worktree.hook_timeout` apply to what starts afterwards. Running terminals and hooks keep those process-level settings, and `retention.prune_every` takes effect after the current wait.
 
 ### The Settings page
 
@@ -219,6 +219,9 @@ See [Tabs and splits](/workspace/#tabs-and-splits), [Processes and ports](/works
 
 | Key | Type / values | Default | Effect |
 | --- | --- | --- | --- |
+| `ui.theme` | `default` \| `system` \| built-in theme slug | `default` | Color theme for the app UI and terminals, or `system` to follow the OS light/dark appearance using `ui.light_theme` and `ui.dark_theme`. |
+| `ui.light_theme` | Any built-in theme slug (see [Themes](/configuration/#themes)) | `catppuccin-latte` | Theme used when `ui.theme` is `system` and the OS is in light mode. |
+| `ui.dark_theme` | Any built-in theme slug (see [Themes](/configuration/#themes)) | `default` | Theme used when `ui.theme` is `system` and the OS is in dark mode. |
 | `ui.text_size` | Integer, `11`–`22` (pixels) | `14` | Body text size for the app UI (rows and icons scale with it; terminals use `terminal.font_size`). Zoom shortcuts outside a terminal adjust from this size. |
 | `ui.usage_meters` | `columns` \| `stacked` | `columns` | How the status bar draws provider plan usage windows (5-hour before weekly): `columns` draws side-by-side upright bars without a number; `stacked` draws thin stacked bars with the percentage of the window furthest ahead of pace (or the fullest). |
 | `ui.inactive_pane_opacity` | Number, `0`–`1` | `0.62` | Opacity of the panes other than the selected one while a tab is split, terminals and chats alike. `1` turns the fading off. |
@@ -226,6 +229,41 @@ See [Tabs and splits](/workspace/#tabs-and-splits), [Processes and ports](/works
 | `notifications.sound.needs_you` | macOS sound name, filename, or `none` | `none` | Sound when an agent waits on your approval or answer. |
 | `notifications.sound.finished` | macOS sound name, filename, or `none` | `none` | Sound when an agent finishes a turn. |
 | `notifications.sound.shell` | macOS sound name, filename, or `none` | `none` | Sound when a program in a terminal sends a notification (OSC 9 or 777). |
+
+### Themes
+
+Chasm ships with 21 built-in themes (15 dark and 6 light) covering UI surfaces, syntax highlighting, diffs, markdown, and terminal palettes:
+
+| Family | Dark | Light |
+| --- | --- | --- |
+| Default | `default` (Default Dark) | — |
+| Catppuccin | `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha` | `catppuccin-latte` |
+| Tokyo Night | `tokyo-night`, `tokyo-night-storm` | `tokyo-night-day` |
+| Gruvbox | `gruvbox-dark` | `gruvbox-light` |
+| Rosé Pine | `rose-pine`, `rose-pine-moon` | `rose-pine-dawn` |
+| Solarized | `solarized-dark` | `solarized-light` |
+| GitHub | `github-dark` | `github-light` |
+| Standalone | `nord`, `dracula`, `one-dark`, `kanagawa` | — |
+
+Pin a single theme in `config.yaml`:
+
+```yaml
+ui:
+  theme: catppuccin-mocha
+```
+
+Or set `ui.theme: system` to switch automatically with macOS or Linux appearance:
+
+```yaml
+ui:
+  theme: system
+  light_theme: catppuccin-latte
+  dark_theme: tokyo-night
+```
+
+Choose a theme in **Settings → Appearance** or edit `config.yaml`. Changes apply live across every open window and running terminal without restarting the app or shells; terminal color queries use the new theme's defaults for ANSI colors 0–15 (OSC 4) and foreground, background, and cursor colors (OSC 10/11/12).
+
+### Notification sounds
 
 The app plays notification sounds itself, so they don't depend on banners. Sounds play with banners off (**Turn On/Off Notification Banners** in the app menu or command palette), with banners refused in System Settings, and with the app's **Play sound for notifications** switch off. Banners never carry a sound of their own.
 
