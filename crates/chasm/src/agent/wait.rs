@@ -18,8 +18,8 @@ use std::time::Instant;
 use anyhow::Result;
 use chasm_client::{TopicHandle, View};
 use chasm_model::{
-    ActionId, ChasmSource, ItemBody, PromptSource, RunOutcome, RunSeq, RunState, ScopeId, SessionId,
-    TurnId, TurnState,
+    ActionId, ChasmSource, ItemBody, PromptSource, RunOutcome, RunSeq, RunState, ScopeId,
+    SessionId, TurnId, TurnState,
 };
 use chasm_protocol::{
     AttentionReason, Key, LiveSnapshot, OutboxStatus, Row, SessionStatus, SessionSummary,
@@ -411,6 +411,12 @@ fn failure(summary: &SessionSummary) -> Option<String> {
     match &summary.effective_attention.as_ref()?.reason {
         AttentionReason::SpawnFailed { message } => Some(format!("it did not start: {message}")),
         AttentionReason::RunLost { .. } => Some("its run was lost".to_owned()),
+        AttentionReason::SetupStopped { message: Some(m) } => {
+            Some(format!("its worktree's setup failed: {m}"))
+        }
+        AttentionReason::SetupStopped { message: None } => {
+            Some("its worktree's setup was interrupted".to_owned())
+        }
         _ => None,
     }
 }

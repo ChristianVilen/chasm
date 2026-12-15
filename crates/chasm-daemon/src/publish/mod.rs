@@ -285,6 +285,24 @@ impl SessionFacts {
         if let SessionStatus::Ended { lost, .. } = &mut self.status {
             *lost = self.causes.iter().any(Cause::is_run_lost);
         }
+        // Nothing runs in it until the user retries or continues the setup.
+        if let Some(stop) = &control.setup_stopped {
+            let reason = AttentionReason::SetupStopped {
+                message: stop.message.as_deref().map(bounded),
+            };
+            self.causes.insert(
+                0,
+                Cause {
+                    attention: EffectiveAttention {
+                        rank: reason.rank(),
+                        reason,
+                        cause_id: format!("setup:{session}:{}", stop.attempt),
+                        cause_ms: stop.at_ms,
+                    },
+                    until_ms: None,
+                },
+            );
+        }
         self.unseen = unseen(live.last_turn, control.seen);
         if let (Some(seen), Some(end)) = (control.seen, &live.last_turn_end)
             && end.turn <= seen

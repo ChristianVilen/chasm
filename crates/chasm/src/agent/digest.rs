@@ -48,9 +48,9 @@ impl State {
         }
         match &s.effective_attention {
             Some(cause) if cause.rank == AttentionRank::NeedsYou => match cause.reason {
-                AttentionReason::SpawnFailed { .. } | AttentionReason::RunLost { .. } => {
-                    Self::Failed
-                }
+                AttentionReason::SpawnFailed { .. }
+                | AttentionReason::RunLost { .. }
+                | AttentionReason::SetupStopped { .. } => Self::Failed,
                 _ => Self::NeedsYou,
             },
             _ => Self::Idle,
@@ -109,6 +109,10 @@ fn reason(reason: &AttentionReason) -> String {
             format!("did not start: {}", one_line(message, 60))
         }
         AttentionReason::RunLost { .. } => "run lost".to_owned(),
+        AttentionReason::SetupStopped { message: Some(m) } => {
+            format!("worktree setup failed: {}", one_line(m, 60))
+        }
+        AttentionReason::SetupStopped { message: None } => "worktree setup interrupted".to_owned(),
         AttentionReason::TurnCompleted {} => "done".to_owned(),
     }
 }

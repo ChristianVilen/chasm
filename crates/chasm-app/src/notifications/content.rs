@@ -92,6 +92,10 @@ fn body(row: &SessionSummary, reason: &AttentionReason, preview: Option<&PeekPre
         AttentionReason::SignedOut {} => "Signed out: sign in to continue".to_owned(),
         AttentionReason::SpawnFailed { message } => with("Failed to start", Some(message)),
         AttentionReason::RunLost { .. } => "Stopped unexpectedly".to_owned(),
+        AttentionReason::SetupStopped { message: Some(m) } => with("Setup failed", Some(m)),
+        AttentionReason::SetupStopped { message: None } => {
+            "Setup interrupted: retry it to send its prompts".to_owned()
+        }
     }
 }
 
@@ -371,6 +375,12 @@ mod tests {
             (
                 AttentionReason::SignedOut {},
                 "Signed out: sign in to continue",
+            ),
+            (
+                AttentionReason::SetupStopped {
+                    message: Some("`pnpm install` failed".into()),
+                },
+                "Setup failed: `pnpm install` failed",
             ),
             (
                 AttentionReason::RunLost { interrupt: None },

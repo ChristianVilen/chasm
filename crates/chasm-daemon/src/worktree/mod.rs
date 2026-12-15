@@ -504,6 +504,14 @@ fn publish(shared: &Shared, id: ActionId, row: Option<WorktreeOpRow>) {
     });
 }
 
+/// Has the index row of the session a setup holds follow the setup
+/// stopping short or running again: a stopped one waits on the user.
+fn held_changed(shared: &Shared, session: Option<SessionId>) {
+    if let Some(session) = session {
+        shared.engine().control_changed(&session.to_string());
+    }
+}
+
 /// Handles a worktree action from `conn`: answers it now when it is
 /// decided or rejected, or starts a run, or joins it to the same run
 /// already going. Returns without waiting for the run, for GitHub or for
@@ -678,6 +686,7 @@ fn act_now(
     );
     drop(running);
     publish(shared, op.id, Some(progress.row()));
+    held_changed(shared, op.session);
     let namer = namer_asked.or_else(|| namer(shared, &op));
     let op = Arc::new(op);
     let (thread_shared, thread_op, thread_stop, thread_progress, thread_namer) = (

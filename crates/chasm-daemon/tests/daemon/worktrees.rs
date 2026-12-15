@@ -546,6 +546,21 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
     assert!(row.can_continue, "a hook may be skipped");
     let held = row.session.expect("the row names its session");
     assert_eq!(fx.queued(held), ["go"], "the first prompt waits");
+    // The session waits on the user, by the run of its setup that failed.
+    let stopped = |app: &mut App, what: &str, attempt: Option<ActionId>| {
+        let cause = attempt.map(|attempt| format!("setup:{held}:{attempt}"));
+        app.wait(what, |app| {
+            let row = app.summary(index, held);
+            let waits = row.and_then(|s| s.effective_attention).filter(|a| {
+                matches!(
+                    a.reason,
+                    chasm_protocol::AttentionReason::SetupStopped { message: Some(_) }
+                )
+            });
+            waits.map(|a| a.cause_id) == cause
+        });
+    };
+    stopped(&mut app, "the failed setup to need the user", Some(id));
     // A prompt added meanwhile waits behind it.
     done(&app.act(Action::Send {
         session: held,
@@ -605,6 +620,11 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
     assert_eq!(fx.run_of(held), None, "no run starts while setup failed");
     assert_eq!(fx.queued(held), ["go", "and then this"]);
     assert_eq!(op_row(&app, index, id).unwrap().attempt, first_retry);
+    stopped(
+        &mut app,
+        "the failed retry to need the user",
+        Some(first_retry),
+    );
     // What was sent seeing the first failure doesn't act on the retry's.
     let hooks = fx.calls().len();
     let mut other = App::with_kind(&fx.live, ClientKind::Ctl);
@@ -647,6 +667,7 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
     assert_eq!(session, Some(held), "the same session, made once");
     assert_eq!(fx.sessions(), 1);
     assert_eq!(op_row(&app, index, id), None);
+    stopped(&mut app, "the setup to wait on the user no more", None);
     wait_until("the held prompt to start the agent", || {
         fx.run_of(held).is_some()
     });

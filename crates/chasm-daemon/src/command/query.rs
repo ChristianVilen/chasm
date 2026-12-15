@@ -28,6 +28,38 @@ pub struct Control {
     pub current_run: Option<chasm_model::RunSeq>,
     /// What chasm calls the session besides its agent ([`Titles`]).
     pub titles: Titles,
+    /// The setup of the new worktree it was made in, once that stopped
+    /// short and holds its prompts.
+    pub setup_stopped: Option<SetupStopped>,
+}
+
+/// A worktree setup that stopped short of its end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupStopped {
+    /// The run of it that stopped (`worktree_ops.attempt`).
+    pub attempt: String,
+    pub at_ms: i64,
+    /// Why its step failed; none when chasmd stopped while it ran.
+    pub message: Option<String>,
+}
+
+fn setup_stopped(db: &Connection, session: &str) -> rusqlite::Result<Option<SetupStopped>> {
+    db.query_row(
+        "SELECT COALESCE(attempt, op_id), updated_at, failure FROM worktree_ops \
+         WHERE session_id = ?1 AND state <> 'running'",
+        [session],
+        |r| {
+            let failure: Option<String> = r.get(2)?;
+            Ok(SetupStopped {
+                attempt: r.get(0)?,
+                at_ms: r.get(1)?,
+                message: failure
+                    .and_then(|f| serde_json::from_str::<chasm_protocol::WorktreeFailure>(&f).ok())
+                    .map(|f| f.message),
+            })
+        },
+    )
+    .optional()
 }
 
 /// The session's names chasm keeps (`sessions.renamed`,
@@ -170,6 +202,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         resuming: resuming(db, session)?,
         current_run: current_run(db, session)?,
         titles: titles(db, session)?,
+        setup_stopped: setup_stopped(db, session)?,
     })
 }
 

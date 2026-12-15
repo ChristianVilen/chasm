@@ -76,6 +76,7 @@ pub(super) fn run(
     // after the lock is released, as nothing a retry reads depends on it.
     let mut running = shared.worktree_ops.runs.lock().unwrap();
     let waiters = running.remove(&op.id);
+    let held = row.as_ref().and_then(|row| row.session);
     publish(shared, op.id, row);
     let mut launches = Vec::with_capacity(terminals.len());
     for (terminal, effect) in terminals {
@@ -105,6 +106,7 @@ pub(super) fn run(
         }));
     }
     drop(running);
+    held_changed(shared, held);
     for effect in launches {
         crate::terminal::apply(shared, effect);
     }
@@ -219,7 +221,8 @@ pub(super) fn steps(
                         failure: step_failure(stage, e),
                     };
                 }
-                if *step == chasm_worktree::Step::Worktree && op.request.agent && session.is_none() {
+                if *step == chasm_worktree::Step::Worktree && op.request.agent && session.is_none()
+                {
                     match attach(shared, op, plan, progress) {
                         Ok(made) => session = Some(made),
                         Err(message) => {

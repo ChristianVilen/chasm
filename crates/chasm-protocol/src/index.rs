@@ -323,6 +323,13 @@ pub enum AttentionReason {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interrupt: Option<InterruptReason>,
     },
+    /// The setup of the new worktree it was made in stopped short, and
+    /// holds its prompts until it is retried or continued. `message` says
+    /// why its step failed, bounded; none when chasmd stopped while it ran.
+    SetupStopped {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     /// The latest turn completed.
     TurnCompleted {},
 }

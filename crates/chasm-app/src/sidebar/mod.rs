@@ -1502,7 +1502,13 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
             AttentionReason::TurnFailed { .. }
             | AttentionReason::SignedOut {}
             | AttentionReason::SpawnFailed { .. }
-            | AttentionReason::RunLost { .. } => (Icon::StatusFailed, GlyphTone::Fail),
+            | AttentionReason::RunLost { .. }
+            | AttentionReason::SetupStopped { message: Some(_) } => {
+                (Icon::StatusFailed, GlyphTone::Fail)
+            }
+            AttentionReason::SetupStopped { message: None } => {
+                (Icon::StatusStopped, GlyphTone::Wait)
+            }
             AttentionReason::TurnCompleted {} => (Icon::StatusDone, GlyphTone::Done),
         };
     }
@@ -1896,6 +1902,12 @@ pub fn status_label(
             AttentionReason::SpawnFailed { .. } => fixed("Couldn't start the agent", style::fail()),
             AttentionReason::RunLost { .. } => fixed("Stopped unexpectedly", style::fail()),
             AttentionReason::SignedOut {} => fixed("agy is signed out", style::fail()),
+            AttentionReason::SetupStopped { message: Some(_) } => {
+                fixed("Setup failed", style::fail())
+            }
+            AttentionReason::SetupStopped { message: None } => {
+                fixed("Setup interrupted", style::wait())
+            }
             // Finished: the glyph says so; the label says what it does now.
             AttentionReason::TurnCompleted {} => lifecycle(),
         },
@@ -1926,14 +1938,17 @@ pub(crate) fn detail(row: &AgentRow) -> Option<String> {
                 None => "Usage limit".into(),
             }
         }
-        AttentionReason::TurnFailed { message } | AttentionReason::SpawnFailed { message } => {
-            message
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .unwrap_or("Failed")
-                .to_owned()
-        }
+        AttentionReason::SetupStopped { message: None } => "Setup interrupted".into(),
+        AttentionReason::TurnFailed { message }
+        | AttentionReason::SpawnFailed { message }
+        | AttentionReason::SetupStopped {
+            message: Some(message),
+        } => message
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("Failed")
+            .to_owned(),
         AttentionReason::SignedOut {} => "agy is signed out".into(),
         AttentionReason::RunLost { .. } => "The agent stopped unexpectedly".into(),
         AttentionReason::TurnCompleted {} => return None,

@@ -108,7 +108,9 @@ pub fn reconcile(shared: &Shared) -> Vec<String> {
         })();
         match stored {
             Ok((before, row)) => {
-                publish(shared, id, row.map(|r| r.row()));
+                let row = row.map(|r| r.row());
+                held_changed(shared, row.as_ref().and_then(|row| row.session));
+                publish(shared, id, row);
                 if let Some(before) = before {
                     shared.load(Load::path(before.op.root().to_string_lossy().into_owned()));
                 }

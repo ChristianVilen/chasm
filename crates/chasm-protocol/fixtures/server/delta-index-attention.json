@@ -197,6 +197,33 @@
             "harness": "Claude",
             "cwd": "/Users/me/code/chasm",
             "status": {
+              "New": {}
+            },
+            "effective_attention": {
+              "rank": "NeedsYou",
+              "reason": {
+                "SetupStopped": {
+                  "message": "`pnpm install` failed (exit status: 1)"
+                }
+              },
+              "cause_id": "setup:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:01JEB6Q8Z3M4N5P6Q7R8S9T0AB",
+              "cause_ms": 1764850000006
+            },
+            "unseen": false,
+            "completed": false,
+            "queued": 1,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "harness": "Claude",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
               "Idle": {}
             },
             "effective_attention": {
