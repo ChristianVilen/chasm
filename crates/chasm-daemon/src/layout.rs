@@ -1741,6 +1741,89 @@ fn owner<'a>(listed: &'a [Listed], cwd: &Path) -> Option<&'a Listed> {
     crate::folder::owner(listed.iter().map(|l| (l.2, l.1.as_path(), l)), cwd)
 }
 
+/// What every worktree's layout shows, its active tab and that tab's
+/// selected pane, and each profile's selected worktree, each with its
+/// revision: read before and after a layout action to say what it moved.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Shown {
+    tabs: std::collections::BTreeMap<(String, String), ShownTab>,
+    selections: std::collections::BTreeMap<String, (u64, String)>,
+}
+
+#[derive(Debug, PartialEq)]
+struct ShownTab {
+    rev: u64,
+    /// The active tab, its selected pane and what that pane shows.
+    at: Option<(WindowId, PaneId, Option<Binding>)>,
+}
+
+impl Shown {
+    pub(crate) fn read(tx: &Connection) -> rusqlite::Result<Self> {
+        let tabs = layouts(tx)?
+            .into_iter()
+            .map(|l| {
+                let at = l
+                    .active
+                    .and_then(|id| l.window(id))
+                    .map(|w| (w.id, w.selected, w.root.binding(w.selected).cloned()));
+                let key = (l.worktree.project.0.clone(), l.worktree.path.clone());
+                (key, ShownTab { rev: l.rev.0, at })
+            })
+            .collect();
+        let mut stmt = tx.prepare("SELECT profile_id, rev, worktree FROM workspace_selection")?;
+        let selections = stmt
+            .query_map([], |r| {
+                Ok((r.get(0)?, (r.get::<_, i64>(1)? as u64, r.get(2)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Self { tabs, selections })
+    }
+
+    /// A line for each worktree whose shown tab or pane changed from
+    /// `self` to `after`, and each profile whose selected worktree did.
+    pub(crate) fn moves(&self, after: &Shown) -> Vec<String> {
+        let mut out = Vec::new();
+        for (key, now) in &after.tabs {
+            let (path, was) = (&key.1, self.tabs.get(key));
+            if was.is_some_and(|w| w.at == now.at) {
+                continue;
+            }
+            let rev = was.map_or(0, |w| w.rev);
+            let from = was.map_or("none".to_owned(), |w| shown_at(&w.at));
+            out.push(format!(
+                "{path} rev {rev} -> {}: {from} -> {}",
+                now.rev,
+                shown_at(&now.at)
+            ));
+        }
+        for (profile, (rev, worktree)) in &after.selections {
+            let was = self.selections.get(profile);
+            if was.is_some_and(|(_, w)| w == worktree) {
+                continue;
+            }
+            let (from_rev, from) = was.map_or((0, "none"), |(r, w)| (*r, w.as_str()));
+            out.push(format!(
+                "profile {profile} selection rev {from_rev} -> {rev}: {from} -> {worktree}"
+            ));
+        }
+        out
+    }
+}
+
+fn shown_at(at: &Option<(WindowId, PaneId, Option<Binding>)>) -> String {
+    match at {
+        None => "no tab".to_owned(),
+        Some((window, pane, binding)) => {
+            let shows = match binding {
+                Some(Binding::Agent { session }) => format!("session {session}"),
+                Some(Binding::Terminal { terminal }) => format!("terminal {terminal}"),
+                None => "nothing".to_owned(),
+            };
+            format!("tab {window} pane {pane} ({shows})")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chasm_model::TerminalId;
@@ -1812,6 +1895,46 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn shown_names_the_tab_a_selection_moved_to_and_nothing_else() {
+        let (_tmp, conn) = db();
+        let (a, b) = (
+            terminal(&conn, "/w", "shell"),
+            terminal(&conn, "/w", "shell"),
+        );
+        let open = |base, t| {
+            let at = Placement::NewTab {
+                name: None,
+                activate: true,
+            };
+            placed(&place(&conn, base, Binding::Terminal { terminal: t }, at))
+        };
+        let (first, first_pane) = open(None, a);
+        open(Some(1), b);
+        let before = Shown::read(&conn).unwrap();
+        let select = LayoutAction::SelectTab {
+            target: target("/w", Some(2)),
+            window: first,
+        };
+        assert!(matches!(decided(&conn, &select), ActResult::Done { .. }));
+        let after = Shown::read(&conn).unwrap();
+        let moves = before.moves(&after);
+        assert_eq!(moves.len(), 1, "{moves:?}");
+        assert!(moves[0].starts_with("/w rev 2 -> 3: tab "), "{}", moves[0]);
+        assert!(
+            moves[0].ends_with(&format!("-> tab {first} pane {first_pane} (terminal {a})")),
+            "{}",
+            moves[0]
+        );
+        // Selecting the tab shown moves nothing.
+        let again = LayoutAction::SelectTab {
+            target: target("/w", Some(3)),
+            window: first,
+        };
+        assert!(matches!(decided(&conn, &again), ActResult::Done { .. }));
+        assert!(after.moves(&Shown::read(&conn).unwrap()).is_empty());
     }
 
     fn tab() -> Placement {

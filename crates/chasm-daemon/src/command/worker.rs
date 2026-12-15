@@ -10,6 +10,8 @@ impl Worker {
         let (tx, rx) = mpsc::channel::<(ActionId, Action)>();
         thread::spawn(move || {
             for (action_id, action) in rx {
+                let kind = if conn.is_app() { "app" } else { "ctl" };
+                set_client(format!("conn {} ({kind})", conn.id));
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };

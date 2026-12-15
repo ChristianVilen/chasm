@@ -1298,6 +1298,38 @@ struct Ctx<'a> {
     close_evidence: Option<&'a HashMap<String, crate::session::CloseEvidence>>,
 }
 
+thread_local! {
+    /// Who asked for the actions this thread runs, for the log.
+    static CLIENT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Names who asks for the actions this thread runs from now on.
+pub(crate) fn set_client(client: String) {
+    CLIENT.with(|c| *c.borrow_mut() = Some(client));
+}
+
+/// Logs a line for each tab, pane or worktree selection a layout action
+/// changed, with who asked for it, to trace selections that come back.
+fn log_moves(
+    action_id: ActionId,
+    action: &LayoutAction,
+    before: &crate::layout::Shown,
+    after: &crate::layout::Shown,
+) {
+    let moves = before.moves(after);
+    if moves.is_empty() {
+        return;
+    }
+    let client = CLIENT
+        .with(|c| c.borrow().clone())
+        .unwrap_or_else(|| "chasmd".to_owned());
+    let kind = format!("{action:?}");
+    let kind = kind.split([' ', '{', '(']).next().unwrap_or_default();
+    for line in moves {
+        eprintln!("chasmd: layout {kind} {action_id} from {client}: {line}");
+    }
+}
+
 fn decide(
     tx: &Connection,
     ctx: Ctx<'_>,
@@ -1385,6 +1417,7 @@ fn decide(
                     return Ok(rejected(Rejection::NotPlaceable {}));
                 }
             }
+            let before = crate::layout::Shown::read(tx)?;
             let mut result = crate::layout::decide(
                 tx,
                 &prepared.config,
@@ -1395,6 +1428,9 @@ fn decide(
                 terminals,
                 discarded,
             )?;
+            if matches!(result, ActResult::Done { .. }) {
+                log_moves(action_id, layout, &before, &crate::layout::Shown::read(tx)?);
+            }
             // A reattached terminal can already be running or blocked. New
             // reservations always report their initial state.
             if let LayoutAction::Place {
