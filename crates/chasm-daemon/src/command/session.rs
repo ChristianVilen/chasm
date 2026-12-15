@@ -753,6 +753,13 @@ fn forced(
         Some(run) => seal::ended(tx, session, run)?.is_none(),
         None => false,
     };
+    stash_queued(tx, session, now)?;
+    Ok(Ok((current, running)))
+}
+
+/// Sets `session`'s queued prompts aside as stashed drafts, so that none
+/// is sent.
+pub(crate) fn stash_queued(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO draft_stash (stash_id, session_id, text, attachments, stashed_at) \
          SELECT action_id, session_id, text, attachments, ?2 FROM prompts \
@@ -763,7 +770,7 @@ fn forced(
         "DELETE FROM prompts WHERE session_id = ?1 AND status = 'queued'",
         [session],
     )?;
-    Ok(Ok((current, running)))
+    Ok(())
 }
 
 /// Archives `session`, if nothing it does could race its stop: see the

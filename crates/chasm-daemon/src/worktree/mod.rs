@@ -20,7 +20,9 @@
 //! exists, before files and hooks: one transaction writes the session, its
 //! tab, its first prompt and the row's `session_id`. While the row is
 //! there the session [`holds`]: the scheduler starts no run for its
-//! prompts. A create without a branch name has its branch named by
+//! prompts. A removal of the worktree ends a setup that stopped short: the
+//! row goes and the session's queued prompts are stashed as drafts in the
+//! transaction that admits the removal, so none is sent. A create without a branch name has its branch named by
 //! `claude` from the prompt before it is planned, for at most
 //! [`NAMING_WAIT`]: the name is its branch's and its directory's. Without
 //! an answer by then it takes a temporary name, and the answer, when it

@@ -45,21 +45,60 @@ pub(crate) fn op_holds(
     Ok(overlaps || held(db, path)? || crate::rewind::stepping_in(db, path)?)
 }
 
-/// Whether a setup that holds a session, unfinished, keeps the worktree
-/// at `path` until it ends.
-pub(super) fn held(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
-    let mut stmt = db.prepare("SELECT op_id FROM worktree_ops WHERE session_id IS NOT NULL")?;
-    let ids: Vec<String> = stmt
-        .query_map([], |r| r.get(0))?
+/// The setups that hold a session in the worktree at `path`, unfinished:
+/// each with its session and whether it runs.
+fn holders(db: &Connection, path: &Path) -> rusqlite::Result<Vec<(ActionId, String, bool)>> {
+    let mut stmt = db.prepare(
+        "SELECT op_id, session_id, state = 'running' FROM worktree_ops \
+         WHERE session_id IS NOT NULL",
+    )?;
+    let rows: Vec<(String, String, bool)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    for id in ids.iter().filter_map(|id| id.parse::<ActionId>().ok()) {
+    let mut holders = Vec::new();
+    for (id, session, running) in rows {
+        let Ok(id) = id.parse::<ActionId>() else {
+            continue;
+        };
         if let Some(Ok(stored)) = read_op(db, id)?
             && stored.op.path() == path
         {
-            return Ok(true);
+            holders.push((id, session, running));
         }
     }
-    Ok(false)
+    Ok(holders)
+}
+
+/// Whether a setup that holds a session, unfinished, keeps the worktree
+/// at `path` until it ends.
+pub(super) fn held(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
+    Ok(!holders(db, path)?.is_empty())
+}
+
+/// Ends the setups of the worktree at `path` that stopped short, for a
+/// removal of it: each one's row goes, and its session's queued prompts
+/// are set aside as stashed drafts first, so that the hold ending sends
+/// none into a worktree that was never set up. Returns each setup and its
+/// session, or `None` when one still runs and keeps the worktree.
+pub(super) fn end_stopped(
+    tx: &Connection,
+    path: &Path,
+    now: i64,
+) -> rusqlite::Result<Option<Vec<(ActionId, String)>>> {
+    let holders = holders(tx, path)?;
+    if holders.iter().any(|(_, _, running)| *running) {
+        return Ok(None);
+    }
+    let mut ended = Vec::new();
+    for (id, session, _) in holders {
+        crate::command::stash_queued(tx, &session, now)?;
+        tx.execute(
+            "DELETE FROM worktree_ops WHERE op_id = ?1",
+            [id.to_string()],
+        )?;
+        ended.push((id, session));
+    }
+    Ok(Some(ended))
 }
 
 pub(super) fn kind_name(kind: WorktreeOpKind) -> &'static str {

@@ -591,22 +591,6 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
         },
         "nor by archiving it"
     );
-    let shown = inspect(&mut app, fx.worktree("fail-a"));
-    assert_eq!(
-        app.act(Action::RemoveWorktree {
-            worktree: fx.worktree("fail-a"),
-            token: shown.token.unwrap(),
-            delete_branch: false,
-            policy: RemovalPolicy::Manual {
-                allow_processes: false,
-            },
-        }),
-        ActResult::Rejected {
-            reason: Rejection::WorktreeBusy {}
-        },
-        "its worktree stays while setup holds the session"
-    );
-
     // Retry runs the failed hook alone; it fails again, then passes.
     let first_retry = chasm_client::new_action_id();
     let again = failure(app.act_as(
@@ -716,6 +700,45 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
             reason: Rejection::NotFound {}
         }
     );
+}
+
+#[test]
+fn removing_a_worktree_ends_its_stopped_setup_and_sends_nothing() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = chasm_client::new_action_id();
+    failure(app.act_as(id, fx.create("fail-a", true)));
+    let held = op_row(&app, index, id).unwrap().session.unwrap();
+    assert_eq!(fx.queued(held), ["go"]);
+    let shown = inspect(&mut app, fx.worktree("fail-a"));
+    removed(&app.act(Action::RemoveWorktree {
+        worktree: fx.worktree("fail-a"),
+        token: shown.token.unwrap(),
+        delete_branch: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
+    }));
+    assert!(!fx.path("fail-a").exists(), "the worktree is gone");
+    assert_eq!(op_row(&app, index, id), None, "and its setup with it");
+    assert_eq!(fx.queued(held), [] as [&str; 0], "the prompt is not sent");
+    assert_eq!(fx.run_of(held), None, "no run started in it");
+    let stashed: Vec<String> = {
+        let db = fx.live.env.db();
+        let mut stmt = db
+            .prepare("SELECT text FROM draft_stash WHERE session_id = ?1")
+            .unwrap();
+        stmt.query_map([held.to_string()], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(stashed, ["go"], "it is kept as a stashed draft");
+    app.wait("the session to wait on the setup no more", |app| {
+        app.summary(index, held)
+            .is_none_or(|s| s.effective_attention.is_none())
+    });
 }
 
 #[test]

@@ -317,9 +317,7 @@ pub(super) fn admit(
 ) -> Result<Op, ActResult> {
     let (action_id, hash, kind) = (op.id, op.hash.clone(), op.kind);
     let hash = hash.as_slice();
-    let held =
-        op.kind == WorktreeOpKind::Remove && held(&shared.db(), op.path()).map_err(internal)?;
-    if held || busy(shared, running, op.path()) {
+    if busy(shared, running, op.path()) {
         return Err(store_rejection(
             shared,
             action_id,
@@ -348,6 +346,20 @@ pub(super) fn admit(
         tx.commit().map_err(internal)?;
         return Err(result);
     }
+    // A removal takes a worktree whose setup stopped short, and the setup
+    // with it; one still running keeps the worktree.
+    let mut ended = Vec::new();
+    if op.kind == WorktreeOpKind::Remove {
+        match end_stopped(&tx, op.path(), op.started_ms).map_err(internal)? {
+            Some(setups) => ended = setups,
+            None => {
+                let result = rejected(Rejection::WorktreeBusy {});
+                command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+                tx.commit().map_err(internal)?;
+                return Err(result);
+            }
+        }
+    }
     tx.execute(
         "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
          pending_action, pending_hash, started_at, updated_at, path, attempt) \
@@ -365,5 +377,10 @@ pub(super) fn admit(
     )
     .map_err(internal)?;
     tx.commit().map_err(internal)?;
+    drop(db);
+    for (setup, session) in ended {
+        publish(shared, setup, None);
+        shared.engine().control_changed(&session);
+    }
     Ok(op)
 }

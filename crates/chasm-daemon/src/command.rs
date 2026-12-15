@@ -85,6 +85,7 @@ mod query;
 mod routing;
 mod schedule;
 mod session;
+pub(crate) use session::stash_queued;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -1410,12 +1411,13 @@ fn decide(
             } = layout
             {
                 let key = (shell.terminal.to_string(), shell.run.to_string());
-                if !matches!(resource, chasm_protocol::layout::PlaceResource::Agent { .. })
-                    || !st.runs.get(&key).is_some_and(|run| {
-                        matches!(run.state, crate::ctl::RunState::Attached { .. })
-                            && run.kind == Some(chasm_shim_protocol::ShimKind::Pty)
-                    })
-                {
+                if !matches!(
+                    resource,
+                    chasm_protocol::layout::PlaceResource::Agent { .. }
+                ) || !st.runs.get(&key).is_some_and(|run| {
+                    matches!(run.state, crate::ctl::RunState::Attached { .. })
+                        && run.kind == Some(chasm_shim_protocol::ShimKind::Pty)
+                }) {
                     return Ok(rejected(Rejection::NotPlaceable {}));
                 }
             }
