@@ -1052,7 +1052,7 @@ impl ChatView {
         )
     }
 
-    fn detach(&mut self, attachment: &Attachment, cx: &mut Context<Self>) {
+    pub(super) fn detach(&mut self, attachment: &Attachment, cx: &mut Context<Self>) {
         self.fresh_paste = false;
         if let Some((request, qi)) = self.answering.clone() {
             let own = self.own_mut(&request, qi);

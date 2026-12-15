@@ -1834,6 +1834,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_late_undo_or_one_for_a_removed_image_reopens_nothing(cx: &mut TestAppContext) {
+        let (chat, cx, _home, image) = drafted(cx);
+        open(&chat, &image, cx);
+        cx.simulate_keystrokes("r");
+        let (a, b) = (on_picture(cx, 0.2, 0.2), on_picture(cx, 0.6, 0.5));
+        drag(cx, a, b);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // Asked longer ago than the chat takes to be drawn.
+        chat.update(cx, |chat, cx| {
+            chat.reopen_markup(cx);
+            chat.marking.reopen = Some(Instant::now() - REOPEN_WINDOW * 2);
+        });
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
+        // Asked again in time, it opens.
+        chat.update(cx, |chat, cx| chat.reopen_markup(cx));
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // Its image gone from the draft, there is nothing to reopen.
+        chat.update(cx, |chat, cx| chat.detach(&image, cx));
+        cx.run_until_parked();
+        assert!(chips(&chat, cx).is_empty());
+        chat.update(cx, |chat, cx| chat.reopen_markup(cx));
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
+    }
+
+    #[gpui::test]
     fn undo_while_a_callout_is_typed_leaves_no_stale_index(cx: &mut TestAppContext) {
         let (chat, cx, _home, image) = drafted(cx);
         let markup = open(&chat, &image, cx);
