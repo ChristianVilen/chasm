@@ -2095,7 +2095,7 @@ dependencies = [
 
 [[package]]
 name = "chasm"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-acp"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-model",
  "serde_json",
@@ -2131,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-agy"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-acp",
  "chasm-fake",
@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-app"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -2195,14 +2195,14 @@ dependencies = [
 
 [[package]]
 name = "chasm-build"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "chasm-catalog"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-core",
  "chasm-run",
@@ -2216,7 +2216,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-claude"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-claude-rpc",
  "chasm-fake",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-claude-rpc"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-model",
  "serde_json",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-client"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-build",
  "chasm-core",
@@ -2253,7 +2253,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-codex"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-fake",
  "chasm-model",
@@ -2262,7 +2262,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-config"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "core-foundation",
  "core-text",
@@ -2279,7 +2279,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-core"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "rustix",
@@ -2289,7 +2289,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-daemon"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-docs"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_yaml_ng",
@@ -2335,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-editor"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "comrak",
  "gpui",
@@ -2344,7 +2344,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-fake"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-acp",
  "chasm-claude-rpc",
@@ -2356,7 +2356,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-history"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-agy",
  "chasm-claude",
@@ -2373,7 +2373,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-markup"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "comrak",
  "insta",
@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-markup-view"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-editor",
  "chasm-markup",
@@ -2393,7 +2393,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-model"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "proptest",
  "serde",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-pi"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-fake",
  "chasm-model",
@@ -2412,7 +2412,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-protocol"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "chasm-config",
@@ -2427,7 +2427,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-release"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-protocol",
  "chasm-update",
@@ -2439,7 +2439,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-run"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-core",
  "chasm-shim-protocol",
@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-shim"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "compact_str",
@@ -2470,7 +2470,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-shim-protocol"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "ciborium",
  "compact_str",
@@ -2481,7 +2481,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-terminal-view"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "compact_str",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-ui"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "async-io",
@@ -2528,7 +2528,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-update"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "chasm-build",
@@ -2549,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-worktree"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chasm-catalog",
  "chasm-core",

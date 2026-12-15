@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0 (2026-12-15)
+
 - New: First release of Chasm, a native desktop app for running coding agents in git worktrees, backed by a local daemon that keeps agents and terminals running when the window closes.
 - New: Claude Code, Codex, Antigravity and Pi chats in one native UI, with transcripts kept in SQLite and searchable.
 - New: Tabs and splits for agent chats and terminals in each worktree, with tmux-style prefix keys, direct shortcuts and a command palette.
