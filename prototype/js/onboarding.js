@@ -101,7 +101,9 @@ function buildItems() {
   if (!q || 'home'.includes(q) || q === '~') items.push({ kind: 'home' });
   if (isPath && q !== '~' && isDir(norm(S.q)) && !all.some(x => x.path === norm(S.q))) items.push({ kind: 'typed', path: norm(S.q) });
   if (q && !items.some(i => ['proj', 'home', 'typed'].includes(i.kind))) items.push({ kind: 'nomatch' });
-  items.push({ kind: 'open' }, { kind: 'addroot' });
+  // Open folder… is always offered; Add project root… only while nothing but Home is listed, as Settings has it after
+  items.push({ kind: 'open' });
+  if (empty) items.push({ kind: 'addroot' });
   if (!(empty && !q)) {
     const bad = S.roots.filter(r => rootState(r) === 'missing' || rootState(r) === 'unreadable');
     if (bad.length) items.push({ kind: 'cap', roots: bad });
