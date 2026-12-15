@@ -1,5 +1,5 @@
 //! `chasm terminal`: starts commands in new tabs or beside the calling
-//! agent, and lists and closes terminals.
+//! agent, and lists, reads and closes terminals.
 //!
 //! The target worktree is `--worktree`, else `CHASM_WORKTREE`, which chasmd
 //! sets for the agents it runs to the worktree that owns the session, else
@@ -42,6 +42,8 @@ const EXIT_TIMEOUT: u8 = 124;
 const EXIT_UNKNOWN: u8 = 125;
 /// How often a create retries when another edit moved the layout on.
 pub(crate) const CONFLICT_RETRIES: usize = 5;
+/// Scrollback rows `read` includes above the visible screen by default.
+const DEFAULT_READ_LINES: u64 = 200;
 
 #[derive(Args)]
 pub struct Terminal {
@@ -143,6 +145,19 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Print a terminal's visible screen and recent scrollback as plain text
+    /// without resizing or disturbing it
+    Read {
+        terminal: TerminalId,
+        /// Scrollback lines above the visible screen to include (0 for the
+        /// screen alone)
+        #[arg(long, default_value_t = DEFAULT_READ_LINES)]
+        lines: u64,
+        /// Print the screen, scrollback counts, size, title and text as one
+        /// JSON object
+        #[arg(long)]
+        json: bool,
+    },
     /// End a terminal's run and close its pane
     Close { terminal: TerminalId },
 }
@@ -199,6 +214,11 @@ fn run_plain(paths: &ChannelPaths, terminal: Terminal) -> Result<bool> {
             json,
         ),
         Command::List { target, all, json } => list(paths, target, all, json),
+        Command::Read {
+            terminal,
+            lines,
+            json,
+        } => read(paths, terminal, lines, json),
         Command::Close { terminal } => {
             let id = chasm_client::new_action_id();
             match act::ack(paths, id, Action::CloseTerminal { terminal })? {
@@ -604,6 +624,47 @@ fn list(paths: &ChannelPaths, target: Target, all: bool, json: bool) -> Result<b
             println!("{}", line(&t));
         }
     }
+    Ok(true)
+}
+
+fn read(paths: &ChannelPaths, terminal: TerminalId, lines: u64, json: bool) -> Result<bool> {
+    let TopicSnapshot::Index { rows } = first_snapshot(paths, Topic::Index {})? else {
+        bail!("unexpected Index snapshot");
+    };
+    let Some(row) = rows.into_iter().find_map(|row| match row {
+        Row::Terminal(t) if t.id == terminal => Some(t),
+        _ => None,
+    }) else {
+        bail!("no terminal {terminal}");
+    };
+    if let chasm_protocol::TerminalLifecycle::Failed { message } = &row.lifecycle {
+        bail!("terminal {terminal} failed: {message}");
+    }
+    let snapshot = chasm_client::terminal::read(paths.clone(), row.id, row.run, lines)
+        .with_context(|| format!("cannot read {terminal}"))?;
+    let text = snapshot.plain_text();
+    let mut stdout = std::io::stdout().lock();
+    if json {
+        writeln!(
+            stdout,
+            "{}",
+            serde_json::json!({
+                "terminal": row.id,
+                "run": row.run,
+                "lifecycle": row.lifecycle,
+                "cols": snapshot.size.0,
+                "rows": snapshot.size.1,
+                "alt_screen": snapshot.alt_screen,
+                "title": snapshot.title,
+                "scrollback_total": snapshot.history_len,
+                "scrollback_read": snapshot.scrollback.len(),
+                "text": text,
+            })
+        )?;
+    } else if !text.is_empty() {
+        writeln!(stdout, "{text}")?;
+    }
+    stdout.flush()?;
     Ok(true)
 }
 

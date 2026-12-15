@@ -52,7 +52,7 @@ enum Commands {
     Agent(agent::AgentCmd),
     /// Search and read past sessions of every harness
     History(history::HistoryCmd),
-    /// Run commands in new terminal tabs or splits beside your chat
+    /// Run commands in terminal tabs or splits, and list, read or close terminals
     Terminal(terminal::Terminal),
     /// Inspect and arrange the panes of a worktree
     Pane(pane::Pane),

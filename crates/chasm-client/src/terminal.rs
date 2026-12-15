@@ -47,7 +47,9 @@
 //! # }
 //! ```
 
+mod read;
 mod state;
+pub use read::{ReadError, Snapshot, read, read_with, rows_to_text};
 pub use state::input_bytes;
 
 use std::collections::BTreeSet;

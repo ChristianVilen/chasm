@@ -153,6 +153,7 @@ chasm terminal create --name 'Dev server' --command 'exec npm run dev' --json
 chasm terminal create --split right --name 'Dev server' --command 'exec npm run dev'
 chasm terminal create --wait --timeout 10m --name 'Tests' --command 'cargo test'
 chasm terminal list            # or --all for every worktree, --json for JSON lines
+chasm terminal read <terminal-id> [--lines N] [--json]
 chasm terminal close <terminal-id>
 ```
 
@@ -160,6 +161,7 @@ chasm terminal close <terminal-id>
 - The command targets `--worktree`, else `CHASM_WORKTREE`, else the deepest registered worktree containing the current directory, and starts in `--cwd`, else the current directory if it belongs to that worktree, else the worktree root.
 - By default, the pane closes when the command exits. Pass `--remain-on-exit` to keep the pane open showing its exit status.
 - `--wait` waits for the command to finish, prints its combined stdout/stderr, keeps the pane open showing its exit status and exits with the command's exit code (or `128 + signal`). With `--timeout` (for example `90s` or `10m`; omit or pass `0` to wait indefinitely), exit code `124` means the timeout expired while leaving the command running, and `125` means Chasm could not determine how the command ended or lost output.
+- `chasm terminal read <terminal-id>` prints any open terminal's visible screen and recent scrollback (200 scrollback lines by default; `--lines 0` for the screen alone) as plain text with soft-wrapped lines joined and trailing blank lines trimmed, without resizing or disturbing the app's view. Pass `--json` for metadata and text as one JSON object.
 - Chasm never reruns a finished command automatically on exit or after a restart.
 
 ## Changes panel

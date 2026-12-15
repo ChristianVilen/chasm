@@ -586,3 +586,115 @@ fn a_viewer_after_the_shim_is_gone_sees_the_exit() {
     assert!(rows.iter().any(|r| r == "left-42"), "{rows:#?}");
     assert!(started.elapsed() < chasm_client::terminal::OUTAGE_LIMIT);
 }
+
+#[test]
+fn read_captures_screen_and_scrollback_without_disturbing_an_attached_viewer() {
+    let mut shell = Shell::start();
+    let viewer = shell.open();
+    // Claim size unfocused first, then take focus ownership.
+    viewer.resize(96, 20, 0, 0).ok();
+    let (conn, _) = ready(&viewer);
+    until(&viewer, "the prompt", |v| {
+        v.with_screen(|s| s.is_some_and(|s| s.row_text(0).starts_with("chasm$")))
+    });
+    type_line(&viewer, "stty size");
+    until_row(&viewer, "20 96");
+
+    // Reading while the viewer holds an unfocused claim leaves size intact.
+    let snap = chasm_client::terminal::read(shell.paths.clone(), terminal(), RUN, 0).unwrap();
+    assert_eq!(snap.size, (96, 20));
+    assert!(!snap.alt_screen);
+    assert!(snap.plain_text().contains("20 96"), "{}", snap.plain_text());
+
+    // Take focus ownership and track SIGWINCH in the shell.
+    viewer.set_focus(true).unwrap();
+    until(
+        &viewer,
+        "ownership",
+        |v| matches!(v.status(), Status::Ready(a) if a.owned == Some(true)),
+    );
+    type_line(&viewer, "winch=0; trap 'winch=$((winch+1))' WINCH");
+    type_line(
+        &viewer,
+        "i=1; while [ $i -le 1200 ]; do echo \"line-$i\"; i=$((i+1)); done",
+    );
+    until_row(&viewer, "line-1200");
+
+    // Screen only (--lines 0).
+    let screen_only =
+        chasm_client::terminal::read(shell.paths.clone(), terminal(), RUN, 0).unwrap();
+    assert_eq!(screen_only.size, (96, 20));
+    assert!(screen_only.scrollback.is_empty());
+    assert!(
+        screen_only.history_len >= 1180,
+        "{}",
+        screen_only.history_len
+    );
+    let screen_text = screen_only.plain_text();
+    assert!(screen_text.contains("line-1200"), "{screen_text}");
+    assert!(!screen_text.contains("line-1\n"), "{screen_text}");
+
+    // Last 50 scrollback rows + screen.
+    let tail = chasm_client::terminal::read(shell.paths.clone(), terminal(), RUN, 50).unwrap();
+    assert_eq!(tail.scrollback.len(), 50);
+    let tail_text = tail.plain_text();
+    assert!(tail_text.contains("line-1150"), "{tail_text}");
+    assert!(tail_text.contains("line-1200"), "{tail_text}");
+    assert!(!tail_text.contains("line-100\n"), "{tail_text}");
+
+    // Multi-page scrollback (> 1000 rows).
+    let all = chasm_client::terminal::read(shell.paths.clone(), terminal(), RUN, 2000).unwrap();
+    assert_eq!(all.scrollback.len() as u64, all.history_len);
+    let all_text = all.plain_text();
+    assert!(all_text.contains("line-1\n"), "{all_text}");
+    assert!(all_text.contains("line-1200"), "{all_text}");
+    // No duplicate lines across pages or the scrollback/viewport seam.
+    let line_1000_count = all_text.lines().filter(|&l| l == "line-1000").count();
+    assert_eq!(line_1000_count, 1);
+
+    // The attached viewer kept its connection, ownership and size, and the
+    // shell never received SIGWINCH.
+    assert!(matches!(
+        viewer.status(),
+        Status::Ready(a) if a.conn == conn && a.owned == Some(true)
+    ));
+    type_line(&viewer, "echo \"winch=$winch size=$(stty size)\"");
+    until_row(&viewer, "winch=0 size=20 96");
+
+    // Soft-wrapped line spanning more than one row joins back into one line.
+    let long = format!("wrap-{}-end", "x".repeat(120));
+    type_line(&viewer, &format!("echo {long}"));
+    until_row(&viewer, &long[96..]);
+    let wrapped = chasm_client::terminal::read(shell.paths.clone(), terminal(), RUN, 20).unwrap();
+    assert!(
+        wrapped.plain_text().lines().any(|l| l == long),
+        "{}",
+        wrapped.plain_text()
+    );
+
+    // Alternate screen: only the visible alternate screen is returned.
+    type_line(&viewer, r"printf '\033[?1049h\033[HALT-ONLY\n'");
+    until_row(&viewer, "ALT-ONLY");
+    let alt = chasm_client::terminal::read(shell.paths.clone(), terminal(), RUN, 200).unwrap();
+    assert!(alt.alt_screen);
+    assert!(alt.scrollback.is_empty());
+    let alt_text = alt.plain_text();
+    assert!(alt_text.contains("ALT-ONLY"), "{alt_text}");
+    assert!(!alt_text.contains("line-1200"), "{alt_text}");
+    type_line(&viewer, r"printf '\033[?1049l'");
+
+    // Exited terminal: reads the saved last frame once the shim is gone.
+    type_line(&viewer, "echo saved-final; exit 0");
+    until(&viewer, "the exit", |v| {
+        matches!(v.status(), Status::Exited { .. })
+    });
+    drop(viewer);
+    shell.shim.wait().unwrap();
+    let exited = chasm_client::terminal::read(shell.paths.clone(), terminal(), RUN, 200).unwrap();
+    assert!(exited.scrollback.is_empty());
+    assert!(
+        exited.plain_text().contains("saved-final"),
+        "{}",
+        exited.plain_text()
+    );
+}

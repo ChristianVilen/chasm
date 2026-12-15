@@ -309,10 +309,10 @@ chasm terminal create --name 'Dev server' --command 'npm run dev -- --port 3000'
   `{"terminal":"…","run":1,"window":"…","pane":"…","worktree":{"path":"…",…},…}`.
   Keep `terminal`, the ID that `close` takes.
 
-Creating it doesn't mean the command started: check it in `list` or through
-its endpoint (e.g. `curl` a server's URL), then tell the user the terminal's name
-and, for a server, its URL. You can't read the output of a terminal that keeps
-running; to run a command to its end and get its output, see Run and wait.
+Creating it doesn't mean the command started: check it in `list`, read its
+output with `read`, or check its endpoint (e.g. `curl` a server's URL), then
+tell the user the terminal's name and, for a server, its URL. To run a command
+to its end and get its exit code and full output, see Run and wait.
 
 ### Run and wait
 
@@ -339,6 +339,21 @@ list, and its pane closes. One that is still listed with a state other than
 `starting` or `running` (`exited N`, `killed by signal N`, `failed: …`)
 ended too: it failed as it started, was lost, or was created with
 `--remain-on-exit`; its pane stays, showing that.
+
+### Read
+
+```sh
+chasm terminal read <terminal-id>               # visible screen and last 200 scrollback lines
+chasm terminal read <terminal-id> --lines 0     # visible screen only
+chasm terminal read <terminal-id> --lines 1000  # more scrollback
+chasm terminal read <terminal-id> --json        # size, scrollback counts, title and text
+```
+
+Reads any terminal from `list` (interactive shells and commands alike) as plain
+text, joining soft-wrapped lines and trimming trailing blank lines, without
+resizing or disturbing the user's view. On an alternate-screen program (such as
+`vim` or `less`), only the visible screen is printed. An exited terminal that
+stayed open prints its last screen.
 
 ### Close
 

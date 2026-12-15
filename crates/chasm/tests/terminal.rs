@@ -243,3 +243,100 @@ fn create_wait_gives_up_after_its_timeout_with_124_and_the_output_so_far() {
     assert!(stderr.contains("timed out"), "{stderr}");
     assert!(stderr.contains("is still running"), "{stderr}");
 }
+
+#[test]
+fn read_prints_screen_scrollback_json_and_exited_terminals() {
+    let chasm = Chasm::start("read", 0);
+
+    // Running terminal producing > 1 screen of output.
+    let created: serde_json::Value = serde_json::from_str(&chasm.ok(&[
+        "terminal",
+        "create",
+        "--name",
+        "Logs",
+        "--command",
+        "i=1; while [ $i -le 120 ]; do echo \"row-$i\"; i=$((i+1)); done; exec sleep 60",
+        "--json",
+    ]))
+    .unwrap();
+    let id = created["terminal"].as_str().unwrap();
+
+    // Wait until the loop has printed row-120.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let screen = loop {
+        let out = chasm.ok(&["terminal", "read", id, "--lines", "0"]);
+        if out.contains("row-120") {
+            break out;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for output: {out:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // Visible screen only (--lines 0) does not include scrolled-off row-1.
+    assert!(!screen.contains("row-1\n"), "{screen}");
+    assert!(
+        !screen.ends_with("\n\n"),
+        "trailing blank lines trimmed: {screen:?}"
+    );
+
+    // Default (--lines 200) includes all 120 rows across scrollback and screen.
+    let full = chasm.ok(&["terminal", "read", id]);
+    assert!(full.contains("row-1\n"), "{full}");
+    assert!(full.contains("row-120\n"), "{full}");
+    assert_eq!(full.lines().filter(|&l| l == "row-100").count(), 1);
+
+    // Bounded scrollback (--lines 10).
+    let small = chasm.ok(&["terminal", "read", id, "--lines", "10"]);
+    assert!(small.contains("row-120"), "{small}");
+    assert!(!small.contains("row-1\n"), "{small}");
+
+    // JSON output carries metadata and text.
+    let json: serde_json::Value =
+        serde_json::from_str(&chasm.ok(&["terminal", "read", id, "--lines", "15", "--json"]))
+            .unwrap();
+    assert_eq!(json["terminal"], id);
+    assert_eq!(json["run"], 1);
+    assert_eq!(json["alt_screen"], false);
+    assert_eq!(json["scrollback_read"], 15);
+    assert!(json["scrollback_total"].as_u64().unwrap() >= 90);
+    assert!(json["text"].as_str().unwrap().contains("row-120"));
+
+    chasm.ok(&["terminal", "close", id]);
+
+    // Exited terminal with --remain-on-exit still returns its last screen.
+    let exited: serde_json::Value = serde_json::from_str(&chasm.ok(&[
+        "terminal",
+        "create",
+        "--remain-on-exit",
+        "--command",
+        "echo finished-marker",
+        "--json",
+    ]))
+    .unwrap();
+    let exited_id = exited["terminal"].as_str().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let list = chasm.ok(&["terminal", "list"]);
+        if list
+            .lines()
+            .any(|l| l.starts_with(exited_id) && l.contains("exited 0"))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "terminal never exited: {list}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = chasm.ok(&["terminal", "read", exited_id]);
+    assert!(out.contains("finished-marker"), "{out:?}");
+
+    // Unknown terminal ID fails cleanly.
+    let missing = chasm.run(&["terminal", "read", "01ARZ3NDEKTSV4RRFFQ69G5FAV"]);
+    assert!(!missing.status.success(), "{}", text(&missing));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("no terminal"),
+        "{}",
+        text(&missing)
+    );
+}
