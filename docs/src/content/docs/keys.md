@@ -150,6 +150,7 @@ The prefix shortcuts below are shared across macOS and Linux. Press the prefix k
 |---|---|---|
 | `p` | `toggle-popup` | Toggle the popup shell (see [Popup shell](/popups/#popup-shell)) |
 | `space` | `next-attention` | Next agent needing attention in the active profile |
+| `$` | `rename-session` | Rename the shown session |
 | `ctrl-a` | `archive-session` | Archive the shown session |
 | `(` | `prev-line` | Previous sidebar row |
 | `)` | `next-line` | Next sidebar row |
@@ -235,6 +236,7 @@ On macOS, the default prefix key is `⌃F` (`ctrl-f`). Every built-in direct sho
 | `⌥⇧⌘K` | `alt-shift-cmd-k` | `move-project-up` |
 | `⌥⇧⌘J` | `alt-shift-cmd-j` | `move-project-down` |
 | `⇧⌘A` | `shift-cmd-a` | `next-attention` |
+| `⌃⌘R` | `ctrl-cmd-r` | `rename-session` |
 | `⌃⌘A` | `ctrl-cmd-a` | `archive-session` |
 | `⌘B` | `cmd-b` | `toggle-changes` |
 | `⇧⌘B` | `shift-cmd-b` | `maximise-changes` |
@@ -390,5 +392,5 @@ Every command below can be bound under `keys.prefix` or `keys.direct` and run fr
 - **Tabs and windows**: `new-shell-tab`, `new-shell-in`, `new-agent-tab`, `new-agent-in`, `next-tab`, `prev-tab`, `tab-1`–`tab-9`, `last-tab`, `choose-window`, `rename-tab`, `close-tab`, `reopen-side-chat` *(macOS only)*
 - **Navigation and sidebar**: `navigate-back`, `navigate-forward`, `next-line`, `prev-line`, `line-1`–`line-9` *(macOS only)*, `next-attention`, `switch-project`, `last-project`, `move-project-up`, `move-project-down`, `switch-profile`, `toggle-focus`, `toggle-sidebar`, `close-project` *(unbound)*
 - **Worktrees and editor**: `new-worktree`, `open-in-editor`, `reveal-in-finder` *(unbound)*, `toggle-changes`, `maximise-changes`, `annotate-page`, `set-up-git` *(unbound)*, `rebase-worktree` *(unbound)*, `merge-worktree` *(unbound)*, `merge-and-remove-worktree`, `remove-worktree`, `clean-up-worktrees`, `recently-removed` *(unbound)*, `copy-branch-name` *(unbound)*
-- **Sessions and agents**: `rename-session` *(unbound)*, `copy-debug-info` *(unbound)*, `archive-session`, `restore-session` *(unbound)*, `snooze-session` *(unbound)*, `wake-session` *(unbound)*, `toggle-read` *(unbound)*, `stop-agent` *(unbound)*, `stop-turn` *(unbound)*, `fork-session` *(unbound)*, `edit-last-prompt` *(unbound)*, `hand-over` *(unbound)*, `choose-agent` *(macOS only)*, `choose-model` *(macOS only)*, `choose-mode` *(macOS only)*, `choose-effort` *(macOS only)*, `focus-composer` *(unbound)*
+- **Sessions and agents**: `rename-session`, `copy-debug-info` *(unbound)*, `archive-session`, `restore-session` *(unbound)*, `snooze-session` *(unbound)*, `wake-session` *(unbound)*, `toggle-read` *(unbound)*, `stop-agent` *(unbound)*, `stop-turn` *(unbound)*, `fork-session` *(unbound)*, `edit-last-prompt` *(unbound)*, `hand-over` *(unbound)*, `choose-agent` *(macOS only)*, `choose-model` *(macOS only)*, `choose-mode` *(macOS only)*, `choose-effort` *(macOS only)*, `focus-composer` *(unbound)*
 - **Popups, processes and app**: `toggle-popup`, `send-prefix`, `command-palette`, `search`, `show-history` *(Linux only)*, `show-keys`, `show-settings` *(macOS only)*, `open-config` *(unbound)*, `show-processes` *(unbound)*, `open-port` *(unbound)*, `stop-process` *(unbound)*, `find`, `find-next`, `find-prev`, `text-larger`, `text-smaller`, `text-reset`, `check-for-updates` *(unbound)*, `whats-new` *(unbound)*

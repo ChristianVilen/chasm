@@ -389,6 +389,7 @@ const GROUPS: &[(&str, &[Row])] = &[
         "Project",
         &[
             row(&["next-attention"], &["Space"], "next agent that needs you"),
+            row(&["rename-session"], &["$"], "rename session"),
             row(&["archive-session"], &["⌃A"], "archive session"),
             row(&["toggle-changes"], &["d"], "show changes"),
             row(&["toggle-sidebar"], &["⌃S"], "show / hide sidebar"),
@@ -507,6 +508,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
                 "next / previous sidebar line",
             ),
             row(&["next-attention"], &["⇧⌘A"], "next agent that needs you"),
+            row(&["rename-session"], &["⌃⌘R"], "rename session"),
             row(&["archive-session"], &["⌃⌘A"], "archive session"),
             row(&["toggle-changes"], &["⌘B"], "show changes"),
             row(&["toggle-sidebar"], &["⌃⌘S"], "show / hide sidebar"),
@@ -1694,6 +1696,18 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "macos")]
+    fn rename_session_has_a_direct_key_beside_rename_tab() {
+        let map = Keymap::default();
+        let rename = Some(Cmd::RenameSession);
+        assert_eq!(map.direct_command(&ks("ctrl-cmd-r")), rename);
+        assert_eq!(map.direct_command(&ks("shift-cmd-r")), Some(Cmd::RenameTab));
+        assert_eq!(map.shortcut(Cmd::RenameSession).as_deref(), Some("⌃⌘R"));
+        let direct = direct_groups(&map, &BTreeMap::new(), &SPLIT);
+        assert_eq!(keys(line(&direct, "rename session")), ["⌃⌘R"]);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
     fn archive_keys_dispatch_and_follow_the_bindings_in_help() {
         let map = Keymap::default();
         let archive = Some(Cmd::ArchiveSession);
@@ -1943,6 +1957,8 @@ mod tests {
             (typed("p", none, Some("p")), TogglePopup),
             (ks(chasm_config::DEFAULT_PREFIX_KEY), SendPrefix),
             (typed("space", none, Some(" ")), NextAttention),
+            (typed("$", none, Some("$")), RenameSession),
+            (typed("4", Modifiers::shift(), Some("$")), RenameSession),
             (typed("a", ctrl, None), ArchiveSession),
             (typed("d", none, Some("d")), ToggleChanges),
             (typed("e", none, Some("e")), OpenInEditor),

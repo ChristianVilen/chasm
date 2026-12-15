@@ -3,8 +3,8 @@
 ## Unreleased
 
 - New: ⌘-click (Ctrl-click off macOS) a session in the sidebar to mention it in the chat you're typing in. The mention, `@session:<id>`, shows as a chip with the session's title and worktree in the composer, sent prompts and History, and the receiving agent can read that session with `chasm agent read`.
-||||||| parent of 499d8d8e5 (pi: show slash command output as pi's reply)
 - UX: A Pi slash command's output, such as `/mcp`'s server list, shows as Pi's reply with its line breaks instead of a centred divider note, and a command Pi answers without the model no longer ends with "Worked for 0s".
+- UX: `rename-session` has default keys: `$` after the prefix, as in tmux, and ⌃⌘R on macOS, beside ⇧⌘R for renaming a window.
 - New: `titles.harness: pi` has Pi (`pi -p`) write session titles and branch names, and an unset `titles.harness` uses the first of Claude Code, Codex and Pi installed, so a Pi-only setup gets titles without configuration.
 - New: `chasm terminal read <id> [--lines N]` prints a running or exited terminal's visible screen and recent scrollback as plain text (or `--json`) without resizing or disturbing the app's view.
 - Fix: Changing a running agent's effort no longer flashes the previous effort in its pill for a few frames while the agent takes the new one.
