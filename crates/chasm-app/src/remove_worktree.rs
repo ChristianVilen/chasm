@@ -41,6 +41,12 @@ use crate::sync::{Acked, Fetched, Lease, SyncHub};
 /// Paths of each kind the loss list shows before summing up the rest.
 const PATHS_SHOWN: usize = 6;
 
+/// How long the opening check runs out of sight before the sheet shows
+/// it. A clean worktree is removed without the sheet ever appearing, so
+/// this is long enough for a usual inspection to answer and short enough
+/// that a slow one still shows something happened.
+const REVEAL_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
+
 actions!(
     remove_worktree,
     [
@@ -151,6 +157,9 @@ pub struct RemoveWorktree {
     /// Set when the sheet merges the worktree before removing it.
     merge: Option<MergeFirst>,
     background: bool,
+    /// The opening check is running out of sight: the sheet shows once it
+    /// needs the user or `REVEAL_AFTER` passes, keeping the keys meanwhile.
+    held: bool,
     focus: FocusHandle,
 }
 
@@ -235,9 +244,15 @@ impl RemoveWorktree {
             stage: Stage::Unavailable(String::new()),
             merge,
             background: false,
+            held: true,
             focus,
         };
         this.check(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REVEAL_AFTER).await;
+            this.update(cx, |this, cx| this.reveal(cx)).ok();
+        })
+        .detach();
         this
     }
 
@@ -295,6 +310,12 @@ impl RemoveWorktree {
                 self.confirm(cx);
             }
         }
+        self.reveal(cx);
+    }
+
+    /// Shows the sheet held while the opening check ran.
+    fn reveal(&mut self, cx: &mut Context<Self>) {
+        self.held = false;
         cx.notify();
     }
 
@@ -1240,6 +1261,14 @@ impl Render for RemoveWorktree {
         if self.background {
             return div().into_any_element();
         }
+        if self.held {
+            // Nothing shows yet, but ⎋ still cancels.
+            return div()
+                .track_focus(&self.focus)
+                .key_context(KEY_CONTEXT)
+                .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+                .into_any_element();
+        }
         let review = match &self.stage {
             Stage::Review { inspection, .. } => Some((
                 inspection.impact(self.delete_branch).stops(),
@@ -1362,6 +1391,7 @@ impl Render for RemoveWorktree {
                 .child(body)
                 .child(buttons),
         )
+        .debug_selector(|| "remove-sheet".to_owned())
         .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
         .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
         .on_action(cx.listener(|this, _: &ToggleBranch, _, cx| this.toggle_branch(cx)))
@@ -1693,6 +1723,13 @@ mod tests {
         cx: &mut TestAppContext,
         inspection: WorktreeInspection,
     ) -> (Entity<RemoveWorktree>, &mut VisualTestContext) {
+        let (sheet, cx) = mount_checking(cx);
+        answer(inspection, cx);
+        (sheet, cx)
+    }
+
+    /// The sheet with its opening check asked and not yet answered.
+    fn mount_checking(cx: &mut TestAppContext) -> (Entity<RemoveWorktree>, &mut VisualTestContext) {
         use chasm_client::{ConnState, Event};
         use chasm_protocol::{DaemonPhase, ServerMsg, SubId, TopicSnapshot};
         cx.update(|cx| {
@@ -1732,6 +1769,11 @@ mod tests {
             Event::State(ConnState::Ready),
         ];
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        (sheet, cx)
+    }
+
+    fn answer(inspection: WorktreeInspection, cx: &mut VisualTestContext) {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
         hub.update(cx, |hub, cx| {
             let req = hub
                 .asked()
@@ -1749,7 +1791,13 @@ mod tests {
             );
         });
         cx.run_until_parked();
-        (sheet, cx)
+    }
+
+    /// Whether the sheet is on screen.
+    fn shown(cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("remove-sheet").is_some()
     }
 
     fn acted(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
@@ -1904,6 +1952,53 @@ mod tests {
         assert!(matches!(acted(cx).as_slice(), [(_, Action::RemoveWorktree {
             token, delete_branch: true, policy: RemovalPolicy::Manual { allow_processes: false }, ..
         })] if token == "t"));
+    }
+
+    #[gpui::test]
+    fn a_clean_worktree_is_removed_without_the_sheet_showing(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_checking(cx);
+        assert!(!shown(cx));
+        answer(inspection(serde_json::json!({})), cx);
+        assert!(removal(&acted(cx)).is_some());
+        assert!(!shown(cx));
+        cx.executor().advance_clock(REVEAL_AFTER * 2);
+        assert!(!shown(cx));
+        assert!(sheet.read_with(cx, |s, _| s.background));
+    }
+
+    #[gpui::test]
+    fn a_worktree_needing_review_shows_the_sheet_at_once(cx: &mut TestAppContext) {
+        let (_, cx) = mount_checking(cx);
+        assert!(!shown(cx));
+        answer(inspection(serde_json::json!({"unpushed_count": 1})), cx);
+        assert!(shown(cx));
+        assert!(acted(cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_slow_check_shows_the_sheet_after_a_moment(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_checking(cx);
+        cx.executor().advance_clock(REVEAL_AFTER / 2);
+        assert!(!shown(cx));
+        cx.executor().advance_clock(REVEAL_AFTER);
+        assert!(shown(cx));
+        assert!(sheet.read_with(cx, |s, _| matches!(s.stage, Stage::Checking(_))));
+    }
+
+    #[gpui::test]
+    fn escape_cancels_the_check_before_the_sheet_shows(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_checking(cx);
+        let dismissed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = dismissed.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&sheet, move |_, e: &RemoveEvent, _| {
+                seen.set(matches!(e, RemoveEvent::Dismissed))
+            })
+            .detach()
+        });
+        assert!(!shown(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(dismissed.get());
     }
 
     #[gpui::test]
