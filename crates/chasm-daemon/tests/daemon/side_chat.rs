@@ -1,7 +1,7 @@
 //! Side chats: sessions beside their parent that continue its
 //! conversation, started, closed, reopened, deleted and archived with it,
-//! against a real chasmd whose agents are fake-claude, fake-codex and
-//! fake-pi processes.
+//! against a real chasmd whose agents are fake-claude, fake-codex, fake-pi
+//! and fake-agy processes.
 
 use crate::support;
 
@@ -743,6 +743,118 @@ fn a_pi_side_chat_starts_afresh_with_the_conversation_carried() {
     assert!(prompt.contains("- User: Count to ten."), "{prompt}");
     assert!(prompt.ends_with("\n\nwhy?"), "{prompt}");
     assert!(running(&live, &parent_id));
+}
+
+/// The agy session the parent's scripts open, and the one a side chat's
+/// own scripts open.
+const AGY_SESSION: &str = "26a1623a-030f-44e1-8f96-32de87640c5b";
+const AGY_CHILD: &str = "26a1623a-0000-4000-8000-0000000000c1";
+
+/// An agy parent's first run: a turn that remembers PELICAN, then, with
+/// `hang`, a second turn that starts and never ends.
+fn agy_parent(hang: bool) -> String {
+    let mut s = chasm_fake::agy::scripts("resume").unwrap().remove(0);
+    if hang {
+        let update = serde_json::json!({"dir": "out", "msg": {"jsonrpc": "2.0",
+            "method": "session/update", "params": {"sessionId": AGY_SESSION, "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Counting: one, two"}}}}});
+        let prompt = serde_json::json!({"dir": "in", "msg": {"jsonrpc": "2.0", "id": 4,
+            "method": "session/prompt", "params": {"sessionId": AGY_SESSION, "prompt": []}}});
+        s += &format!("{prompt}\n{update}\n");
+    }
+    s
+}
+
+/// An agy side chat's run: it opens its session with `open`, as agy
+/// answers `session/resume` and `session/fork` alike, and has one turn in
+/// a session of its own.
+fn agy_side(open: &str) -> String {
+    let mut lines: Vec<String> = chasm_fake::agy::scripts("resume").unwrap()[1]
+        .lines()
+        .map(|l| l.replace(AGY_SESSION, AGY_CHILD))
+        .collect();
+    let opened = lines
+        .iter()
+        .position(|l| l.contains(r#""method": "session/resume""#))
+        .unwrap();
+    lines[opened] = match open {
+        "session/fork" => lines[opened]
+            .replace("session/resume", open)
+            .replace(AGY_CHILD, AGY_SESSION),
+        "session/new" => serde_json::json!({"dir": "in", "msg": {"jsonrpc": "2.0", "id": 2,
+            "method": "session/new", "params": {"cwd": "/", "mcpServers": []}}})
+        .to_string(),
+        other => panic!("{other}"),
+    };
+    lines.join("\n") + "\n"
+}
+
+/// An agy side chat of an idle parent forks the parent's whole session,
+/// which holds the conversation up to its last reply and nothing after.
+/// One of a running parent can't: that fork would hold the turn so far,
+/// so it opens a new session, carried the conversation and the turn's
+/// digest, as Pi's does.
+#[test]
+fn an_agy_side_chat_forks_an_idle_parent_and_carries_a_running_ones() {
+    for hang in [false, true] {
+        let open = match hang {
+            false => "session/fork",
+            true => "session/new",
+        };
+        let live = Live::agy(&[agy_parent(hang), agy_side(open)]);
+        let mut app = App::new(&live);
+        let cwd = project(&live);
+        let parent = new_session(&live, &mut app, Harness::Agy, &cwd);
+        let parent_id = parent.to_string();
+        done(app.act(send(parent, "Remember the code word PELICAN.")));
+        wait_turn(&live, &parent_id, 1);
+        if hang {
+            done(app.act(send(parent, "Count to ten.")));
+            wait_until("the parent's second turn to run", || {
+                running(&live, &parent_id)
+            });
+        }
+
+        let (side, _) = start(&live, &mut app, parent, "What was the code word?");
+        let side_id = side.to_string();
+        wait_turn(&live, &side_id, 1);
+        let writes = written(&live, &side_id, "1");
+        let opened = writes
+            .iter()
+            .find(|w| {
+                w["method"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("session/"))
+            })
+            .unwrap();
+        assert_eq!(opened["method"], open, "{writes:?}");
+        let prompt = writes
+            .iter()
+            .find(|w| w["method"] == "session/prompt")
+            .unwrap()["params"]["prompt"]
+            .to_string();
+        assert!(prompt.contains("You are in a side chat"), "{prompt}");
+        assert!(prompt.contains("What was the code word?"), "{prompt}");
+        match hang {
+            false => {
+                assert_eq!(opened["params"]["sessionId"], AGY_SESSION);
+                assert!(!prompt.contains("PELICAN"), "the fork has it: {prompt}");
+            }
+            true => {
+                assert!(
+                    prompt.contains("Remember the code word PELICAN."),
+                    "{prompt}"
+                );
+                assert!(prompt.contains("- User: Count to ten."), "{prompt}");
+                assert!(running(&live, &parent_id));
+            }
+        }
+        assert_eq!(
+            live.live_state(&side_id).provider_session.as_deref(),
+            Some(AGY_CHILD)
+        );
+    }
 }
 
 /// The hits of a history search, once the index has read everything

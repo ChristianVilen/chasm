@@ -4,9 +4,10 @@
 //!
 //! The side chat's agent continues the parent's conversation up to the
 //! parent's newest finished reply ([`point`]): Claude and Codex fork the
-//! parent's agent session at that reply, while Pi, or a parent whose
-//! reply can't be forked at, starts afresh with the conversation carried
-//! in its first prompt, as a handover's is.
+//! parent's agent session at that reply, and agy forks the whole of an
+//! idle parent's. Pi, a running agy parent, or a parent whose reply can't
+//! be forked at starts afresh with the conversation carried in its first
+//! prompt, as a handover's is.
 //! With no finished reply there is nothing to continue.
 //!
 //! Its first prompt also carries the side chat's framing and a digest of
@@ -52,6 +53,9 @@ pub(crate) enum Point {
     /// It forks the parent's agent session at the reply `items[reply]`,
     /// which ends at `at` there.
     Reply { reply: usize, at: String },
+    /// It forks all of the parent's agent session, whose newest finished
+    /// reply is `items[reply]` and whose turn isn't running.
+    Whole { reply: usize },
     /// It starts afresh, and its first prompt carries the conversation
     /// through the reply `items[reply]`.
     Afresh { reply: usize },
@@ -64,6 +68,8 @@ impl Point {
     fn after<'a>(&self, items: &'a [Item]) -> &'a [Item] {
         match self {
             Point::Reply { reply, .. } | Point::Afresh { reply } => &items[reply + 1..],
+            // The agent has it all.
+            Point::Whole { .. } => &[],
             Point::None => items,
         }
     }
@@ -72,7 +78,7 @@ impl Point {
     /// it starts afresh, carried the conversation instead.
     fn afresh(self) -> Point {
         match self {
-            Point::Reply { reply, .. } => Point::Afresh { reply },
+            Point::Reply { reply, .. } | Point::Whole { reply } => Point::Afresh { reply },
             point => point,
         }
     }
@@ -81,8 +87,11 @@ impl Point {
 /// Where a side chat of a `harness` parent with `items` starts: at its
 /// newest complete main-scope reply outside its `running` turn. Claude
 /// and Codex fork at the newest such reply that says where it ends in
-/// their session, the rest left to the digest. Pi, which can't fork at a
-/// reply, and a parent with no `provider` session start afresh.
+/// their session, the rest left to the digest. agy, which forks only a
+/// whole session, forks one whose turn isn't `running`: a running one's
+/// fork would hold the turn so far. Pi, which can't fork at a reply, a
+/// running agy parent and a parent with no `provider` session start
+/// afresh.
 pub(crate) fn point(
     harness: Harness,
     items: &[Item],
@@ -117,6 +126,7 @@ pub(crate) fn point(
         Harness::Claude | Harness::Codex if provider => {
             anchored().unwrap_or(Point::Afresh { reply })
         }
+        Harness::Agy if provider && running.is_none() => Point::Whole { reply },
         Harness::Claude | Harness::Codex | Harness::Pi | Harness::Agy => Point::Afresh { reply },
     }
 }
@@ -380,6 +390,7 @@ pub(crate) fn prepare(
     // As `session_forks.resume_at` holds it.
     let fork_at = |point: &Point| match point {
         Point::Reply { at, .. } => Some(at.clone()),
+        Point::Whole { .. } => Some(ForkAt::Whole.to_stored().to_owned()),
         Point::Afresh { .. } | Point::None => None,
     };
     // One the agent can't fork there carries the conversation instead.
@@ -1002,6 +1013,26 @@ mod tests {
         assert_eq!(
             point(Harness::Pi, &items, Some(turn(2)), true),
             Point::Afresh { reply: 1 }
+        );
+    }
+
+    /// agy forks the whole of an idle parent's session, which the digest
+    /// then has nothing to add to; a running one's would hold the turn so
+    /// far, so it starts afresh.
+    #[test]
+    fn agy_forks_an_idle_parent_whole_and_a_running_one_afresh() {
+        let items = running_parent();
+        let idle = point(Harness::Agy, &items[..4], None, true);
+        assert_eq!(idle, Point::Whole { reply: 3 });
+        assert_eq!(ctx(&items[..4], &idle), FRAMING);
+        assert_eq!(idle.afresh(), Point::Afresh { reply: 3 });
+        assert_eq!(
+            point(Harness::Agy, &items, Some(turn(2)), true),
+            Point::Afresh { reply: 1 }
+        );
+        assert_eq!(
+            point(Harness::Agy, &items[..4], None, false),
+            Point::Afresh { reply: 3 }
         );
     }
 

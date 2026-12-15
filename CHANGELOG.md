@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: Antigravity (`agy`) sessions support side chats (`/btw` and `/side`). A side chat of an idle session forks its whole conversation; one started while a turn runs gets the conversation and a summary of the turn so far in its first prompt, since agy's fork would include the unfinished turn.
 - Perf: The rewind dock takes ↑ then ↵ straight away: ↵ rewinds as soon as it is pressed instead of being dropped while the dock is still looking at what changed since that prompt, ⇧↵ waits for that check, and the latest prompt's details are ready before the first ↑.
 - New: ⌘-click (Ctrl-click off macOS) a session in the sidebar to mention it in the chat you're typing in. The mention, `@session:<id>`, shows as a chip with the session's title and worktree in the composer, sent prompts and History, and the receiving agent can read that session with `chasm agent read`. A session titled by a prompt with a mention names the mentioned session by its title in its tab, header, sidebar line and History.
 - UX: A Pi slash command's output, such as `/mcp`'s server list, shows as Pi's reply with its line breaks instead of a centred divider note, and a command Pi answers without the model no longer ends with "Worked for 0s".

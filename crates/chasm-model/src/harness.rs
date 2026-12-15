@@ -134,7 +134,7 @@ impl Harness {
                 reported_models: true,
                 approvals_mode: true,
                 goals: false,
-                side_chats: false,
+                side_chats: true,
             },
             Self::Pi => HarnessCaps {
                 interrupt_turn_scoped: false,

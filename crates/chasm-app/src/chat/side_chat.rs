@@ -222,21 +222,6 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn a_harness_without_side_chats_keeps_the_draft(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        chat.update(cx, |c, _| {
-            c.facts = Some(super::super::tests::facts(Harness::Agy, String::new()));
-        });
-        let asked = requests(&chat, cx);
-        cx.simulate_input("/side why?");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert!(asked.borrow().is_empty());
-        assert_eq!(text(&chat, cx), "/side why?");
-        assert!(notice(&chat, cx).is_some_and(|n| n.contains("can't start side chats")));
-    }
-
     /// What the chats sent chasmd to stop a turn.
     fn interrupts(cx: &mut VisualTestContext) -> Vec<chasm_protocol::Action> {
         cx.update(|_, cx| {
@@ -304,7 +289,7 @@ mod tests {
         assert_eq!(names(Harness::Claude, false, "/b"), ["side", "btw"]);
         assert_eq!(names(Harness::Codex, false, "/"), ["side", "btw"]);
         assert!(names(Harness::Claude, true, "/b").is_empty());
-        assert!(names(Harness::Agy, false, "/b").is_empty());
+        assert_eq!(names(Harness::Agy, false, "/b"), ["side", "btw"]);
         assert!(names(Harness::Claude, false, "/btw why").is_empty());
         assert!(names(Harness::Claude, false, "text").is_empty());
     }
@@ -314,6 +299,6 @@ mod tests {
         assert_eq!(send_label("/btw why?", Harness::Claude, false), Some("Run"));
         assert_eq!(send_label("/btw", Harness::Claude, false), None);
         assert_eq!(send_label("/btw why?", Harness::Claude, true), None);
-        assert_eq!(send_label("/btw why?", Harness::Agy, false), None);
+        assert_eq!(send_label("/btw why?", Harness::Agy, false), Some("Run"));
     }
 }

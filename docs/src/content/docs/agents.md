@@ -187,9 +187,9 @@ chasm agent handoff feature-x --to pi --archive "Pick up the failing parser test
 
 ### Side chats
 
-Ask a quick question about a session's work without interrupting its running turn by typing `/side <question>` or `/btw <question>` in the composer. Chasm opens a side chat pane beside the main session (supported on `claude`, `codex` and `pi`; unavailable on `agy`, inside another side chat, or with attachments).
+Ask a quick question about a session's work without interrupting its running turn by typing `/side <question>` or `/btw <question>` in the composer. Chasm opens a side chat pane beside the main session (unavailable inside another side chat or with attachments).
 
-- On `claude` and `codex`, the side chat forks the parent session at its latest completed reply; on `pi` (or when no forkable reply exists), it starts fresh with the conversation carried in its first prompt.
+- On `claude` and `codex`, the side chat forks the parent session at its latest completed reply. On `agy`, it forks the whole parent session while that session is idle; `agy` can't fork a running session without its unfinished turn. On `pi`, on a running `agy` session, or when no forkable reply exists, it starts fresh with the conversation carried in its first prompt.
 - The side chat also receives a digest of any main-session activity after that reply—including an in-progress turn—and is framed to answer questions without editing files unless you ask it to.
 - Closing a side chat pane keeps the session. Reopen the most recently closed side chat (preferring the selected chat's own side chats, skipping deleted or archived ones) with `reopen-side-chat` (**Shift+Cmd+T** on macOS, or via the command palette and parent chat header).
 
