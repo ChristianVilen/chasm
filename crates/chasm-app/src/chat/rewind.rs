@@ -194,6 +194,9 @@ pub struct Rewind {
     /// Fetch and feedback timers belong to the current selection.
     preview_timer: Option<Task<()>>,
     show_checking: bool,
+    /// Shift+Enter pressed on the chosen prompt before its preview came,
+    /// which it waits for: restoring files needs what the preview says.
+    queued: bool,
     /// The rewind sent, until chasmd answers it.
     rewinding: Option<ActionId>,
     /// Why the last rewind didn't go ahead.
@@ -243,12 +246,20 @@ impl Rewind {
             in_flight: HashMap::new(),
             preview_timer: None,
             show_checking: false,
+            queued: false,
             rewinding: None,
             error: None,
             scroll,
             focus,
         };
         this.schedule_check(Duration::ZERO, cx);
+        // At now, the first key is most likely Up to the latest prompt:
+        // its preview is asked for at once, to be there when it is chosen.
+        if this.chosen().is_none()
+            && let Some(latest) = this.prompts.last().map(|p| p.id.clone())
+        {
+            this.check_prompt(latest, cx);
+        }
         this
     }
 
@@ -327,13 +338,14 @@ impl Rewind {
 
     /// Asks for the chosen prompt's preview, unless it is had or asked.
     fn check(&mut self, cx: &mut Context<Self>) {
-        if self.rewinding.is_some() {
-            return;
+        if let Some(to) = self.chosen().map(|p| p.id.clone()) {
+            self.check_prompt(to, cx);
         }
-        let Some(to) = self.chosen().map(|p| p.id.clone()) else {
-            return;
-        };
-        if self.previews.contains_key(&to) {
+    }
+
+    /// Asks for the preview of the prompt `to`, unless it is had or asked.
+    fn check_prompt(&mut self, to: ItemId, cx: &mut Context<Self>) {
+        if self.rewinding.is_some() || self.previews.contains_key(&to) {
             return;
         }
         let what = FetchReq::RewindPreview {
@@ -388,6 +400,9 @@ impl Rewind {
         };
         if self.chosen().is_some_and(|p| p.id == id) {
             self.preview_timer = None;
+            if std::mem::take(&mut self.queued) {
+                self.confirm(true, cx);
+            }
             cx.notify();
         }
     }
@@ -408,6 +423,7 @@ impl Rewind {
         self.selected = at;
         // Restoring files is chosen for one prompt's files at a time.
         self.files = false;
+        self.queued = false;
         self.error = None;
         self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
         self.schedule_check(PREVIEW_DEBOUNCE, cx);
@@ -441,14 +457,31 @@ impl Rewind {
         }
     }
 
+    /// Whether Enter and the Rewind button can go ahead: a prompt is
+    /// chosen whose preview didn't say no, or hasn't said yet.
+    fn can_confirm(&self) -> bool {
+        self.rewinding.is_none() && (self.ready().is_some() || self.preview_pending())
+    }
+
     /// Rewinds to before the chosen prompt, restoring the files too if
     /// `files` and they differ. Asked to restore files that can't be, it
-    /// doesn't rewind.
+    /// doesn't rewind. Before the preview comes, a rewind that keeps the
+    /// files goes ahead at once, chasmd refusing it if it can't, and one
+    /// that restores them waits for the preview.
     fn confirm(&mut self, files: bool, cx: &mut Context<Self>) {
-        if self.rewinding.is_some() {
+        if !self.can_confirm() {
             return;
         }
         let Some(preview) = self.ready() else {
+            match files {
+                true => {
+                    self.queued = true;
+                    self.error = None;
+                    self.schedule_check(Duration::ZERO, cx);
+                    cx.notify();
+                }
+                false => self.send(false, cx),
+            }
             return;
         };
         if files && !matches!(preview.files, RewindFiles::Available { .. }) {
@@ -463,6 +496,11 @@ impl Rewind {
             self.toggle_files(cx);
             return;
         }
+        self.send(files, cx);
+    }
+
+    /// Sends the rewind to before the chosen prompt.
+    fn send(&mut self, files: bool, cx: &mut Context<Self>) {
         if !self.hub.read(cx).state().can_act() {
             self.error = Some("chasmd isn't connected.".into());
             cx.notify();
@@ -771,12 +809,14 @@ impl Rewind {
             return col.child(consequence("", busy("Rewinding…", cx)));
         }
         let Some(preview) = ready else {
-            return col.when(self.show_checking, |col| {
-                col.child(consequence(
-                    "Files",
-                    busy("Looking at what changed since…", cx),
-                ))
-            });
+            return col
+                .when(self.queued || self.show_checking, |col| {
+                    col.child(consequence(
+                        "Files",
+                        busy("Looking at what changed since…", cx),
+                    ))
+                })
+                .when_some(self.error.clone(), |col, e| col.child(inline_error(&e)));
         };
         col.child(
             consequence(
@@ -1019,9 +1059,9 @@ fn restorable(preview: &RewindPreview) -> bool {
 
 impl Render for Rewind {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Only a preview that can go ahead offers to.
+        // A prompt whose preview didn't say no offers to, or one not said yet.
+        let can_rewind = self.can_confirm();
         let ready = self.ready();
-        let can_rewind = self.rewinding.is_none() && ready.is_some();
         let restore = ready.is_some_and(restorable);
         let files = self.files && restore;
         let (label, look) = if files {
@@ -1248,6 +1288,47 @@ mod tests {
         frames(cx);
     }
 
+    /// Gives the chosen prompt `preview` as chasmd's answer to the fetch
+    /// the dock sent for it.
+    fn arrive(dock: &Entity<Rewind>, preview: RewindPreview, cx: &mut VisualTestContext) {
+        dock.update(cx, |dock, cx| {
+            let id = dock.chosen().unwrap().id.clone();
+            let Some(Preview::Checking(req)) = dock.previews.get(&id) else {
+                panic!("no fetch in flight for the chosen prompt");
+            };
+            let fetched = Fetched {
+                req: *req,
+                body: Ok(FetchBody::RewindPreview { preview }),
+            };
+            dock.fetched(&fetched, cx);
+        });
+        frames(cx);
+    }
+
+    /// ⇧↵ before the preview has come waits for it, then goes ahead as
+    /// it would have: offline here, so it says chasmd isn't connected.
+    /// Moving on meanwhile drops it.
+    #[gpui::test]
+    fn shift_enter_before_the_preview_waits_for_it(cx: &mut TestAppContext) {
+        let (dock, cx) = mount(cx, 2);
+        let error = |cx: &mut VisualTestContext| dock.read_with(cx, |d, _| d.error.clone());
+        frames(cx);
+        cx.simulate_keystrokes("shift-enter");
+        assert!(dock.read_with(cx, |d, _| d.queued));
+        assert_eq!(error(cx), None);
+        arrive(&dock, changed(2), cx);
+        assert!(!dock.read_with(cx, |d, _| d.queued));
+        assert_eq!(error(cx).as_deref(), Some("chasmd isn't connected."));
+
+        cx.simulate_keystrokes("up");
+        cx.executor().advance_clock(PREVIEW_DEBOUNCE);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-enter");
+        assert!(dock.read_with(cx, |d, _| d.queued));
+        cx.simulate_keystrokes("down");
+        assert!(!dock.read_with(cx, |d, _| d.queued));
+    }
+
     /// A refused rewind says only why: not what it would do.
     #[gpui::test]
     fn a_refused_rewind_says_only_why(cx: &mut TestAppContext) {
@@ -1304,7 +1385,8 @@ mod tests {
             assert!(d.chosen().is_none());
             assert!(d.cut().is_none());
             assert!(d.preview_timer.is_none());
-            assert!(d.previews.is_empty());
+            // Only the latest prompt is asked about, ahead of Up.
+            assert_eq!(d.previews.keys().collect::<Vec<_>>(), [&id(3)]);
             assert!(d.rewinding.is_none());
             assert!(!d.files);
         });
@@ -1400,17 +1482,19 @@ mod tests {
         assert!(dock.read_with(cx, |d, _| d.rewinding.is_none()));
     }
 
-    /// Enter rewinds to before the chosen prompt, as the button does:
-    /// offline here, so each says chasmd isn't connected and the dock stays.
+    /// Enter rewinds to before the chosen prompt, as the button does, even
+    /// before chasmd has said what it would do: offline here, so each says
+    /// chasmd isn't connected and the dock stays.
     #[gpui::test]
     fn enter_and_the_button_rewind_to_the_chosen_prompt(cx: &mut TestAppContext) {
         let (dock, cx) = mount(cx, 2);
         let seen = events(&dock, cx);
         let error = |cx: &mut VisualTestContext| dock.read_with(cx, |d, _| d.error.clone());
         frames(cx);
-        // Not before chasmd has said what it would do.
+        assert!(shows(cx, "rewind-confirm"));
         cx.simulate_keystrokes("enter");
-        assert_eq!(error(cx), None);
+        assert_eq!(error(cx).as_deref(), Some("chasmd isn't connected."));
+        frames(cx);
         answer(&dock, preview(None), cx);
         cx.simulate_keystrokes("enter");
         assert_eq!(error(cx).as_deref(), Some("chasmd isn't connected."));
