@@ -5,7 +5,9 @@
 
 use std::ops::Range;
 
+use chasm_model::mentioned_session as session_id;
 use chasm_model::{AgentCommand, CommandKind, Harness, SessionId};
+pub use chasm_model::{SESSION_PREFIX, session_mention};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Token {
@@ -19,20 +21,6 @@ pub enum Token {
     Session(SessionId),
 }
 
-/// What starts a mention of a session, before its ID.
-pub const SESSION_PREFIX: &str = "@session:";
-
-/// How a prompt mentions `session`: `@session:<id>`.
-pub fn session_mention(session: SessionId) -> String {
-    format!("{SESSION_PREFIX}{session}")
-}
-
-/// The session `word`, a mention without its `@`, names: `session:` and
-/// a whole ID in its canonical spelling, nothing else.
-fn session_id(word: &str) -> Option<SessionId> {
-    word.strip_prefix(&SESSION_PREFIX[1..])?.parse().ok()
-}
-
 /// A token and where it is in the text, in UTF-8 bytes, its `/` or `@`
 /// and quotes included.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +30,7 @@ pub struct Found {
 }
 
 /// Punctuation that ends a sentence after a mention, not part of it.
-const TRAILING: &[char] = &[',', ';', ':', '!', '?', ')', ']', '}', '.', '\''];
+const TRAILING: &[char] = chasm_model::MENTION_TRAILING;
 
 /// The command and mentions in `text`, in order.
 pub fn tokens(text: &str) -> Vec<Found> {

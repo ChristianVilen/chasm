@@ -499,6 +499,9 @@ struct Actor {
     catch_up_retry: HashMap<SessionId, (Option<Instant>, Duration)>,
     /// The sessions whose published row says they work.
     working: HashSet<SessionId>,
+    /// Sessions whose title mentions one whose title changed or that is
+    /// gone, to publish again with the next ops.
+    mentioning: BTreeSet<SessionId>,
     /// When the keep-awake assertion is looked at again, while it is
     /// wanted.
     awake_check: Option<Instant>,
@@ -622,6 +625,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         },
         published: WorkspaceState::default(),
         stale: Vec::new(),
+        mentioning: BTreeSet::new(),
         catch_up_retry: HashMap::new(),
         working: HashSet::new(),
         awake_check: None,
@@ -1346,6 +1350,7 @@ impl Actor {
             if self.index.sessions.remove(&id).is_some() {
                 ops.push(Op::Remove(Key::Session { id }));
             }
+            self.mentioning.extend(self.mentioning(id));
         }
         if !ops.is_empty() {
             self.push(ops);
@@ -1839,6 +1844,7 @@ impl Actor {
                 ..StartDefaults::default()
             }),
         };
+        let title = self.shown_title(id);
         let entry = self.sessions.get_mut(&id).expect("tracked");
         let summary = SessionSummary {
             id,
@@ -1857,7 +1863,7 @@ impl Actor {
             project: worktree.as_ref().map(|w| w.project.clone()),
             worktree,
             profile: entry.profile.clone(),
-            title: entry.facts.display_title(),
+            title,
             status: entry.facts.status.clone(),
             clock: entry.facts.clock,
             effective_attention: entry.facts.effective_at(now).filter(|_| !quiet).cloned(),
@@ -1874,8 +1880,12 @@ impl Actor {
             created_ms: entry.created_ms,
             last_activity_ms: entry.facts.last_activity_ms.max(entry.created_ms),
         };
-        if self.index.sessions.get(&id) == Some(&summary) {
+        let old = self.index.sessions.get(&id);
+        if old == Some(&summary) {
             return None;
+        }
+        if old.is_some_and(|old| old.title != summary.title) {
+            self.mentioning.extend(self.mentioning(id));
         }
         if summary.status == (SessionStatus::Working {}) {
             self.working.insert(id);
@@ -1884,6 +1894,32 @@ impl Actor {
         }
         self.index.sessions.insert(id, summary.clone());
         Some(Op::Upsert(Box::new(Row::Session(summary))))
+    }
+
+    /// Session `id`'s title as its row shows it: its own
+    /// ([`SessionFacts::display_title`]), each session it mentions named
+    /// by that session's own title, so it reads as typed and follows a
+    /// rename. The mentioned title's mentions are named by their IDs.
+    fn shown_title(&self, id: SessionId) -> Option<String> {
+        let title = self.sessions.get(&id)?.facts.display_title()?;
+        Some(chasm_model::with_session_titles(&title, |other| {
+            let title = self.sessions.get(&other)?.facts.display_title()?;
+            Some(chasm_model::with_session_titles(&title, |_| None))
+        }))
+    }
+
+    /// The sessions whose own title mentions session `id`.
+    fn mentioning(&self, id: SessionId) -> Vec<SessionId> {
+        (self.sessions.iter())
+            .filter(|(_, e)| {
+                (e.facts.display_title()).is_some_and(|t| {
+                    chasm_model::session_mentions(&t)
+                        .iter()
+                        .any(|(_, m)| *m == id)
+                })
+            })
+            .map(|(other, _)| *other)
+            .collect()
     }
 
     /// Session `id`'s stop that hasn't completed, if it has one.
@@ -2027,7 +2063,14 @@ impl Actor {
     }
 
     /// Publishes `ops`, then the attention edges waiting for them.
-    fn push(&mut self, ops: Vec<Op>) {
+    fn push(&mut self, mut ops: Vec<Op>) {
+        // Each title shown names mentioned sessions by their own titles,
+        // which don't depend on it, so this ends.
+        while let Some(id) = self.mentioning.pop_first() {
+            if self.sessions.contains_key(&id) {
+                ops.extend(self.summarize(id));
+            }
+        }
         if !ops.is_empty() {
             let index = &self.index;
             let ops: Vec<Op> = ops.into_iter().map(|op| index.op(op)).collect();

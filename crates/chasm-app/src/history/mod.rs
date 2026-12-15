@@ -1173,7 +1173,7 @@ impl HistoryBrowser {
                     .flex()
                     .flex_col()
                     .gap(style::r(2.))
-                    .child(history_hit::title(hit))
+                    .child(history_hit::title(hit, cx))
                     .child(
                         div()
                             .min_w_0()
@@ -1644,10 +1644,7 @@ impl HistoryBrowser {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .child(SharedString::from(match hit.title.is_empty() {
-                        true => "Untitled session".to_owned(),
-                        false => hit.title.clone(),
-                    })),
+                    .child(SharedString::from(crate::history_hit::title_text(&hit, cx))),
             )
             .child(
                 div()

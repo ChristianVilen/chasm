@@ -2,19 +2,48 @@
 
 use std::ops::Range;
 
-use chasm_protocol::{Harness, HistoryHit, HistorySnippet};
-use gpui::{Div, FontWeight, HighlightStyle, ParentElement, Styled, StyledText, div};
+use chasm_protocol::{Harness, HistoryHit, HistorySnippet, Key, Row};
+use gpui::{App, Div, FontWeight, HighlightStyle, ParentElement, Styled, StyledText, div};
 
 use crate::style::Typed as _;
 use crate::{harness, style};
 
-pub(crate) fn title(hit: &HistoryHit) -> Div {
-    let title = if hit.title.is_empty() {
+/// `hit`'s title as shown, and where the query matched it: each session
+/// it mentions named by that session's title in the `Index`. Empty if it
+/// has none.
+pub(crate) fn shown_title(hit: &HistoryHit, cx: &App) -> (String, Vec<(u32, u32)>) {
+    let matches: Vec<(usize, usize)> = (hit.title_matches.iter())
+        .map(|&(s, e)| (s as usize, e as usize))
+        .collect();
+    let hub = crate::sync::SyncHub::try_global(cx);
+    let rows = hub.as_ref().and_then(|h| h.read(cx).index());
+    let (title, matches) = chasm_model::with_session_titles_mapped(&hit.title, &matches, |id| {
+        match rows?.get(&Key::Session { id })? {
+            Row::Session(s) => s.title.clone(),
+            _ => None,
+        }
+    });
+    let matches = (matches.into_iter())
+        .map(|(s, e)| (s as u32, e as u32))
+        .collect();
+    (title, matches)
+}
+
+/// `hit`'s title, [`shown_title`], or that it has none.
+pub(crate) fn title_text(hit: &HistoryHit, cx: &App) -> String {
+    match shown_title(hit, cx).0 {
+        title if title.is_empty() => "Untitled session".to_owned(),
+        title => title,
+    }
+}
+
+pub(crate) fn title(hit: &HistoryHit, cx: &App) -> Div {
+    let (text, matches) = shown_title(hit, cx);
+    let title = if text.is_empty() {
         StyledText::new("Untitled session")
     } else {
-        let ranges = valid(&hit.title, &hit.title_matches, 0);
-        StyledText::new(hit.title.clone())
-            .with_highlights(ranges.into_iter().map(|r| (r, matched())))
+        let ranges = valid(&text, &matches, 0);
+        StyledText::new(text).with_highlights(ranges.into_iter().map(|r| (r, matched())))
     };
     div()
         .min_w_0()

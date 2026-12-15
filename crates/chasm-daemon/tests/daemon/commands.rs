@@ -7816,6 +7816,34 @@ fn a_session_not_yet_run_is_renamed() {
     assert_eq!(title(&app).as_deref(), Some("Plan the release"));
 }
 
+/// A title that mentions another session names it by that session's
+/// title, and follows a rename of it.
+#[test]
+fn a_mentioned_session_is_named_by_its_title_in_a_title() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let found = new_session(&live, &mut app);
+    let asks = new_session(&live, &mut app);
+    let rename = |session, title: &str| Action::RenameSession {
+        session,
+        title: title.into(),
+    };
+    assert_eq!(app.act(rename(found, "list the files")), done(None));
+    assert_eq!(
+        app.act(rename(asks, &format!("ask @session:{found} what it found"))),
+        done(None)
+    );
+    let title = |app: &App| app.summary(index, asks).and_then(|s| s.title);
+    app.wait("the mention named", |app| {
+        title(app).as_deref() == Some("ask “list the files” what it found")
+    });
+    assert_eq!(app.act(rename(found, "map the crates")), done(None));
+    app.wait("the new name followed", |app| {
+        title(app).as_deref() == Some("ask “map the crates” what it found")
+    });
+}
+
 #[test]
 fn a_side_chats_link_to_its_parent_is_published_from_its_row() {
     let mut live = Live::new(&[]);

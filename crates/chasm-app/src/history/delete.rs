@@ -3,7 +3,9 @@
 //! confirms; or why it can't be deleted now.
 
 use chasm_model::{ActionId, Harness};
-use chasm_protocol::{ActResult, Action, FetchBody, FetchId, FetchReq, HistoryDeletion, HistoryHit};
+use chasm_protocol::{
+    ActResult, Action, FetchBody, FetchId, FetchReq, HistoryDeletion, HistoryHit,
+};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Window, actions, div,
     prelude::*, px,
@@ -268,11 +270,7 @@ impl Render for DeleteHistory {
                     .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
             );
         }
-        let name = if self.hit.title.is_empty() {
-            "Untitled session".to_owned()
-        } else {
-            self.hit.title.clone()
-        };
+        let name = crate::history_hit::title_text(&self.hit, cx);
         let body = self.body(cx);
         sheet(
             KEY_CONTEXT,

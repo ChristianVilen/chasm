@@ -147,6 +147,7 @@ fn generate(shared: &Arc<Shared>, session: &str) -> Result<Option<String>, Strin
         |_| bin.clone(),
         |h| crate::launch::agent_env(&profile, crate::harness::driver(h), None),
     )?;
+    let prompt = chasm_model::with_session_titles(&prompt, |id| mentioned_title(shared, id));
     let message = format!("<message>\n{}\n</message>", excerpt(&prompt));
     let model = titles.model(asker.harness);
     let args = match asker.harness {
@@ -179,6 +180,15 @@ fn generate(shared: &Arc<Shared>, session: &str) -> Result<Option<String>, Strin
     }
     shared.engine().control_changed(session);
     Ok(Some(title))
+}
+
+/// The title session `id`, mentioned in a prompt to title, shows, with
+/// the sessions it mentions named by their IDs.
+fn mentioned_title(shared: &Shared, id: chasm_model::SessionId) -> Option<String> {
+    let id = id.to_string();
+    let live = shared.engine().live(&id).ok()?;
+    let title = crate::command::shown_title(&shared.db(), &id, &live)?;
+    Some(chasm_model::with_session_titles(&title, |_| None))
 }
 
 /// The agent a title or a branch name is asked of, ready to run.
