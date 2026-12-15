@@ -223,7 +223,7 @@ function locStart(s, text) {
   WORKTREES.push(w);
   const o = { mode: l.mode, br, base, pr: l.pr, reuse: l.reuse, named };
   s.wt = w.id; s.draft = false; s.title = text.slice(0, 60); s.loc = null; p.temp = false;
-  s.queue.push({ user: text, first: true }); startSetup(s, o);
+  s.queue.push({ user: text }); startSetup(s, o);
   S.paste = null; $('input').value = ''; S.drafts[s.id] = ''; document.body.classList.remove('composing', 'cmdheld');
   render();
 }

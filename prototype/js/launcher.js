@@ -112,7 +112,7 @@ function launch(bg) {
   const id = Math.random().toString(16).slice(2, 10);
   const s = sess({ id, wt: w.id, harness: L.harness, model: DEFMODEL[L.harness], title: text.slice(0, 60) || 'New session', state: 'idle', ago: 0, msgs: [] });
   SESSIONS.push(s);
-  if (L.newWt) { if (text) s.queue.push({ user: text, first: true }); startSetup(s); }
+  if (L.newWt) { if (text) s.queue.push({ user: text }); startSetup(s); }
   else if (text) { s.msgs.push({ user: text }); reply(s, "I'll start by reading the relevant code and recent commits, then come back with a short plan before changing anything.\n\n- Locating the files this touches\n- Checking how similar changes were made before\n- Running the existing tests to get a baseline\n\nThe baseline is green, so I'm starting on the change."); }
   if (bg) { toast('Started in the background', `${projOf(w).name} › ${w.name}`); return render(); }
   S.q = $('q').value = ''; select(id); $('input').focus();
