@@ -147,6 +147,9 @@ shellcheck:
     set -euo pipefail
     files=(install.sh)
     shebang='^#!/.*[[:space:]/](ba|da|k)?sh([[:space:]]|$)'
+    list="$(mktemp)"
+    trap 'rm -f "$list"' EXIT
+    find scripts hooks -name __pycache__ -prune -o -type f -print0 | LC_ALL=C sort -z >|"$list"
     while IFS= read -r -d '' f; do
       if [[ "$f" == *.sh ]]; then
         files+=("$f")
@@ -156,7 +159,7 @@ shellcheck:
           files+=("$f")
         fi
       fi
-    done < <(find scripts hooks -name __pycache__ -prune -o -type f -print0 | LC_ALL=C sort -z)
+    done <"$list"
     shellcheck -x "${files[@]}"
 
 # Configure Git to use the repository hooks

@@ -63,30 +63,280 @@ impl From<ScanError> for SyntaxError {
     }
 }
 
-/// Parses a YAML mapping's top-level scalar fields into a `BTreeMap<String, String>`.
-/// Non-scalar values, null scalars, non-mapping documents, and malformed YAML
-/// return an empty map (or skip non-scalar entries).
+/// Maximum nesting depth allowed when streaming untrusted flat YAML mappings.
+const MAX_FLAT_DEPTH: usize = 32;
+/// Maximum parser events allowed when streaming untrusted flat YAML mappings.
+const MAX_FLAT_EVENTS: usize = 4096;
+
+enum FlatError {
+    /// Rejects aliases, excessive nesting, or event-count exhaustion without
+    /// falling back.
+    Rejected,
+    /// A YAML scan error; callers fall back to a line-level `key: value` pass.
+    Scan,
+}
+
+fn is_plain_null(text: &str, style: ScalarStyle) -> bool {
+    style == ScalarStyle::Plain && matches!(text, "" | "~" | "null" | "Null" | "NULL")
+}
+
+/// Parses a YAML mapping's top-level scalar fields (and flat scalar sequences
+/// like `argument-hint: [filename]`) into a `BTreeMap<String, String>`.
+///
+/// Streams `saphyr_parser::Parser` events iteratively with explicit depth and
+/// event caps and rejects all YAML aliases, so untrusted frontmatter cannot
+/// trigger alias expansion or deep recursion. On YAML scan errors, falls back
+/// to a line-level `key: value` pass so a single unquoted `:` or `>` does not
+/// wipe sibling fields such as `user-invocable: false`.
 pub fn flat_mapping(text: &str) -> BTreeMap<String, String> {
-    let Ok((
-        Some(Node {
-            kind: Kind::Map(entries),
-            ..
-        }),
-        _,
-    )) = parse(text)
-    else {
-        return BTreeMap::new();
-    };
+    match stream_flat_mapping(text) {
+        Ok(map) => map,
+        Err(FlatError::Rejected) => BTreeMap::new(),
+        Err(FlatError::Scan) => fallback_flat_mapping(text),
+    }
+}
+
+fn next_flat_event<'a>(
+    parser: &mut Parser<'a, saphyr_parser::StrInput<'a>>,
+    events_seen: &mut usize,
+) -> Result<Option<Event<'a>>, FlatError> {
+    *events_seen += 1;
+    if *events_seen > MAX_FLAT_EVENTS {
+        return Err(FlatError::Rejected);
+    }
+    match parser.next() {
+        Some(Ok((event, _))) => Ok(Some(event)),
+        Some(Err(_)) => Err(FlatError::Scan),
+        None => Ok(None),
+    }
+}
+
+fn stream_flat_mapping(text: &str) -> Result<BTreeMap<String, String>, FlatError> {
+    let mut parser = Parser::new_from_str(text);
+    let mut events_seen = 0usize;
+
+    loop {
+        match next_flat_event(&mut parser, &mut events_seen)? {
+            Some(Event::StreamStart | Event::Nothing) => {}
+            Some(Event::DocumentStart(_)) => break,
+            Some(Event::StreamEnd) | None => return Ok(BTreeMap::new()),
+            Some(_) => return Ok(BTreeMap::new()),
+        }
+    }
+
+    match next_flat_event(&mut parser, &mut events_seen)? {
+        Some(Event::MappingStart(_, _)) => {}
+        Some(Event::Alias(_)) => return Err(FlatError::Rejected),
+        _ => return Ok(BTreeMap::new()),
+    }
+
     let mut out = BTreeMap::new();
-    for entry in entries {
-        if entry.value.is_null() {
+    loop {
+        let key = match next_flat_event(&mut parser, &mut events_seen)? {
+            Some(Event::MappingEnd) => return Ok(out),
+            Some(Event::Alias(_)) => return Err(FlatError::Rejected),
+            Some(Event::Scalar(text, _, _, _)) => Some(text.into_owned()),
+            Some(Event::SequenceStart(_, _) | Event::MappingStart(_, _)) => {
+                skip_nested(&mut parser, &mut events_seen)?;
+                None
+            }
+            _ => return Ok(BTreeMap::new()),
+        };
+
+        match next_flat_event(&mut parser, &mut events_seen)? {
+            Some(Event::Alias(_)) => return Err(FlatError::Rejected),
+            Some(Event::Scalar(text, style, _, _)) => {
+                if let Some(key) = key
+                    && !is_plain_null(text.as_ref(), style)
+                {
+                    out.insert(key, text.into_owned());
+                }
+            }
+            Some(Event::SequenceStart(_, _)) => {
+                if let Some(formatted) = read_flat_sequence(&mut parser, &mut events_seen)?
+                    && let Some(key) = key
+                {
+                    out.insert(key, formatted);
+                }
+            }
+            Some(Event::MappingStart(_, _)) => {
+                skip_nested(&mut parser, &mut events_seen)?;
+            }
+            _ => return Ok(BTreeMap::new()),
+        }
+    }
+}
+
+/// Reads a sequence at depth 2. If it consists solely of non-empty scalar
+/// items, returns them formatted as `[a, b]`; if it contains nested
+/// collections, skips the rest of the sequence and returns `Ok(None)`.
+fn read_flat_sequence(
+    parser: &mut Parser<'_, saphyr_parser::StrInput<'_>>,
+    events_seen: &mut usize,
+) -> Result<Option<String>, FlatError> {
+    let mut items = Vec::new();
+    let mut flat = true;
+    let mut depth = 2usize;
+    while depth > 1 {
+        *events_seen += 1;
+        if *events_seen > MAX_FLAT_EVENTS {
+            return Err(FlatError::Rejected);
+        }
+        let event = match parser.next() {
+            Some(Ok((event, _))) => event,
+            Some(Err(_)) => return Err(FlatError::Scan),
+            None => return Err(FlatError::Scan),
+        };
+        match event {
+            Event::Alias(_) => return Err(FlatError::Rejected),
+            Event::SequenceStart(_, _) | Event::MappingStart(_, _) => {
+                flat = false;
+                depth += 1;
+                if depth > MAX_FLAT_DEPTH {
+                    return Err(FlatError::Rejected);
+                }
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                depth -= 1;
+            }
+            Event::Scalar(text, style, _, _) if depth == 2 && flat => {
+                if !is_plain_null(text.as_ref(), style) {
+                    items.push(text.into_owned());
+                }
+            }
+            Event::StreamEnd | Event::DocumentEnd => return Err(FlatError::Scan),
+            _ => {}
+        }
+    }
+    if flat && !items.is_empty() {
+        Ok(Some(format!("[{}]", items.join(", "))))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Skips a nested mapping or sequence starting at depth 2, enforcing
+/// [`MAX_FLAT_DEPTH`], [`MAX_FLAT_EVENTS`], and alias rejection.
+fn skip_nested(
+    parser: &mut Parser<'_, saphyr_parser::StrInput<'_>>,
+    events_seen: &mut usize,
+) -> Result<(), FlatError> {
+    let mut depth = 2usize;
+    while depth > 1 {
+        *events_seen += 1;
+        if *events_seen > MAX_FLAT_EVENTS {
+            return Err(FlatError::Rejected);
+        }
+        let event = match parser.next() {
+            Some(Ok((event, _))) => event,
+            Some(Err(_)) => return Err(FlatError::Scan),
+            None => return Err(FlatError::Scan),
+        };
+        match event {
+            Event::Alias(_) => return Err(FlatError::Rejected),
+            Event::SequenceStart(_, _) | Event::MappingStart(_, _) => {
+                depth += 1;
+                if depth > MAX_FLAT_DEPTH {
+                    return Err(FlatError::Rejected);
+                }
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                depth -= 1;
+            }
+            Event::StreamEnd | Event::DocumentEnd => return Err(FlatError::Scan),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Line-level fallback used when frontmatter has a YAML scan error (for
+/// example an unquoted `:` or `>`). Reads top-level `key: value` lines so
+/// sibling fields such as `user-invocable: false` are preserved.
+fn fallback_flat_mapping(text: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        if line.is_empty()
+            || line.starts_with(char::is_whitespace)
+            || line.trim_start().starts_with('#')
+        {
             continue;
         }
-        if let Kind::Scalar { text, .. } = entry.value.kind {
-            out.insert(entry.key, text);
+        let Some((raw_key, raw_val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if key.is_empty()
+            || key.chars().any(char::is_whitespace)
+            || !key
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let val = raw_val.trim();
+        if let Some(parsed) = parse_fallback_value(val) {
+            out.insert(key.to_owned(), parsed);
         }
     }
     out
+}
+
+fn parse_fallback_value(val: &str) -> Option<String> {
+    if val.is_empty() {
+        return None;
+    }
+    if let Some(rest) = val.strip_prefix('\'') {
+        let mut out = String::new();
+        let mut chars = rest.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    out.push('\'');
+                } else {
+                    return Some(out);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return Some(out);
+    }
+    if let Some(rest) = val.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => out.push(other),
+                    None => break,
+                },
+                '"' => return Some(out),
+                other => out.push(other),
+            }
+        }
+        return Some(out);
+    }
+    let stripped = strip_inline_comment(val).trim();
+    if matches!(stripped, "" | "~" | "null" | "Null" | "NULL") {
+        return None;
+    }
+    Some(stripped.to_owned())
+}
+
+fn strip_inline_comment(val: &str) -> &str {
+    let bytes = val.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'#' && i > 0 && bytes[i - 1].is_ascii_whitespace() {
+            return &val[..i];
+        }
+    }
+    val
 }
 
 /// The first document of `text`, `None` if it has none. Later documents

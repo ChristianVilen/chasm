@@ -72,6 +72,11 @@ enum CtlLane {
 
 /// Exhaustive classification of every [`Request`] variant so newly added
 /// variants must explicitly choose a scheduling domain and disconnect policy.
+///
+/// Pooled `ctl` requests use [`Disconnect::Skip`]: if the caller's socket has
+/// already closed (for example after a client timeout) before a worker picks
+/// the job up, execution is skipped so retries do not create duplicate
+/// resources. Once a worker starts executing a request, it runs to completion.
 enum CtlRoute {
     Shutdown,
     ShutdownEpoch(u64),
@@ -81,14 +86,14 @@ enum CtlRoute {
 fn classify(request: &Request) -> CtlRoute {
     use CtlLane::*;
     use CtlRoute::*;
-    use Disconnect::*;
+    use Disconnect::Skip;
     match request {
         Request::Shutdown => Shutdown,
         Request::ShutdownEpoch { epoch } => ShutdownEpoch(*epoch),
         Request::Status => Pooled(LifecycleStatus, Skip),
-        Request::StopRun { .. } => Pooled(LifecycleStop, Complete),
-        Request::RunScript(_) => Pooled(Scripts, Complete),
-        Request::Browser(_) => Pooled(Browser, Complete),
+        Request::StopRun { .. } => Pooled(LifecycleStop, Skip),
+        Request::RunScript(_) => Pooled(Scripts, Skip),
+        Request::Browser(_) => Pooled(Browser, Skip),
         Request::Outbox { .. }
         | Request::CallingShell { .. }
         | Request::Panes { .. }
@@ -99,8 +104,8 @@ fn classify(request: &Request) -> CtlRoute {
         | Request::ProjectOf { .. }
         | Request::Profiles
         | Request::UnknownProfiles { .. }
-        | Request::ResolveTarget { .. } => Pooled(Standard, Skip),
-        Request::OpenBrowser(_)
+        | Request::ResolveTarget { .. }
+        | Request::OpenBrowser(_)
         | Request::Prune
         | Request::IdleStop { .. }
         | Request::Heartbeats { .. }
@@ -112,7 +117,7 @@ fn classify(request: &Request) -> CtlRoute {
         | Request::ProjectNew { .. }
         | Request::ProjectRefresh
         | Request::ProfileMove { .. }
-        | Request::ProfilePlace { .. } => Pooled(Standard, Complete),
+        | Request::ProfilePlace { .. } => Pooled(Standard, Skip),
     }
 }
 
@@ -315,12 +320,10 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 Err(e) => Response::Error(e),
             }
         }
-        Request::AutoContinue { now_ms } => {
-            match crate::auto_continue::pass(shared, now_ms.unwrap_or_else(crate::now_ms)) {
-                Ok(continued) => Response::AutoContinued(continued),
-                Err(e) => Response::Error(e),
-            }
-        }
+        Request::AutoContinue { now_ms } => match crate::auto_continue::pass(shared, now_ms) {
+            Ok(continued) => Response::AutoContinued(continued),
+            Err(e) => Response::Error(e),
+        },
         Request::SessionNew {
             cwd,
             harness,
@@ -606,8 +609,17 @@ mod tests {
                 .unwrap();
         }
         entered.wait();
-        // Fill the remaining `ctl` queue completely so ordinary `ctl` is full.
+        // Fill the remaining `fetches` and `ctl` queues completely so both are full.
+        while shared.pools.fetches.try_submit(Box::new(|| {})).is_ok() {}
+        assert_eq!(
+            shared.pools.fetches.try_submit(Box::new(|| {})),
+            Err(crate::pool::SubmitError::Full)
+        );
         while shared.pools.ctl.try_submit(Box::new(|| {})).is_ok() {}
+        assert_eq!(
+            shared.pools.ctl.try_submit(Box::new(|| {})),
+            Err(crate::pool::SubmitError::Full)
+        );
 
         let (stream, peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -758,5 +770,79 @@ mod tests {
         shutdown_rx.recv_timeout(Duration::from_secs(5)).unwrap();
 
         release.wait();
+    }
+
+    /// A queued mutating `ctl` request must not execute if its caller's socket
+    /// has already closed before a worker picks it up.
+    #[test]
+    fn queued_mutating_ctl_skips_when_caller_disconnects_before_start() {
+        use std::os::unix::net::UnixStream;
+        use std::sync::{Barrier, mpsc};
+
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_protocol::queue::Limits;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = Channel::parse(&format!("test-ctl-disc-{}", std::process::id())).unwrap();
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let paths = ChannelPaths::new(channel, tmp.path(), uid);
+        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
+        let daemon = crate::Daemon::start(paths).unwrap();
+        let shared = daemon.shared().clone();
+
+        // Block all 8 `ctl` workers so the next request waits in the queue.
+        let ctl_workers = 8;
+        let entered = Arc::new(Barrier::new(ctl_workers + 1));
+        let release = Arc::new(Barrier::new(ctl_workers + 1));
+        for _ in 0..ctl_workers {
+            let (e, r) = (entered.clone(), release.clone());
+            shared
+                .pools
+                .ctl
+                .try_submit(Box::new(move || {
+                    e.wait();
+                    r.wait();
+                }))
+                .unwrap();
+        }
+        entered.wait();
+
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let conn = Arc::new(Conn::new(stream, Limits::default()));
+        let (shutdown_tx, _shutdown_rx) = mpsc::channel();
+        let project_dir = tmp.path().join("should-not-be-created");
+
+        spawn(
+            shared.clone(),
+            conn.clone(),
+            FetchId(1),
+            Request::ProjectNew {
+                target: project_dir.to_string_lossy().into_owned(),
+                root: None,
+                init: false,
+            },
+            shutdown_tx,
+        );
+
+        // Caller disconnects while the request is still queued.
+        conn.close();
+
+        // Submit a sentinel job behind the queued request, then release workers.
+        let (done_tx, done_rx) = mpsc::channel();
+        shared
+            .pools
+            .ctl
+            .try_submit(Box::new(move || {
+                let _ = done_tx.send(());
+            }))
+            .unwrap();
+        release.wait();
+        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        assert!(
+            !project_dir.exists(),
+            "queued ProjectNew executed despite caller disconnect before start"
+        );
     }
 }

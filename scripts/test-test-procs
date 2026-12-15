@@ -38,18 +38,18 @@ fi
 (
   test_procs_init upgrade-test chasm-upgrade 20
   test_procs_tmp_root=/tmp
-  check_work /tmp/chasm-upgrade.Ab12Cd
-  ! check_work /private/tmp/chasm-upgrade.Ab12Cd
-  ! check_work /tmp/chasm-upgrade.Ab12Cd/sub
-  ! check_work /tmp/chasm-update.Ab12Cd
-  ! check_work /tmp/chasm-upgrade.short
-  ! check_work /tmp/chasm-upgrade.Ab12Cd7
-  ! check_work /tmp/chasm-upgrade.Ab12_d
+  check_work /tmp/chasm-upgrade.Ab12Cd || exit 1
+  ! check_work /private/tmp/chasm-upgrade.Ab12Cd || exit 1
+  ! check_work /tmp/chasm-upgrade.Ab12Cd/sub || exit 1
+  ! check_work /tmp/chasm-update.Ab12Cd || exit 1
+  ! check_work /tmp/chasm-upgrade.short || exit 1
+  ! check_work /tmp/chasm-upgrade.Ab12Cd7 || exit 1
+  ! check_work /tmp/chasm-upgrade.Ab12_d || exit 1
 
   test_procs_tmp_root=/private/tmp
-  check_work /private/tmp/chasm-upgrade.Ab12Cd
-  ! check_work /tmp/chasm-upgrade.Ab12Cd
-  ! check_work /private/tmp/chasm-upgrade.Ab12Cd/nested
+  check_work /private/tmp/chasm-upgrade.Ab12Cd || exit 1
+  ! check_work /tmp/chasm-upgrade.Ab12Cd || exit 1
+  ! check_work /private/tmp/chasm-upgrade.Ab12Cd/nested || exit 1
 ) || fail "check_work path validation"
 
 # --- Inherited uid env var must be ignored ---

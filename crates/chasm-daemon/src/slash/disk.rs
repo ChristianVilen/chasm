@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(body, "Do it.\n");
         let (front, body) = front_matter("No front matter.\n");
         assert_eq!((front, body), (Front::default(), "No front matter.\n"));
-        let (front, _) = front_matter("---\ndescription: 'It''s plain'\n---\n");
+        let (front, _) = front_matter("---\ndescription: 'It''s plain'\n  and goes on\n---\n");
         assert_eq!(front.description.as_deref(), Some("It's plain"));
         let (front, _) = front_matter("---\ndescription: Goes\n  on\n---\n");
         assert_eq!(front.description.as_deref(), Some("Goes on"));
@@ -370,10 +370,15 @@ mod tests {
         assert_eq!(front.description.as_deref(), Some("line one\nline two"));
         let (front, _) = front_matter("---\ndescription: >\n  folded\n  lines\n---\n");
         assert_eq!(front.description.as_deref(), Some("folded lines"));
+        // Bracketed argument hints (parsed as flow sequences) are preserved as strings.
+        let (front, _) = front_matter("---\nargument-hint: [filename]\n---\n");
+        assert_eq!(front.argument_hint.as_deref(), Some("[filename]"));
+        let (front, _) = front_matter("---\nargument-hint: [a, b]\n---\n");
+        assert_eq!(front.argument_hint.as_deref(), Some("[a, b]"));
         // Only a line of `---` ends it; a comment isn't part of a value.
         let (front, body) = front_matter(
-            "---\nargument-hint: \">file\"\nuser-invocable: False # internal\n\
-             description: \"a # b\" # c\n---\nBody\n---\nmore\n",
+            "---\nargument-hint: >file\nuser-invocable: False # internal\n\
+             description: \"a # b\" # c\n---x\n---\nBody\n---\nmore\n",
         );
         assert_eq!(front.argument_hint.as_deref(), Some(">file"));
         assert_eq!(front.description.as_deref(), Some("a # b"));
@@ -383,12 +388,40 @@ mod tests {
             front_matter("---\n---\nBody\n"),
             (Front::default(), "Body\n")
         );
-        // Malformed YAML front matter yields default Front without losing the body.
-        let (front, body) = front_matter("---\ndescription: [unterminated\n---\nBody\n");
-        assert_eq!(front, Front::default());
-        assert_eq!(body, "Body\n");
         // Non-mapping front matter yields default Front.
         let (front, body) = front_matter("---\n- item\n---\nBody\n");
+        assert_eq!(front, Front::default());
+        assert_eq!(body, "Body\n");
+    }
+
+    #[test]
+    fn front_matter_preserves_hidden_on_scan_error_and_rejects_bombs() {
+        // An unquoted `:` in a sibling field must not wipe `user-invocable: false`.
+        let (front, body) =
+            front_matter("---\ndescription: Run: tests\nuser-invocable: false\n---\nBody\n");
+        assert_eq!(front.description.as_deref(), Some("Run: tests"));
+        assert!(front.hidden);
+        assert_eq!(body, "Body\n");
+
+        // YAML alias bomb ("billion laughs") is rejected without expansion.
+        let bomb = "---\n\
+            a: &a [\"lol\", \"lol\", \"lol\", \"lol\", \"lol\"]\n\
+            b: &b [*a, *a, *a, *a, *a]\n\
+            c: &c [*b, *b, *b, *b, *b]\n\
+            d: &d [*c, *c, *c, *c, *c]\n\
+            description: boom\n\
+            ---\nBody\n";
+        let (front, body) = front_matter(bomb);
+        assert_eq!(front, Front::default());
+        assert_eq!(body, "Body\n");
+
+        // Deep nesting beyond the iterative cap is rejected cleanly.
+        let deep = format!(
+            "---\na: {}{}\ndescription: deep\n---\nBody\n",
+            "[".repeat(64),
+            "]".repeat(64)
+        );
+        let (front, body) = front_matter(&deep);
         assert_eq!(front, Front::default());
         assert_eq!(body, "Body\n");
     }
