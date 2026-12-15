@@ -53,9 +53,11 @@ use chasm_protocol::{
 
 use self::global::GlobalMsg;
 use self::out::Conn;
+use self::session::{SessionFetch, SessionRead};
 use crate::Shared;
 use crate::command::{Control, Worker};
 use crate::jobs::JobsMsg;
+use crate::pool::Pool;
 
 /// The lock an app holds for as long as it is connected.
 pub const UI_LOCK: &str = "ui.lock";
@@ -958,277 +960,8 @@ fn handle(
                     .load_older(session, conn.clone(), sub, cursor);
             }
         }
-        ClientMsg::Fetch {
-            req,
-            what:
-                what @ (FetchReq::SearchHistory { .. }
-                | FetchReq::BrowseHistory { .. }
-                | FetchReq::HistorySession { .. }
-                | FetchReq::HistoryMessages { .. }
-                | FetchReq::HistoryDeletion { .. }),
-        } => {
-            let conn = conn.clone();
-            let id = conn.id;
-            shared.history.search(
-                id,
-                what,
-                Box::new(move |body| {
-                    conn.push_global(ServerMsg::FetchResult { req, body });
-                }),
-            );
-        }
-        ClientMsg::Fetch {
-            req,
-            what: FetchReq::PromptHistory { sessions, limit },
-        } => {
-            // Off the connection's thread, which waits on nothing else.
-            let shared = shared.clone();
-            spawn_fetch("chasmd-prompt-history", conn, req, move || {
-                crate::prompts::recall(&shared.db(), &sessions, limit)
-                    .map(|prompts| FetchBody::PromptHistory { prompts })
-                    .map_err(|e| FetchError::Internal {
-                        message: e.to_string(),
-                    })
-            });
-        }
-        ClientMsg::Fetch {
-            req,
-            what: FetchReq::Heartbeats { session },
-        } => {
-            // Off the connection's thread: asking the actor can start it and
-            // replay its log.
-            let shared = shared.clone();
-            spawn_fetch("chasmd-heartbeats", conn, req, move || {
-                let id = session.to_string();
-                if !shared.engine().exists(&id) {
-                    return Err(FetchError::NotFound {});
-                }
-                // The session's actor answers before the database is held.
-                let live = shared.engine().live(&id).ok();
-                let db = shared.db();
-                crate::schedule::list(&db, &id)
-                    .and_then(|mut heartbeats| {
-                        if let Some(live) = &live {
-                            crate::schedule::started(&db, &id, &mut heartbeats, live)?;
-                        }
-                        Ok(heartbeats)
-                    })
-                    .map(|heartbeats| FetchBody::Heartbeats { heartbeats })
-                    .map_err(|e| FetchError::Internal {
-                        message: e.to_string(),
-                    })
-            });
-        }
-        ClientMsg::Fetch {
-            req,
-            what:
-                what @ (FetchReq::InspectWorktree { .. }
-                | FetchReq::CleanupCandidates { .. }
-                | FetchReq::WorktreeSize { .. }),
-        } => {
-            // Hashes checkouts and walks history: on the pool every client
-            // shares, unless the client left meanwhile.
-            let (job_shared, conn) = (shared.clone(), conn.clone());
-            shared.inspections.submit(Box::new(move || {
-                if conn.is_closed() {
-                    return;
-                }
-                let body = match &what {
-                    FetchReq::CleanupCandidates { project } => {
-                        Ok(crate::cleanup::candidates(&job_shared, project.as_ref()))
-                    }
-                    FetchReq::WorktreeSize { worktree, fresh } => {
-                        crate::cleanup::size(&job_shared, worktree, *fresh)
-                            .map(|size| FetchBody::WorktreeSize { size })
-                    }
-                    _ => crate::worktree::fetch(&job_shared, &what),
-                };
-                conn.push_global(ServerMsg::FetchResult { req, body });
-            }));
-        }
-        ClientMsg::Fetch {
-            req,
-            what:
-                what @ (FetchReq::RemovedWorktrees { .. }
-                | FetchReq::PullRequests { .. }
-                | FetchReq::Branches { .. }
-                | FetchReq::WorktreeLog { .. }),
-        } => {
-            let shared = shared.clone();
-            spawn_fetch("chasmd-worktree-fetch", conn, req, move || {
-                crate::worktree::fetch(&shared, &what)
-            });
-        }
-        ClientMsg::Fetch {
-            req,
-            what: FetchReq::StartModels { harness, cwd },
-        } => {
-            // May start the agent to ask it: on a thread of its own.
-            let shared = shared.clone();
-            spawn_fetch("chasmd-start-models", conn, req, move || {
-                crate::harness::start_models(&shared, harness, std::path::Path::new(&cwd))
-            });
-        }
-        ClientMsg::Fetch {
-            req,
-            what:
-                FetchReq::Interaction {
-                    session,
-                    request,
-                    decision,
-                },
-        } => {
-            let shared = shared.clone();
-            let client = conn.clone();
-            let expires = std::time::SystemTime::now() + crate::mcp::RPC_TIMEOUT;
-            spawn_fetch("chasmd-interaction", conn, req, move || {
-                crate::mcp::interaction(&shared, session, request, decision, expires, || {
-                    client.is_closed()
-                })
-            });
-        }
-        ClientMsg::Fetch {
-            req,
-            what:
-                FetchReq::Mcp {
-                    session,
-                    run,
-                    sign_in,
-                    callback,
-                },
-        } => {
-            let shared = shared.clone();
-            spawn_fetch("chasmd-mcp", conn, req, move || {
-                crate::mcp::fetch(&shared, session, run, sign_in, callback)
-            });
-        }
-        ClientMsg::Fetch {
-            req,
-            what: FetchReq::RewindPreview { session, to },
-        } => {
-            // Reads git and the session's state: on the changes pool, off
-            // the connection's thread.
-            let (job_shared, conn) = (shared.clone(), conn.clone());
-            shared.changes.submit(Box::new(move || {
-                // A client gone needs no answer.
-                if conn.is_closed() {
-                    return;
-                }
-                let body = crate::rewind::preview(&job_shared, session, &to)
-                    .map(|preview| FetchBody::RewindPreview { preview });
-                conn.push_global(ServerMsg::FetchResult { req, body });
-            }));
-        }
-        ClientMsg::Fetch {
-            req,
-            what: FetchReq::SessionInfo { session },
-        } => {
-            // Reads git and the session's runs: off the connection's thread.
-            let shared = shared.clone();
-            spawn_fetch("chasmd-session-info", conn, req, move || {
-                crate::session_info::info(&shared, session).map(|info| FetchBody::SessionInfo {
-                    info: Box::new(info),
-                })
-            });
-        }
-        ClientMsg::Fetch {
-            req,
-            what: what @ (FetchReq::Changes { .. } | FetchReq::ChangedFile { .. }),
-        } => {
-            // Reads git: on the changes pool, off the connection's thread.
-            let deadline = crate::changes::deadline();
-            let (job_shared, conn) = (shared.clone(), conn.clone());
-            shared.changes.submit(Box::new(move || {
-                // A client gone needs no answer.
-                if conn.is_closed() {
-                    return;
-                }
-                let body = crate::changes::fetch(&job_shared, &what, deadline);
-                crate::changes::warm_neighbours(&job_shared, &what, &body);
-                conn.push_global(ServerMsg::FetchResult { req, body });
-            }));
-        }
-        ClientMsg::Fetch {
-            req,
-            what: FetchReq::FilesMoved { worktree, seen },
-        } => {
-            // Waits a while: on a thread of its own, one per client
-            // showing a worktree's changes. Asked here, so an end that
-            // follows finds it.
-            let asked = (conn.id, req.0);
-            shared.watches.ask(asked);
-            let shared = shared.clone();
-            let gone_conn = conn.clone();
-            spawn_fetch("chasmd-files-moved", conn, req, move || {
-                let gone = || gone_conn.is_closed();
-                crate::changes::files_moved(&shared, &worktree, seen, asked, &gone)
-            });
-        }
-        ClientMsg::Fetch {
-            req,
-            what: FetchReq::FilesMovedEnd { req: ended },
-        } => {
-            shared.watches.end((conn.id, ended.0));
-            conn.push_global(ServerMsg::FetchResult {
-                req,
-                body: Ok(FetchBody::FilesMovedEnded {}),
-            });
-        }
-        ClientMsg::Fetch {
-            req,
-            what: FetchReq::Repos {},
-        } => {
-            // Each listing opens chasm.sqlite and history.sqlite. SQLite
-            // can keep both descriptors for reuse after the readers close.
-            let paths = shared.paths.clone();
-            let config = shared.settings.config();
-            let conn = Arc::downgrade(conn);
-            shared.repo_listings.submit(Box::new(move || {
-                let Some(conn) = conn.upgrade().filter(|c| !c.is_closed()) else {
-                    return;
-                };
-                let roots = crate::repos::roots(config.project_roots.as_deref());
-                let body = crate::repos::list(&paths, &roots, &config);
-                conn.push_global(ServerMsg::FetchResult { req, body });
-            }));
-        }
         ClientMsg::Fetch { req, what } => {
-            let session = match &what {
-                FetchReq::Secret { session, .. }
-                | FetchReq::ItemContent { session, .. }
-                | FetchReq::Peek { session, .. }
-                | FetchReq::SessionPrompts { session, .. } => session.to_string(),
-                FetchReq::SearchHistory { .. }
-                | FetchReq::BrowseHistory { .. }
-                | FetchReq::HistorySession { .. }
-                | FetchReq::HistoryMessages { .. }
-                | FetchReq::HistoryDeletion { .. }
-                | FetchReq::PromptHistory { .. }
-                | FetchReq::Heartbeats { .. }
-                | FetchReq::InspectWorktree { .. }
-                | FetchReq::CleanupCandidates { .. }
-                | FetchReq::WorktreeSize { .. }
-                | FetchReq::WorktreeLog { .. }
-                | FetchReq::RemovedWorktrees { .. }
-                | FetchReq::PullRequests { .. }
-                | FetchReq::Branches { .. }
-                | FetchReq::StartModels { .. }
-                | FetchReq::Interaction { .. }
-                | FetchReq::Mcp { .. }
-                | FetchReq::RewindPreview { .. }
-                | FetchReq::SessionInfo { .. }
-                | FetchReq::Changes { .. }
-                | FetchReq::ChangedFile { .. }
-                | FetchReq::FilesMoved { .. }
-                | FetchReq::FilesMovedEnd { .. }
-                | FetchReq::Repos {} => unreachable!("answered above"),
-            };
-            if !shared.engine().fetch(&session, conn.clone(), req, what) {
-                conn.push_global(ServerMsg::FetchResult {
-                    req,
-                    body: Err(FetchError::NotFound {}),
-                });
-            }
+            handle_fetch(&shared, conn, req, what);
         }
         ClientMsg::Act { action_id, action } => {
             worker
@@ -1287,31 +1020,413 @@ enum Hello {
     Dropped,
 }
 
-/// Reads the `Hello` and welcomes or refuses it.
-/// Runs `f` on a thread called `name` and sends its result as the answer
-/// to fetch `req`. A thread that can't be started is answered with
-/// [`FetchError::Internal`], so a client never waits on a fetch nothing
-/// runs.
-fn spawn_fetch(
-    name: &str,
-    conn: &Arc<Conn>,
-    req: FetchId,
-    f: impl FnOnce() -> Result<FetchBody, FetchError> + Send + 'static,
-) {
-    let answer = conn.clone();
-    let spawned = thread::Builder::new().name(name.into()).spawn(move || {
-        let body = f();
-        answer.push_global(ServerMsg::FetchResult { req, body });
-    });
-    if let Err(e) = spawned {
-        eprintln!("chasmd: cannot start {name}: {e}");
-        let body = Err(FetchError::Internal {
-            message: e.to_string(),
-        });
-        conn.push_global(ServerMsg::FetchResult { req, body });
+/// What a queued request does if its client disconnects before a worker starts it.
+#[derive(Clone, Copy)]
+pub(super) enum Disconnect {
+    /// Read-only work: skip running it when the client is already gone.
+    Skip,
+    /// Side-effecting or caller-aware work: still run its own logic.
+    Complete,
+}
+
+/// Ensures an admitted request running on a worker always answers the client
+/// with one terminal message, even if the work closure panics.
+struct ReplyGuard<E: FnOnce(&str) -> ServerMsg> {
+    conn: Arc<Conn>,
+    error: Option<E>,
+}
+
+impl<E: FnOnce(&str) -> ServerMsg> ReplyGuard<E> {
+    fn send(&mut self, msg: ServerMsg) {
+        if self.error.take().is_some() {
+            self.conn.push_global(msg);
+        }
+    }
+
+    fn skip(&mut self) {
+        self.error = None;
     }
 }
 
+impl<E: FnOnce(&str) -> ServerMsg> Drop for ReplyGuard<E> {
+    fn drop(&mut self) {
+        if let Some(error) = self.error.take()
+            && !self.conn.is_closed()
+        {
+            self.conn.push_global(error("internal error"));
+        }
+    }
+}
+
+/// Runs `work` on `pool` (leaving at least `reserve` waiting slots free) and
+/// pushes one terminal [`ServerMsg`] on `conn`. Overload, shutdown
+/// cancellation, and panics all produce an explicit error via `error` without
+/// running `work` inline.
+pub(super) fn submit_reply<T>(
+    pool: &Arc<Pool>,
+    reserve: usize,
+    conn: &Arc<Conn>,
+    disconnect: Disconnect,
+    work: impl FnOnce() -> T + Send + 'static,
+    reply: impl FnOnce(T) -> ServerMsg + Send + 'static,
+    error: impl Fn(&str) -> ServerMsg + Send + Sync + 'static,
+) {
+    let error = Arc::new(error);
+    let run_conn = conn.clone();
+    let run_err = error.clone();
+    let cancel_conn = conn.clone();
+    let cancel_err = error.clone();
+    let submitted = pool.try_submit_with_cancel(
+        reserve,
+        Box::new(move || {
+            let mut guard = ReplyGuard {
+                conn: run_conn,
+                error: Some(move |msg: &str| run_err(msg)),
+            };
+            if matches!(disconnect, Disconnect::Skip) && guard.conn.is_closed() {
+                guard.skip();
+                return;
+            }
+            let out = work();
+            guard.send(reply(out));
+        }),
+        Box::new(move || {
+            if !cancel_conn.is_closed() {
+                cancel_conn.push_global(cancel_err(crate::pool::SubmitError::Closed.message()));
+            }
+        }),
+    );
+    if let Err(err) = submitted {
+        conn.push_global(error(err.message()));
+    }
+}
+
+/// Ends a `FilesMoved` watch registration on every exit path (queue overload,
+/// disconnect skip, shutdown cancellation, panic, or normal completion).
+struct AskedGuard {
+    watches: Arc<crate::watch::Watches>,
+    asked: crate::watch::Asked,
+}
+
+impl Drop for AskedGuard {
+    fn drop(&mut self) {
+        self.watches.end(self.asked);
+    }
+}
+
+/// Routes a `ClientMsg::Fetch` to its owning service, pool, or session actor
+/// in a single exhaustive match.
+fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: FetchReq) {
+    let session_fetch = |session: SessionId, what: SessionFetch| {
+        if !shared
+            .engine()
+            .fetch(&session.to_string(), conn.clone(), req, what)
+        {
+            conn.push_global(ServerMsg::FetchResult {
+                req,
+                body: Err(FetchError::NotFound {}),
+            });
+        }
+    };
+    match what {
+        what @ (FetchReq::SearchHistory { .. }
+        | FetchReq::BrowseHistory { .. }
+        | FetchReq::HistorySession { .. }
+        | FetchReq::HistoryMessages { .. }
+        | FetchReq::HistoryDeletion { .. }) => {
+            let conn = conn.clone();
+            let id = conn.id;
+            shared.history.search(
+                id,
+                what,
+                Box::new(move |body| {
+                    conn.push_global(ServerMsg::FetchResult { req, body });
+                }),
+            );
+        }
+        FetchReq::PromptHistory { sessions, limit } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    crate::prompts::recall(&job_shared.db(), &sessions, limit)
+                        .map(|prompts| FetchBody::PromptHistory { prompts })
+                        .map_err(|e| FetchError::Internal {
+                            message: e.to_string(),
+                        })
+                },
+            );
+        }
+        FetchReq::Heartbeats { session } => {
+            // Asking the actor can start it and replay its log.
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    let id = session.to_string();
+                    if !job_shared.engine().exists(&id) {
+                        return Err(FetchError::NotFound {});
+                    }
+                    // The session's actor answers before the database is held.
+                    let live = job_shared.engine().live(&id).ok();
+                    let db = job_shared.db();
+                    crate::schedule::list(&db, &id)
+                        .and_then(|mut heartbeats| {
+                            if let Some(live) = &live {
+                                crate::schedule::started(&db, &id, &mut heartbeats, live)?;
+                            }
+                            Ok(heartbeats)
+                        })
+                        .map(|heartbeats| FetchBody::Heartbeats { heartbeats })
+                        .map_err(|e| FetchError::Internal {
+                            message: e.to_string(),
+                        })
+                },
+            );
+        }
+        what @ (FetchReq::InspectWorktree { .. }
+        | FetchReq::CleanupCandidates { .. }
+        | FetchReq::WorktreeSize { .. }) => {
+            // Hashes checkouts and walks history on the bounded inspections pool.
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.inspections,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || match &what {
+                    FetchReq::CleanupCandidates { project } => {
+                        Ok(crate::cleanup::candidates(&job_shared, project.as_ref()))
+                    }
+                    FetchReq::WorktreeSize { worktree, fresh } => {
+                        crate::cleanup::size(&job_shared, worktree, *fresh)
+                            .map(|size| FetchBody::WorktreeSize { size })
+                    }
+                    _ => crate::worktree::fetch(&job_shared, &what),
+                },
+            );
+        }
+        what @ (FetchReq::RemovedWorktrees { .. }
+        | FetchReq::PullRequests { .. }
+        | FetchReq::Branches { .. }
+        | FetchReq::WorktreeLog { .. }) => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || crate::worktree::fetch(&job_shared, &what),
+            );
+        }
+        FetchReq::StartModels { harness, cwd } => {
+            let job_shared = shared.clone();
+            submit_fetch(&shared.pools.mcp, conn, req, Disconnect::Skip, move || {
+                crate::harness::start_models(&job_shared, harness, std::path::Path::new(&cwd))
+            });
+        }
+        FetchReq::Interaction {
+            session,
+            request,
+            decision,
+        } => {
+            let job_shared = shared.clone();
+            let client = conn.clone();
+            let expires = std::time::SystemTime::now() + crate::mcp::RPC_TIMEOUT;
+            let disconnect = if matches!(decision, chasm_protocol::interaction::Decision::Inspect) {
+                Disconnect::Skip
+            } else {
+                Disconnect::Complete
+            };
+            submit_fetch(
+                &shared.pools.interactions,
+                conn,
+                req,
+                disconnect,
+                move || {
+                    crate::mcp::interaction(
+                        &job_shared,
+                        session,
+                        request,
+                        decision,
+                        expires,
+                        || client.is_closed(),
+                    )
+                },
+            );
+        }
+        FetchReq::Mcp {
+            session,
+            run,
+            sign_in,
+            callback,
+        } => {
+            let job_shared = shared.clone();
+            let disconnect = if sign_in.is_none() && callback.is_none() {
+                Disconnect::Skip
+            } else {
+                Disconnect::Complete
+            };
+            submit_fetch(&shared.pools.mcp, conn, req, disconnect, move || {
+                crate::mcp::fetch(&job_shared, session, run, sign_in, callback)
+            });
+        }
+        FetchReq::RewindPreview { session, to } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.changes,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    crate::rewind::preview(&job_shared, session, &to)
+                        .map(|preview| FetchBody::RewindPreview { preview })
+                },
+            );
+        }
+        FetchReq::SessionInfo { session } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    crate::session_info::info(&job_shared, session).map(|info| {
+                        FetchBody::SessionInfo {
+                            info: Box::new(info),
+                        }
+                    })
+                },
+            );
+        }
+        what @ (FetchReq::Changes { .. } | FetchReq::ChangedFile { .. }) => {
+            let deadline = crate::changes::deadline();
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.changes,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    let body = crate::changes::fetch(&job_shared, &what, deadline);
+                    crate::changes::warm_neighbours(&job_shared, &what, &body);
+                    body
+                },
+            );
+        }
+        FetchReq::FilesMoved { worktree, seen } => {
+            // Asked synchronously so an immediate `FilesMovedEnd` finds it;
+            // `guard` ensures cleanup on rejection, disconnect, shutdown, or panic.
+            let asked = (conn.id, req.0);
+            shared.watches.ask(asked);
+            let guard = AskedGuard {
+                watches: shared.watches.clone(),
+                asked,
+            };
+            let job_shared = shared.clone();
+            let gone_conn = conn.clone();
+            submit_fetch(
+                &shared.pools.file_watches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    let _guard = guard;
+                    let gone = || gone_conn.is_closed() || job_shared.pools.is_closed();
+                    crate::changes::files_moved(&job_shared, &worktree, seen, asked, &gone)
+                },
+            );
+        }
+        FetchReq::FilesMovedEnd { req: ended } => {
+            shared.watches.end((conn.id, ended.0));
+            conn.push_global(ServerMsg::FetchResult {
+                req,
+                body: Ok(FetchBody::FilesMovedEnded {}),
+            });
+        }
+        FetchReq::Repos {} => {
+            // Each listing opens chasm.sqlite and history.sqlite. SQLite
+            // can keep both descriptors for reuse after the readers close.
+            let paths = shared.paths.clone();
+            let config = shared.settings.config();
+            submit_fetch(
+                &shared.pools.repo_listings,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    let roots = crate::repos::roots(config.project_roots.as_deref());
+                    crate::repos::list(&paths, &roots, &config)
+                },
+            );
+        }
+        FetchReq::Secret { session, request } => {
+            session_fetch(session, SessionFetch::Secret(request));
+        }
+        FetchReq::ItemContent {
+            session,
+            item,
+            offset,
+            max,
+        } => {
+            session_fetch(
+                session,
+                SessionFetch::Read(SessionRead::ItemContent { item, offset, max }),
+            );
+        }
+        FetchReq::Peek {
+            session,
+            tail,
+            preview,
+        } => {
+            session_fetch(
+                session,
+                SessionFetch::Read(SessionRead::Peek { tail, preview }),
+            );
+        }
+        FetchReq::SessionPrompts { session, before } => {
+            session_fetch(
+                session,
+                SessionFetch::Read(SessionRead::SessionPrompts { before }),
+            );
+        }
+    }
+}
+
+/// Runs `work` on `pool` and sends its result as the answer to fetch `req`.
+/// When `pool` is saturated, closed, or cannot spawn a worker, answers
+/// immediately with [`FetchError::Internal`] without running `work` inline.
+fn submit_fetch(
+    pool: &Arc<Pool>,
+    conn: &Arc<Conn>,
+    req: FetchId,
+    disconnect: Disconnect,
+    work: impl FnOnce() -> Result<FetchBody, FetchError> + Send + 'static,
+) {
+    submit_reply(
+        pool,
+        0,
+        conn,
+        disconnect,
+        work,
+        move |body| ServerMsg::FetchResult { req, body },
+        move |message| ServerMsg::FetchResult {
+            req,
+            body: Err(FetchError::Internal {
+                message: message.to_owned(),
+            }),
+        },
+    );
+}
+
+/// Reads the `Hello` and welcomes or refuses it.
 fn hello(shared: &Arc<Shared>, conn: &Arc<Conn>, reader: &mut impl Read) -> Hello {
     let Ok(Some(ClientMsg::Hello {
         protocol_min,
@@ -2207,5 +2322,117 @@ mod tests {
             SessionFacts::from_live(&session(), &live, 999).with_control(&session(), &live, &busy);
         assert_eq!(plain.effective_at(0), busy.effective_at(0));
         assert_eq!(plain.causes, busy.causes);
+    }
+
+    fn conn_pair() -> (Arc<Conn>, std::io::BufReader<UnixStream>) {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let conn = Arc::new(Conn::new(stream, Limits::default()));
+        let writer = conn.clone();
+        thread::spawn(move || writer.run_writer());
+        (conn, std::io::BufReader::new(peer))
+    }
+
+    #[test]
+    fn submit_fetch_handles_overload_closed_conn_panic_and_shutdown() {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicBool;
+
+        let pool = Arc::new(Pool::new(1, 1, "test-fetch"));
+        let (conn, mut peer) = conn_pair();
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        // 1. Occupy the single worker.
+        let (e, r) = (entered.clone(), release.clone());
+        submit_fetch(&pool, &conn, FetchId(1), Disconnect::Skip, move || {
+            e.wait();
+            r.wait();
+            Ok(FetchBody::FilesMovedEnded {})
+        });
+        entered.wait();
+
+        // 2. Queue a read-only fetch on a second connection that closes before
+        //    the worker picks it up; its closure must not run.
+        let (closed_conn, closed_peer) = conn_pair();
+        let closed_ran = Arc::new(AtomicBool::new(false));
+        let closed_flag = closed_ran.clone();
+        submit_fetch(
+            &pool,
+            &closed_conn,
+            FetchId(2),
+            Disconnect::Skip,
+            move || {
+                closed_flag.store(true, Ordering::SeqCst);
+                Ok(FetchBody::FilesMovedEnded {})
+            },
+        );
+        closed_conn.close();
+        drop(closed_peer);
+
+        // 3. Pool is now full (1 active + 1 queued): next fetch gets an
+        //    immediate Internal error without running inline.
+        let inline_ran = Arc::new(AtomicBool::new(false));
+        let inline_flag = inline_ran.clone();
+        submit_fetch(&pool, &conn, FetchId(3), Disconnect::Skip, move || {
+            inline_flag.store(true, Ordering::SeqCst);
+            Ok(FetchBody::FilesMovedEnded {})
+        });
+        assert!(!inline_ran.load(Ordering::SeqCst));
+        match wire::read::<ServerMsg>(&mut peer).unwrap() {
+            Some(ServerMsg::FetchResult {
+                req: FetchId(3),
+                body: Err(FetchError::Internal { message }),
+            }) => assert!(message.contains("busy"), "{message}"),
+            other => panic!("expected overload error, got {other:?}"),
+        }
+
+        // Release worker 1; queued fetch 2 is skipped due to closed conn.
+        release.wait();
+        match wire::read::<ServerMsg>(&mut peer).unwrap() {
+            Some(ServerMsg::FetchResult {
+                req: FetchId(1),
+                body: Ok(FetchBody::FilesMovedEnded {}),
+            }) => {}
+            other => panic!("expected FetchId(1) ok, got {other:?}"),
+        }
+
+        // 4. A panicking fetch still replies with an Internal error and keeps
+        //    the worker usable for the next fetch.
+        submit_fetch(&pool, &conn, FetchId(4), Disconnect::Skip, move || {
+            panic!("boom");
+        });
+        match wire::read::<ServerMsg>(&mut peer).unwrap() {
+            Some(ServerMsg::FetchResult {
+                req: FetchId(4),
+                body: Err(FetchError::Internal { .. }),
+            }) => {}
+            other => panic!("expected panic error, got {other:?}"),
+        }
+        assert!(!closed_ran.load(Ordering::SeqCst));
+
+        // 5. Shutdown cancels queued work with an explicit error.
+        let entered2 = Arc::new(Barrier::new(2));
+        let release2 = Arc::new(Barrier::new(2));
+        let (e2, r2) = (entered2.clone(), release2.clone());
+        submit_fetch(&pool, &conn, FetchId(5), Disconnect::Skip, move || {
+            e2.wait();
+            r2.wait();
+            Ok(FetchBody::FilesMovedEnded {})
+        });
+        entered2.wait();
+        submit_fetch(&pool, &conn, FetchId(6), Disconnect::Skip, move || {
+            Ok(FetchBody::FilesMovedEnded {})
+        });
+        pool.shutdown();
+        match wire::read::<ServerMsg>(&mut peer).unwrap() {
+            Some(ServerMsg::FetchResult {
+                req: FetchId(6),
+                body: Err(FetchError::Internal { message }),
+            }) => assert!(message.contains("shutting down"), "{message}"),
+            other => panic!("expected shutdown cancellation, got {other:?}"),
+        }
+        release2.wait();
+        assert!(pool.wait_workers_exit(Duration::from_secs(5)));
     }
 }

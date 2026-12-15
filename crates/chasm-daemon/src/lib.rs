@@ -65,6 +65,7 @@ mod merge_removal;
 pub mod outbox;
 pub mod ownership;
 pub mod plugin;
+mod pool;
 pub mod power;
 pub(crate) mod profile;
 pub mod projector;
@@ -157,6 +158,46 @@ pub struct Daemon {
 }
 
 /// State shared by recovery, shim connections and the ctl server.
+///
+/// # Lock ordering
+///
+/// Whenever more than one lock is held simultaneously, acquire them in this
+/// partial order:
+///
+/// 1. `worktree_ops.runs` -> `db` -> `worktree_ops.held` (`worktree::Hold::add`).
+/// 2. `Link::write_lock` (`live::Writer`) -> `db` -> `state` (`live::dispatch`,
+///    `recovery` attach/reconciliation), and `Link::write_lock` -> an
+///    individual `LineFeed` (`recovery` replay). Callers that start from
+///    `state` (`live::kick`, `live::signal`, `live::signal_foreground`) clone
+///    the `Arc<Link>`, release `state`, and only then lock `Link::write_lock`.
+/// 3. `patches` slot `read` lock -> `steps` / `db` (`changes::cached_patch`).
+/// 4. `Shared::db` -> `Shared::state` -> `resuming` / `worktree_ops.held` /
+///    `steps` / `engine.close_evidence` / `engine.secrets.state` / `awake` /
+///    `Engine::db` (the engine's separate SQLite handle, acquired by
+///    `engine.control_changed` via `Engine::exists` in `recovery`; verified in
+///    `command`, `live::send_raw`, `recovery`, `scheduler`, `side_chat`,
+///    `idle_stop`, `auto_continue`, `history_delete`, `secrets`,
+///    `Shared::status`).
+/// 5. Leaf locks — never held while acquiring another `Shared` lock, doing
+///    blocking I/O, or waiting synchronously on an actor:
+///    - `feeds` (map lock dropped before `engine.resume` and before locking a
+///      single `LineFeed`)
+///    - `resuming` (brief set membership checks; `resume::Permit` holds the
+///      entry, not the mutex)
+///    - `sizes`
+///    - `continue_pace` (`Pace::state` mutex is a leaf lock, released before
+///      DB/actor work; however, `Pace::begin` waits on `in_flight` while
+///      another pass runs DB/actor I/O, so `auto_continue::pass` must never be
+///      called while holding `db`, `state`, or inside an actor)
+///    - `pools` (`pool::Pool` mutex released before running or cancelling jobs;
+///      `Pools::is_closed` is a lock-free atomic read safe under `watches.state`)
+///    - `retries` (`live::RetryTimer` mutex released before checking `state` or
+///      submitting to `pools.retries`)
+///
+/// Synchronous actor waits (`engine.live`, `engine.resume`, `engine.timeline`,
+/// `GlobalMsg::Fence`, catalog/jobs replies) must be made without holding `db`,
+/// `state`, `feeds`, or `continue_pace`. Pure channel sends (`publish`,
+/// `wake_stop`, `wake_schedule`) are safe under any lock.
 pub struct Shared {
     scripts: script::Running,
     pub paths: ChannelPaths,
@@ -197,16 +238,12 @@ pub struct Shared {
     pub(crate) idle_seen: idle_stop::Seen,
     /// When the next session may be continued after a rate limit.
     pub(crate) continue_pace: auto_continue::Pace,
-    /// Where changes fetches run, a few at a time.
-    pub(crate) changes: Arc<changes::Pool>,
+    /// Bounded worker pools for fetch and ctl scheduling domains.
+    pub(crate) pools: pool::Pools,
+    /// Single deadline timer thread for refused shim writes.
+    pub(crate) retries: Arc<live::RetryTimer>,
     /// The patches of the scopes read lately.
     pub(crate) patches: patch_cache::PatchCache,
-    /// Where worktree inspections run, for every client: two at a time,
-    /// as each hashes a checkout's files.
-    pub(crate) inspections: Arc<changes::Pool>,
-    /// Bounds concurrent SQLite readers without queueing the project
-    /// picker behind checkout inspections.
-    pub(crate) repo_listings: Arc<changes::Pool>,
     /// Checkout sizes measured lately, by checkout.
     pub(crate) sizes: Mutex<cleanup::Sizes>,
     /// What apps show, and the merge-removal checker's wake-up.
@@ -387,10 +424,9 @@ impl Daemon {
             idle_seen: idle_stop::Seen::default(),
             scheduling: scheduler::Busy::default(),
             continue_pace: auto_continue::Pace::default(),
-            changes: Arc::default(),
+            pools: pool::Pools::default(),
+            retries: Arc::default(),
             patches: Default::default(),
-            inspections: Arc::new(changes::Pool::new(2, "chasmd-inspect")),
-            repo_listings: Arc::new(changes::Pool::new(2, "chasmd-repos")),
             sizes: Mutex::default(),
             merge_removals: merge_removal::State::default(),
             watches: Arc::default(),
@@ -400,6 +436,10 @@ impl Daemon {
         inboxes
             .start(&shared)
             .map_err(|e| other("cannot start the publisher", &e))?;
+        shared
+            .retries
+            .start(Arc::downgrade(&shared))
+            .map_err(|e| other("cannot start the retry timer", &e))?;
         config::watch(Arc::downgrade(&shared));
         scheduler::spawn(Arc::downgrade(&shared), scheduler_rx);
         stop::spawn(Arc::downgrade(&shared), stops_rx);
@@ -531,13 +571,18 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        self.shared.pools.shutdown();
         self.shared.scripts.shutdown();
         self.shared.engine.secrets.shutdown();
-        let mut st = self.shared.state();
-        st.closing = true;
-        for link in st.conns.values() {
+        let links: Vec<Arc<Link>> = {
+            let mut st = self.shared.state();
+            st.closing = true;
+            st.conns.values().cloned().collect()
+        };
+        for link in links {
             link.shutdown();
         }
+        self.shared.retries.shutdown();
     }
 }
 
@@ -663,11 +708,27 @@ impl Shared {
         self.engine.poke(session);
     }
 
-    /// Stops taking work, for a `Shutdown` or an upgrade.
-    pub fn stop(&self) {
-        self.state().stopping = true;
+    /// Marks chasmd as stopping; returns `true` on the first transition.
+    pub(crate) fn begin_stop(&self) -> bool {
+        let mut st = self.state();
+        if st.stopping {
+            false
+        } else {
+            st.stopping = true;
+            true
+        }
+    }
+
+    /// Finishes the stop side effects after [`Self::begin_stop`].
+    pub(crate) fn finish_stop(&self) {
         self.engine.secrets.shutdown();
         self.publish(GlobalMsg::Phase);
+    }
+
+    /// Stops taking work, for a `Shutdown` or an upgrade.
+    pub fn stop(&self) {
+        self.begin_stop();
+        self.finish_stop();
     }
 
     /// When the startup scan finished, if it has: what it found was there

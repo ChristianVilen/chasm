@@ -29,9 +29,9 @@ use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile, SpoolPos};
 use chasm_protocol::wire::json_len;
 use chasm_protocol::{
-    CommandCatalog, FetchBody, FetchError, FetchId, FetchReq, ItemRev, Key, LiveSnapshot, Op,
-    OutboxRow, OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos,
-    TimelineRow, Topic, TopicSnapshot,
+    CommandCatalog, FetchBody, FetchError, FetchId, ItemRev, Key, LiveSnapshot, Op, OutboxRow,
+    OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos, TimelineRow, Topic,
+    TopicSnapshot,
 };
 use rusqlite::Connection;
 
@@ -384,6 +384,20 @@ impl Sub {
             _ => ItemSeq(0),
         }
     }
+}
+
+/// Fetches routed to a session actor: secret interactions owned by the actor
+/// itself, and read-only session queries owned by [`SessionPub`].
+pub(crate) enum SessionFetch {
+    Secret(chasm_protocol::secret::Request),
+    Read(SessionRead),
+}
+
+/// Read-only session fetches answered directly by [`SessionPub`].
+pub(crate) enum SessionRead {
+    Peek { tail: u32, preview: bool },
+    ItemContent { item: ItemId, offset: u64, max: u32 },
+    SessionPrompts { before: TimelinePos },
 }
 
 pub struct SessionPub {
@@ -1239,47 +1253,21 @@ impl SessionPub {
         &mut self,
         conn: &Conn,
         req: FetchId,
-        what: FetchReq,
+        what: SessionRead,
         items: &Items,
         live: Option<&LiveState>,
         spool: Spool,
     ) {
         let body = match what {
-            FetchReq::Peek { tail, .. } => self
+            SessionRead::Peek { tail, .. } => self
                 .peek(items, live, tail)
                 .map_err(|message| FetchError::Internal { message }),
-            FetchReq::ItemContent {
-                item, offset, max, ..
-            } => item_content(&mut self.outputs, items, spool, &item, offset, max),
-            FetchReq::SessionPrompts { before, .. } => super::prompts::before(items, before)
+            SessionRead::ItemContent { item, offset, max } => {
+                item_content(&mut self.outputs, items, spool, &item, offset, max)
+            }
+            SessionRead::SessionPrompts { before } => super::prompts::before(items, before)
                 .map(|prompts| FetchBody::SessionPrompts { prompts })
                 .map_err(|message| FetchError::Internal { message }),
-            // Answered elsewhere.
-            FetchReq::Secret { .. }
-            | FetchReq::SearchHistory { .. }
-            | FetchReq::BrowseHistory { .. }
-            | FetchReq::HistorySession { .. }
-            | FetchReq::HistoryMessages { .. }
-            | FetchReq::HistoryDeletion { .. }
-            | FetchReq::PromptHistory { .. }
-            | FetchReq::Heartbeats { .. }
-            | FetchReq::InspectWorktree { .. }
-            | FetchReq::CleanupCandidates { .. }
-            | FetchReq::WorktreeSize { .. }
-            | FetchReq::WorktreeLog { .. }
-            | FetchReq::RemovedWorktrees { .. }
-            | FetchReq::PullRequests { .. }
-            | FetchReq::Branches { .. }
-            | FetchReq::StartModels { .. }
-            | FetchReq::Interaction { .. }
-            | FetchReq::Mcp { .. }
-            | FetchReq::RewindPreview { .. }
-            | FetchReq::SessionInfo { .. }
-            | FetchReq::Changes { .. }
-            | FetchReq::ChangedFile { .. }
-            | FetchReq::FilesMoved { .. }
-            | FetchReq::FilesMovedEnd { .. }
-            | FetchReq::Repos {} => Err(FetchError::NotFound {}),
         };
         conn.push_global(ServerMsg::FetchResult { req, body });
     }

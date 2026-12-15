@@ -72,8 +72,8 @@ use chasm_model::{
     TurnState,
 };
 use chasm_protocol::{
-    CommandCatalog, FetchId, FetchReq, LiveSnapshot, PageCursor, ProjectCloseActivity, SubId,
-    Topic, TopicSnapshot,
+    CommandCatalog, FetchId, LiveSnapshot, PageCursor, ProjectCloseActivity, SubId, Topic,
+    TopicSnapshot,
 };
 use chasm_run::lines::{LineSplitter, Record, RecordBuf};
 use chasm_run::session_dir::InRecord;
@@ -86,7 +86,9 @@ use crate::merge::{Merge, Mode, Write};
 use crate::projector::Projector;
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::{Conn, ConnId};
-use crate::publish::session::{ACTIVITY_INTERVAL, Items, SessionPub, Spool};
+use crate::publish::session::{
+    ACTIVITY_INTERVAL, Items, SessionFetch, SessionPub, SessionRead, Spool,
+};
 use crate::recovery;
 use crate::scheduler::Poke;
 use crate::seal::{self, End};
@@ -177,7 +179,7 @@ enum Msg {
     Fetch {
         conn: Arc<Conn>,
         req: FetchId,
-        what: FetchReq,
+        what: SessionFetch,
     },
     ControlChanged,
     /// The commands listed for the session may have changed.
@@ -490,7 +492,13 @@ impl Engine {
 
     /// Has the session's actor answer a fetch; `false` if there is no such
     /// session.
-    pub fn fetch(&self, session: &str, conn: Arc<Conn>, req: FetchId, what: FetchReq) -> bool {
+    pub(crate) fn fetch(
+        &self,
+        session: &str,
+        conn: Arc<Conn>,
+        req: FetchId,
+        what: SessionFetch,
+    ) -> bool {
         if !self.exists(session) {
             return false;
         }
@@ -1323,7 +1331,7 @@ impl Actor {
             Msg::Fetch {
                 conn,
                 req,
-                what: FetchReq::Secret { request, .. },
+                what: SessionFetch::Secret(request),
             } => {
                 let turn = self.current_secret_turn();
                 if let Some(job) = self.engine.secrets.fetch(
@@ -1340,7 +1348,14 @@ impl Actor {
                     });
                 }
             }
-            Msg::Fetch { conn, req, what } => {
+            Msg::Fetch {
+                conn,
+                req,
+                what: SessionFetch::Read(what),
+            } => {
+                if conn.is_closed() {
+                    return;
+                }
                 // As a snapshot would show it.
                 if let Err(e) = self.catch_up() {
                     if self.projector.is_none() {
@@ -1354,7 +1369,7 @@ impl Actor {
                 }
                 let source = self.engine.source.clone();
                 // Only a preview reads the live state.
-                let live = matches!(what, FetchReq::Peek { preview: true, .. }).then(|| {
+                let live = matches!(what, SessionRead::Peek { preview: true, .. }).then(|| {
                     self.observe();
                     self.live().into_owned()
                 });

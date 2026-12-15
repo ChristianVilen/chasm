@@ -16,7 +16,7 @@
 //! continued at most one per [`STAGGER`], so many limits resetting at once
 //! don't all ask the provider in the same moment.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -47,10 +47,67 @@ pub const MAX_LATE: Duration = Duration::from_secs(60 * 60);
 /// How often a pass runs.
 const EVERY: Duration = Duration::from_secs(5);
 
-/// When the latest session was continued, in ms. Held through a pass, so
-/// passes take turns.
+/// When the latest session was continued, in ms. Passes take turns through
+/// `in_flight` + `done`, without holding the mutex across DB or actor I/O.
 #[derive(Default)]
-pub struct Pace(Mutex<Option<i64>>);
+pub struct Pace {
+    state: Mutex<PaceState>,
+    done: Condvar,
+}
+
+#[derive(Default)]
+struct PaceState {
+    last: Option<i64>,
+    in_flight: bool,
+}
+
+/// Reservation held for the duration of one pass; releases `in_flight` on
+/// drop (including errors and panics) and wakes all waiting passes so the
+/// mutex is never held across I/O and no waiter can be stranded.
+struct PaceGuard<'a> {
+    pace: &'a Pace,
+    continued_at: Option<i64>,
+}
+
+impl Pace {
+    /// Waits for any in-flight pass, checks [`STAGGER`] against `now`, and
+    /// marks this pass in flight without holding the mutex after returning.
+    fn begin(&self, now: i64) -> Option<PaceGuard<'_>> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.in_flight {
+            state = self.done.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        // A pass as of another time than the last's isn't held back by it.
+        if state
+            .last
+            .is_some_and(|last| (last..last.saturating_add(ms(STAGGER))).contains(&now))
+        {
+            return None;
+        }
+        state.in_flight = true;
+        Some(PaceGuard {
+            pace: self,
+            continued_at: None,
+        })
+    }
+}
+
+impl PaceGuard<'_> {
+    fn record(mut self, now: i64) {
+        self.continued_at = Some(now);
+    }
+}
+
+impl Drop for PaceGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.pace.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(now) = self.continued_at {
+            state.last = Some(now);
+        }
+        state.in_flight = false;
+        self.pace.done.notify_all();
+    }
+}
 
 /// Passes every [`EVERY`] while chasmd runs, once recovery has finished.
 pub(crate) fn spawn(shared: Weak<Shared>) {
@@ -116,15 +173,9 @@ pub fn pass(shared: &Arc<Shared>, now: i64) -> Result<Option<String>, String> {
     if !shared.settings.config().agents.auto_continue {
         return Ok(None);
     }
-    let mut pace = shared
-        .continue_pace
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    // A pass as of another time than the last's isn't held back by it.
-    if pace.is_some_and(|last| (last..last.saturating_add(ms(STAGGER))).contains(&now)) {
+    let Some(pace) = shared.continue_pace.begin(now) else {
         return Ok(None);
-    }
+    };
     let candidates = crate::idle_stop::candidates(&shared.db()).map_err(|e| e.to_string())?;
     for (session, run) in candidates {
         let Some(seq) = parse_run(&run) else {
@@ -143,7 +194,7 @@ pub fn pass(shared: &Arc<Shared>, now: i64) -> Result<Option<String>, String> {
         }
         match continue_turn(shared, &session, &run, seq, now) {
             Ok(true) => {
-                *pace = Some(now);
+                pace.record(now);
                 return Ok(Some(session));
             }
             Ok(false) => {}
@@ -326,5 +377,102 @@ mod tests {
         let mut live = limited(run);
         live.rate_limit_rejection.as_mut().unwrap().resets_at_ms = None;
         assert!(due(&live, run, now).is_none(), "no reset time");
+    }
+
+    #[test]
+    fn pace_enforces_stagger_and_releases_mutex_during_pass() {
+        use std::sync::mpsc;
+
+        let pace = Arc::new(Pace::default());
+        let now = 10_000;
+        let guard = pace.begin(now).expect("first pass begins");
+
+        // Mutex is not held while the pass is in flight.
+        assert!(pace.state.try_lock().is_ok());
+
+        // A concurrent pass waits for the first pass, then observes its
+        // recorded timestamp and is held back by STAGGER.
+        let (started_tx, started_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let pace_bg = pace.clone();
+        let waiter = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let got = pace_bg.begin(now + ms(STAGGER) - 1).is_some();
+            result_tx.send(got).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Waiter blocks on `in_flight` while `guard` is alive.
+        assert!(result_rx.recv_timeout(Duration::from_millis(30)).is_err());
+
+        guard.record(now);
+        assert!(!result_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        waiter.join().unwrap();
+
+        // Exactly `last + STAGGER` and earlier synthetic times are eligible.
+        assert!(pace.begin(now).is_none());
+        assert!(pace.begin(now + ms(STAGGER) - 1).is_none());
+        let g = pace.begin(now - 1).expect("earlier synthetic time allowed");
+        drop(g); // Unsuccessful pass must not overwrite `last` or block STAGGER.
+        assert!(pace.begin(now + 1).is_none());
+
+        let g = pace.begin(now + ms(STAGGER)).expect("at STAGGER boundary");
+        drop(g);
+    }
+
+    #[test]
+    fn pace_wakes_all_waiters_when_first_waiter_is_staggered() {
+        use std::sync::{Barrier, mpsc};
+
+        let pace = Arc::new(Pace::default());
+        let now = 20_000;
+        let first = pace.begin(now).expect("pass A begins");
+
+        // Two concurrent waiters: B falls inside STAGGER after A records `now`,
+        // while C is outside STAGGER and must still wake and proceed even if B
+        // wakes first and returns `None`.
+        let ready = Arc::new(Barrier::new(3));
+        let (b_tx, b_rx) = mpsc::channel();
+        let (c_tx, c_rx) = mpsc::channel();
+        let pace_b = pace.clone();
+        let ready_b = ready.clone();
+        let tb = thread::spawn(move || {
+            ready_b.wait();
+            b_tx.send(pace_b.begin(now + 1_000).is_some()).unwrap();
+        });
+        let pace_c = pace.clone();
+        let ready_c = ready.clone();
+        let tc = thread::spawn(move || {
+            ready_c.wait();
+            let got = pace_c.begin(now + ms(STAGGER)).is_some();
+            c_tx.send(got).unwrap();
+        });
+
+        ready.wait();
+        // Give both waiters a moment to park in `done.wait`.
+        assert!(b_rx.recv_timeout(Duration::from_millis(25)).is_err());
+        assert!(c_rx.recv_timeout(Duration::from_millis(25)).is_err());
+
+        first.record(now);
+
+        assert!(!b_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert!(c_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        tb.join().unwrap();
+        tc.join().unwrap();
+    }
+
+    #[test]
+    fn pace_recovers_if_in_flight_pass_panics() {
+        let pace = Arc::new(Pace::default());
+        let pace_panic = pace.clone();
+        let handle = thread::spawn(move || {
+            let _guard = pace_panic.begin(5000).unwrap();
+            panic!("simulated pass failure");
+        });
+        assert!(handle.join().is_err());
+
+        // Subsequent passes still begin and no stagger window was consumed.
+        let guard = pace.begin(5000).expect("panic cleared in_flight");
+        guard.record(5000);
+        assert!(pace.begin(5000).is_none());
     }
 }

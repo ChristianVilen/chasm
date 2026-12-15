@@ -18,12 +18,13 @@
 //! order. Once accepted, a write is logged and queued for the child in
 //! order, and the next row goes out.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use chasm_run::lines::Record;
@@ -167,31 +168,246 @@ pub(crate) fn kick(shared: &Shared, key: &RunKey) {
     }
 }
 
+/// Backoff delay for the `attempts`-th retry (0-based), doubling from [`RETRY`]
+/// up to [`MAX_RETRY`].
+fn retry_delay(attempts: u32) -> Duration {
+    RETRY.saturating_mul(1 << attempts.min(16)).min(MAX_RETRY)
+}
+
+/// One scheduled retry entry on the [`RetryTimer`].
+#[derive(Clone, Debug)]
+struct RetryEntry {
+    /// Authoritative backoff deadline recorded in `State::retry`.
+    retry_due: Instant,
+    /// Monotonic refusal attempt count from `State::retry`; prevents out-of-order
+    /// `schedule` calls from overwriting a newer retry with an older one.
+    attempts: u32,
+    key: RunKey,
+}
+
+/// Single deadline timer thread for refused shim writes.
+///
+/// The timer thread holds only `Arc<RetryTimer>` and `Weak<Shared>` while
+/// parked, so it never keeps `Shared` alive past [`crate::Daemon::drop`].
+/// Due retries are dispatched onto [`crate::pool::Pools::retries`] so a
+/// blocked shim never delays retries for unrelated runs.
+#[derive(Default)]
+pub(crate) struct RetryTimer {
+    state: Mutex<RetryTimerState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct RetryTimerState {
+    /// Pending retries ordered by earliest wake time; `req_id` breaks ties.
+    by_wake: BTreeMap<(Instant, u128), RetryEntry>,
+    /// Current `(attempts, wake_at)` for each `req_id`, so re-scheduling
+    /// replaces an older entry in O(log N) and ignores stale generations.
+    by_req: HashMap<u128, (u32, Instant)>,
+    /// The single timer thread once started.
+    worker: Option<JoinHandle<()>>,
+    closed: bool,
+}
+
+impl RetryTimer {
+    /// Starts the single `"chasmd-retry"` deadline timer thread. Propagates OS
+    /// thread creation errors during [`crate::Daemon::start`] so retry wakeups
+    /// can never silently go unserviced.
+    pub(crate) fn start(self: &Arc<Self>, shared: Weak<Shared>) -> io::Result<()> {
+        let timer = self.clone();
+        self.start_with(move |batch| {
+            let Some(shared) = shared.upgrade() else {
+                return false;
+            };
+            dispatch_due(&shared, &timer, batch);
+            true
+        })
+    }
+
+    fn start_with<F>(self: &Arc<Self>, on_due: F) -> io::Result<()>
+    where
+        F: Fn(Vec<(u128, RetryEntry)>) -> bool + Send + 'static,
+    {
+        let timer = self.clone();
+        let handle = thread::Builder::new()
+            .name("chasmd-retry".into())
+            .spawn(move || timer.run(on_due))?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            drop(state);
+            let _ = handle.join();
+            return Ok(());
+        }
+        state.worker = Some(handle);
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    /// Schedules `req_id` for `key` to wake at `wake_at` with authoritative
+    /// `retry_due` and `attempts`. Out-of-order calls with a lower `attempts`
+    /// count than already recorded for `req_id` are ignored.
+    fn schedule(
+        &self,
+        key: RunKey,
+        req_id: u128,
+        attempts: u32,
+        retry_due: Instant,
+        wake_at: Instant,
+    ) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return;
+        }
+        if let Some(&(prev_attempts, prev_wake)) = state.by_req.get(&req_id) {
+            if attempts < prev_attempts {
+                return;
+            }
+            state.by_wake.remove(&(prev_wake, req_id));
+        }
+        state.by_req.insert(req_id, (attempts, wake_at));
+        state.by_wake.insert(
+            (wake_at, req_id),
+            RetryEntry {
+                retry_due,
+                attempts,
+                key,
+            },
+        );
+        self.wake.notify_one();
+    }
+
+    fn run<F>(&self, on_due: F)
+    where
+        F: Fn(Vec<(u128, RetryEntry)>) -> bool,
+    {
+        loop {
+            let batch = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if state.closed {
+                        return;
+                    }
+                    let Some((&(wake_at, _), _)) = state.by_wake.first_key_value() else {
+                        state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    };
+                    let now = Instant::now();
+                    if wake_at > now {
+                        state = self
+                            .wake
+                            .wait_timeout(state, wake_at - now)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
+                        continue;
+                    }
+                    let mut ready = Vec::new();
+                    while let Some((&(entry_wake, req_id), _)) = state.by_wake.first_key_value() {
+                        if entry_wake > now {
+                            break;
+                        }
+                        let (_, entry) = state.by_wake.pop_first().expect("peeked");
+                        state.by_req.remove(&req_id);
+                        ready.push((req_id, entry));
+                    }
+                    break ready;
+                }
+            };
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_due(batch))) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(_) => eprintln!("chasmd: retry timer batch panicked"),
+            }
+        }
+    }
+
+    /// Stops the timer thread, drops any pending deadlines, and joins it if it
+    /// was started.
+    pub(crate) fn shutdown(&self) {
+        let handle = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.closed = true;
+            state.by_wake.clear();
+            state.by_req.clear();
+            self.wake.notify_all();
+            state.worker.take()
+        };
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Keeps only entries whose `req_id` is still present in `State::retry` with
+/// the same authoritative `retry_due`, deduplicating by `RunKey`.
+fn live_due_entries(shared: &Shared, batch: Vec<(u128, RetryEntry)>) -> Vec<(u128, RetryEntry)> {
+    let mut ready = Vec::new();
+    let mut seen = HashSet::new();
+    let st = shared.state();
+    if st.closing {
+        return ready;
+    }
+    for (req_id, entry) in batch {
+        // Skip entries removed on settlement/reconciliation or superseded by a
+        // newer retry deadline.
+        if st
+            .retry
+            .get(&req_id)
+            .is_some_and(|r| r.due == entry.retry_due)
+            && seen.insert(entry.key.clone())
+        {
+            ready.push((req_id, entry));
+        }
+    }
+    ready
+}
+
+/// Dispatches each live due retry onto [`crate::pool::Pools::retries`] so a
+/// blocked shim never delays unrelated runs. If the dispatch pool is
+/// temporarily full, reschedules the wakeup without altering backoff state.
+fn dispatch_due(shared: &Arc<Shared>, timer: &RetryTimer, batch: Vec<(u128, RetryEntry)>) {
+    for (req_id, entry) in live_due_entries(shared, batch) {
+        let kick_shared = shared.clone();
+        let key = entry.key.clone();
+        match shared.pools.retries.try_submit(Box::new(move || {
+            kick(&kick_shared, &key);
+        })) {
+            Ok(()) => {}
+            Err(crate::pool::SubmitError::Closed) => return,
+            Err(crate::pool::SubmitError::Full | crate::pool::SubmitError::SpawnFailed) => {
+                timer.schedule(
+                    entry.key,
+                    req_id,
+                    entry.attempts,
+                    entry.retry_due,
+                    Instant::now() + RETRY,
+                );
+            }
+        }
+    }
+}
+
 /// The shim couldn't log the write `req_id` and it may be retried: it is
 /// written again, with the same `req_id`, after a backoff.
 pub(crate) fn retry_later(shared: &Arc<Shared>, key: &RunKey, req_id: u128) {
-    let delay = {
+    let (attempts, due) = {
         let mut st = shared.state();
+        if st.closing {
+            return;
+        }
         if st.unaccepted.get(key) == Some(&req_id) {
             st.unaccepted.remove(key);
         }
         st.awaiting.remove(&req_id);
-        let attempts = st.retry.get(&req_id).map_or(0, |r| r.attempts);
-        let delay = RETRY.saturating_mul(1 << attempts.min(16)).min(MAX_RETRY);
-        st.retry.insert(
-            req_id,
-            Retry {
-                attempts: attempts + 1,
-                due: Instant::now() + delay,
-            },
-        );
-        delay
+        let prev = st.retry.get(&req_id).map_or(0, |r| r.attempts);
+        let attempts = prev.saturating_add(1);
+        let delay = retry_delay(prev);
+        let due = Instant::now() + delay;
+        st.retry.insert(req_id, Retry { attempts, due });
+        (attempts, due)
     };
-    let (shared, key) = (shared.clone(), key.clone());
-    thread::spawn(move || {
-        thread::sleep(delay);
-        kick(&shared, &key);
-    });
+    shared
+        .retries
+        .schedule(key.clone(), req_id, attempts, due, due);
 }
 
 /// Feeds the run's `out.bin` from where its feed stands up to `to`, or the
@@ -490,4 +706,165 @@ pub(crate) fn signal_foreground(shared: &Shared, key: &RunKey, sig: i32, pgid: i
         }
     };
     link.writer().send(&Request::SignalForeground { sig, pgid })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+
+    use chasm_core::channel::{Channel, ChannelPaths};
+
+    use super::{MAX_RETRY, RETRY, Retry, RetryEntry, RetryTimer, live_due_entries, retry_delay};
+    use crate::Daemon;
+
+    #[test]
+    fn retry_delay_doubles_and_caps_without_overflow() {
+        assert_eq!(retry_delay(0), RETRY);
+        assert_eq!(retry_delay(1), RETRY * 2);
+        assert_eq!(retry_delay(2), RETRY * 4);
+        assert_eq!(retry_delay(10), MAX_RETRY);
+        assert_eq!(retry_delay(u32::MAX), MAX_RETRY);
+    }
+
+    #[test]
+    fn timer_wakes_for_earlier_deadline_and_ignores_stale_generations() {
+        let timer = Arc::new(RetryTimer::default());
+        let (tx, rx) = mpsc::channel();
+        timer
+            .start_with(move |batch| {
+                for (req_id, entry) in batch {
+                    let _ = tx.send((req_id, entry.attempts, entry.key));
+                }
+                true
+            })
+            .unwrap();
+
+        let now = Instant::now();
+        // Schedule a far-future deadline first.
+        let far = now + Duration::from_secs(30);
+        timer.schedule(("s1".into(), "1".into()), 100, 1, far, far);
+        // An earlier deadline preempts the long wait immediately.
+        let soon = now + Duration::from_millis(20);
+        timer.schedule(("s2".into(), "1".into()), 200, 1, soon, soon);
+        let (first_id, _, first_key) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first_id, 200);
+        assert_eq!(first_key, ("s2".into(), "1".into()));
+
+        // Re-scheduling req_id 100 with a newer attempt (2) replaces the 30s
+        // deadline, and a late out-of-order schedule with attempt (1) is ignored.
+        let newer = Instant::now() + Duration::from_millis(20);
+        timer.schedule(("s1".into(), "1".into()), 100, 2, newer, newer);
+        let stale = Instant::now() + Duration::from_millis(5);
+        timer.schedule(("s1".into(), "1".into()), 100, 1, stale, stale);
+        let (second_id, second_attempts, _) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!((second_id, second_attempts), (100, 2));
+        // No duplicate fire for the replaced entry.
+        assert!(rx.recv_timeout(Duration::from_millis(60)).is_err());
+
+        timer.shutdown();
+    }
+
+    #[test]
+    fn timer_survives_batch_panic_and_shuts_down_promptly() {
+        let timer = Arc::new(RetryTimer::default());
+        let panicked = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let p = panicked.clone();
+        timer
+            .start_with(move |batch| {
+                if !p.swap(true, Ordering::SeqCst) {
+                    panic!("simulated dispatch panic");
+                }
+                for (req_id, _) in batch {
+                    let _ = tx.send(req_id);
+                }
+                true
+            })
+            .unwrap();
+
+        let t1 = Instant::now() + Duration::from_millis(10);
+        timer.schedule(("s1".into(), "1".into()), 1, 1, t1, t1);
+        let t2 = Instant::now() + Duration::from_millis(30);
+        timer.schedule(("s2".into(), "1".into()), 2, 1, t2, t2);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+
+        // Waiting on a far-future deadline still exits promptly on shutdown.
+        let far = Instant::now() + Duration::from_secs(60);
+        timer.schedule(("s3".into(), "1".into()), 3, 1, far, far);
+        let start = Instant::now();
+        timer.shutdown();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn live_due_entries_filters_stale_settled_and_duplicate_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = Channel::parse(&format!("test-live-{}", std::process::id())).unwrap();
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let paths = ChannelPaths::new(channel, tmp.path(), uid);
+        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
+        let daemon = Daemon::start(paths).unwrap();
+        let shared = daemon.shared();
+        let due_old = Instant::now();
+        let due_new = due_old + Duration::from_secs(10);
+        let due_live = due_old + Duration::from_millis(5);
+        {
+            let mut st = shared.state();
+            // req 1 was superseded by a newer deadline; req 2 was removed (settled);
+            // req 3 and req 4 are both live on the same run ("s3", "1");
+            // req 5 is live on another run ("s4", "1").
+            st.retry.insert(
+                1,
+                Retry {
+                    attempts: 2,
+                    due: due_new,
+                },
+            );
+            st.retry.insert(
+                3,
+                Retry {
+                    attempts: 1,
+                    due: due_live,
+                },
+            );
+            st.retry.insert(
+                4,
+                Retry {
+                    attempts: 1,
+                    due: due_live,
+                },
+            );
+            st.retry.insert(
+                5,
+                Retry {
+                    attempts: 1,
+                    due: due_live,
+                },
+            );
+        }
+        let entry = |retry_due, session: &str| RetryEntry {
+            retry_due,
+            attempts: 1,
+            key: (session.into(), "1".into()),
+        };
+        let ready = live_due_entries(
+            shared,
+            vec![
+                (1, entry(due_old, "s1")),
+                (2, entry(due_old, "s2")),
+                (3, entry(due_live, "s3")),
+                (4, entry(due_live, "s3")),
+                (5, entry(due_live, "s4")),
+            ],
+        );
+        let keys: Vec<_> = ready.into_iter().map(|(_, e)| e.key).collect();
+        assert_eq!(
+            keys,
+            vec![("s3".into(), "1".into()), ("s4".into(), "1".into())]
+        );
+    }
 }

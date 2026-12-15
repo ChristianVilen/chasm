@@ -1,7 +1,8 @@
 //! Answers `chasm ctl` requests ([`chasm_protocol::ctl`]) arriving as
-//! [`ClientMsg::Ctl`](chasm_protocol::ClientMsg::Ctl). Each runs on its own
-//! thread, as some wait on a run or an actor, and answers with a
-//! `CtlResult` on its connection.
+//! [`ClientMsg::Ctl`](chasm_protocol::ClientMsg::Ctl) on bounded pools
+//! independent of ordinary fetch traffic, answering with a `CtlResult` on the
+//! request's connection. `Shutdown` and `ShutdownEpoch` bypass all pools so
+//! stopping chasmd always makes progress even under saturation.
 
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, Sender};
@@ -13,13 +14,14 @@ use chasm_model::reducer::ItemSeq;
 use chasm_protocol::{FetchId, ServerMsg};
 
 use super::global::GlobalMsg;
+use super::out::Conn;
+use super::{Disconnect, submit_reply};
+use crate::ctl::{Request, Response, TimelinePage};
+use crate::{Shared, launch, live, now_ms, resume, stop};
 
 /// How long a `chasm browser` call waits for the app, which answers each
 /// call well within this.
 const BROWSER_WAIT: Duration = Duration::from_secs(30);
-use super::out::Conn;
-use crate::ctl::{Request, Response, TimelinePage};
-use crate::{Shared, launch, live, now_ms, resume, stop};
 
 /// Items in one `Timeline` page.
 const TIMELINE_PAGE: usize = 500;
@@ -53,6 +55,120 @@ fn fit_page(
 /// How long a `Shutdown` answer may take to reach `chasm ctl`.
 const DRAIN: Duration = Duration::from_secs(2);
 
+/// Scheduling domain for pooled `ctl` requests.
+#[derive(Clone, Copy)]
+enum CtlLane {
+    /// Ordinary short/medium `ctl` work.
+    Standard,
+    /// `RunScript` (can call back into `ctl` or `browser`).
+    Scripts,
+    /// `Browser` (waits up to 30s).
+    Browser,
+    /// `Status` probe on `ctl_lifecycle` with headroom reserved for `StopRun`.
+    LifecycleStatus,
+    /// `StopRun` on `ctl_lifecycle` with full queue access.
+    LifecycleStop,
+}
+
+/// Exhaustive classification of every [`Request`] variant so newly added
+/// variants must explicitly choose a scheduling domain and disconnect policy.
+enum CtlRoute {
+    Shutdown,
+    ShutdownEpoch(u64),
+    Pooled(CtlLane, Disconnect),
+}
+
+fn classify(request: &Request) -> CtlRoute {
+    use CtlLane::*;
+    use CtlRoute::*;
+    use Disconnect::*;
+    match request {
+        Request::Shutdown => Shutdown,
+        Request::ShutdownEpoch { epoch } => ShutdownEpoch(*epoch),
+        Request::Status => Pooled(LifecycleStatus, Skip),
+        Request::StopRun { .. } => Pooled(LifecycleStop, Complete),
+        Request::RunScript(_) => Pooled(Scripts, Complete),
+        Request::Browser(_) => Pooled(Browser, Complete),
+        Request::Outbox { .. }
+        | Request::CallingShell { .. }
+        | Request::Panes { .. }
+        | Request::Jobs { .. }
+        | Request::Tail { .. }
+        | Request::Timeline { .. }
+        | Request::Live { .. }
+        | Request::ProjectOf { .. }
+        | Request::Profiles
+        | Request::UnknownProfiles { .. }
+        | Request::ResolveTarget { .. } => Pooled(Standard, Skip),
+        Request::OpenBrowser(_)
+        | Request::Prune
+        | Request::IdleStop { .. }
+        | Request::Heartbeats { .. }
+        | Request::AutoContinue { .. }
+        | Request::SessionNew { .. }
+        | Request::SendRaw { .. }
+        | Request::Resume { .. }
+        | Request::ProjectAdd { .. }
+        | Request::ProjectNew { .. }
+        | Request::ProjectRefresh
+        | Request::ProfileMove { .. }
+        | Request::ProfilePlace { .. } => Pooled(Standard, Complete),
+    }
+}
+
+/// Guarantees the main daemon shutdown channel is signaled even if the
+/// shutdown thread panics while draining or cleaning up.
+struct ShutdownSignal(Option<Sender<()>>);
+
+impl Drop for ShutdownSignal {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// Routes a `Shutdown` or matching `ShutdownEpoch` outside every worker pool
+/// so stopping chasmd can never be starved by saturated fetch or `ctl` queues.
+fn handle_shutdown(shared: Arc<Shared>, conn: Arc<Conn>, req: FetchId, shutdown: Sender<()>) {
+    if !shared.begin_stop() {
+        conn.push_global(ServerMsg::CtlResult {
+            req,
+            response: Box::new(Response::ShuttingDown),
+        });
+        conn.close_when_drained();
+        return;
+    }
+    let run_shared = shared.clone();
+    let run_conn = conn.clone();
+    let run_shutdown = shutdown.clone();
+    let spawned = thread::Builder::new()
+        .name("chasmd-shutdown".into())
+        .spawn(move || {
+            let _signal = ShutdownSignal(Some(run_shutdown));
+            run_shared.finish_stop();
+            run_conn.push_global(ServerMsg::CtlResult {
+                req,
+                response: Box::new(Response::ShuttingDown),
+            });
+            run_conn.close_when_drained();
+            run_conn.wait_closed(DRAIN);
+        });
+    if let Err(e) = spawned {
+        eprintln!("chasmd: cannot start shutdown thread: {e}");
+        // Do not run blocking secret cleanup on the socket reader thread:
+        // publish the phase change, reply, and signal shutdown so `Daemon::drop`
+        // performs cleanup on the main thread.
+        shared.publish(GlobalMsg::Phase);
+        conn.push_global(ServerMsg::CtlResult {
+            req,
+            response: Box::new(Response::ShuttingDown),
+        });
+        conn.close_when_drained();
+        let _ = shutdown.send(());
+    }
+}
+
 pub fn spawn(
     shared: Arc<Shared>,
     conn: Arc<Conn>,
@@ -60,17 +176,50 @@ pub fn spawn(
     request: Request,
     shutdown: Sender<()>,
 ) {
-    thread::spawn(move || {
-        let response = answer(&shared, request);
-        let stop = matches!(response, Response::ShuttingDown);
-        let response = Box::new(response);
-        conn.push_global(ServerMsg::CtlResult { req, response });
-        if stop {
-            conn.close_when_drained();
-            conn.wait_closed(DRAIN);
-            let _ = shutdown.send(());
+    let (lane, disconnect) = match classify(&request) {
+        CtlRoute::ShutdownEpoch(epoch) if epoch != shared.epoch => {
+            conn.push_global(ServerMsg::CtlResult {
+                req,
+                response: Box::new(Response::Error(format!(
+                    "chasmd runs epoch {}, not {epoch}",
+                    shared.epoch
+                ))),
+            });
+            return;
         }
-    });
+        CtlRoute::Shutdown | CtlRoute::ShutdownEpoch(_) => {
+            handle_shutdown(shared, conn, req, shutdown);
+            return;
+        }
+        CtlRoute::Pooled(lane, disconnect) => (lane, disconnect),
+    };
+
+    let (pool, reserve) = match lane {
+        CtlLane::Standard => (&shared.pools.ctl, 0),
+        CtlLane::Scripts => (&shared.pools.ctl_scripts, 0),
+        CtlLane::Browser => (&shared.pools.ctl_browser, 0),
+        CtlLane::LifecycleStatus => (
+            &shared.pools.ctl_lifecycle,
+            crate::pool::LIFECYCLE_STOP_RESERVE,
+        ),
+        CtlLane::LifecycleStop => (&shared.pools.ctl_lifecycle, 0),
+    };
+    let run_shared = shared.clone();
+    submit_reply(
+        pool,
+        reserve,
+        &conn,
+        disconnect,
+        move || answer(&run_shared, request),
+        move |response| ServerMsg::CtlResult {
+            req,
+            response: Box::new(response),
+        },
+        move |message| ServerMsg::CtlResult {
+            req,
+            response: Box::new(Response::Error(message.to_owned())),
+        },
+    );
 }
 
 fn answer(shared: &Arc<Shared>, request: Request) -> Response {
@@ -406,5 +555,208 @@ mod tests {
         let page = fit_page(vec![(ItemSeq(0), reply("a", 2 << 20))], 1 << 20);
         let shown = text(&page[0].1);
         assert!(shown.len() < 1 << 20 && shown.ends_with("bytes of this text not shown]"));
+    }
+
+    /// Saturating both ordinary fetch pools and the ordinary `ctl` pool must
+    /// never starve `Status`, `ShutdownEpoch` validation, or `Shutdown`.
+    #[test]
+    fn lifecycle_and_shutdown_progress_under_fetch_and_ctl_saturation() {
+        use std::io::BufReader;
+        use std::os::unix::net::UnixStream;
+        use std::sync::{Barrier, mpsc};
+
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_protocol::queue::Limits;
+        use chasm_protocol::wire;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = Channel::parse(&format!("test-ctl-sat-{}", std::process::id())).unwrap();
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let paths = ChannelPaths::new(channel, tmp.path(), uid);
+        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
+        let daemon = crate::Daemon::start(paths).unwrap();
+        let shared = daemon.shared().clone();
+
+        // Occupy every worker of `fetches` (6) and `ctl` (8) plus their queues.
+        let fetch_workers = 6;
+        let ctl_workers = 8;
+        let entered = Arc::new(Barrier::new(fetch_workers + ctl_workers + 1));
+        let release = Arc::new(Barrier::new(fetch_workers + ctl_workers + 1));
+        for _ in 0..fetch_workers {
+            let (e, r) = (entered.clone(), release.clone());
+            shared
+                .pools
+                .fetches
+                .try_submit(Box::new(move || {
+                    e.wait();
+                    r.wait();
+                }))
+                .unwrap();
+        }
+        for _ in 0..ctl_workers {
+            let (e, r) = (entered.clone(), release.clone());
+            shared
+                .pools
+                .ctl
+                .try_submit(Box::new(move || {
+                    e.wait();
+                    r.wait();
+                }))
+                .unwrap();
+        }
+        entered.wait();
+        // Fill the remaining `ctl` queue completely so ordinary `ctl` is full.
+        while shared.pools.ctl.try_submit(Box::new(|| {})).is_ok() {}
+
+        let (stream, peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut peer = BufReader::new(peer);
+        let conn = Arc::new(Conn::new(stream, Limits::default()));
+        let writer = conn.clone();
+        thread::spawn(move || writer.run_writer());
+        let (shutdown_tx, shutdown_rx) = mpsc::channel();
+
+        // 1. An ordinary `ctl` request rejects immediately with an explicit error.
+        spawn(
+            shared.clone(),
+            conn.clone(),
+            FetchId(1),
+            Request::ProjectRefresh,
+            shutdown_tx.clone(),
+        );
+        match wire::read::<ServerMsg>(&mut peer).unwrap() {
+            Some(ServerMsg::CtlResult {
+                req: FetchId(1),
+                response,
+            }) => match *response {
+                Response::Error(msg) => assert!(msg.contains("busy"), "{msg}"),
+                other => panic!("expected overload error, got {other:?}"),
+            },
+            other => panic!("expected CtlResult, got {other:?}"),
+        }
+
+        // 2. `Status` runs on `ctl_lifecycle` and succeeds despite saturation.
+        spawn(
+            shared.clone(),
+            conn.clone(),
+            FetchId(2),
+            Request::Status,
+            shutdown_tx.clone(),
+        );
+        match wire::read::<ServerMsg>(&mut peer).unwrap() {
+            Some(ServerMsg::CtlResult {
+                req: FetchId(2),
+                response,
+            }) => assert!(matches!(*response, Response::Status(_))),
+            other => panic!("expected Status response, got {other:?}"),
+        }
+
+        // 3. `StopRun` retains reserved headroom on `ctl_lifecycle` even if
+        //    `Status` probes fill `ctl_lifecycle` up to its reserve limit.
+        let life_workers = 4;
+        let life_entered = Arc::new(Barrier::new(life_workers + 1));
+        let life_release = Arc::new(Barrier::new(life_workers + 1));
+        for _ in 0..life_workers {
+            let (e, r) = (life_entered.clone(), life_release.clone());
+            shared
+                .pools
+                .ctl_lifecycle
+                .try_submit(Box::new(move || {
+                    e.wait();
+                    r.wait();
+                }))
+                .unwrap();
+        }
+        life_entered.wait();
+        while shared
+            .pools
+            .ctl_lifecycle
+            .try_submit_reserved(crate::pool::LIFECYCLE_STOP_RESERVE, Box::new(|| {}))
+            .is_ok()
+        {}
+        // Another `Status` is now rejected as busy, while `StopRun` is still
+        // admitted into the reserved headroom (verified once workers release).
+        spawn(
+            shared.clone(),
+            conn.clone(),
+            FetchId(3),
+            Request::Status,
+            shutdown_tx.clone(),
+        );
+        match wire::read::<ServerMsg>(&mut peer).unwrap() {
+            Some(ServerMsg::CtlResult {
+                req: FetchId(3),
+                response,
+            }) => match *response {
+                Response::Error(msg) => assert!(msg.contains("busy"), "{msg}"),
+                other => panic!("expected Status busy under reserve cap, got {other:?}"),
+            },
+            other => panic!("expected CtlResult, got {other:?}"),
+        }
+        spawn(
+            shared.clone(),
+            conn.clone(),
+            FetchId(4),
+            Request::StopRun {
+                session_id: "missing".into(),
+                run_id: "1".into(),
+            },
+            shutdown_tx.clone(),
+        );
+        life_release.wait();
+        match wire::read::<ServerMsg>(&mut peer).unwrap() {
+            Some(ServerMsg::CtlResult {
+                req: FetchId(4),
+                response,
+            }) => match *response {
+                Response::Error(msg) => {
+                    assert!(!msg.contains("busy"), "StopRun was starved: {msg}")
+                }
+                Response::StopRequested(_) => {}
+                other => panic!("unexpected StopRun response: {other:?}"),
+            },
+            other => panic!("expected StopRun result, got {other:?}"),
+        }
+
+        // 4. Mismatched `ShutdownEpoch` fails immediately without touching pools.
+        spawn(
+            shared.clone(),
+            conn.clone(),
+            FetchId(5),
+            Request::ShutdownEpoch {
+                epoch: shared.epoch + 99,
+            },
+            shutdown_tx.clone(),
+        );
+        match wire::read::<ServerMsg>(&mut peer).unwrap() {
+            Some(ServerMsg::CtlResult {
+                req: FetchId(5),
+                response,
+            }) => assert!(matches!(*response, Response::Error(_))),
+            other => panic!("expected epoch mismatch error, got {other:?}"),
+        }
+
+        // 5. Matching `ShutdownEpoch` bypasses all pools, replies
+        //    `ShuttingDown`, and signals shutdown.
+        spawn(
+            shared.clone(),
+            conn.clone(),
+            FetchId(6),
+            Request::ShutdownEpoch {
+                epoch: shared.epoch,
+            },
+            shutdown_tx,
+        );
+        match wire::read::<ServerMsg>(&mut peer).unwrap() {
+            Some(ServerMsg::CtlResult {
+                req: FetchId(6),
+                response,
+            }) => assert!(matches!(*response, Response::ShuttingDown)),
+            other => panic!("expected ShuttingDown, got {other:?}"),
+        }
+        shutdown_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        release.wait();
     }
 }
