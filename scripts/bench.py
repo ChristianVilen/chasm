@@ -307,17 +307,17 @@ class Script:
         w = lambda: rng.choice(WORDS)  # noqa: E731
         lines = [f"pub fn step_{i}(input: &{w().title()}) -> Result<Vec<{w().title()}>> {{"]
         for k in range(CODE_LINES - 2):
-            match k % 5:
-                case 0:
-                    lines.append(f"    // {self.words(4, 10)}")
-                case 1:
-                    lines.append(f"    let {w()}_{k} = {w()}::{w()}(&input.{w()}, {rng.randint(0, 999)})?;")
-                case 2:
-                    lines.append(f"    if {w()}_{k - 1}.len() > {rng.randint(1, 64)} {{ return Err(\"{w()}\".into()); }}")
-                case 3:
-                    lines.append(f"    out.push({w().title()} {{ {w()}: {w()}_{k - 2}.clone(), n: {k} }});")
-                case _:
-                    lines.append(f"    let _ = {w()}.iter().map(|x| x * {rng.randint(2, 9)}).sum::<u64>();")
+            rem = k % 5
+            if rem == 0:
+                lines.append(f"    // {self.words(4, 10)}")
+            elif rem == 1:
+                lines.append(f"    let {w()}_{k} = {w()}::{w()}(&input.{w()}, {rng.randint(0, 999)})?;")
+            elif rem == 2:
+                lines.append(f"    if {w()}_{k - 1}.len() > {rng.randint(1, 64)} {{ return Err(\"{w()}\".into()); }}")
+            elif rem == 3:
+                lines.append(f"    out.push({w().title()} {{ {w()}: {w()}_{k - 2}.clone(), n: {k} }});")
+            else:
+                lines.append(f"    let _ = {w()}.iter().map(|x| x * {rng.randint(2, 9)}).sum::<u64>();")
         lines.append("}")
         code = "\n".join(lines)
         self.assistant({"type": "text", "text": (

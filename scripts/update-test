@@ -112,68 +112,14 @@ case "$(uname -sm)" in
   *) die "releases are built for macOS arm64 and Linux x86-64 only" ;;
 esac
 uid="$(id -u)"
-# PIDs the test recorded: each chasmd, app, shim, child and the feed.
-pids=()
-
-# Fails unless $1 is a directory name mktemp gave this test.
-check_work() {
-  if $linux; then
-    [[ "$1" =~ ^/tmp/chasm-update\.[A-Za-z0-9]{6}$ ]]
-  else
-    [[ "$1" =~ ^/private/tmp/chasm-update\.[A-Za-z0-9]{6}$ ]]
-  fi
-}
-
-# PIDs of the test's processes still running: the recorded ones whose
-# command still names $work/, and any of this user's processes whose
-# command starts with $work/ (chasmd, apps, shims, fake-claude and
-# install's helpers run from there). Never this script or its parent.
-ours() {
-  local needle="$work/" pid cmd table
-  check_work "$work" || return 1
-  table="$(ps -x -U "$uid" -o pid=,command=)" || return 1
-  while read -r pid cmd; do
-    [[ "$pid" == "$$" || "$pid" == "$PPID" ]] && continue
-    if [[ "$cmd" == "$needle"* ]]; then
-      echo "$pid"
-    elif ((${#pids[@]})) && [[ " ${pids[*]} " == *" $pid "* && "$cmd" == *"$needle"* ]]; then
-      echo "$pid"
-    fi
-  done <<<"$table"
-  return 0
-}
-
+# shellcheck source=scripts/lib/test-procs.sh
+source "$root/scripts/lib/test-procs.sh"
 # Most processes a run has: per pass two chasmds, two apps, four shims and
 # their children, a WebKit helper; and the feed.
-max_ours=40
-
-select_ours() {
-  local list
-  list="$(ours)" || return 1
-  [[ -n "$list" ]] || return 0
-  if (($(wc -l <<<"$list") > max_ours)); then
-    echo "update-test: $(wc -l <<<"$list" | tr -d ' ') processes match; refusing to signal any" >&2
-    return 1
-  fi
-  echo "$list"
-}
-
-signal_ours() {
-  local pid list
-  list="$(select_ours)" || return 1
-  for pid in $list; do
-    kill "$1" "$pid" 2>/dev/null
-  done
-  return 0
-}
+test_procs_init update-test chasm-update 40
 
 if $dry_run; then
-  work="$(cd "$dry_run_dir" && pwd -P)"
-  check_work "$work" || die "not a /tmp/chasm-update.XXXXXX directory: $work"
-  selected="$(select_ours)" || exit 1
-  for pid in $selected; do
-    echo "would signal $pid: $(ps -o command= -p "$pid")"
-  done
+  dry_run_cleanup "$dry_run_dir"
   exit 0
 fi
 
@@ -202,12 +148,7 @@ cleanup() {
       tail -n 30 "$log" >&2
     done
   fi
-  local stopped=false
-  if signal_ours -TERM; then
-    sleep 1
-    signal_ours -KILL && sleep 0.3 && [[ -z "$(select_ours)" ]] && stopped=true
-  fi
-  if ! $stopped; then
+  if ! reap_ours 1 0.3; then
     echo "update-test: the test's processes may still run; keeping its state" >&2
     ((status != 0)) || status=1
     keep=true

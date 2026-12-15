@@ -143,7 +143,21 @@ soak *args:
 
 # Lint the shell scripts and hooks
 shellcheck:
-    shellcheck install.sh $(find scripts hooks -maxdepth 1 -type f -exec grep -lE '^#!/.*[ /](ba|da|k)?sh$' {} + | sort)
+    #!/usr/bin/env bash
+    set -euo pipefail
+    files=(install.sh)
+    shebang='^#!/.*[[:space:]/](ba|da|k)?sh([[:space:]]|$)'
+    while IFS= read -r -d '' f; do
+      if [[ "$f" == *.sh ]]; then
+        files+=("$f")
+      else
+        IFS= read -r first <"$f" || true
+        if [[ "$first" =~ $shebang ]]; then
+          files+=("$f")
+        fi
+      fi
+    done < <(find scripts hooks -name __pycache__ -prune -o -type f -print0 | LC_ALL=C sort -z)
+    shellcheck -x "${files[@]}"
 
 # Configure Git to use the repository hooks
 install-hooks:

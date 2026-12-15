@@ -32,6 +32,18 @@ command = ["scripts/test-chasm-file-picker"]
 name = "install-sh"
 command = ["scripts/test-install-sh"]
 
+[[check]]
+name = "agent-visible-guard"
+command = ["scripts/test-agent-visible-guard"]
+
+[[check]]
+name = "bench"
+command = ["python3", "-I", "scripts/test-bench"]
+
+[[check]]
+name = "test-procs"
+command = ["scripts/test-test-procs"]
+
 # Without --workspace, clippy and tests cover the default members only, so
 # they never build gpui. `just check-app` lints and tests the packages in
 # scripts/lib/gpui-packages.
@@ -97,7 +109,23 @@ command = ["scripts/with-gpui-packages", "scripts/clippy-darwin", "--message-for
 # The cheap read-only checks every gate runs first.
 [[group]]
 name = "readonly"
-checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "linux-install", "file-picker", "prepare-check", "local-check-route", "merge-gate", "cargo-machete"]
+checks = [
+  "no-gpui",
+  "text-roles",
+  "harness-dirs",
+  "bundle-files",
+  "linux-install",
+  "file-picker",
+  "install-sh",
+  "agent-visible-guard",
+  "bench",
+  "demo-agents",
+  "test-procs",
+  "prepare-check",
+  "local-check-route",
+  "merge-gate",
+  "cargo-machete",
+]
 
 # `just check` runs the read-only checks beside clippy and the tests. The
 # first check to fail stops the others (checkle 0.1.2 or later), so a gpui

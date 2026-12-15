@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Tests scripts/lib/test-procs.sh process-selection and teardown safety
+# invariants using stubbed ps/kill/sleep, plus dry_run_cleanup.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+lib="$here/lib/test-procs.sh"
+
+failures=0
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+die() {
+  echo "test-die: $*" >&2
+  exit 1
+}
+
+# shellcheck source=scripts/lib/test-procs.sh
+source "$lib"
+
+# --- test_procs_init validation ---
+if (test_procs_init only two) 2>/dev/null; then
+  fail "test_procs_init accepted 2 args"
+fi
+if (test_procs_init "" chasm-upgrade 20) 2>/dev/null; then
+  fail "test_procs_init accepted empty label"
+fi
+if (test_procs_init lbl "chasm.*" 20) 2>/dev/null; then
+  fail "test_procs_init accepted regex metacharacters in prefix"
+fi
+if (test_procs_init lbl chasm-upgrade 0) 2>/dev/null; then
+  fail "test_procs_init accepted max_ours=0"
+fi
+
+# --- check_work on Linux (/tmp) and macOS (/private/tmp) roots ---
+(
+  test_procs_init upgrade-test chasm-upgrade 20
+  test_procs_tmp_root=/tmp
+  check_work /tmp/chasm-upgrade.Ab12Cd
+  ! check_work /private/tmp/chasm-upgrade.Ab12Cd
+  ! check_work /tmp/chasm-upgrade.Ab12Cd/sub
+  ! check_work /tmp/chasm-update.Ab12Cd
+  ! check_work /tmp/chasm-upgrade.short
+  ! check_work /tmp/chasm-upgrade.Ab12Cd7
+  ! check_work /tmp/chasm-upgrade.Ab12_d
+
+  test_procs_tmp_root=/private/tmp
+  check_work /private/tmp/chasm-upgrade.Ab12Cd
+  ! check_work /tmp/chasm-upgrade.Ab12Cd
+  ! check_work /private/tmp/chasm-upgrade.Ab12Cd/nested
+) || fail "check_work path validation"
+
+# --- Inherited uid env var must be ignored ---
+got_uid="$(
+  export uid=999999
+  # shellcheck source=scripts/lib/test-procs.sh
+  source "$lib"
+  test_procs_init upgrade-test chasm-upgrade 20
+  echo "$test_procs_uid"
+)"
+[[ "$got_uid" == "$(id -u)" ]] || fail "inherited uid trusted: got $got_uid, expected $(id -u)"
+
+# --- Selection rules with stubbed ps ---
+got_pids="$(
+  test_procs_init upgrade-test chasm-upgrade 20
+  test_procs_tmp_root=/tmp
+  work=/tmp/chasm-upgrade.Ab12Cd
+  pids=(202 203)
+  ps() {
+    # Verify ps is called with our executing UID.
+    [[ "$3" == "$(id -u)" ]] || return 1
+    printf '%s\n' \
+      "$$ /tmp/chasm-upgrade.Ab12Cd/self" \
+      "$PPID /tmp/chasm-upgrade.Ab12Cd/parent" \
+      "101 /tmp/chasm-upgrade.Ab12Cd/bin/chasmd" \
+      "102 /usr/bin/cat /tmp/chasm-upgrade.Ab12Cd/log" \
+      "202 /bin/sh -c echo /tmp/chasm-upgrade.Ab12Cd/ticks" \
+      "203 /usr/bin/other-reused-pid"
+  }
+  select_ours
+)"
+[[ "$got_pids" == $'101\n202' ]] || fail "select_ours mismatch: got '$got_pids'"
+
+# --- max_ours refusal ---
+status=0
+err="$(
+  (
+    test_procs_init upgrade-test chasm-upgrade 1
+    test_procs_tmp_root=/tmp
+    work=/tmp/chasm-upgrade.Ab12Cd
+    ps() {
+      printf '%s\n' \
+        "101 /tmp/chasm-upgrade.Ab12Cd/bin/a" \
+        "102 /tmp/chasm-upgrade.Ab12Cd/bin/b"
+    }
+    select_ours
+  ) 2>&1
+)" || status=$?
+((status != 0)) || fail "select_ours did not refuse > max_ours"
+[[ "$err" == *"upgrade-test: 2 processes match; refusing to signal any"* ]] ||
+  fail "unexpected max_ours error: $err"
+
+# --- ps failure is fail-closed ---
+if (
+  test_procs_init upgrade-test chasm-upgrade 20
+  test_procs_tmp_root=/tmp
+  work=/tmp/chasm-upgrade.Ab12Cd
+  ps() { return 1; }
+  select_ours
+) 2>/dev/null; then
+  fail "select_ours succeeded when ps failed"
+fi
+
+# --- reap_ours: empty (no signals or sleeps) ---
+log="$(
+  test_procs_init upgrade-test chasm-upgrade 20
+  test_procs_tmp_root=/tmp
+  work=/tmp/chasm-upgrade.Ab12Cd
+  ps() { :; }
+  kill() { echo "kill $*"; }
+  sleep() { echo "sleep $*"; }
+  reap_ours 0.5 0.2
+)"
+[[ -z "$log" ]] || fail "reap_ours signaled/slept when empty: $log"
+
+# --- reap_ours: exits on TERM (no KILL, no kill_wait) ---
+tmp_dir="$(mktemp -d /tmp/chasm-upgrade.XXXXXX)"
+trap 'rm -rf "$tmp_dir"' EXIT
+
+log="$(
+  test_procs_init upgrade-test chasm-upgrade 20
+  test_procs_tmp_root=/tmp
+  work=/tmp/chasm-upgrade.Ab12Cd
+  state="$tmp_dir/term-state"
+  echo alive >"$state"
+  ps() { [[ "$(cat "$state")" == alive ]] && echo "101 /tmp/chasm-upgrade.Ab12Cd/bin/a" || true; }
+  kill() {
+    echo "kill $*"
+    [[ "$1" == -TERM ]] && echo dead >"$state"
+  }
+  sleep() { echo "sleep $*"; }
+  reap_ours 0.5 0.2
+)"
+[[ "$log" == $'kill -TERM 101\nsleep 0.5' ]] || fail "reap_ours TERM path unexpected: $log"
+
+# --- reap_ours: escalates to KILL and verifies dead ---
+log="$(
+  test_procs_init upgrade-test chasm-upgrade 20
+  test_procs_tmp_root=/tmp
+  work=/tmp/chasm-upgrade.Ab12Cd
+  state="$tmp_dir/kill-state"
+  echo alive >"$state"
+  ps() { [[ "$(cat "$state")" == alive ]] && echo "101 /tmp/chasm-upgrade.Ab12Cd/bin/a" || true; }
+  kill() {
+    echo "kill $*"
+    [[ "$1" == -KILL ]] && echo dead >"$state"
+  }
+  sleep() { echo "sleep $*"; }
+  reap_ours 1 0.3
+)"
+[[ "$log" == $'kill -TERM 101\nsleep 1\nkill -KILL 101\nsleep 0.3' ]] ||
+  fail "reap_ours KILL escalation unexpected: $log"
+
+# --- reap_ours: returns failure if process survives KILL ---
+if (
+  test_procs_init upgrade-test chasm-upgrade 20
+  test_procs_tmp_root=/tmp
+  work=/tmp/chasm-upgrade.Ab12Cd
+  ps() { echo "101 /tmp/chasm-upgrade.Ab12Cd/bin/a"; }
+  kill() { :; }
+  sleep() { :; }
+  reap_ours 0.1 0.1
+); then
+  fail "reap_ours succeeded when process survived KILL"
+fi
+
+# --- reap_ours: fails closed if ps fails during final verification ---
+if (
+  test_procs_init upgrade-test chasm-upgrade 20
+  test_procs_tmp_root=/tmp
+  work=/tmp/chasm-upgrade.Ab12Cd
+  calls="$tmp_dir/ps-calls"
+  echo 0 >"$calls"
+  ps() {
+    local n
+    n=$(($(cat "$calls") + 1))
+    echo "$n" >"$calls"
+    # Fail on final verification after KILL.
+    if ((n >= 5)); then return 1; fi
+    echo "101 /tmp/chasm-upgrade.Ab12Cd/bin/a"
+  }
+  kill() { :; }
+  sleep() { :; }
+  reap_ours 0.1 0.1
+); then
+  fail "reap_ours succeeded when final ps failed"
+fi
+
+# --- dry_run_cleanup: CDPATH immunity and rejection ---
+base="$(basename "$tmp_dir")"
+(cd /tmp && CDPATH=/tmp "$here/upgrade-test" --dry-run-cleanup "$base") >/dev/null ||
+  fail "dry_run_cleanup failed under CDPATH=/tmp"
+if "$here/upgrade-test" --dry-run-cleanup /tmp 2>/dev/null; then
+  fail "dry_run_cleanup accepted /tmp"
+fi
+if "$here/upgrade-test" --dry-run-cleanup "$tmp_dir/missing" 2>/dev/null; then
+  fail "dry_run_cleanup accepted nonexistent directory"
+fi
+
+if ((failures)); then
+  echo "test-procs: $failures failed" >&2
+  exit 1
+fi
+echo "test-procs: ok"

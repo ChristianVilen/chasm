@@ -28,7 +28,7 @@ exit for it as the compatibility policy says. Then it checks:
 Everything it starts and the channel's directories are removed on exit;
 --keep keeps the temporary directory (binaries, logs) for a look.
 --dry-run-cleanup DIR prints the processes cleanup would signal if DIR,
-a /private/tmp/chasm-upgrade.XXXXXX directory, were the test's, and exits.
+a chasm-upgrade.XXXXXX directory of /tmp, were the test's, and exits.
 The builds go to target/upgrade-test.
 USAGE
 }
@@ -65,70 +65,13 @@ while (($#)); do
 done
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-uid="$(id -u)"
-# PIDs the test recorded: each chasmd, shim and child once known.
-pids=()
-
-# Fails unless $1 is a directory name mktemp gave this test, the only
-# needle process selection accepts.
-check_work() {
-  [[ "$1" =~ ^/private/tmp/chasm-upgrade\.[A-Za-z0-9]{6}$ ]]
-}
-
-# PIDs of the test's processes still running: the recorded ones whose
-# command still names $work/, and any of this user's processes whose
-# executable lies under $work/ (chasmd, shims and fake-claude all run from
-# there), such as a shim started before its PID was recorded. Matching is
-# done here in bash; never this script or its parent.
-ours() {
-  local needle="$work/" pid cmd table
-  check_work "$work" || return 1
-  table="$(ps -x -U "$uid" -o pid=,command=)" || return 1
-  while read -r pid cmd; do
-    [[ "$pid" == "$$" || "$pid" == "$PPID" ]] && continue
-    if [[ "$cmd" == "$needle"* ]]; then
-      echo "$pid"
-    elif ((${#pids[@]})) && [[ " ${pids[*]} " == *" $pid "* && "$cmd" == *"$needle"* ]]; then
-      echo "$pid"
-    fi
-  done <<<"$table"
-  return 0
-}
-
+# shellcheck source=scripts/lib/test-procs.sh
+source "$root/scripts/lib/test-procs.sh"
 # Most processes a run has: two chasmds, three shims and their children.
-max_ours=20
-
-# Prints the test's processes, one PID per line; fails, printing none, if
-# ps fails or more than $max_ours match, which only a selection bug would
-# give.
-select_ours() {
-  local list
-  list="$(ours)" || return 1
-  [[ -n "$list" ]] || return 0
-  if (($(wc -l <<<"$list") > max_ours)); then
-    echo "upgrade-test: $(wc -l <<<"$list" | tr -d ' ') processes match; refusing to signal any" >&2
-    return 1
-  fi
-  echo "$list"
-}
-
-# Sends signal $1 to the test's processes.
-signal_ours() {
-  local pid list
-  list="$(select_ours)" || return 1
-  for pid in $list; do
-    kill "$1" "$pid" 2>/dev/null
-  done
-  return 0
-}
+test_procs_init upgrade-test chasm-upgrade 20
 
 if $dry_run; then
-  work="$(cd "$dry_run_dir" && pwd -P)"
-  check_work "$work" || die "not a /private/tmp/chasm-upgrade.XXXXXX directory: $work"
-  selected="$(select_ours)" || exit 1
-  for pid in $selected; do
-    echo "would signal $pid: $(ps -o command= -p "$pid")"
-  done
+  dry_run_cleanup "$dry_run_dir"
   exit 0
 fi
 
@@ -160,12 +103,7 @@ cleanup() {
     echo "--- chasmd.log (tail)" >&2
     tail -n 40 "$data_dir/chasmd.log" >&2
   fi
-  local stopped=false
-  if signal_ours -TERM; then
-    sleep 0.5
-    signal_ours -KILL && sleep 0.2 && [[ -z "$(select_ours)" ]] && stopped=true
-  fi
-  if ! $stopped; then
+  if ! reap_ours 0.5 0.2; then
     echo "upgrade-test: the test's processes may still run; keeping its state" >&2
     ((status != 0)) || status=1
     keep=true

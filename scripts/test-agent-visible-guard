@@ -16,12 +16,12 @@ expect() {
   local -a env=()
   while [[ $1 != -- ]]; do env+=("$1"); shift; done
   shift
-  out=$(env -i PATH="$PATH" HOME="$HOME" "${env[@]}" "$@" 2>&1) || status=$?
+  out=$(env -i PATH="$PATH" HOME="$HOME" ${env[@]+"${env[@]}"} "$@" 2>&1) || status=$?
   if [[ $want == refused && $status == 1 && $out == *CHASM_DEMO_VISIBLE=1* ]] ||
     [[ $want == allowed && $status == 0 ]]; then
     return 0
   fi
-  echo "FAIL: expected $want (${env[*]}) $*: status $status: $out" >&2
+  echo "FAIL: expected $want (${env[*]-}) $*: status $status: $out" >&2
   fail=1
 }
 
