@@ -9,7 +9,9 @@
 //! directory, and Esc closes it. Enter on a command typed in full sends
 //! the draft; Tab still chooses it. A mention of a file that exists, and a
 //! command the agent has, are drawn as pills, and Backspace after a
-//! mention deletes all of it.
+//! mention deletes all of it. Backspace at the start of the text picks
+//! the last attachment's chip, and again removes it; ← and → move the
+//! pick, Esc or typing ends it.
 //!
 //! Otherwise ↑ with the caret on the first row recalls earlier prompts
 //! ([`recall`]): the session's own, then its project's. ↓ on the last row
@@ -69,13 +71,20 @@ actions!(
         MenuChoose,
         MenuOpen,
         MenuClose,
-        StashDraft
+        StashDraft,
+        PickChip,
+        RemovePickedChip,
+        PickPreviousChip,
+        PickNextChip,
+        UnpickChip
     ]
 );
 
 pub(super) const CONTEXT: &str = "Composer";
 /// The composer's context while its completion menu shows.
 const MENU_CONTEXT: &str = "Composer Completion";
+/// The composer's context while one of its chips is picked.
+const CHIP_CONTEXT: &str = "Composer ChipPicked";
 /// The composer's context while its completion menu shows that nothing
 /// matches: keys other than Esc do what they would without it.
 const EMPTY_MENU_CONTEXT: &str = "Composer NoCompletion";
@@ -132,15 +141,25 @@ pub fn bind_fixed(cx: &mut App) {
         // Over the editor's, when the caret is on the edge row.
         KeyBinding::new("up", RecallBack, ctx),
         KeyBinding::new("down", RecallForward, ctx),
+        // Over the editor's, when the caret is at the start of the text.
+        KeyBinding::new("backspace", PickChip, ctx),
         KeyBinding::new("enter", Send, Some("AsyncAnswer > Editor")),
     ]);
     super::async_questions::bind(cx);
     super::approval::bind(cx);
 }
 
-/// Binds the completion menu's keys. After the composer's, so these win
-/// while the menu shows.
+/// Binds the completion menu's keys, and a picked chip's. After the
+/// composer's, so these win while the menu shows or a chip is picked.
 pub fn bind_menu(cx: &mut App) {
+    let picked = Some("ChipPicked > Editor");
+    cx.bind_keys([
+        KeyBinding::new("backspace", RemovePickedChip, picked),
+        KeyBinding::new("delete", RemovePickedChip, picked),
+        KeyBinding::new("left", PickPreviousChip, picked),
+        KeyBinding::new("right", PickNextChip, picked),
+        KeyBinding::new("escape", UnpickChip, picked),
+    ]);
     let menu = Some("Completion > Editor");
     cx.bind_keys([
         KeyBinding::new("up", MenuUp, menu),
@@ -334,6 +353,13 @@ impl ChatView {
                 }
                 _ => {}
             }
+            if matches!(
+                event,
+                EditorEvent::Edited | EditorEvent::SelectionChanged(_)
+            ) && this.picked_chip.take().is_some()
+            {
+                cx.notify();
+            }
             if *event == EditorEvent::Edited {
                 this.fresh_paste = false;
                 let text = editor.read(cx).text().to_owned();
@@ -376,6 +402,7 @@ impl ChatView {
         cx.on_blur(&handle, window, |this, _, cx| {
             let session = this.session;
             this.actions.update(cx, |a, cx| a.flush(session, cx));
+            this.picked_chip = None;
             // The composer's ring follows its focus.
             cx.notify();
         })
@@ -1034,6 +1061,61 @@ impl ChatView {
         }
     }
 
+    /// The picked chip's index, while it still shows.
+    pub(super) fn picked(&self, cx: &App) -> Option<usize> {
+        self.picked_chip
+            .filter(|ix| *ix < self.shown_attachments(cx).len())
+    }
+
+    /// Picks the last chip if the caret is at the start of the text, for
+    /// the next Backspace to remove. Whether it took the key.
+    fn pick_chip(&mut self, cx: &mut Context<Self>) -> bool {
+        let editor = self.editor.read(cx);
+        let at_start = editor.extra_selections().is_empty()
+            && editor.selected_range() == (0..0)
+            && !self.recall.showing(editor.text());
+        let count = self.shown_attachments(cx).len();
+        if self.mode != Mode::Active || !at_start || count == 0 {
+            return false;
+        }
+        self.picked_chip = Some(count - 1);
+        cx.notify();
+        true
+    }
+
+    /// Moves the pick to the chip before (`back`) or after it. Past the
+    /// last chip the pick ends, and keys go to the text again.
+    fn step_pick(&mut self, back: bool, cx: &mut Context<Self>) {
+        self.picked_chip = self.picked(cx).and_then(|ix| match back {
+            true => Some(ix.saturating_sub(1)),
+            false => (ix + 1 < self.shown_attachments(cx).len()).then_some(ix + 1),
+        });
+        cx.notify();
+    }
+
+    /// Removes the picked chip and picks the one before it, or the first
+    /// left. Removing one from the draft is an undo step that brings it
+    /// back.
+    fn remove_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.shown_attachments(cx);
+        let Some((ix, attachment)) = self.picked(cx).map(|ix| (ix, list[ix].clone())) else {
+            self.picked_chip = None;
+            return;
+        };
+        if self.answering.is_none() {
+            if self.draft_pasted.as_ref().map(|p| &p.blob) == attachment.blob() {
+                self.draft_pasted = None;
+            }
+            let mark = self.converted.len() as u64;
+            self.converted.insert(mark, (attachment.clone(), ix));
+            self.editor
+                .update(cx, |e, cx| e.paste_text_marked("", mark, window, cx));
+        }
+        self.detach(&attachment, cx);
+        self.picked_chip = (list.len() > 1).then(|| ix.saturating_sub(1));
+        cx.notify();
+    }
+
     /// Puts pasted text `attachment` of the draft into its text at the
     /// caret, in place of its chip, as one undo step that brings the chip
     /// back.
@@ -1153,6 +1235,7 @@ impl ChatView {
             .draft_pasted
             .as_ref()
             .filter(|p| list.iter().any(|a| a.blob() == Some(&p.blob)));
+        let picked = self.picked(cx);
         let mut chips: Vec<_> = list
             .iter()
             .enumerate()
@@ -1164,6 +1247,7 @@ impl ChatView {
                     ix,
                     a,
                     open.is_some_and(|p| a.blob() == Some(&p.blob)),
+                    picked == Some(ix),
                     move |cx| {
                         if let Some(blob) = &blob {
                             opener
@@ -1429,6 +1513,7 @@ impl ChatView {
             self.follow_up_caret = self.recall.abandon().is_none().then_some(caret);
         }
         self.answering = target;
+        self.picked_chip = None;
         self.close_menu(cx);
         self.draft_pasted = None;
         self.stash_open = false;
@@ -1849,6 +1934,7 @@ impl ChatView {
         );
 
         let context = match self.completing.showing() {
+            _ if self.picked(cx).is_some() => CHIP_CONTEXT,
             true if self.completing.entries.is_empty() => EMPTY_MENU_CONTEXT,
             true => MENU_CONTEXT,
             false => CONTEXT,
@@ -1878,6 +1964,24 @@ impl ChatView {
                     this.completing.dismissed = Some((t.kind, t.range.start));
                 }
                 this.close_menu(cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickChip, _, cx| {
+                if !this.pick_chip(cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RemovePickedChip, window, cx| {
+                this.remove_picked(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickPreviousChip, _, cx| {
+                this.step_pick(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickNextChip, _, cx| {
+                this.step_pick(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &UnpickChip, _, cx| {
+                this.picked_chip = None;
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Send, _, cx| {
                 this.submit_from_keyboard(SendMode::Queue, cx);

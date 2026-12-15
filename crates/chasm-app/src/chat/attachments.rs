@@ -812,14 +812,16 @@ fn sent_chip(id: ElementId, bytes: u64, lines: u32, open: bool) -> Stateful<Div>
         .child(opener(open))
 }
 
-/// A composer chip (`.chip`) for `a`, its × removing it. A pasted text's
-/// opens its contents on a click, `open` if they show, and its pencil
-/// puts it into the message as text.
+/// A composer chip (`.chip`) for `a`, its × removing it, ringed if
+/// `picked` for a key to remove. A pasted text's opens its contents on a
+/// click, `open` if they show, and its pencil puts it into the message as
+/// text.
 #[allow(clippy::too_many_arguments)]
 pub fn chip(
     id: usize,
     a: &Attachment,
     open: bool,
+    picked: bool,
     on_open: impl Fn(&mut App) + 'static,
     on_edit: impl Fn(&mut gpui::Window, &mut App) + 'static,
     on_remove: impl Fn(&mut App) + 'static,
@@ -874,6 +876,11 @@ pub fn chip(
         .bg(style::panel())
         .ty(style::ty::CAPTION)
         .text_color(style::text2())
+        .when(picked, |chip| {
+            chip.border_color(style::accent())
+                .bg(style::mix(style::accent(), 0.14, style::panel()))
+                .text_color(style::text())
+        })
         .child(lead)
         .child(
             div()

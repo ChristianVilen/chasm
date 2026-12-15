@@ -306,10 +306,13 @@ pub struct ChatView {
     /// The selection and the scroll of the composer's open pasted text.
     draft_pasted_selection: Entity<TextSelection>,
     draft_pasted_scroll: ScrollHandle,
-    /// The pasted texts Edit as text put into the draft, by the mark of
-    /// that edit in the composer's undo history, each with its chip's
-    /// index: undoing the edit brings the chip back. Marks count up from 0.
+    /// The chips taken from the draft by Edit as text or by a key, by the
+    /// mark of that step in the composer's undo history, each with its
+    /// index: undoing the step brings the chip back. Marks count up from 0.
     converted: HashMap<u64, (chasm_model::Attachment, usize)>,
+    /// The index of the composer's chip Backspace at the start of the
+    /// text selected, which the next Backspace removes.
+    picked_chip: Option<usize>,
     /// Whether the draft's last paste made a pasted text's chip and the
     /// text is unchanged since: the chips then say how to paste as text.
     fresh_paste: bool,
@@ -694,6 +697,7 @@ impl ChatView {
             draft_pasted_selection,
             draft_pasted_scroll,
             converted: HashMap::new(),
+            picked_chip: None,
             fresh_paste: false,
             latch: latch::Latch::default(),
             bounce: Rc::default(),
@@ -4657,6 +4661,81 @@ pub(crate) mod tests {
         assert_eq!(chips(&chat, cx), [pasted]);
     }
 
+    fn picked(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<usize> {
+        chat.read_with(cx, |chat, cx| chat.picked(cx))
+    }
+
+    /// Two pasted texts attached to the draft, `one` then `two`.
+    fn two_chips(
+        chat: &Entity<ChatView>,
+        cx: &mut VisualTestContext,
+    ) -> (tempfile::TempDir, [chasm_model::Attachment; 2]) {
+        let (home, paths) = store(cx);
+        let made = ["one", "two"]
+            .map(|t| attachments::import(&paths, attachments::Pending::Text(t.into())).unwrap());
+        chat.update(cx, |chat, cx| {
+            let session = chat.session;
+            chat.actions
+                .update(cx, |a, cx| a.set_attachments(session, made.to_vec(), cx));
+        });
+        (home, made)
+    }
+
+    #[gpui::test]
+    fn backspace_at_the_start_picks_a_chip_then_removes_it(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let (_home, [one, two]) = two_chips(&chat, cx);
+        cx.simulate_input("hi");
+        // Mid-text, Backspace deletes text and leaves the chips be.
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text(&chat, cx), "h");
+        assert_eq!(picked(&chat, cx), None);
+        cx.simulate_keystrokes("left backspace");
+        assert_eq!(picked(&chat, cx), Some(1));
+        assert_eq!(chips(&chat, cx), [one.clone(), two.clone()]);
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(chips(&chat, cx), std::slice::from_ref(&one));
+        assert_eq!(picked(&chat, cx), Some(0));
+        cx.simulate_keystrokes("backspace");
+        assert!(chips(&chat, cx).is_empty());
+        assert_eq!(picked(&chat, cx), None);
+        assert_eq!(text(&chat, cx), "h");
+        // Each removal is an undo step that brings its chip back.
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(chips(&chat, cx), std::slice::from_ref(&one));
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(chips(&chat, cx), [one.clone(), two.clone()]);
+        assert_eq!(text(&chat, cx), "h");
+        cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
+        assert_eq!(chips(&chat, cx), std::slice::from_ref(&one));
+    }
+
+    #[gpui::test]
+    fn arrows_move_the_chip_pick_and_escape_or_typing_ends_it(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let (_home, [one, two]) = two_chips(&chat, cx);
+        cx.simulate_keystrokes("backspace left");
+        assert_eq!(picked(&chat, cx), Some(0));
+        cx.simulate_keystrokes("left");
+        assert_eq!(picked(&chat, cx), Some(0));
+        cx.simulate_keystrokes("right");
+        assert_eq!(picked(&chat, cx), Some(1));
+        // Past the last chip, back to the text.
+        cx.simulate_keystrokes("right");
+        assert_eq!(picked(&chat, cx), None);
+        cx.simulate_keystrokes("backspace escape");
+        assert_eq!(picked(&chat, cx), None);
+        assert_eq!(chips(&chat, cx), [one.clone(), two.clone()]);
+        cx.simulate_keystrokes("backspace left");
+        cx.simulate_input("x");
+        assert_eq!(picked(&chat, cx), None);
+        assert_eq!(text(&chat, cx), "x");
+        // Delete removes a picked chip too.
+        cx.simulate_keystrokes("left backspace left delete");
+        assert_eq!(chips(&chat, cx), [two]);
+        assert_eq!(picked(&chat, cx), Some(0));
+    }
+
     #[gpui::test]
     fn a_long_paste_is_a_chip_unless_pasted_as_text(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, live(1, ""));
@@ -6075,6 +6154,29 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("enter");
         chat.read_with(cx, |chat, _| {
             assert_eq!(chat.answering, Some((ask_id(), 1)))
+        });
+    }
+
+    #[gpui::test]
+    fn backspace_removes_a_chip_of_the_own_answer(cx: &mut TestAppContext) {
+        let (chat, cx) = form_over(cx, "follow-up");
+        let (_home, paths) = store(cx);
+        let file =
+            attachments::import(&paths, attachments::Pending::Text("details".into())).unwrap();
+        chat.update(cx, |chat, cx| {
+            chat.own_mut(&ask_id(), 0).attachments.push(file);
+            cx.notify();
+        });
+        let own_chips = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| chat.forms[&ask_id()].own[0].attachments.len())
+        };
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(picked(&chat, cx), Some(0));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(own_chips(cx), 0);
+        assert_eq!(picked(&chat, cx), None);
+        chat.read_with(cx, |chat, _| {
+            assert_eq!(chat.answering, Some((ask_id(), 0)))
         });
     }
 
