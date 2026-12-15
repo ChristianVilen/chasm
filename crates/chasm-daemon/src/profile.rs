@@ -76,7 +76,8 @@ impl Profile {
                     configured: Some(p.clone()),
                 })
                 .ok_or_else(|| {
-                    "no profile in config.yaml can be used; `chasm config check` says why".to_owned()
+                    "no profile in config.yaml can be used; `chasm config check` says why"
+                        .to_owned()
                 }),
         }
     }
@@ -105,10 +106,10 @@ impl Profile {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
         if !is_default_claude_dir(&p.claude_dir, home.as_deref()) {
-            dir("CLAUDE_CONFIG_DIR", &p.claude_dir);
+            dir(Harness::CLAUDE_CONFIG_ENV, &p.claude_dir);
         }
-        dir("PI_CODING_AGENT_DIR", &p.pi_dir);
-        dir("CODEX_HOME", &p.codex_dir);
+        dir(Harness::PI_CONFIG_ENV, &p.pi_dir);
+        dir(Harness::CODEX_CONFIG_ENV, &p.codex_dir);
         if let Some(gh) = &p.gh_config_dir {
             dir("GH_CONFIG_DIR", gh);
         }
@@ -650,10 +651,10 @@ pub(crate) fn learn_hosts(hosts: &chasm_catalog::github::Hosts, config: &Config)
 /// What says where a harness keeps its files.
 const HARNESS_VARS: &[&str] = &[
     "HOME",
-    "CLAUDE_CONFIG_DIR",
-    "PI_CODING_AGENT_DIR",
+    Harness::CLAUDE_CONFIG_ENV,
+    Harness::PI_CONFIG_ENV,
     "PI_CODING_AGENT_SESSION_DIR",
-    "CODEX_HOME",
+    Harness::CODEX_CONFIG_ENV,
 ];
 
 /// Names, in the environment of every child of a configured profile, the
@@ -668,7 +669,7 @@ pub const PROFILE_ENV: &str = "CHASM_PROFILE";
 pub(crate) fn is_default_claude_dir(dir: &Path, home: Option<&Path>) -> bool {
     let Some(home) = home else { return false };
     let norm = |p: &Path| p.components().collect::<PathBuf>();
-    norm(dir) == norm(&home.join(".claude"))
+    norm(dir) == norm(&Harness::Claude.default_config_dir(home))
 }
 
 /// `path` with the home directory written `~`.

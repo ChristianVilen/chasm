@@ -2336,6 +2336,7 @@ dependencies = [
  "chasm-acp",
  "chasm-claude",
  "chasm-model",
+ "chasm-run",
  "libc",
  "serde_json",
  "tempfile",

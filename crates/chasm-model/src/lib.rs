@@ -62,6 +62,7 @@
 
 pub mod async_questions;
 mod attachment;
+mod backend;
 pub mod browser_note;
 pub mod config;
 pub mod diff;
@@ -83,6 +84,7 @@ mod time;
 mod title;
 
 pub use attachment::*;
+pub use backend::*;
 pub use diff::hunks;
 pub use event::*;
 pub use harness::*;

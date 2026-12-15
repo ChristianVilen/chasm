@@ -188,10 +188,7 @@ fn is_file_name(sid: &str) -> bool {
 
 /// Claude's configuration directory: `CLAUDE_CONFIG_DIR`, or `~/.claude`.
 pub(crate) fn config_dir(config: Option<&String>, home: Option<&String>) -> Option<PathBuf> {
-    match config {
-        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
-        _ => home.map(|home| Path::new(home).join(".claude")),
-    }
+    chasm_model::Harness::Claude.resolve_config_dir(config.map(String::as_str), home.map(Path::new))
 }
 
 /// How far into a run's output Claude's report of its configuration
@@ -216,7 +213,10 @@ pub(crate) fn run_config(
         .intent(session, run)?
         .map(|i| i.env)
         .unwrap_or_default();
-    Ok(config_dir(env.get("CLAUDE_CONFIG_DIR"), env.get("HOME")))
+    Ok(config_dir(
+        env.get(chasm_model::Harness::CLAUDE_CONFIG_ENV),
+        env.get("HOME"),
+    ))
 }
 
 /// The configuration directory Claude reported in the run's output: the

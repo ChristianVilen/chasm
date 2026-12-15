@@ -448,31 +448,11 @@ fn files_env(shared: &Shared, session: &str) -> Result<BTreeMap<String, String>,
 /// `PI_CODING_AGENT_SESSION_DIR`, or in one of the per-directory folders
 /// of the agent directory's `sessions`.
 pub(crate) fn session_file(env: &BTreeMap<String, String>, id: &str) -> Option<PathBuf> {
-    let suffix = format!("_{id}.jsonl");
-    let in_dir = |dir: &Path| -> Option<PathBuf> {
-        std::fs::read_dir(dir)
-            .ok()?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .find(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(&suffix))
-            })
-    };
-    if let Some(dir) = env
+    let session_dir = env
         .get("PI_CODING_AGENT_SESSION_DIR")
         .filter(|d| !d.is_empty())
-    {
-        return in_dir(Path::new(dir));
-    }
-    let sessions = crate::slash::disk::pi_agent_dir(env).join("sessions");
-    std::fs::read_dir(sessions)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .find_map(|dir| in_dir(&dir))
+        .map(Path::new);
+    chasm_history::pi_session_file(&crate::slash::disk::pi_agent_dir(env), session_dir, id)
 }
 
 /// How a run opens Pi's session `id`, forked `fork_at`, given the file Pi

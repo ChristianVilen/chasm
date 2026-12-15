@@ -785,52 +785,7 @@ fn input(content: &[PromptContent], env: &BTreeMap<String, String>) -> Vec<Value
 /// the newest day first, else `archived_sessions/`. Codex compresses older
 /// ones, adding `.zst`; the home Codex run in `env` has.
 pub(crate) fn rollout(env: &BTreeMap<String, String>, id: &str) -> Option<PathBuf> {
-    let home = crate::slash::disk::codex_home(env);
-    rollout_in(&home.join("sessions"), id).or_else(|| file_in(&home.join("archived_sessions"), id))
-}
-
-fn rollout_in(sessions: &Path, id: &str) -> Option<PathBuf> {
-    let dirs = |dir: &Path| -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        dirs.sort();
-        dirs.reverse();
-        dirs
-    };
-    for year in dirs(sessions) {
-        for month in dirs(&year) {
-            for day in dirs(&month) {
-                if let Some(found) = file_in(&day, id) {
-                    return Some(found);
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Thread `id`'s rollout directly in `dir`.
-fn file_in(dir: &Path, id: &str) -> Option<PathBuf> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .find(|p| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                let n = n.strip_suffix(".zst").unwrap_or(n);
-                n.starts_with("rollout-")
-                    && n.strip_suffix(".jsonl").is_some_and(|stem| {
-                        stem.strip_suffix(id)
-                            .is_some_and(|rest| rest.ends_with('-') || rest.ends_with('_'))
-                    })
-            })
-        })
+    chasm_history::codex_rollout(&crate::slash::disk::codex_home(env), id)
 }
 
 /// The thread names Codex keeps in its home's `session_index.jsonl`,
@@ -1482,27 +1437,32 @@ mod tests {
     #[test]
     fn a_thread_s_rollout_is_found_by_its_id_newest_day_first() {
         let dir = tempfile::tempdir().unwrap();
+        let env = BTreeMap::from([(
+            chasm_model::Harness::CODEX_CONFIG_ENV.to_owned(),
+            dir.path().display().to_string(),
+        )]);
         let day = |d: &str| {
             let p = dir.path().join(d);
             std::fs::create_dir_all(&p).unwrap();
             p
         };
-        let old = day("2026/11/30").join(format!("rollout-2026-11-30T01-00-00-{THREAD}.jsonl"));
-        std::fs::write(&old, "").unwrap();
-        assert_eq!(rollout_in(dir.path(), THREAD), Some(old));
-        let new = day("2026/12/07").join(format!("rollout-2026-12-07T01-00-00-{THREAD}.jsonl"));
-        std::fs::write(&new, "").unwrap();
-        assert_eq!(rollout_in(dir.path(), THREAD), Some(new));
-        assert_eq!(rollout_in(dir.path(), "01a24def-0000"), None);
-        let zst = day("2026/12/08").join(format!("rollout-2026-12-08T01-00-00-{THREAD}.jsonl.zst"));
-        std::fs::write(&zst, "").unwrap();
-        assert_eq!(rollout_in(dir.path(), THREAD), Some(zst));
-        let archived = day("archived").join(format!("rollout-2026-10-01T01-00-00_{THREAD}.jsonl"));
+        let archived =
+            day("archived_sessions").join(format!("rollout-2026-10-01T01-00-00_{THREAD}.jsonl"));
         std::fs::write(&archived, "").unwrap();
-        assert_eq!(
-            file_in(&dir.path().join("archived"), THREAD),
-            Some(archived)
-        );
+        assert_eq!(rollout(&env, THREAD), Some(archived));
+        let old =
+            day("sessions/2026/11/30").join(format!("rollout-2026-11-30T01-00-00-{THREAD}.jsonl"));
+        std::fs::write(&old, "").unwrap();
+        assert_eq!(rollout(&env, THREAD), Some(old));
+        let new =
+            day("sessions/2026/12/07").join(format!("rollout-2026-12-07T01-00-00-{THREAD}.jsonl"));
+        std::fs::write(&new, "").unwrap();
+        assert_eq!(rollout(&env, THREAD), Some(new));
+        assert_eq!(rollout(&env, "01a24def-0000"), None);
+        let zst = day("sessions/2026/12/08")
+            .join(format!("rollout-2026-12-08T01-00-00-{THREAD}.jsonl.zst"));
+        std::fs::write(&zst, "").unwrap();
+        assert_eq!(rollout(&env, THREAD), Some(zst));
     }
 
     fn line(id: &str, name: &str) -> String {

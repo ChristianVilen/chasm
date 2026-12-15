@@ -1,7 +1,7 @@
 //! Pi's tools as chasm renders them.
 
 use chasm_model::ToolKind;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// Pi's input keys, and the key chasm's tool renderers read for each.
 const INPUT_KEYS: &[(&str, &str)] = &[
@@ -33,35 +33,10 @@ pub fn tool_kind(name: &str) -> ToolKind {
 /// `path` that names a directory to search rather than a file, and a key
 /// already present wins over a renamed one.
 pub fn normalise_input(name: &str, raw: &Value) -> Value {
-    let Some(obj) = raw.as_object() else {
-        return raw.clone();
-    };
     if !matches!(name, "read" | "edit" | "write") {
         return raw.clone();
     }
-    rename(obj)
-}
-
-fn rename(obj: &Map<String, Value>) -> Value {
-    let mut input = Map::new();
-    for (key, value) in obj {
-        let renamed = INPUT_KEYS
-            .iter()
-            .find(|(from, _)| from == key)
-            .map_or(key.as_str(), |(_, to)| to);
-        if renamed != key && obj.contains_key(renamed) {
-            continue;
-        }
-        let value = match (key.as_str(), value) {
-            ("edits", Value::Array(edits)) => edits
-                .iter()
-                .map(|e| e.as_object().map_or_else(|| e.clone(), rename))
-                .collect(),
-            _ => value.clone(),
-        };
-        input.insert(renamed.to_owned(), value);
-    }
-    Value::Object(input)
+    chasm_model::rename_object_keys(raw, INPUT_KEYS, &["edits"])
 }
 
 #[cfg(test)]

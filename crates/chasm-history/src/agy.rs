@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::adapters::Metadata;
 
 /// The store under the user's home.
-pub const STORE: &str = ".gemini/antigravity-cli";
+pub const STORE: &str = chasm_model::Harness::Agy.default_config_subpath();
 
 /// Names a store to read instead of the user's, as for a demo.
 pub const STORE_ENV: &str = "CHASM_AGY_STORE";

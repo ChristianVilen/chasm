@@ -16,9 +16,7 @@ pub const MODELS: &str = "-models";
 
 /// `msg` as the line written for it.
 pub fn line(msg: &Value) -> Vec<u8> {
-    let mut line = msg.to_string().into_bytes();
-    line.push(b'\n');
-    line
+    chasm_model::ndjson_line(msg)
 }
 
 /// The first message of a connection, naming chasm. `experimentalApi`

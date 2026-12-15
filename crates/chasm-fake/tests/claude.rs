@@ -16,14 +16,72 @@ use chasm_model::PromptContent;
 use serde_json::{Value, json};
 
 mod support;
-use support::framing::{Closed, Malformed, read_records};
+use chasm_run::lines::{LineSplitter, Record as LineRecord};
 use support::{Init, control_request, control_success, permission_allow};
 
 const MAX_RECORD: usize = 1 << 20;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Closed {
+    Eof,
+    Error(String),
+    Oversized(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Malformed {
+    bytes: Vec<u8>,
+    error: String,
+}
+
 type Record = Result<Value, Malformed>;
+
+fn parse_record(raw: &[u8], on_record: &mut impl FnMut(Record)) {
+    let trimmed = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+    if trimmed.is_empty() {
+        return;
+    }
+    match serde_json::from_slice(trimmed) {
+        Ok(value) => on_record(Ok(value)),
+        Err(err) => on_record(Err(Malformed {
+            bytes: trimmed.to_vec(),
+            error: err.to_string(),
+        })),
+    }
+}
+
+fn read_records(mut stdout: impl Read, max: usize, mut on_record: impl FnMut(Record)) -> Closed {
+    let mut splitter = LineSplitter::with_max(0, max);
+    let mut buf = [0u8; 8192];
+    let mut oversized = false;
+    loop {
+        match stdout.read(&mut buf) {
+            Ok(0) => {
+                if let Some((_, rec)) = splitter.tail() {
+                    match rec {
+                        LineRecord::Line(bytes) => parse_record(bytes, &mut on_record),
+                        LineRecord::Oversized { .. } => return Closed::Oversized(max),
+                    }
+                }
+                return Closed::Eof;
+            }
+            Ok(n) => {
+                splitter.push(&buf[..n], |_, rec| match rec {
+                    LineRecord::Line(bytes) => parse_record(bytes, &mut on_record),
+                    LineRecord::Oversized { .. } => oversized = true,
+                });
+                if oversized {
+                    return Closed::Oversized(max);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Closed::Error(err.to_string()),
+        }
+    }
+}
 
 /// Counts reads that start partway through a UTF-8 character, that is,
 /// reads whose previous one ended inside it.

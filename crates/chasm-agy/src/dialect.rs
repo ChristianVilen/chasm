@@ -215,27 +215,7 @@ pub fn tool_input(name: &str, raw: &Value) -> Value {
 /// as they are, and a key already present wins over a renamed one. Each
 /// of `edit_file`'s `Edits` is renamed the same way.
 fn normalise_input(raw: &Value) -> Value {
-    let Some(obj) = raw.as_object() else {
-        return raw.clone();
-    };
-    let mut input = Map::new();
-    for (key, value) in obj {
-        let renamed = INPUT_KEYS
-            .iter()
-            .find(|(from, _)| from == key)
-            .map_or(key.as_str(), |(_, to)| to);
-        if renamed != key && obj.contains_key(renamed) {
-            continue;
-        }
-        let value = match (key.as_str(), value) {
-            ("Edits" | "ReplacementChunks", Value::Array(edits)) => {
-                edits.iter().map(normalise_input).collect()
-            }
-            _ => value.clone(),
-        };
-        input.insert(renamed.to_owned(), value);
-    }
-    Value::Object(input)
+    chasm_model::rename_object_keys(raw, INPUT_KEYS, &["Edits", "ReplacementChunks"])
 }
 
 #[cfg(test)]

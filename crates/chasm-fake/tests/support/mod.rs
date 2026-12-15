@@ -1,15 +1,11 @@
 //! Wire helpers only the scenario tests use: they speak to `fake-claude` as
 //! the daemon would, without the daemon's types.
 
-pub mod framing;
-
 use serde_json::{Value, json};
 
 /// `value` as one stdin line.
 fn line(value: Value) -> String {
-    let mut line = value.to_string();
-    line.push('\n');
-    line
+    String::from_utf8(chasm_model::ndjson_line(&value)).expect("valid UTF-8 JSON")
 }
 
 /// What a process reported at `initialize`. The response also holds

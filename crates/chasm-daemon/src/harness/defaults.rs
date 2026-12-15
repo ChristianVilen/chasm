@@ -27,14 +27,12 @@ impl Sources<'_> {
             .filter(|v| !v.is_empty())
     }
 
-    /// `var`'s directory, else `fallback` under the home.
-    fn dir(&self, var: &str, fallback: &[&str]) -> PathBuf {
-        match self.var(var) {
-            Some(dir) => PathBuf::from(dir),
-            None => fallback
-                .iter()
-                .fold(self.home.to_path_buf(), |p, c| p.join(c)),
-        }
+    /// `harness`'s configuration directory in `self.env`, else its default under `self.home`.
+    fn harness_dir(&self, harness: Harness) -> PathBuf {
+        let env_val = harness.config_env_var().and_then(|v| self.var(v));
+        harness
+            .resolve_config_dir(env_val, Some(self.home))
+            .unwrap_or_else(|| harness.default_config_dir(self.home))
     }
 }
 
@@ -79,9 +77,9 @@ pub(crate) fn of_session(
 /// unless it is the default `~/.claude`, for which the variable is unset.
 pub(crate) fn set_claude_config(env: &mut HashMap<String, String>, home: &Path, config: String) {
     if crate::profile::is_default_claude_dir(Path::new(&config), Some(home)) {
-        env.remove("CLAUDE_CONFIG_DIR");
+        env.remove(Harness::CLAUDE_CONFIG_ENV);
     } else {
-        env.insert("CLAUDE_CONFIG_DIR".to_owned(), config);
+        env.insert(Harness::CLAUDE_CONFIG_ENV.to_owned(), config);
     }
 }
 
@@ -147,7 +145,7 @@ fn last_str<'a>(layers: &'a [Value], path: &[&str]) -> Option<&'a str> {
 /// (`bypassPermissions`, `auto`): a repository's can't. Without a model
 /// named its default rests on the account, so it is unknown.
 fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
-    let config = src.dir("CLAUDE_CONFIG_DIR", &[".claude"]);
+    let config = src.harness_dir(Harness::Claude);
     let project = src.cwd.join(".claude");
     let user = read_json(&config.join("settings.json"));
     let projects: Vec<Value> = [
@@ -225,7 +223,7 @@ fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
 /// `CODEX_HOME`, else `~/.codex`. Without them its default is whatever
 /// its model catalog ranks first, unknown before it runs.
 fn codex(src: &Sources<'_>) -> StartDefaults {
-    let path = src.dir("CODEX_HOME", &[".codex"]).join("config.toml");
+    let path = src.harness_dir(Harness::Codex).join("config.toml");
     let config: Option<toml::Table> = read_settings(&path).and_then(|t| t.parse().ok());
     let key = |k: &str| {
         config
@@ -250,8 +248,7 @@ fn codex(src: &Sources<'_>) -> StartDefaults {
 /// back on `medium`.
 fn pi(src: &Sources<'_>) -> StartDefaults {
     let layers: Vec<Value> = [
-        src.dir("PI_CODING_AGENT_DIR", &[".pi", "agent"])
-            .join("settings.json"),
+        src.harness_dir(Harness::Pi).join("settings.json"),
         src.cwd.join(".pi").join("settings.json"),
     ]
     .iter()
@@ -287,11 +284,7 @@ fn pi(src: &Sources<'_>) -> StartDefaults {
 /// in one name such as "Gemini 4 Neon (Medium)": the model by its name,
 /// which its listed models find, and the level as the effort.
 fn agy(src: &Sources<'_>) -> StartDefaults {
-    let path = src
-        .home
-        .join(".gemini")
-        .join("antigravity-cli")
-        .join("settings.json");
+    let path = src.harness_dir(Harness::Agy).join("settings.json");
     let layers: Vec<Value> = read_json(&path).into_iter().collect();
     let (model, effort) = match last_str(&layers, &["model"]) {
         Some(name) => {

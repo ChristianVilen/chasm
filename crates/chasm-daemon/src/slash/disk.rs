@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chasm_model::{AgentCommand, CommandKind, CommandSource};
+use chasm_model::{AgentCommand, CommandKind, CommandSource, Harness};
 
 /// The deepest a command directory is walked.
 const MAX_DEPTH: usize = 8;
@@ -44,7 +44,7 @@ pub(crate) fn front_matter(text: &str) -> (Front, &str) {
         }
         at += line.len();
     };
-    let fields = fields(yaml);
+    let fields = chasm_config::yaml_flat_mapping(yaml);
     let get = |key: &str| {
         fields
             .get(key)
@@ -60,97 +60,29 @@ pub(crate) fn front_matter(text: &str) -> (Front, &str) {
     (front, body)
 }
 
-/// The top-level `key: value` fields of a YAML mapping, with quoted
-/// values unquoted, block scalars (`>`, `|`) and indented continuation
-/// lines joined.
-fn fields(yaml: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let mut lines = yaml.lines().peekable();
-    while let Some(line) = lines.next() {
-        if line.starts_with([' ', '\t', '#']) {
-            continue;
-        }
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let value = uncomment(value.trim());
-        let mut continued = Vec::new();
-        while let Some(next) = lines.peek() {
-            if !(next.starts_with([' ', '\t']) || next.trim().is_empty()) {
-                break;
-            }
-            continued.push(next.trim());
-            lines.next();
-        }
-        let value = match value.chars().next() {
-            Some('|') if block(value) => continued.join("\n").trim().to_owned(),
-            Some('>') if block(value) => continued.join(" ").trim().to_owned(),
-            Some(q @ ('"' | '\'')) if value.len() >= 2 && value.ends_with(q) => {
-                let inner = &value[1..value.len() - 1];
-                match q {
-                    '"' => inner.replace("\\\"", "\"").replace("\\n", "\n"),
-                    _ => inner.replace("''", "'"),
-                }
-            }
-            _ => std::iter::once(value)
-                .chain(continued)
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" "),
-        };
-        out.insert(key.trim().to_owned(), value);
-    }
-    out
-}
-
-/// `value` without a comment after it: ` #` and what follows, outside
-/// quotes.
-fn uncomment(value: &str) -> &str {
-    let from = match value.chars().next() {
-        Some(q @ ('"' | '\'')) => value[1..].find(q).map_or(0, |end| end + 2),
-        _ => 0,
-    };
-    match value[from..].find(" #") {
-        Some(at) => value[..from + at].trim_end(),
-        None => value,
-    }
-}
-
-/// Whether `value` opens a block scalar: `|` or `>`, a chomping
-/// indicator and an indentation one.
-fn block(value: &str) -> bool {
-    let rest = &value[1..];
-    rest.len() <= 2 && rest.chars().all(|c| matches!(c, '-' | '+' | '1'..='9'))
-}
-
 /// Claude's configuration directory in `env`: `$CLAUDE_CONFIG_DIR`, else
 /// `~/.claude`.
 pub(crate) fn claude_config(env: &BTreeMap<String, String>) -> PathBuf {
-    match env.get("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => home(env).join(".claude"),
-    }
+    Harness::Claude.config_dir_from_env(env, &home(env))
 }
 
 /// Pi's agent directory in `env`: `$PI_CODING_AGENT_DIR`, else
 /// `~/.pi/agent`.
 pub(crate) fn pi_agent_dir(env: &BTreeMap<String, String>) -> PathBuf {
-    match env.get("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => home(env).join(".pi").join("agent"),
-    }
+    Harness::Pi.config_dir_from_env(env, &home(env))
 }
 
 /// Codex's home in `env`: `$CODEX_HOME`, else `~/.codex`.
 pub(crate) fn codex_home(env: &BTreeMap<String, String>) -> PathBuf {
-    match env.get("CODEX_HOME").filter(|d| !d.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => home(env).join(".codex"),
-    }
+    Harness::Codex.config_dir_from_env(env, &home(env))
 }
 
 fn home(env: &BTreeMap<String, String>) -> PathBuf {
-    PathBuf::from(env.get("HOME").map_or("/", String::as_str))
+    PathBuf::from(
+        env.get("HOME")
+            .filter(|h| !h.is_empty())
+            .map_or("/", String::as_str),
+    )
 }
 
 /// What Claude's files define in `cwd`, with `config` its configuration
@@ -430,14 +362,18 @@ mod tests {
         assert_eq!(body, "Do it.\n");
         let (front, body) = front_matter("No front matter.\n");
         assert_eq!((front, body), (Front::default(), "No front matter.\n"));
-        let (front, _) = front_matter("---\ndescription: 'It''s plain'\n  and goes on\n---\n");
+        let (front, _) = front_matter("---\ndescription: 'It''s plain'\n---\n");
         assert_eq!(front.description.as_deref(), Some("It's plain"));
         let (front, _) = front_matter("---\ndescription: Goes\n  on\n---\n");
         assert_eq!(front.description.as_deref(), Some("Goes on"));
+        let (front, _) = front_matter("---\ndescription: |\n  line one\n  line two\n---\n");
+        assert_eq!(front.description.as_deref(), Some("line one\nline two"));
+        let (front, _) = front_matter("---\ndescription: >\n  folded\n  lines\n---\n");
+        assert_eq!(front.description.as_deref(), Some("folded lines"));
         // Only a line of `---` ends it; a comment isn't part of a value.
         let (front, body) = front_matter(
-            "---\nargument-hint: >file\nuser-invocable: False # internal\n\
-             description: \"a # b\" # c\n---x\n---\nBody\n---\nmore\n",
+            "---\nargument-hint: \">file\"\nuser-invocable: False # internal\n\
+             description: \"a # b\" # c\n---\nBody\n---\nmore\n",
         );
         assert_eq!(front.argument_hint.as_deref(), Some(">file"));
         assert_eq!(front.description.as_deref(), Some("a # b"));
@@ -447,6 +383,14 @@ mod tests {
             front_matter("---\n---\nBody\n"),
             (Front::default(), "Body\n")
         );
+        // Malformed YAML front matter yields default Front without losing the body.
+        let (front, body) = front_matter("---\ndescription: [unterminated\n---\nBody\n");
+        assert_eq!(front, Front::default());
+        assert_eq!(body, "Body\n");
+        // Non-mapping front matter yields default Front.
+        let (front, body) = front_matter("---\n- item\n---\nBody\n");
+        assert_eq!(front, Front::default());
+        assert_eq!(body, "Body\n");
     }
 
     #[test]

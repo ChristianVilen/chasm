@@ -49,8 +49,7 @@ pub struct AcpMapper<D> {
     window: Option<u64>,
     /// The context's size last reported.
     tokens: Option<u64>,
-    turns: u32,
-    turn: Option<TurnId>,
+    turns: chasm_model::TurnTracker,
     /// The turns of the prompts awaiting the agent's reply, oldest first.
     prompts: Vec<TurnId>,
     /// The turn of the latest prompt that steered nothing: its usage and
@@ -163,8 +162,7 @@ impl<D: Dialect> AcpMapper<D> {
             model_names: HashMap::new(),
             window: None,
             tokens: None,
-            turns: 0,
-            turn: None,
+            turns: chasm_model::TurnTracker::new(run),
             prompts: Vec::new(),
             chain: None,
             calls: HashMap::new(),
@@ -307,7 +305,7 @@ impl<D: Dialect> AcpMapper<D> {
     ) -> TurnId {
         self.flush_text(ItemStatus::Complete, out);
         let action = wire::prompt_action(params);
-        let steer = self.turn.is_some();
+        let steer = self.turns.is_active();
         let cause = if steer {
             TurnCause::Steer { action }
         } else {
@@ -382,7 +380,7 @@ impl<D: Dialect> AcpMapper<D> {
                 if self.chain.is_some_and(|c| turn >= c) {
                     self.add_usage(&r["usage"], out);
                 }
-                let current = self.turn == Some(turn);
+                let current = self.turns.current() == Some(turn);
                 let stop = r["stopReason"].as_str().unwrap_or_default();
                 // The turn's last text can say it failed.
                 if current && stop != "cancelled" {
@@ -516,7 +514,7 @@ impl<D: Dialect> AcpMapper<D> {
         out.push(CanonicalEvent::Handshake {
             stage: Handshake::Failed {},
         });
-        let turn = match self.turn {
+        let turn = match self.turns.current() {
             Some(turn) => turn,
             None => self.start_turn(TurnCause::Resume {}, out),
         };
@@ -675,7 +673,7 @@ impl<D: Dialect> AcpMapper<D> {
                 if !tokens_changed && !window_changed {
                     return true;
                 }
-                if self.turn.is_some() && tokens_changed && tokens != Some(0) {
+                if self.turns.is_active() && tokens_changed && tokens != Some(0) {
                     out.push(CanonicalEvent::WorkObserved {});
                 }
                 self.tokens = tokens.or(self.tokens);
@@ -751,7 +749,7 @@ impl<D: Dialect> AcpMapper<D> {
                 reasoning,
                 text: String::new(),
                 at_ms: at.at_ms(),
-                turn: self.turn,
+                turn: self.turns.current(),
             });
         }
         let open = self.text.as_mut().expect("opened above");
@@ -814,13 +812,13 @@ impl<D: Dialect> AcpMapper<D> {
                     scope: ScopeId::Main {},
                     parent: None,
                 });
-                out.push(tool_item(&id, body.clone(), self.turn, at));
+                out.push(tool_item(&id, body.clone(), self.turns.current(), at));
                 self.tools.insert(
                     call_id.to_owned(),
                     Tool {
                         call: update.clone(),
                         body,
-                        turn: self.turn,
+                        turn: self.turns.current(),
                         done: false,
                         cancelled: false,
                     },
@@ -961,7 +959,7 @@ impl<D: Dialect> AcpMapper<D> {
     /// Starts a turn for output that arrives with none running: the agent
     /// went on by itself.
     fn ensure_turn(&mut self, out: &mut Vec<CanonicalEvent>) {
-        if self.turn.is_none() {
+        if !self.turns.is_active() {
             self.start_turn(TurnCause::Resume {}, out);
         }
     }
@@ -970,21 +968,14 @@ impl<D: Dialect> AcpMapper<D> {
         if !matches!(cause, TurnCause::Steer { .. }) {
             self.failure = None;
         }
-        self.turns += 1;
-        let turn = TurnId {
-            run: self.run.seq,
-            n: self.turns,
-        };
-        self.turn = Some(turn);
-        out.push(CanonicalEvent::TurnStarted { turn, cause });
-        turn
+        self.turns.start(cause, out)
     }
 
     /// Ends `turn`. A turn a later prompt steered ends on its own: its
     /// prompt is answered, and the steered turn goes on, unless no prompt
     /// is left to end it.
     fn end_turn(&mut self, turn: TurnId, outcome: TurnOutcome, out: &mut Vec<CanonicalEvent>) {
-        if let Some(current) = self.turn.filter(|t| *t != turn) {
+        if let Some(current) = self.turns.current().filter(|t| *t != turn) {
             out.push(CanonicalEvent::TurnEnded {
                 turn,
                 outcome: outcome.clone(),
@@ -1001,7 +992,7 @@ impl<D: Dialect> AcpMapper<D> {
             _ => ItemStatus::Complete,
         };
         self.flush_text(status, out);
-        self.turn = None;
+        self.turns.clear();
         self.failure = None;
         out.push(CanonicalEvent::TurnEnded { turn, outcome });
         if self.prompts.is_empty() {

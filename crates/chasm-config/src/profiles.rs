@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use chasm_model::Harness;
+
 use crate::yaml::{Entry, Kind, Node};
 use crate::{Diagnostic, Merge, boolean, expand_home, scalar};
 
@@ -21,9 +23,9 @@ const COLORS: [&str; 6] = [
 
 /// The variables a profile has keys for, which its `env` can't set.
 const DIR_VARS: [(&str, &str); 4] = [
-    ("CLAUDE_CONFIG_DIR", "claude_dir"),
-    ("PI_CODING_AGENT_DIR", "pi_dir"),
-    ("CODEX_HOME", "codex_dir"),
+    (Harness::CLAUDE_CONFIG_ENV, "claude_dir"),
+    (Harness::PI_CONFIG_ENV, "pi_dir"),
+    (Harness::CODEX_CONFIG_ENV, "codex_dir"),
     ("GH_CONFIG_DIR", "gh_config_dir"),
 ];
 
@@ -94,9 +96,9 @@ impl Profile {
             label: label.into_iter().collect(),
             color: COLORS[0].to_owned(),
             roots: Vec::new(),
-            claude_dir: home.join(".claude"),
-            pi_dir: home.join(".pi").join("agent"),
-            codex_dir: home.join(".codex"),
+            claude_dir: Harness::Claude.default_config_dir(home),
+            pi_dir: Harness::Pi.default_config_dir(home),
+            codex_dir: Harness::Codex.default_config_dir(home),
             gh_config_dir: None,
             env: BTreeMap::new(),
             codex: true,

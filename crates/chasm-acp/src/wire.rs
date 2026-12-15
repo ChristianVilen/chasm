@@ -164,9 +164,7 @@ impl Message {
 
     /// The message as one NDJSON line, with its `\n`.
     pub fn to_line(&self) -> Vec<u8> {
-        let mut line = self.to_value().to_string().into_bytes();
-        line.push(b'\n');
-        line
+        chasm_model::ndjson_line(&self.to_value())
     }
 }
 

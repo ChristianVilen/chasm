@@ -14,9 +14,7 @@ const STEER: &str = "steer";
 
 /// `msg` as the line written for it.
 pub fn line(msg: &Value) -> Vec<u8> {
-    let mut line = msg.to_string().into_bytes();
-    line.push(b'\n');
-    line
+    chasm_model::ndjson_line(msg)
 }
 
 /// A prompt of `text` and `images` (`(media type, base64 data)`), for

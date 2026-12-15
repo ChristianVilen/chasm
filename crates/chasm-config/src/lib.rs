@@ -37,6 +37,7 @@ mod fonts;
 mod hidden;
 pub use chasm_model::config::keys;
 pub use chasm_model::config::popups;
+pub use yaml::flat_mapping as yaml_flat_mapping;
 mod profiles;
 mod sections;
 mod show;

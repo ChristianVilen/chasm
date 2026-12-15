@@ -1,6 +1,9 @@
 //! Which coding agent a session runs, and the trait its run decoder
 //! implements.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{CanonicalEvent, RunOutcome};
@@ -17,6 +20,64 @@ pub enum Harness {
 
 impl Harness {
     pub const ALL: [Harness; 4] = [Self::Claude, Self::Pi, Self::Agy, Self::Codex];
+
+    /// Environment variable overriding Claude's configuration directory.
+    pub const CLAUDE_CONFIG_ENV: &'static str = "CLAUDE_CONFIG_DIR";
+    /// Environment variable overriding Pi's agent directory.
+    pub const PI_CONFIG_ENV: &'static str = "PI_CODING_AGENT_DIR";
+    /// Environment variable overriding Codex's home directory.
+    pub const CODEX_CONFIG_ENV: &'static str = "CODEX_HOME";
+
+    /// The environment variable that overrides this harness's configuration
+    /// directory, if it has one.
+    ///
+    /// Antigravity intentionally returns `None`: `CHASM_AGY_STORE` is a
+    /// transcript-store override (for history/demos) and must not redirect
+    /// configuration or OAuth credential lookup.
+    pub const fn config_env_var(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some(Self::CLAUDE_CONFIG_ENV),
+            Self::Pi => Some(Self::PI_CONFIG_ENV),
+            Self::Codex => Some(Self::CODEX_CONFIG_ENV),
+            Self::Agy => None,
+        }
+    }
+
+    /// The default configuration directory subpath under `$HOME`.
+    pub const fn default_config_subpath(self) -> &'static str {
+        match self {
+            Self::Claude => ".claude",
+            Self::Pi => ".pi/agent",
+            Self::Codex => ".codex",
+            Self::Agy => ".gemini/antigravity-cli",
+        }
+    }
+
+    /// The default configuration directory under `home`.
+    pub fn default_config_dir(self, home: &Path) -> PathBuf {
+        home.join(self.default_config_subpath())
+    }
+
+    /// Resolves this harness's configuration directory from an optional
+    /// environment override and an optional home directory. Empty overrides
+    /// are treated as unset.
+    pub fn resolve_config_dir(self, env_val: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+        if let Some(dir) = env_val.filter(|d| !d.is_empty()) {
+            return Some(PathBuf::from(dir));
+        }
+        home.map(|h| self.default_config_dir(h))
+    }
+
+    /// Resolves this harness's configuration directory from a process/child
+    /// environment map, falling back to `default_config_dir(home)`.
+    pub fn config_dir_from_env(self, env: &BTreeMap<String, String>, home: &Path) -> PathBuf {
+        let env_val = self
+            .config_env_var()
+            .and_then(|var| env.get(var))
+            .map(String::as_str);
+        self.resolve_config_dir(env_val, Some(home))
+            .unwrap_or_else(|| self.default_config_dir(home))
+    }
 
     /// The name stored in databases and taken on the command line.
     pub fn as_str(self) -> &'static str {
@@ -392,5 +453,59 @@ mod tests {
                 "{harness:?} {prompt}"
             );
         }
+    }
+
+    #[test]
+    fn config_dir_resolution_and_env_precedence() {
+        let home = Path::new("/Users/alice");
+        assert_eq!(
+            Harness::Claude.default_config_dir(home),
+            PathBuf::from("/Users/alice/.claude")
+        );
+        assert_eq!(
+            Harness::Pi.default_config_dir(home),
+            PathBuf::from("/Users/alice/.pi/agent")
+        );
+        assert_eq!(
+            Harness::Codex.default_config_dir(home),
+            PathBuf::from("/Users/alice/.codex")
+        );
+        assert_eq!(
+            Harness::Agy.default_config_dir(home),
+            PathBuf::from("/Users/alice/.gemini/antigravity-cli")
+        );
+
+        let mut env = BTreeMap::from([
+            ("CLAUDE_CONFIG_DIR".to_owned(), "/custom/claude".to_owned()),
+            ("PI_CODING_AGENT_DIR".to_owned(), "".to_owned()),
+            ("CODEX_HOME".to_owned(), "/custom/codex".to_owned()),
+            ("CHASM_AGY_STORE".to_owned(), "/custom/agy-store".to_owned()),
+        ]);
+        assert_eq!(
+            Harness::Claude.config_dir_from_env(&env, home),
+            PathBuf::from("/custom/claude")
+        );
+        // Empty env var falls back to default under home.
+        assert_eq!(
+            Harness::Pi.config_dir_from_env(&env, home),
+            PathBuf::from("/Users/alice/.pi/agent")
+        );
+        assert_eq!(
+            Harness::Codex.config_dir_from_env(&env, home),
+            PathBuf::from("/custom/codex")
+        );
+        // CHASM_AGY_STORE is a transcript-store override, never a config/credential dir.
+        assert_eq!(Harness::Agy.config_env_var(), None);
+        assert_eq!(
+            Harness::Agy.config_dir_from_env(&env, home),
+            PathBuf::from("/Users/alice/.gemini/antigravity-cli")
+        );
+
+        env.remove("CLAUDE_CONFIG_DIR");
+        assert_eq!(Harness::Claude.resolve_config_dir(None, None), None);
+        assert_eq!(
+            Harness::Claude.resolve_config_dir(Some("/override"), None),
+            Some(PathBuf::from("/override"))
+        );
     }
 }

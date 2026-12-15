@@ -1,7 +1,7 @@
 //! A YAML document read into a tree of nodes that remember their lines, so
 //! a problem with a value can name the line it is on.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use saphyr_parser::{Event, Parser, ScalarStyle, ScanError, Span};
 
@@ -61,6 +61,32 @@ impl From<ScanError> for SyntaxError {
             message: e.info().to_owned(),
         }
     }
+}
+
+/// Parses a YAML mapping's top-level scalar fields into a `BTreeMap<String, String>`.
+/// Non-scalar values, null scalars, non-mapping documents, and malformed YAML
+/// return an empty map (or skip non-scalar entries).
+pub fn flat_mapping(text: &str) -> BTreeMap<String, String> {
+    let Ok((
+        Some(Node {
+            kind: Kind::Map(entries),
+            ..
+        }),
+        _,
+    )) = parse(text)
+    else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for entry in entries {
+        if entry.value.is_null() {
+            continue;
+        }
+        if let Kind::Scalar { text, .. } = entry.value.kind {
+            out.insert(entry.key, text);
+        }
+    }
+    out
 }
 
 /// The first document of `text`, `None` if it has none. Later documents

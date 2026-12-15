@@ -141,7 +141,8 @@ fn env_dir(var: &str) -> Option<PathBuf> {
 /// Claude's configuration directory in this process's environment:
 /// `CLAUDE_CONFIG_DIR`, else `~/.claude`.
 pub fn claude_root() -> Option<PathBuf> {
-    env_dir("CLAUDE_CONFIG_DIR").or_else(|| Some(home()?.join(".claude")))
+    env_dir(Harness::CLAUDE_CONFIG_ENV)
+        .or_else(|| Some(Harness::Claude.default_config_dir(&home()?)))
 }
 
 /// The directories Claude, Pi and Codex keep their transcripts in under
@@ -152,20 +153,99 @@ pub fn env_stores() -> Vec<Store> {
         return Vec::new();
     };
     let profile = chasm_config::IMPLICIT_PROFILE;
-    [
-        (Harness::Claude, claude_root()),
-        (
-            Harness::Pi,
-            Some(env_dir("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi/agent"))),
-        ),
-        (
-            Harness::Codex,
-            Some(env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"))),
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(harness, root)| Some(Store::new(harness, root?, profile)))
-    .collect()
+    [Harness::Claude, Harness::Pi, Harness::Codex]
+        .into_iter()
+        .map(|harness| {
+            let root = harness
+                .config_env_var()
+                .and_then(env_dir)
+                .unwrap_or_else(|| harness.default_config_dir(&home));
+            Store::new(harness, root, profile)
+        })
+        .collect()
+}
+
+/// The rollout Codex keeps thread `id` in under `root`:
+/// `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl` (newest day first),
+/// else `archived_sessions/`. Compressed `.zst` rollouts are matched too.
+pub fn codex_rollout(root: &Path, id: &str) -> Option<PathBuf> {
+    codex_rollout_in(&root.join("sessions"), id)
+        .or_else(|| codex_file_in(&root.join("archived_sessions"), id))
+}
+
+fn codex_rollout_in(sessions: &Path, id: &str) -> Option<PathBuf> {
+    let dirs = |dir: &Path| -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        dirs.reverse();
+        dirs
+    };
+    for year in dirs(sessions) {
+        for month in dirs(&year) {
+            for day in dirs(&month) {
+                if let Some(found) = codex_file_in(&day, id) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn codex_file_in(dir: &Path, id: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                let n = n.strip_suffix(".zst").unwrap_or(n);
+                n.starts_with("rollout-")
+                    && n.strip_suffix(".jsonl").is_some_and(|stem| {
+                        stem.strip_suffix(id)
+                            .is_some_and(|rest| rest.ends_with('-') || rest.ends_with('_'))
+                    })
+            })
+        })
+}
+
+/// The file Pi keeps session `id` in: `<time>_<id>.jsonl` in
+/// `session_dir_override` (e.g. `PI_CODING_AGENT_SESSION_DIR`) if set, or in
+/// one of the per-directory folders under `root/sessions`.
+pub fn pi_session_file(
+    root: &Path,
+    session_dir_override: Option<&Path>,
+    id: &str,
+) -> Option<PathBuf> {
+    let suffix = format!("_{id}.jsonl");
+    let in_dir = |dir: &Path| -> Option<PathBuf> {
+        std::fs::read_dir(dir)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(&suffix))
+            })
+    };
+    if let Some(dir) = session_dir_override {
+        return in_dir(dir);
+    }
+    let sessions = root.join("sessions");
+    std::fs::read_dir(sessions)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .find_map(|dir| in_dir(&dir))
 }
 
 /// Every harness's adapter, its files found under the user's home or the
@@ -968,7 +1048,8 @@ impl Adapter for Agy {
         let text = if step.is_user_input() {
             // The blocks of a prompt come as one text, the lines naming
             // its attachments' files first.
-            (step.user_request()).map(|t| (Role::User, chasm_model::without_leading_source_lines(t)))
+            (step.user_request())
+                .map(|t| (Role::User, chasm_model::without_leading_source_lines(t)))
         } else if step.is_model_call() {
             step.content.as_deref().map(|t| (Role::Assistant, t))
         } else {

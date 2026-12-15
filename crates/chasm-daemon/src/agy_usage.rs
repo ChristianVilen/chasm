@@ -57,8 +57,19 @@ const USAGE_ARGS: &[&str] = &[
     "20s",
 ];
 
-/// Relative path to agy's file-store OAuth token under `$HOME`.
-const TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
+/// File name of agy's file-store OAuth token inside its config directory.
+const TOKEN_FILE_NAME: &str = "antigravity-oauth-token";
+
+/// Path to agy's file-store OAuth token under `home`.
+///
+/// Intentionally uses `Harness::Agy.default_config_dir(home)` and ignores
+/// `CHASM_AGY_STORE` so a transcript-store override never redirects OAuth
+/// credential lookup to an unrelated account.
+fn oauth_token_path(home: &std::path::Path) -> PathBuf {
+    chasm_model::Harness::Agy
+        .default_config_dir(home)
+        .join(TOKEN_FILE_NAME)
+}
 
 /// Environment keys under which agy uses its file credential store instead of
 /// the OS keyring.
@@ -376,7 +387,7 @@ fn credential_presence(env: &BTreeMap<String, String>) -> CredentialPresence {
         return CredentialPresence::Absent;
     };
     let token_file = || {
-        if home.join(TOKEN_FILE).is_file() {
+        if oauth_token_path(&home).is_file() {
             CredentialPresence::Present
         } else {
             CredentialPresence::Absent
@@ -730,7 +741,7 @@ mod tests {
     }
 
     fn write_token(home: &Path) {
-        let token = home.join(TOKEN_FILE);
+        let token = oauth_token_path(home);
         std::fs::create_dir_all(token.parent().unwrap()).unwrap();
         std::fs::write(&token, "{}").unwrap();
     }
@@ -940,5 +951,26 @@ mod tests {
 
         drop(poll_tx);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn oauth_token_path_ignores_transcript_store_override() {
+        let home = std::path::Path::new("/Users/alice");
+        assert_eq!(
+            oauth_token_path(home),
+            PathBuf::from("/Users/alice/.gemini/antigravity-cli/antigravity-oauth-token")
+        );
+        // Even when CHASM_AGY_STORE is present in a child env, Harness::Agy
+        // config resolution never redirects credential/config paths to it.
+        let env = BTreeMap::from([(
+            chasm_history::agy::STORE_ENV.to_owned(),
+            "/tmp/demo-agy-store".to_owned(),
+        )]);
+        assert_eq!(
+            chasm_model::Harness::Agy
+                .config_dir_from_env(&env, home)
+                .join(TOKEN_FILE_NAME),
+            oauth_token_path(home)
+        );
     }
 }

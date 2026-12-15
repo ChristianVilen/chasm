@@ -44,4 +44,5 @@ libc.workspace = true
 [dev-dependencies]
 chasm-acp = { path = "../chasm-acp" }
 chasm-claude = { path = "../chasm-claude" }
+chasm-run = { path = "../chasm-run" }
 tempfile.workspace = true
