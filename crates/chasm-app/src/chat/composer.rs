@@ -1596,12 +1596,13 @@ impl ChatView {
     }
 
     /// Takes the transcript to its end, however far up it was read, and
-    /// follows it from there, so what the user just sent is in view.
-    /// Following, the list lands on the sent row once it is laid out, not
-    /// on the end as it was before the row went in.
-    fn follow_sent(&mut self, cx: &mut Context<Self>) {
+    /// follows it from there, so what the user just sent is in view. Once
+    /// the sent row arrives it is held near the top of the view while the
+    /// reply fills the room below it ([`super::follow`]).
+    pub(super) fn follow_sent(&mut self, cx: &mut Context<Self>) {
         self.cancel_jump();
         self.list.set_follow_mode(FollowMode::Tail);
+        self.await_sent();
         cx.notify();
     }
 

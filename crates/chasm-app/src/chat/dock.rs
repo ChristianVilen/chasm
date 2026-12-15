@@ -291,65 +291,6 @@ impl ChatView {
         ))
     }
 
-    /// Over the transcript's foot while the user reads above an open
-    /// question the transcript draws: it says one waits and goes to it.
-    pub(super) fn asked_below(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if self.list.is_following_tail() {
-            return None;
-        }
-        let (ix, _) = self.asked_rows(cx).pop()?;
-        // Unmeasured rows lie past what the list laid out, below it.
-        if self.list.item_is_below_viewport(ix) == Some(false) {
-            return None;
-        }
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(style::space::S12)
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id("question-waiting")
-                        .debug_selector(|| "question-waiting".into())
-                        .occlude()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(style::space::S6)
-                        .h(style::height::H26)
-                        .pl(style::space::S8)
-                        .pr(style::space::S10)
-                        .rounded(style::radius::R6)
-                        .bg(style::panel2())
-                        .border_1()
-                        .border_color(style::mix(style::ask(), 0.34, style::edge()))
-                        .shadow(vec![chasm_ui::shadow(
-                            gpui::black().opacity(0.45),
-                            6.,
-                            18.,
-                            0.,
-                        )])
-                        .ty(style::ty::LABEL)
-                        .text_color(style::text())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(style::hover()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.list.set_follow_mode(gpui::FollowMode::Tail);
-                            cx.notify();
-                        }))
-                        .children(crate::dev_control::maybe_target(|| "question-waiting"))
-                        .child(icon(Icon::StatusAsk, style::icon::I12).text_color(style::ask()))
-                        .child("Question waiting")
-                        .child(div().text_color(style::faint()).child("·"))
-                        .child(div().text_color(style::ask()).child("Jump")),
-                )
-                .into_any_element(),
-        )
-    }
-
     pub(super) fn dock(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let live = self.live_ref(cx)?;
         let can_act = self.hub.read(cx).state().can_act();
@@ -3208,8 +3149,9 @@ mod asked_tests {
         assert!(docked(&chat, cx));
     }
 
-    /// Read from above, the question is one click away; the click goes
-    /// back to the transcript's end, where it waits.
+    /// Read from above, the question is one click away: the pill back to
+    /// the end names it, and its click goes back to the transcript's end,
+    /// where it waits.
     #[gpui::test]
     fn a_question_below_the_reader_is_one_click_away(cx: &mut TestAppContext) {
         let live = asking(&[(2, false)]);
@@ -3219,6 +3161,9 @@ mod asked_tests {
         assert!(cx.debug_bounds("question-waiting").is_none());
         scroll(&chat, cx, 4000.);
         assert!(!chat.read_with(cx, |chat, _| chat.list.is_following_tail()));
+        cx.executor()
+            .advance_clock(super::super::follow::PILL_DELAY);
+        cx.run_until_parked();
         let jump = cx
             .debug_bounds("question-waiting")
             .expect("no sign of the question below");
@@ -3237,7 +3182,12 @@ mod asked_tests {
             chat.read_with(cx, |chat, cx| chat.asked_rows(cx))
                 .is_empty()
         );
+        cx.executor()
+            .advance_clock(super::super::follow::PILL_DELAY);
+        cx.run_until_parked();
         assert!(cx.debug_bounds("question-waiting").is_none());
+        // The pill back to the end stays, plain.
+        assert!(cx.debug_bounds("jump-to-bottom").is_some());
         assert!(!docked(&chat, cx));
     }
 }

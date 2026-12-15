@@ -6,7 +6,9 @@
 //! splices to the list before it lays out, so the list's items never
 //! change between a frame's paint and the scroll events that frame
 //! handles. The list follows the tail while it is scrolled to the bottom;
-//! once the user scrolls up it stays on the row it shows.
+//! once the user scrolls up it stays on the row it shows. A prompt the
+//! user sends is held near the top until its reply fills the view
+//! ([`follow`]).
 //!
 //! The host sets each chat's [`Mode`]: only the active one has a composer
 //! and request controls, takes focus when asked and marks its session seen.
@@ -30,6 +32,7 @@ mod facts;
 mod file_links;
 pub mod file_mention;
 pub mod find;
+mod follow;
 mod foot;
 mod goal;
 mod heartbeats;
@@ -333,6 +336,9 @@ pub struct ChatView {
     output_view: Option<output_view::OutputView>,
     /// The minimap's prompts, and its preview or list of them.
     minimap: minimap::Minimap,
+    /// A sent prompt held near the top of the view, and the pill back to
+    /// the end.
+    follow: follow::Follow,
     /// The scroll to the current match last done, by its request's
     /// serial, and how many frames the one after it has waited for its
     /// row to be laid out.
@@ -718,6 +724,7 @@ impl ChatView {
             viewer: None,
             output_view: None,
             minimap: minimap::Minimap::default(),
+            follow: follow::Follow::default(),
             reveal: Rc::default(),
             reveal_well: Rc::default(),
             shown: Rc::default(),
@@ -1659,6 +1666,7 @@ impl ChatView {
             self.scroll_to_prompt(ix);
         }
         let prompts = self.prompt_rows(cx);
+        self.pin_sent(&prompts);
         self.list_earlier(cx);
         self.minimap.set_prompts(prompts);
         self.refresh_rewind(cx);
@@ -2095,7 +2103,8 @@ impl Render for ChatView {
         // wells under it go by.
         let output_view = self.render_output(window, cx);
         self.sync_rewinding(window, cx);
-        let end = style::r(32.);
+        let end = self.place_sent(style::r(32.).to_pixels(window.rem_size()));
+        self.settle_pill(cx);
         let transcript = ListBounce::new(
             "transcript-bounce",
             self.bounce.clone(),
@@ -2111,7 +2120,7 @@ impl Render for ChatView {
             .size_full()
             .pb(end),
         )
-        .padding(end.to_pixels(window.rem_size()));
+        .padding(end);
         // The transcript fades out above the composer instead of being cut
         // by it (`.composer::before`).
         let fade_background = gpui::linear_gradient(
@@ -2155,7 +2164,7 @@ impl Render for ChatView {
                         .top_only()
                         .bounced(&self.bounce),
                 )
-                .children(self.asked_below(cx))
+                .children(self.jump_pill(cx))
                 .children(quote_button)
                 .children(quote_menu)
                 // The rewind dock's timeline stands for it meanwhile.
@@ -4321,8 +4330,8 @@ pub(crate) mod tests {
     }
 
     /// Sending from the composer takes a transcript read far up to its
-    /// end, with the sent prompt in view; what arrives otherwise leaves
-    /// the reader where they are.
+    /// end, with the sent prompt held at the top of the view; what arrives
+    /// otherwise leaves the reader where they are.
     #[gpui::test]
     fn sending_scrolls_to_the_sent_prompt_from_anywhere(cx: &mut TestAppContext) {
         let (chats, cx) = mount_split(cx);
@@ -4365,7 +4374,7 @@ pub(crate) mod tests {
         find::tests::frames(cx);
         assert_eq!(sent(cx), 1);
         chat.read_with(cx, |chat, _| {
-            assert!(chat.list.is_following_tail());
+            assert!(chat.pinned());
             // The sent prompt is the transcript's last item.
             let ix = (chat.rows.iter())
                 .rposition(|r| matches!(r.key, RowKey::Item(..)))
@@ -4375,11 +4384,10 @@ pub(crate) mod tests {
             };
             let served = (1..=41).any(|n| *id == ItemId::user(&format!("i{n}")));
             assert!(!served, "the last item isn't the sent prompt: {id:?}");
-            // Following, the list lays out up from its end: the last rows,
-            // the prompt and the status under it, are what shows.
+            // It is held at the top of the view, the status under it.
             assert_eq!(ix, chat.rows.len() - 2);
             assert_eq!(chat.rows[ix + 1].key, RowKey::Status);
-            assert_eq!(chat.list.logical_scroll_top().item_ix, chat.rows.len());
+            assert_eq!(chat.list.logical_scroll_top().item_ix, ix);
         });
     }
 
