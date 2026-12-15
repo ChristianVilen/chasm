@@ -48,16 +48,19 @@ pub fn shadow_lg() -> Vec<BoxShadow> {
 }
 
 /// A focus ring `width` wide in `color` around a `.relative()` element
-/// whose corners have `radius`, as its child. Its outer corners round by
-/// `radius + width`, as CSS rounds a spread shadow's; GPUI's spread
-/// shadows keep `radius`, which thickens the ring at the corners.
-pub fn focus_ring(radius: Pixels, width: Pixels, color: Hsla) -> Div {
+/// whose corners have `radius` and whose border is `border` wide, as its
+/// child. Its outer corners round by `radius + width`, as CSS rounds a
+/// spread shadow's; GPUI's spread shadows keep `radius`, which thickens
+/// the ring at the corners. An absolute child is placed from inside its
+/// parent's border, so the ring reaches out past it.
+pub fn focus_ring(radius: Pixels, border: Pixels, width: Pixels, color: Hsla) -> Div {
+    let out = -(width + border);
     div()
         .absolute()
-        .top(-width)
-        .bottom(-width)
-        .left(-width)
-        .right(-width)
+        .top(out)
+        .bottom(out)
+        .left(out)
+        .right(out)
         .border(width)
         .border_color(color)
         .rounded(radius + width)

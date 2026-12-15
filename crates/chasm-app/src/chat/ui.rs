@@ -2,7 +2,8 @@
 //! status marks and the animated ones (spinner, shimmer, streaming caret).
 
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, div, prelude::*, px,
+    AnyElement, Div, ElementId, FontWeight, Pixels, Rgba, SharedString, Stateful, div, prelude::*,
+    px,
 };
 
 use crate::icons::{Icon, icon, status_icon};
@@ -237,22 +238,43 @@ pub fn ease_out(t: f32) -> f32 {
 /// A card for a question or a request: the panel with a border and a soft
 /// ring of `tone`, and a drop shadow. Its parts are [`card_head`], a body,
 /// and [`card_foot`].
+///
+/// GPUI clips children to a rectangle, not to the rounded corners, so
+/// the card doesn't clip: a child that fills to its edge rounds its own
+/// corners by [`CARD_INNER_RADIUS`], as [`card_foot`] does.
 pub fn card(tone: Rgba) -> Div {
     div()
+        .relative()
         .flex()
         .flex_col()
-        .rounded(style::radius::R10)
+        .rounded(CARD_RADIUS)
         .border_1()
         .border_color(style::mix(tone, 0.34, style::border()))
         .bg(style::panel())
-        .overflow_hidden()
-        .shadow(vec![
-            chasm_ui::shadow(style::alpha(tone, 0.07).into(), 0., 0., 3.),
-            chasm_ui::shadow(style::shadow().into(), 12., 28., -16.),
-        ])
+        .shadow(vec![chasm_ui::shadow(
+            style::shadow().into(),
+            12.,
+            28.,
+            -16.,
+        )])
         .ty(style::ty::UI)
         .text_color(style::text())
+        // The ring, concentric with the border, where a spread shadow's
+        // corners would keep the card's radius.
+        .child(chasm_ui::focus_ring(
+            CARD_RADIUS,
+            px(1.),
+            px(3.),
+            style::alpha(tone, 0.07).into(),
+        ))
 }
+
+/// A [`card`]'s corner radius.
+const CARD_RADIUS: Pixels = style::radius::R10;
+
+/// The corner radius of what fills a [`card`] to its edge: its own radius
+/// less its 1 px border.
+pub const CARD_INNER_RADIUS: Pixels = style::radius::R9;
 
 /// A card's first line: `glyph` in `tone` at 14 px in, then what the
 /// caller adds, which starts 40 px in.
@@ -294,8 +316,8 @@ pub fn card_options(tone: Rgba) -> Div {
         .border_color(style::mix(tone, 0.12, style::border()))
 }
 
-/// A card's footer band: key hints and notes, or with `actions` its
-/// buttons.
+/// A card's footer band, its last child: key hints and notes, or with
+/// `actions` its buttons.
 pub fn card_foot(actions: bool) -> Div {
     div()
         .flex_none()
@@ -318,6 +340,7 @@ pub fn card_foot(actions: bool) -> Div {
         .border_t_1()
         .border_color(style::border())
         .bg(style::panel_low())
+        .rounded_b(CARD_INNER_RADIUS)
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
 }

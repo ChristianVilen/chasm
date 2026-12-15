@@ -1924,8 +1924,12 @@ impl ChatView {
                 Some(_) => (style::ask(), style::alpha(style::ask(), 0.22)),
                 None => (style::accent(), style::ring()),
             };
-            b.border_color(edge)
-                .child(chasm_ui::focus_ring(style::radius::R10, px(3.), ring.into()))
+            b.border_color(edge).child(chasm_ui::focus_ring(
+                style::radius::R10,
+                px(1.),
+                px(3.),
+                ring.into(),
+            ))
         })
         .relative()
         .children(self.completion_menu(focused, window, cx))

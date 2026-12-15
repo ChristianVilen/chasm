@@ -358,6 +358,7 @@ impl ChatView {
         if running.is_empty() {
             return None;
         }
+        let count = running.len();
         let run = match state.run {
             RunState::Running { run } => Some(run),
             _ => None,
@@ -470,6 +471,10 @@ impl ChatView {
                             .gap_2()
                             .pl(style::space::S10)
                             .pr(style::space::S4)
+                            // Its hover fills to the card's left edge, inside
+                            // the 1 px border.
+                            .when(i == 0, |d| d.rounded_tl(style::radius::R7))
+                            .when(i + 1 == count, |d| d.rounded_bl(style::radius::R7))
                             .when_some(item, |d, item| {
                                 d.cursor_pointer()
                                     .hover(|s| s.bg(style::panel2()))

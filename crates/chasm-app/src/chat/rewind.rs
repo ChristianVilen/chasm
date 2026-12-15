@@ -1146,6 +1146,7 @@ impl Render for Rewind {
             .when(focused, |dock| {
                 dock.child(chasm_ui::focus_ring(
                     style::radius::R10,
+                    px(1.),
                     px(3.),
                     style::ring().into(),
                 ))
