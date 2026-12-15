@@ -418,149 +418,127 @@ fn open(out: &mut String, w: f32, h: f32) {
     );
 }
 
-/// The id of line `line` of callout mark `ix` in [`measure_svg`].
-pub fn line_id(ix: usize, line: usize) -> String {
-    format!("m{ix}l{line}")
+/// The id of line `line` in [`measure_svg`].
+pub fn line_id(line: usize) -> String {
+    format!("l{line}")
 }
 
-/// An SVG of each line of `list`'s callouts on its own, to measure.
-pub fn measure_svg(list: &[Mark], m: &Metrics) -> String {
-    let mut out = String::new();
-    open(&mut out, 100., 100.);
-    for (ix, mark) in list.iter().enumerate() {
-        if let Shape::Callout { text, .. } = &mark.shape {
+/// An SVG of each line of a callout's `text` on its own, to measure.
+pub fn measure_svg(text: &str, m: &Metrics) -> String {
+    let mut body = String::new();
+    for (j, line) in text.lines().enumerate() {
+        let _ = write!(
+            body,
+            "<text id=\"{}\" x=\"0\" y=\"50\" font-size=\"{}\" xml:space=\"preserve\" \
+             {FONT}>{}</text>",
+            line_id(j),
+            m.text,
+            escape(line)
+        );
+    }
+    document(100., 100., &body)
+}
+
+/// An SVG `w` by `h` of `body`.
+pub fn document(w: f32, h: f32, body: &str) -> String {
+    let mut out = String::with_capacity(body.len() + 120);
+    open(&mut out, w, h);
+    out.push_str(body);
+    out.push_str("</svg>");
+    out
+}
+
+/// Writes `mark` as SVG to `out`: as callout `number` with its widest
+/// line `width` across, where it is a callout.
+pub fn mark_svg(out: &mut String, mark: &Mark, number: usize, width: f32, m: &Metrics) {
+    let i = mark.ink % ink::INKS.len();
+    let (color, halo) = (hex(ink::INKS[i]), hex(ink::halo(i)));
+    let round = "stroke-linecap=\"round\" stroke-linejoin=\"round\"";
+    match &mark.shape {
+        Shape::Arrow { from, to } => {
+            let (shaft, head) = arrow(*from, *to, m);
+            let head = format!(
+                "M{} {}L{} {}L{} {}Z",
+                head[0].x, head[0].y, head[1].x, head[1].y, head[2].x, head[2].y
+            );
+            for (paint, extra) in [(&halo, m.halo * 2.), (&color, 0.)] {
+                let _ = write!(
+                    out,
+                    "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{paint}\" \
+                     stroke-width=\"{}\" {round}/>\
+                     <path d=\"{head}\" fill=\"{paint}\" stroke=\"{paint}\" \
+                     stroke-width=\"{}\" {round}/>",
+                    from.x,
+                    from.y,
+                    shaft.x,
+                    shaft.y,
+                    m.stroke + extra,
+                    m.stroke * 0.5 + extra,
+                );
+            }
+        }
+        Shape::Box { from, to } => {
+            let r = Rect::between(*from, *to);
+            for (paint, width) in [(&halo, m.stroke + m.halo * 2.), (&color, m.stroke)] {
+                let _ = write!(
+                    out,
+                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"none\" \
+                     stroke=\"{paint}\" stroke-width=\"{width}\" {round}/>",
+                    r.x, r.y, r.w, r.h
+                );
+            }
+        }
+        Shape::Highlight { points } => {
+            let _ = write!(out, "<polyline points=\"");
+            for p in points {
+                let _ = write!(out, "{},{} ", p.x, p.y);
+            }
+            if let [p] = points.as_slice() {
+                let _ = write!(out, "{},{}", p.x + 0.01, p.y);
+            }
+            let _ = write!(
+                out,
+                "\" fill=\"none\" stroke=\"{color}\" stroke-opacity=\"0.38\" \
+                 stroke-width=\"{}\" {round}/>",
+                m.highlight()
+            );
+        }
+        Shape::Callout { at, text } => {
+            let b = callout_box(*at, text.lines().count(), width, m);
+            let on = hex(ink::on(i));
+            let _ = write!(
+                out,
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{color}\" \
+                 stroke=\"{halo}\" stroke-width=\"{}\"/>\
+                 <circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{halo}\"/>\
+                 <text x=\"{}\" y=\"{}\" font-size=\"{}\" fill=\"{color}\" \
+                 text-anchor=\"middle\" dominant-baseline=\"central\" {FONT}>{number}</text>",
+                b.rect.x,
+                b.rect.y,
+                b.rect.w,
+                b.rect.h,
+                b.radius,
+                m.halo * 2.,
+                b.badge.x,
+                b.badge.y,
+                b.badge_r,
+                b.badge.x,
+                b.badge.y,
+                m.text * 0.78,
+            );
             for (j, line) in text.lines().enumerate() {
                 let _ = write!(
                     out,
-                    "<text id=\"{}\" x=\"0\" y=\"50\" font-size=\"{}\" xml:space=\"preserve\" \
-                     {FONT}>{}</text>",
-                    line_id(ix, j),
+                    "<text x=\"{}\" y=\"{}\" font-size=\"{}\" fill=\"{on}\" \
+                     dominant-baseline=\"central\" xml:space=\"preserve\" {FONT}>{}</text>",
+                    b.text_x,
+                    b.first_y + j as f32 * m.line(),
                     m.text,
                     escape(line)
                 );
             }
         }
     }
-    out.push_str("</svg>");
-    out
-}
-
-/// An SVG `w` by `h` of `list`'s marks but `skip`, each callout's widest
-/// line as `widths` has it.
-pub fn svg(
-    list: &[Mark],
-    skip: Option<usize>,
-    w: f32,
-    h: f32,
-    m: &Metrics,
-    widths: &[f32],
-) -> String {
-    let mut out = String::new();
-    open(&mut out, w, h);
-    let mut callout = 0;
-    for (ix, mark) in list.iter().enumerate() {
-        let is_callout = matches!(mark.shape, Shape::Callout { .. });
-        if is_callout {
-            callout += 1;
-        }
-        if Some(ix) == skip {
-            continue;
-        }
-        let i = mark.ink % ink::INKS.len();
-        let (color, halo) = (hex(ink::INKS[i]), hex(ink::halo(i)));
-        let round = "stroke-linecap=\"round\" stroke-linejoin=\"round\"";
-        match &mark.shape {
-            Shape::Arrow { from, to } => {
-                let (shaft, head) = arrow(*from, *to, m);
-                let head = format!(
-                    "M{} {}L{} {}L{} {}Z",
-                    head[0].x, head[0].y, head[1].x, head[1].y, head[2].x, head[2].y
-                );
-                for (paint, extra) in [(&halo, m.halo * 2.), (&color, 0.)] {
-                    let _ = write!(
-                        out,
-                        "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{paint}\" \
-                         stroke-width=\"{}\" {round}/>\
-                         <path d=\"{head}\" fill=\"{paint}\" stroke=\"{paint}\" \
-                         stroke-width=\"{}\" {round}/>",
-                        from.x,
-                        from.y,
-                        shaft.x,
-                        shaft.y,
-                        m.stroke + extra,
-                        m.stroke * 0.5 + extra,
-                    );
-                }
-            }
-            Shape::Box { from, to } => {
-                let r = Rect::between(*from, *to);
-                for (paint, width) in [(&halo, m.stroke + m.halo * 2.), (&color, m.stroke)] {
-                    let _ = write!(
-                        out,
-                        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"none\" \
-                         stroke=\"{paint}\" stroke-width=\"{width}\" {round}/>",
-                        r.x, r.y, r.w, r.h
-                    );
-                }
-            }
-            Shape::Highlight { points } => {
-                let mut pts: Vec<P> = points.clone();
-                if pts.len() == 1 {
-                    pts.push(pts[0] + point(0.01, 0.));
-                }
-                let pts: Vec<String> = pts.iter().map(|p| format!("{},{}", p.x, p.y)).collect();
-                let _ = write!(
-                    out,
-                    "<polyline points=\"{}\" fill=\"none\" stroke=\"{color}\" \
-                     stroke-opacity=\"0.38\" stroke-width=\"{}\" {round}/>",
-                    pts.join(" "),
-                    m.highlight()
-                );
-            }
-            Shape::Callout { at, text } => {
-                let b = callout_box(
-                    *at,
-                    text.lines().count(),
-                    widths.get(ix).copied().unwrap_or(0.),
-                    m,
-                );
-                let on = hex(ink::on(i));
-                let _ = write!(
-                    out,
-                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{color}\" \
-                     stroke=\"{halo}\" stroke-width=\"{}\"/>\
-                     <circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{halo}\"/>\
-                     <text x=\"{}\" y=\"{}\" font-size=\"{}\" fill=\"{color}\" \
-                     text-anchor=\"middle\" dominant-baseline=\"central\" {FONT}>{callout}</text>",
-                    b.rect.x,
-                    b.rect.y,
-                    b.rect.w,
-                    b.rect.h,
-                    b.radius,
-                    m.halo * 2.,
-                    b.badge.x,
-                    b.badge.y,
-                    b.badge_r,
-                    b.badge.x,
-                    b.badge.y,
-                    m.text * 0.78,
-                );
-                for (j, line) in text.lines().enumerate() {
-                    let _ = write!(
-                        out,
-                        "<text x=\"{}\" y=\"{}\" font-size=\"{}\" fill=\"{on}\" \
-                         dominant-baseline=\"central\" xml:space=\"preserve\" {FONT}>{}</text>",
-                        b.text_x,
-                        b.first_y + j as f32 * m.line(),
-                        m.text,
-                        escape(line)
-                    );
-                }
-            }
-        }
-    }
-    out.push_str("</svg>");
-    out
 }
 
 /// Where an arrow's shaft ends, under its head, and its head's tip and
@@ -690,38 +668,42 @@ mod tests {
     }
 
     #[test]
-    fn the_svg_draws_every_mark_but_the_one_being_edited() {
+    fn a_mark_s_svg_escapes_its_text_and_numbers_it() {
         let m = m();
-        let list = [
-            mark(Shape::Callout {
-                at: point(10., 10.),
-                text: "a <b>\nsecond".into(),
-            }),
-            mark(Shape::Highlight {
+        let mut svg = String::new();
+        let callout = mark(Shape::Callout {
+            at: point(10., 10.),
+            text: "a <b>\nsecond".into(),
+        });
+        mark_svg(&mut svg, &callout, 1, 40., &m);
+        mark_svg(
+            &mut svg,
+            &mark(Shape::Highlight {
                 points: vec![point(1., 1.)],
             }),
-        ];
-        let svg = svg(&list, None, 100., 50., &m, &[40., 0.]);
+            0,
+            0.,
+            &m,
+        );
         assert!(svg.contains("a &lt;b&gt;") && svg.contains(">second<"));
         assert!(svg.contains("stroke-opacity=\"0.38\""));
         assert!(svg.contains(">1</text>"));
-        let without = super::svg(&list, Some(0), 100., 50., &m, &[40., 0.]);
-        assert!(!without.contains("second"));
-        let measure = measure_svg(&list, &m);
-        assert!(measure.contains(&format!("id=\"{}\"", line_id(0, 1))));
+        let measure = measure_svg("a <b>\nsecond", &m);
+        assert!(measure.contains(&format!("id=\"{}\"", line_id(1))));
     }
 
     #[test]
     fn an_indented_callout_line_keeps_its_spaces() {
         let m = m();
-        let list = [mark(Shape::Callout {
+        let mut svg = String::new();
+        let callout = mark(Shape::Callout {
             at: point(10., 10.),
             text: "a\n   b".into(),
-        })];
-        let svg = svg(&list, None, 100., 50., &m, &[40.]);
+        });
+        mark_svg(&mut svg, &callout, 1, 40., &m);
         assert!(svg.contains("xml:space=\"preserve\""));
         assert!(svg.contains(">   b</text>"));
-        let measure = measure_svg(&list, &m);
+        let measure = measure_svg("a\n   b", &m);
         assert!(measure.contains("xml:space=\"preserve\""));
         assert!(measure.contains(">   b</text>"));
     }

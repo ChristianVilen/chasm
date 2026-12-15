@@ -1,7 +1,8 @@
 //! Renders marks off the main thread: as a layer the overlay shows over
 //! the picture, and into the picture itself when the user is done.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use resvg::{tiny_skia, usvg};
 
@@ -24,70 +25,123 @@ pub fn warm() {
     fonts();
 }
 
-/// Options for drawing `list`: with the system's fonts if it has text.
-fn options(list: &[Mark]) -> usvg::Options<'static> {
-    let text = (list.iter()).any(|m| matches!(m.shape, Shape::Callout { .. }));
-    match text {
-        true => usvg::Options {
-            fontdb: fonts(),
-            ..usvg::Options::default()
-        },
-        false => usvg::Options::default(),
-    }
+/// A callout drawn with its top left at the origin, to draw wherever it
+/// is, and its widest line's width as the fonts set it.
+struct Callout {
+    tree: usvg::Tree,
+    width: f32,
 }
 
-/// The widest line of each callout of `list` as the fonts set it, 0 for
-/// other marks.
-fn widths(list: &[Mark], m: &Metrics, options: &usvg::Options) -> Vec<f32> {
-    let measured = usvg::Tree::from_str(&marks::measure_svg(list, m), options).ok();
-    list.iter()
+/// Callout `number` of `text` in `ink` at `m`'s size. Setting text is
+/// most of the cost of drawing marks, and a drag redraws them all many
+/// times over, so callouts drawn lately are kept.
+fn callout(text: &str, ink: usize, number: usize, m: &Metrics) -> Result<Arc<Callout>, String> {
+    type Key = (String, usize, usize, [u32; 3]);
+    static KEPT: Mutex<Option<HashMap<Key, Arc<Callout>>>> = Mutex::new(None);
+    let key = (
+        text.to_owned(),
+        ink,
+        number,
+        [m.stroke.to_bits(), m.halo.to_bits(), m.text.to_bits()],
+    );
+    if let Some(c) = (KEPT.lock().unwrap().as_ref()).and_then(|kept| kept.get(&key)) {
+        return Ok(c.clone());
+    }
+    let options = usvg::Options {
+        fontdb: fonts(),
+        ..usvg::Options::default()
+    };
+    let width = measure(text, m, &options);
+    let mark = Mark {
+        shape: Shape::Callout {
+            at: gpui::point(0., 0.),
+            text: text.to_owned(),
+        },
+        ink,
+    };
+    let mut body = String::new();
+    marks::mark_svg(&mut body, &mark, number, width, m);
+    let rect = marks::callout_box(gpui::point(0., 0.), text.lines().count(), width, m).rect;
+    let svg = marks::document(rect.w.max(1.), rect.h.max(1.), &body);
+    let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())?;
+    let c = Arc::new(Callout { tree, width });
+    let mut kept = KEPT.lock().unwrap();
+    let kept = kept.get_or_insert_with(HashMap::new);
+    if kept.len() >= 64 {
+        kept.clear();
+    }
+    kept.insert(key, c.clone());
+    Ok(c)
+}
+
+/// The widest line of a callout's `text` as the fonts set it.
+fn measure(text: &str, m: &Metrics, options: &usvg::Options) -> f32 {
+    let measured = usvg::Tree::from_str(&marks::measure_svg(text, m), options).ok();
+    text.lines()
         .enumerate()
-        .map(|(ix, mark)| match &mark.shape {
-            Shape::Callout { text, .. } => text
-                .lines()
-                .enumerate()
-                .map(|(j, line)| {
-                    (measured.as_ref())
-                        .and_then(|tree| tree.node_by_id(&marks::line_id(ix, j)))
-                        .map(|node| node.abs_bounding_box().width())
-                        .filter(|w| *w > 0.)
-                        .unwrap_or_else(|| marks::estimate(line, m))
-                })
-                .fold(0., f32::max),
-            _ => 0.,
+        .map(|(j, line)| {
+            (measured.as_ref())
+                .and_then(|tree| tree.node_by_id(&marks::line_id(j)))
+                .map(|node| node.abs_bounding_box().width())
+                .filter(|w| *w > 0.)
+                .unwrap_or_else(|| marks::estimate(line, m))
         })
-        .collect()
+        .fold(0., f32::max)
 }
 
 /// Draws `list`'s marks but `skip` onto `pixmap`, which is the image's
-/// size. Each callout's area, where it is one. Errs when the marks' SVG
-/// does not parse.
+/// size, in order. Each callout's area, where it is one. Errs when the
+/// marks' SVG does not parse.
 fn draw(
     pixmap: &mut tiny_skia::Pixmap,
     list: &[Mark],
     skip: Option<usize>,
     m: &Metrics,
 ) -> Result<Vec<Option<Rect>>, String> {
-    let options = options(list);
-    let widths = widths(list, m, &options);
     let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
-    let svg = marks::svg(list, skip, w, h, m, &widths);
-    let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::identity(),
-        &mut pixmap.as_mut(),
-    );
-    Ok(list
-        .iter()
-        .zip(&widths)
-        .map(|(mark, width)| match &mark.shape {
-            Shape::Callout { at, text } => {
-                Some(marks::callout_box(*at, text.lines().count(), *width, m).rect)
+    // Marks without text between callouts, drawn as one.
+    let mut run = String::new();
+    let flush = |run: &mut String, pixmap: &mut tiny_skia::Pixmap| {
+        if run.is_empty() {
+            return Ok(());
+        }
+        let svg = marks::document(w, h, run);
+        run.clear();
+        let tree =
+            usvg::Tree::from_str(&svg, &usvg::Options::default()).map_err(|e| e.to_string())?;
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::identity(),
+            &mut pixmap.as_mut(),
+        );
+        Ok::<_, String>(())
+    };
+    let mut boxes = Vec::with_capacity(list.len());
+    let mut number = 0;
+    for (ix, mark) in list.iter().enumerate() {
+        let Shape::Callout { at, text } = &mark.shape else {
+            boxes.push(None);
+            if Some(ix) != skip {
+                marks::mark_svg(&mut run, mark, 0, 0., m);
             }
-            _ => None,
-        })
-        .collect())
+            continue;
+        };
+        number += 1;
+        let c = callout(text, mark.ink, number, m)?;
+        boxes.push(Some(
+            marks::callout_box(*at, text.lines().count(), c.width, m).rect,
+        ));
+        if Some(ix) != skip {
+            flush(&mut run, pixmap)?;
+            resvg::render(
+                &c.tree,
+                tiny_skia::Transform::from_translate(at.x, at.y),
+                &mut pixmap.as_mut(),
+            );
+        }
+    }
+    flush(&mut run, pixmap)?;
+    Ok(boxes)
 }
 
 /// The marks as a layer the overlay draws over the picture.
@@ -105,15 +159,25 @@ pub fn layer(width: u32, height: u32, list: &[Mark], skip: Option<usize>) -> Opt
     let mut pixmap = tiny_skia::Pixmap::new(width.max(1), height.max(1))?;
     let m = Metrics::of(width as f32, height as f32);
     let boxes = draw(&mut pixmap, list, skip, &m).ok()?;
-    let mut bgra = Vec::with_capacity(pixmap.data().len());
-    for px in pixmap.pixels() {
-        let c = px.demultiply();
-        bgra.extend_from_slice(&[c.blue(), c.green(), c.red(), c.alpha()]);
+    let (width, height) = (pixmap.width(), pixmap.height());
+    let mut bgra = pixmap.take();
+    // Mostly clear, and the marks' strokes mostly opaque.
+    for px in bgra.chunks_exact_mut(4) {
+        match px[3] {
+            0 => {}
+            255 => px.swap(0, 2),
+            a => {
+                let c = tiny_skia::PremultipliedColorU8::from_rgba(px[0], px[1], px[2], a)
+                    .map(|c| c.demultiply())
+                    .unwrap_or(tiny_skia::ColorU8::from_rgba(0, 0, 0, 0));
+                px.copy_from_slice(&[c.blue(), c.green(), c.red(), c.alpha()]);
+            }
+        }
     }
     Some(Layer {
         bgra,
-        width: pixmap.width(),
-        height: pixmap.height(),
+        width,
+        height,
         boxes,
     })
 }
@@ -277,6 +341,127 @@ mod tests {
         let decoder = png::Decoder::new(std::io::Cursor::new(&out));
         let reader = decoder.read_info().unwrap();
         assert_eq!(reader.info().color_type, png::ColorType::Rgba);
+    }
+
+    /// Times each stage of drawing the layer, for deciding whether a drag
+    /// needs a cheaper path. Meaningful only in an optimized build:
+    /// `scripts/nextest --cargo-profile perf -p chasm-app -- --ignored
+    /// layer_cost --no-capture`.
+    #[test]
+    #[ignore]
+    fn layer_cost() {
+        use std::time::{Duration, Instant};
+        let arrow = |x: f32, y: f32| Mark {
+            shape: Shape::Arrow {
+                from: point(x, y),
+                to: point(x + 300., y + 200.),
+            },
+            ink: 0,
+        };
+        let callout = |x: f32, y: f32| Mark {
+            shape: Shape::Callout {
+                at: point(x, y),
+                text: "Fix this padding\nand the border colour".into(),
+            },
+            ink: 1,
+        };
+        let squiggle = Mark {
+            shape: Shape::Highlight {
+                points: (0..200)
+                    .map(|i| point(100. + i as f32 * 6., 400. + (i as f32 / 5.).sin() * 80.))
+                    .collect(),
+            },
+            ink: 3,
+        };
+        let mixed: Vec<Mark> = (0..5)
+            .map(|i| arrow(50. + i as f32 * 150., 100.))
+            .chain((0..4).map(|i| callout(100. + i as f32 * 300., 700.)))
+            .chain([squiggle.clone()])
+            .collect();
+        let scenes: [(&str, Vec<Mark>); 3] = [
+            ("1 arrow", vec![arrow(200., 200.)]),
+            ("200-pt highlight", vec![squiggle]),
+            ("10 marks, 4 callouts", mixed),
+        ];
+        let p95 = |mut v: Vec<Duration>| {
+            v.sort();
+            v[v.len() * 95 / 100].as_secs_f64() * 1e3
+        };
+        for (w, h) in [(1568, 1000), (3024, 1964)] {
+            for (name, list) in &scenes {
+                let start = Instant::now();
+                layer(w, h, list, None).unwrap();
+                let first = start.elapsed().as_secs_f64() * 1e3;
+                // As a drag redraws it, an arrow moving each time.
+                let (mut draw_ms, mut total) = (vec![], vec![]);
+                for i in 0..40 {
+                    let mut list = list.clone();
+                    list.push(arrow(i as f32 * 3., 50.));
+                    let start = Instant::now();
+                    let mut pixmap = tiny_skia::Pixmap::new(w, h).unwrap();
+                    draw(&mut pixmap, &list, None, &Metrics::of(w as f32, h as f32)).unwrap();
+                    draw_ms.push(start.elapsed());
+                    let start = Instant::now();
+                    std::hint::black_box(layer(w, h, &list, None));
+                    total.push(start.elapsed());
+                }
+                println!(
+                    "{w}x{h} {name:>22}: first {first:6.2}  draw {:6.2}  layer {:6.2} ms p95",
+                    p95(draw_ms),
+                    p95(total),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_callout_draws_as_it_would_in_place() {
+        let (w, h) = (200, 120);
+        let m = Metrics::of(w as f32, h as f32);
+        let callout = Mark {
+            shape: Shape::Callout {
+                at: point(20.5, 30.25),
+                text: "Fix\n  this".into(),
+            },
+            ink: 2,
+        };
+        let arrow = Mark {
+            shape: Shape::Arrow {
+                from: point(0., 0.),
+                to: point(60., 50.),
+            },
+            ink: 0,
+        };
+        let list = [arrow.clone(), callout.clone()];
+        let mut kept = tiny_skia::Pixmap::new(w, h).unwrap();
+        let boxes = draw(&mut kept, &list, None, &m).unwrap();
+        let options = usvg::Options {
+            fontdb: fonts(),
+            ..usvg::Options::default()
+        };
+        let width = measure("Fix\n  this", &m, &options);
+        let mut body = String::new();
+        marks::mark_svg(&mut body, &arrow, 0, 0., &m);
+        marks::mark_svg(&mut body, &callout, 1, width, &m);
+        let svg = marks::document(w as f32, h as f32, &body);
+        let mut in_place = tiny_skia::Pixmap::new(w, h).unwrap();
+        let tree = usvg::Tree::from_str(&svg, &options).unwrap();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::identity(),
+            &mut in_place.as_mut(),
+        );
+        // The same but for a few pixels of the glyphs' edges, whose
+        // outlines round a little differently once moved.
+        let off: Vec<u8> = (kept.data().iter().zip(in_place.data()))
+            .map(|(a, b)| a.abs_diff(*b))
+            .filter(|d| *d > 2)
+            .collect();
+        assert!(off.len() <= 12 && off.iter().all(|d| *d <= 32), "{off:?}");
+        // Its halo reaches past its box's top left, as in place.
+        let rect = boxes[1].unwrap();
+        let edge = kept.pixel(rect.x as u32 - 1, (rect.y + rect.h / 2.) as u32);
+        assert!(edge.unwrap().alpha() > 0);
     }
 
     #[test]
