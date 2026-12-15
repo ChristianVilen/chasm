@@ -217,6 +217,10 @@ pub struct State {
     /// step's item.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     steps: BTreeMap<TaskId, BTreeMap<ItemId, UnderWay>>,
+    /// The running turn, when the harness answered its prompt itself
+    /// ([`CanonicalEvent::AnsweredLocally`]): it ends with no work time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answered_locally: Option<TurnId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -540,6 +544,11 @@ impl State {
                 }
             }
             CanonicalEvent::WorkObserved {} => {}
+            CanonicalEvent::AnsweredLocally { turn } => {
+                if matches!(self.live.turn, TurnState::Running { turn: t, .. } if t == turn) {
+                    self.answered_locally = Some(turn);
+                }
+            }
             CanonicalEvent::ToolProgress { id, tail } => {
                 // A call whose input still streams hasn't started running.
                 let Some(open) = self
@@ -1096,7 +1105,11 @@ impl State {
                 TurnState::Running { since_ms, .. } => since_ms,
                 TurnState::Idle {} => ev.at_ms,
             };
-            self.live.last_worked_ms = self.worked_ms(ev.at_ms);
+            self.live.last_worked_ms = if self.answered_locally.take() == Some(turn) {
+                None
+            } else {
+                self.worked_ms(ev.at_ms)
+            };
             self.live.turn = TurnState::Idle {};
             self.live.native_turn = None;
             if let TurnOutcome::Error { message } = &outcome {

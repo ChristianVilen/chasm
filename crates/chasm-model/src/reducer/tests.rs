@@ -2322,6 +2322,26 @@ fn a_turn_clock_pauses_while_a_request_waits_on_the_user() {
     assert_eq!(f.live().last_worked_ms, None);
 }
 
+/// A command the harness answered itself made no model call: its turn
+/// has no work time to show. The next turn's is kept again.
+#[test]
+fn a_turn_answered_locally_has_no_work_time() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    // Another turn's answer changes nothing.
+    f.ev(CanonicalEvent::AnsweredLocally { turn: turn(1, 2) });
+    f.ev(CanonicalEvent::AnsweredLocally { turn: turn(1, 1) });
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    assert_eq!(f.live().last_worked_ms, None);
+    assert!(f.live().last_turn_end.is_some());
+
+    f.ev(turn_started(1, 2, prompt()));
+    let start = f.at_ms_of_last();
+    f.ev(turn_ended(1, 2, TurnOutcome::Completed {}));
+    assert_eq!(f.live().last_worked_ms, Some(f.at_ms_of_last() - start));
+}
+
 #[test]
 fn a_turn_cut_while_it_waits_keeps_the_work_before_the_wait() {
     let mut f = Fold::new();

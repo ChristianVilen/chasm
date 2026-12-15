@@ -187,13 +187,13 @@ fn each_scenario_shows_what_it_is_for() {
         })
         .collect();
     assert_eq!(picked, [&["Blue".to_owned()][..], &[], &["No".to_owned()]]);
-    // Two commands the extension handled, then an agent run whose tool
-    // the extension blocked.
+    // Two commands the extension handled, each answered with its output,
+    // then an agent run whose tool the extension blocked.
     assert_eq!(p.turn_ends(), [completed(), completed(), completed()]);
     let [(ToolKind::Bash, "bash", _, Some(ToolOutcome::Error))] = p.tools()[..] else {
         panic!("{:?}", p.tools());
     };
-    assert_eq!(p.texts(), ["REFUSED"]);
+    assert_eq!(p.texts(), ["picked Blue Sky", "pong", "REFUSED"]);
 
     let p = play("resume");
     assert_eq!(p.texts(), ["First.", "Teal."]);

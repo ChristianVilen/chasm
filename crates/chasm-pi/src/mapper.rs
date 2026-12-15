@@ -353,10 +353,13 @@ impl PiMapper {
                         turn,
                         outcome: TurnOutcome::Error { message: error() },
                     }),
-                    Some("handled") => out.push(CanonicalEvent::TurnEnded {
-                        turn,
-                        outcome: TurnOutcome::Completed {},
-                    }),
+                    Some("handled") => {
+                        out.push(CanonicalEvent::AnsweredLocally { turn });
+                        out.push(CanonicalEvent::TurnEnded {
+                            turn,
+                            outcome: TurnOutcome::Completed {},
+                        });
+                    }
                     // Its own run, or the next one it steers.
                     _ if self.turn.is_none() => {
                         self.turn = Some(turn);
@@ -372,6 +375,7 @@ impl PiMapper {
                 // An extension's command took the prompt: no agent run
                 // follows.
                 if data["disposition"] == "handled" && !self.running && self.turn == Some(turn) {
+                    out.push(CanonicalEvent::AnsweredLocally { turn });
                     self.end_turn(TurnOutcome::Completed {}, out);
                 }
             }
@@ -922,7 +926,7 @@ impl PiMapper {
                 match msg["notifyType"].as_str() {
                     _ if message.trim().is_empty() => {}
                     Some("error" | "warning") => self.notice(message, out),
-                    _ if !self.commands.is_empty() => self.note(message.trim_end().into(), out),
+                    _ if !self.commands.is_empty() => self.output(&message, at, out),
                     _ => {}
                 }
                 return true;
@@ -975,6 +979,30 @@ impl PiMapper {
             );
             self.note(text, out);
         }
+    }
+
+    /// Shows `text`, a command's output, as Pi's reply in the command's
+    /// turn.
+    fn output(&mut self, text: &str, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
+        let turn = self.commands.last().map(|c| c.turn);
+        for command in &mut self.commands {
+            command.shown = true;
+        }
+        self.flush_text(ItemStatus::Complete, out);
+        out.push(CanonicalEvent::ItemCompleted {
+            item: Item {
+                id: ItemId::at(AtKind::Text, &at.position(self.run.seq)),
+                scope: ScopeId::Main {},
+                parent: None,
+                turn,
+                status: ItemStatus::Complete,
+                at_ms: at.at_ms(),
+                body: ItemBody::AssistantText {
+                    text: text.trim_end().to_owned(),
+                    resume_at: None,
+                },
+            },
+        });
     }
 
     /// Shows `text` as a note in the transcript.
@@ -1771,8 +1799,9 @@ mod tests {
         assert_eq!(ended[0].1, TurnOutcome::Completed {});
     }
 
-    /// Feeds `steps` as [`turns`] does, and gives the notes and notices
-    /// shown, warnings as `!`-prefixed, and the dialogs closed.
+    /// Feeds `steps` as [`turns`] does, and gives the replies, notes
+    /// (`note`-prefixed) and notices (`!`-prefixed) shown, the dialogs
+    /// closed, and `answered` where Pi answered a prompt itself.
     fn shown(steps: &[(bool, Value)]) -> Vec<String> {
         let mut mapper = PiMapper::new(RunSeq(1));
         let mut shown = Vec::new();
@@ -1795,8 +1824,16 @@ mod tests {
                 match event {
                     CanonicalEvent::Noted {
                         notice: Notice::Note { text, .. },
+                    } => shown.push(format!("note {text}")),
+                    CanonicalEvent::ItemCompleted {
+                        item:
+                            Item {
+                                body: ItemBody::AssistantText { text, .. },
+                                ..
+                            },
                     } => shown.push(text),
                     CanonicalEvent::AgentError { message } => shown.push(format!("!{message}")),
+                    CanonicalEvent::AnsweredLocally { .. } => shown.push("answered".to_owned()),
                     CanonicalEvent::RequestResolved { id, how } => {
                         shown.push(format!("closed {} {how:?}", id.provider));
                     }
@@ -1823,17 +1860,17 @@ mod tests {
     }
 
     #[test]
-    fn a_commands_info_notices_are_its_output() {
+    fn a_commands_info_notices_are_its_reply() {
         // As Pi 1.9.0 answers `/mcp` in RPC mode.
         let status = "browsermcp: connected, 1 tools (codemode)\nfastmail: needs sign-in";
         let steps = [
             notify("startup chatter", "info"),
             command("p", "/mcp"),
-            notify(status, "info"),
+            notify(&format!("{status}\n"), "info"),
             answer("p", "handled"),
             notify("later chatter", "info"),
         ];
-        assert_eq!(shown(&steps), [status]);
+        assert_eq!(shown(&steps), [status, "answered"]);
         let (_, ended) = turns(&steps);
         assert_eq!(ended[0].1, TurnOutcome::Completed {});
     }
@@ -1842,7 +1879,10 @@ mod tests {
     fn a_command_that_shows_nothing_says_so() {
         assert_eq!(
             shown(&[command("p", "/rewind"), answer("p", "handled")]),
-            ["/rewind gave no output. Commands that open Pi's terminal UI don't work in chasm."]
+            [
+                "note /rewind gave no output. Commands that open Pi's terminal UI don't work in chasm.",
+                "answered"
+            ]
         );
         // Its warning is its output.
         assert_eq!(
@@ -1851,13 +1891,16 @@ mod tests {
                 notify("/llama is available in interactive mode", "warning"),
                 answer("p", "handled"),
             ]),
-            ["!/llama is available in interactive mode"]
+            ["!/llama is available in interactive mode", "answered"]
         );
         // A prompt template starts a run, which shows for itself.
         let started = [command("p", "/review this"), answer("p", "started")];
         assert!(shown(&started).is_empty());
-        // So does a prompt that isn't a command.
-        assert!(shown(&[prompt("hello"), answer("hello", "handled")]).is_empty());
+        // A prompt that isn't a command shows nothing of its own.
+        assert_eq!(
+            shown(&[prompt("hello"), answer("hello", "handled")]),
+            ["answered"]
+        );
     }
 
     #[test]
@@ -1881,6 +1924,7 @@ mod tests {
                 "Sign in to MCP server \"docs\" in your browser:\nhttps://x",
                 "Signed in to MCP server \"docs\" (3 tools).",
                 "closed input:d Cancelled",
+                "answered",
             ]
         );
     }

@@ -11,11 +11,13 @@
 {"at":"in:5","event":{"RequestResolved":{"how":{"Answered":{"answers":["Blue"]}},"id":{"provider":"select:ecf91dce-0b27-4fff-b102-2db8f7e49797","run":1}}}}
 {"at":"out:5510","event":{"RequestOpened":{"id":{"provider":"input:85b971a6-b4fa-4835-9f57-9bce0e14d7e5","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[],"question":"Name it"}]}}}}}
 {"at":"in:6","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"input:85b971a6-b4fa-4835-9f57-9bce0e14d7e5","run":1}}}}
-{"at":"out:5644","event":{"Noted":{"notice":{"Note":{"text":"picked Blue Sky"}}}}}
+{"at":"out:5644","event":{"ItemCompleted":{"item":{"at_ms":5644,"body":{"AssistantText":{"text":"picked Blue Sky"}},"id":"text:1:out:5644","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:5786","event":{"AnsweredLocally":{"turn":{"n":1,"run":1}}}}
 {"at":"out:5786","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-p2"}},"turn":{"n":2,"run":1}}}}
 {"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":5786,"body":{"UserMessage":{"text":"/chasm-ping"}},"id":"user:1-chasm-p2","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
-{"at":"out:5888","event":{"Noted":{"notice":{"Note":{"text":"pong"}}}}}
+{"at":"out:5888","event":{"ItemCompleted":{"item":{"at_ms":5888,"body":{"AssistantText":{"text":"pong"}},"id":"text:1:out:5888","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:6019","event":{"AnsweredLocally":{"turn":{"n":2,"run":1}}}}
 {"at":"out:6019","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
 {"at":"in:8","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-p3"}},"turn":{"n":3,"run":1}}}}
 {"at":"in:8","event":{"ItemCompleted":{"item":{"at_ms":6019,"body":{"UserMessage":{"text":"Use the bash tool to run `echo chasm-guarded` once. If it is refused, reply with only the word REFUSED."}},"id":"user:1-chasm-p3","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}

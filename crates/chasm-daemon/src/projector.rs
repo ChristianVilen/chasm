@@ -419,6 +419,7 @@ fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
         TurnStarted { .. }
         | TurnNamed { .. }
         | TurnEnded { .. }
+        | AnsweredLocally { .. }
         | ItemStarted { .. }
         | ItemDelta { .. }
         | ItemCompleted { .. }

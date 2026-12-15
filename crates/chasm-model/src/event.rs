@@ -297,6 +297,11 @@ pub enum CanonicalEvent {
         turn: TurnId,
         outcome: TurnOutcome,
     },
+    /// The harness answered `turn`'s prompt itself, as a slash command,
+    /// with no model call: the turn did no work to time.
+    AnsweredLocally {
+        turn: TurnId,
+    },
     /// The agent's goal as it now reports it; `None` once it has none.
     Goal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
