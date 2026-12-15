@@ -15,10 +15,16 @@ A chasmd protocol change bumps `chasm_protocol::PROTOCOL` and moves
 
 # Changelog
 
-A user-visible change adds one bullet under `## Unreleased` in
-`CHANGELOG.md`: one source line, starting with `New:`, `UX:`, `Perf:`,
-`Fix:`, `Changed:` or `Breaking:`. A release turns `Unreleased` into
-`## vX.Y.Z (YYYY-MM-DD)`; the app and `chasm changelog` show these notes.
+Don't edit `CHANGELOG.md` in feature or fix commits. The `## Unreleased`
+section is written from the commits separately, before a release, so write
+commit messages that say what changed for users. If the user-visible impact
+isn't obvious from the diff (a new config key, changed default behaviour),
+add a `Changelog:` trailer describing it.
+
+Entries are one bullet per change, one source line, starting with `New:`,
+`UX:`, `Perf:`, `Fix:`, `Changed:` or `Breaking:`. A release turns
+`Unreleased` into `## vX.Y.Z (YYYY-MM-DD)`; the app and `chasm changelog`
+show these notes.
 
 # Checks
 

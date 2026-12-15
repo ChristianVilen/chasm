@@ -91,8 +91,10 @@ contains that feature's code.
 
 ## Cutting a release
 
-On an up-to-date `main` whose `## Unreleased` section of `CHANGELOG.md` lists
-the release's changes:
+On an up-to-date `main`, first write the `## Unreleased` section of
+`CHANGELOG.md` from the commits since the last tag (`git log vX.Y.Z..main`),
+reading their `Changelog:` trailers, and commit it. Feature commits don't
+touch the changelog (see `AGENTS.md`). Then:
 
 ```sh
 just release X.Y.Z
