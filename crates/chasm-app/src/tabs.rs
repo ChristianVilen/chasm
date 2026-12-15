@@ -110,7 +110,7 @@ pub fn render(
         div()
             .id(id)
             .when_some(props.shell_target, |d, target| {
-                d.child(crate::dev_control::target(target))
+                d.children(crate::dev_control::maybe_target(|| target))
             })
             .group(id)
             .flex_none()

@@ -1870,9 +1870,6 @@ fn whole(path: &str, lines: Vec<String>) -> Patch {
     ready(Prepared::capped(path, &[hunk], usize::MAX))
 }
 
-/// Rendering.
-impl ChangesView {}
-
 /// A selection over the code of the lines in `list`, which the pane draws
 /// again as it changes.
 fn code_selection(list: &ListState, cx: &mut Context<ChangesView>) -> Entity<TextSelection> {

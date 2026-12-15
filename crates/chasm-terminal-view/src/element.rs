@@ -178,9 +178,7 @@ impl Element for TerminalElement {
         let found = view.found_cells(rows);
         let selection = hsla(theme.selection);
         let palette = chasm_ui::theme::Palette::dark();
-        let mode = cx
-            .try_global::<crate::PaddingColor>()
-            .map_or_else(Default::default, |p| p.0);
+        let mode = crate::TerminalSettings::get(cx).padding_color;
         let prepared_rows = view.grid.rows();
         let padding = padding::fill(mode, &prepared_rows[..rows.min(prepared_rows.len())], cols);
 

@@ -182,30 +182,21 @@ pub fn editor(
 }
 
 /// The editor's right-click menu, drawn like the app's other menus.
-fn context_menu(items: Vec<ContextMenuItem>, _: &mut Window, cx: &mut App) -> AnyElement {
+fn context_menu(items: Vec<ContextMenuItem>, _: &mut Window, _: &mut App) -> AnyElement {
     let (items, actions): (Vec<_>, Vec<_>) = items
         .into_iter()
         .enumerate()
         .map(|(ix, item)| {
-            let menu_item = MenuItem {
-                label: item.label,
-                checked: false,
-                enabled: item.enabled,
-                action: item.action.is_some().then_some(ix),
-                detail: None,
-                heading: false,
-                icon: None,
-                icon_color: None,
-                subtitle: None,
-                danger: false,
-                icon_image: false,
+            let menu_item = if item.action.is_some() {
+                MenuItem::action(item.label, ix).enabled(item.enabled)
+            } else {
+                MenuItem::separator()
             };
             (menu_item, item.action)
         })
         .unzip();
     let actions = Rc::new(actions);
     menu_panel(
-        palette(cx),
         &items,
         move |ix, window, cx| {
             window.dispatch_action(Box::new(editor::DismissMenu), cx);
@@ -221,21 +212,8 @@ fn context_menu(items: Vec<ContextMenuItem>, _: &mut Window, cx: &mut App) -> An
 /// The colours shared widgets paint with, from [`crate::tokens::color`].
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub text: Hsla,
-    pub muted: Hsla,
     pub faint: Hsla,
     pub accent: Hsla,
-    /// What undoes work or ends a process.
-    pub fail: Hsla,
-    /// Menus drawn inside the window.
-    pub menu: Hsla,
-    pub menu_edge: Hsla,
-    /// The menu's separators.
-    pub menu_line: Hsla,
-    /// The row under the pointer or the keyboard.
-    pub menu_selected: Hsla,
-    /// The menu's outer ring and drop shadow.
-    pub menu_shadow: Hsla,
     pub editor_text: Hsla,
     pub selection: Hsla,
     pub inactive_selection: Hsla,
@@ -250,16 +228,8 @@ impl Palette {
     pub fn dark() -> Self {
         use crate::tokens::color::*;
         Self {
-            text: text().into(),
-            muted: muted().into(),
             faint: faint().into(),
             accent: accent().into(),
-            fail: fail().into(),
-            menu: panel2().into(),
-            menu_edge: edge().into(),
-            menu_line: border().into(),
-            menu_selected: sel().into(),
-            menu_shadow: shadow().into(),
             editor_text: text().into(),
             selection: alpha(accent(), 0.35).into(),
             inactive_selection: sel().into(),

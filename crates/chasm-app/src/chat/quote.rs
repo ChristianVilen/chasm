@@ -15,13 +15,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chasm_model::{ItemBody, ItemStatus, ScopeId};
-use chasm_ui::menu::{MenuItem, menu_panel};
+use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
 use chasm_ui::selectable::{
     Key, SelectionChanged, SelectionFinished, SelectionStarted, TextSelection,
 };
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, Entity, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, Task, Window, anchored, deferred, div, point, prelude::*,
+    MouseDownEvent, Pixels, Point, Task, Window, div, point, prelude::*,
 };
 
 use super::ChatView;
@@ -347,13 +347,7 @@ impl ChatView {
                     .text_color(style::faint())
                     .child(">"),
             );
-        deferred(
-            anchored()
-                .position(at)
-                .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                .child(button),
-        )
-        .with_priority(1)
+        anchored_menu(button).position(at)
     }
 
     /// The selection's menu, while open.
@@ -362,48 +356,31 @@ impl ChatView {
         if self.mode != super::Mode::Active {
             return None;
         }
-        let item = |label: &'static str, detail: &'static str, quote: bool| MenuItem {
-            label: label.into(),
-            checked: false,
-            enabled: true,
-            action: Some(quote),
-            detail: Some(detail.into()),
-            heading: false,
-            icon: None,
-            icon_color: None,
-            subtitle: None,
-            danger: false,
-            icon_image: false,
-        };
         let items = [
-            item("Quote in reply", ">", true),
-            item("Copy", chasm_editor::by_platform!("⌘C", "Ctrl+C"), false),
+            MenuItem::action("Quote in reply", true).detail(">"),
+            MenuItem::action("Copy", false).detail(chasm_editor::by_platform!("⌘C", "Ctrl+C")),
         ];
         let pick = cx.entity().downgrade();
         let dismiss = pick.clone();
         Some(
-            deferred(
-                anchored()
-                    .position(menu.at)
-                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(div().id("quote-menu").child(menu_panel(
-                        &chasm_ui::theme::Palette::dark(),
-                        &items,
-                        move |quote, window, cx| {
-                            pick.update(cx, |this, cx| this.quote_menu_pick(quote, window, cx))
-                                .ok();
-                        },
-                        move |_, cx| {
-                            dismiss
-                                .update(cx, |this, cx| {
-                                    this.quote.menu = None;
-                                    cx.notify();
-                                })
-                                .ok();
-                        },
-                    ))),
-            )
-            .with_priority(2)
+            anchored_menu(menu_panel(
+                &items,
+                move |quote, window, cx| {
+                    pick.update(cx, |this, cx| this.quote_menu_pick(quote, window, cx))
+                        .ok();
+                },
+                move |_, cx| {
+                    dismiss
+                        .update(cx, |this, cx| {
+                            this.quote.menu = None;
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            ))
+            .id("quote-menu")
+            .position(menu.at)
+            .priority(2)
             .into_any_element(),
         )
     }

@@ -415,9 +415,7 @@ pub(super) fn focused_heading(
     let on_all = cx.on_event.clone();
     let all = div()
         .id("all-projects")
-        .when(crate::dev_control::targets_enabled(), |d| {
-            d.child(crate::dev_control::target("all-projects"))
-        })
+        .children(crate::dev_control::maybe_target(|| "all-projects"))
         .flex_none()
         .when(waiting == 0, |d| d.ml_auto())
         .h(style::height::H22)

@@ -155,7 +155,7 @@ impl Buffer {
     }
 
     #[cfg(test)]
-    pub fn can_undo(&self) -> bool {
+    pub(crate) fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 

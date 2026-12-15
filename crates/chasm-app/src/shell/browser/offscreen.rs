@@ -16,7 +16,7 @@ use gpui::{
 use super::capture::{self, Frame};
 use super::{Browser, Event, Mode, Rect};
 use crate::browser_engine::{Button, Engine, Modifiers, Pointer};
-use crate::dev_control::target;
+use crate::dev_control::maybe_target;
 use gpui::prelude::*;
 use gpui::{Div, Pixels, Point, Size, Stateful, div, px};
 
@@ -295,7 +295,7 @@ impl Browser {
                     .w(size.width)
                     .h(size.height)
             }))
-            .children(painted.then(|| target("browser-page")))
+            .when(painted, |d| d.children(maybe_target(|| "browser-page")))
             .child(
                 gpui::canvas(
                     |_, _, _| {},

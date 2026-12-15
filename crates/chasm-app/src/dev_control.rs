@@ -94,9 +94,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use chasm_core::channel::ChannelPaths;
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Hitbox, IntoElement, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
-    ScrollDelta, ScrollEvent, SharedString, Styled, TouchPhase, Window, point, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Hitbox, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
+    ScrollEvent, SharedString, Styled, TouchPhase, Window, point, px, size,
 };
 
 #[cfg_attr(target_os = "macos", path = "dev_control/appkit.rs")]
@@ -709,29 +709,47 @@ pub fn targets_enabled() -> bool {
     cfg!(debug_assertions) && enabled()
 }
 
+/// Runs `build` only when dev-control targets are enabled.
+pub fn when_enabled<T>(build: impl FnOnce() -> T) -> Option<T> {
+    targets_enabled().then(build)
+}
+
+/// A painted dev-control probe element attached to a control.
+pub struct Target(gpui::Canvas<Option<Hitbox>>);
+
+impl gpui::IntoElement for Target {
+    type Element = gpui::Canvas<Option<Hitbox>>;
+
+    fn into_element(self) -> Self::Element {
+        self.0
+    }
+}
+
 /// [`target`] for the control named by `id()`, where targets are drawn.
-pub fn maybe_target<S: Into<SharedString>>(id: impl FnOnce() -> S) -> Option<impl IntoElement> {
-    targets_enabled().then(|| target(id()))
+pub fn maybe_target<S: Into<SharedString>>(id: impl FnOnce() -> S) -> Option<Target> {
+    when_enabled(|| target(id()))
 }
 
 /// An absolute child of the control named by `id`. Its hitbox blocks
 /// nothing and sees the same clipping and occluding overlays as the control.
-pub fn target(id: impl Into<SharedString>) -> impl IntoElement {
+fn target(id: impl Into<SharedString>) -> Target {
     let id = id.into();
-    gpui::canvas(
-        move |bounds, window, cx| {
-            cx.try_global::<Probe>()
-                .filter(|probe| probe.id == id)
-                .map(|_| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
-        },
-        |_, hit, _, cx| {
-            if let Some(hit) = hit {
-                cx.global_mut::<Probe>().hits.push(hit);
-            }
-        },
+    Target(
+        gpui::canvas(
+            move |bounds, window, cx| {
+                cx.try_global::<Probe>()
+                    .filter(|probe| probe.id == id)
+                    .map(|_| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
+            },
+            |_, hit, _, cx| {
+                if let Some(hit) = hit {
+                    cx.global_mut::<Probe>().hits.push(hit);
+                }
+            },
+        )
+        .absolute()
+        .inset_0(),
     )
-    .absolute()
-    .inset_0()
 }
 
 fn painted(id: &str, window: &mut Window, cx: &mut App) -> Result<Option<Bounds<Pixels>>> {

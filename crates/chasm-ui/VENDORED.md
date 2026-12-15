@@ -33,19 +33,13 @@ The alert icons are GitHub's octicons (Primer, MIT).
 - `tokens.rs` is Chasm's own: the prototype's design tokens. `theme.rs` has
   one dark `Palette` built from them, pruned to the fields Chasm's widgets
   read, without draftmux's light palette or Reduce Transparency tints, and
-  `menu.rs` draws menus with the prototype's colours, edge, shadow, radii
-  and text size.
+  `menu.rs` reads `tokens::color` directly and adds `MenuItem` builders and
+  `anchored_menu`.
 - `inline_text.rs` drops review marks (`Segment::mark`, `SegmentMark`,
   `MarkHandlers`, `HunkClick`, `InlineText::marks`) and the drawing and
   hit-testing of tracked ranges. `selectable.rs` drops tracked ranges
   (`set_tracked`, `tracked_rects`, `TrackedClicked`). `system.rs` drops
   `reduce_transparency`.
-
-## Copied but unused
-
-`inline_text.rs` keeps features only draftmux's removed renderer paths
-used: Slack's blank-line height (`InlineText::blank_line`) and chip icons
-(`Chip::icon`, `Icon`). `selectable.rs` keeps draftmux's flashes and marks.
 
 ## Not copied
 

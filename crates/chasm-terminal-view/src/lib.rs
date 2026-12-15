@@ -31,10 +31,7 @@ pub use find::{
 };
 pub use geometry::{CellGeometry, FontMetrics};
 pub use keyboard::{KEY_CONTEXT, PASTE_KEY, Paste, bind_keys, key_events};
-pub use pane::{
-    CopyOnSelect, CursorBlink, OptionAsMeta, PaddingColor, START_GRACE, TerminalPane,
-    TerminalPaneEvent,
-};
+pub use pane::{START_GRACE, TerminalPane, TerminalPaneEvent, TerminalSettings};
 pub use pointer::Copy;
 pub use theme::TerminalTheme;
 pub use trace::ENV as TRACE_ENV;

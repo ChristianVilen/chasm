@@ -4,8 +4,9 @@ use crate::icons::{Icon, icon};
 use crate::style::{self, Typed as _};
 use chasm_model::{Harness, RunSeq, RunState};
 use chasm_protocol::{BrowserAuth, FetchBody, FetchId, FetchReq, McpKey, McpServer, McpStatus};
+use chasm_ui::menu::anchored_menu;
 use chasm_ui::tip::Beside as _;
-use gpui::{AnyElement, Context, SharedString, Task, Window, anchored, deferred, div, prelude::*};
+use gpui::{AnyElement, Context, SharedString, Task, Window, div, prelude::*};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -383,7 +384,7 @@ impl ChatView {
                     .into_any_element()
             });
         let room = window.viewport_size().width - chasm_ui::menu::WINDOW_MARGIN * 2.;
-        let panel = chasm_ui::menu::panel(&chasm_ui::theme::Palette::dark())
+        let panel = chasm_ui::menu::panel()
             .id("mcp-panel")
             .w(style::r(WIDTH))
             .max_w(room)
@@ -470,15 +471,11 @@ impl ChatView {
                 .relative()
                 .child(mark)
                 .child(
-                    div().absolute().top(-style::space::S4).right_0().child(
-                        deferred(
-                            anchored()
-                                .anchor(gpui::Anchor::BottomRight)
-                                .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                                .child(panel),
-                        )
-                        .with_priority(1),
-                    ),
+                    div()
+                        .absolute()
+                        .top(-style::space::S4)
+                        .right_0()
+                        .child(anchored_menu(panel).anchor(gpui::Anchor::BottomRight)),
                 )
                 .into_any_element(),
         )

@@ -1271,18 +1271,14 @@ impl Shell {
         if let Some(config) = &view.config {
             self.config_dismissed.read(&config.diagnostics);
         }
-        let blink =
-            chasm_terminal_view::CursorBlink(view.config.as_ref().is_some_and(|c| c.cursor_blink));
-        let option_as_meta = chasm_terminal_view::OptionAsMeta(
-            view.config.as_ref().is_some_and(|c| c.option_as_meta),
-        );
-        let copy_on_select =
-            chasm_terminal_view::CopyOnSelect(view.config.as_ref().is_none_or(|c| c.copy_on_select));
-        let padding_color = chasm_terminal_view::PaddingColor(
-            (view.config.as_ref())
+        let terminal_settings = chasm_terminal_view::TerminalSettings {
+            cursor_blink: view.config.as_ref().is_some_and(|c| c.cursor_blink),
+            option_as_meta: view.config.as_ref().is_some_and(|c| c.option_as_meta),
+            copy_on_select: view.config.as_ref().is_none_or(|c| c.copy_on_select),
+            padding_color: (view.config.as_ref())
                 .map(|c| c.padding_color)
                 .unwrap_or_default(),
-        );
+        };
         let inactive_pane_opacity = style::InactivePaneOpacity(
             (view.config.as_ref()).map_or(Ui::DEFAULT_INACTIVE_PANE_OPACITY, |c| {
                 c.inactive_pane_opacity
@@ -1409,21 +1405,8 @@ impl Shell {
         if cx.try_global::<chat::PaneWidth>() != Some(&self.pane_width) {
             cx.set_global(self.pane_width);
         }
-        if cx.try_global::<chasm_terminal_view::CursorBlink>() != Some(&blink) {
-            cx.set_global(blink);
-        }
-        if cx.try_global::<chasm_terminal_view::OptionAsMeta>() != Some(&option_as_meta) {
-            cx.set_global(option_as_meta);
-        }
-        if cx.try_global::<chasm_terminal_view::CopyOnSelect>() != Some(&copy_on_select) {
-            cx.set_global(copy_on_select);
-        }
-        if cx.try_global::<chasm_terminal_view::PaddingColor>() != Some(&padding_color) {
-            cx.set_global(padding_color);
-            // Panes are cached views: repaint them in the new colours.
-            for mounted in self.terminals.values() {
-                mounted.pane.update(cx, |_, cx| cx.notify());
-            }
+        if cx.try_global::<chasm_terminal_view::TerminalSettings>() != Some(&terminal_settings) {
+            cx.set_global(terminal_settings);
         }
         if cx.try_global::<style::InactivePaneOpacity>() != Some(&inactive_pane_opacity) {
             cx.set_global(inactive_pane_opacity);

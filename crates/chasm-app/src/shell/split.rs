@@ -39,7 +39,11 @@ use crate::workspace::{self, Selection};
 const GRAB: f32 = 9.;
 
 /// The showcase shell's cursor line distinguishes editing from a returned prompt.
+#[cfg(debug_assertions)]
 fn terminal_target(mounted: &super::Mounted, cx: &gpui::App) -> Option<&'static str> {
+    if !crate::dev_control::targets_enabled() {
+        return None;
+    }
     let view = mounted.pane.read(cx).view().read(cx);
     if !view.is_live() {
         return None;
@@ -58,6 +62,11 @@ fn terminal_target(mounted: &super::Mounted, cx: &gpui::App) -> Option<&'static 
     } else {
         None
     }
+}
+
+#[cfg(not(debug_assertions))]
+fn terminal_target(_: &super::Mounted, _: &gpui::App) -> Option<&'static str> {
+    None
 }
 
 /// The tab on screen: the selected worktree's active window, as the
@@ -1066,12 +1075,10 @@ impl Shell {
                         // A cached view: output in another pane doesn't repaint this one.
                         .child(self.pane_replay.child(mounted.pane.clone()))
                         .when(
-                            crate::dev_control::targets_enabled()
-                                && ended.is_none()
-                                && at.as_ref().is_none_or(|a| a.selected),
+                            ended.is_none() && at.as_ref().is_none_or(|a| a.selected),
                             |d| {
                                 d.when_some(terminal_target(mounted, cx), |d, id| {
-                                    d.child(crate::dev_control::target(id))
+                                    d.children(crate::dev_control::maybe_target(|| id))
                                 })
                             },
                         )
@@ -1446,13 +1453,13 @@ impl Shell {
             None => div()
                 .id(SharedString::from(format!("session-title-{id}")))
                 .debug_selector(move || format!("session-title-{id}"))
-                .when(crate::dev_control::targets_enabled(), |d| {
-                    d.child(crate::dev_control::target(format!("session-title-{id}")))
-                        .when(self.shown_changes().is_none(), |d| {
-                            d.child(crate::dev_control::target(format!(
-                                "session-without-changes-{id}"
-                            )))
-                        })
+                .children(crate::dev_control::maybe_target(|| {
+                    format!("session-title-{id}")
+                }))
+                .when(self.shown_changes().is_none(), |d| {
+                    d.children(crate::dev_control::maybe_target(|| {
+                        format!("session-without-changes-{id}")
+                    }))
                 })
                 .self_start()
                 .max_w_full()
@@ -1511,7 +1518,7 @@ impl Shell {
             let name = SharedString::from(format!("browser-{id}"));
             top.child(
                 pane_button(name.clone(), Icon::Globe, label, None::<Cmd>, true)
-                    .child(crate::dev_control::target(name))
+                    .children(crate::dev_control::maybe_target(|| name))
                     // Lit while its pane shows, as a pressed toggle.
                     .when(open, |button| button.bg(style::sel()))
                     .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {

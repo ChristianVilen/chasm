@@ -31,7 +31,7 @@ use std::rc::Rc;
 
 use chasm_model::{ItemBody, ItemId, ScopeId, SpoolPos, SubagentPhase, TaskId};
 use chasm_ui::fade::Hover;
-use chasm_ui::menu::{MenuItem, menu_panel};
+use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
 use chasm_ui::reveal::Reveal;
 use chasm_ui::selectable::{Scroller, TextSelection};
 use chasm_ui::tip::Beside as _;
@@ -39,7 +39,7 @@ use gpui::{
     AnimationExt as _, AnyElement, App, Context, CursorStyle, Div, DragMoveEvent, ElementId,
     EmptyView, Entity, EntityId, Focusable as _, FollowMode, Global, ListAlignment, ListOffset,
     ListState, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful,
-    Window, anchored, canvas, deferred, div, list, prelude::*, px, relative,
+    Window, canvas, div, list, prelude::*, px, relative,
 };
 use serde_json::{Map, Value};
 
@@ -867,64 +867,43 @@ impl ChatView {
         }
         let others = tabs.iter().any(|a| a.task.as_ref() != Some(&task));
         let finished = tabs.iter().any(|a| !a.is_live());
-        let item = |label: &'static str, enabled: bool, action: TabMenu| MenuItem {
-            label: label.into(),
-            checked: false,
-            enabled,
-            action: Some(action),
-            detail: None,
-            heading: false,
-            icon: None,
-            icon_color: None,
-            subtitle: None,
-            danger: false,
-            icon_image: false,
-        };
         let items = [
-            item("Close tab", true, TabMenu::Close),
-            item("Close other tabs", others, TabMenu::CloseOthers),
-            item("Close finished tabs", finished, TabMenu::CloseFinished),
+            MenuItem::action("Close tab", TabMenu::Close),
+            MenuItem::action("Close other tabs", TabMenu::CloseOthers).enabled(others),
+            MenuItem::action("Close finished tabs", TabMenu::CloseFinished).enabled(finished),
         ];
         let pick = cx.entity().downgrade();
         let dismiss = pick.clone();
         Some(
-            deferred(
-                anchored()
-                    .position(at)
-                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(div().id("agent-pane-tab-menu").child(menu_panel(
-                        &chasm_ui::theme::Palette::dark(),
-                        &items,
-                        move |pick_: TabMenu, window, cx| {
-                            let task = task.clone();
-                            pick.update(cx, |this, cx| match pick_ {
-                                TabMenu::Close => this.close_subagent_tabs(
-                                    |a| a.task.as_ref() == Some(&task),
-                                    window,
-                                    cx,
-                                ),
-                                TabMenu::CloseOthers => this.close_subagent_tabs(
-                                    |a| a.task.as_ref() != Some(&task),
-                                    window,
-                                    cx,
-                                ),
-                                TabMenu::CloseFinished => {
-                                    this.close_subagent_tabs(|a| !a.is_live(), window, cx)
-                                }
-                            })
-                            .ok();
-                        },
-                        move |_, cx| {
-                            dismiss
-                                .update(cx, |this, cx| {
-                                    this.agent_pane.menu = None;
-                                    cx.notify();
-                                })
-                                .ok();
-                        },
-                    ))),
-            )
-            .with_priority(2)
+            anchored_menu(menu_panel(
+                &items,
+                move |pick_: TabMenu, window, cx| {
+                    let task = task.clone();
+                    pick.update(cx, |this, cx| match pick_ {
+                        TabMenu::Close => {
+                            this.close_subagent_tabs(|a| a.task.as_ref() == Some(&task), window, cx)
+                        }
+                        TabMenu::CloseOthers => {
+                            this.close_subagent_tabs(|a| a.task.as_ref() != Some(&task), window, cx)
+                        }
+                        TabMenu::CloseFinished => {
+                            this.close_subagent_tabs(|a| !a.is_live(), window, cx)
+                        }
+                    })
+                    .ok();
+                },
+                move |_, cx| {
+                    dismiss
+                        .update(cx, |this, cx| {
+                            this.agent_pane.menu = None;
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            ))
+            .id("agent-pane-tab-menu")
+            .position(at)
+            .priority(2)
             .into_any_element(),
         )
     }

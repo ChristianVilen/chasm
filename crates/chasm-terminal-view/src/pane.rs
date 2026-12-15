@@ -87,33 +87,39 @@ pub enum TerminalPaneEvent {
 /// device pixels.
 type Size = (u16, u16, u16, u16);
 
-/// Whether a focused terminal's cursor blinks when its program hasn't
-/// asked for a blinking one; it doesn't, without this global.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CursorBlink(pub bool);
-
-impl gpui::Global for CursorBlink {}
-
-/// What colours the padding round every pane's grid; `extend` without
-/// this global.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PaddingColor(pub chasm_config::PaddingColor);
-
-impl gpui::Global for PaddingColor {}
-
-/// Whether Option chords reach every pane's program as Alt (Meta); when
-/// set, it takes precedence over [`TerminalPane::set_option_as_meta`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OptionAsMeta(pub bool);
-
-impl gpui::Global for OptionAsMeta {}
-
-/// Whether every pane copies a mouse selection to the clipboard when it
-/// ends; on without this global.
+/// Host settings that apply to every [`TerminalPane`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CopyOnSelect(pub bool);
+pub struct TerminalSettings {
+    /// Whether a focused terminal's cursor blinks when its program hasn't
+    /// asked for a blinking one.
+    pub cursor_blink: bool,
+    /// What colours the padding round every pane's grid.
+    pub padding_color: chasm_config::PaddingColor,
+    /// Whether Option chords reach every pane's program as Alt (Meta).
+    pub option_as_meta: bool,
+    /// Whether every pane copies a mouse selection to the clipboard when it
+    /// ends.
+    pub copy_on_select: bool,
+}
 
-impl gpui::Global for CopyOnSelect {}
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            cursor_blink: false,
+            padding_color: chasm_config::PaddingColor::default(),
+            option_as_meta: false,
+            copy_on_select: true,
+        }
+    }
+}
+
+impl TerminalSettings {
+    pub(crate) fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+}
+
+impl gpui::Global for TerminalSettings {}
 
 /// A live view of one terminal run.
 pub struct TerminalPane {
@@ -191,6 +197,16 @@ impl TerminalPane {
             pane.view.update(cx, |view, cx| view.set_font(font, cx));
         })
         .detach();
+        // Host terminal settings (cursor blink, padding colour, Option-as-Meta,
+        // copy-on-select): repaint and keep keyboard/blink state in sync.
+        cx.observe_global::<TerminalSettings>(|pane: &mut Self, cx| {
+            pane.keyboard.option_as_meta = TerminalSettings::get(cx).option_as_meta;
+            if !pane.blinks(cx) {
+                pane.blink_off = false;
+            }
+            cx.notify();
+        })
+        .detach();
         let focus_handle = view.read(cx).focus_handle(cx);
         // Focus moving and the window (de)activating change who owns the
         // terminal, even while the pane isn't rendered.
@@ -223,6 +239,8 @@ impl TerminalPane {
             .ok();
         });
         cx.subscribe(&view, Self::view_request).detach();
+        let mut keyboard = Keyboard::default();
+        keyboard.option_as_meta = TerminalSettings::get(cx).option_as_meta;
         let pane = Self {
             paths,
             terminal,
@@ -236,7 +254,7 @@ impl TerminalPane {
             focused: false,
             blink_off: false,
             _blink: None,
-            keyboard: Keyboard::default(),
+            keyboard,
             pending_image: None,
             preedit: None,
             notice: None,
@@ -398,10 +416,10 @@ impl TerminalPane {
         }
     }
 
-    /// Whether the cursor blinks: when [`CursorBlink`] says so, or its
-    /// program asked for a blinking one.
+    /// Whether the cursor blinks: when [`TerminalSettings::cursor_blink`]
+    /// says so, or its program asked for a blinking one.
     fn blinks(&self, cx: &gpui::App) -> bool {
-        cx.try_global::<CursorBlink>().is_some_and(|b| b.0)
+        TerminalSettings::get(cx).cursor_blink
             || (self.view.read(cx).screen()).is_some_and(|s| s.cursor.blinking)
     }
 
@@ -531,13 +549,6 @@ impl TerminalPane {
             .update(cx, |view, cx| view.set_padding(padding, cx));
     }
 
-    /// Whether Option chords reach the program as Alt (Meta) instead of
-    /// composing characters. Off by default, as in macOS text fields, so
-    /// dead keys and Option characters type.
-    pub fn set_option_as_meta(&mut self, on: bool) {
-        self.keyboard.option_as_meta = on;
-    }
-
     /// Sends `event` to the program while it runs, as the shim supports
     /// it, showing why when it can't be sent. For input the pane doesn't produce itself,
     /// such as a key an app binding took and passes on.
@@ -616,9 +627,6 @@ impl TerminalPane {
             _ => {}
         }
         let capslock = window.capslock().on;
-        if let Some(meta) = cx.try_global::<OptionAsMeta>() {
-            self.keyboard.option_as_meta = meta.0;
-        }
         match self
             .keyboard
             .key_down(&event.keystroke, event.is_held, capslock)

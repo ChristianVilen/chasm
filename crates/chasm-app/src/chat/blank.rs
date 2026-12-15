@@ -4,9 +4,9 @@
 
 use chasm_model::{Harness, ItemBody, Notice, ScopeId};
 use chasm_protocol::{Action, Availability};
-use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
-use gpui::{AnyElement, App, Context, Div, SharedString, anchored, deferred, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Div, SharedString, div, prelude::*};
 
 use super::ChatView;
 use super::facts::{Facts, Place};
@@ -134,68 +134,49 @@ impl ChatView {
                     .iter()
                     .map(|&h| {
                         let ready = facts.availability(h).ready();
-                        MenuItem {
-                            label: h.display_name().into(),
-                            checked: h == facts.harness,
-                            enabled: ready,
-                            action: Some(h.as_str().to_owned()),
-                            detail: None,
-                            heading: false,
-                            icon: Some((glyph(h).path().into(), 14.)),
-                            icon_color: Some(
-                                match h {
-                                    Harness::Claude => style::claude(),
-                                    _ => style::text(),
-                                }
-                                .into(),
-                            ),
-                            subtitle: default_why(facts, h).map(Into::into),
-                            danger: false,
-                            icon_image: h == Harness::Agy,
-                        }
+                        MenuItem::action(h.display_name(), h.as_str().to_owned())
+                            .checked(h == facts.harness)
+                            .enabled(ready)
+                            .icon(glyph(h).path(), 14.)
+                            .icon_color(match h {
+                                Harness::Claude => style::claude(),
+                                _ => style::text(),
+                            })
+                            .icon_image(h == Harness::Agy)
+                            .when_some(default_why(facts, h), MenuItem::subtitle)
                     })
                     .collect();
                 let this = cx.entity().downgrade();
                 let dismiss = this.clone();
                 let owner = cx.entity_id();
-                deferred(
-                    anchored()
-                        .anchor(gpui::Anchor::TopLeft)
-                        .offset(gpui::point(
-                            px(0.),
-                            style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
-                        ))
-                        .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                        .child(
-                            div().id("agent-menu").child(
-                                menu_panel(
-                                    &chasm_ui::theme::Palette::dark(),
-                                    &items,
-                                    move |name: String, _, cx| {
-                                        if let Some(h) = Harness::parse(&name) {
-                                            this.update(cx, |this, cx| {
-                                                this.agent_menu = false;
-                                                this.set_harness(h, cx);
-                                            })
-                                            .ok();
-                                        }
-                                    },
-                                    move |_, cx| {
-                                        dismiss
-                                            .update(cx, |this, cx| {
-                                                this.agent_menu = false;
-                                                cx.notify();
-                                            })
-                                            .ok();
-                                    },
-                                )
-                                .filterable("Filter agents")
-                                .owner((owner, "agent-menu"))
-                                .described(96.),
-                            ),
-                        ),
+                anchored_menu(
+                    menu_panel(
+                        &items,
+                        move |name: String, _, cx| {
+                            if let Some(h) = Harness::parse(&name) {
+                                this.update(cx, |this, cx| {
+                                    this.agent_menu = false;
+                                    this.set_harness(h, cx);
+                                })
+                                .ok();
+                            }
+                        },
+                        move |_, cx| {
+                            dismiss
+                                .update(cx, |this, cx| {
+                                    this.agent_menu = false;
+                                    cx.notify();
+                                })
+                                .ok();
+                        },
+                    )
+                    .filterable("Filter agents")
+                    .owner((owner, "agent-menu"))
+                    .described(96.),
                 )
-                .with_priority(1)
+                .id("agent-menu")
+                .anchor(gpui::Anchor::TopLeft)
+                .offset_y(style::r(4.))
             });
             div()
                 .flex_none()

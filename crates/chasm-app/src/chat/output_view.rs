@@ -842,9 +842,7 @@ impl ChatView {
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.dismiss_output(window, cx)
                     }))
-                    .when(crate::dev_control::targets_enabled(), |d| {
-                        d.child(crate::dev_control::target("output-close"))
-                    }),
+                    .children(crate::dev_control::maybe_target(|| "output-close")),
             );
 
         let code = style::ty::CAPTION.code();

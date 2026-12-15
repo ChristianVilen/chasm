@@ -2471,7 +2471,7 @@ impl ChatView {
             return fold_header(open, cx.listener(toggle(key)))
                 .child(counts(line))
                 .when(denied && !open, |d| {
-                    d.child(crate::dev_control::target("approval-fold"))
+                    d.children(crate::dev_control::maybe_target(|| "approval-fold"))
                 })
                 .into_any_element();
         };
@@ -4771,14 +4771,13 @@ fn request_line(
         .ty(style::ty::LABEL)
         .text_color(style::muted())
         .children(lines)
-        .when(crate::dev_control::targets_enabled(), |d| {
-            match (req, resolution) {
-                (Request::Approval { .. }, Some(Resolution::Denied { .. })) => {
-                    d.child(crate::dev_control::target("approval-denied"))
-                }
-                _ => d,
-            }
-        })
+        .when(
+            matches!(
+                (req, resolution),
+                (Request::Approval { .. }, Some(Resolution::Denied { .. }))
+            ),
+            |d| d.children(crate::dev_control::maybe_target(|| "approval-denied")),
+        )
 }
 
 /// One line of a question's detail, in code type: each argument's key

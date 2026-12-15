@@ -7,7 +7,7 @@ mod chips;
 mod editor;
 mod element;
 mod movement;
-pub mod timing;
+pub(crate) mod timing;
 
 pub use chips::Chip;
 pub use editor::{

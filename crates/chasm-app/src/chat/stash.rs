@@ -159,7 +159,7 @@ impl ChatView {
                             .child(icon(Icon::X, style::icon::I10).text_color(style::faint())),
                     )
             });
-            chasm_ui::menu::panel(&chasm_ui::theme::Palette::dark())
+            chasm_ui::menu::panel()
                 .debug_selector(|| "stash-drawer".to_owned())
                 .absolute()
                 .right_0()

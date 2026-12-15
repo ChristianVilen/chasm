@@ -19,8 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
-use gpui::{anchored, deferred};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 
 use super::*;
 use crate::icons::{Icon, icon};
@@ -900,29 +899,15 @@ impl ChangesView {
     }
 
     pub(super) fn menu_items(&self, cx: &App) -> Vec<MenuItem<MenuPick>> {
-        let item = |label: &'static str, pick: Option<MenuPick>| MenuItem {
-            label: label.into(),
-            checked: false,
-            enabled: pick.is_some(),
-            action: pick,
-            detail: None,
-            heading: false,
-            icon: None,
-            icon_color: None,
-            subtitle: None,
-            danger: false,
-            icon_image: false,
-        };
-        let separator = || item("", None);
         let Some(viewing) = &self.viewing else {
             return Vec::new();
         };
         let mut items = Vec::new();
         // A narrow bar leaves Find and Edit to the menu.
         if !bar_fit(self.width, 0, false).tools && !lines_less(viewing) {
-            let keyed = |label, pick, cmd| MenuItem {
-                detail: crate::keymap::shortcut(cmd, cx).map(Into::into),
-                ..item(label, Some(pick))
+            let keyed = |label, pick, cmd| {
+                MenuItem::action(label, pick)
+                    .when_some(crate::keymap::shortcut(cmd, cx), MenuItem::detail)
             };
             items.push(keyed("Find in the file", MenuPick::Find, Cmd::Find));
             items.push(keyed(
@@ -930,31 +915,36 @@ impl ChangesView {
                 MenuPick::Edit,
                 Cmd::OpenInEditor,
             ));
-            items.push(separator());
+            items.push(MenuItem::separator());
         }
         if viewing.local.is_none() {
-            items.push(item("Copy path", Some(MenuPick::CopyPath)));
-            items.push(item("Copy absolute path", Some(MenuPick::CopyAbsolute)));
+            items.push(MenuItem::action("Copy path", MenuPick::CopyPath));
+            items.push(MenuItem::action(
+                "Copy absolute path",
+                MenuPick::CopyAbsolute,
+            ));
         } else {
-            items.push(item("Copy path", Some(MenuPick::CopyAbsolute)));
+            items.push(MenuItem::action("Copy path", MenuPick::CopyAbsolute));
         }
-        items.push(separator());
+        items.push(MenuItem::separator());
         if viewing.picture.is_none() {
-            items.push(MenuItem {
-                detail: Some(chasm_config::display_key("ctrl-g").into()),
-                ..item("Go to line…", Some(MenuPick::GoToLine))
-            });
-            items.push(MenuItem {
-                checked: self.wrap_on,
-                enabled: (!self.split_on || viewing.tab == Tab::File) && self.rendered().is_none(),
-                ..item("Wrap long lines", Some(MenuPick::Wrap))
-            });
-            items.push(separator());
+            items.push(
+                MenuItem::action("Go to line…", MenuPick::GoToLine)
+                    .detail(chasm_config::display_key("ctrl-g")),
+            );
+            items.push(
+                MenuItem::action("Wrap long lines", MenuPick::Wrap)
+                    .checked(self.wrap_on)
+                    .enabled(
+                        (!self.split_on || viewing.tab == Tab::File) && self.rendered().is_none(),
+                    ),
+            );
+            items.push(MenuItem::separator());
         }
         if let Some(label) = viewing.external {
-            items.push(item(label, Some(MenuPick::OpenExternally)));
+            items.push(MenuItem::action(label, MenuPick::OpenExternally));
         }
-        items.push(item(crate::open_in::REVEAL, Some(MenuPick::Reveal)));
+        items.push(MenuItem::action(crate::open_in::REVEAL, MenuPick::Reveal));
         items
     }
 
@@ -1265,39 +1255,27 @@ impl ChangesView {
         let menu = self.file_menu.then(|| {
             let this = cx.entity().downgrade();
             let dismiss = this.clone();
-            deferred(
-                anchored()
-                    .anchor(gpui::Anchor::TopLeft)
-                    // Offset rather than spaced, so the box kept in the
-                    // window is the menu alone.
-                    .offset(gpui::point(
-                        px(0.),
-                        style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
-                    ))
-                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(
-                        div().id("changes-file-menu").child(
-                            menu_panel(
-                                &chasm_ui::theme::Palette::dark(),
-                                &self.menu_items(cx),
-                                move |pick: MenuPick, window, cx| {
-                                    this.update(cx, |this, cx| this.picked(pick, window, cx))
-                                        .ok();
-                                },
-                                move |_, cx| {
-                                    dismiss
-                                        .update(cx, |this, cx| {
-                                            this.file_menu = false;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                },
-                            )
-                            .owner(owner),
-                        ),
-                    ),
+            anchored_menu(
+                menu_panel(
+                    &self.menu_items(cx),
+                    move |pick: MenuPick, window, cx| {
+                        this.update(cx, |this, cx| this.picked(pick, window, cx))
+                            .ok();
+                    },
+                    move |_, cx| {
+                        dismiss
+                            .update(cx, |this, cx| {
+                                this.file_menu = false;
+                                cx.notify();
+                            })
+                            .ok();
+                    },
+                )
+                .owner(owner),
             )
-            .with_priority(1)
+            .id("changes-file-menu")
+            .anchor(gpui::Anchor::TopLeft)
+            .offset_y(style::r(4.))
         });
         let more = div()
             .relative()

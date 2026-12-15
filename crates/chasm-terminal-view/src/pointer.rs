@@ -15,7 +15,7 @@
 //! 3. Otherwise the left button selects: drag for cells, double-click for
 //!    words, triple-click for lines. Shift-click extends the selection
 //!    there. Dragging past the top or bottom edge scrolls. With
-//!    [`CopyOnSelect`] on, the release copies a selection that isn't
+//!    [`TerminalSettings::copy_on_select`] on, the release copies a selection that isn't
 //!    empty, which stays selected.
 //!
 //! The wheel goes to the program when it can take input, the view is
@@ -41,7 +41,7 @@ use gpui::{
 use crate::geometry::CellGeometry;
 use crate::keyboard::{KEY_CONTEXT, mods};
 use crate::links::{self, Link};
-use crate::pane::CopyOnSelect;
+use crate::pane::TerminalSettings;
 use crate::selection::{Mode, Point as SelectionPoint, Selection};
 use crate::view::{TerminalView, ViewRequest};
 
@@ -550,7 +550,7 @@ impl TerminalView {
                 self.set_autoscroll(0, cx);
                 match &self.selection {
                     Some(s) if s.is_empty() => self.clear_selection(),
-                    Some(_) if cx.try_global::<CopyOnSelect>().is_none_or(|c| c.0) => {
+                    Some(_) if TerminalSettings::get(cx).copy_on_select => {
                         self.copy(cx);
                     }
                     _ => {}
@@ -920,7 +920,12 @@ mod tests {
 
     #[gpui::test]
     fn copy_on_select_off_leaves_the_clipboard(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(CopyOnSelect(false)));
+        cx.update(|cx| {
+            cx.set_global(TerminalSettings {
+                copy_on_select: false,
+                ..TerminalSettings::default()
+            })
+        });
         let (view, g) = view_of(b"hello", cx);
         let (_, after) = select(&view, &g, (0, 0), (5, 0), Modifiers::default(), cx);
         assert_eq!(after, None);

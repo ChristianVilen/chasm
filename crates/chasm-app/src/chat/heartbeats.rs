@@ -2,16 +2,14 @@
 //! `.hbpop`), the row where the agent set a wake-up (`.wakeset`), and how
 //! a prompt a heartbeat sent reads.
 
-use chrono::{Local, TimeZone};
 use chasm_model::{
     ChasmSource, ItemBody, LiveState, PromptSource, ScopeId, ToolKind, ToolOutcome, TurnState,
 };
 use chasm_protocol::{Action, Heartbeat, HeartbeatCadence, HeartbeatEnd, WakeState};
+use chasm_ui::menu::anchored_menu;
 use chasm_ui::tip::Beside as _;
-use gpui::{
-    AnyElement, App, Context, Div, ElementId, SharedString, WeakEntity, anchored, deferred, div,
-    prelude::*, px,
-};
+use chrono::{Local, TimeZone};
+use gpui::{AnyElement, App, Context, Div, ElementId, SharedString, WeakEntity, div, prelude::*};
 
 use super::ChatView;
 use crate::icons::{Icon, icon};
@@ -410,7 +408,7 @@ impl ChatView {
             }
         }
         let dismiss = me.clone();
-        let panel = chasm_ui::menu::panel(&chasm_ui::theme::Palette::dark())
+        let panel = chasm_ui::menu::panel()
             .id(SharedString::from(format!(
                 "heartbeat-popover-{}",
                 self.session
@@ -452,19 +450,9 @@ impl ChatView {
                 .rounded(style::radius::R8),
             );
         Some(
-            deferred(
-                anchored()
-                    // Offset rather than spaced, so the box kept in the
-                    // window is the popover alone.
-                    .offset(gpui::point(
-                        px(0.),
-                        style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
-                    ))
-                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(panel),
-            )
-            .with_priority(1)
-            .into_any_element(),
+            anchored_menu(panel)
+                .offset_y(style::r(4.))
+                .into_any_element(),
         )
     }
 
@@ -642,7 +630,10 @@ mod tests {
             None
         );
         assert_eq!(
-            wake_up_set(&call("chasm agent heartbeat ls", "wake-up 3k9x2a: at 14:20")),
+            wake_up_set(&call(
+                "chasm agent heartbeat ls",
+                "wake-up 3k9x2a: at 14:20"
+            )),
             None
         );
         assert_eq!(wake_up_set(&call(add, "error: that time has passed")), None);

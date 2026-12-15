@@ -695,8 +695,8 @@ fn handoff_tail(
 /// The demo control's target `<name>-<task>` on a card's control, where
 /// targets are drawn and the card's subagent is known.
 fn target(task: Option<&chasm_model::TaskId>, name: &str) -> Option<impl IntoElement> {
-    let task = task.filter(|_| crate::dev_control::targets_enabled())?;
-    Some(crate::dev_control::target(format!("{name}-{}", task.0)))
+    let task = task?;
+    crate::dev_control::maybe_target(|| format!("{name}-{}", task.0))
 }
 
 /// A subagent's phase as a glyph and a word, in its colour.

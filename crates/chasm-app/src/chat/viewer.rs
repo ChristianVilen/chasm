@@ -1127,9 +1127,7 @@ impl ChatView {
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.close_image(&CloseImage, window, cx)
                 }))
-                .when(crate::dev_control::targets_enabled(), |d| {
-                    d.child(crate::dev_control::target("image-close"))
-                }),
+                .children(crate::dev_control::maybe_target(|| "image-close")),
         );
 
         let shown: SharedString = "image-viewer".into();

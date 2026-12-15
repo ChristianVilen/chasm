@@ -1,6 +1,6 @@
 use super::*;
 use crate::chat::ui;
-use crate::dev_control::target;
+use crate::dev_control::maybe_target;
 use gpui::{FontWeight, MouseMoveEvent, MouseUpEvent, img};
 
 /// The note's card at its widest, in design pixels.
@@ -53,7 +53,7 @@ fn icon_button(id: &'static str, glyph: Icon) -> gpui::Stateful<Div> {
                 .text_color(style::muted())
                 .group_hover(id, |s| s.text_color(style::text())),
         )
-        .child(target(id))
+        .children(maybe_target(|| id))
 }
 
 /// A quiet button of the toolbar that is words, with the key that does
@@ -76,7 +76,7 @@ fn text_button(id: &'static str, label: &'static str, key: &'static str) -> gpui
         .hover(|s| s.bg(style::hover()).text_color(style::strong()))
         .child(label)
         .child(ui::kbd(key, ui::Cap::Outline))
-        .child(target(id))
+        .children(maybe_target(|| id))
 }
 
 /// A line of trouble: what went wrong with the page, the address or the
@@ -242,7 +242,7 @@ impl Browser {
                 } else {
                     "Drag to mark an area"
                 }))
-                .child(target("browser-frozen"))
+                .children(maybe_target(|| "browser-frozen"))
                 .map(|bar| match self.delivery {
                     Delivery::Idle => bar.child(cancel()),
                     _ => bar,
@@ -275,7 +275,7 @@ impl Browser {
             .child(icon(Icon::Region, style::icon::I13).text_color(style::accent()))
             .child("Annotate")
             .children(key.map(|key| ui::kbd(key, ui::Cap::Outline)))
-            .child(target("browser-annotate"))
+            .children(maybe_target(|| "browser-annotate"))
             .map(|button| match ready {
                 true => button
                     .cursor_pointer()
@@ -384,7 +384,7 @@ impl Browser {
                         )
                     })
                     .children(page.map(|page| shown_page(page, narrow)))
-                    .child(target("browser-url")),
+                    .children(maybe_target(|| "browser-url")),
             )
             .when(focused || self.page.is_none(), |field| {
                 field.child(
@@ -397,10 +397,10 @@ impl Browser {
                         .hover(|s| s.bg(style::hover()))
                         .on_click(cx.listener(|b, _: &ClickEvent, w, cx| b.open_address(w, cx)))
                         .child(ui::kbd("↵", ui::Cap::Outline))
-                        .child(target("browser-go")),
+                        .children(maybe_target(|| "browser-go")),
                 )
             })
-            .child(target("browser-address"))
+            .children(maybe_target(|| "browser-address"))
     }
 
     /// The servers listening in the chat's worktree or started by its
@@ -461,7 +461,7 @@ impl Browser {
                             .text_color(style::faint())
                             .group_hover(id.clone(), |s| s.text_color(style::text())),
                     )
-                    .child(target(id))
+                    .children(maybe_target(|| id))
                     .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.load(&p.url(), w, cx))),
             );
         }
@@ -731,7 +731,7 @@ impl Browser {
             !sending,
         )
         .relative()
-        .child(target("browser-send"))
+        .children(maybe_target(|| "browser-send"))
         .when(!sending, |button| {
             button
                 .child(ui::kbd(SEND_KEY, ui::Cap::OnAccent))
@@ -764,7 +764,7 @@ impl Browser {
             ])
             // A press on the card is not one on the page under it.
             .occlude()
-            .child(target("browser-note"))
+            .children(maybe_target(|| "browser-note"))
             .child(
                 div()
                     .flex()
@@ -813,7 +813,7 @@ impl Browser {
                                 .child("What should change here?"),
                         )
                     })
-                    .child(target("browser-comment")),
+                    .children(maybe_target(|| "browser-comment")),
             )
             .children(self.error.as_deref().map(trouble))
             .child(
@@ -945,7 +945,7 @@ impl Render for Browser {
                 }
             }
             Mode::Live if self.annotate_blocked().is_none() => {
-                body = body.child(target("browser-ready"))
+                body = body.children(maybe_target(|| "browser-ready"))
             }
             _ => {}
         }
@@ -973,7 +973,7 @@ impl Render for Browser {
                     .border_b_1()
                     .border_color(style::border())
                     .when(message == NOT_LOCAL, |line| {
-                        line.child(target("browser-blocked"))
+                        line.children(maybe_target(|| "browser-blocked"))
                     })
             }))
             .child(body)

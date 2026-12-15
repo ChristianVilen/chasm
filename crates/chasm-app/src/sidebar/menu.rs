@@ -13,11 +13,8 @@ use chasm_protocol::{
     AttentionRank, Disposition, HarnessRow, ProjectId, ProjectKind, RunStop, SessionStatus,
     SnoozeUntil, StopState, WorktreeRef,
 };
-use chasm_ui::menu::{MenuItem, menu_panel};
-use gpui::{
-    AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, anchored, deferred,
-    div, prelude::*,
-};
+use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
+use gpui::{AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, prelude::*};
 
 use super::model::AgentRow;
 use crate::actions::focus::{FocusOp, UndoOffer};
@@ -254,44 +251,24 @@ pub fn stop_tag(stop: &RunStop) -> (&'static str, Rgba) {
     }
 }
 
-fn item(
-    label: impl Into<SharedString>,
-    detail: Option<String>,
-    pick: Option<Pick>,
-) -> MenuItem<Pick> {
-    MenuItem {
-        label: label.into(),
-        checked: false,
-        enabled: pick.is_some(),
-        action: pick,
-        detail: detail.map(Into::into),
-        heading: false,
-        icon: None,
-        icon_color: None,
-        subtitle: None,
-        danger: false,
-        icon_image: false,
-    }
+fn item(label: impl Into<SharedString>, detail: Option<String>, pick: Pick) -> MenuItem<Pick> {
+    MenuItem::action(label, pick).when_some(detail, MenuItem::detail)
 }
 
 /// An item that can't be picked now: still an action, as one without
 /// draws a separator.
 fn disabled(label: impl Into<SharedString>, detail: Option<String>, op: Pick) -> MenuItem<Pick> {
-    MenuItem {
-        enabled: false,
-        ..item(label, detail, Some(op))
-    }
+    MenuItem::action(label, op)
+        .enabled(false)
+        .when_some(detail, MenuItem::detail)
 }
 
 fn heading(label: impl Into<SharedString>) -> MenuItem<Pick> {
-    MenuItem {
-        heading: true,
-        ..item(label, None, None)
-    }
+    MenuItem::heading(label)
 }
 
 fn separator() -> MenuItem<Pick> {
-    item("", None, None)
+    MenuItem::separator()
 }
 
 /// What an agent's menu says of its process.
@@ -318,7 +295,7 @@ pub fn session_menu<Tz: TimeZone>(
     let id = row.id;
     let unavailable = cx.unavailable();
     let entry = |label: &'static str, detail: Option<String>, op: FocusOp| match unavailable {
-        None => item(label, detail, Some(Pick::Act(id, op))),
+        None => item(label, detail, Pick::Act(id, op)),
         Some(_) => disabled(label, detail, Pick::Act(id, op)),
     };
     let mut items = Vec::new();
@@ -331,12 +308,12 @@ pub fn session_menu<Tz: TimeZone>(
         items.push(separator());
     }
     items.push(match unavailable {
-        None => item("Rename", None, Some(Pick::Rename(id))),
+        None => item("Rename", None, Pick::Rename(id)),
         Some(why) => disabled("Rename", Some(why.into()), Pick::Rename(id)),
     });
     let copy = Pick::CopyDebugInfo(id);
     items.push(match cx.can_act {
-        true => item("Copy debug info", None, Some(copy)),
+        true => item("Copy debug info", None, copy),
         false => disabled(
             "Copy debug info",
             Some("chasmd isn't available".into()),
@@ -375,7 +352,7 @@ pub fn session_menu<Tz: TimeZone>(
                 None => "Stop the agent's process".to_owned(),
             };
             match stop_why(row, cx, process) {
-                None => item(label, None, Some(stop)),
+                None => item(label, None, stop),
                 Some(why) => disabled(label, Some(why), stop),
             }
         }
@@ -386,7 +363,7 @@ pub fn session_menu<Tz: TimeZone>(
             None => item(
                 "Don't flag its process",
                 Some("until it restarts".into()),
-                Some(pick),
+                pick,
             ),
             Some(why) => disabled("Don't flag its process", Some(why.into()), pick),
         });
@@ -400,7 +377,7 @@ pub fn session_menu<Tz: TimeZone>(
                 true => "stops the agent, hides the session".into(),
                 false => "hides the session".into(),
             }),
-            Some(Pick::Act(id, FocusOp::Archive)),
+            Pick::Act(id, FocusOp::Archive),
         )),
         Some(why) => items.push(disabled(
             "Archive",
@@ -448,7 +425,7 @@ pub fn archived_menu(
             _ => None,
         };
         match why {
-            None => item(label, since, Some(pick)),
+            None => item(label, since, pick),
             Some(why) => disabled(label, Some(why.into()), pick),
         }
     }));
@@ -472,16 +449,15 @@ pub fn side_chats_menu(rows: &[&AgentRow], can_act: bool, now_ms: i64) -> Vec<Me
     let numbered = rows.len() > 1;
     items.extend(rows.iter().enumerate().rev().map(|(i, row)| {
         let (glyph, color) = super::agent_glyph(Some(row));
-        let pick = can_act.then_some(Pick::ReopenSideChat(row.id));
         let label = match numbered {
             true => format!("{} {}", row.title, i + 1),
             false => row.title.clone(),
         };
-        MenuItem {
-            icon: Some((glyph.path().into(), 14.)),
-            icon_color: Some(color.into()),
-            ..item(label, Some(super::ago(row.last_activity_ms, now_ms)), pick)
-        }
+        MenuItem::action(label, Pick::ReopenSideChat(row.id))
+            .enabled(can_act)
+            .detail(super::ago(row.last_activity_ms, now_ms))
+            .icon(glyph.path(), 14.)
+            .icon_color(color)
     }));
     items
 }
@@ -513,12 +489,11 @@ fn waiting_items<'a>(
             .effective
             .as_ref()
             .map(|e| super::ago(e.cause_ms, now_ms));
-        MenuItem {
-            icon: Some((glyph.path().into(), 14.)),
-            icon_color: Some(color.into()),
-            subtitle: super::detail(row).map(Into::into),
-            ..item(label, age, Some(Pick::Show(row.id)))
-        }
+        MenuItem::action(label, Pick::Show(row.id))
+            .icon(glyph.path(), 14.)
+            .icon_color(color)
+            .when_some(age, MenuItem::detail)
+            .when_some(super::detail(row), MenuItem::subtitle)
     })
 }
 
@@ -544,33 +519,25 @@ pub fn worktree_menu(
     let mut items = vec![
         heading(crate::paths::tilde(&worktree.path)),
         if can_start {
-            item("New agent", None, Some(agent))
+            item("New agent", None, agent)
         } else {
             disabled("New agent", None, agent)
         },
         separator(),
-        item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
+        item("Open in editor", None, Pick::OpenIn(OpenIn::Editor)),
         item(
             crate::open_in::REVEAL,
             None,
-            Some(Pick::OpenIn(OpenIn::FileManager)),
+            Pick::OpenIn(OpenIn::FileManager),
         ),
     ];
-    let processes = item(
-        "Processes…",
-        None,
-        Some(Pick::Processes(Some(worktree.clone()))),
-    );
+    let processes = item("Processes…", None, Pick::Processes(Some(worktree.clone())));
     if kind == WorktreeKind::Folder {
         items.push(processes);
         return items;
     }
     let copy = match branch {
-        Some(branch) => item(
-            "Copy branch name",
-            None,
-            Some(Pick::Copy(branch.to_owned())),
-        ),
+        Some(branch) => item("Copy branch name", None, Pick::Copy(branch.to_owned())),
         None => disabled(
             "Copy branch name",
             Some("detached".into()),
@@ -589,7 +556,7 @@ pub fn worktree_menu(
                 Pick::RemoveWorktree,
             )
         } else {
-            item("Remove worktree…", None, Some(Pick::RemoveWorktree))
+            item("Remove worktree…", None, Pick::RemoveWorktree)
         },
     ]);
     items
@@ -606,7 +573,7 @@ fn merge_and_remove(
     match (kind, branch) {
         (WorktreeKind::Main, _) => disabled(label, Some("main".into()), Pick::MergeAndRemove),
         (_, None) => disabled(label, Some("detached".into()), Pick::MergeAndRemove),
-        _ => item(label, None, Some(Pick::MergeAndRemove)),
+        _ => item(label, None, Pick::MergeAndRemove),
     }
 }
 
@@ -641,13 +608,10 @@ pub fn handover_menu(row: &AgentRow, harnesses: &[HarnessRow], cx: MenuCtx) -> V
             Harness::Codex => Icon::Codex,
         };
         let entry = match why {
-            None => item(harness.display_name(), None, Some(pick)),
+            None => item(harness.display_name(), None, pick),
             Some(why) => disabled(harness.display_name(), Some(why), pick),
         };
-        items.push(MenuItem {
-            icon: Some((glyph.path().into(), 14.)),
-            ..entry
-        });
+        items.push(entry.icon(glyph.path(), 14.));
     }
     items
 }
@@ -680,7 +644,7 @@ pub fn process_menu(
             Pick::Processes(None),
         ),
         separator(),
-        item("Processes…", None, Some(Pick::Processes(scope))),
+        item("Processes…", None, Pick::Processes(scope)),
     ];
     items.extend(port_items(job));
     let pick = Pick::DismissRunaway {
@@ -689,11 +653,7 @@ pub fn process_menu(
     };
     if job.runaway.is_some() {
         items.push(match can_act {
-            true => item(
-                "Don't flag it",
-                Some("until it restarts".into()),
-                Some(pick),
-            ),
+            true => item("Don't flag it", Some("until it restarts".into()), pick),
             false => disabled("Don't flag it", Some("chasmd isn't available".into()), pick),
         });
     }
@@ -714,14 +674,13 @@ pub fn process_menu(
             command: job.command.clone(),
         };
         items.push(separator());
-        items.push(MenuItem {
-            danger: can_act,
-            icon_image: false,
-            ..match can_act {
-                true => item(label, which, Some(pick)),
+        items.push(
+            match can_act {
+                true => item(label, which, pick),
                 false => disabled(label, Some("chasmd isn't available".into()), pick),
             }
-        });
+            .danger(can_act),
+        );
     }
     items
 }
@@ -736,7 +695,7 @@ pub fn jobs_menu(jobs: &[&chasm_protocol::Job], scope: Option<WorktreeRef>) -> V
         items.extend(port_items(job).into_iter().skip(1));
     }
     items.push(separator());
-    items.push(item("Processes…", None, Some(Pick::Processes(scope))));
+    items.push(item("Processes…", None, Pick::Processes(scope)));
     items
 }
 
@@ -754,15 +713,15 @@ fn port_items(job: &chasm_protocol::Job) -> Vec<MenuItem<Pick>> {
             items.push(item(
                 format!("Copy {host}"),
                 Some("not a web page".into()),
-                Some(Pick::Copy(host)),
+                Pick::Copy(host),
             ));
         } else {
             items.push(item(
                 format!("Open {host}"),
                 None,
-                Some(Pick::OpenUrl(url.clone())),
+                Pick::OpenUrl(url.clone()),
             ));
-            items.push(item("Copy URL", None, Some(Pick::Copy(url))));
+            items.push(item("Copy URL", None, Pick::Copy(url)));
         }
     }
     if !items.is_empty() {
@@ -774,8 +733,8 @@ fn port_items(job: &chasm_protocol::Job) -> Vec<MenuItem<Pick>> {
 /// What a link in a terminal's menu offers.
 pub fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
     vec![
-        item("Open Link", None, Some(Pick::OpenUrl(uri.to_owned()))),
-        item("Copy Link", None, Some(Pick::Copy(uri.to_owned()))),
+        item("Open Link", None, Pick::OpenUrl(uri.to_owned())),
+        item("Copy Link", None, Pick::Copy(uri.to_owned())),
     ]
 }
 
@@ -785,20 +744,16 @@ pub fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
 pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> {
     let gone = || Some("missing".to_owned());
     let there = |label: &str, how| match file.exists {
-        true => item(label.to_owned(), None, Some(Pick::OpenIn(how))),
+        true => item(label.to_owned(), None, Pick::OpenIn(how)),
         false => disabled(label.to_owned(), gone(), Pick::OpenIn(how)),
     };
     let diff = match &file.diff {
-        Some(diff) => item("Copy diff", None, Some(Pick::CopyDiff(diff.clone()))),
+        Some(diff) => item("Copy diff", None, Pick::CopyDiff(diff.clone())),
         None => disabled("Copy diff", None, Pick::CopyDiff(String::new())),
     };
     vec![
-        item("Copy path", None, Some(Pick::Copy(file.path.clone()))),
-        item(
-            "Copy absolute path",
-            None,
-            Some(Pick::Copy(file.absolute())),
-        ),
+        item("Copy path", None, Pick::Copy(file.path.clone())),
+        item("Copy absolute path", None, Pick::Copy(file.absolute())),
         diff,
         separator(),
         there("Open in editor", OpenIn::Editor),
@@ -841,7 +796,7 @@ pub fn project_menu(
     moves: &[(String, String)],
 ) -> Vec<MenuItem<Pick>> {
     let entry = |label: &'static str, detail: Option<String>, pick: Pick| match can_act {
-        true => item(label, detail, Some(pick)),
+        true => item(label, detail, pick),
         false => disabled(label, detail, pick),
     };
     let MenuProject { id, name, .. } = project;
@@ -854,12 +809,8 @@ pub fn project_menu(
         ProjectKind::Git => vec![
             // The sheets fetch their lists themselves and say when they
             // can't.
-            item("Clean up worktrees…", None, Some(Pick::CleanUp(id.clone()))),
-            item(
-                "Recently removed…",
-                None,
-                Some(Pick::RecentlyRemoved(id.clone())),
-            ),
+            item("Clean up worktrees…", None, Pick::CleanUp(id.clone())),
+            item("Recently removed…", None, Pick::RecentlyRemoved(id.clone())),
         ],
         ProjectKind::Home => vec![
             separator(),
@@ -887,7 +838,7 @@ pub fn project_menu(
         let pick = Pick::MoveProject(id.clone(), profile.clone());
         let label = format!("Move to {label}");
         move_items.push(match can_act {
-            true => item(label, None, Some(pick)),
+            true => item(label, None, pick),
             false => disabled(label, Some("chasmd isn't available".into()), pick),
         });
     }
@@ -900,12 +851,8 @@ pub fn project_menu(
     items.extend([
         separator(),
         match focus {
-            FocusItem::Unfocus => item("Show all projects", None, Some(Pick::Focus(None))),
-            FocusItem::Focus => item(
-                "Focus on this project",
-                None,
-                Some(Pick::Focus(Some(id.clone()))),
-            ),
+            FocusItem::Unfocus => item("Show all projects", None, Pick::Focus(None)),
+            FocusItem::Focus => item("Focus on this project", None, Pick::Focus(Some(id.clone()))),
             FocusItem::Unavailable => disabled(
                 "Focus on this project",
                 Some("chasmd isn't available".into()),
@@ -916,7 +863,7 @@ pub fn project_menu(
         match (can_act, closing.summary()) {
             (false, _) => disabled("Close project", Some("chasmd isn't available".into()), close),
             (true, None) => disabled("Close project", Some("nothing to close".into()), close),
-            (true, Some(what)) => item("Close project", Some(what), Some(close)),
+            (true, Some(what)) => item("Close project", Some(what), close),
         },
     ]);
     // Before the close, below its separator.
@@ -937,7 +884,7 @@ pub fn with_listing(
         let pick = Pick::StepProject(id.clone(), down);
         match end {
             true => disabled(label, None, pick),
-            false => item(label, None, Some(pick)),
+            false => item(label, None, pick),
         }
     };
     let at = items.len().saturating_sub(1);
@@ -951,11 +898,7 @@ pub fn with_listing(
     );
     // With nothing live to close, closing is only the removal.
     if empty && let Some(close) = items.last_mut() {
-        *close = item(
-            "Close project",
-            None,
-            Some(Pick::RemoveFromSidebar(id.clone())),
-        );
+        *close = item("Close project", None, Pick::RemoveFromSidebar(id.clone()));
     }
     items
 }
@@ -992,22 +935,13 @@ pub fn overlay(
     on_pick: impl Fn(Pick, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let palette = chasm_ui::theme::Palette::dark();
-    deferred(
-        anchored()
-            // A pixel past the pointer, which stays on what it pressed:
-            // pressed there again, that closes the menu.
-            .position(at + gpui::point(gpui::px(1.), gpui::px(1.)))
-            .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-            // Each opening starts with a fresh selection and focus.
-            .child(
-                div()
-                    .id(("focus-menu", key))
-                    .child(menu_panel(&palette, &items, on_pick, on_dismiss).owner(target)),
-            ),
-    )
-    .with_priority(1)
-    .into_any_element()
+    anchored_menu(menu_panel(&items, on_pick, on_dismiss).owner(target))
+        // Each opening starts with a fresh selection and focus.
+        .id(("focus-menu", key))
+        // A pixel past the pointer, which stays on what it pressed:
+        // pressed there again, that closes the menu.
+        .position(at + gpui::point(gpui::px(1.), gpui::px(1.)))
+        .into_any_element()
 }
 
 /// The bar that undoes the last snooze or archive, at the foot of the
@@ -1749,5 +1683,19 @@ pub(crate) mod tests {
             shown(&items),
             ["a · Claude · acme-2 (5m)", "a · Codex · acme-3 (5m)"]
         );
+    }
+
+    #[test]
+    fn side_chats_menu_disables_rows_instead_of_separators_when_disconnected() {
+        let now_ms = 5 * 60_000;
+        let row = AgentRow {
+            title: "side".into(),
+            ..row(SessionStatus::Idle {})
+        };
+        let items = side_chats_menu(&[&row], false, now_ms);
+        assert!(items[0].heading);
+        assert_eq!(items[1].label, "side");
+        assert_eq!(items[1].action, Some(Pick::ReopenSideChat(row.id)));
+        assert!(!items[1].enabled);
     }
 }

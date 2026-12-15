@@ -59,3 +59,75 @@ fn a_screen_within_the_grace_period_never_shows_connecting(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(!label(&pane, cx));
 }
+
+#[gpui::test]
+fn terminal_settings_global_notifies_and_syncs_pane(cx: &mut TestAppContext) {
+    let (pane, cx) = connecting(cx);
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let count = notified.clone();
+    cx.update(|_, cx| {
+        cx.observe(&pane, move |_, _| {
+            count.set(count.get() + 1);
+        })
+        .detach();
+    });
+    pane.update(cx, |pane, _| pane.blink_off = true);
+    assert!(TerminalSettings::default().copy_on_select);
+    assert!(!pane.read_with(cx, |pane, cx| pane.blinks(cx)));
+
+    cx.update(|_, cx| {
+        cx.set_global(TerminalSettings {
+            cursor_blink: true,
+            option_as_meta: true,
+            padding_color: chasm_config::PaddingColor::Background,
+            copy_on_select: false,
+        });
+    });
+    cx.run_until_parked();
+    assert!(notified.get() >= 1);
+    assert!(pane.read_with(cx, |pane, cx| pane.blinks(cx)));
+    assert!(pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
+
+    let before = notified.get();
+    cx.update(|_, cx| {
+        cx.set_global(TerminalSettings {
+            cursor_blink: false,
+            option_as_meta: false,
+            ..TerminalSettings::default()
+        });
+    });
+    cx.run_until_parked();
+    assert!(notified.get() > before);
+    assert!(!pane.read_with(cx, |pane, cx| pane.blinks(cx)));
+    assert!(!pane.read_with(cx, |pane, _| pane.blink_off));
+    assert!(!pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
+
+    // Removing the global resets back to defaults.
+    cx.update(|_, cx| {
+        cx.set_global(TerminalSettings {
+            option_as_meta: true,
+            ..TerminalSettings::default()
+        });
+    });
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
+    cx.update(|_, cx| {
+        cx.remove_global::<TerminalSettings>();
+    });
+    cx.run_until_parked();
+    assert!(!pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
+}
+
+#[gpui::test]
+fn terminal_pane_reads_existing_terminal_settings_on_open(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(TerminalSettings {
+            cursor_blink: true,
+            option_as_meta: true,
+            ..TerminalSettings::default()
+        });
+    });
+    let (pane, cx) = connecting(cx);
+    assert!(pane.read_with(cx, |pane, cx| pane.blinks(cx)));
+    assert!(pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
+}

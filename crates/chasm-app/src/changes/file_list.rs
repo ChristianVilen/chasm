@@ -142,18 +142,24 @@ impl ChangesView {
                         )
                     })
                     .when(!whitespace_only, |d| d.children(file.lines.map(counts)))
-                    .when(crate::dev_control::targets_enabled(), |d| {
-                        let ready = matches!(
-                            self.patches.get(&file.path),
-                            Some(Patch::Ready { stale: false, .. })
-                        );
-                        d.child(crate::dev_control::target(format!("diff-file-{index}")))
-                            .when(on && ready, |d| {
-                                d.child(crate::dev_control::target(format!(
-                                    "diff-selected-{index}"
-                                )))
+                    .children(crate::dev_control::maybe_target(|| {
+                        format!("diff-file-{index}")
+                    }))
+                    .children(
+                        crate::dev_control::when_enabled(|| {
+                            (on && matches!(
+                                self.patches.get(&file.path),
+                                Some(Patch::Ready { stale: false, .. })
+                            ))
+                            .then(|| {
+                                crate::dev_control::maybe_target(|| {
+                                    format!("diff-selected-{index}")
+                                })
                             })
-                    })
+                            .flatten()
+                        })
+                        .flatten(),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
                     .into_any_element()
             }

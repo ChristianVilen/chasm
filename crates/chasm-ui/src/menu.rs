@@ -6,15 +6,14 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, ClickEvent, FocusHandle, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    Pixels, Point, RenderOnce, ScrollHandle, SharedString, Window, anchored, div, ease_out_quint,
-    img, point, prelude::*, px, svg,
+    Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, Pixels, Point, Rems, RenderOnce, ScrollHandle, SharedString,
+    Window, anchored, deferred, div, ease_out_quint, img, point, prelude::*, px, svg,
 };
 
 use crate::shadow;
-use crate::theme::Palette;
 use crate::tokens::ty::{self, Typed};
-use crate::tokens::{REM, border, motion, r, radius};
+use crate::tokens::{REM, border, color, motion, r, radius};
 
 #[derive(Clone)]
 pub struct MenuItem<A> {
@@ -40,6 +39,101 @@ pub struct MenuItem<A> {
     /// glyph in `icon_color`.
     pub icon_image: bool,
 }
+
+impl<A> MenuItem<A> {
+    /// An enabled action row with `label` and `action`.
+    pub fn action(label: impl Into<SharedString>, action: A) -> Self {
+        Self {
+            label: label.into(),
+            checked: false,
+            enabled: true,
+            action: Some(action),
+            detail: None,
+            heading: false,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            danger: false,
+            icon_image: false,
+        }
+    }
+
+    /// A section heading row with no action.
+    pub fn heading(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            checked: false,
+            enabled: false,
+            action: None,
+            detail: None,
+            heading: true,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            danger: false,
+            icon_image: false,
+        }
+    }
+
+    /// A horizontal separator rule.
+    pub fn separator() -> Self {
+        Self {
+            label: SharedString::default(),
+            checked: false,
+            enabled: false,
+            action: None,
+            detail: None,
+            heading: false,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            danger: false,
+            icon_image: false,
+        }
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn icon(mut self, path: impl Into<SharedString>, size: f32) -> Self {
+        self.icon = Some((path.into(), size));
+        self
+    }
+
+    pub fn icon_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.icon_color = Some(color.into());
+        self
+    }
+
+    pub fn icon_image(mut self, icon_image: bool) -> Self {
+        self.icon_image = icon_image;
+        self
+    }
+
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    pub fn danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
+        self
+    }
+}
+
+impl<A> gpui::prelude::FluentBuilder for MenuItem<A> {}
 
 gpui::actions!(menu, [Previous, Next, Confirm, Cancel]);
 
@@ -168,13 +262,7 @@ fn best_match<A>(items: &[MenuItem<A>], query: &str) -> Option<usize> {
 }
 
 /// The leading column's cell for `item`: its check or icon, or nothing.
-fn lead_slot<A>(
-    item: &MenuItem<A>,
-    checks: bool,
-    width: f32,
-    enabled: bool,
-    c: Palette,
-) -> gpui::Div {
+fn lead_slot<A>(item: &MenuItem<A>, checks: bool, width: f32, enabled: bool) -> gpui::Div {
     let slot = div().w(r(width)).flex_none().flex().justify_center();
     match lead(item, checks) {
         Lead::Check => slot.child("✓"),
@@ -185,9 +273,9 @@ fn lead_slot<A>(
         ),
         Lead::Icon(path, size) => slot.child(svg().path(path.clone()).size(r(size)).text_color(
             if enabled {
-                item.icon_color.unwrap_or(c.muted)
+                item.icon_color.unwrap_or_else(|| color::muted().into())
             } else {
-                c.faint
+                color::faint().into()
             },
         )),
         Lead::Blank => slot,
@@ -309,7 +397,6 @@ type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct MenuPanel<A: Clone + 'static> {
-    palette: Palette,
     items: Vec<MenuItem<A>>,
     on_pick: Pick<A>,
     on_dismiss: Dismiss,
@@ -361,7 +448,8 @@ impl<A: Clone + 'static> MenuPanel<A> {
 
 /// A menu's frame (`.menu`): its padding, edge, fill and shadow, for rows
 /// of [`ROW_HEIGHT`]. It takes the pointer from what is under it.
-pub fn panel(c: &Palette) -> gpui::Div {
+pub fn panel() -> gpui::Div {
+    let menu_shadow: Hsla = color::shadow().into();
     div()
         .relative()
         .child(crate::tip::menu_mark())
@@ -373,24 +461,22 @@ pub fn panel(c: &Palette) -> gpui::Div {
         .ty(ty::LABEL)
         // Tight enough for an item and its subtitle to fit a tall row.
         .line_height(r(16.))
-        .bg(c.menu)
+        .bg(color::panel2())
         .border_1()
-        .border_color(c.menu_edge)
+        .border_color(color::edge())
         .shadow(vec![
-            shadow(c.menu_shadow, 0., 0., 1.),
-            shadow(c.menu_shadow, 14., 36., 0.),
+            shadow(menu_shadow, 0., 0., 1.),
+            shadow(menu_shadow, 14., 36., 0.),
         ])
 }
 
 /// A focus-owning menu that restores the previous action target before picking.
 pub fn menu_panel<A: Clone + 'static>(
-    c: &Palette,
     items: &[MenuItem<A>],
     on_pick: impl Fn(A, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> MenuPanel<A> {
     MenuPanel {
-        palette: *c,
         items: items.to_vec(),
         on_pick: Rc::new(on_pick),
         on_dismiss: Rc::new(on_dismiss),
@@ -401,9 +487,83 @@ pub fn menu_panel<A: Clone + 'static>(
     }
 }
 
+/// A menu or popover placed in a deferred layer, snapped inside the window
+/// with [`WINDOW_MARGIN`].
+#[derive(IntoElement)]
+pub struct AnchoredMenu {
+    child: AnyElement,
+    id: Option<ElementId>,
+    anchor: Option<Anchor>,
+    position: Option<Point<Pixels>>,
+    offset_y: Option<Rems>,
+    priority: usize,
+}
+
+/// Places `child` in a deferred anchored overlay with priority 1 and
+/// [`WINDOW_MARGIN`] window snapping.
+pub fn anchored_menu(child: impl IntoElement) -> AnchoredMenu {
+    AnchoredMenu {
+        child: child.into_any_element(),
+        id: None,
+        anchor: None,
+        position: None,
+        offset_y: None,
+        priority: 1,
+    }
+}
+
+impl AnchoredMenu {
+    /// Wraps the content in a div with `id`, scoping keyed state such as a
+    /// [`MenuPanel`]'s selection and focus.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    pub fn anchor(mut self, anchor: Anchor) -> Self {
+        self.anchor = Some(anchor);
+        self
+    }
+
+    pub fn position(mut self, position: Point<Pixels>) -> Self {
+        self.position = Some(position);
+        self
+    }
+
+    /// Vertical offset in design rems (positive moves down, negative moves up).
+    pub fn offset_y(mut self, y: Rems) -> Self {
+        self.offset_y = Some(y);
+        self
+    }
+
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
+        self
+    }
+}
+
+impl RenderOnce for AnchoredMenu {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let mut placed = anchored().snap_to_window_with_margin(WINDOW_MARGIN);
+        if let Some(anchor) = self.anchor {
+            placed = placed.anchor(anchor);
+        }
+        if let Some(position) = self.position {
+            placed = placed.position(position);
+        }
+        if let Some(y) = self.offset_y {
+            placed = placed.offset(point(px(0.), y.to_pixels(window.rem_size())));
+        }
+        let child = match self.id {
+            Some(id) => div().id(id).child(self.child).into_any_element(),
+            None => self.child,
+        };
+        deferred(placed.child(child)).with_priority(self.priority)
+    }
+}
+
 impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = self.palette;
         let enabled: Vec<_> = self
             .items
             .iter()
@@ -525,7 +685,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 })
             }
         };
-        let mut panel = panel(&c)
+        let mut panel = panel()
             .id("menu-panel")
             .debug_selector(|| "menu-panel".to_owned())
             .track_focus(&state.read(cx).focus)
@@ -626,7 +786,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .flex()
                     .items_center()
                     .ty(ty::LABEL)
-                    .text_color(c.faint)
+                    .text_color(color::faint())
                     .child("No match"),
             );
         }
@@ -635,27 +795,27 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 continue;
             }
             rows = rows.child(match &item.action {
-                None if item.heading && described.is_some() => div()
-                    .id(("menu-heading", ix))
-                    .flex_none()
-                    .h(r(HEADING_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .gap(r(6.))
-                    .px(r(8.))
-                    .pt(px(1.))
-                    .ty(ty::CAPTION)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c.muted)
-                    .children(item.icon.clone().map(|(path, size)| {
-                        svg()
-                            .flex_none()
-                            .path(path)
-                            .size(r(size))
-                            .text_color(item.icon_color.unwrap_or(c.muted))
-                    }))
-                    .child(div().truncate().child(item.label.clone()))
-                    .into_any_element(),
+                None if item.heading && described.is_some() => {
+                    div()
+                        .id(("menu-heading", ix))
+                        .flex_none()
+                        .h(r(HEADING_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .gap(r(6.))
+                        .px(r(8.))
+                        .pt(px(1.))
+                        .ty(ty::CAPTION)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color::muted())
+                        .children(item.icon.clone().map(|(path, size)| {
+                            svg().flex_none().path(path).size(r(size)).text_color(
+                                item.icon_color.unwrap_or_else(|| color::muted().into()),
+                            )
+                        }))
+                        .child(div().truncate().child(item.label.clone()))
+                        .into_any_element()
+                }
                 None if item.heading => div()
                     .id(("menu-heading", ix))
                     .flex_none()
@@ -666,7 +826,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .ty(ty::CAPTION)
                     .line_height(r(HEADING_LINE))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(c.muted)
+                    .text_color(color::muted())
                     .truncate()
                     .child(item.label.clone())
                     .into_any_element(),
@@ -676,7 +836,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .h(r(SEPARATOR_HEIGHT))
                     .px(r(2.))
                     .py(r(4.))
-                    .child(div().h(border::HAIRLINE).bg(c.menu_line))
+                    .child(div().h(border::HAIRLINE).bg(color::border()))
                     .on_mouse_move({
                         let state = state.clone();
                         move |_, _, cx| {
@@ -702,12 +862,12 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         .px(r(8.))
                         .rounded(radius::R5)
                         .text_color(match (enabled, item.danger) {
-                            (false, _) => c.faint,
-                            (true, true) => c.fail,
-                            (true, false) => c.text,
+                            (false, _) => color::faint(),
+                            (true, true) => color::fail(),
+                            (true, false) => color::text(),
                         })
                         .when(enabled, |row| row.active(|style| style.opacity(0.8)))
-                        .when(selected == Some(ix), |row| row.bg(c.menu_selected))
+                        .when(selected == Some(ix), |row| row.bg(color::sel()))
                         .on_mouse_move(move |_, _, cx| {
                             state.update(cx, |state, cx| {
                                 let selected = enabled.then_some(ix);
@@ -726,12 +886,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     if let Some(name_width) = described {
                         let lit = item.checked || selected == Some(ix);
                         let cut = label_widths[ix] > name_width;
-                        let palette = c;
                         let label = item.label.clone();
                         row.h(r(ROW_HEIGHT))
                             .gap(r(12.))
                             .children(
-                                lead_width.map(|width| lead_slot(item, false, width, enabled, c)),
+                                lead_width.map(|width| lead_slot(item, false, width, enabled)),
                             )
                             .child(
                                 div()
@@ -742,7 +901,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     .child(item.label.clone())
                                     .when(cut, |name| {
                                         name.tooltip_beside(move |_, cx| {
-                                            cx.new(|_| Tip(label.clone(), palette)).into()
+                                            cx.new(|_| Tip(label.clone())).into()
                                         })
                                     }),
                             )
@@ -752,14 +911,14 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     .min_w_0()
                                     .truncate()
                                     .ty(ty::CAPTION)
-                                    .text_color(if lit { c.muted } else { c.faint })
+                                    .text_color(if lit { color::muted() } else { color::faint() })
                                     .children(item.subtitle.clone()),
                             )
                             .children(item.detail.clone().map(|detail| {
                                 div()
                                     .flex_none()
                                     .ty(ty::CAPTION)
-                                    .text_color(c.faint)
+                                    .text_color(color::faint())
                                     .child(detail)
                             }))
                             .child(
@@ -767,7 +926,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     .flex_none()
                                     .w(r(26.))
                                     .pl(r(8.))
-                                    .text_color(c.accent)
+                                    .text_color(color::accent())
                                     .child(if item.checked { "✓" } else { "" }),
                             )
                             .into_any_element()
@@ -781,7 +940,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         row.h(r(row_height(item, false)))
                             .gap(r(9.))
                             .children(
-                                lead_width.map(|width| lead_slot(item, checks, width, enabled, c)),
+                                lead_width.map(|width| lead_slot(item, checks, width, enabled)),
                             )
                             .child(
                                 div()
@@ -800,7 +959,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                             .ty(ty::CAPTION)
                                             // See the panel's line height.
                                             .line_height(r(15.))
-                                            .text_color(c.muted)
+                                            .text_color(color::muted())
                                             .child(subtitle)
                                     })),
                             )
@@ -814,7 +973,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     .text_right()
                                     .pl(r(14.))
                                     .ty(ty::CAPTION)
-                                    .text_color(c.faint)
+                                    .text_color(color::faint())
                                     .child(detail)
                             }))
                             .into_any_element()
@@ -833,26 +992,26 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .mx(r(INSET - 1.))
                     .px(r(8.))
                     .border_b_1()
-                    .border_color(c.menu_line)
+                    .border_color(color::border())
                     .ty(ty::LABEL)
                     .child(
                         svg()
                             .flex_none()
                             .path("app/icons/search.svg")
                             .size(r(12.))
-                            .text_color(c.faint),
+                            .text_color(color::faint()),
                     )
                     .child(if query.is_empty() {
-                        div().text_color(c.faint).child(placeholder.clone())
+                        div().text_color(color::faint()).child(placeholder.clone())
                     } else {
                         div()
                             .flex()
                             .items_center()
                             .min_w_0()
                             .overflow_hidden()
-                            .text_color(c.text)
+                            .text_color(color::text())
                             .child(query.clone())
-                            .child(div().flex_none().w(px(1.)).h(r(14.)).bg(c.accent))
+                            .child(div().flex_none().w(px(1.)).h(r(14.)).bg(color::accent()))
                     }),
             );
         }
@@ -886,16 +1045,15 @@ fn label_column(min: f32, labels: impl Iterator<Item = f32>) -> f32 {
 }
 
 /// A described menu's label, whole, where its column cuts it short.
-struct Tip(SharedString, Palette);
+struct Tip(SharedString);
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let c = self.1;
-        panel(&c)
+        panel()
             .px(r(8.))
             .py(r(4.))
             .ty(ty::CAPTION)
-            .text_color(c.text)
+            .text_color(color::text())
             .child(self.0.clone())
     }
 }
@@ -910,19 +1068,7 @@ mod tests {
 
     #[test]
     fn a_query_matches_a_label_as_a_subsequence_in_any_case() {
-        let item = |label: &str| MenuItem {
-            label: label.to_owned().into(),
-            checked: false,
-            enabled: true,
-            action: Some(()),
-            detail: None,
-            heading: false,
-            icon: None,
-            icon_color: None,
-            subtitle: None,
-            danger: false,
-            icon_image: false,
-        };
+        let item = |label: &str| MenuItem::action(label.to_owned(), ());
         let claude = item("Claude Code");
         assert!(matches(&claude, "CODE") && matches(&claude, "lau") && matches(&claude, ""));
         assert!(matches(&claude, "claudecode") && matches(&claude, "clc"));
@@ -937,18 +1083,13 @@ mod tests {
 
     #[test]
     fn icons_and_checks_share_one_leading_column() {
-        let item = |checked, icon: bool| MenuItem {
-            label: "a".into(),
-            checked,
-            enabled: true,
-            action: Some(()),
-            detail: None,
-            heading: false,
-            icon: icon.then(|| ("shield.svg".into(), 12.)),
-            icon_color: None,
-            subtitle: None,
-            danger: false,
-            icon_image: false,
+        let item = |checked, icon: bool| {
+            let item = MenuItem::action("a", ()).checked(checked);
+            if icon {
+                item.icon("shield.svg", 12.)
+            } else {
+                item
+            }
         };
         let shield = Lead::Icon(&"shield.svg".into(), 12.);
         // Every row has one column before its label, whatever it holds.
@@ -966,11 +1107,7 @@ mod tests {
         assert_eq!(lead_width(&mixed, false), Some(16.));
         assert_eq!(lead_width(&plain, false), None);
         // A heading's icon doesn't.
-        let heading = MenuItem {
-            action: None,
-            heading: true,
-            ..item(false, true)
-        };
+        let heading = MenuItem::heading("a").icon("shield.svg", 12.);
         assert_eq!(lead_width(&[heading, item(true, false)], true), Some(12.));
     }
 
@@ -1003,28 +1140,18 @@ mod tests {
 
     #[test]
     fn rows_are_measured_as_drawn() {
-        let item = |heading, action: Option<()>| MenuItem {
-            label: "a".into(),
-            checked: false,
-            enabled: true,
-            action,
-            detail: None,
-            heading,
-            icon: None,
-            icon_color: None,
-            subtitle: None,
-            danger: false,
-            icon_image: false,
-        };
-        assert_eq!(row_height(&item(false, Some(())), false), ROW_HEIGHT);
-        let tall = MenuItem {
-            subtitle: Some("b".into()),
-            ..item(false, Some(()))
-        };
+        assert_eq!(row_height(&MenuItem::action("a", ()), false), ROW_HEIGHT);
+        let tall = MenuItem::action("a", ()).subtitle("b");
         assert_eq!(row_height(&tall, false), TALL_ROW_HEIGHT);
         assert_eq!(row_height(&tall, true), ROW_HEIGHT);
-        assert_eq!(row_height(&item(true, None), false), HEADING_HEIGHT);
-        assert_eq!(row_height(&item(false, None), false), SEPARATOR_HEIGHT);
+        assert_eq!(
+            row_height(&MenuItem::<()>::heading("a"), false),
+            HEADING_HEIGHT
+        );
+        assert_eq!(
+            row_height(&MenuItem::<()>::separator(), false),
+            SEPARATOR_HEIGHT
+        );
         // A heading, an item and a separator before a checked item near
         // the end of a short window: it shows whole, where it is drawn.
         let top = HEADING_HEIGHT + ROW_HEIGHT + SEPARATOR_HEIGHT;
@@ -1055,33 +1182,8 @@ mod tests {
 
     impl Long {
         fn items(&self) -> Vec<MenuItem<usize>> {
-            let heading = MenuItem {
-                label: "Heading".into(),
-                checked: false,
-                enabled: true,
-                action: None,
-                detail: None,
-                heading: true,
-                icon: None,
-                icon_color: None,
-                subtitle: None,
-                danger: false,
-                icon_image: false,
-            };
-            std::iter::once(heading)
-                .chain((1..=self.0).map(|ix| MenuItem {
-                    label: format!("item {ix}").into(),
-                    checked: false,
-                    enabled: true,
-                    action: Some(ix),
-                    detail: None,
-                    heading: false,
-                    icon: None,
-                    icon_color: None,
-                    subtitle: None,
-                    danger: false,
-                    icon_image: false,
-                }))
+            std::iter::once(MenuItem::heading("Heading"))
+                .chain((1..=self.0).map(|ix| MenuItem::action(format!("item {ix}"), ix)))
                 .collect()
         }
     }
@@ -1094,12 +1196,7 @@ mod tests {
         ) -> impl gpui::IntoElement {
             use gpui::ParentElement as _;
             // Sized by its rows, not stretched to the window.
-            gpui::div().child(super::menu_panel(
-                &crate::theme::Palette::dark(),
-                &self.items(),
-                |_, _, _| {},
-                |_, _| {},
-            ))
+            gpui::div().child(super::menu_panel(&self.items(), |_, _, _| {}, |_, _| {}))
         }
     }
 
@@ -1122,7 +1219,6 @@ mod tests {
             let view = cx.entity();
             gpui::div().child(
                 super::menu_panel(
-                    &crate::theme::Palette::dark(),
                     &items,
                     move |ix, _, cx| view.update(cx, |view, _| view.0 = Some(ix)),
                     |_, _| {},
@@ -1291,5 +1387,111 @@ mod tests {
         assert_eq!(last.bottom(), panel.bottom() - gpui::px(INSET));
         wheel(cx, -200. * ROW_HEIGHT);
         assert_eq!(cx.debug_bounds("menu-item-1"), Some(first));
+    }
+
+    #[gpui::test]
+    fn anchored_menu_snaps_navigates_and_restores_focus(cx: &mut gpui::TestAppContext) {
+        use gpui::{
+            Context, FocusHandle, InteractiveElement as _, IntoElement, Modifiers,
+            ParentElement as _, Styled as _, Window, point, px, size,
+        };
+
+        struct Host {
+            focus: FocusHandle,
+            open: bool,
+            at: gpui::Point<gpui::Pixels>,
+            picked: Option<usize>,
+        }
+
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let items = [
+                    MenuItem::action("First", 1),
+                    MenuItem::action("Disabled", 99).enabled(false),
+                    MenuItem::separator(),
+                    MenuItem::action("Second", 2),
+                ];
+                let view = cx.entity().downgrade();
+                let dismiss = view.clone();
+                let menu = self.open.then(|| {
+                    super::anchored_menu(super::menu_panel(
+                        &items,
+                        move |ix, _, cx| {
+                            let _ = view.update(cx, |h, cx| {
+                                h.picked = Some(ix);
+                                h.open = false;
+                                cx.notify();
+                            });
+                        },
+                        move |_, cx| {
+                            let _ = dismiss.update(cx, |h, cx| {
+                                h.open = false;
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .id("anchored-test-menu")
+                    .position(self.at)
+                });
+                gpui::div()
+                    .size_full()
+                    .track_focus(&self.focus)
+                    .children(menu)
+            }
+        }
+
+        cx.update(super::init);
+        let viewport = size(px(400.), px(300.));
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Host {
+                focus,
+                open: true,
+                // Place near bottom-right corner so snap_to_window_with_margin must pull it in.
+                at: point(px(390.), px(290.)),
+                picked: None,
+            }
+        });
+        cx.simulate_resize(viewport);
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("menu-panel").expect("menu painted");
+        assert!(bounds.left() >= super::WINDOW_MARGIN);
+        assert!(bounds.top() >= super::WINDOW_MARGIN);
+        assert!(bounds.right() <= viewport.width - super::WINDOW_MARGIN);
+        assert!(bounds.bottom() <= viewport.height - super::WINDOW_MARGIN);
+
+        // Escape dismisses and restores focus.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-panel").is_none());
+        let focused = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| host.read(cx).focus.is_focused(window))
+        };
+        assert!(focused(cx), "focus restored after escape");
+
+        // Reopen and click outside: dismisses and restores focus.
+        host.update(cx, |h, cx| {
+            h.open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-panel").is_some());
+        cx.simulate_click(point(px(4.), px(4.)), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-panel").is_none());
+        assert!(focused(cx), "focus restored after outside click");
+
+        // Reopen, navigate past disabled row & separator, confirm with Enter, and check focus.
+        host.update(cx, |h, cx| {
+            h.open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(host.read_with(cx, |h, _| h.picked), Some(2));
+        assert!(cx.debug_bounds("menu-panel").is_none());
+        assert!(focused(cx), "focus restored after keyboard confirm");
     }
 }

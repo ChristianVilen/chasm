@@ -30,11 +30,11 @@ use std::path::{Path, PathBuf};
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
 use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
-use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, Div, Entity, Focusable, FollowMode, FontWeight,
     HighlightStyle, Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString, StyledText, Task,
-    Window, actions, anchored, deferred, div, font, prelude::*, px,
+    Window, actions, div, font, prelude::*, px,
 };
 
 use super::completion::{self, Choice, Entry, Kind, Trigger};
@@ -985,7 +985,7 @@ impl ChatView {
             .whitespace_nowrap()
             .child(div().flex_1().min_w_0().overflow_hidden().children(source))
             .children(keys);
-        let panel = chasm_ui::menu::panel(&chasm_ui::theme::Palette::dark())
+        let panel = chasm_ui::menu::panel()
             .id("completion-panel")
             .p_0()
             .w(width)
@@ -1007,19 +1007,9 @@ impl ChatView {
                 .top_0()
                 .left(left)
                 .child(
-                    deferred(
-                        anchored()
-                            .anchor(gpui::Anchor::BottomLeft)
-                            // Offset rather than spaced, so the box kept in
-                            // the window is the panel alone.
-                            .offset(gpui::point(
-                                px(0.),
-                                -style::r(6.).to_pixels(window.rem_size()),
-                            ))
-                            .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                            .child(panel),
-                    )
-                    .with_priority(1),
+                    anchored_menu(panel)
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .offset_y(-style::r(6.)),
                 )
                 .into_any_element(),
         )
@@ -2141,18 +2131,11 @@ impl ChatView {
         } else {
             checked
         };
-        let choice = |id: String, name: String, subtitle: Option<String>| MenuItem {
-            label: name.into(),
-            checked: checked == Some(&id),
-            enabled: true,
-            action: Some(id),
-            detail: None,
-            heading: false,
-            icon: None,
-            icon_color: None,
-            subtitle: subtitle.map(Into::into),
-            danger: false,
-            icon_image: false,
+        let choice = |id: String, name: String, subtitle: Option<String>| {
+            let is_checked = checked == Some(&id);
+            MenuItem::action(name, id)
+                .checked(is_checked)
+                .when_some(subtitle, MenuItem::subtitle)
         };
         if harness.caps().reported_models {
             let listed = self.live_ref(cx).map_or(&[][..], |l| l.models());
@@ -2202,20 +2185,11 @@ impl ChatView {
                     )
             });
         let menu = (enabled && self.model_menu).then(|| {
-            let heading = MenuItem {
-                label: harness.display_name().into(),
-                checked: false,
-                enabled: false,
-                action: None,
-                detail: None,
-                heading: true,
-                icon: (harness == Harness::Claude)
-                    .then(|| (crate::icons::Icon::Claude.path().into(), 13.)),
-                icon_color: Some(style::claude().into()),
-                subtitle: None,
-                danger: false,
-                icon_image: false,
-            };
+            let heading = MenuItem::heading(harness.display_name())
+                .when(harness == Harness::Claude, |h| {
+                    h.icon(crate::icons::Icon::Claude.path(), 13.)
+                })
+                .icon_color(style::claude());
             let choices = self.model_choices(
                 view.checked.as_deref(),
                 self.app_config(cx)
@@ -2226,40 +2200,28 @@ impl ChatView {
             let this = cx.entity().downgrade();
             let dismiss = this.clone();
             let owner = cx.entity_id();
-            deferred(
-                anchored()
-                    .anchor(gpui::Anchor::BottomLeft)
-                    // Offset rather than spaced, so the box kept in the
-                    // window is the menu alone.
-                    .offset(gpui::point(
-                        px(0.),
-                        -style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
-                    ))
-                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(
-                        div().id("model-menu").child(
-                            menu_panel(
-                                &chasm_ui::theme::Palette::dark(),
-                                &items,
-                                move |model: String, _, cx| {
-                                    this.update(cx, |this, cx| this.set_model(&model, cx)).ok();
-                                },
-                                move |_, cx| {
-                                    dismiss
-                                        .update(cx, |this, cx| {
-                                            this.model_menu = false;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                },
-                            )
-                            .filterable("Filter models")
-                            .owner((owner, "model-menu"))
-                            .described(96.),
-                        ),
-                    ),
+            anchored_menu(
+                menu_panel(
+                    &items,
+                    move |model: String, _, cx| {
+                        this.update(cx, |this, cx| this.set_model(&model, cx)).ok();
+                    },
+                    move |_, cx| {
+                        dismiss
+                            .update(cx, |this, cx| {
+                                this.model_menu = false;
+                                cx.notify();
+                            })
+                            .ok();
+                    },
+                )
+                .filterable("Filter models")
+                .owner((owner, "model-menu"))
+                .described(96.),
             )
-            .with_priority(1)
+            .id("model-menu")
+            .anchor(gpui::Anchor::BottomLeft)
+            .offset_y(-style::r(4.))
         });
         Some(
             div()

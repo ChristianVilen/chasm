@@ -598,9 +598,7 @@ fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
     let on_history = on_event.clone();
     let history = div()
         .id("history")
-        .when(crate::dev_control::targets_enabled(), |d| {
-            d.child(crate::dev_control::target("history"))
-        })
+        .children(crate::dev_control::maybe_target(|| "history"))
         .group("history")
         .flex_1()
         .min_w_0()
@@ -628,9 +626,7 @@ fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
     let on_settings = on_event.clone();
     let settings = div()
         .id("settings")
-        .when(crate::dev_control::targets_enabled(), |d| {
-            d.child(crate::dev_control::target("settings"))
-        })
+        .children(crate::dev_control::maybe_target(|| "settings"))
         .group("settings")
         .flex_none()
         .size(style::r(28.))
@@ -1368,32 +1364,29 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .children(op.map(|op| op_tag(op, worktree, cx)))
         .child(strip);
     // Hover moves badges and actions across the header. Its leading icon stays put.
-    let header = header.when(crate::dev_control::targets_enabled(), |d| {
+    let header = header.children(crate::dev_control::when_enabled(|| {
         let selected = on
             && group
                 .agents
                 .iter()
                 .any(|a| cx.props.selected == Some(Selection::Agent(a.id)) && !a.titled);
-        d.child(
-            div()
-                .absolute()
-                .left(style::r(7.))
-                .top_0()
-                .h_full()
-                .w(style::icon::I13)
-                .children(
-                    group
-                        .agents
-                        .iter()
-                        .map(|a| crate::dev_control::target(format!("worktree-agent-{}", a.id))),
-                )
-                .when(selected, |d| {
-                    d.children(group.agents.iter().map(|a| {
-                        crate::dev_control::target(format!("worktree-untitled-selected-{}", a.id))
-                    }))
-                }),
-        )
-    });
+        div()
+            .absolute()
+            .left(style::r(7.))
+            .top_0()
+            .h_full()
+            .w(style::icon::I13)
+            .children(group.agents.iter().filter_map(|a| {
+                crate::dev_control::maybe_target(|| format!("worktree-agent-{}", a.id))
+            }))
+            .when(selected, |d| {
+                d.children(group.agents.iter().filter_map(|a| {
+                    crate::dev_control::maybe_target(|| {
+                        format!("worktree-untitled-selected-{}", a.id)
+                    })
+                }))
+            })
+    }));
     let header = worktree_hover::hook(header, &cx.props.peek.worktree, worktree);
     let badge = header_badge.map(|w| folded_badge(w, cx));
     let lead_badges = header_badge.is_none();

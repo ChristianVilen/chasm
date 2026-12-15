@@ -30,13 +30,12 @@ use chasm_protocol::{
     HistoryMessage, WorktreeRef,
 };
 use chasm_ui::bounce::{Bounce, ListBounce};
-use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, KeyBinding, ListAlignment, ListState, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Subscription, Task, Window, actions, anchored, deferred, div,
-    list, prelude::*, px,
+    Pixels, Point, SharedString, Subscription, Task, Window, actions, div, list, prelude::*, px,
 };
 use markup::Document;
 
@@ -980,22 +979,10 @@ impl HistoryBrowser {
 
     /// The items of `hit`'s menu.
     fn row_items(&self, hit: &HistoryHit) -> Vec<MenuItem<RowPick>> {
-        let entry = |label: &str, detail: Option<String>, pick: RowPick, enabled: bool| MenuItem {
-            label: SharedString::from(label.to_owned()),
-            checked: false,
-            enabled,
-            action: Some(pick),
-            detail: detail.map(Into::into),
-            heading: false,
-            icon: None,
-            icon_color: None,
-            subtitle: None,
-            danger: false,
-            icon_image: false,
-        };
-        let separator = || MenuItem {
-            action: None,
-            ..entry("", None, RowPick::CopyId, false)
+        let entry = |label: &str, detail: Option<String>, pick: RowPick, enabled: bool| {
+            MenuItem::action(label.to_owned(), pick)
+                .enabled(enabled)
+                .when_some(detail, MenuItem::detail)
         };
         let forks = hit.no_fork.is_none() && hit.cwd.is_some();
         let live = hit.session.is_some();
@@ -1013,7 +1000,7 @@ impl HistoryBrowser {
                 RowPick::OpenWorktree,
                 self.worktree(hit).is_some(),
             ),
-            separator(),
+            MenuItem::separator(),
             entry("Copy session ID", None, RowPick::CopyId, true),
             entry("Copy resume command", None, RowPick::CopyResume, true),
             entry(
@@ -1025,7 +1012,7 @@ impl HistoryBrowser {
                 RowPick::Reveal,
                 !hit.path.is_empty(),
             ),
-            separator(),
+            MenuItem::separator(),
             entry(
                 "Move to Trash…",
                 Some(
@@ -1051,33 +1038,24 @@ impl HistoryBrowser {
         let dismiss = this.clone();
         let k = menu.key.clone();
         Some(
-            deferred(
-                anchored()
-                    .position(menu.at)
-                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(
-                        div()
-                            .id(("history-row-menu", menu.opened))
-                            .child(menu_panel(
-                                &chasm_ui::theme::Palette::dark(),
-                                &items,
-                                move |pick: RowPick, window, cx| {
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.keep_keys(window, cx);
-                                        this.row_pick(&k, pick, cx);
-                                    });
-                                },
-                                move |window, cx| {
-                                    let _ = dismiss.update(cx, |this, cx| {
-                                        this.row_menu = None;
-                                        this.keep_keys(window, cx);
-                                        cx.notify();
-                                    });
-                                },
-                            )),
-                    ),
-            )
-            .with_priority(1)
+            anchored_menu(menu_panel(
+                &items,
+                move |pick: RowPick, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.keep_keys(window, cx);
+                        this.row_pick(&k, pick, cx);
+                    });
+                },
+                move |window, cx| {
+                    let _ = dismiss.update(cx, |this, cx| {
+                        this.row_menu = None;
+                        this.keep_keys(window, cx);
+                        cx.notify();
+                    });
+                },
+            ))
+            .id(("history-row-menu", menu.opened))
+            .position(menu.at)
             .into_any_element(),
         )
     }
@@ -1232,7 +1210,7 @@ impl HistoryBrowser {
                 )
                 .map(|(p, l)| item(l, Pick::Harness(self.filters.harness) == p, p))
                 .chain([
-                    separator(),
+                    MenuItem::separator(),
                     item("Tool sessions".into(), self.filters.tools, Pick::Tools),
                 ])
                 .collect::<Vec<_>>(),
@@ -1259,39 +1237,26 @@ impl HistoryBrowser {
         let dismiss = this.clone();
         let owner = cx.entity_id();
         let menu = open.then(|| {
-            deferred(
-                anchored()
-                    .anchor(gpui::Anchor::TopLeft)
-                    // Offset rather than spaced, so the box kept in the
-                    // window is the menu alone.
-                    .offset(gpui::point(
-                        px(0.),
-                        style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
-                    ))
-                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(
-                        div().child(
-                            menu_panel(
-                                &chasm_ui::theme::Palette::dark(),
-                                &items,
-                                move |pick: Pick, window, cx| {
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.pick(pick, cx);
-                                        this.keep_keys(window, cx);
-                                    });
-                                },
-                                move |_, cx| {
-                                    let _ = dismiss.update(cx, |this, cx| {
-                                        this.menu = None;
-                                        cx.notify();
-                                    });
-                                },
-                            )
-                            .owner((owner, which)),
-                        ),
-                    ),
+            anchored_menu(
+                menu_panel(
+                    &items,
+                    move |pick: Pick, window, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.pick(pick, cx);
+                            this.keep_keys(window, cx);
+                        });
+                    },
+                    move |_, cx| {
+                        let _ = dismiss.update(cx, |this, cx| {
+                            this.menu = None;
+                            cx.notify();
+                        });
+                    },
+                )
+                .owner((owner, which)),
             )
-            .with_priority(1)
+            .anchor(gpui::Anchor::TopLeft)
+            .offset_y(style::r(4.))
         });
         div()
             .relative()
@@ -1429,9 +1394,7 @@ impl HistoryBrowser {
                     .child(
                         div()
                             .id("history-close")
-                            .when(crate::dev_control::targets_enabled(), |d| {
-                                d.child(crate::dev_control::target("history-close"))
-                            })
+                            .children(crate::dev_control::maybe_target(|| "history-close"))
                             .flex_none()
                             .cursor_pointer()
                             .ty(style::ty::CAPTION)
@@ -1688,9 +1651,7 @@ impl HistoryBrowser {
             Some(p) if !p.answered => note("Loading…".into()),
             Some(p) if p.messages.is_empty() => note("Nothing indexed in this session.".into()),
             Some(p) => selectable::area(&p.selection, cx)
-                .when(crate::dev_control::targets_enabled(), |d| {
-                    d.child(crate::dev_control::target("history-preview"))
-                })
+                .children(crate::dev_control::maybe_target(|| "history-preview"))
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -1934,26 +1895,7 @@ impl HistoryBrowser {
 }
 
 fn item(label: String, checked: bool, pick: Pick) -> MenuItem<Pick> {
-    MenuItem {
-        label: label.into(),
-        checked,
-        enabled: true,
-        action: Some(pick),
-        detail: None,
-        heading: false,
-        icon: None,
-        icon_color: None,
-        subtitle: None,
-        danger: false,
-        icon_image: false,
-    }
-}
-
-fn separator() -> MenuItem<Pick> {
-    MenuItem {
-        action: None,
-        ..item(String::new(), false, Pick::Tools)
-    }
+    MenuItem::action(label, pick).checked(checked)
 }
 
 fn heading(label: SharedString) -> impl IntoElement {

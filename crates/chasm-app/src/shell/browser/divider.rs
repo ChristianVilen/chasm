@@ -207,7 +207,7 @@ impl Shell {
                 false => CursorStyle::ResizeUpDown,
             })
             .child(line)
-            .child(crate::dev_control::target("browser-divider"))
+            .children(crate::dev_control::maybe_target(|| "browser-divider"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |shell, event: &MouseDownEvent, window, cx| {

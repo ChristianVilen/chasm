@@ -33,22 +33,14 @@ pub(crate) fn note(text: &str, color: gpui::Rgba) -> gpui::Div {
         .child(SharedString::from(text.to_owned()))
 }
 
-/// What an [`inline`] message says about the sheet it sits in.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tone {
-    /// Something didn't work, or can't: a muted red, not the full alarm
-    /// of a destructive button.
-    Error,
-}
-
-/// A message inside a sheet, under or in place of the field it concerns:
-/// an icon at the start of the first line, then the text in sentence case.
-/// It starts at the field's left edge, so it reads as part of the form.
-pub(crate) fn inline(tone: Tone, text: &str) -> gpui::Div {
+/// An error message inside a sheet, under or in place of the field it
+/// concerns: an icon at the start of the first line, then the text in
+/// sentence case, in a muted red rather than the full alarm of a
+/// destructive button. It starts at the field's left edge, so it reads as
+/// part of the form.
+pub(crate) fn inline_error(text: &str) -> gpui::Div {
     let ty = style::ty::LABEL;
-    let (glyph, color) = match tone {
-        Tone::Error => (Icon::Warn, style::mix(style::fail(), 0.55, style::muted())),
-    };
+    let color = style::mix(style::fail(), 0.55, style::muted());
     div()
         .flex()
         .items_start()
@@ -61,18 +53,13 @@ pub(crate) fn inline(tone: Tone, text: &str) -> gpui::Div {
                 .h(ty.line)
                 .flex()
                 .items_center()
-                .child(icon(glyph, style::icon::I13).text_color(color)),
+                .child(icon(Icon::Warn, style::icon::I13).text_color(color)),
         )
         .child(
             div()
                 .min_w_0()
                 .child(SharedString::from(sentence_case(text))),
         )
-}
-
-/// [`inline`] with [`Tone::Error`].
-pub(crate) fn inline_error(text: &str) -> gpui::Div {
-    inline(Tone::Error, text)
 }
 
 /// `text` with its first letter capitalised and a full stop at the end,

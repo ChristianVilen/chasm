@@ -318,15 +318,11 @@ impl SearchPalette {
         div()
             .id(("search-row", at))
             // Previous hits stay painted while the next query is in flight.
-            .when(
-                crate::dev_control::targets_enabled() && self.current && !self.indexing && selected,
-                |d| {
-                    d.child(crate::dev_control::target(format!(
-                        "search-selected-{}",
-                        self.query.read(cx).text()
-                    )))
-                },
-            )
+            .when(self.current && !self.indexing && selected, |d| {
+                d.children(crate::dev_control::maybe_target(|| {
+                    format!("search-selected-{}", self.query.read(cx).text())
+                }))
+            })
             .flex_none()
             .px(style::r(12.))
             .py(style::r(7.))
@@ -535,7 +531,9 @@ impl Render for SearchPalette {
                                     .min_w_0()
                                     .child(self.query.clone())
                                     .when(query_ready, |d| {
-                                        d.child(crate::dev_control::target("search-query"))
+                                        d.children(crate::dev_control::maybe_target(
+                                            || "search-query",
+                                        ))
                                     })
                                     .when(self.query.read(cx).text().is_empty(), |d| {
                                         d.child(

@@ -17,7 +17,9 @@
 
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
-use chasm_terminal_view::{TerminalFont, TerminalPane, TerminalPaneEvent, bind_keys};
+use chasm_terminal_view::{
+    TerminalFont, TerminalPane, TerminalPaneEvent, TerminalSettings, bind_keys,
+};
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, Focusable, IntoElement, ParentElement,
     QuitMode, Render, Styled, Window, WindowBounds, WindowOptions, div, px, rgb, size,
@@ -32,14 +34,11 @@ impl Live {
     fn new(
         paths: ChannelPaths,
         terminals: Vec<(TerminalId, RunSeq)>,
-        option_as_meta: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let panes: Vec<_> = (terminals.into_iter())
-            .map(|(terminal, run)| {
-                Self::pane(paths.clone(), terminal, run, option_as_meta, window, cx)
-            })
+            .map(|(terminal, run)| Self::pane(paths.clone(), terminal, run, window, cx))
             .collect();
         window.focus(&panes[0].focus_handle(cx), cx);
         Self {
@@ -52,13 +51,11 @@ impl Live {
         paths: ChannelPaths,
         terminal: TerminalId,
         run: RunSeq,
-        option_as_meta: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalPane> {
         let pane = cx.new(|cx| TerminalPane::open(paths, terminal, run, window, cx));
         pane.update(cx, |pane, cx| {
-            pane.set_option_as_meta(option_as_meta);
             pane.view().update(cx, |view, cx| {
                 view.set_font(
                     TerminalFont {
@@ -155,6 +152,10 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             bind_keys(cx);
+            cx.set_global(TerminalSettings {
+                option_as_meta,
+                ..TerminalSettings::default()
+            });
             cx.bind_keys([gpui::KeyBinding::new(
                 "cmd-f",
                 chasm_terminal_view::Find,
@@ -167,7 +168,7 @@ fn main() {
                 ..Default::default()
             };
             cx.open_window(options, |window, cx| {
-                cx.new(|cx| Live::new(paths, terminals, option_as_meta, window, cx))
+                cx.new(|cx| Live::new(paths, terminals, window, cx))
             })
             .expect("open window");
             cx.activate(true);

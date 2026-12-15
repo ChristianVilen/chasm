@@ -730,17 +730,6 @@ impl Editor {
         self.layout.as_ref().map(|layout| layout.bounds)
     }
 
-    /// Caret bounds in window coordinates, for anchoring popovers at an
-    /// empty selection; `None` when the text changed since the last frame.
-    pub fn caret_bounds(&self) -> Option<Bounds<Pixels>> {
-        let layout = self.layout.as_ref()?;
-        if layout.revision != self.buffer.revision() {
-            return None;
-        }
-        let selection = self.buffer.selection();
-        Some(layout.caret_bounds(selection.head, selection.affinity))
-    }
-
     /// Where a caret at buffer offset `offset` would be, in window
     /// coordinates; `None` when the text changed since the last frame.
     pub fn offset_bounds(&self, offset: usize) -> Option<Bounds<Pixels>> {

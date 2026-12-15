@@ -513,8 +513,8 @@ impl ChatView {
                 // The subagent that asks, where the request names one the
                 // chat knows of.
                 let asker = (subagent.as_ref()).and_then(|task| self.find_subagent(task, cx));
-                let deny = deny.when(enabled && crate::dev_control::targets_enabled(), |b| {
-                    b.child(crate::dev_control::target("approval-deny"))
+                let deny = deny.when(enabled, |b| {
+                    b.children(crate::dev_control::maybe_target(|| "approval-deny"))
                 });
                 let always = always.as_ref().and_then(always_label).map(|label| {
                     let (action, grant) = label;

@@ -16,11 +16,11 @@ use chasm_client::View;
 use chasm_config::{Diagnostic, Lock, NotificationSound, Setting, Severity, Source};
 use chasm_model::Harness;
 use chasm_protocol::{ActResult, Action, AppConfig, Topic};
-use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyBinding, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored,
-    deferred, div, prelude::*, px,
+    FontWeight, KeyBinding, ScrollHandle, SharedString, Stateful, Subscription, Window, div,
+    prelude::*,
 };
 
 use crate::chooser::{Dismiss, key_hint};
@@ -593,9 +593,7 @@ impl SettingsPage {
             .child(
                 div()
                     .id("settings-close")
-                    .when(crate::dev_control::targets_enabled(), |d| {
-                        d.child(target("settings-close"))
-                    })
+                    .children(target(|| "settings-close"))
                     .flex_none()
                     .cursor_pointer()
                     .ty(style::ty::CAPTION)
@@ -703,10 +701,8 @@ impl SettingsPage {
                     }));
             div()
                 .id(SharedString::from(format!("settings-nav-{}", section.id())))
-                .when(crate::dev_control::targets_enabled(), |d| {
-                    d.relative()
-                        .child(target(format!("settings-nav-{}", section.id())))
-                })
+                .relative()
+                .children(target(|| format!("settings-nav-{}", section.id())))
                 .h(style::r(26.))
                 .px(style::r(8.))
                 .flex()
@@ -995,9 +991,8 @@ impl SettingsPage {
                 d.child(
                     div()
                         .id(SharedString::from(format!("settings-reset-{key}")))
-                        .when(crate::dev_control::targets_enabled(), |d| {
-                            d.relative().child(target(format!("settings-reset-{key}")))
-                        })
+                        .relative()
+                        .children(target(|| format!("settings-reset-{key}")))
                         .cursor_pointer()
                         .hover(|s| s.text_color(style::text()))
                         .tooltip(|_, cx| {
@@ -1119,10 +1114,8 @@ impl SettingsPage {
                     let on = value == option;
                     div()
                         .id(SharedString::from(format!("settings-{key}-{option}")))
-                        .when(crate::dev_control::targets_enabled(), |d| {
-                            d.relative()
-                                .child(target(format!("settings-{key}-{option}")))
-                        })
+                        .relative()
+                        .children(target(|| format!("settings-{key}-{option}")))
                         .h_full()
                         .px(style::r(9.))
                         .flex()
@@ -1178,9 +1171,8 @@ impl SettingsPage {
                     let ok = !locked && to != now;
                     div()
                         .id(SharedString::from(format!("settings-{key}-{name}")))
-                        .when(crate::dev_control::targets_enabled(), |d| {
-                            d.relative().child(target(format!("settings-{key}-{name}")))
-                        })
+                        .relative()
+                        .children(target(|| format!("settings-{key}-{name}")))
                         .h_full()
                         .w(style::r(26.))
                         .flex()
@@ -1289,54 +1281,34 @@ impl SettingsPage {
         let owner = (cx.entity_id(), key);
         let menu = open.then(|| {
             let rows: Vec<MenuItem<Option<String>>> = (items.into_iter())
-                .map(|(value, label)| MenuItem {
-                    label: label.into(),
-                    checked: value.as_deref() == chosen,
-                    enabled: true,
-                    action: Some(value),
-                    detail: None,
-                    heading: false,
-                    icon: None,
-                    icon_color: None,
-                    subtitle: None,
-                    danger: false,
-                    icon_image: false,
+                .map(|(value, label)| {
+                    let is_chosen = value.as_deref() == chosen;
+                    MenuItem::action(label, value).checked(is_chosen)
                 })
                 .collect();
             let this = cx.entity().downgrade();
             let dismiss = this.clone();
-            deferred(
-                anchored()
-                    .anchor(gpui::Anchor::TopRight)
-                    .offset(gpui::point(
-                        px(0.),
-                        style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
-                    ))
-                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(
-                        div().child(
-                            menu_panel(
-                                &chasm_ui::theme::Palette::dark(),
-                                &rows,
-                                move |pick: Option<String>, window, cx| {
-                                    let _ = this.update(cx, |this, cx| {
-                                        window.focus(&this.focus, cx);
-                                        this.set(key, pick, cx);
-                                    });
-                                },
-                                move |window, cx| {
-                                    let _ = dismiss.update(cx, |this, cx| {
-                                        window.focus(&this.focus, cx);
-                                        this.menu = None;
-                                        cx.notify();
-                                    });
-                                },
-                            )
-                            .owner(owner),
-                        ),
-                    ),
+            anchored_menu(
+                menu_panel(
+                    &rows,
+                    move |pick: Option<String>, window, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            window.focus(&this.focus, cx);
+                            this.set(key, pick, cx);
+                        });
+                    },
+                    move |window, cx| {
+                        let _ = dismiss.update(cx, |this, cx| {
+                            window.focus(&this.focus, cx);
+                            this.menu = None;
+                            cx.notify();
+                        });
+                    },
+                )
+                .owner(owner),
             )
-            .with_priority(1)
+            .anchor(gpui::Anchor::TopRight)
+            .offset_y(style::r(4.))
         });
         div()
             .relative()
@@ -1344,9 +1316,8 @@ impl SettingsPage {
             .child(
                 div()
                     .id(SharedString::from(format!("settings-{key}")))
-                    .when(crate::dev_control::targets_enabled(), |d| {
-                        d.relative().child(target(format!("settings-{key}")))
-                    })
+                    .relative()
+                    .children(target(|| format!("settings-{key}")))
                     .h(style::r(26.))
                     .min_w(style::r(120.))
                     .pl(style::r(10.))
@@ -1428,12 +1399,9 @@ impl Render for SettingsPage {
                                         "settings-section-{}",
                                         self.section.id()
                                     )))
-                                    .when(crate::dev_control::targets_enabled(), |d| {
-                                        d.child(target(format!(
-                                            "settings-section-{}",
-                                            self.section.id()
-                                        )))
-                                    })
+                                    .children(target(|| {
+                                        format!("settings-section-{}", self.section.id())
+                                    }))
                                     .size_full()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.scroll)
@@ -1540,9 +1508,8 @@ fn number(value: f32) -> String {
 fn toggle(key: &'static str, on: bool, locked: bool) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("settings-{key}")))
-        .when(crate::dev_control::targets_enabled(), |d| {
-            d.relative().child(target(format!("settings-{key}")))
-        })
+        .relative()
+        .children(target(|| format!("settings-{key}")))
         .flex_none()
         .w(style::r(34.))
         .h(style::r(20.))
@@ -1563,8 +1530,8 @@ fn toggle(key: &'static str, on: bool, locked: bool) -> Stateful<Div> {
 
 /// The dev control's target for a control, its ID spelt with `-` where a
 /// key has `.`.
-fn target(id: impl Into<SharedString>) -> impl IntoElement {
-    crate::dev_control::target(id.into().replace('.', "-"))
+fn target<S: Into<SharedString>>(id: impl FnOnce() -> S) -> Option<impl IntoElement> {
+    crate::dev_control::maybe_target(|| id().into().replace('.', "-"))
 }
 
 fn button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
@@ -1572,9 +1539,8 @@ fn button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
     let named = id.clone();
     div()
         .id(id)
-        .when(crate::dev_control::targets_enabled(), |d| {
-            d.relative().child(target(named))
-        })
+        .relative()
+        .children(target(|| named))
         .flex_none()
         .h(style::r(26.))
         .px(style::r(10.))

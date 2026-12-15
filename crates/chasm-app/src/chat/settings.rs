@@ -17,9 +17,9 @@
 
 use chasm_model::{AgentMode, ApprovalMode};
 use chasm_protocol::{Action, Preset, StartDefaults};
-use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
-use gpui::{AnyElement, Context, Focusable, Window, anchored, deferred, div, prelude::*};
+use gpui::{AnyElement, Context, Focusable, Window, div, prelude::*};
 
 use super::ChatView;
 use super::foot::{PillText, Squeeze};
@@ -620,19 +620,7 @@ impl ChatView {
             true => format!("Bypassing permissions or not restarts {name} when this turn ends"),
             false => format!("Bypassing permissions or not restarts {name}"),
         };
-        Some(MenuItem {
-            label: label.into(),
-            checked: false,
-            enabled: false,
-            action: Some(ModeAction::Nothing),
-            detail: None,
-            heading: false,
-            icon: None,
-            icon_color: None,
-            subtitle: None,
-            danger: false,
-            icon_image: false,
-        })
+        Some(MenuItem::action(label, ModeAction::Nothing).enabled(false))
     }
 
     /// What the session header says of bypassing permissions: that the
@@ -1156,64 +1144,41 @@ impl ChatView {
                     )
             });
         let menu = (enabled && self.setting_menu == Some(setting)).then(|| {
-            let items: Vec<_> = std::iter::once(MenuItem {
-                label: heading.into(),
-                checked: false,
-                enabled: false,
-                action: None,
-                detail: None,
-                heading: true,
-                icon: None,
-                icon_color: None,
-                subtitle: None,
-                danger: false,
-                icon_image: false,
-            })
-            .chain(choices)
-            .collect();
+            let items: Vec<_> = std::iter::once(MenuItem::heading(heading))
+                .chain(choices)
+                .collect();
             let this = cx.entity().downgrade();
             let dismiss = this.clone();
             let owner = cx.entity_id();
-            deferred(
-                anchored()
-                    .anchor(gpui::Anchor::BottomLeft)
-                    // Offset rather than spaced, so the box kept in the
-                    // window is the menu alone.
-                    .offset(gpui::point(
-                        gpui::px(0.),
-                        -style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
-                    ))
-                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(div().id(menu_id).child({
-                        let panel = menu_panel(
-                            &chasm_ui::theme::Palette::dark(),
-                            &items,
-                            move |value: A, _, cx| {
-                                this.update(cx, |this, cx| choose(this, value, cx)).ok();
-                            },
-                            move |_, cx| {
-                                dismiss
-                                    .update(cx, |this, cx| {
-                                        this.setting_menu = None;
-                                        this.confirm_speed = None;
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            },
-                        );
-                        let panel = match setting {
-                            Setting::Mode => panel.filterable("Filter modes"),
-                            Setting::Effort => panel.filterable("Filter efforts"),
-                            Setting::Speed | Setting::ConfirmSpeed => panel,
-                        }
-                        .owner((owner, menu_id));
-                        match described {
-                            Some(width) => panel.described(width),
-                            None => panel,
-                        }
-                    })),
-            )
-            .with_priority(1)
+            let panel = menu_panel(
+                &items,
+                move |value: A, _, cx| {
+                    this.update(cx, |this, cx| choose(this, value, cx)).ok();
+                },
+                move |_, cx| {
+                    dismiss
+                        .update(cx, |this, cx| {
+                            this.setting_menu = None;
+                            this.confirm_speed = None;
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            );
+            let panel = match setting {
+                Setting::Mode => panel.filterable("Filter modes"),
+                Setting::Effort => panel.filterable("Filter efforts"),
+                Setting::Speed | Setting::ConfirmSpeed => panel,
+            }
+            .owner((owner, menu_id));
+            let panel = match described {
+                Some(width) => panel.described(width),
+                None => panel,
+            };
+            anchored_menu(panel)
+                .id(menu_id)
+                .anchor(gpui::Anchor::BottomLeft)
+                .offset_y(-style::r(4.))
         });
         let note = note.map(|note| {
             div()
@@ -1475,19 +1440,9 @@ struct Pill<A> {
 }
 
 fn item<A>(label: String, subtitle: Option<&'static str>, checked: bool, action: A) -> MenuItem<A> {
-    MenuItem {
-        label: label.into(),
-        checked,
-        enabled: true,
-        action: Some(action),
-        detail: None,
-        heading: false,
-        icon: None,
-        icon_color: None,
-        subtitle: subtitle.map(Into::into),
-        danger: false,
-        icon_image: false,
-    }
+    MenuItem::action(label, action)
+        .checked(checked)
+        .when_some(subtitle, MenuItem::subtitle)
 }
 
 #[cfg(test)]
