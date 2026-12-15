@@ -12,8 +12,12 @@
 //! settings are lists and mappings with their own grammar are shown as
 //! they are in force, to be edited in the file.
 
+use std::collections::HashMap;
+
 use chasm_client::View;
-use chasm_config::{Diagnostic, Lock, NotificationSound, Setting, Severity, Source};
+use chasm_config::{
+    Diagnostic, Lock, NotificationSound, Setting, Severity, Source, ThemeId, ThemeSetting,
+};
 use chasm_model::Harness;
 use chasm_protocol::{ActResult, Action, AppConfig, Topic};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
@@ -56,6 +60,11 @@ enum Control {
     Mode(Harness),
     /// A notification sound: none or one of macOS's.
     Sound,
+    /// `ui.theme`: Default Dark, Follow system, or any built-in theme.
+    Theme,
+    /// `ui.light_theme` / `ui.dark_theme`: any built-in theme, grouping the
+    /// matching polarity first.
+    ThemeId { prefer_dark: bool },
     /// A number changed a step at a time.
     Step { step: f32, min: f32, max: f32 },
     /// Shown as it is in force, and edited in the file.
@@ -182,6 +191,24 @@ const NOTIFICATIONS: &[Row] = &[
 ];
 
 const APPEARANCE: &[Row] = &[
+    row(
+        "ui.theme",
+        "Theme",
+        "The app's colour theme, or Follow system to switch with the OS.",
+        Control::Theme,
+    ),
+    row(
+        "ui.light_theme",
+        "Light theme",
+        "Used when Theme is Follow system and the OS is in light mode.",
+        Control::ThemeId { prefer_dark: false },
+    ),
+    row(
+        "ui.dark_theme",
+        "Dark theme",
+        "Used when Theme is Follow system and the OS is in dark mode.",
+        Control::ThemeId { prefer_dark: true },
+    ),
     row(
         "ui.text_size",
         "Text size",
@@ -455,6 +482,12 @@ enum Away {
     File,
 }
 
+struct PendingWrite {
+    seq: u64,
+    value: Option<String>,
+    acked: bool,
+}
+
 pub struct SettingsPage {
     hub: Entity<SyncHub>,
     workspace: Lease,
@@ -465,10 +498,11 @@ pub struct SettingsPage {
     scroll: ScrollHandle,
     /// The key chasmd last refused to write, and why.
     refused: Option<(String, String)>,
-    /// The key and value last sent, until chasmd publishes or refuses
-    /// it, so a second click steps on from the first.
-    pending: Option<(String, String)>,
-    _observe: [Subscription; 2],
+    /// In-flight writes keyed by setting key, until chasmd publishes or refuses
+    /// them, so rapid edits to one or more settings don't clobber each other.
+    pending: HashMap<String, PendingWrite>,
+    next_pending: u64,
+    _observe: [Subscription; 3],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -486,10 +520,11 @@ impl SettingsPage {
             // What chasmd then publishes supersedes its last refusal.
             cx.observe(workspace.cell(), |this: &mut Self, _, cx| {
                 this.refused = None;
-                this.pending = None;
+                this.reconcile_pending(true, cx);
                 cx.notify()
             }),
             cx.observe(&hub, |_, _, cx| cx.notify()),
+            style::observe_theme_colors(cx),
         ];
         Self {
             hub,
@@ -499,7 +534,8 @@ impl SettingsPage {
             menu: None,
             scroll: ScrollHandle::new(),
             refused: None,
-            pending: None,
+            pending: HashMap::new(),
+            next_pending: 0,
             _observe: observe,
         }
     }
@@ -527,12 +563,39 @@ impl SettingsPage {
         }
     }
 
+    fn reconcile_pending(&mut self, from_workspace: bool, cx: &App) {
+        let published = self.config(cx);
+        self.pending.retain(|key, pending| {
+            if from_workspace && pending.acked {
+                return false;
+            }
+            let matched = published
+                .and_then(|c| c.settings.iter().find(|s| s.key == *key))
+                .is_some_and(|s| match &pending.value {
+                    Some(v) => s.value == *v,
+                    None => s.source == Source::Default,
+                });
+            !matched
+        });
+    }
+
     /// Asks chasmd to write `value` as `key`, or to take the key out of the
     /// file.
     fn set(&mut self, key: &str, value: Option<String>, cx: &mut Context<Self>) {
         self.menu = None;
-        self.refused = None;
-        self.pending = value.clone().map(|value| (key.to_owned(), value));
+        if self.refused.as_ref().is_some_and(|(k, _)| k == key) {
+            self.refused = None;
+        }
+        self.next_pending += 1;
+        let seq = self.next_pending;
+        self.pending.insert(
+            key.to_owned(),
+            PendingWrite {
+                seq,
+                value: value.clone(),
+                acked: false,
+            },
+        );
         let action = Action::SetConfig {
             key: key.to_owned(),
             value,
@@ -540,12 +603,23 @@ impl SettingsPage {
         let key = key.to_owned();
         let this = cx.weak_entity();
         self.hub.update(cx, |hub, _| {
-            hub.act_then(action, this, move |this, _, result, cx| {
-                if let ActResult::Rejected { reason } = result {
-                    let why = crate::actions::draft::describe(&reason);
-                    this.refused = Some((key, why));
-                    this.pending = None;
-                    cx.notify();
+            hub.act_then(action, this, move |this, _, result, cx| match result {
+                ActResult::Rejected { reason } => {
+                    if this.pending.get(&key).is_some_and(|p| p.seq == seq) {
+                        this.pending.remove(&key);
+                        let why = crate::actions::draft::describe(&reason);
+                        this.refused = Some((key, why));
+                        cx.notify();
+                    }
+                }
+                ActResult::Done { .. } => {
+                    if let Some(p) = this.pending.get_mut(&key)
+                        && p.seq == seq
+                    {
+                        p.acked = true;
+                        this.reconcile_pending(false, cx);
+                        cx.notify();
+                    }
                 }
             })
         });
@@ -744,12 +818,38 @@ impl SettingsPage {
             .children(Section::FILE.map(item))
     }
 
+    fn row_visible(&self, row: &'static Row, setting: &Setting, config: &AppConfig) -> bool {
+        if !matches!(row.key, "ui.light_theme" | "ui.dark_theme") {
+            return true;
+        }
+        let theme = self
+            .pending
+            .get("ui.theme")
+            .and_then(|p| p.value.as_deref())
+            .or_else(|| {
+                config
+                    .settings
+                    .iter()
+                    .find(|s| s.key == "ui.theme")
+                    .map(|s| s.value.as_str())
+            });
+        theme == Some(ThemeSetting::System.as_str())
+            || problem(&config.diagnostics, row.key).is_some()
+            || setting.source != Source::Default
+            || self.pending.contains_key(row.key)
+            || self.menu == Some(row.key)
+            || self.refused.as_ref().is_some_and(|(k, _)| k == row.key)
+    }
+
     fn body(&self, config: &AppConfig, cx: &Context<Self>) -> Div {
         let section = self.section;
         let away = self.away(config, cx);
         let find = |key: &str| config.settings.iter().find(|s| s.key == key);
-        let rows = (section.rows().iter())
-            .filter_map(|row| Some(self.row(row, find(row.key)?, config, away, cx)));
+        let rows = (section.rows().iter()).filter_map(|row| {
+            let setting = find(row.key)?;
+            self.row_visible(row, setting, config)
+                .then(|| self.row(row, setting, config, away, cx))
+        });
         let listed: Vec<&Setting> = (config.settings.iter())
             .filter(|s| section.lists(s))
             .collect();
@@ -1083,8 +1183,10 @@ impl SettingsPage {
         let key = row.key;
         // What a control shows as chosen: the value in force, the default
         // in words for a key with none of its own.
-        let value = match &self.pending {
-            Some((pending, value)) if pending == key => value.as_str(),
+        let value = match self.pending.get(key) {
+            Some(PendingWrite {
+                value: Some(value), ..
+            }) => value.as_str(),
             _ => setting.value.as_str(),
         };
         match row.control {
@@ -1163,6 +1265,84 @@ impl SettingsPage {
                     items.push((Some(value.to_owned()), value.to_owned()));
                 }
                 self.select(key, items, Some(value), locked, cx)
+            }
+            Control::Theme => {
+                let label = ThemeSetting::parse(value)
+                    .map_or_else(|| value.to_owned(), |t| t.label().to_owned());
+                self.select_menu(
+                    key,
+                    label,
+                    locked,
+                    || {
+                        let mut rows = Vec::with_capacity(ThemeSetting::ALL.len() + 3);
+                        let mut found = false;
+                        for &setting in ThemeSetting::ALL {
+                            let slug = setting.as_str();
+                            let is_chosen = value == slug;
+                            found |= is_chosen;
+                            let mut item = MenuItem::action(setting.label(), Some(slug.to_owned()))
+                                .checked(is_chosen);
+                            if let ThemeSetting::Fixed(id) = setting {
+                                item = item.detail(if id.is_dark() { "Dark" } else { "Light" });
+                            }
+                            rows.push(item);
+                            if setting == ThemeSetting::System {
+                                rows.push(MenuItem::separator());
+                            }
+                        }
+                        if !found {
+                            rows.push(MenuItem::separator());
+                            rows.push(
+                                MenuItem::action(value.to_owned(), Some(value.to_owned()))
+                                    .checked(true),
+                            );
+                        }
+                        rows
+                    },
+                    cx,
+                )
+            }
+            Control::ThemeId { prefer_dark } => {
+                let label = ThemeId::parse(value)
+                    .map_or_else(|| value.to_owned(), |t| t.label().to_owned());
+                self.select_menu(
+                    key,
+                    label,
+                    locked,
+                    || {
+                        let mut rows = Vec::with_capacity(ThemeId::ALL.len() + 4);
+                        let mut found = false;
+                        let order = if prefer_dark {
+                            [("Dark", true), ("Light", false)]
+                        } else {
+                            [("Light", false), ("Dark", true)]
+                        };
+                        for (heading, dark) in order {
+                            rows.push(MenuItem::heading(heading));
+                            for &id in ThemeId::ALL {
+                                if id.is_dark() != dark {
+                                    continue;
+                                }
+                                let slug = id.as_str();
+                                let is_chosen = value == slug;
+                                found |= is_chosen;
+                                rows.push(
+                                    MenuItem::action(id.label(), Some(slug.to_owned()))
+                                        .checked(is_chosen),
+                                );
+                            }
+                        }
+                        if !found {
+                            rows.push(MenuItem::separator());
+                            rows.push(
+                                MenuItem::action(value.to_owned(), Some(value.to_owned()))
+                                    .checked(true),
+                            );
+                        }
+                        rows
+                    },
+                    cx,
+                )
             }
             Control::Step { step, min, max } => {
                 let now: f32 = value.parse().unwrap_or(min);
@@ -1274,18 +1454,38 @@ impl SettingsPage {
         locked: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let open = self.menu == Some(key) && !locked;
         let label = (items.iter())
             .find(|(value, _)| value.as_deref() == chosen)
             .map_or_else(|| chosen.unwrap_or_default().to_owned(), |(_, l)| l.clone());
+        self.select_menu(
+            key,
+            label,
+            locked,
+            || {
+                items
+                    .into_iter()
+                    .map(|(value, label)| {
+                        let is_chosen = value.as_deref() == chosen;
+                        MenuItem::action(label, value).checked(is_chosen)
+                    })
+                    .collect()
+            },
+            cx,
+        )
+    }
+
+    fn select_menu(
+        &self,
+        key: &'static str,
+        label: String,
+        locked: bool,
+        rows: impl FnOnce() -> Vec<MenuItem<Option<String>>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let open = self.menu == Some(key) && !locked;
         let owner = (cx.entity_id(), key);
         let menu = open.then(|| {
-            let rows: Vec<MenuItem<Option<String>>> = (items.into_iter())
-                .map(|(value, label)| {
-                    let is_chosen = value.as_deref() == chosen;
-                    MenuItem::action(label, value).checked(is_chosen)
-                })
-                .collect();
+            let rows = rows();
             let this = cx.entity().downgrade();
             let dismiss = this.clone();
             anchored_menu(
@@ -1316,6 +1516,7 @@ impl SettingsPage {
             .child(
                 div()
                     .id(SharedString::from(format!("settings-{key}")))
+                    .debug_selector(move || format!("settings-{key}"))
                     .relative()
                     .children(target(|| format!("settings-{key}")))
                     .h(style::r(26.))
@@ -1612,5 +1813,186 @@ mod tests {
         for key in keys {
             assert!(settings.iter().any(|s| s.key == key), "{key}");
         }
+    }
+
+    fn app_config_from_yaml(yaml: &str) -> AppConfig {
+        let parsed = chasm_config::parse(yaml, "stable", std::path::Path::new("/tmp"));
+        let cfg = parsed.config.clone().unwrap_or_default();
+        let settings = chasm_config::settings(&cfg, &parsed);
+        AppConfig {
+            path: "/tmp/config.yaml".to_owned(),
+            editor: cfg.editor,
+            theme: cfg.ui.theme,
+            light_theme: cfg.ui.light_theme,
+            dark_theme: cfg.ui.dark_theme,
+            text_size: cfg.ui.text_size,
+            cursor_blink: cfg.terminal.cursor_blink,
+            option_as_meta: cfg.terminal.option_as_meta,
+            copy_on_select: cfg.terminal.copy_on_select,
+            padding_color: cfg.terminal.padding_color,
+            usage_meters: cfg.ui.usage_meters,
+            inactive_pane_opacity: cfg.ui.inactive_pane_opacity,
+            terminal_font: cfg.terminal.font,
+            interaction: Box::default(),
+            idle_stop_secs: cfg.agents.idle_stop.map(|d| d.as_secs()),
+            outside_processes: cfg.sidebar.outside_processes,
+            notification_sounds: cfg.notification_sounds,
+            default_modes: cfg.agents.default_mode,
+            hide_older_codex_models: cfg.agents.hide_older_codex_models,
+            diagnostics: parsed.diagnostics,
+            settings,
+        }
+    }
+
+    #[gpui::test]
+    fn theme_settings_rows_visibility_and_set_config(cx: &mut gpui::TestAppContext) {
+        use chasm_client::Event;
+        use chasm_protocol::{ServerMsg, SubId, TopicSnapshot};
+        use gpui::Modifiers;
+
+        cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            chasm_ui::menu::init(cx);
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let hub = cx.update(|cx| SyncHub::global(cx));
+        let (page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
+        let push_config = |yaml: &str, rev: u32, cx: &mut gpui::VisualTestContext| {
+            use chasm_client::ConnState;
+            use chasm_protocol::DaemonPhase;
+
+            let config = app_config_from_yaml(yaml);
+            hub.update(cx, |hub, cx| {
+                let handle = hub.handle(&Topic::Workspace {}).unwrap();
+                let sub = SubId(rev);
+                let mut events = Vec::new();
+                if rev == 1 {
+                    events.extend([
+                        Event::State(ConnState::Connecting),
+                        Event::State(ConnState::Negotiating),
+                        Event::Welcome {
+                            instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                            build_id: "b".into(),
+                            build_seq: 1,
+                            projection_epoch: 1,
+                            phase: DaemonPhase::Ready {},
+                        },
+                        Event::State(ConnState::Synchronizing),
+                    ]);
+                }
+                events.extend([
+                    Event::Resubscribed { handle, sub },
+                    Event::Topic {
+                        handle,
+                        msg: ServerMsg::Snapshot {
+                            sub,
+                            seq: 0,
+                            body: TopicSnapshot::Workspace {
+                                sidebar_projects: Vec::new(),
+                                profile: None,
+                                ui_state: None,
+                                display: None,
+                                config: Some(Box::new(config)),
+                                rows: Vec::new(),
+                            },
+                        },
+                    },
+                    Event::State(ConnState::Ready),
+                ]);
+                hub.apply_events(events, cx);
+            });
+            cx.run_until_parked();
+        };
+
+        page.update(cx, |page, cx| page.show(Section::Appearance, cx));
+        push_config("", 1, cx);
+
+        // Default fixed theme hides ui.light_theme / ui.dark_theme when unset and error-free.
+        assert!(cx.debug_bounds("settings-ui.theme").is_some());
+        assert!(cx.debug_bounds("settings-ui.light_theme").is_none());
+        assert!(cx.debug_bounds("settings-ui.dark_theme").is_none());
+
+        // Open ui.theme menu and select "Follow system" (second item, index 1).
+        let trigger = cx.debug_bounds("settings-ui.theme").unwrap().center();
+        cx.simulate_click(trigger, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-panel").is_some());
+        let follow_system = cx.debug_bounds("menu-item-1").unwrap().center();
+        cx.simulate_click(follow_system, Modifiers::default());
+        cx.run_until_parked();
+
+        let actions = hub.read_with(cx, |hub, _| hub.acted().to_vec());
+        assert_eq!(
+            actions.last().map(|(_, a)| a),
+            Some(&Action::SetConfig {
+                key: "ui.theme".to_owned(),
+                value: Some("system".to_owned()),
+            })
+        );
+
+        // Pending "system" immediately reveals light and dark theme selectors.
+        assert!(cx.debug_bounds("settings-ui.light_theme").is_some());
+        assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
+
+        // Picking a light theme BEFORE chasmd publishes "system" keeps both preset
+        // selectors visible and preserves the pending ui.theme = system write.
+        let light_trigger = cx.debug_bounds("settings-ui.light_theme").unwrap().center();
+        cx.simulate_click(light_trigger, Modifiers::default());
+        cx.run_until_parked();
+        // Item 0 is the "Light" heading; item 2 is the second light theme (Tokyo Night Day).
+        let second_light = cx.debug_bounds("menu-item-2").unwrap().center();
+        cx.simulate_click(second_light, Modifiers::default());
+        cx.run_until_parked();
+        let expected_second_light = ThemeId::ALL
+            .iter()
+            .filter(|id| !id.is_dark())
+            .nth(1)
+            .unwrap();
+        let actions = hub.read_with(cx, |hub, _| hub.acted().to_vec());
+        assert_eq!(
+            actions.last().map(|(_, a)| a),
+            Some(&Action::SetConfig {
+                key: "ui.light_theme".to_owned(),
+                value: Some(expected_second_light.as_str().to_owned()),
+            })
+        );
+        assert!(cx.debug_bounds("settings-ui.light_theme").is_some());
+        assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
+
+        // Daemon snapshot with ui.theme: system keeps them visible and allows picking a preset.
+        push_config("ui:\n  theme: system\n", 2, cx);
+        assert!(cx.debug_bounds("settings-ui.light_theme").is_some());
+        assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
+
+        // Theme global changes notify SettingsPage so it repaints live.
+        let page_notifies = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let page_notifies_c = page_notifies.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.observe(&page, move |_, _| {
+                page_notifies_c.set(page_notifies_c.get() + 1);
+            })
+        });
+        cx.update(|_, cx| {
+            chasm_ui::theme::set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(page_notifies.get() > 0);
+
+        // Diagnostic on ui.dark_theme keeps that row visible even when ui.theme is not system.
+        push_config(
+            "ui:\n  theme: default\n  light_theme: tokyo-night-day\n  dark_theme: nope\n",
+            3,
+            cx,
+        );
+        push_config("ui:\n  theme: default\n  dark_theme: nope\n", 4, cx);
+        assert!(cx.debug_bounds("settings-ui.theme").is_some());
+        assert!(cx.debug_bounds("settings-ui.light_theme").is_none());
+        assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
     }
 }

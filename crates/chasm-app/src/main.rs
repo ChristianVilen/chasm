@@ -111,6 +111,37 @@ fn main() -> Result<()> {
     }
 }
 
+/// Keeps native window appearance (title bars, native controls, sheets) aligned
+/// with the active theme's light/dark polarity across all open windows.
+fn init_window_appearance(cx: &mut App) {
+    observe_window_appearance(cx, |appearance, cx| {
+        cx.set_window_appearance(Some(appearance));
+    });
+}
+
+fn observe_window_appearance(
+    cx: &mut App,
+    mut apply: impl FnMut(gpui::WindowAppearance, &mut App) + 'static,
+) {
+    let appearance = |dark| {
+        if dark {
+            gpui::WindowAppearance::Dark
+        } else {
+            gpui::WindowAppearance::Light
+        }
+    };
+    let mut dark = chasm_ui::theme::is_dark(cx);
+    apply(appearance(dark), cx);
+    cx.observe_global::<chasm_ui::theme::Theme>(move |cx| {
+        let next = chasm_ui::theme::is_dark(cx);
+        if next != dark {
+            dark = next;
+            apply(appearance(next), cx);
+        }
+    })
+    .detach();
+}
+
 fn run_shell() -> Result<()> {
     chasm_core::fds::raise_limit_logged("chasm-app");
     let paths = ChannelPaths::current()?;
@@ -128,6 +159,7 @@ fn run_shell() -> Result<()> {
         // First, so a banner click that launched the app reaches it.
         chasm_ui::notify::init(cx);
         chasm_ui::theme::init(cx);
+        init_window_appearance(cx);
         cx.set_global(chasm_ui::spin::WindowShown(crate::dev_control::shown));
         cx.set_global(chasm_ui::inline_text::UrlOpener(dev_control::open_url));
         if controlled {
@@ -135,9 +167,6 @@ fn run_shell() -> Result<()> {
             // hidden one; dev control answers them as any view.
             cx.set_prompt_builder(gpui::fallback_prompt_renderer);
         }
-        // The theme is dark only, so the title bar and native controls are
-        // too.
-        cx.set_window_appearance(Some(gpui::WindowAppearance::Dark));
         chasm_markup_view::init(cx);
         // Every key binding: the editor's first, so the app's win in its
         // context.
@@ -248,5 +277,114 @@ mod tests {
             ("CHASM_DEMO_VISIBLE", "0")
         ]));
         assert!(!refused(&[("CLAUDECODE", "1"), ("CHASM_DEMO_VISIBLE", "1")]));
+    }
+
+    #[gpui::test]
+    fn window_appearance_tracks_resolved_polarity_without_redundant_writes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use chasm_config::{ThemeId, ThemeSetting};
+        use chasm_ui::theme;
+        use gpui::WindowAppearance;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let seen_c = seen.clone();
+        cx.update(|cx| {
+            theme::init(cx);
+            super::observe_window_appearance(cx, move |appearance, _| {
+                seen_c.borrow_mut().push(appearance);
+            });
+        });
+        assert_eq!(*seen.borrow(), [WindowAppearance::Dark]);
+
+        // Dark -> Dark (Dracula) does not emit a redundant appearance write.
+        cx.update(|cx| {
+            theme::set_theme_config(
+                ThemeSetting::Fixed(ThemeId::Dracula),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), [WindowAppearance::Dark]);
+
+        // Dark -> Light (Catppuccin Latte) writes Light.
+        cx.update(|cx| {
+            theme::set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            [WindowAppearance::Dark, WindowAppearance::Light]
+        );
+
+        // Light -> Light (Tokyo Night Day) does not emit a redundant write.
+        cx.update(|cx| {
+            theme::set_theme_config(
+                ThemeSetting::Fixed(ThemeId::TokyoNightDay),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            [WindowAppearance::Dark, WindowAppearance::Light]
+        );
+
+        // System mode with reversed-polarity presets follows resolved polarity.
+        cx.update(|cx| {
+            theme::set_system_dark(false, cx);
+            theme::set_theme_config(
+                ThemeSetting::System,
+                ThemeId::Nord,
+                ThemeId::CatppuccinLatte,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            [
+                WindowAppearance::Dark,
+                WindowAppearance::Light,
+                WindowAppearance::Dark,
+            ]
+        );
+
+        // Flip OS appearance to dark -> resolves to CatppuccinLatte -> writes Light.
+        cx.update(|cx| theme::set_system_dark(true, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            [
+                WindowAppearance::Dark,
+                WindowAppearance::Light,
+                WindowAppearance::Dark,
+                WindowAppearance::Light,
+            ]
+        );
+
+        // Fixed theme ignores subsequent OS appearance changes.
+        cx.update(|cx| {
+            theme::set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+                ThemeId::Nord,
+                ThemeId::CatppuccinLatte,
+                cx,
+            );
+            theme::set_system_dark(false, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().len(), 4);
     }
 }

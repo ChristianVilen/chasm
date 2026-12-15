@@ -403,6 +403,8 @@ pub struct ChangesView {
     scale: f32,
     /// The colours of highlighted code; they don't follow the zoom.
     syntax: Option<chasm_markup_view::SyntaxColors>,
+    /// The theme colour revision `syntax`, diffs, and rendered Markdown use.
+    color_revision: style::ColorRevision,
     /// The panel covers the tabs.
     maximised: bool,
     /// Changes to whitespace aren't shown, nor counted.
@@ -508,6 +510,7 @@ impl ChangesView {
             this.apply_prefs(*cx.global::<ChangesPrefs>(), cx)
         })
         .detach();
+        style::observe_theme_colors(cx).detach();
         let prefs = cx.try_global::<ChangesPrefs>().copied().unwrap_or_default();
         Self {
             hub,
@@ -542,6 +545,7 @@ impl ChangesView {
             ch: px(7.),
             scale: 2.,
             syntax: style::chat_markup(true, 1.).syntax,
+            color_revision: style::ColorRevision::current(cx),
             maximised: false,
             ignore_whitespace: prefs.ignore_whitespace,
             hide_tests: prefs.hide_tests,
@@ -2107,8 +2111,25 @@ fn message(text: &str) -> AnyElement {
         .into_any_element()
 }
 
+impl ChangesView {
+    fn sync_theme(&mut self, cx: &mut Context<Self>) {
+        if !self.color_revision.changed(cx) {
+            return;
+        }
+        self.syntax = style::chat_markup(true, 1.).syntax;
+        style::refresh_found_colors(&self.selection, cx);
+        if let Some(viewing) = self.viewing.as_mut() {
+            style::refresh_found_colors(&viewing.selection, cx);
+            if let Some(rendered) = viewing.rendered.as_mut() {
+                rendered.restyle(&viewing.absolute, cx);
+            }
+        }
+    }
+}
+
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_theme(cx);
         // The comment's editor is gone: if it had the keys, the panel
         // takes them; focus elsewhere stays where it is.
         if std::mem::take(&mut self.refocus)
@@ -3802,5 +3823,81 @@ mod tests {
     /// Every fetch the panel asked, in order.
     fn fetches(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<(FetchId, FetchReq)> {
         view.read_with(cx, |view, cx| view.hub.read(cx).asked().to_vec())
+    }
+
+    #[gpui::test]
+    fn theme_switch_updates_syntax_and_rendered_markdown_without_reloading(
+        cx: &mut TestAppContext,
+    ) {
+        use chasm_config::{ThemeId, ThemeSetting};
+        use chasm_ui::scheme;
+
+        cx.update(chasm_ui::theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("guide.md"), "# Guide\n\nHello world.\n").unwrap();
+        let (view, cx) = file_panel(dir.path(), &["a.rs"], cx);
+
+        view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
+        cx.run_until_parked();
+
+        let (initial_syntax, initial_md_text, initial_blocks) = view.read_with(cx, |view, _| {
+            let rendered = view.rendered().unwrap();
+            (
+                view.syntax.as_ref().unwrap().keyword,
+                rendered.style().text_color,
+                rendered.list.item_count(),
+            )
+        });
+        assert_eq!(initial_md_text, gpui::Hsla::from(scheme::DEFAULT.text));
+
+        let fetches_before = fetches(&view, cx).len();
+        // Modify the file on disk after opening: theme restyling must not reload it.
+        std::fs::write(
+            dir.path().join("guide.md"),
+            "# Replaced\n\nOne.\n\nTwo.\n\nThree.\n",
+        )
+        .unwrap();
+
+        cx.update(|_, cx| {
+            chasm_ui::theme::set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let (latte_syntax, latte_md_text, latte_blocks) = view.read_with(cx, |view, _| {
+            let rendered = view.rendered().unwrap();
+            (
+                view.syntax.as_ref().unwrap().keyword,
+                rendered.style().text_color,
+                rendered.list.item_count(),
+            )
+        });
+        assert_ne!(latte_syntax, initial_syntax);
+        assert_eq!(latte_md_text, gpui::Hsla::from(scheme::LATTE.text));
+        assert_eq!(latte_blocks, initial_blocks);
+        assert_eq!(fetches(&view, cx).len(), fetches_before);
+
+        cx.update(|_, cx| {
+            chasm_ui::theme::set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, _| {
+            let rendered = view.rendered().unwrap();
+            assert_eq!(
+                rendered.style().text_color,
+                gpui::Hsla::from(scheme::MOCHA.text)
+            );
+            assert_eq!(rendered.list.item_count(), initial_blocks);
+        });
     }
 }

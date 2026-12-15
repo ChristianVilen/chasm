@@ -194,6 +194,8 @@ pub(super) struct SidebarView {
     inputs: Option<SidebarInputs>,
     /// The inputs its rows were last measured for.
     measured: Option<SidebarInputs>,
+    /// The theme colour revision it was last drawn for.
+    color_revision: crate::style::ColorRevision,
     list: ListState,
     listed: Option<Listed>,
     /// The redraw due when a time it shows next reads differently, and
@@ -201,7 +203,7 @@ pub(super) struct SidebarView {
     wake: Option<(i64, Task<()>)>,
     /// The line a keyboard step selected, to scroll into view once drawn.
     reveal: Option<Revealing>,
-    _observe: [Subscription; 3],
+    _observe: [Subscription; 4],
 }
 
 struct Revealing {
@@ -240,6 +242,11 @@ impl SidebarView {
                     cx.notify();
                 }
             }),
+            cx.observe_global::<chasm_ui::theme::Theme>(|this: &mut Self, cx| {
+                if this.color_revision.changed(cx) {
+                    cx.notify();
+                }
+            }),
         ];
         cx.on_release(|this: &mut Self, cx| forget_spin_scope(this.scope, cx))
             .detach();
@@ -255,6 +262,7 @@ impl SidebarView {
             scope: cx.entity_id(),
             inputs: None,
             measured: None,
+            color_revision: crate::style::ColorRevision::current(cx),
             list,
             listed: None,
             wake: None,
@@ -305,13 +313,14 @@ impl SidebarView {
         }
     }
 
-    /// Takes `inputs` as drawn, and answers whether they differ from those
-    /// it was last notified or drawn for. A sidebar not drawn yet has no
-    /// cached drawing for them to differ from.
-    pub fn changed(&mut self, inputs: SidebarInputs) -> bool {
-        let changed = self.inputs.as_ref().is_some_and(|last| *last != inputs);
+    /// Takes `inputs` as drawn, and answers whether they or the active colour
+    /// scheme differ from what it was last notified or drawn for. A sidebar
+    /// not drawn yet has no cached drawing for them to differ from.
+    pub fn changed(&mut self, inputs: SidebarInputs, cx: &App) -> bool {
+        let colors_changed = self.color_revision.changed(cx);
+        let inputs_changed = self.inputs.as_ref().is_some_and(|last| *last != inputs);
         self.inputs = Some(inputs);
-        changed
+        colors_changed || inputs_changed
     }
 
     /// How a cached sidebar is laid out: it isn't measured from its rows.
@@ -538,7 +547,7 @@ impl Shell {
         }
         let inputs = self.sidebar_inputs(cx);
         let width = inputs.width;
-        let element = if sidebar.update(cx, |sidebar, _| sidebar.changed(inputs)) {
+        let element = if sidebar.update(cx, |sidebar, cx| sidebar.changed(inputs, cx)) {
             sidebar.into_any_element()
         } else {
             sidebar.cached(SidebarView::style(width)).into_any_element()

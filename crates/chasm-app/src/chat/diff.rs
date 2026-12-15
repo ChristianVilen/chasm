@@ -200,6 +200,8 @@ pub(crate) struct Prepared {
     tokens: [Option<markup::highlight::Tokens>; 2],
     /// Rows' code styled with `tokens`, by row; at most [`STYLED_ROWS`].
     styled: HashMap<usize, Rc<[Segment]>>,
+    /// The theme colour revision `styled` was built under.
+    styled_revision: Option<u64>,
     /// Sides whose highlighting is known, so `tokens` has it.
     ready: usize,
     settled: bool,
@@ -298,6 +300,7 @@ impl Prepared {
             starts: hunks.iter().map(|h| h.start).collect(),
             tokens: [None, None],
             styled: HashMap::new(),
+            styled_revision: None,
             ready: 0,
             settled: false,
         }
@@ -335,6 +338,7 @@ impl Prepared {
     /// stay available to draw them again.
     pub(crate) fn drop_styled_rows(&mut self) {
         self.styled = HashMap::new();
+        self.styled_revision = None;
     }
 
     /// The code of the rows in `rows`, highlighted in `colors` once the
@@ -347,6 +351,11 @@ impl Prepared {
         view: EntityId,
         cx: &mut App,
     ) -> Vec<Rc<[Segment]>> {
+        let rev = chasm_ui::theme::color_revision(cx);
+        if self.styled_revision != Some(rev) {
+            self.drop_styled_rows();
+            self.styled_revision = Some(rev);
+        }
         self.look_up(colors, view, cx);
         let rows = rows.start.min(self.rows.len())..rows.end.min(self.rows.len());
         if self.styled.len() + rows.len() > STYLED_ROWS {
@@ -1311,5 +1320,52 @@ mod tests {
         assert_eq!(lang("/w/Dockerfile"), "Dockerfile");
         assert_eq!(lang("/w/.bashrc"), "bashrc");
         assert_eq!(lang("a.tar.gz"), "gz");
+    }
+
+    #[gpui::test]
+    fn prepared_segments_recolor_on_theme_change_without_dropping_tokens(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use chasm_config::{ThemeId, ThemeSetting};
+
+        cx.update(chasm_ui::theme::init);
+        let hunk = Hunk {
+            start: Some((1, 1)),
+            lines: vec![(Sign::Added, "fn main() {}".to_owned())],
+        };
+        let mut prepared = Prepared::capped("main.rs", &[hunk], usize::MAX);
+        let Row::Line { range, .. } = prepared.rows[0].clone() else {
+            panic!("expected code row");
+        };
+        prepared.tokens[1] = Some(
+            vec![(
+                range.start..range.start + 2,
+                markup::highlight::Token::Keyword,
+            )]
+            .into(),
+        );
+        prepared.ready = 1;
+        prepared.settled = true;
+
+        cx.update(|cx| {
+            let view = cx.new(|_| ()).entity_id();
+            let dark_colors = style::chat_markup(true, 1.).syntax.unwrap();
+            let dark_segs = prepared.segments(0..1, Some(&dark_colors), view, cx);
+            assert_eq!(dark_segs[0][0].color, Some(dark_colors.keyword));
+
+            chasm_ui::theme::set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+            let latte_colors = style::chat_markup(true, 1.).syntax.unwrap();
+            assert_ne!(latte_colors.keyword, dark_colors.keyword);
+
+            let latte_segs = prepared.segments(0..1, Some(&latte_colors), view, cx);
+            assert_eq!(latte_segs[0][0].color, Some(latte_colors.keyword));
+            // Parsed tokens survived the theme transition intact.
+            assert!(prepared.tokens[1].is_some());
+        });
     }
 }

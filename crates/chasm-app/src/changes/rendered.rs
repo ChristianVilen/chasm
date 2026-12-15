@@ -50,14 +50,25 @@ impl Rendered {
     pub fn new(absolute: &Path, cx: &mut Context<ChangesView>) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         let selection = code_selection(&list, cx);
-        let dir = absolute.parent().map(Path::to_path_buf).unwrap_or_default();
         Self {
             blocks: Vec::new(),
             texts: Vec::new(),
             list,
             selection,
-            style: Rc::new(file_markup(dir, cx.weak_entity())),
+            style: file_style(absolute, cx),
         }
+    }
+
+    /// Rebuilds the cached Markdown style and find highlights for the active
+    /// colour scheme without reloading file blocks or disturbing scroll state.
+    pub fn restyle(&mut self, absolute: &Path, cx: &mut Context<ChangesView>) {
+        self.style = file_style(absolute, cx);
+        style::refresh_found_colors(&self.selection, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn style(&self) -> &Rc<MarkupStyle> {
+        &self.style
     }
 
     /// The item of the block `line` is in.
@@ -154,6 +165,11 @@ fn slug(text: &str) -> String {
         })
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+fn file_style(absolute: &Path, cx: &Context<ChangesView>) -> Rc<MarkupStyle> {
+    let dir = absolute.parent().map(Path::to_path_buf).unwrap_or_default();
+    Rc::new(file_markup(dir, cx.weak_entity()))
 }
 
 /// The chat's Markdown, with links and images resolved from `dir`, the

@@ -166,6 +166,12 @@ pub fn sync_window(window: &gpui::Window, cx: &mut App) {
     update_system_dark(system::window_dark(window, cx), cx);
 }
 
+/// Applies an OS light/dark appearance state and re-resolves the active theme
+/// when following the system.
+pub fn set_system_dark(system_dark: bool, cx: &mut App) {
+    update_system_dark(system_dark, cx);
+}
+
 fn update_system_dark(system_dark: bool, cx: &mut App) {
     apply_reduce_motion(cx);
     if !cx.has_global::<Theme>() {

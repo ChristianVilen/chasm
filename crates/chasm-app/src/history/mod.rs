@@ -264,9 +264,11 @@ pub struct HistoryBrowser {
     markup: Rc<chasm_markup_view::MarkupStyle>,
     /// For prompts' bubbles.
     prompt_markup: Rc<chasm_markup_view::MarkupStyle>,
-    /// The text zoom and mono family the markup styles are for.
+    /// The text zoom, mono family, and theme colour revision the markup styles
+    /// are for.
     zoom: f32,
     mono: SharedString,
+    color_revision: style::ColorRevision,
     debounce: Option<Task<()>>,
     /// Enter came before the rows of the query typed: the session
     /// selected once they come continues, unless the query changes or
@@ -355,6 +357,7 @@ impl HistoryBrowser {
         // Mentioned paths' chips show what the paths are once known.
         cx.observe_global::<crate::chat::file_mention::Kinds>(|_, cx| cx.notify())
             .detach();
+        style::observe_theme_colors(cx).detach();
         let zoom = chasm_ui::theme::zoom(cx);
         let mut this = Self {
             fetch,
@@ -387,6 +390,7 @@ impl HistoryBrowser {
             prompt_markup: Rc::new(style::prompt_markup(zoom)),
             zoom,
             mono: style::code_mono(),
+            color_revision: style::ColorRevision::current(cx),
             debounce: None,
             confirm_pending: false,
             refresh: None,
@@ -1924,12 +1928,14 @@ impl Render for HistoryBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = chasm_ui::theme::zoom(cx);
         let mono = style::code_mono();
-        if zoom != self.zoom || mono != self.mono {
+        let metrics_changed = zoom != self.zoom || mono != self.mono;
+        let colors_changed = self.color_revision.changed(cx);
+        if metrics_changed || colors_changed {
             self.zoom = zoom;
             self.mono = mono;
             self.markup = Rc::new(style::chat_markup(true, zoom));
             self.prompt_markup = Rc::new(style::prompt_markup(zoom));
-            if let Some(preview) = &self.preview {
+            if metrics_changed && let Some(preview) = &self.preview {
                 preview.list.remeasure();
             }
         }
@@ -2763,5 +2769,45 @@ mod tests {
         });
         cx.simulate_keystrokes("escape");
         assert!(closed.get());
+    }
+
+    #[gpui::test]
+    fn theme_switch_updates_history_markup_live(cx: &mut TestAppContext) {
+        use chasm_config::{ThemeId, ThemeSetting};
+        use chasm_ui::scheme;
+
+        cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            init(cx);
+        });
+        let (view, _, cx) = mount(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.markup.text_color,
+                gpui::Hsla::from(scheme::DEFAULT.text)
+            );
+            assert_eq!(
+                view.prompt_markup.background,
+                gpui::Hsla::from(scheme::DEFAULT.panel2)
+            );
+        });
+
+        cx.update(|_, cx| {
+            chasm_ui::theme::set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.markup.text_color, gpui::Hsla::from(scheme::LATTE.text));
+            assert_eq!(
+                view.prompt_markup.background,
+                gpui::Hsla::from(scheme::LATTE.panel2)
+            );
+        });
     }
 }

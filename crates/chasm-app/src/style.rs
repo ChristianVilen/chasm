@@ -189,6 +189,74 @@ impl InactivePaneOpacity {
     }
 }
 
+/// Tracks [`chasm_ui::theme::color_revision`] for a view's cached colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ColorRevision(u64);
+
+impl ColorRevision {
+    pub fn current(cx: &gpui::App) -> Self {
+        Self(chasm_ui::theme::color_revision(cx))
+    }
+
+    pub fn changed(&mut self, cx: &gpui::App) -> bool {
+        let next = Self::current(cx);
+        let changed = *self != next;
+        *self = next;
+        changed
+    }
+}
+
+/// Notifies a view whenever the active colour scheme changes, ignoring
+/// non-colour [`chasm_ui::theme::Theme`] updates such as zoom or terminal font.
+pub(crate) fn observe_theme_colors<V: 'static>(cx: &mut gpui::Context<V>) -> gpui::Subscription {
+    let mut rev = ColorRevision::current(cx);
+    cx.observe_global::<chasm_ui::theme::Theme>(move |_, cx| {
+        if rev.changed(cx) {
+            cx.notify();
+        }
+    })
+}
+
+/// Applies the active colour scheme's find-bar highlight colours to `selection`.
+pub(crate) fn refresh_found_colors(
+    selection: &gpui::Entity<chasm_ui::selectable::TextSelection>,
+    cx: &mut gpui::App,
+) {
+    let (found, current) = chasm_ui::find_bar::found_colors();
+    selection.update(cx, |s, _| s.set_found_colors(found, current));
+}
+
+/// Semantic colour role for glyphs retained across frames (such as chooser
+/// rows), resolved from the active colour scheme at paint time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlyphTone {
+    Faint,
+    Muted,
+    Soft,
+    Accent,
+    Run,
+    Wait,
+    Ask,
+    Fail,
+    Done,
+}
+
+impl GlyphTone {
+    pub(crate) fn color(self) -> gpui::Rgba {
+        match self {
+            Self::Faint => faint(),
+            Self::Muted => muted(),
+            Self::Soft => soft(),
+            Self::Accent => accent(),
+            Self::Run => run(),
+            Self::Wait => wait(),
+            Self::Ask => ask(),
+            Self::Fail => fail(),
+            Self::Done => done(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chasm_config::ThemeId;

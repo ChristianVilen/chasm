@@ -62,7 +62,7 @@ use chasm_protocol::{
     ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, ProjectKind,
     Refusal, Rejection, Row, TerminalLifecycle, Topic, WorktreeRef,
 };
-use chasm_terminal_view::{Rgb, TerminalPane, TerminalPaneEvent, TerminalTheme};
+use chasm_terminal_view::{TerminalPane, TerminalPaneEvent};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EntityId, FocusHandle,
     Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton,
@@ -757,7 +757,7 @@ impl Shell {
         })
         .detach();
         let crash = crash_banner::CrashNotice::scan(paths.crashes_dir());
-        let status_bar = cx.new(|_| StatusBar::new());
+        let status_bar = cx.new(StatusBar::new);
         cx.subscribe_in(
             &status_bar,
             window,
@@ -1287,6 +1287,10 @@ impl Shell {
         // The stored folds and text size, first; then another's, unless
         // the app's own are on their way. An unchanged `ui_state` leaves
         // those the app couldn't store in it.
+        let theme_config = view
+            .config
+            .as_ref()
+            .map(|c| (c.theme, c.light_theme, c.dark_theme));
         let mut text_size = self.text_size;
         text_size.base = (view.config.as_ref()).map_or(Ui::DEFAULT_TEXT_SIZE, |c| c.text_size);
         let terminal_font = (view.config.as_ref())
@@ -1428,6 +1432,9 @@ impl Shell {
         self.keep_live_projects(cx);
         self.save_ui_state(cx);
         self.save_display_state(cx);
+        if let Some((theme, light_theme, dark_theme)) = theme_config {
+            chasm_ui::theme::set_theme_config(theme, light_theme, dark_theme, cx);
+        }
         chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
         chasm_ui::theme::set_terminal_offset(f32::from(self.terminal_size.offset), cx);
         if cx.try_global::<chat::PaneWidth>() != Some(&self.pane_width) {
@@ -3025,7 +3032,6 @@ impl Shell {
         let paths = self.paths.clone();
         let pane = cx.new(|cx| {
             let mut pane = TerminalPane::open(paths, id, run, window, cx);
-            pane.set_theme(theme(), cx);
             pane.set_padding(terminal_padding(), cx);
             // A split pane's own line says it ended, and how to go on.
             if !popup {
@@ -3784,24 +3790,6 @@ fn terminal_padding() -> gpui::Edges<gpui::Rems> {
     }
 }
 
-/// The terminal's colours on the app's dark background.
-fn theme() -> TerminalTheme {
-    let rgb = |c: gpui::Rgba| Rgb {
-        r: (c.r * 255.).round() as u8,
-        g: (c.g * 255.).round() as u8,
-        b: (c.b * 255.).round() as u8,
-    };
-    TerminalTheme {
-        foreground: rgb(style::text2()),
-        background: rgb(style::well()),
-        bright_foreground: rgb(style::strong()),
-        cursor: rgb(style::text()),
-        cursor_text: rgb(style::well()),
-        hollow_cursor: rgb(style::muted()),
-        ..TerminalTheme::default()
-    }
-}
-
 fn placeholder(text: impl Into<SharedString>) -> Div {
     div()
         .ty(style::ty::UI)
@@ -3908,6 +3896,11 @@ pub struct Root {
 
 impl Root {
     pub fn new(paths: ChannelPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        chasm_ui::theme::sync_window(window, cx);
+        cx.observe_window_appearance(window, |_, window, cx| {
+            chasm_ui::theme::sync_window(window, cx);
+        })
+        .detach();
         let shell = cx.new(|cx| Shell::new(paths, window, cx));
         Self { shell }
     }
@@ -3931,6 +3924,7 @@ impl Render for Root {
 /// pane draws from its cache only while this is as it was last rendered.
 #[derive(PartialEq)]
 struct PaneStamp {
+    color_revision: u64,
     slots: Vec<(PaneId, Option<(EntityId, chat::Mode)>)>,
     loose_chat: Option<(EntityId, chat::Mode)>,
     focused: Option<FocusHandle>,
@@ -3965,6 +3959,7 @@ impl Shell {
             .collect();
         terminals.sort_unstable();
         PaneStamp {
+            color_revision: chasm_ui::theme::color_revision(cx),
             slots,
             loose_chat: self.loose_chat.as_ref().map(chat),
             focused: window.focused(cx),
@@ -4756,5 +4751,295 @@ pub(crate) mod tests {
 
     pub fn panes() -> usize {
         PANES.with(Cell::get)
+    }
+
+    fn theme_app_config(
+        theme: chasm_config::ThemeSetting,
+        light_theme: chasm_config::ThemeId,
+        dark_theme: chasm_config::ThemeId,
+    ) -> chasm_protocol::AppConfig {
+        chasm_protocol::AppConfig {
+            path: "/tmp/config.yaml".to_owned(),
+            editor: Default::default(),
+            theme,
+            light_theme,
+            dark_theme,
+            text_size: chasm_config::Ui::DEFAULT_TEXT_SIZE,
+            cursor_blink: false,
+            option_as_meta: false,
+            copy_on_select: true,
+            padding_color: Default::default(),
+            usage_meters: Default::default(),
+            inactive_pane_opacity: chasm_config::Ui::DEFAULT_INACTIVE_PANE_OPACITY,
+            terminal_font: Default::default(),
+            interaction: Box::default(),
+            idle_stop_secs: None,
+            outside_processes: Default::default(),
+            notification_sounds: Default::default(),
+            default_modes: Default::default(),
+            hide_older_codex_models: false,
+            diagnostics: Vec::new(),
+            settings: Vec::new(),
+        }
+    }
+
+    fn apply_workspace_config(
+        cx: &mut gpui::TestAppContext,
+        rev: u32,
+        config: Option<chasm_protocol::AppConfig>,
+    ) {
+        use chasm_client::ConnState;
+        use chasm_protocol::DaemonPhase;
+
+        let hub = cx.update(|cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Workspace {}).unwrap();
+            let sub = SubId(rev);
+            let mut events = Vec::new();
+            if rev == 1 {
+                events.extend([
+                    Event::State(ConnState::Connecting),
+                    Event::State(ConnState::Negotiating),
+                    Event::Welcome {
+                        instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                        build_id: "b".into(),
+                        build_seq: 1,
+                        projection_epoch: 1,
+                        phase: DaemonPhase::Ready {},
+                    },
+                    Event::State(ConnState::Synchronizing),
+                ]);
+            }
+            events.extend([
+                Event::Resubscribed { handle, sub },
+                Event::Topic {
+                    handle,
+                    msg: ServerMsg::Snapshot {
+                        sub,
+                        seq: 0,
+                        body: TopicSnapshot::Workspace {
+                            sidebar_projects: Vec::new(),
+                            profile: None,
+                            ui_state: None,
+                            display: None,
+                            config: config.map(Box::new),
+                            rows: Vec::new(),
+                        },
+                    },
+                },
+                Event::State(ConnState::Ready),
+            ]);
+            hub.apply_events(events, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn live_theme_switching_updates_two_windows_and_preserves_scheme_on_new_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use chasm_config::{ThemeId, ThemeSetting};
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_ui::{scheme, theme, tokens};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
+        cx.update(|cx| {
+            theme::init(cx);
+            crate::init_window_appearance(cx);
+            chasm_editor::init(cx);
+            chasm_ui::menu::init(cx);
+            chasm_markup_view::init(cx);
+            super::init(cx);
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+
+        let paths1 = paths.clone();
+        let win1 = cx.add_window(|window, cx| super::Root::new(paths1, window, cx));
+        cx.run_until_parked();
+
+        let shell1 = win1.read_with(cx, |root, _| root.shell().clone()).unwrap();
+        let status_bar1 = shell1.read_with(cx, |s, _| s.status_bar.clone());
+        let status_notifies = std::rc::Rc::new(Cell::new(0usize));
+        let status_notifies_c = status_notifies.clone();
+        let _status_sub = cx.update(|cx| {
+            cx.observe(&status_bar1, move |_, _| {
+                status_notifies_c.set(status_notifies_c.get() + 1);
+            })
+        });
+
+        // Switch Default -> CatppuccinLatte via Workspace AppConfig.
+        let status_before = status_notifies.get();
+        apply_workspace_config(
+            cx,
+            1,
+            Some(theme_app_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+            )),
+        );
+        cx.update(|cx| {
+            assert_eq!(theme::resolved(cx), ThemeId::CatppuccinLatte);
+            assert_eq!(theme::color_revision(cx), 1);
+            assert_eq!(tokens::color::bg(), scheme::LATTE.bg);
+        });
+        shell1.read_with(cx, |s, _| {
+            assert_eq!(s.pane_drawn.as_ref().map(|p| p.color_revision), Some(1));
+        });
+        assert!(status_notifies.get() > status_before);
+
+        // Non-colour Theme changes (zoom, terminal offset) do not notify StatusBar.
+        let status_before_zoom = status_notifies.get();
+        cx.update(|cx| {
+            theme::set_zoom(1.25, cx);
+            theme::set_terminal_offset(2., cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(status_notifies.get(), status_before_zoom);
+
+        // Opening a second window while Latte is active must not reset the active scheme.
+        let paths2 = paths.clone();
+        let win2 = cx.add_window(|window, cx| super::Root::new(paths2, window, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(theme::resolved(cx), ThemeId::CatppuccinLatte);
+            assert_eq!(theme::color_revision(cx), 1);
+            assert_eq!(tokens::color::bg(), scheme::LATTE.bg);
+        });
+
+        // A Workspace snapshot with config: None also preserves the active scheme.
+        apply_workspace_config(cx, 2, None);
+        cx.update(|cx| {
+            assert_eq!(theme::resolved(cx), ThemeId::CatppuccinLatte);
+            assert_eq!(theme::color_revision(cx), 1);
+        });
+
+        // Switch CatppuccinLatte -> CatppuccinMocha -> Default across both open windows.
+        let shell2 = win2.read_with(cx, |root, _| root.shell().clone()).unwrap();
+        for (seq, target, rev, expected_bg) in [
+            (3, ThemeId::CatppuccinMocha, 2, scheme::MOCHA.bg),
+            (4, ThemeId::Default, 3, scheme::DEFAULT.bg),
+        ] {
+            let status_before = status_notifies.get();
+            apply_workspace_config(
+                cx,
+                seq,
+                Some(theme_app_config(
+                    ThemeSetting::Fixed(target),
+                    ThemeId::CatppuccinLatte,
+                    ThemeId::Default,
+                )),
+            );
+            cx.update(|cx| {
+                assert_eq!(theme::resolved(cx), target);
+                assert_eq!(theme::color_revision(cx), rev);
+                assert_eq!(tokens::color::bg(), expected_bg);
+            });
+            // Both open windows independently painted their pane at the new color_revision.
+            for shell in [&shell1, &shell2] {
+                shell.read_with(cx, |s, _| {
+                    assert_eq!(s.pane_drawn.as_ref().map(|p| p.color_revision), Some(rev));
+                });
+            }
+            assert!(status_notifies.get() > status_before);
+        }
+    }
+
+    #[gpui::test]
+    fn system_theme_tracks_config_and_os_appearance(cx: &mut gpui::TestAppContext) {
+        use chasm_config::{ThemeId, ThemeSetting};
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_ui::{scheme, theme, tokens};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
+        cx.update(|cx| {
+            theme::init(cx);
+            crate::init_window_appearance(cx);
+            chasm_editor::init(cx);
+            chasm_ui::menu::init(cx);
+            chasm_markup_view::init(cx);
+            super::init(cx);
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+
+        let _window = cx.add_window(|window, cx| super::Root::new(paths, window, cx));
+        cx.run_until_parked();
+
+        // Start in light OS appearance and enter System mode with custom presets.
+        cx.update(|cx| theme::set_system_dark(false, cx));
+        apply_workspace_config(
+            cx,
+            1,
+            Some(theme_app_config(
+                ThemeSetting::System,
+                ThemeId::CatppuccinLatte,
+                ThemeId::CatppuccinMocha,
+            )),
+        );
+        cx.update(|cx| {
+            assert!(theme::follows_system(cx));
+            assert_eq!(theme::resolved(cx), ThemeId::CatppuccinLatte);
+            assert_eq!(tokens::color::bg(), scheme::LATTE.bg);
+        });
+
+        // Flip OS appearance to dark -> switches live to dark_theme and redraws pane.
+        let panes_before = panes();
+        cx.update(|cx| theme::set_system_dark(true, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(theme::resolved(cx), ThemeId::CatppuccinMocha);
+            assert_eq!(tokens::color::bg(), scheme::MOCHA.bg);
+        });
+        assert!(panes() > panes_before);
+
+        // Flip OS appearance back to light -> switches live to light_theme.
+        cx.update(|cx| theme::set_system_dark(false, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(theme::resolved(cx), ThemeId::CatppuccinLatte);
+            assert_eq!(tokens::color::bg(), scheme::LATTE.bg);
+        });
+
+        // Changing light/dark presets while in System mode updates live.
+        apply_workspace_config(
+            cx,
+            2,
+            Some(theme_app_config(
+                ThemeSetting::System,
+                ThemeId::TokyoNightDay,
+                ThemeId::Nord,
+            )),
+        );
+        cx.update(|cx| assert_eq!(theme::resolved(cx), ThemeId::TokyoNightDay));
+        cx.update(|cx| theme::set_system_dark(true, cx));
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(theme::resolved(cx), ThemeId::Nord));
+
+        // Switching back to Fixed ignores subsequent OS appearance changes.
+        apply_workspace_config(
+            cx,
+            3,
+            Some(theme_app_config(
+                ThemeSetting::Fixed(ThemeId::Dracula),
+                ThemeId::TokyoNightDay,
+                ThemeId::Nord,
+            )),
+        );
+        let fixed_rev = cx.update(|cx| {
+            assert!(!theme::follows_system(cx));
+            assert_eq!(theme::resolved(cx), ThemeId::Dracula);
+            theme::color_revision(cx)
+        });
+        cx.update(|cx| theme::set_system_dark(false, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(!theme::system_dark(cx));
+            assert_eq!(theme::resolved(cx), ThemeId::Dracula);
+            assert_eq!(theme::color_revision(cx), fixed_rev);
+        });
     }
 }

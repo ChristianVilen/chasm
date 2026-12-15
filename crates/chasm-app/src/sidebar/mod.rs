@@ -1476,12 +1476,15 @@ fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
         .child(line_stack().children(lines.iter().map(|l| line(l, cx))))
 }
 
-/// The glyph and color of an agent's state: what it waits on, else what
-/// it or a subagent of its does. A subagent at work shows its session at
-/// work, or waiting for approval, even once its lead's turn has finished.
-pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
+/// The glyph and semantic colour role of an agent's state: what it waits on,
+/// else what it or a subagent of its does. A subagent at work shows its
+/// session at work, or waiting for approval, even once its lead's turn has
+/// finished.
+pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTone) {
+    use style::GlyphTone;
+
     let Some(row) = row else {
-        return (Icon::StatusIdle, style::faint());
+        return (Icon::StatusIdle, GlyphTone::Faint);
     };
     let cause = row.effective.as_ref().filter(|_| row.needs_attention());
     let finished = cause.is_some_and(|c| matches!(c.reason, AttentionReason::TurnCompleted {}));
@@ -1491,29 +1494,29 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
         !row.subagents.is_empty() || (row.status == SessionStatus::Idle {} && row.queued > 0);
     if let Some(cause) = cause.filter(|_| !(finished && follows)) {
         return match cause.reason {
-            AttentionReason::Approval { .. } => (Icon::StatusApproval, style::wait()),
+            AttentionReason::Approval { .. } => (Icon::StatusApproval, GlyphTone::Wait),
             AttentionReason::Secret {}
             | AttentionReason::Question {}
-            | AttentionReason::UnsupportedRequest { .. } => (Icon::StatusAsk, style::ask()),
-            AttentionReason::RateLimited { .. } => (Icon::StatusLimited, style::wait()),
+            | AttentionReason::UnsupportedRequest { .. } => (Icon::StatusAsk, GlyphTone::Ask),
+            AttentionReason::RateLimited { .. } => (Icon::StatusLimited, GlyphTone::Wait),
             AttentionReason::TurnFailed { .. }
             | AttentionReason::SignedOut {}
             | AttentionReason::SpawnFailed { .. }
-            | AttentionReason::RunLost { .. } => (Icon::StatusFailed, style::fail()),
-            AttentionReason::TurnCompleted {} => (Icon::StatusDone, style::done()),
+            | AttentionReason::RunLost { .. } => (Icon::StatusFailed, GlyphTone::Fail),
+            AttentionReason::TurnCompleted {} => (Icon::StatusDone, GlyphTone::Done),
         };
     }
     if row.subagents.iter().any(|s| s.needs_approval) {
-        return (Icon::StatusApproval, style::wait());
+        return (Icon::StatusApproval, GlyphTone::Wait);
     }
     if !row.subagents.is_empty() {
-        return (Icon::StatusRunning, style::run());
+        return (Icon::StatusRunning, GlyphTone::Run);
     }
     match row.status {
-        SessionStatus::Working {} => (Icon::StatusRunning, style::run()),
-        SessionStatus::Failed { .. } => (Icon::StatusFailed, style::fail()),
+        SessionStatus::Working {} => (Icon::StatusRunning, GlyphTone::Run),
+        SessionStatus::Failed { .. } => (Icon::StatusFailed, GlyphTone::Fail),
         // A prompt sent to it starts its process again.
-        SessionStatus::Ended { starting: true, .. } => (Icon::StatusRunning, style::run()),
+        SessionStatus::Ended { starting: true, .. } => (Icon::StatusRunning, GlyphTone::Run),
         // A dashed ring has no process, and is red when it died badly; a
         // solid one has.
         SessionStatus::Ended {
@@ -1521,18 +1524,26 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
             stopped,
             ..
         } => match abnormal_exit(outcome, stopped) {
-            Some(_) => (Icon::StatusStopped, style::fail()),
-            None => (Icon::StatusStopped, style::faint()),
+            Some(_) => (Icon::StatusStopped, GlyphTone::Fail),
+            None => (Icon::StatusStopped, GlyphTone::Faint),
         },
-        SessionStatus::New {} => (Icon::StatusIdle, style::faint()),
+        SessionStatus::New {} => (Icon::StatusIdle, GlyphTone::Faint),
         // chasmd holds the prompt, as while a merge rewrites its checkout;
         // the chat shows it sent.
-        SessionStatus::Idle {} if row.queued > 0 => (Icon::StatusRunning, style::soft()),
+        SessionStatus::Idle {} if row.queued > 0 => (Icon::StatusRunning, GlyphTone::Soft),
         SessionStatus::Idle {} if row.background.is_some() => {
-            (Icon::StatusBackground, style::muted())
+            (Icon::StatusBackground, GlyphTone::Muted)
         }
-        SessionStatus::Idle {} | SessionStatus::Blocked {} => (Icon::StatusIdle, style::muted()),
+        SessionStatus::Idle {} | SessionStatus::Blocked {} => (Icon::StatusIdle, GlyphTone::Muted),
     }
+}
+
+/// The glyph and color of an agent's state: what it waits on, else what
+/// it or a subagent of its does. A subagent at work shows its session at
+/// work, or waiting for approval, even once its lead's turn has finished.
+pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
+    let (glyph, tone) = agent_glyph_tone(row);
+    (glyph, tone.color())
 }
 
 /// `agents.idle_stop` in seconds, as chasmd last published it: how long an

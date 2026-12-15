@@ -281,7 +281,8 @@ impl gpui::EventEmitter<OpenProcesses> for StatusBar {}
 impl gpui::EventEmitter<OpenUpdate> for StatusBar {}
 
 impl StatusBar {
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        style::observe_theme_colors(cx).detach();
         Self {
             state: BarState::default(),
         }

@@ -32,8 +32,8 @@ use chasm_protocol::{
 use chasm_ui::reveal::Reveal;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString, Subscription, Task, Window,
-    actions, div, prelude::*,
+    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, Task, Window, actions,
+    div, prelude::*,
 };
 
 use crate::icons::{Icon, status_icon};
@@ -119,7 +119,7 @@ pub struct Row {
     pub project: String,
     /// A tab's mark: its most pressing agent's status, or none for a
     /// shell's.
-    pub glyph: Option<(Icon, Rgba)>,
+    pub(crate) glyph: Option<(Icon, style::GlyphTone)>,
     /// A tab's pane count.
     pub panes: usize,
     /// The tab's number in its strip, for a tab.
@@ -230,7 +230,9 @@ fn project_window_rows(
         rows.push(Row {
             target: Target::Worktree(worktree.clone()),
             project: project.name.clone(),
-            glyph: group.folder.then(|| (Icon::Folder, style::faint())),
+            glyph: group
+                .folder
+                .then_some((Icon::Folder, style::GlyphTone::Faint)),
             panes: 0,
             number: None,
             title: group.label.clone(),
@@ -246,7 +248,10 @@ fn project_window_rows(
             rows.push(Row {
                 target: Target::Tab(worktree.clone(), tab.id),
                 project: project.name.clone(),
-                glyph: tab.agent.as_ref().map(|a| sidebar::agent_glyph(Some(a))),
+                glyph: tab
+                    .agent
+                    .as_ref()
+                    .map(|a| sidebar::agent_glyph_tone(Some(a))),
                 panes: tab.panes.len(),
                 number: Some(tab.number),
                 title: tab.name,
@@ -348,9 +353,9 @@ pub fn switch_rows(
             }
             let lead = attention.lead.and_then(|id| model.agent(id));
             let glyph = match lead {
-                Some(a) => sidebar::agent_glyph(Some(a)),
-                None if group.kind.is_folder() => (Icon::Folder, style::faint()),
-                None => (Icon::Repo, style::faint()),
+                Some(a) => sidebar::agent_glyph_tone(Some(a)),
+                None if group.kind.is_folder() => (Icon::Folder, style::GlyphTone::Faint),
+                None => (Icon::Repo, style::GlyphTone::Faint),
             };
             Row {
                 target: Target::Project(group.id.clone()),
@@ -547,7 +552,7 @@ pub fn project_rows(
             project: section.clone(),
             glyph: Some((
                 if folder { Icon::Folder } else { Icon::Repo },
-                style::faint(),
+                style::GlyphTone::Faint,
             )),
             title: entry.name.clone(),
             detail: entry.name.clone(),
@@ -567,7 +572,7 @@ pub fn project_rows(
                     path: w.path.clone(),
                 }),
                 project: section.clone(),
-                glyph: Some((Icon::Branch, style::faint())),
+                glyph: Some((Icon::Branch, style::GlyphTone::Faint)),
                 title: w.label.clone(),
                 detail: entry.name.clone(),
                 path: crate::paths::tilde(&w.path),
@@ -583,7 +588,7 @@ pub fn project_rows(
     {
         rows.push(Row {
             target: Target::OpenRepo(dir.clone()),
-            glyph: Some((Icon::Folder, style::faint())),
+            glyph: Some((Icon::Folder, style::GlyphTone::Faint)),
             title: crate::paths::tilde(&dir),
             // Matches what was typed, however it was written.
             detail: query.trim().to_owned(),
@@ -653,8 +658,8 @@ fn offers(query: &str, roots: &[PathBuf], home: Option<&Path>) -> Vec<Row> {
         Some(Row {
             target,
             glyph: Some(match unusable {
-                true => (Icon::Warn, style::fail()),
-                false => (Icon::Plus, style::accent()),
+                true => (Icon::Warn, style::GlyphTone::Fail),
+                false => (Icon::Plus, style::GlyphTone::Accent),
             }),
             verb: Some(verb),
             detail: query.to_owned(),
@@ -1654,7 +1659,7 @@ impl Chooser {
             _ => false,
         };
         let mark = match (&row.glyph, tab) {
-            (Some((glyph, color)), _) => status_icon(*glyph, style::icon::I13, *color),
+            (Some((glyph, tone)), _) => status_icon(*glyph, style::icon::I13, tone.color()),
             (None, true) => status_icon(Icon::Terminal, style::icon::I13, style::muted()),
             (None, false) => status_icon(
                 Icon::Branch,
@@ -3192,5 +3197,24 @@ mod offer_tests {
         assert_eq!(latte.text, gpui::Hsla::from(scheme::LATTE.text));
         assert_eq!(latte.caret, gpui::Hsla::from(scheme::LATTE.accent));
         assert_ne!(dark.selection, latte.selection);
+    }
+
+    #[test]
+    fn glyph_tones_resolve_from_active_scheme() {
+        use chasm_config::ThemeId;
+        use chasm_ui::scheme;
+
+        let dir = tempfile::tempdir().unwrap();
+        let rows = offers("fresh-repo", &[dir.path().to_path_buf()], None);
+        let (_, tone) = rows[0].glyph.expect("create offer has glyph");
+        assert_eq!(tone, style::GlyphTone::Accent);
+        assert_eq!(
+            style::with_scheme(ThemeId::Default, || tone.color()),
+            scheme::DEFAULT.accent
+        );
+        assert_eq!(
+            style::with_scheme(ThemeId::CatppuccinLatte, || tone.color()),
+            scheme::LATTE.accent
+        );
     }
 }

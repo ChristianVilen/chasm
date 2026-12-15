@@ -448,6 +448,7 @@ impl TableView {
         let scope = cx.entity_id();
         cx.on_release(move |_, cx| crate::icons::forget_spin_scope(scope, cx))
             .detach();
+        crate::style::observe_theme_colors(cx).detach();
         Self {
             shown: None,
             folds: Folds::default(),

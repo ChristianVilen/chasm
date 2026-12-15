@@ -147,6 +147,12 @@ pub(super) struct OutputView {
     _back: Subscription,
 }
 
+impl OutputView {
+    pub(super) fn refresh_found_colors(&self, cx: &mut App) {
+        style::refresh_found_colors(&self.selection, cx);
+    }
+}
+
 /// What the view shows of its call now.
 struct Shown {
     tool: ToolKind,
