@@ -4,6 +4,7 @@
 
 - New: `titles.harness: pi` has Pi (`pi -p`) write session titles and branch names, and an unset `titles.harness` uses the first of Claude Code, Codex and Pi installed, so a Pi-only setup gets titles without configuration.
 - New: `chasm terminal read <id> [--lines N]` prints a running or exited terminal's visible screen and recent scrollback as plain text (or `--json`) without resizing or disturbing the app's view.
+- Fix: Changing a running agent's effort no longer flashes the previous effort in its pill for a few frames while the agent takes the new one.
 - Fix: The window chooser (⌘P) opens already scrolled to the current window instead of showing the top of the list for a frame and then jumping.
 - Fix: The main area's "Open project…" button shows the same shortcut as the sidebar's, the direct key (⇧⌘I on macOS) before the prefix chord.
 - Fix: On macOS, chasmd finds agent CLIs your login shell's `PATH` adds, such as `~/.local/bin`, when the app was opened from Finder, and the first-run screen shows the `PATH` it searched when an agent isn't on it.

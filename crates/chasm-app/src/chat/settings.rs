@@ -9,6 +9,8 @@
 //! An effort or mode shows from the moment it is chosen: `Index` updates
 //! that come before chasmd answers the choice don't take it back, and a
 //! refused one gives way to the `Index`'s again with a notice saying why.
+//! Once chasmd gives it to the agent, it shows until the agent reports
+//! another value than it did then ([`Handed`]).
 //!
 //! Codex takes approvals on each new turn. Agy takes them at launch
 //! and restarts when switching between asking and bypassing.
@@ -515,7 +517,8 @@ impl ChatView {
         }
         let chosen = (self.facts.as_ref())
             .and_then(|f| f.mode)
-            .map(|m| m.as_str().to_owned());
+            .map(|m| m.as_str().to_owned())
+            .or_else(|| Hand::shown(self.handed.mode.as_ref(), reported.as_ref()));
         let view = self.or_set(SettingView::of(reported, chosen.clone()), |d| &d.mode);
         match self
             .facts
@@ -818,7 +821,9 @@ impl ChatView {
     /// reported, else the one the agent starts with, when known.
     fn effort_in_force(&self, cx: &gpui::App) -> Option<String> {
         let reported = self.live_ref(cx).and_then(|l| l.state.effort.clone());
-        let chosen = self.facts.as_ref().and_then(|f| f.effort.clone());
+        let chosen = (self.facts.as_ref())
+            .and_then(|f| f.effort.clone())
+            .or_else(|| Hand::shown(self.handed.effort.as_ref(), reported.as_ref()));
         shown(&SettingView::of(reported, chosen), self.default_effort(cx))
     }
 
@@ -1327,6 +1332,27 @@ impl ChatView {
         }
     }
 
+    /// Notes the effort and mode the `Index` stops naming as the chat's
+    /// facts become `next`: chasmd gave them to the agent, which reports
+    /// them in `Live` only once it has taken them.
+    pub(super) fn hand_over(&mut self, next: Option<&super::facts::Facts>, cx: &gpui::App) {
+        let live = self.live_ref(cx).map(|l| &l.state);
+        let before = self.facts.as_ref();
+        let mode = |f: &super::facts::Facts| f.mode.map(|m| m.as_str().to_owned());
+        self.handed.effort = handed(
+            before.and_then(|f| f.effort.clone()),
+            next.map(|f| f.effort.clone()),
+            live.and_then(|l| l.effort.clone()),
+            self.handed.effort.take(),
+        );
+        self.handed.mode = handed(
+            before.and_then(mode),
+            next.map(mode),
+            live.and_then(|l| l.mode.clone()),
+            self.handed.mode.take(),
+        );
+    }
+
     /// Lets go of a choice chasmd answered, showing what the `Index` says
     /// from then on, and says why it was refused, if it was.
     pub(super) fn choice_acked(&mut self, acked: &crate::sync::Acked, cx: &mut Context<Self>) {
@@ -1348,6 +1374,51 @@ impl ChatView {
                 .update(cx, |a, cx| a.set_notice(session, text, cx));
         }
         self.index_changed(cx);
+    }
+}
+
+/// The effort and mode chasmd gave the agent that it hasn't reported yet.
+///
+/// The `Index` names a choice until chasmd gives it to the agent's run,
+/// and the agent's `Live` state names it once the agent has taken it; in
+/// between, which can be several frames, the pill would show the value
+/// the agent reported before.
+#[derive(Default)]
+pub(super) struct Handed {
+    effort: Option<Hand>,
+    mode: Option<Hand>,
+}
+
+/// A choice given to the agent, and what the agent reported then.
+struct Hand {
+    value: String,
+    reported: Option<String>,
+}
+
+impl Hand {
+    /// The value given, while the agent still reports what it did then.
+    fn shown(hand: Option<&Self>, reported: Option<&String>) -> Option<String> {
+        hand.filter(|h| h.reported.as_ref() == reported)
+            .map(|h| h.value.clone())
+    }
+}
+
+/// What a setting's [`Hand`] becomes when the `Index` named `before` and
+/// now names `next` (`None` with no session row), the agent reporting
+/// `reported`: a choice it stopped naming is held while the agent
+/// reports something else; a new choice lets go of the one held.
+fn handed(
+    before: Option<String>,
+    next: Option<Option<String>>,
+    reported: Option<String>,
+    held: Option<Hand>,
+) -> Option<Hand> {
+    match (before, next?) {
+        (_, Some(_)) => None,
+        (Some(value), None) => {
+            (reported.as_ref() != Some(&value)).then_some(Hand { value, reported })
+        }
+        (None, None) => held,
     }
 }
 
@@ -1692,6 +1763,42 @@ mod tests {
                 .map(str::to_owned)
         });
         assert!(notice.unwrap().starts_with("Couldn't change the effort"));
+    }
+
+    #[gpui::test]
+    fn an_effort_given_to_the_agent_shows_until_it_reports_another(cx: &mut TestAppContext) {
+        use super::super::tests::serve_live;
+
+        let reporting = |effort: &str| {
+            let mut snapshot = live(1, "");
+            snapshot.state.effort = Some(effort.into());
+            snapshot
+        };
+        let (chat, cx) = asked(cx, reporting("high"));
+        let label = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, cx| chat.effort_text(cx).unwrap().label)
+        };
+        let given = |title: &str| chasm_protocol::SessionSummary {
+            effort: None,
+            ..indexed("high", title)
+        };
+        serve_index(cx, 1, given("a"), Vec::new());
+        assert_eq!(label(cx), "High effort");
+
+        // Chosen, then given to the run: the Index stops naming it before
+        // the agent reports it.
+        serve_index(cx, 2, indexed("low", "a"), Vec::new());
+        assert_eq!(label(cx), "Low effort");
+        serve_index(cx, 3, given("a"), Vec::new());
+        assert_eq!(label(cx), "Low effort");
+        serve_index(cx, 4, given("b"), Vec::new());
+        assert_eq!(label(cx), "Low effort");
+        serve_live(cx, vec![(1, reporting("low"))], 1);
+        assert_eq!(label(cx), "Low effort");
+
+        // What the agent reports next, chosen in its own way, shows.
+        serve_live(cx, vec![(1, reporting("max"))], 2);
+        assert_eq!(label(cx), "Max effort");
     }
 
     #[gpui::test]

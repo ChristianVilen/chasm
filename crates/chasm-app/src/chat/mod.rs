@@ -223,6 +223,9 @@ pub struct ChatView {
     /// Effort and mode choices chasmd hasn't answered, in the order made:
     /// shown over what the `Index` says until it answers.
     unanswered: Vec<(chasm_model::ActionId, settings::Choice)>,
+    /// The effort and mode the `Index` stopped naming once chasmd gave
+    /// them to the agent, shown until the agent reports another.
+    handed: settings::Handed,
     /// chasmd is looking again at which harnesses can run, for the blank
     /// chat's Recheck.
     rechecking: bool,
@@ -642,6 +645,7 @@ impl ChatView {
             workspace,
             default_asked: None,
             unanswered: Vec::new(),
+            handed: settings::Handed::default(),
             rechecking: false,
             facts: None,
             main,
@@ -721,6 +725,7 @@ impl ChatView {
             f
         });
         if facts != self.facts {
+            self.hand_over(facts.as_ref(), cx);
             self.facts = facts;
             self.sync_mcp(cx);
             self.choices_changed(completion::Kind::File, cx);
