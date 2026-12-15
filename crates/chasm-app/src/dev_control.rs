@@ -67,6 +67,10 @@
 //!   the window and saves the frame to PATH as a PNG at the backing scale,
 //!   shown or not, without the title bar's traffic lights or the shadow,
 //!   and answers `width=<pixels> height=<pixels>`.
+//! - `capture-keys DIR N KEY...`, in a build with the `demo-capture`
+//!   feature, presses the keys, draws the next N frames back to back and
+//!   saves each to DIR/NN.png as `capture` does, then releases the keys:
+//!   how what they open appears, from the first frame in 00.png.
 //! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
 //!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
 //! - `update ARGS...` reads or drives the updater (`crate::updates::control`):
@@ -320,6 +324,34 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             // What waits on a frame (layout, scrolling) has run.
             drawn(window, cx).await?;
             capture(window, path, cx)
+        }
+        #[cfg(not(feature = "demo-capture"))]
+        (Some("capture-keys"), _) => {
+            bail!("capture-keys needs chasm-app built with --features demo-capture")
+        }
+        #[cfg(feature = "demo-capture")]
+        (Some("capture-keys"), [dir, count, keys @ ..]) if !keys.is_empty() => {
+            let count: usize = count.parse().context("frame count")?;
+            let keys = parse_keys(keys)?;
+            drawn(window, cx).await?;
+            // No await between the presses and the frames, so no frame is
+            // drawn in between that isn't saved. The keys are let go of
+            // after the frames, as a person's are: a release draws a dirty
+            // window as it is dispatched.
+            window.update(cx, |_, window, cx| {
+                for key in &keys {
+                    window.dispatch_keystroke(key.clone(), cx);
+                }
+            })?;
+            for i in 0..count {
+                capture(window, &format!("{dir}/{i:02}.png"), cx)?;
+            }
+            window.update(cx, |_, window, cx| {
+                for key in keys {
+                    release(key, window, cx);
+                }
+            })?;
+            Ok(format!("frames={count}"))
         }
         (Some("keys"), keys) if !keys.is_empty() => {
             let keys = parse_keys(keys)?;
@@ -648,7 +680,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         (Some("info"), []) => info(window, cx),
         _ => bail!(
             "unknown request {line:?}; one of: frame, size WxH, front [WxH] [passthrough] [corner], \
-             back, capture PATH (with demo-capture), \
+             back, capture PATH (with demo-capture), capture-keys DIR N KEY... (with demo-capture), \
              keys KEY..., badge, move X Y, click X Y [right|double|triple], wait-id ID, click-id ID, \
              scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
              moves INTERVAL_MS X Y [X Y]..., paste PATH|text:TEXT, paste-as-text PATH|text:TEXT, drop X Y PATH..., \

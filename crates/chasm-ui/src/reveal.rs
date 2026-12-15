@@ -6,7 +6,9 @@
 //! Asked before that, as when a list opens on a row past its end, the
 //! request is used up without scrolling. [`Reveal`] keeps such a request and
 //! asks again on a frame after the area is laid out: its view calls
-//! [`Reveal::retry`] as it renders the area.
+//! [`Reveal::retry`] as it renders the area. A view that must not be seen
+//! before it is scrolled makes the area transparent while
+//! [`Reveal::settling`].
 
 use std::cell::Cell;
 use std::ops::Deref;
@@ -58,6 +60,15 @@ impl Reveal {
         }
     }
 
+    /// Whether a child asked for waits for the area to be laid out and
+    /// frames are still asked for: the area is drawn unscrolled until then.
+    /// Read after [`Reveal::retry`] in the same render.
+    pub fn settling(&self) -> bool {
+        self.pending
+            .get()
+            .is_some_and(|(_, frames)| frames < FRAMES)
+    }
+
     /// Whether the area has been laid out with a viewport to scroll in.
     fn laid_out(&self) -> bool {
         let size = self.handle.bounds().size;
@@ -92,6 +103,8 @@ mod tests {
     struct List {
         scroll: Reveal,
         retry: bool,
+        /// Whether each frame drew it settling.
+        settled: Vec<bool>,
     }
 
     impl Render for List {
@@ -99,6 +112,7 @@ mod tests {
             if self.retry {
                 self.scroll.retry(window);
             }
+            self.settled.push(!self.scroll.settling());
             div().size_full().child(
                 div()
                     .id("rows")
@@ -115,7 +129,11 @@ mod tests {
         let (list, cx) = cx.add_window_view(|_, _| {
             let scroll = Reveal::new();
             scroll.scroll_to_item(40);
-            List { scroll, retry }
+            List {
+                scroll,
+                retry,
+                settled: Vec::new(),
+            }
         });
         // Drawn a few frames, as the window would be.
         for _ in 0..3 {
@@ -137,6 +155,36 @@ mod tests {
             top >= 0. && top + 20. <= height,
             "row 40 at {top} of {height}"
         );
+    }
+
+    /// Each frame drawn settled has the row in view, the first one too.
+    #[gpui::test]
+    fn a_list_settles_scrolled(cx: &mut TestAppContext) {
+        let (list, cx) = cx.add_window_view(|_, _| {
+            let scroll = Reveal::new();
+            scroll.scroll_to_item(40);
+            List {
+                scroll,
+                retry: true,
+                settled: Vec::new(),
+            }
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            list.read_with(cx, |list, _| {
+                if !list.settled.last().copied().unwrap_or(false) {
+                    return;
+                }
+                let viewport = list.scroll.bounds();
+                let row = list.scroll.bounds_for_item(40).expect("row 40 laid out");
+                let top = f32::from(row.top() + list.scroll.offset().y - viewport.top());
+                assert!(top >= 0. && top + 20. <= 100., "row 40 drawn at {top}");
+            });
+        }
+        let settled = list.read_with(cx, |list, _| list.settled.clone());
+        assert_eq!(settled.first(), Some(&false), "{settled:?}");
+        assert!(settled.contains(&true), "{settled:?}");
     }
 
     /// Without the retry the first frame's request is lost, as GPUI's own

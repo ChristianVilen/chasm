@@ -1953,6 +1953,9 @@ impl Render for Chooser {
         let none = rows.is_empty();
         let max_h = list_max_h(window);
         self.scroll.retry(window);
+        // Transparent until its list is scrolled to the row it opens on, so
+        // it appears where it settles; still painted, so its keys work.
+        let settling = self.scroll.settling();
         // The window chooser's key, pressed again, widens it to every
         // profile and back.
         let profiles_hint = (self.scopes.as_ref())
@@ -1982,6 +1985,7 @@ impl Render for Chooser {
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(Some("escape"), cx)))
             .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleProfiles, _, cx| this.toggle_profiles(cx)))
+            .when(settling, |d| d.opacity(0.))
             .occlude()
             .absolute()
             .inset_0()
