@@ -2118,3 +2118,107 @@ fn a_worktrees_log_tells_its_own_commits_from_merged_and_fresh_ones() {
     assert_eq!(log.head.as_ref().unwrap().subject, "add c");
     assert_eq!((log.changed, log.untracked), (Some(0), Some(0)));
 }
+
+#[test]
+fn merge_prepares_once_running_git_worktree_list_only_once() {
+    let sb = Sandbox::new("pre_merge:\n  - echo ok\n");
+    let path = sb.created("feat");
+    fs::write(path.join("f"), "1\n").unwrap();
+    sb.git(&path, &["add", "f"]);
+    sb.git(&path, &["commit", "-q", "-m", "add f"]);
+
+    let project = sb.project();
+    let worktrees = chasm_catalog::list_worktrees(&sb.tools, &project).unwrap();
+    let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
+
+    let log_path = sb.base().join("git-calls.log");
+    let git_wrapper = sb.base().join("bin/git-log");
+    link_script(
+        &git_wrapper,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            log_path.display(),
+            real_git().display(),
+        ),
+    );
+    let mut tools = sb.tools.clone();
+    tools.git = git_wrapper;
+    let stop = AtomicBool::new(false);
+    let mut ctx = StepCtx {
+        tools: &tools,
+        timeout: Duration::from_secs(30),
+        stop: &stop,
+        on_line: &mut |_| {},
+        on_spawn: &mut |_| {},
+    };
+    let merged = land::merge(&project, worktree, &land::MergeOptions::default(), &mut ctx).unwrap();
+    assert!(merged.moved);
+    assert_eq!(merged.into, "main");
+
+    let calls = fs::read_to_string(&log_path).unwrap();
+    let worktree_list_calls = calls
+        .lines()
+        .filter(|line| line.contains("worktree list"))
+        .count();
+    assert_eq!(
+        worktree_list_calls, 1,
+        "expected exactly one `git worktree list`, got:\n{calls}"
+    );
+    let config_root_calls = calls
+        .lines()
+        .filter(|line| line.contains("rev-parse --show-toplevel"))
+        .count();
+    assert_eq!(
+        config_root_calls, 1,
+        "expected exactly one config lookup (`rev-parse --show-toplevel`), got:\n{calls}"
+    );
+}
+
+#[test]
+fn merge_and_land_refuse_main_detached_and_missing_worktrees() {
+    let sb = Sandbox::new("");
+
+    // Main worktree refused by both merge and land.
+    let msg = refused(sb.merge_into_base(&sb.root));
+    assert!(msg.contains("main worktree"), "{msg}");
+    let err = sb.land(&sb.root, true, false).unwrap_err();
+    assert!(err.message.contains("main worktree"), "{}", err.message);
+
+    // Detached HEAD worktree refused by both merge and land.
+    let detached = sb.created("det");
+    sb.git(&detached, &["checkout", "-q", "--detach"]);
+    let msg = refused(sb.merge_into_base(&detached));
+    assert!(msg.contains("detached"), "{msg}");
+    let err = sb.land(&detached, true, false).unwrap_err();
+    assert!(err.message.contains("detached"), "{}", err.message);
+
+    // Missing (prunable) worktree refused by both merge and land.
+    let missing = sb.created("gone");
+    fs::remove_dir_all(&missing).unwrap();
+    let msg = refused(sb.merge_into_base(&missing));
+    assert!(msg.contains("bare or its directory is gone"), "{msg}");
+    let err = sb.land(&missing, true, false).unwrap_err();
+    assert!(
+        err.message.contains("bare or its directory is gone"),
+        "{}",
+        err.message
+    );
+
+    // Implicit target refused when main checkout is detached; explicit target succeeds.
+    let feat = sb.created("feat");
+    fs::write(feat.join("f"), "1\n").unwrap();
+    sb.git(&feat, &["add", "f"]);
+    sb.git(&feat, &["commit", "-q", "-m", "f"]);
+    sb.git(&sb.root, &["checkout", "-q", "--detach"]);
+    let msg = refused(sb.merge_into_base(&feat));
+    assert!(
+        msg.contains("main isn't checked out: the main checkout is on a detached HEAD"),
+        "{msg}"
+    );
+    let merged = sb.merge(&feat, Some("main")).unwrap();
+    assert!(merged.moved);
+    assert_eq!(
+        sb.git(&sb.root, &["rev-parse", "main"]),
+        sb.git(&feat, &["rev-parse", "HEAD"])
+    );
+}

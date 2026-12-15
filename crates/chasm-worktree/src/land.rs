@@ -2,7 +2,7 @@
 //! a rebase if needed, and after the config's `pre_merge` hooks.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use chasm_catalog::{Project, Tools, Worktree};
@@ -41,6 +41,202 @@ fn fail(message: impl Into<String>) -> StepError {
     StepError::failed(message)
 }
 
+/// Whether an implicit target branch must currently be checked out.
+enum CheckoutPolicy {
+    AllowUnchecked,
+    RequireImplicitTarget,
+}
+
+/// Validated inputs and target resolution shared by [`land`] and [`merge`],
+/// avoiding redundant config loading and `git worktree list` calls.
+struct PreparedLand {
+    dir: PathBuf,
+    branch: String,
+    target: String,
+    target_dir: Option<PathBuf>,
+    config: crate::config::Config,
+    rebase: bool,
+    no_verify: bool,
+}
+
+impl PreparedLand {
+    fn prepare(
+        tools: &Tools,
+        project: &Project,
+        request: &LandRequest<'_>,
+        checkout_policy: CheckoutPolicy,
+    ) -> Result<Self, StepError> {
+        let w = request.worktree;
+        let dir = &w.path;
+        if dir == &project.root {
+            return Err(fail("that is the project's main worktree"));
+        }
+        if w.bare || w.prunable.is_some() {
+            return Err(fail("that worktree is bare or its directory is gone"));
+        }
+        let branch = w
+            .branch_name()
+            .ok_or_else(|| fail("HEAD is detached; there is no branch to merge"))?
+            .to_owned();
+        let config = create::config(tools, project, dir).map_err(fail)?;
+        if let (None, Some(unknown)) = (request.rebase, &config.merge_strategy_unknown) {
+            return Err(fail(format!(
+                "merge_strategy {unknown:?} is none of merge, rebase and squash; fix it, or \
+                 pass --rebase or --no-rebase to choose"
+            )));
+        }
+        let rebase = match (request.rebase, config.merge_strategy) {
+            (Some(rebase), _) => rebase,
+            (None, None | Some(MergeStrategy::Rebase)) => true,
+            (None, Some(other)) => {
+                return Err(fail(format!(
+                    "merge_strategy {} isn't supported; chasm merges by fast-forward, \
+                     rebasing first unless --no-rebase; pass --rebase or --no-rebase to choose",
+                    other.name()
+                )));
+            }
+        };
+        let target = target_branch(tools, project, &config, &branch, request.into).map_err(fail)?;
+        if target == branch {
+            return Err(fail(format!("{branch} is its own base; give --into")));
+        }
+        let worktrees =
+            chasm_catalog::list_worktrees(tools, project).map_err(|e| fail(e.to_string()))?;
+        let target_dir = worktrees
+            .iter()
+            .find(|t| t.branch_name() == Some(target.as_str()))
+            .map(|t| t.path.clone());
+        let require_target_checkout =
+            matches!(checkout_policy, CheckoutPolicy::RequireImplicitTarget)
+                && request.into.is_none();
+        if require_target_checkout && target_dir.is_none() {
+            let on = worktrees
+                .iter()
+                .find(|t| t.path == project.root)
+                .and_then(|t| t.branch_name())
+                .map_or_else(|| "a detached HEAD".to_owned(), |b| b.to_owned());
+            return Err(fail(format!(
+                "{target} isn't checked out: the main checkout is on {on}; switch it to {target} first"
+            )));
+        }
+        Ok(Self {
+            dir: dir.clone(),
+            branch,
+            target,
+            target_dir,
+            config,
+            rebase,
+            no_verify: request.no_verify,
+        })
+    }
+
+    fn execute(self, project: &Project, ctx: &mut StepCtx<'_>) -> Result<Landed, StepError> {
+        let tools = ctx.tools;
+        let Self {
+            dir,
+            branch,
+            target,
+            target_dir,
+            config,
+            rebase,
+            no_verify,
+        } = self;
+        let dir = dir.as_path();
+
+        ensure_clean(tools, dir, Some(&branch), "it").map_err(fail)?;
+
+        let tip = |name: &str| -> Result<String, StepError> {
+            git::commit(tools, &project.root, &format!("refs/heads/{name}"))
+                .map_err(fail)?
+                .ok_or_else(|| fail(format!("no commit on {name}")))
+        };
+        let ancestor = |a: &str, b: &str| -> Result<bool, StepError> {
+            let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            merge::is_ancestor(tools, &project.root, a, b, by)
+                .ok_or_else(|| fail("git couldn't tell how the two branches relate"))
+        };
+        let mut rebased = false;
+        let mut attempt = 0;
+        let (before, after) = loop {
+            let before = tip(&target)?;
+            let source = tip(&branch)?;
+            if ancestor(&source, &before)? {
+                return Ok(Landed {
+                    branch,
+                    target,
+                    after: before.clone(),
+                    before,
+                    rebased,
+                });
+            }
+            if let Some(t) = &target_dir {
+                ensure_clean(tools, t, Some(&target), &format!("{target}'s worktree"))
+                    .map_err(fail)?;
+            }
+            if !ancestor(&before, &source)? {
+                if !rebase {
+                    return Err(fail(format!(
+                        "{target} has commits {branch} lacks; rebase {branch} onto it, or \
+                         merge without --no-rebase"
+                    )));
+                }
+                if attempt == 0 {
+                    (ctx.on_line)(&format!("rebasing {branch} onto {target}"));
+                }
+                rebase_onto(tools, dir, &before, Some("then merge again"))?;
+                if attempt > 0 {
+                    let short = before.get(..7).unwrap_or(&before);
+                    (ctx.on_line)(&format!(
+                        "{target} moved; rebased onto {short}, checking again"
+                    ));
+                }
+                rebased = true;
+            }
+            if !no_verify {
+                pre_merge(&config, project, dir, &branch, &target, ctx)?;
+            }
+            let after = tip(&branch)?;
+            // A hook may have moved the branch off the commit checked.
+            if !ancestor(&before, &after)? {
+                return Err(fail(format!("{branch} moved while merging; run it again")));
+            }
+            if tip(&target)? == before {
+                break (before, after);
+            }
+            attempt += 1;
+            if !rebase || attempt > RETRIES {
+                return Err(fail(format!("{target} moved while merging; run it again")));
+            }
+        };
+        if let Some(t) = &target_dir {
+            let on = git::maybe(tools, t, ["symbolic-ref", "--quiet", "HEAD"]).map_err(fail)?;
+            if on.as_deref() != Some(format!("refs/heads/{target}").as_str()) {
+                return Err(fail(format!(
+                    "{target} is no longer checked out in {}",
+                    t.display()
+                )));
+            }
+        }
+        advance(
+            tools,
+            project,
+            &target,
+            target_dir.as_deref(),
+            &before,
+            &after,
+            &branch,
+        )
+        .map_err(fail)?;
+        Ok(Landed {
+            branch,
+            target,
+            before,
+            after,
+            rebased,
+        })
+    }
+}
+
 /// Merges the request's branch into its target. Nothing moves unless every
 /// check, the rebase and the hooks pass; the target branch advances
 /// last, from the commit the checks saw. A target that moves meanwhile has
@@ -50,138 +246,8 @@ pub fn land(
     request: &LandRequest<'_>,
     ctx: &mut StepCtx<'_>,
 ) -> Result<Landed, StepError> {
-    let tools = ctx.tools;
-    let w = request.worktree;
-    let dir = &w.path;
-    if dir == &project.root {
-        return Err(fail("that is the project's main worktree"));
-    }
-    if w.bare || w.prunable.is_some() {
-        return Err(fail("that worktree is bare or its directory is gone"));
-    }
-    let branch = w
-        .branch_name()
-        .ok_or_else(|| fail("HEAD is detached; there is no branch to merge"))?
-        .to_owned();
-    let config = create::config(tools, project, dir).map_err(fail)?;
-    if let (None, Some(unknown)) = (request.rebase, &config.merge_strategy_unknown) {
-        return Err(fail(format!(
-            "merge_strategy {unknown:?} is none of merge, rebase and squash; fix it, or \
-             pass --rebase or --no-rebase to choose"
-        )));
-    }
-    let rebase = match (request.rebase, config.merge_strategy) {
-        (Some(rebase), _) => rebase,
-        (None, None | Some(MergeStrategy::Rebase)) => true,
-        (None, Some(other)) => {
-            return Err(fail(format!(
-                "merge_strategy {} isn't supported; chasm merges by fast-forward, \
-                 rebasing first unless --no-rebase; pass --rebase or --no-rebase to choose",
-                other.name()
-            )));
-        }
-    };
-    let target = target_branch(tools, project, &config, &branch, request.into).map_err(fail)?;
-    if target == branch {
-        return Err(fail(format!("{branch} is its own base; give --into")));
-    }
-    let worktrees =
-        chasm_catalog::list_worktrees(tools, project).map_err(|e| fail(e.to_string()))?;
-    let target_dir = worktrees
-        .iter()
-        .find(|t| t.branch_name() == Some(target.as_str()))
-        .map(|t| t.path.clone());
-
-    ensure_clean(tools, dir, Some(&branch), "it").map_err(fail)?;
-
-    let tip = |name: &str| -> Result<String, StepError> {
-        git::commit(tools, &project.root, &format!("refs/heads/{name}"))
-            .map_err(fail)?
-            .ok_or_else(|| fail(format!("no commit on {name}")))
-    };
-    let ancestor = |a: &str, b: &str| -> Result<bool, StepError> {
-        let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        merge::is_ancestor(tools, &project.root, a, b, by)
-            .ok_or_else(|| fail("git couldn't tell how the two branches relate"))
-    };
-    let mut rebased = false;
-    let mut attempt = 0;
-    let (before, after) = loop {
-        let before = tip(&target)?;
-        let source = tip(&branch)?;
-        if ancestor(&source, &before)? {
-            return Ok(Landed {
-                branch,
-                target,
-                after: before.clone(),
-                before,
-                rebased,
-            });
-        }
-        if let Some(t) = &target_dir {
-            ensure_clean(tools, t, Some(&target), &format!("{target}'s worktree")).map_err(fail)?;
-        }
-        if !ancestor(&before, &source)? {
-            if !rebase {
-                return Err(fail(format!(
-                    "{target} has commits {branch} lacks; rebase {branch} onto it, or \
-                     merge without --no-rebase"
-                )));
-            }
-            if attempt == 0 {
-                (ctx.on_line)(&format!("rebasing {branch} onto {target}"));
-            }
-            rebase_onto(tools, dir, &before, Some("then merge again"))?;
-            if attempt > 0 {
-                let short = before.get(..7).unwrap_or(&before);
-                (ctx.on_line)(&format!(
-                    "{target} moved; rebased onto {short}, checking again"
-                ));
-            }
-            rebased = true;
-        }
-        if !request.no_verify {
-            pre_merge(&config, project, dir, &branch, &target, ctx)?;
-        }
-        let after = tip(&branch)?;
-        // A hook may have moved the branch off the commit checked.
-        if !ancestor(&before, &after)? {
-            return Err(fail(format!("{branch} moved while merging; run it again")));
-        }
-        if tip(&target)? == before {
-            break (before, after);
-        }
-        attempt += 1;
-        if !rebase || attempt > RETRIES {
-            return Err(fail(format!("{target} moved while merging; run it again")));
-        }
-    };
-    if let Some(t) = &target_dir {
-        let on = git::maybe(tools, t, ["symbolic-ref", "--quiet", "HEAD"]).map_err(fail)?;
-        if on.as_deref() != Some(format!("refs/heads/{target}").as_str()) {
-            return Err(fail(format!(
-                "{target} is no longer checked out in {}",
-                t.display()
-            )));
-        }
-    }
-    advance(
-        tools,
-        project,
-        &target,
-        target_dir.as_deref(),
-        &before,
-        &after,
-        &branch,
-    )
-    .map_err(fail)?;
-    Ok(Landed {
-        branch,
-        target,
-        before,
-        after,
-        rebased,
-    })
+    PreparedLand::prepare(ctx.tools, project, request, CheckoutPolicy::AllowUnchecked)?
+        .execute(project, ctx)
 }
 
 /// How often [`land`] rebases again onto a target that moved while it
@@ -279,41 +345,23 @@ pub fn merge(
     options: &MergeOptions<'_>,
     ctx: &mut StepCtx<'_>,
 ) -> Result<Merged, MergeRefused> {
-    let tools = ctx.tools;
-    let dir = &worktree.path;
-    if dir == &project.root {
-        return Err(fail("that is the project's main worktree").into());
-    }
-    let branch = worktree
-        .branch_name()
-        .ok_or_else(|| fail("HEAD is detached; there is no branch to merge"))?;
-    let config = create::config(tools, project, dir).map_err(fail)?;
-    let into = target_branch(tools, project, &config, branch, options.into).map_err(fail)?;
-    let worktrees =
-        chasm_catalog::list_worktrees(tools, project).map_err(|e| fail(e.to_string()))?;
-    if options.into.is_none()
-        && !worktrees
-            .iter()
-            .any(|t| t.branch_name() == Some(into.as_str()))
-    {
-        let on = worktrees
-            .iter()
-            .find(|t| t.path == project.root)
-            .and_then(|t| t.branch_name())
-            .map_or_else(|| "a detached HEAD".to_owned(), |b| b.to_owned());
-        return Err(fail(format!(
-            "{into} isn't checked out: the main checkout is on {on}; switch it to {into} first"
-        ))
-        .into());
-    }
-    let stopped_before = stopped_rebase(tools, dir).is_some();
     let request = LandRequest {
         worktree,
-        into: Some(&into),
+        into: options.into,
         rebase: options.rebase,
         no_verify: options.no_verify,
     };
-    let landed = match land(project, &request, ctx) {
+    let prepared = PreparedLand::prepare(
+        ctx.tools,
+        project,
+        &request,
+        CheckoutPolicy::RequireImplicitTarget,
+    )?;
+    let tools = ctx.tools;
+    let dir = &worktree.path;
+    let into = prepared.target.clone();
+    let stopped_before = stopped_rebase(tools, dir).is_some();
+    let landed = match prepared.execute(project, ctx) {
         Ok(landed) => landed,
         Err(e) => {
             let Some(conflicts) = stopped_rebase(tools, dir).filter(|_| !stopped_before) else {

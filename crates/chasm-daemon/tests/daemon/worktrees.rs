@@ -1267,6 +1267,21 @@ fn naming_falls_back_to_the_prompt_and_needs_one() {
     assert_eq!(refused.stage, WorktreeStage::Plan);
 }
 
+#[test]
+fn naming_returning_a_temporary_like_name_asks_the_model_only_once() {
+    let fx = Fixture::new(30_000);
+    // Looks like a temporary branch name, so planning rejects it and keeps Step::Name.
+    fs::write(fx.dir.join("name"), "wt-abcd\n").unwrap();
+    let mut app = App::new(&fx.live);
+    let (_path, _) = created(&app.act(create_unnamed(&fx, Some("Refactor auth"))));
+    assert_eq!(
+        fx.named().matches("<task>").count(),
+        1,
+        "naming should ask the model at most once, got:\n{}",
+        fx.named()
+    );
+}
+
 /// The first prompt of an unnamed create brings its attachments to the
 /// agent, each with its file's path, which the transcript leaves out; the
 /// branch is named from its text alone, or keeps its temporary

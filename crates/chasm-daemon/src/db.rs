@@ -4,18 +4,14 @@
 //! applied in order, each in its own transaction. A database written by a
 //! newer chasmd is refused rather than opened.
 //!
-//! The first migration stands for 54 that chasmd once applied one by one,
-//! numbered 1 to 54 themselves. A database those left is told apart by the
-//! `daemon.layouts_since` column they added at 13 and the first migration
-//! lacks. At their version 53 or 54 it is adopted: it gets the 54th if it
-//! lacks it, loses the two `daemon` columns the first migration dropped,
-//! and must then have the first migration's schema, or it is refused
-//! unchanged; adopted, it is at version 1. One they left older is refused,
-//! naming the build that brings it to 54.
+//! The first migration replaced 54 earlier ones whose version numbers overlap
+//! current ones. A database left by those earlier migrations is recognized by
+//! the `daemon.layouts_since` column they added and refused without modifying
+//! it.
 
 use std::path::Path;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 pub const DB_FILE: &str = "chasm.sqlite";
 
@@ -41,24 +37,6 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0019_stop_prompt.sql"),
 ];
 
-/// The last of the migrations the first one replaced, for databases they
-/// left one short of it.
-const PRE_SQUASH_LAST: &str = include_str!("../migrations/pre_squash/0054_merge_removals.sql");
-
-/// The versions of the migrations the first one replaced that are adopted.
-const PRE_SQUASH_ADOPTED: std::ops::RangeInclusive<u32> = 53..=54;
-
-/// The last commit whose chasmd applied the migrations the first one
-/// replaced, which brings an older database they left to 54.
-const PRE_SQUASH_BUILD: &str = "b98d55f";
-
-/// What a channel starting from a new database lacks: everything chasmd
-/// stores. The agents' own transcripts stay where each agent keeps them.
-const WHAT_A_NEW_DATABASE_LOSES: &str = "its sessions as chasm knows them (names, \
-     tabs, queued prompts, drafts, prompt history, rewinds and schedules), \
-     terminals, window layouts, projects, worktree records and pending worktree \
-     removals";
-
 #[derive(Debug)]
 pub enum DbError {
     Sqlite(rusqlite::Error),
@@ -67,17 +45,10 @@ pub enum DbError {
         version: u32,
         known: u32,
     },
-    /// The migrations the first one replaced left the database at a
-    /// version this build doesn't adopt.
-    TooOld {
+    /// The database was left by chasm's pre-squash migrations (identified by
+    /// `daemon.layouts_since`), which this build no longer opens.
+    PreSquash {
         version: u32,
-    },
-    /// The migrations the first one replaced left the database at a
-    /// version this build adopts, but its schema isn't theirs; `difference`
-    /// says how.
-    Unexpected {
-        version: u32,
-        difference: String,
     },
 }
 
@@ -91,22 +62,11 @@ impl std::fmt::Display for DbError {
                  knows up to {known}. It was left unchanged: run a chasm at least as new \
                  as the one that last opened it"
             ),
-            Self::TooOld { version } => write!(
+            Self::PreSquash { version } => write!(
                 f,
                 "{DB_FILE} has schema version {version} of chasm's earlier migrations, \
-                 older than this chasmd can upgrade. It was left unchanged: open it once \
-                 with chasm built from commit {PRE_SQUASH_BUILD}, which upgrades it, then \
-                 with this one. Moving it aside instead starts afresh without \
-                 {WHAT_A_NEW_DATABASE_LOSES}"
-            ),
-            Self::Unexpected {
-                version,
-                difference,
-            } => write!(
-                f,
-                "{DB_FILE} has schema version {version} of chasm's earlier migrations, \
-                 but not their schema: {difference}. It was left unchanged; moving it \
-                 aside would start afresh without {WHAT_A_NEW_DATABASE_LOSES}"
+                 which this chasmd no longer opens. It was left unchanged; moving it \
+                 aside starts afresh"
             ),
         }
     }
@@ -124,11 +84,26 @@ impl From<rusqlite::Error> for DbError {
 pub fn open(path: &Path) -> Result<Connection, DbError> {
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    // Refuse legacy or newer databases before changing persistent pragmas
+    // (such as journal_mode=WAL) so an incompatible file stays untouched.
+    check_compatible(&conn)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // A committed epoch must never go backwards after a power loss.
     conn.pragma_update(None, "synchronous", "FULL")?;
     migrate(&mut conn)?;
     Ok(conn)
+}
+
+fn check_compatible(conn: &Connection) -> Result<(), DbError> {
+    let known = MIGRATIONS.len() as u32;
+    let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if pre_squash(conn)? {
+        return Err(DbError::PreSquash { version });
+    }
+    if version > known {
+        return Err(DbError::TooNew { version, known });
+    }
+    Ok(())
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), DbError> {
@@ -137,7 +112,7 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if pre_squash(&tx)? {
-            adopt(&tx, version)?;
+            return Err(DbError::PreSquash { version });
         } else if version > known {
             return Err(DbError::TooNew { version, known });
         } else if version == known {
@@ -163,156 +138,6 @@ fn pre_squash(conn: &Connection) -> rusqlite::Result<bool> {
         [],
         |r| r.get(0),
     )
-}
-
-/// Brings a database the migrations the first one replaced left at
-/// `version` to version 1 without changing its rows, or refuses it.
-fn adopt(tx: &Transaction, version: u32) -> Result<(), DbError> {
-    let unexpected = |difference: String| DbError::Unexpected {
-        version,
-        difference,
-    };
-    if version < *PRE_SQUASH_ADOPTED.start() {
-        return Err(DbError::TooOld { version });
-    }
-    if version > *PRE_SQUASH_ADOPTED.end() {
-        return Err(unexpected(format!(
-            "they ended at {}",
-            PRE_SQUASH_ADOPTED.end()
-        )));
-    }
-    let lacks_last = version < *PRE_SQUASH_ADOPTED.end();
-    if lacks_last {
-        tx.execute_batch(PRE_SQUASH_LAST)
-            .map_err(|e| unexpected(e.to_string()))?;
-    }
-    tx.execute_batch(
-        "ALTER TABLE daemon DROP COLUMN layouts_since; \
-         ALTER TABLE daemon DROP COLUMN layouts_adopted_at;",
-    )
-    .map_err(|e| unexpected(e.to_string()))?;
-    let expected = Connection::open_in_memory()?;
-    expected.execute_batch(MIGRATIONS[0])?;
-    if let Some(difference) = first_difference(&schema(&expected)?, &schema(tx)?) {
-        return Err(unexpected(difference));
-    }
-    tx.pragma_update(None, "user_version", 1)?;
-    Ok(())
-}
-
-/// A database's tables, indexes, triggers and views: each one's type, name
-/// and SQL as [`normalise`] leaves it, in name order.
-fn schema(conn: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {
-    conn.prepare(
-        "SELECT type, name, sql FROM sqlite_master \
-         WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name",
-    )?
-    .query_map([], |r| {
-        Ok((r.get(0)?, r.get(1)?, normalise(&r.get::<_, String>(2)?)))
-    })?
-    .collect()
-}
-
-/// `sql` without its comments, with its keywords and identifiers in lower
-/// case, plain identifiers unquoted and one space between tokens, so that
-/// two ways of writing the same statement compare equal.
-fn normalise(sql: &str) -> String {
-    let mut tokens: Vec<String> = Vec::new();
-    let mut chars = sql.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            c if c.is_whitespace() => {}
-            '-' if chars.peek() == Some(&'-') => {
-                for c in chars.by_ref() {
-                    if c == '\n' {
-                        break;
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut last = ' ';
-                for c in chars.by_ref() {
-                    if last == '*' && c == '/' {
-                        break;
-                    }
-                    last = c;
-                }
-            }
-            '\'' => {
-                // A string literal, kept as written; '' is a quote inside it.
-                let mut token = String::from('\'');
-                while let Some(c) = chars.next() {
-                    token.push(c);
-                    if c == '\'' {
-                        if chars.peek() == Some(&'\'') {
-                            token.push(chars.next().unwrap());
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                tokens.push(token);
-            }
-            '"' | '`' | '[' => {
-                let close = if c == '[' { ']' } else { c };
-                let mut token = String::new();
-                while let Some(c) = chars.next() {
-                    if c == close {
-                        if close != ']' && chars.peek() == Some(&close) {
-                            chars.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    token.push(c);
-                }
-                // Quotes around a plain identifier change nothing; around
-                // anything else they make it one.
-                if token.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                    tokens.push(token.to_lowercase());
-                } else {
-                    tokens.push(format!("\"{token}\""));
-                }
-            }
-            c if c.is_alphanumeric() || c == '_' => {
-                let mut token = c.to_lowercase().to_string();
-                while let Some(&c) = chars.peek().filter(|c| c.is_alphanumeric() || **c == '_') {
-                    token.extend(c.to_lowercase());
-                    chars.next();
-                }
-                tokens.push(token);
-            }
-            c => tokens.push(c.to_string()),
-        }
-    }
-    tokens.join(" ")
-}
-
-/// How the schema `have` differs from `want`, first by name; `None` if it
-/// doesn't.
-fn first_difference(
-    want: &[(String, String, String)],
-    have: &[(String, String, String)],
-) -> Option<String> {
-    let (mut w, mut h) = (want.iter().peekable(), have.iter().peekable());
-    loop {
-        match (w.peek(), h.peek()) {
-            (None, None) => return None,
-            (Some(a), Some(b)) if a.1 == b.1 => {
-                if a != b {
-                    return Some(format!("its {} {} differs", b.0, b.1));
-                }
-                w.next();
-                h.next();
-            }
-            (Some(a), Some(b)) if a.1 < b.1 => {
-                return Some(format!("it lacks the {} {}", a.0, a.1));
-            }
-            (Some(a), None) => return Some(format!("it lacks the {} {}", a.0, a.1)),
-            (_, Some(b)) => return Some(format!("it has a {} {} besides", b.0, b.1)),
-        }
-    }
 }
 
 /// Raises the controller epoch by one and returns the new value.
@@ -443,26 +268,6 @@ mod tests {
         assert_eq!(daemon_columns, ["id", "epoch", "receipts_pruned_before"]);
     }
 
-    /// A database as the migrations the first one replaced left it at
-    /// `version`, holding a project and two sessions, and at 54 a pending
-    /// worktree removal.
-    fn pre_squash_db(path: &Path, version: u32) {
-        let conn = Connection::open(path).unwrap();
-        conn.execute_batch(include_str!("../tests/fixtures/pre_squash_v53.sql"))
-            .unwrap();
-        if version == 54 {
-            conn.execute_batch(PRE_SQUASH_LAST).unwrap();
-            conn.execute(
-                "INSERT INTO merge_removals (project, worktree_path, branch, checkout, \
-                 pr_number, pr_url, state) VALUES ('01JPROJECT0000000000000000', \
-                 '/src/app-fix', 'fix', '1:2', 7, 'https://example.com/pr/7', 'armed')",
-                [],
-            )
-            .unwrap();
-        }
-        conn.pragma_update(None, "user_version", version).unwrap();
-    }
-
     fn version(path: &Path) -> u32 {
         Connection::open(path)
             .unwrap()
@@ -471,50 +276,95 @@ mod tests {
     }
 
     #[test]
-    fn a_database_the_replaced_migrations_left_is_adopted_with_its_rows() {
+    fn populated_current_database_reopens_with_its_data() {
         let tmp = tempfile::tempdir().unwrap();
-        let fresh = open(&tmp.path().join("fresh.sqlite")).unwrap();
-        for from in [53, 54] {
-            let path = tmp.path().join(format!("{from}.sqlite"));
-            pre_squash_db(&path, from);
-            let conn = open(&path).unwrap();
-            assert_eq!(version(&path), MIGRATIONS.len() as u32, "from {from}");
-            assert_eq!(
-                schema(&conn).unwrap(),
-                schema(&fresh).unwrap(),
-                "from {from}"
+        let path = tmp.path().join(DB_FILE);
+        let conn = open(&path).unwrap();
+        assert_eq!(bump_epoch(&conn).unwrap(), 1);
+        conn.execute_batch(
+            "INSERT INTO projects (project_id, common_git_dir, root, name, created_at) \
+             VALUES ('01JPROJECT0000000000000000', '/src/app/.git', '/src/app', 'app', 1); \
+             INSERT INTO sessions (session_id, profile_id, cwd, created_at, harness, renamed) \
+             VALUES ('01JSESSIONA000000000000000', 'default', '/src/app', 1, 'claude', 'first'), \
+                    ('01JSESSIONB000000000000000', 'default', '/src/app', 2, 'codex', NULL);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        assert_eq!(version(&path), MIGRATIONS.len() as u32);
+        assert_eq!(epoch(&conn).unwrap(), 1);
+        let project: String = conn
+            .query_row("SELECT name FROM projects", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(project, "app");
+        let sessions: Vec<(String, String, Option<String>)> = conn
+            .prepare("SELECT session_id, harness, renamed FROM sessions ORDER BY session_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            sessions,
+            [
+                (
+                    "01JSESSIONA000000000000000".into(),
+                    "claude".into(),
+                    Some("first".into())
+                ),
+                ("01JSESSIONB000000000000000".into(), "codex".into(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_database_with_layouts_since_is_refused_without_mutation() {
+        for legacy_version in [13, 17, 19, 53] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join(DB_FILE);
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE daemon (id INTEGER PRIMARY KEY CHECK (id = 1), \
+                 epoch INTEGER NOT NULL, layouts_since INTEGER); \
+                 INSERT INTO daemon (id, epoch, layouts_since) VALUES (1, 7, 42);",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", legacy_version)
+                .unwrap();
+            drop(conn);
+            let before = std::fs::read(&path).unwrap();
+
+            let err = open(&path).unwrap_err();
+            assert!(
+                matches!(err, DbError::PreSquash { version } if version == legacy_version),
+                "v{legacy_version}: {err}"
             );
-            let sessions: Vec<(String, String, Option<String>)> = conn
-                .prepare("SELECT session_id, harness, renamed FROM sessions ORDER BY session_id")
+            assert_eq!(std::fs::read(&path).unwrap(), before, "v{legacy_version}");
+            assert_eq!(version(&path), legacy_version);
+            let conn = Connection::open(&path).unwrap();
+            let journal_mode: String = conn
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal_mode, "delete", "v{legacy_version}");
+            assert!(pre_squash(&conn).unwrap());
+            let row: (i64, i64) = conn
+                .query_row(
+                    "SELECT epoch, layouts_since FROM daemon WHERE id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(row, (7, 42));
+            let tables: Vec<String> = conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
                 .unwrap()
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .query_map([], |r| r.get(0))
                 .unwrap()
                 .collect::<rusqlite::Result<_>>()
                 .unwrap();
-            assert_eq!(
-                sessions,
-                [
-                    (
-                        "01JSESSIONA000000000000000".into(),
-                        "claude".into(),
-                        Some("first".into())
-                    ),
-                    ("01JSESSIONB000000000000000".into(), "codex".into(), None),
-                ],
-                "from {from}"
-            );
-            let project: String = conn
-                .query_row("SELECT name FROM projects", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(project, "app");
-            let removals: u32 = conn
-                .query_row("SELECT count(*) FROM merge_removals", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(removals, u32::from(from == 54));
-            assert_eq!(epoch(&conn).unwrap(), 7);
-            drop(conn);
-            open(&path).unwrap();
-            assert_eq!(version(&path), MIGRATIONS.len() as u32);
+            assert_eq!(tables, ["daemon"]);
         }
     }
 
@@ -757,115 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn adopting_leaves_the_first_migrations_schema_at_version_one() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        pre_squash_db(&path, 53);
-        let mut conn = Connection::open(&path).unwrap();
-        let tx = conn.transaction().unwrap();
-        adopt(&tx, 53).unwrap();
-        let first = Connection::open_in_memory().unwrap();
-        first.execute_batch(MIGRATIONS[0]).unwrap();
-        assert_eq!(schema(&tx).unwrap(), schema(&first).unwrap());
-        let version: u32 = tx
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 1);
-    }
-
-    #[test]
-    fn a_database_with_another_schema_is_refused_unchanged() {
-        for (change, difference) in [
-            (
-                "ALTER TABLE sessions ADD COLUMN pinned INTEGER",
-                "its table sessions differs",
-            ),
-            (
-                "DROP INDEX schedules_live_name; CREATE UNIQUE INDEX schedules_live_name \
-                 ON schedules (session_id, name) WHERE ended IS NOT NULL",
-                "its index schedules_live_name differs",
-            ),
-            (
-                "CREATE TABLE notes (id INTEGER)",
-                "it has a table notes besides",
-            ),
-            (
-                "CREATE TABLE sqliteXnotes (id INTEGER)",
-                "it has a table sqliteXnotes besides",
-            ),
-            ("DROP TABLE drafts", "it lacks the table drafts"),
-            (
-                "CREATE TABLE merge_removals (id INTEGER)",
-                "table merge_removals already exists",
-            ),
-        ] {
-            let tmp = tempfile::tempdir().unwrap();
-            let path = tmp.path().join(DB_FILE);
-            pre_squash_db(&path, 53);
-            Connection::open(&path)
-                .unwrap()
-                .execute_batch(change)
-                .unwrap();
-            let err = open(&path).unwrap_err();
-            assert!(
-                matches!(&err, DbError::Unexpected { version: 53, difference: d }
-                    if d.contains(difference)),
-                "{change}: {err}"
-            );
-            assert_eq!(version(&path), 53);
-            let conn = Connection::open(&path).unwrap();
-            assert!(pre_squash(&conn).unwrap(), "{change}");
-        }
-    }
-
-    #[test]
-    fn a_database_past_the_replaced_migrations_is_refused_unchanged() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        pre_squash_db(&path, 55);
-        let err = open(&path).unwrap_err();
-        assert!(
-            matches!(&err, DbError::Unexpected { version: 55, difference: d }
-                if d == "they ended at 54"),
-            "{err}"
-        );
-        assert_eq!(version(&path), 55);
-    }
-
-    #[test]
-    fn an_older_database_is_refused_unchanged_naming_the_build_to_upgrade_with() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        pre_squash_db(&path, 17);
-        let err = open(&path).unwrap_err();
-        assert!(matches!(err, DbError::TooOld { version: 17 }), "{err}");
-        let message = err.to_string();
-        assert!(message.contains(PRE_SQUASH_BUILD), "{message}");
-        assert!(message.contains("its sessions"), "{message}");
-        assert_eq!(version(&path), 17);
-    }
-
-    #[test]
-    fn normalising_ignores_comments_case_quotes_and_spacing_only() {
-        assert_eq!(
-            normalise("CREATE TABLE \"t\" (\n  a TEXT NOT NULL , -- why\n  b /* x */ INT)"),
-            normalise("create table t (a text not null, b int)")
-        );
-        assert_ne!(
-            normalise("CREATE TABLE t (a TEXT NOT NULL)"),
-            normalise("CREATE TABLE t (a \"TEXT NOT NULL\")")
-        );
-        assert_ne!(
-            normalise("CREATE TABLE t (a TEXT DEFAULT 'A')"),
-            normalise("CREATE TABLE t (a TEXT DEFAULT 'a')")
-        );
-        assert_ne!(
-            normalise("CREATE TABLE t (a TEXT CHECK (a IN ('x')))"),
-            normalise("CREATE TABLE t (a TEXT)")
-        );
-    }
-
-    #[test]
     fn a_database_before_side_chats_opens_with_its_sessions_and_none_a_side_chat() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DB_FILE);
@@ -931,11 +672,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DB_FILE);
         let conn = open(&path).unwrap();
+        conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
         conn.pragma_update(None, "user_version", 99).unwrap();
         drop(conn);
+        let before = std::fs::read(&path).unwrap();
         assert!(matches!(
             open(&path),
             Err(DbError::TooNew { version: 99, .. })
         ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

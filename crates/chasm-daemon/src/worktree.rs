@@ -134,9 +134,9 @@ pub struct Running {
     /// the previous merge's checkouts and acquiring the next pair.
     merges: Mutex<HashMap<MergeTarget, VecDeque<ActionId>>>,
     merge_changed: Condvar,
-    /// The stop flag of each create waiting for its name to be planned,
+    /// The stop signal of each create waiting for its name to be planned,
     /// by its action.
-    naming: Mutex<HashMap<ActionId, Arc<AtomicBool>>>,
+    naming: Mutex<HashMap<ActionId, Arc<Stop>>>,
 }
 
 /// The repository and branch, including branches checked out nowhere.
@@ -162,8 +162,60 @@ struct Waiters {
     action: ActionId,
     hash: Vec<u8>,
     conns: Vec<Reply>,
-    stop: Arc<AtomicBool>,
+    stop: Arc<Stop>,
     progress: Arc<Progress>,
+}
+
+/// A cancellation signal polled by [`StepCtx`] via [`AtomicBool`] and able to
+/// wake a [`Namer`] waiting on its condition variable without polling.
+struct Stop {
+    flag: AtomicBool,
+    namer: Mutex<Option<Arc<NamingState>>>,
+}
+
+impl Stop {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            flag: AtomicBool::new(false),
+            namer: Mutex::new(None),
+        })
+    }
+
+    fn flag(&self) -> &AtomicBool {
+        &self.flag
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+
+    fn trigger(&self) {
+        let state = {
+            let namer = self.namer.lock().unwrap_or_else(|e| e.into_inner());
+            self.flag.store(true, Ordering::Release);
+            namer.clone()
+        };
+        if let Some(state) = state {
+            state.wake();
+        }
+    }
+
+    fn attach(&self, state: Arc<NamingState>) -> StopAttachment<'_> {
+        let mut slot = self.namer.lock().unwrap_or_else(|e| e.into_inner());
+        debug_assert!(slot.is_none());
+        *slot = Some(state);
+        StopAttachment { stop: self }
+    }
+}
+
+struct StopAttachment<'a> {
+    stop: &'a Stop,
+}
+
+impl Drop for StopAttachment<'_> {
+    fn drop(&mut self) {
+        *self.stop.namer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -590,7 +642,7 @@ fn act_now(
         }
     };
     let progress = Progress::new(op.row(op.from, WorktreeOpState::Running {}));
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     running.insert(
         op.id,
         Waiters {
@@ -605,8 +657,13 @@ fn act_now(
     publish(shared, op.id, Some(progress.row()));
     let namer = namer_asked.or_else(|| namer(shared, &op));
     let op = Arc::new(op);
-    let (thread_shared, thread_op, thread_stop, thread_progress) =
-        (shared.clone(), op.clone(), stop.clone(), progress.clone());
+    let (thread_shared, thread_op, thread_stop, thread_progress, thread_namer) = (
+        shared.clone(),
+        op.clone(),
+        stop.clone(),
+        progress.clone(),
+        namer.clone(),
+    );
     let spawned = thread::Builder::new()
         .name("chasmd-worktree".into())
         .spawn(move || {
@@ -615,13 +672,13 @@ fn act_now(
                 &thread_op,
                 &thread_stop,
                 &thread_progress,
-                namer,
+                thread_namer,
             )
         });
     if let Err(e) = spawned {
         // Run here rather than leave it admitted with nothing running it.
         eprintln!("chasmd: cannot start a worktree operation's thread: {e}");
-        return run(shared, &op, &stop, &progress, None);
+        return run(shared, &op, &stop, &progress, namer);
     }
     let thread_shared = shared.clone();
     let _ = thread::Builder::new()
@@ -993,7 +1050,13 @@ fn plan(
                                 })),
                             ));
                         }
-                        Named::Name(name) => generated = Some(name),
+                        Named::Name(name) => {
+                            // Keep the answered name in case planning rejects it (for example
+                            // if it looks temporary) and keeps Step::Name, so the model is
+                            // never asked twice for the same attempt.
+                            namer_asked = Some(Namer::Ready(Ok(name.clone())));
+                            generated = Some(name);
+                        }
                         Named::Later(asked) => namer_asked = Some(asked),
                     }
                 }
@@ -1107,39 +1170,46 @@ fn name_first(shared: &Shared, action_id: ActionId, profile: &Profile, prompt: &
         profile.clone(),
     );
     let titles = shared.settings.config().titles.clone();
-    let spawned = thread::Builder::new()
-        .name("chasmd-naming".into())
-        .spawn(move || ask_name(profile, &titles, &prompt, &dir));
-    let namer = match spawned {
-        Ok(namer) => namer,
-        Err(e) => {
-            let message = format!("cannot start naming: {e}");
-            return Named::Later(thread::spawn(move || Err(message)));
-        }
-    };
-    let stop = Arc::new(AtomicBool::new(false));
-    let naming = &shared.worktree_ops.naming;
-    naming.lock().unwrap().insert(action_id, stop.clone());
-    let deadline = Instant::now() + NAMING_WAIT;
-    while !namer.is_finished() && Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_millis(20));
+    let namer = Namer::spawn(move || ask_name(profile, &titles, &prompt, &dir));
+    wait_first(&shared.worktree_ops.naming, action_id, namer, NAMING_WAIT)
+}
+
+/// Waits up to `wait` for `namer`, registering a stop handle under `action_id`
+/// in `naming` while waiting.
+fn wait_first(
+    naming: &Mutex<HashMap<ActionId, Arc<Stop>>>,
+    action_id: ActionId,
+    namer: Namer,
+    wait: Duration,
+) -> Named {
+    if let Namer::Ready(res) = namer {
+        return match res {
+            Ok(name) => Named::Name(name),
+            Err(e) => Named::Later(Namer::Ready(Err(e))),
+        };
     }
+    let stop = Stop::new();
+    naming.lock().unwrap().insert(action_id, Arc::clone(&stop));
+    let outcome = namer.wait_until(&stop, Instant::now() + wait);
     // Under the lock, so a stop that found the entry is seen here.
     let stopped = {
         let mut naming = naming.lock().unwrap();
-        naming.remove(&action_id);
-        stop.load(Ordering::Relaxed)
+        if naming
+            .get(&action_id)
+            .is_some_and(|s| Arc::ptr_eq(s, &stop))
+        {
+            naming.remove(&action_id);
+        }
+        stop.is_stopped()
     };
     if stopped {
         return Named::Stopped;
     }
-    if !namer.is_finished() {
-        return Named::Later(namer);
-    }
-    match namer.join() {
-        Ok(Ok(name)) => Named::Name(name),
-        Ok(Err(e)) => Named::Later(thread::spawn(move || Err(e))),
-        Err(_) => Named::Later(thread::spawn(|| Err("naming panicked".into()))),
+    match outcome {
+        WaitOutcome::Stopped => Named::Stopped,
+        WaitOutcome::TimedOut => Named::Later(namer),
+        WaitOutcome::Ready(Ok(name)) => Named::Name(name),
+        WaitOutcome::Ready(Err(e)) => Named::Later(Namer::Ready(Err(e))),
     }
 }
 
@@ -1534,9 +1604,9 @@ fn stop(
     }
     // A create waiting for its branch's name, before it has a row.
     if id == attempt
-        && let Some(naming) = shared.worktree_ops.naming.lock().unwrap().get(&id)
+        && let Some(naming) = shared.worktree_ops.naming.lock().unwrap().get(&id).cloned()
     {
-        naming.store(true, Ordering::Relaxed);
+        naming.trigger();
         let done = ActResult::Done {
             created: None,
             draft_rev: None,
@@ -1558,7 +1628,7 @@ fn stop(
         Err(e) => return internal(e),
     };
     let result = if let Some(waiters) = running.get(&id).filter(|w| runs && w.action == attempt) {
-        waiters.stop.store(true, Ordering::Relaxed);
+        waiters.stop.trigger();
         waiters
             .progress
             .update(shared, |row| row.state = WorktreeOpState::Stopping {});
@@ -1713,13 +1783,7 @@ enum Outcome {
 
 /// Runs `op`'s steps from `op.from`, then concludes it. `namer` is naming
 /// its branch, if it has that step still to run.
-fn run(
-    shared: &Arc<Shared>,
-    op: &Op,
-    stop: &AtomicBool,
-    progress: &Arc<Progress>,
-    namer: Option<Namer>,
-) {
+fn run(shared: &Arc<Shared>, op: &Op, stop: &Stop, progress: &Arc<Progress>, namer: Option<Namer>) {
     let outcome =
         match crate::profile::of_project(shared, &op.project).and_then(|p| tools_for(shared, &p)) {
             Ok(mut tools) => {
@@ -1838,7 +1902,7 @@ fn steps(
     shared: &Arc<Shared>,
     op: &Op,
     tools: &Tools,
-    stop: &AtomicBool,
+    stop: &Stop,
     progress: &Arc<Progress>,
     mut namer: Option<Namer>,
 ) -> Outcome {
@@ -1874,7 +1938,7 @@ fn steps(
     let mut ctx = StepCtx {
         tools,
         timeout: shared.settings.config().worktree.hook_timeout,
-        stop,
+        stop: stop.flag(),
         on_line: &mut on_line,
         on_spawn: &mut on_spawn,
     };
@@ -1886,7 +1950,7 @@ fn steps(
                 let step = &plan.steps[index];
                 let ran = match step {
                     // A stop between steps ends setup there.
-                    _ if stop.load(Ordering::Relaxed) => Err(StepError {
+                    _ if stop.is_stopped() => Err(StepError {
                         kind: FailKind::Stopped,
                         message: format!("stopped before {}", step.label()),
                         exit_code: None,
@@ -1999,9 +2063,13 @@ fn steps(
                     };
                 }
             }
-            if let Err(e) =
-                crate::removal::archive_and_close(shared, op.id, &plan.path, stop, ctx.on_line)
-            {
+            if let Err(e) = crate::removal::archive_and_close(
+                shared,
+                op.id,
+                &plan.path,
+                stop.flag(),
+                ctx.on_line,
+            ) {
                 return Outcome::Failed {
                     step: 0,
                     // Their not stopping in time is this stage's failure.
@@ -2552,8 +2620,164 @@ fn attach(
     Ok(session)
 }
 
-/// A branch name being asked for.
-type Namer = thread::JoinHandle<Result<String, String>>;
+/// Shared state between a naming worker thread and its waiter.
+struct NamingState {
+    result: Mutex<Option<Result<String, String>>>,
+    ready: Condvar,
+}
+
+impl NamingState {
+    fn new() -> Self {
+        Self {
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn finish(&self, res: Result<String, String>) {
+        let mut guard = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(res);
+            self.ready.notify_all();
+        }
+    }
+
+    fn wake(&self) {
+        let _guard = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        self.ready.notify_all();
+    }
+
+    fn wait(self: &Arc<Self>, stop: &Stop, deadline: Option<Instant>) -> WaitOutcome {
+        let _attached = stop.attach(Arc::clone(self));
+        let mut guard = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if stop.is_stopped() {
+                return WaitOutcome::Stopped;
+            }
+            if let Some(res) = guard.as_ref() {
+                return WaitOutcome::Ready(res.clone());
+            }
+            match deadline {
+                Some(deadline) => {
+                    let Some(rem) = deadline
+                        .checked_duration_since(Instant::now())
+                        .filter(|d| !d.is_zero())
+                    else {
+                        return WaitOutcome::TimedOut;
+                    };
+                    let (g, _) = self
+                        .ready
+                        .wait_timeout(guard, rem)
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = g;
+                }
+                None => {
+                    guard = self.ready.wait(guard).unwrap_or_else(|e| e.into_inner());
+                }
+            }
+        }
+    }
+}
+
+/// Delivers a naming worker's result, or records a deterministic error if the
+/// worker panics or drops without producing one.
+struct NamingProducer {
+    state: Arc<NamingState>,
+    completed: bool,
+}
+
+impl NamingProducer {
+    fn new(state: Arc<NamingState>) -> Self {
+        Self {
+            state,
+            completed: false,
+        }
+    }
+
+    fn run<F>(mut self, work: F)
+    where
+        F: FnOnce() -> Result<String, String>,
+    {
+        let res = work();
+        self.completed = true;
+        self.state.finish(res);
+    }
+}
+
+impl Drop for NamingProducer {
+    fn drop(&mut self) {
+        if !self.completed {
+            let message = if thread::panicking() {
+                "naming panicked"
+            } else {
+                "naming ended without a result"
+            };
+            self.state.finish(Err(message.into()));
+        }
+    }
+}
+
+/// Outcome of waiting on a [`Namer`].
+enum WaitOutcome {
+    Ready(Result<String, String>),
+    TimedOut,
+    Stopped,
+}
+
+/// A branch name being asked for, or an already-known naming result.
+#[derive(Clone)]
+enum Namer {
+    Pending(Arc<NamingState>),
+    Ready(Result<String, String>),
+}
+
+impl Namer {
+    fn spawn<F>(work: F) -> Self
+    where
+        F: FnOnce() -> Result<String, String> + Send + 'static,
+    {
+        Self::spawn_with(work, |task| {
+            thread::Builder::new()
+                .name("chasmd-naming".into())
+                .spawn(task)
+        })
+    }
+
+    fn spawn_with<F, S>(work: F, spawner: S) -> Self
+    where
+        F: FnOnce() -> Result<String, String> + Send + 'static,
+        S: FnOnce(Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<thread::JoinHandle<()>>,
+    {
+        let state = Arc::new(NamingState::new());
+        let producer = NamingProducer::new(Arc::clone(&state));
+        let task: Box<dyn FnOnce() + Send + 'static> = Box::new(move || producer.run(work));
+        match spawner(task) {
+            Ok(_) => Self::Pending(state),
+            Err(e) => Self::Ready(Err(format!("cannot start naming: {e}"))),
+        }
+    }
+
+    fn wait_until(&self, stop: &Stop, deadline: Instant) -> WaitOutcome {
+        self.wait_inner(stop, Some(deadline))
+    }
+
+    fn wait(&self, stop: &Stop) -> Option<Result<String, String>> {
+        match self.wait_inner(stop, None) {
+            WaitOutcome::Ready(res) => Some(res),
+            WaitOutcome::Stopped | WaitOutcome::TimedOut => None,
+        }
+    }
+
+    fn wait_inner(&self, stop: &Stop, deadline: Option<Instant>) -> WaitOutcome {
+        if stop.is_stopped() {
+            return WaitOutcome::Stopped;
+        }
+        match self {
+            Self::Ready(res) => WaitOutcome::Ready(res.clone()),
+            Self::Pending(state) => state.wait(stop, deadline),
+        }
+    }
+}
 
 /// Starts naming `op`'s branch from its prompt, if it is a create with
 /// its naming step still to run.
@@ -2564,14 +2788,20 @@ fn namer(shared: &Shared, op: &Op) -> Option<Namer> {
     if !plan.steps[op.from.min(plan.steps.len())..].contains(&chasm_worktree::Step::Name) {
         return None;
     }
-    let prompt = op.request.prompt.clone()?;
-    let dir = shared.paths.data_dir.join("naming");
-    let profile = crate::profile::of_project(shared, &op.project);
+    let prompt = op.request.prompt.as_deref()?;
+    Some(start_namer(shared, op, prompt))
+}
+
+/// Starts a naming worker for `op` and `prompt`, or returns a ready error
+/// without spawning if the project profile cannot be resolved or spawning fails.
+fn start_namer(shared: &Shared, op: &Op, prompt: &str) -> Namer {
+    let profile = match crate::profile::of_project(shared, &op.project) {
+        Ok(profile) => profile,
+        Err(e) => return Namer::Ready(Err(e)),
+    };
+    let (prompt, dir) = (prompt.to_owned(), shared.paths.data_dir.join("naming"));
     let titles = shared.settings.config().titles.clone();
-    thread::Builder::new()
-        .name("chasmd-naming".into())
-        .spawn(move || ask_name(profile?, &titles, &prompt, &dir))
-        .ok()
+    Namer::spawn(move || ask_name(profile, &titles, &prompt, &dir))
 }
 
 /// Asks the agent of `titles` ([`crate::titles::asker`]), or what
@@ -2639,7 +2869,7 @@ fn name_branch(
     plan: &CreatePlan,
     tools: &Tools,
     namer: Option<Namer>,
-    stop: &AtomicBool,
+    stop: &Stop,
     progress: &Progress,
 ) -> Result<(), StepError> {
     // Named already, by a run chasmd stopped during before it moved on.
@@ -2655,28 +2885,17 @@ fn name_branch(
     };
     let namer = match namer {
         Some(namer) => namer,
-        None => {
-            let (prompt, dir) = (prompt.clone(), shared.paths.data_dir.join("naming"));
-            let profile = crate::profile::of_project(shared, &op.project);
-            let titles = shared.settings.config().titles.clone();
-            thread::spawn(move || ask_name(profile?, &titles, &prompt, &dir))
-        }
+        None => start_namer(shared, op, prompt),
     };
     // The answer is waited for until a stop; the model's run then ends at
     // its own timeout.
-    while !namer.is_finished() {
-        if stop.load(Ordering::Relaxed) {
-            return Err(StepError {
-                kind: FailKind::Stopped,
-                message: "naming the branch was stopped".into(),
-                exit_code: None,
-            });
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let asked = namer
-        .join()
-        .unwrap_or_else(|_| Err("naming panicked".into()));
+    let Some(asked) = namer.wait(stop) else {
+        return Err(StepError {
+            kind: FailKind::Stopped,
+            message: "naming the branch was stopped".into(),
+            exit_code: None,
+        });
+    };
     let wanted = match asked {
         Ok(name) => Some(name),
         Err(e) => {
@@ -3577,5 +3796,220 @@ mod tests {
 
         store_unless_decided(&db, other, &hash, failed.clone()).unwrap();
         assert!(command::has_receipt(&db, other).unwrap());
+    }
+
+    #[test]
+    fn namer_timeout_hands_original_pending_result_to_later_step_once() {
+        use std::sync::atomic::AtomicUsize;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (release_tx, release_rx) = mpsc::channel();
+        let (started_tx, started_rx) = mpsc::channel();
+        let calls_worker = Arc::clone(&calls);
+        let namer = Namer::spawn(move || {
+            calls_worker.fetch_add(1, Ordering::SeqCst);
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            Ok("late-branch".into())
+        });
+        started_rx.recv().unwrap();
+
+        let naming = Mutex::new(HashMap::new());
+        let id = ActionId(ulid::Ulid::generate());
+        let pending = match wait_first(&naming, id, namer, Duration::from_millis(15)) {
+            Named::Later(namer) => namer,
+            Named::Name(n) => panic!("expected timeout, got name {n}"),
+            Named::Stopped => panic!("expected timeout, got stopped"),
+        };
+        assert!(matches!(pending, Namer::Pending(_)));
+        assert!(naming.lock().unwrap().is_empty());
+
+        release_tx.send(()).unwrap();
+        let stop = Stop::new();
+        assert_eq!(pending.wait(&stop), Some(Ok("late-branch".into())));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn namer_stop_wakes_wait_first_and_wait_promptly() {
+        // 0. Already-triggered stop returns immediately without blocking.
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let namer = Namer::spawn(move || {
+            let _ = release_rx.recv();
+            Ok("never".into())
+        });
+        let stop = Stop::new();
+        stop.trigger();
+        assert_eq!(namer.wait(&stop), None);
+        drop(release_tx);
+
+        // 1. Stop during wait_first wakes waiter promptly.
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (started_tx, started_rx) = mpsc::channel();
+        let namer = Namer::spawn(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            Ok("never".into())
+        });
+        started_rx.recv().unwrap();
+
+        let naming: Arc<Mutex<HashMap<ActionId, Arc<Stop>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let id = ActionId(ulid::Ulid::generate());
+        let naming_waiter = Arc::clone(&naming);
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let start = Instant::now();
+            let named = wait_first(&naming_waiter, id, namer, Duration::from_secs(30));
+            let _ = done_tx.send((named, start.elapsed()));
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let stop = loop {
+            if let Some(stop) = naming.lock().unwrap().get(&id).cloned() {
+                break stop;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "wait_first never registered stop"
+            );
+            thread::sleep(Duration::from_millis(1));
+        };
+        stop.trigger();
+
+        let (named, elapsed) = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("wait_first did not wake on stop");
+        waiter.join().unwrap();
+        assert!(matches!(named, Named::Stopped));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "stop took too long: {elapsed:?}"
+        );
+        assert!(naming.lock().unwrap().is_empty());
+        drop(release_tx);
+
+        // 2. Stop during name_branch's unbounded wait wakes waiter promptly.
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (started_tx, started_rx) = mpsc::channel();
+        let namer = Namer::spawn(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            Ok("never".into())
+        });
+        started_rx.recv().unwrap();
+
+        let stop = Stop::new();
+        let stop_waiter = Arc::clone(&stop);
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let start = Instant::now();
+            let res = namer.wait(&stop_waiter);
+            let _ = done_tx.send((res, start.elapsed()));
+        });
+
+        // Wait until the waiter has attached its state to `stop`.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while stop.namer.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "waiter never attached to stop");
+            thread::sleep(Duration::from_millis(1));
+        }
+        stop.trigger();
+
+        let (res, elapsed) = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("namer.wait did not wake on stop");
+        waiter.join().unwrap();
+        assert_eq!(res, None);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "stop took too long: {elapsed:?}"
+        );
+        drop(release_tx);
+    }
+
+    #[test]
+    fn namer_handles_spawn_failure_worker_error_panic_and_disconnect() {
+        let naming = Mutex::new(HashMap::new());
+        let stop = Stop::new();
+
+        // Spawn failure never runs work or spawns a fallback thread.
+        let failed_spawn = Namer::spawn_with(
+            || panic!("work must not run when spawn fails"),
+            |_| Err(std::io::Error::other("EAGAIN")),
+        );
+        assert!(matches!(failed_spawn, Namer::Ready(Err(_))));
+        let id = ActionId(ulid::Ulid::generate());
+        let later = match wait_first(&naming, id, failed_spawn, Duration::from_secs(5)) {
+            Named::Later(namer) => namer,
+            _ => panic!("expected Later on spawn failure"),
+        };
+        assert_eq!(
+            later.wait(&stop),
+            Some(Err("cannot start naming: EAGAIN".into()))
+        );
+
+        // Worker returning Err produces Ready(Err) without dummy thread.
+        let worker_err = Namer::spawn(|| Err("model failed".into()));
+        let later = match wait_first(
+            &naming,
+            ActionId(ulid::Ulid::generate()),
+            worker_err,
+            Duration::from_secs(5),
+        ) {
+            Named::Later(namer) => namer,
+            _ => panic!("expected Later on worker error"),
+        };
+        assert!(matches!(later, Namer::Ready(Err(_))));
+        assert_eq!(later.wait(&stop), Some(Err("model failed".into())));
+
+        // Worker panicking while waiter is actively blocked wakes waiter deterministically.
+        let (panic_tx, panic_rx) = mpsc::channel();
+        let panicked = Namer::spawn(move || -> Result<String, String> {
+            let _ = panic_rx.recv();
+            panic!("boom");
+        });
+        let panic_stop = Stop::new();
+        let panic_stop_waiter = Arc::clone(&panic_stop);
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let _ = done_tx.send(panicked.wait(&panic_stop_waiter));
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while panic_stop.namer.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "panic waiter never attached");
+            thread::sleep(Duration::from_millis(1));
+        }
+        panic_tx.send(()).unwrap();
+        let res = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("panic did not wake waiter");
+        waiter.join().unwrap();
+        assert_eq!(res, Some(Err("naming panicked".into())));
+
+        // Producer dropped without running or panicking while waiter is actively blocked
+        // wakes waiter deterministically.
+        let state = Arc::new(NamingState::new());
+        let producer = NamingProducer::new(Arc::clone(&state));
+        let disconnected = Namer::Pending(state);
+        let disc_stop = Stop::new();
+        let disc_stop_waiter = Arc::clone(&disc_stop);
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let _ = done_tx.send(disconnected.wait(&disc_stop_waiter));
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while disc_stop.namer.lock().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "disconnect waiter never attached"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(producer);
+        let res = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("disconnect did not wake waiter");
+        waiter.join().unwrap();
+        assert_eq!(res, Some(Err("naming ended without a result".into())));
     }
 }
