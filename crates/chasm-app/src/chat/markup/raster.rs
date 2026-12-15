@@ -162,7 +162,7 @@ pub fn layer(width: u32, height: u32, list: &[Mark], skip: Option<usize>) -> Opt
     let (width, height) = (pixmap.width(), pixmap.height());
     let mut bgra = pixmap.take();
     // Mostly clear, and the marks' strokes mostly opaque.
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         match px[3] {
             0 => {}
             255 => px.swap(0, 2),

@@ -1634,6 +1634,21 @@ impl ChatView {
 }
 
 #[cfg(test)]
+impl Markup {
+    pub(super) fn marks(&self) -> &[Mark] {
+        &self.marks.list
+    }
+
+    pub(super) fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    pub(super) fn typing(&self) -> bool {
+        self.typing.is_some()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::chat::tests::{asked, chips, live, store};
@@ -2018,20 +2033,5 @@ mod tests {
                 .all(|a| chat.read_with(cx, |c, _| c.marked(a)) == Some(1))
         );
         assert!(!chat.read_with(cx, |c, cx| c.composer_importing(cx)));
-    }
-}
-
-#[cfg(test)]
-impl Markup {
-    pub(super) fn marks(&self) -> &[Mark] {
-        &self.marks.list
-    }
-
-    pub(super) fn tool(&self) -> Tool {
-        self.tool
-    }
-
-    pub(super) fn typing(&self) -> bool {
-        self.typing.is_some()
     }
 }

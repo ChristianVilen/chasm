@@ -593,7 +593,7 @@ mod tests {
         // A change that changes nothing is no step.
         marks.edit(|_| {});
         assert!(marks.undo());
-        assert_eq!(marks.list, [arrow.clone()]);
+        assert_eq!(marks.list, std::slice::from_ref(&arrow));
         assert!(marks.undo());
         assert!(marks.list.is_empty() && !marks.undo());
         assert!(marks.redo() && marks.redo() && !marks.redo());
