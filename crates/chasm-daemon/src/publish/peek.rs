@@ -419,6 +419,7 @@ pub(in crate::publish) mod tests {
             bytes: 1,
             name: Some("browser-note.png".into()),
             layout: Some(layout),
+            callouts: None,
         }
     }
 

@@ -25,6 +25,8 @@ pub(super) enum ToastAction {
     WhatsNew,
     /// Puts back the notes a session's browser last removed.
     RestoreNotes(SessionId),
+    /// Opens a chat's markup again with the marks it was cancelled with.
+    ReopenMarkup(gpui::WeakEntity<ChatView>),
 }
 
 impl ToastAction {
@@ -34,7 +36,7 @@ impl ToastAction {
             ToastAction::RecentlyRemoved(_) => "Restore…",
             ToastAction::Remove(_) => "Remove worktree…",
             ToastAction::WhatsNew => "What's new",
-            ToastAction::RestoreNotes(_) => "Undo",
+            ToastAction::RestoreNotes(_) | ToastAction::ReopenMarkup(_) => "Undo",
         }
     }
 }
@@ -109,6 +111,9 @@ impl Shell {
                 })
             }
             Some(ToastAction::RestoreNotes(id)) => self.restore_browser_notes(id, cx),
+            Some(ToastAction::ReopenMarkup(chat)) => {
+                chat.update(cx, |chat, cx| chat.reopen_markup(cx)).ok();
+            }
             Some(ToastAction::WhatsNew) => {
                 if let Some(updates) = crate::updates::Updates::try_global(cx) {
                     updates.update(cx, |u, cx| u.whats_new(cx));

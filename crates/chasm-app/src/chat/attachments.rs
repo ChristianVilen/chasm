@@ -815,14 +815,16 @@ fn sent_chip(id: ElementId, bytes: u64, lines: u32, open: bool) -> Stateful<Div>
 /// A composer chip (`.chip`) for `a`, its × removing it, ringed if
 /// `picked` for a key to remove. A pasted text's opens its contents on a
 /// click, `open` if they show, and its pencil puts it into the message as
-/// text.
+/// text. An image's, where `markup` is given, opens it to mark up on a
+/// click and by its pencil, which shows how many marks it was given.
 #[allow(clippy::too_many_arguments)]
 pub fn chip(
     id: usize,
     a: &Attachment,
     open: bool,
     picked: bool,
-    on_open: impl Fn(&mut App) + 'static,
+    markup: Option<Option<usize>>,
+    on_open: impl Fn(&mut gpui::Window, &mut App) + 'static,
     on_edit: impl Fn(&mut gpui::Window, &mut App) + 'static,
     on_remove: impl Fn(&mut App) + 'static,
     window: &Window,
@@ -856,6 +858,8 @@ pub fn chip(
         ),
     };
     let text = matches!(a, Attachment::Text { .. });
+    let markup = markup.filter(|_| a.is_image());
+    let on_open = std::rc::Rc::new(on_open);
     let video = match a {
         Attachment::Video { path, .. } => Some(SharedString::from(path.clone())),
         _ => None,
@@ -900,7 +904,10 @@ pub fn chip(
             chip.cursor_pointer()
                 .hover(|s| s.bg(style::panel2()))
                 .child(div().flex_none().child(opener(open)))
-                .on_click(move |_, _, cx| on_open(cx))
+                .on_click({
+                    let on_open = on_open.clone();
+                    move |_, window, cx| on_open(window, cx)
+                })
                 .child(
                     div()
                         .id(("attachment-edit", id))
@@ -914,6 +921,38 @@ pub fn chip(
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             on_edit(window, cx)
+                        }),
+                )
+        })
+        .when_some(markup, |chip, marks| {
+            let on_pencil = on_open.clone();
+            let tip: SharedString = match marks {
+                None => "Mark up".into(),
+                Some(1) => "Marked up · 1 mark".into(),
+                Some(n) => format!("Marked up · {n} marks").into(),
+            };
+            chip.cursor_pointer()
+                .hover(|s| s.bg(style::panel2()))
+                .on_click(move |_, window, cx| on_open(window, cx))
+                .child(
+                    div()
+                        .id(("attachment-markup", id))
+                        .debug_selector(move || format!("attachment-markup-{id}"))
+                        .flex_none()
+                        .p(style::r(3.))
+                        .rounded(style::radius::R4)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::panel2()))
+                        .child(
+                            icon(Icon::Pencil, style::icon::I11).text_color(match marks {
+                                Some(_) => style::accent(),
+                                None => style::muted(),
+                            }),
+                        )
+                        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_pencil(window, cx)
                         }),
                 )
         })
@@ -1497,6 +1536,7 @@ mod tests {
             bytes: 1,
             name: None,
             layout: None,
+            callouts: None,
         };
         let text = Attachment::Text {
             blob,

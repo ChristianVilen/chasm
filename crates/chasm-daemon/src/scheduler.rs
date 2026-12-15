@@ -756,7 +756,9 @@ fn resume_restarted(shared: &Arc<Shared>, session: &str, run: &str) -> Result<()
                     format!("cannot restart ({check:?}): {detail}")
                 }
                 Ok(resume::Resumed::Fenced) => {
-                    eprintln!("chasmd: session {session}: restart waits for its worktree's removal");
+                    eprintln!(
+                        "chasmd: session {session}: restart waits for its worktree's removal"
+                    );
                     drop(permit);
                     // A removal that ended meanwhile found the permit taken.
                     match crate::removal::holds_session(&shared.db(), &session) {
@@ -1658,7 +1660,7 @@ fn prepare(
             .iter()
             .filter_map(|a| {
                 a.sent()
-                    .map(|(_, bytes)| bytes + crate::attach::layout_bytes(a))
+                    .map(|(_, bytes)| bytes + crate::attach::note_bytes(a))
             })
             .sum();
         let budget = carry_budget(carried as usize, &prompt.text);

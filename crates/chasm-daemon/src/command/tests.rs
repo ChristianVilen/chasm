@@ -20,6 +20,7 @@ fn an_old_notes_draft_shows_as_its_comment_and_its_rewind_still_undoes() {
         bytes: 1,
         name: Some("browser-note.png".into()),
         layout: layout.map(str::to_owned),
+        callouts: None,
     };
     let old = chasm_model::browser_note::wire("tighten card", &[crop(Some(layout))]);
     composer::set_draft(&db, &session, DraftRev(1), &old, &[crop(None)]).unwrap();

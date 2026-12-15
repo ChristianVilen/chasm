@@ -81,11 +81,11 @@ mod topic;
 pub mod wire;
 
 pub use action::*;
-pub use fetch::*;
 pub use chasm_model::{
     self as model, ActionId, DividerId, Harness, InstanceId, PaneId, RunSeq, SessionId, TerminalId,
     WindowId,
 };
+pub use fetch::*;
 pub use impact::*;
 pub use index::*;
 pub use jobs::*;
@@ -102,4 +102,4 @@ pub use topic::*;
 /// and refuses a `Hello` whose range lacks it, so a client built for
 /// another version is stopped at the handshake instead of failing on rows
 /// it can't decode.
-pub const PROTOCOL: u16 = 108;
+pub const PROTOCOL: u16 = 109;

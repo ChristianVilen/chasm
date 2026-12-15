@@ -293,6 +293,14 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(
+            &chat,
+            |this, chat, _: &chat::markup::MarkupDiscarded, cx| {
+                let action = super::toasts::ToastAction::ReopenMarkup(chat.downgrade());
+                this.toast("Markup discarded", Some(action), cx);
+            },
+        )
+        .detach();
         cx.subscribe(&chat, |this, _, edit: &chat::EditFile, cx| {
             this.edit_file(edit.path.clone(), edit.line, edit.worktree.as_ref(), cx);
         })

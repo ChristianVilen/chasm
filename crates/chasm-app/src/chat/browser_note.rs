@@ -1,6 +1,6 @@
-//! A browser note's layout in the transcript: a quiet line under the
-//! comment's bubble that says how much went with it, and opens to list what
-//! the agent received.
+//! A browser note's layout, and a marked-up image's callouts, in the
+//! transcript: a quiet line under the comment's bubble that says how much
+//! went with it, and opens to list what the agent received.
 
 use chasm_ui::selectable::Select;
 use gpui::{AnyElement, ClickEvent, Context, SharedString, div, prelude::*};
@@ -264,6 +264,130 @@ impl ChatView {
     }
 }
 
+impl ChatView {
+    /// The line under a prompt on row `key` for the `callouts` drawn on
+    /// its image number `image`, which it names if `numbered`. Open, it
+    /// lists them, one paragraph each from `select` on.
+    pub(super) fn callouts_line(
+        &mut self,
+        key: &RowKey,
+        image: usize,
+        numbered: bool,
+        callouts: &[String],
+        select: Select,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let disclosure = Disclosure::Callouts(image);
+        let open = self.disclosed.contains(&(key.clone(), disclosure));
+        let toggled = key.clone();
+        let count = match callouts.len() {
+            1 => "1 callout".to_owned(),
+            n => format!("{n} callouts"),
+        };
+        let summary = match numbered {
+            true => format!("image {image} · {count}"),
+            false => count,
+        };
+        let header = div()
+            .id(("callouts", image))
+            .debug_selector(move || match numbered {
+                true => format!("callouts-line-{image}"),
+                false => "callouts-line".to_owned(),
+            })
+            .self_end()
+            .max_w_full()
+            .min_h(style::height::H20)
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .ty(style::ty::CAPTION)
+            .text_color(style::muted())
+            .cursor_pointer()
+            .hover(|s| s.text_color(style::text()))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if !this.dragged(cx) {
+                    this.toggle_disclosure(toggled.clone(), disclosure, cx)
+                }
+            }))
+            .child(icon(Icon::Pencil, style::icon::I12).text_color(style::faint()))
+            .child(div().flex_none().whitespace_nowrap().child("Markup"))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(style::faint())
+                    .child(SharedString::from(summary)),
+            )
+            .child(ui::chevron(open, style::icon::I12));
+        let mut line = div()
+            .id(("callouts-note", image))
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(style::space::S4)
+            .child(header);
+        if open {
+            let at = |n: usize| Select {
+                key: (select.key.0, select.key.1 + n),
+                ..select.clone()
+            };
+            let body = div()
+                .bg(style::well())
+                .pt(style::space::S8)
+                .pb(style::space::S9)
+                .pl(style::space::S10)
+                .pr(style::space::S12)
+                .flex()
+                .flex_col()
+                .gap(style::space::S8)
+                .ty(style::ty::CAPTION)
+                .text_color(style::text2())
+                .children(callouts.iter().enumerate().map(|(i, text)| {
+                    div()
+                        .flex()
+                        .gap(style::space::S6)
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(style::faint())
+                                .child(SharedString::from(format!("{}.", i + 1))),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .child(plain(text.clone()).selectable(Some(at(i)))),
+                        )
+                }));
+            let panel = div()
+                .debug_selector(|| "callouts-panel".to_owned())
+                .w_full()
+                .flex()
+                .flex_col()
+                .border_1()
+                .border_color(style::border())
+                .rounded(style::radius::R8)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(style::height::H26)
+                        .pl(style::space::S10)
+                        .pr(style::space::S4)
+                        .bg(style::panel())
+                        .border_b_1()
+                        .border_color(style::border())
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child("Sent to the agent with the image, numbered as drawn"),
+                )
+                .child(self.capped(key, Well::Callouts(image), body, false, cx));
+            line = line.child(panel);
+        }
+        line.into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +431,7 @@ mod tests {
             bytes: 4,
             name: Some("browser-note.png".into()),
             layout: Some(layout.to_owned()),
+            callouts: None,
         }
     }
 
@@ -381,5 +506,49 @@ mod tests {
         let second = cx.debug_bounds("layout-line-2").unwrap();
         assert!(first.bottom() <= second.top());
         assert!(panel.top() >= second.bottom());
+    }
+
+    fn marked(callouts: &[&str]) -> chasm_model::Attachment {
+        chasm_model::Attachment::Image {
+            blob: "b".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 2,
+            height: 2,
+            bytes: 4,
+            name: Some("shot.png".into()),
+            layout: None,
+            callouts: Some(callouts.iter().map(|c| (*c).to_owned()).collect()),
+        }
+    }
+
+    /// The bubble shows only the words typed; the callouts open from the
+    /// line under it.
+    fn shows_text_and_callouts_line(cx: &mut gpui::VisualTestContext) {
+        let line = cx.debug_bounds("callouts-line").unwrap();
+        let bubble = cx.debug_bounds("prompt-bubble").unwrap();
+        assert!(bubble.size.height < line.size.height * 3.);
+        assert!(line.top() >= bubble.bottom());
+        assert!(cx.debug_bounds("callouts-panel").is_none());
+        cx.simulate_click(line.center(), Modifiers::none());
+        frames(cx);
+        let panel = cx.debug_bounds("callouts-panel").unwrap();
+        let line = cx.debug_bounds("callouts-line").unwrap();
+        assert!(panel.top() >= line.bottom());
+    }
+
+    #[gpui::test]
+    fn a_marked_up_image_keeps_its_callouts_a_click_away(cx: &mut TestAppContext) {
+        let image = marked(&["save here", "wrong\ncolour"]);
+        let cx = mount_prompt(cx, "Fix these".into(), vec![image]);
+        shows_text_and_callouts_line(cx);
+    }
+
+    #[gpui::test]
+    fn callouts_sent_in_the_text_show_the_same(cx: &mut TestAppContext) {
+        let image = marked(&["save here", "wrong\ncolour"]);
+        let text = chasm_model::browser_note::wire("Fix these", std::slice::from_ref(&image));
+        assert!(text.contains("Marked-up image (image 1)"));
+        let cx = mount_prompt(cx, text.into_owned(), vec![]);
+        shows_text_and_callouts_line(cx);
     }
 }

@@ -74,6 +74,8 @@ actions!(
         StashDraft,
         PickChip,
         RemovePickedChip,
+        /// Opens the picked image chip to mark it up.
+        MarkUpPickedChip,
         PickPreviousChip,
         PickNextChip,
         UnpickChip
@@ -156,6 +158,7 @@ pub fn bind_menu(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("backspace", RemovePickedChip, picked),
         KeyBinding::new("delete", RemovePickedChip, picked),
+        KeyBinding::new("enter", MarkUpPickedChip, picked),
         KeyBinding::new("left", PickPreviousChip, picked),
         KeyBinding::new("right", PickNextChip, picked),
         KeyBinding::new("escape", UnpickChip, picked),
@@ -294,6 +297,15 @@ impl Turn {
             }),
         }
     }
+}
+
+/// What a step of the composer's undo history did to the draft's chips.
+#[derive(Clone)]
+pub(super) enum Converted {
+    /// Took this chip away from this index.
+    Removed(Attachment, usize),
+    /// Put `new` in `old`'s place.
+    Replaced { old: Attachment, new: Attachment },
 }
 
 impl ChatView {
@@ -1105,7 +1117,7 @@ impl ChatView {
                 self.draft_pasted = None;
             }
             let mark = self.converted.len() as u64;
-            self.converted.insert(mark, (attachment.clone(), ix));
+            (self.converted).insert(mark, Converted::Removed(attachment.clone(), ix));
             self.editor
                 .update(cx, |e, cx| e.paste_text_marked("", mark, window, cx));
         }
@@ -1140,7 +1152,7 @@ impl ChatView {
             self.draft_pasted = None;
         }
         let mark = self.converted.len() as u64;
-        self.converted.insert(mark, (attachment.clone(), ix));
+        (self.converted).insert(mark, Converted::Removed(attachment.clone(), ix));
         let handle = self.editor.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         self.editor
@@ -1153,28 +1165,81 @@ impl ChatView {
         self.detach(attachment, cx);
     }
 
-    /// Brings back the chip whose Edit as text made edit `mark`, now
-    /// undone, where it was.
-    fn unconvert(&mut self, mark: u64, cx: &mut Context<Self>) {
-        let Some((attachment, ix)) = self.converted.get(&mark).cloned() else {
-            return;
-        };
-        let mut list = self.draft_attachments(cx);
-        if self.answering.is_some() || list.contains(&attachment) {
+    /// Puts `new` in the draft in `old`'s place, as one undo step of the
+    /// composer that brings `old` back.
+    pub(super) fn replace_attachment(
+        &mut self,
+        old: &Attachment,
+        new: Attachment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode != Mode::Active || self.answering.is_some() {
             return;
         }
-        list.insert(ix.min(list.len()), attachment);
-        let session = self.session;
-        self.actions
-            .update(cx, |a, cx| a.set_attachments(session, list, cx));
+        if !self.draft_attachments(cx).contains(old) {
+            return;
+        }
+        let mark = self.converted.len() as u64;
+        self.converted.insert(
+            mark,
+            Converted::Replaced {
+                old: old.clone(),
+                new: new.clone(),
+            },
+        );
+        let handle = self.editor.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        self.editor
+            .update(cx, |e, cx| e.paste_text_marked("", mark, window, cx));
+        self.swap_attachment(old, new, cx);
     }
 
-    /// Takes the chip of edit `mark`, now redone, away again.
-    fn reconvert(&mut self, mark: u64, cx: &mut Context<Self>) {
-        if let Some((attachment, _)) = self.converted.get(&mark).cloned()
-            && self.answering.is_none()
+    /// Puts `new` in the draft where `old` is.
+    fn swap_attachment(&mut self, old: &Attachment, new: Attachment, cx: &mut Context<Self>) {
+        let mut list = self.draft_attachments(cx);
+        if let Some(ix) = list.iter().position(|a| a == old)
+            && !list.contains(&new)
         {
-            self.detach(&attachment, cx);
+            list[ix] = new;
+            let session = self.session;
+            self.actions
+                .update(cx, |a, cx| a.set_attachments(session, list, cx));
+        }
+    }
+
+    /// Brings back the chip edit `mark`, now undone, took away or
+    /// replaced, where it was.
+    fn unconvert(&mut self, mark: u64, cx: &mut Context<Self>) {
+        if self.answering.is_some() {
+            return;
+        }
+        match self.converted.get(&mark).cloned() {
+            Some(Converted::Removed(attachment, ix)) => {
+                let mut list = self.draft_attachments(cx);
+                if list.contains(&attachment) {
+                    return;
+                }
+                list.insert(ix.min(list.len()), attachment);
+                let session = self.session;
+                self.actions
+                    .update(cx, |a, cx| a.set_attachments(session, list, cx));
+            }
+            Some(Converted::Replaced { old, new }) => self.swap_attachment(&new, old, cx),
+            None => {}
+        }
+    }
+
+    /// Takes the chip of edit `mark`, now redone, away again, or replaces
+    /// it again.
+    fn reconvert(&mut self, mark: u64, cx: &mut Context<Self>) {
+        if self.answering.is_some() {
+            return;
+        }
+        match self.converted.get(&mark).cloned() {
+            Some(Converted::Removed(attachment, _)) => self.detach(&attachment, cx),
+            Some(Converted::Replaced { old, new }) => self.swap_attachment(&old, new, cx),
+            None => {}
         }
     }
 
@@ -1240,18 +1305,22 @@ impl ChatView {
             .map(|(ix, a)| {
                 let (opener, editor, chat) = (chat.clone(), chat.clone(), chat.clone());
                 let (blob, attachment) = (a.blob().cloned(), a.clone());
-                let edited = a.clone();
+                let (edited, opened) = (a.clone(), a.clone());
+                let markup = (self.answering.is_none() && a.is_image()).then(|| self.marked(a));
                 attachments::chip(
                     ix,
                     a,
                     open.is_some_and(|p| a.blob() == Some(&p.blob)),
                     picked == Some(ix),
-                    move |cx| {
-                        if let Some(blob) = &blob {
-                            opener
-                                .update(cx, |this, cx| this.toggle_draft_pasted(blob, cx))
-                                .ok();
-                        }
+                    markup,
+                    move |window, cx| {
+                        opener
+                            .update(cx, |this, cx| match &blob {
+                                _ if opened.is_image() => this.open_markup(&opened, window, cx),
+                                Some(blob) => this.toggle_draft_pasted(blob, cx),
+                                None => {}
+                            })
+                            .ok();
                     },
                     move |window, cx| {
                         editor
@@ -1581,6 +1650,7 @@ impl ChatView {
             return;
         }
         if self.follow_up_to_request(cx) {
+            self.marking.memory.clear();
             self.follow_sent(cx);
             return;
         }
@@ -1591,6 +1661,8 @@ impl ChatView {
         };
         let session = self.session;
         if self.actions.update(cx, |a, cx| a.send(session, mode, cx)) {
+            // Sent images are drawn as they went; their marks are done.
+            self.marking.memory.clear();
             self.follow_sent(cx);
         }
     }
@@ -1991,6 +2063,13 @@ impl ChatView {
             }))
             .on_action(cx.listener(|this, _: &RemovePickedChip, window, cx| {
                 this.remove_picked(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MarkUpPickedChip, window, cx| {
+                let picked = this.picked(cx).filter(|_| this.answering.is_none());
+                match picked.and_then(|ix| this.shown_attachments(cx).get(ix).cloned()) {
+                    Some(a) if a.is_image() => this.open_markup(&a, window, cx),
+                    _ => cx.propagate(),
+                }
             }))
             .on_action(cx.listener(|this, _: &PickPreviousChip, _, cx| {
                 this.step_pick(true, cx);

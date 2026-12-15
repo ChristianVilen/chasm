@@ -40,6 +40,8 @@ gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit"] }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
 png = "0.18"
+# The version gpui draws SVGs with: flattens image markup.
+resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts"] }
 libc.workspace = true
 self_cell = "1.3"
 semver.workspace = true

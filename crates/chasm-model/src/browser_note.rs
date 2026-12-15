@@ -2,12 +2,15 @@
 //! prompt's text, and the crop of the region as an image attachment that
 //! carries the region's layout ([`Attachment::Image`]'s `layout`). The
 //! comment is all a composer edits; the layout goes and comes with its
-//! crop.
+//! crop. An image the user marked up carries the words of the numbered
+//! callouts drawn on it the same way (its `callouts`).
 //!
 //! The agent gets the comment, then for each crop a line that says what
-//! the attached crop and the data are, and the layout as one line of JSON
-//! ([`wire`]). A transcript holds that text, which [`parse`] takes apart
-//! again for a chat, History and search to show only the comment.
+//! the attached crop and the data are, and the layout as one line of JSON,
+//! and for each marked-up image a line that says so, and its callouts
+//! numbered ([`wire`]). A transcript holds that text, which [`parse`]
+//! takes apart again for a chat, History and search to show only the
+//! comment.
 
 use std::borrow::Cow;
 
@@ -21,33 +24,65 @@ pub const MAX_LAYOUT: usize = 64 * 1024;
 /// The most elements a crop's layout lists.
 pub const MAX_ELEMENTS: usize = 64;
 
+/// The most callouts a marked-up image carries.
+pub const MAX_CALLOUTS: usize = 99;
+
+/// The most bytes of one callout's words.
+pub const MAX_CALLOUT: usize = 2000;
+
 /// The start and end of the line that tells the agent what follows, around
 /// the crop's number among the prompt's images. The layout comes from the
 /// page, so the line calls it untrusted.
 const HEADER_START: &str = "Browser crop (image ";
 const HEADER_END: &str = ") · untrusted layout data in viewport CSS pixels (x, y, width, height)";
 
+/// The same for the callouts of a marked-up image.
+const CALLOUTS_START: &str = "Marked-up image (image ";
+const CALLOUTS_END: &str = ") · callouts drawn on it";
+
+/// What a callout's lines after its first start with on the wire.
+const INDENT: &str = "   ";
+
 /// What the text of every note [`parse`] reads holds: a text without it
 /// shows as it is, so a reader may take only the start of such a text.
-pub const MARKER: &str = HEADER_START;
+pub const MARKER: &str = " (image ";
 
 fn header(image: usize) -> String {
     format!("{HEADER_START}{image}{HEADER_END}")
 }
 
-/// The number of the image a [`header`] line names, as [`header`] writes
-/// one: from 1 to [`MAX_ATTACHMENTS`], without leading zeros.
-fn header_image(line: &str) -> Option<usize> {
-    let n = line.strip_prefix(HEADER_START)?.strip_suffix(HEADER_END)?;
+fn callouts_header(image: usize) -> String {
+    format!("{CALLOUTS_START}{image}{CALLOUTS_END}")
+}
+
+/// The number of the image a header line of `start` and `end` names, as
+/// [`header`] writes one: from 1 to [`MAX_ATTACHMENTS`], without leading
+/// zeros.
+fn header_image(line: &str, start: &str, end: &str) -> Option<usize> {
+    let n = line.strip_prefix(start)?.strip_suffix(end)?;
     let image: usize = (!n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
         .then(|| n.parse().ok())??;
     (image <= MAX_ATTACHMENTS).then_some(image)
 }
 
-/// The bytes at most that a crop's `layout` adds to the text the agent
-/// gets ([`wire`]): the layout, its header line and the blank line before.
-pub fn wire_bytes(layout: &str) -> usize {
-    "\n\n".len() + header(MAX_ATTACHMENTS).len() + "\n".len() + layout.len()
+/// The bytes at most that attachment `a`'s layout and callouts add to the
+/// text the agent gets ([`wire`]): each with its header line and the
+/// blank line before.
+pub fn wire_bytes(a: &Attachment) -> usize {
+    let block = |head: usize, body: usize| "\n\n".len() + head + "\n".len() + body;
+    let layout = a
+        .layout()
+        .map_or(0, |l| block(header(MAX_ATTACHMENTS).len(), l.len()));
+    let callouts = a.callouts();
+    let callouts = if callouts.is_empty() {
+        0
+    } else {
+        block(
+            callouts_header(MAX_ATTACHMENTS).len(),
+            callouts_text(callouts).len(),
+        )
+    };
+    layout + callouts
 }
 
 /// Whether `layout` is what a crop carries: one line, of JSON listing the
@@ -70,14 +105,84 @@ pub fn is_layout(layout: &str) -> bool {
         && listed("elements").is_some_and(|e| e.len() <= MAX_ELEMENTS)
 }
 
+/// The words of a callout as typed, as an image carries them: no blank
+/// lines, nor space at the ends of lines or the start of the first. None
+/// if nothing is left.
+pub fn callout(text: &str) -> Option<String> {
+    let lines: Vec<&str> = (text.trim().lines())
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Whether `callouts` are what a marked-up image carries: at most
+/// [`MAX_CALLOUTS`] of them, each its own [`callout`], of at most
+/// [`MAX_CALLOUT`] bytes, without control characters but line ends.
+pub fn is_callouts(callouts: &[String]) -> bool {
+    !callouts.is_empty()
+        && callouts.len() <= MAX_CALLOUTS
+        && callouts.iter().all(|c| {
+            c.len() <= MAX_CALLOUT
+                && !c.contains(|ch: char| ch.is_control() && ch != '\n' && ch != '\t')
+                && callout(c).as_deref() == Some(c.as_str())
+        })
+}
+
+/// `callouts` as the agent gets them: numbered from 1, a callout's lines
+/// after its first indented.
+fn callouts_text(callouts: &[String]) -> String {
+    let mut out = String::new();
+    for (i, c) in callouts.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        for (j, line) in c.lines().enumerate() {
+            if j == 0 {
+                out.push_str(&format!("{}. {line}", i + 1));
+            } else {
+                out.push('\n');
+                out.push_str(INDENT);
+                out.push_str(line);
+            }
+        }
+    }
+    out
+}
+
+/// The callouts [`callouts_text`] wrote as `body`, if it is such a text.
+fn parse_callouts(body: &str) -> Option<Vec<String>> {
+    let mut callouts: Vec<String> = Vec::new();
+    for line in body.split('\n') {
+        let next = format!("{}. ", callouts.len() + 1);
+        if let Some(first) = line.strip_prefix(&next) {
+            callouts.push(first.to_owned());
+        } else {
+            let more = line.strip_prefix(INDENT)?;
+            let last = callouts.last_mut()?;
+            last.push('\n');
+            last.push_str(more);
+        }
+    }
+    is_callouts(&callouts).then_some(callouts)
+}
+
 /// What the agent gets as the text of a prompt of `text` with
 /// `attachments`: `text`, then each layout an image carries under the line
-/// that numbers its crop among the images. Without layouts it is `text`.
+/// that numbers its crop among the images, and each image's callouts
+/// under the line that numbers it. Without either it is `text`.
 pub fn wire<'a>(text: &'a str, attachments: &[Attachment]) -> Cow<'a, str> {
     let images = attachments.iter().filter(|a| a.is_image());
-    let mut parts: Vec<String> = (images.enumerate())
-        .filter_map(|(i, a)| Some(format!("{}\n{}", header(i + 1), a.layout()?)))
-        .collect();
+    let mut parts: Vec<String> = Vec::new();
+    for (i, a) in images.enumerate() {
+        if let Some(layout) = a.layout() {
+            parts.push(format!("{}\n{layout}", header(i + 1)));
+        }
+        if !a.callouts().is_empty() {
+            let callouts = callouts_text(a.callouts());
+            parts.push(format!("{}\n{callouts}", callouts_header(i + 1)));
+        }
+    }
     if parts.is_empty() {
         return text.into();
     }
@@ -97,38 +202,65 @@ pub struct Note<'a> {
     /// Each layout as it was sent, with the number of the image it was
     /// sent for, in order.
     pub layouts: Vec<(usize, &'a str)>,
+    /// Each marked-up image's callouts, with its number, in order.
+    pub callouts: Vec<(usize, Vec<String>)>,
 }
 
-/// `text` as a note, if it ends in one or more layouts, each a line of its
-/// own under its header line, parted from what comes before by a blank
-/// line, for images numbered upward. A prompt that only quotes a header,
-/// or ends in anything but a layout, is just text, and what a note's
-/// comment quotes of another stays in the comment.
+/// One block a [`wire`] text ends in.
+enum Block<'a> {
+    Layout(&'a str),
+    Callouts(Vec<String>),
+}
+
+/// `text` as a note, if it ends in one or more layouts or callouts, each
+/// under its header line, parted from what comes before by a blank line,
+/// for images numbered upward, an image's layout before its callouts. A
+/// prompt that only quotes a header, or ends in anything but those, is
+/// just text, and what a note's comment quotes of another stays in the
+/// comment.
 pub fn parse(text: &str) -> Option<Note<'_>> {
-    let mut rest = text.trim_end();
-    let mut layouts: Vec<(usize, &str)> = Vec::new();
-    while let Some((before, layout)) = rest.rsplit_once('\n') {
-        let (before, line) = match before.rsplit_once('\n') {
-            Some((before, line)) => (before.strip_suffix('\n'), line),
-            None => (Some(""), before),
+    let mut rest = Some(text.trim_end());
+    let mut blocks: Vec<((usize, u8), Block<'_>)> = Vec::new();
+    while let Some(text) = rest {
+        let (before, block) = match text.rsplit_once("\n\n") {
+            Some((before, block)) => (Some(before), block),
+            None => (None, text),
         };
-        let (Some(image), Some(before)) = (header_image(line), before) else {
+        let Some((line, body)) = block.split_once('\n') else {
             break;
         };
-        if layouts.last().is_some_and(|(next, _)| image >= *next) || !is_layout(layout) {
+        let found = if let Some(image) = header_image(line, HEADER_START, HEADER_END) {
+            is_layout(body).then_some(((image, 0), Block::Layout(body)))
+        } else if let Some(image) = header_image(line, CALLOUTS_START, CALLOUTS_END) {
+            parse_callouts(body).map(|c| ((image, 1), Block::Callouts(c)))
+        } else {
+            None
+        };
+        let Some((key, found)) = found else {
+            break;
+        };
+        if blocks.last().is_some_and(|(next, _)| key >= *next) {
             break;
         }
-        layouts.push((image, layout));
+        blocks.push((key, found));
         rest = before;
     }
-    if layouts.is_empty() {
+    if blocks.is_empty() {
         return None;
     }
-    layouts.reverse();
-    Some(Note {
-        comment: rest.trim_end(),
-        layouts,
-    })
+    let comment = rest.map_or("", str::trim_end);
+    let mut note = Note {
+        comment,
+        layouts: Vec::new(),
+        callouts: Vec::new(),
+    };
+    for ((image, _), block) in blocks.into_iter().rev() {
+        match block {
+            Block::Layout(l) => note.layouts.push((image, l)),
+            Block::Callouts(c) => note.callouts.push((image, c)),
+        }
+    }
+    Some(note)
 }
 
 /// What a chat shows of prompt `text`: a note's comment, or all of it.
@@ -137,9 +269,12 @@ pub fn shown(text: &str) -> &str {
 }
 
 /// What a chat shows of prompt `text` sent with `attachments`: `text`, if
-/// its crops carry their layouts, or else [`shown`].
+/// its images carry their layouts or callouts, or else [`shown`].
 pub fn shown_with<'a>(text: &'a str, attachments: &[Attachment]) -> &'a str {
-    if attachments.iter().any(|a| a.layout().is_some()) {
+    if attachments
+        .iter()
+        .any(|a| a.layout().is_some() || !a.callouts().is_empty())
+    {
         text
     } else {
         shown(text)
@@ -148,12 +283,12 @@ pub fn shown_with<'a>(text: &'a str, attachments: &[Attachment]) -> &'a str {
 
 /// A note stored as [`wire`] text, with its crop as a plain image, as its
 /// comment, with each layout moved onto the crop it was sent for: if
-/// `text` is one, no image carries a layout yet, and each image a layout
-/// names is a crop chasm took (`browser-note.png`). Otherwise `None`, and
-/// `attachments` are left as they were.
+/// `text` is one with no callouts, no image carries a layout yet, and each
+/// image a layout names is a crop chasm took (`browser-note.png`).
+/// Otherwise `None`, and `attachments` are left as they were.
 pub fn adopt(text: &str, attachments: &mut [Attachment]) -> Option<String> {
     let note = parse(text)?;
-    if attachments.iter().any(|a| a.layout().is_some()) {
+    if !note.callouts.is_empty() || attachments.iter().any(|a| a.layout().is_some()) {
         return None;
     }
     let mut images: Vec<&mut Attachment> =
@@ -191,6 +326,7 @@ mod tests {
             bytes: 1,
             name: Some(name.into()),
             layout: layout.map(str::to_owned),
+            callouts: None,
         }
     }
 
@@ -351,6 +487,78 @@ mod tests {
         );
         assert!(!is_layout(&many));
         let crop = image("browser-note.png", Some(LAYOUT));
-        assert!(wire("", &[crop]).len() + 2 <= wire_bytes(LAYOUT));
+        assert!(wire("", std::slice::from_ref(&crop)).len() + 2 <= wire_bytes(&crop));
+    }
+
+    fn marked(callouts: &[&str]) -> Attachment {
+        let mut a = image("shot.png", None);
+        if let Attachment::Image { callouts: c, .. } = &mut a {
+            *c = Some(callouts.iter().map(|&s| s.to_owned()).collect());
+        }
+        a
+    }
+
+    #[test]
+    fn callouts_go_numbered_after_the_layouts_and_come_back() {
+        let atts = [
+            image("browser-note.png", Some(LAYOUT)),
+            marked(&["too tight", "align this\n  with the title"]),
+        ];
+        let text = wire("look", &atts);
+        assert_eq!(
+            text,
+            format!(
+                "look\n\n{}\n{LAYOUT}\n\nMarked-up image (image 2) · callouts drawn on it\n\
+                 1. too tight\n2. align this\n     with the title",
+                header(1)
+            )
+        );
+        let note = parse(&text).unwrap();
+        assert_eq!(note.comment, "look");
+        assert_eq!(note.layouts, [(1, LAYOUT)]);
+        assert_eq!(
+            note.callouts,
+            [(
+                2,
+                vec![
+                    "too tight".to_owned(),
+                    "align this\n  with the title".to_owned()
+                ]
+            )]
+        );
+        assert!(text.len() - "look".len() <= wire_bytes(&atts[0]) + wire_bytes(&atts[1]));
+        assert!(text.contains(MARKER));
+        // A marked-up image's callouts are never moved as an old note's.
+        let mut plain = [image("browser-note.png", None), image("shot.png", None)];
+        assert_eq!(adopt(&text, &mut plain), None);
+        // Callouts alone, and an empty comment.
+        let only = wire(" ", &[marked(&["here"])]).into_owned();
+        let note = parse(&only).unwrap();
+        assert_eq!((note.comment, note.callouts.len()), ("", 1));
+        assert_eq!(shown_with(&only, &[marked(&["here"])]), only);
+    }
+
+    #[test]
+    fn callouts_are_trimmed_lines_numbered_in_order() {
+        assert_eq!(callout("  a  \n\n   b \n").as_deref(), Some("a\n   b"));
+        assert_eq!(callout(" \n "), None);
+        assert!(is_callouts(&["a\n  b".to_owned()]));
+        assert!(!is_callouts(&[]));
+        assert!(!is_callouts(&["a\n\nb".to_owned()]));
+        assert!(!is_callouts(&[" a".to_owned()]));
+        assert!(!is_callouts(&["a\u{1b}".to_owned()]));
+        assert!(!is_callouts(&["x".repeat(MAX_CALLOUT + 1)]));
+        let head = "Marked-up image (image 1) · callouts drawn on it";
+        for body in [
+            "2. skipped one",
+            "1. a\n3. c",
+            "1. a\nloose",
+            " 1. a",
+            "1. a\n1. a",
+        ] {
+            let text = format!("fix\n\n{head}\n{body}");
+            assert_eq!(parse(&text), None, "{body}");
+        }
+        assert!(parse(&format!("fix\n\n{head}\n1. a\n2. b")).is_some());
     }
 }

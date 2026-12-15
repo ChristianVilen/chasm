@@ -86,6 +86,12 @@ pub enum Attachment {
         /// image goes and with it when the image is removed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layout: Option<String>,
+        /// For an image the user marked up, the words of each numbered
+        /// callout drawn on it, in order (see [`crate::browser_note`]).
+        /// The image shows only the numbers; the agent gets the words
+        /// after the prompt's text, numbered for this image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        callouts: Option<Vec<String>>,
     },
     /// A paste too large to show in the composer, as UTF-8.
     Text {
@@ -144,6 +150,16 @@ impl Attachment {
         match self {
             Self::Image { layout, .. } => layout.as_deref(),
             Self::Text { .. } | Self::Video { .. } => None,
+        }
+    }
+
+    /// The words of the callouts drawn on a marked-up image.
+    pub fn callouts(&self) -> &[String] {
+        match self {
+            Self::Image {
+                callouts: Some(c), ..
+            } => c,
+            _ => &[],
         }
     }
 

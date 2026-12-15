@@ -204,6 +204,7 @@ mod tests {
             bytes: 1,
             name: Some("shot.png".into()),
             layout: None,
+            callouts: None,
         };
         chat.update_in(cx, |c, window, cx| c.open_image(image, window, cx));
         cx.run_until_parked();

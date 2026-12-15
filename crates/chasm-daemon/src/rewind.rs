@@ -1673,6 +1673,7 @@ mod tests {
                 bytes: 1,
                 name: Some("browser-note.png".into()),
                 layout: Some(layout.into()),
+                callouts: None,
             }],
         )
         .into_owned();

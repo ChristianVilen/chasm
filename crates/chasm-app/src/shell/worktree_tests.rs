@@ -380,6 +380,7 @@ fn send_worktree(
                     bytes: 1,
                     name: None,
                     layout: None,
+                    callouts: None,
                 }],
                 cx,
             );

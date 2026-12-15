@@ -643,6 +643,7 @@ mod tests {
             bytes: 1,
             name: Some("browser-note.png".into()),
             layout: layout.map(str::to_owned),
+            callouts: None,
         };
         let old = chasm_model::browser_note::wire("Tighten card", &[crop(Some(layout))]);
         let quote = format!("Why did this send?\n\n{old}");

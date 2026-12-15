@@ -928,6 +928,464 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chasm-build",
+ "chasm-catalog",
+ "chasm-client",
+ "chasm-config",
+ "chasm-core",
+ "chasm-docs",
+ "chasm-fake",
+ "chasm-model",
+ "chasm-protocol",
+ "chasm-run",
+ "chasm-update",
+ "chasm-worktree",
+ "chrono",
+ "clap",
+ "libc",
+ "semver",
+ "serde",
+ "serde_json",
+ "shlex",
+ "tempfile",
+ "unicode-width",
+]
+
+[[package]]
+name = "chasm-acp"
+version = "0.1.0"
+dependencies = [
+ "chasm-model",
+ "serde_json",
+]
+
+[[package]]
+name = "chasm-agy"
+version = "0.1.0"
+dependencies = [
+ "chasm-acp",
+ "chasm-fake",
+ "chasm-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "chasm-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ashpd",
+ "async-channel",
+ "async-io",
+ "cc",
+ "chasm-build",
+ "chasm-client",
+ "chasm-codex",
+ "chasm-config",
+ "chasm-core",
+ "chasm-editor",
+ "chasm-markup",
+ "chasm-markup-view",
+ "chasm-model",
+ "chasm-protocol",
+ "chasm-run",
+ "chasm-terminal-view",
+ "chasm-ui",
+ "chasm-update",
+ "chrono",
+ "futures-lite",
+ "gpui",
+ "gpui_platform",
+ "gpui_wgpu",
+ "image",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "open",
+ "png 0.18.1",
+ "raw-window-handle",
+ "resvg",
+ "self_cell",
+ "semver",
+ "serde_json",
+ "sha2 0.10.9",
+ "shlex",
+ "signal-hook",
+ "tempfile",
+ "url",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "x11rb",
+ "zbus 5.19.0",
+]
+
+[[package]]
+name = "chasm-build"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
+name = "chasm-catalog"
+version = "0.1.0"
+dependencies = [
+ "chasm-core",
+ "chasm-run",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "chasm-claude"
+version = "0.1.0"
+dependencies = [
+ "chasm-fake",
+ "chasm-model",
+ "chasm-run",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "chasm-client"
+version = "0.1.0"
+dependencies = [
+ "chasm-build",
+ "chasm-core",
+ "chasm-fake",
+ "chasm-model",
+ "chasm-protocol",
+ "chasm-run",
+ "chasm-shim-protocol",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "ulid",
+]
+
+[[package]]
+name = "chasm-codex"
+version = "0.1.0"
+dependencies = [
+ "chasm-fake",
+ "chasm-model",
+ "serde_json",
+]
+
+[[package]]
+name = "chasm-config"
+version = "0.1.0"
+dependencies = [
+ "chasm-model",
+ "core-foundation",
+ "core-text",
+ "humantime",
+ "libc",
+ "saphyr-parser",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "chasm-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
+name = "chasm-daemon"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chasm-acp",
+ "chasm-agy",
+ "chasm-build",
+ "chasm-catalog",
+ "chasm-claude",
+ "chasm-client",
+ "chasm-codex",
+ "chasm-config",
+ "chasm-core",
+ "chasm-fake",
+ "chasm-history",
+ "chasm-model",
+ "chasm-pi",
+ "chasm-protocol",
+ "chasm-run",
+ "chasm-shim-protocol",
+ "chasm-worktree",
+ "chrono",
+ "libc",
+ "notify",
+ "objc2-foundation 0.3.2",
+ "proptest",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml 0.8.23",
+ "ulid",
+]
+
+[[package]]
+name = "chasm-docs"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_yaml_ng",
+]
+
+[[package]]
+name = "chasm-editor"
+version = "0.1.0"
+dependencies = [
+ "comrak",
+ "gpui",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "chasm-fake"
+version = "0.1.0"
+dependencies = [
+ "chasm-acp",
+ "chasm-claude",
+ "chasm-model",
+ "chasm-run",
+ "libc",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "chasm-history"
+version = "0.1.0"
+dependencies = [
+ "chasm-agy",
+ "chasm-claude",
+ "chasm-config",
+ "chasm-model",
+ "chasm-pi",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "zstd",
+]
+
+[[package]]
+name = "chasm-markup"
+version = "0.1.0"
+dependencies = [
+ "comrak",
+ "insta",
+ "syntect",
+ "two-face",
+]
+
+[[package]]
+name = "chasm-markup-view"
+version = "0.1.0"
+dependencies = [
+ "chasm-markup",
+ "chasm-ui",
+ "gpui",
+]
+
+[[package]]
+name = "chasm-model"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "shlex",
+ "ulid",
+]
+
+[[package]]
+name = "chasm-pi"
+version = "0.1.0"
+dependencies = [
+ "chasm-fake",
+ "chasm-model",
+ "serde_json",
+]
+
+[[package]]
+name = "chasm-protocol"
+version = "0.1.0"
+dependencies = [
+ "chasm-model",
+ "chasm-shim-protocol",
+ "chrono",
+ "proptest",
+ "serde",
+ "serde_json",
+ "ulid",
+ "url",
+]
+
+[[package]]
+name = "chasm-release"
+version = "0.1.0"
+dependencies = [
+ "chasm-protocol",
+ "chasm-update",
+ "minisign",
+ "minisign-verify",
+ "semver",
+ "tempfile",
+]
+
+[[package]]
+name = "chasm-run"
+version = "0.1.0"
+dependencies = [
+ "chasm-core",
+ "chasm-shim-protocol",
+ "libc",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "chasm-shim"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "chasm-build",
+ "chasm-core",
+ "chasm-fake",
+ "chasm-run",
+ "chasm-shim-protocol",
+ "compact_str",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "chasm-shim-protocol"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "compact_str",
+ "crc32fast",
+ "serde",
+ "serde_bytes",
+]
+
+[[package]]
+name = "chasm-terminal-view"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "chasm-client",
+ "chasm-config",
+ "chasm-core",
+ "chasm-editor",
+ "chasm-model",
+ "chasm-run",
+ "chasm-shim",
+ "chasm-shim-protocol",
+ "chasm-ui",
+ "compact_str",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "chasm-ui"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "block2 0.6.2",
+ "chasm-config",
+ "chasm-core",
+ "chasm-editor",
+ "futures-lite",
+ "gpui",
+ "gpui_platform",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
+ "raw-window-handle",
+ "tempfile",
+ "zbus 5.19.0",
+]
+
+[[package]]
+name = "chasm-update"
+version = "0.1.0"
+dependencies = [
+ "chasm-build",
+ "chasm-core",
+ "flate2",
+ "libc",
+ "minisign",
+ "minisign-verify",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
+]
+
+[[package]]
+name = "chasm-worktree"
+version = "0.1.0"
+dependencies = [
+ "chasm-catalog",
+ "chasm-core",
+ "chasm-run",
+ "glob",
+ "libc",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "slug",
+ "tempfile",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2091,463 +2549,6 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "chasm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "chasm-build",
- "chasm-catalog",
- "chasm-client",
- "chasm-config",
- "chasm-core",
- "chasm-docs",
- "chasm-fake",
- "chasm-model",
- "chasm-protocol",
- "chasm-run",
- "chasm-update",
- "chasm-worktree",
- "libc",
- "semver",
- "serde",
- "serde_json",
- "shlex",
- "tempfile",
- "unicode-width",
-]
-
-[[package]]
-name = "chasm-acp"
-version = "0.1.0"
-dependencies = [
- "chasm-model",
- "serde_json",
-]
-
-[[package]]
-name = "chasm-agy"
-version = "0.1.0"
-dependencies = [
- "chasm-acp",
- "chasm-fake",
- "chasm-model",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "chasm-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ashpd",
- "async-channel",
- "async-io",
- "cc",
- "chrono",
- "futures-lite",
- "chasm-build",
- "chasm-client",
- "chasm-codex",
- "chasm-config",
- "chasm-core",
- "chasm-editor",
- "chasm-markup",
- "chasm-markup-view",
- "chasm-model",
- "chasm-protocol",
- "chasm-run",
- "chasm-terminal-view",
- "chasm-ui",
- "chasm-update",
- "gpui",
- "gpui_platform",
- "gpui_wgpu",
- "image",
- "libc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-quartz-core 0.3.2",
- "open",
- "png 0.18.1",
- "raw-window-handle",
- "self_cell",
- "semver",
- "serde_json",
- "sha2 0.10.9",
- "shlex",
- "signal-hook",
- "tempfile",
- "url",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "x11rb",
- "zbus 5.19.0",
-]
-
-[[package]]
-name = "chasm-build"
-version = "0.1.0"
-dependencies = [
- "tempfile",
-]
-
-[[package]]
-name = "chasm-catalog"
-version = "0.1.0"
-dependencies = [
- "chasm-core",
- "chasm-run",
- "libc",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "chasm-claude"
-version = "0.1.0"
-dependencies = [
- "chasm-fake",
- "chasm-model",
- "chasm-run",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "chasm-client"
-version = "0.1.0"
-dependencies = [
- "chasm-build",
- "chasm-core",
- "chasm-fake",
- "chasm-model",
- "chasm-protocol",
- "chasm-run",
- "chasm-shim-protocol",
- "libc",
- "serde_json",
- "tempfile",
- "ulid",
-]
-
-[[package]]
-name = "chasm-codex"
-version = "0.1.0"
-dependencies = [
- "chasm-fake",
- "chasm-model",
- "serde_json",
-]
-
-[[package]]
-name = "chasm-config"
-version = "0.1.0"
-dependencies = [
- "core-foundation",
- "core-text",
- "chasm-model",
- "humantime",
- "libc",
- "saphyr-parser",
- "serde_json",
- "tempfile",
- "toml 0.8.23",
-]
-
-[[package]]
-name = "chasm-core"
-version = "0.1.0"
-dependencies = [
- "libc",
- "rustix",
- "sha2 0.10.9",
- "tempfile",
-]
-
-[[package]]
-name = "chasm-daemon"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "chasm-acp",
- "chasm-agy",
- "chasm-build",
- "chasm-catalog",
- "chasm-claude",
- "chasm-client",
- "chasm-codex",
- "chasm-config",
- "chasm-core",
- "chasm-fake",
- "chasm-history",
- "chasm-model",
- "chasm-pi",
- "chasm-protocol",
- "chasm-run",
- "chasm-shim-protocol",
- "chasm-worktree",
- "libc",
- "notify",
- "objc2-foundation 0.3.2",
- "proptest",
- "rusqlite",
- "rustix",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "toml 0.8.23",
- "ulid",
-]
-
-[[package]]
-name = "chasm-docs"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_yaml_ng",
-]
-
-[[package]]
-name = "chasm-editor"
-version = "0.1.0"
-dependencies = [
- "comrak",
- "gpui",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "chasm-fake"
-version = "0.1.0"
-dependencies = [
- "chasm-acp",
- "chasm-claude",
- "chasm-model",
- "chasm-run",
- "libc",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "chasm-history"
-version = "0.1.0"
-dependencies = [
- "chasm-agy",
- "chasm-claude",
- "chasm-config",
- "chasm-model",
- "chasm-pi",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "zstd",
-]
-
-[[package]]
-name = "chasm-markup"
-version = "0.1.0"
-dependencies = [
- "comrak",
- "insta",
- "syntect",
- "two-face",
-]
-
-[[package]]
-name = "chasm-markup-view"
-version = "0.1.0"
-dependencies = [
- "chasm-markup",
- "chasm-ui",
- "gpui",
-]
-
-[[package]]
-name = "chasm-model"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "serde",
- "serde_json",
- "shlex",
- "ulid",
-]
-
-[[package]]
-name = "chasm-pi"
-version = "0.1.0"
-dependencies = [
- "chasm-fake",
- "chasm-model",
- "serde_json",
-]
-
-[[package]]
-name = "chasm-protocol"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "chasm-model",
- "chasm-shim-protocol",
- "proptest",
- "serde",
- "serde_json",
- "ulid",
- "url",
-]
-
-[[package]]
-name = "chasm-release"
-version = "0.1.0"
-dependencies = [
- "chasm-protocol",
- "chasm-update",
- "minisign",
- "minisign-verify",
- "semver",
- "tempfile",
-]
-
-[[package]]
-name = "chasm-run"
-version = "0.1.0"
-dependencies = [
- "chasm-core",
- "chasm-shim-protocol",
- "libc",
- "serde",
- "serde_bytes",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "chasm-shim"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "compact_str",
- "chasm-build",
- "chasm-core",
- "chasm-fake",
- "chasm-run",
- "chasm-shim-protocol",
- "libc",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "chasm-shim-protocol"
-version = "0.1.0"
-dependencies = [
- "ciborium",
- "compact_str",
- "crc32fast",
- "serde",
- "serde_bytes",
-]
-
-[[package]]
-name = "chasm-terminal-view"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "compact_str",
- "chasm-client",
- "chasm-config",
- "chasm-core",
- "chasm-editor",
- "chasm-model",
- "chasm-run",
- "chasm-shim",
- "chasm-shim-protocol",
- "chasm-ui",
- "gpui",
- "gpui_platform",
- "image",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "chasm-ui"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "async-io",
- "block2 0.6.2",
- "futures-lite",
- "chasm-config",
- "chasm-core",
- "chasm-editor",
- "gpui",
- "gpui_platform",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-user-notifications",
- "raw-window-handle",
- "tempfile",
- "zbus 5.19.0",
-]
-
-[[package]]
-name = "chasm-update"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "chasm-build",
- "chasm-core",
- "libc",
- "minisign",
- "minisign-verify",
- "rustls",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "ureq",
-]
-
-[[package]]
-name = "chasm-worktree"
-version = "0.1.0"
-dependencies = [
- "chasm-catalog",
- "chasm-core",
- "chasm-run",
- "glob",
- "libc",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "slug",
- "tempfile",
 ]
 
 [[package]]

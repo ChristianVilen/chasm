@@ -746,6 +746,7 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
     crate::chat::find::init(cx);
     crate::chat::launch::init(cx);
     crate::chat::viewer::init(cx);
+    crate::chat::markup::init(cx);
     crate::chat::output_view::init(cx);
     crate::chat::minimap::init(cx);
     crate::remove_worktree::init(cx);
@@ -953,7 +954,9 @@ mod tests {
         cx.update(|cx| {
             apply(&map, cx);
             assert_eq!(
-                cx.global::<chasm_terminal_view::FindKeys>().older.as_deref(),
+                cx.global::<chasm_terminal_view::FindKeys>()
+                    .older
+                    .as_deref(),
                 Some("Ctrl+G")
             );
         });
@@ -1283,7 +1286,12 @@ mod tests {
     #[gpui::test]
     fn command_enter_also_steers(cx: &mut gpui::TestAppContext) {
         let cx = running_composer(cx, Keymap::default());
-        assert_send(cx, chasm_editor::secondary!("enter"), "one", SendMode::Steer);
+        assert_send(
+            cx,
+            chasm_editor::secondary!("enter"),
+            "one",
+            SendMode::Steer,
+        );
     }
 
     #[gpui::test]

@@ -72,6 +72,13 @@ pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
         if a.layout().is_some_and(|l| !browser_note::is_layout(l)) {
             return Err("a browser crop's layout isn't one".to_owned());
         }
+        if let Attachment::Image {
+            callouts: Some(c), ..
+        } = a
+            && !browser_note::is_callouts(c)
+        {
+            return Err("a marked-up image's callouts aren't ones".to_owned());
+        }
     }
     Ok(())
 }
@@ -83,12 +90,12 @@ pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
 pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), String> {
     check_refs(attachments)?;
     // As written: an image in base64, each with its source line, and a
-    // crop's layout.
+    // crop's layout or an image's callouts.
     let written: u64 = attachments
         .iter()
         .map(|a| {
             let line = source_line(paths, a).len() as u64;
-            line + layout_bytes(a)
+            line + note_bytes(a)
                 + match a {
                     Attachment::Image { bytes, .. } => bytes.div_ceil(3) * 4,
                     Attachment::Text { bytes, .. } => *bytes,
@@ -123,12 +130,13 @@ pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), Str
 /// What the agent gets for a prompt of `text` with `attachments`: each
 /// attachment in order, its [`source_line`] then an image as an image and
 /// a pasted text as text, or a video as its path alone. The prompt ends
-/// with `text` and the layouts of the delivered browser crops unless
-/// both are empty (see [`browser_note::wire`]). The source line
-/// lets the agent pass the file on by path. An attachment whose file can't
-/// be read, or no longer holds what it named, becomes a note saying so, so
-/// the prompt still goes, without its layout. Each file read is
-/// [refreshed]: see [`attachments`] for how long that keeps it.
+/// with `text`, the layouts of the delivered browser crops and the
+/// callouts of the delivered marked-up images, unless all are empty (see
+/// [`browser_note::wire`]). The source line lets the agent pass the file
+/// on by path. An attachment whose file can't be read, or no longer holds
+/// what it named, becomes a note saying so, so the prompt still goes,
+/// without its layout or callouts. Each file read is [refreshed]: see
+/// [`attachments`] for how long that keeps it.
 ///
 /// [refreshed]: attachments::refresh
 pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Vec<PromptContent> {
@@ -155,10 +163,10 @@ pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> 
     content
 }
 
-/// The bytes at most a browser crop `a` adds to the prompt's text
-/// ([`browser_note::wire_bytes`]). None for any other attachment.
-pub fn layout_bytes(a: &Attachment) -> u64 {
-    a.layout().map_or(0, |l| browser_note::wire_bytes(l) as u64)
+/// The bytes at most a browser crop's layout or a marked-up image's
+/// callouts add to the prompt's text ([`browser_note::wire_bytes`]).
+pub fn note_bytes(a: &Attachment) -> u64 {
+    browser_note::wire_bytes(a) as u64
 }
 
 /// The line naming the file of attachment `a` that goes with it to the
@@ -229,6 +237,7 @@ pub(crate) fn image_prompt(home: &std::path::Path) -> (Vec<PromptContent>, Strin
         bytes: 4,
         name: None,
         layout: None,
+        callouts: None,
     };
     let line = source_line(&paths, &image);
     (content(&paths, "what is it?", &[image]), line)
@@ -258,6 +267,7 @@ mod tests {
                 bytes: 4,
                 name: None,
                 layout: None,
+                callouts: None,
             },
             Attachment::Text {
                 blob: paste.parse().unwrap(),
@@ -333,6 +343,7 @@ mod tests {
             bytes: 4,
             name: Some("browser-note.png".into()),
             layout: Some(layout(n)),
+            callouts: None,
         };
         let atts = [crop(&"0".repeat(64), 1), crop(&png, 2)];
         let text = |content: Vec<PromptContent>| match content.last() {
@@ -422,6 +433,7 @@ mod tests {
             bytes: 3,
             name: None,
             layout: None,
+            callouts: None,
         };
         assert!(check(&paths, &[tiff]).is_err());
     }
@@ -439,6 +451,7 @@ mod tests {
             bytes,
             name,
             layout: None,
+            callouts: None,
         };
         assert!(check_refs(&[image(&id, 3, Some("x".repeat(255)))]).is_ok());
         assert!(check_refs(&[image(&id, 3, Some("x".repeat(256)))]).is_err());

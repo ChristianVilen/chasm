@@ -240,6 +240,43 @@ pub mod color {
         }
     }
 
+    /// Ink for marks drawn on an image. Ink is content on a picture of
+    /// any colour, not chrome, so every scheme draws with the same set,
+    /// and a red box is the same red for whoever sees the image.
+    pub mod ink {
+        use gpui::{Rgba, rgb};
+
+        /// Each ink's RGB, the default first: red, amber, green, blue,
+        /// white and near-black.
+        pub const INKS: [u32; 6] = [0xe5383b, 0xf5a524, 0x22b357, 0x2f7cf6, 0xffffff, 0x1b1c20];
+
+        /// Each ink's name, as [`INKS`] orders them.
+        pub const NAMES: [&str; 6] = ["Red", "Amber", "Green", "Blue", "White", "Black"];
+
+        /// What a stroke of ink `i` is drawn over, so it reads on any
+        /// picture: white, and dark under white ink.
+        pub const fn halo(i: usize) -> u32 {
+            if INKS[i] == 0xffffff {
+                INKS[5]
+            } else {
+                0xffffff
+            }
+        }
+
+        /// The colour of text on a fill of ink `i`.
+        pub const fn on(i: usize) -> u32 {
+            match i {
+                1 | 4 => INKS[5],
+                _ => 0xffffff,
+            }
+        }
+
+        /// Ink `i`.
+        pub fn ink(i: usize) -> Rgba {
+            rgb(INKS[i % INKS.len()])
+        }
+    }
+
     /// Highlighted code tokens.
     pub mod syntax {
         use gpui::Rgba;

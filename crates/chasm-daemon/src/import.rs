@@ -479,6 +479,7 @@ mod tests {
             bytes: 1,
             name: Some("browser-note.png".into()),
             layout: Some(layout.into()),
+            callouts: None,
         };
         let note = chasm_model::browser_note::wire("tighten card", &[crop]).into_owned();
         (source, note)

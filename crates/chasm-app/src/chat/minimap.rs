@@ -1606,6 +1606,7 @@ mod tests {
             bytes: 1,
             name: Some("browser-note.png".into()),
             layout: layout.map(str::to_owned),
+            callouts: None,
         };
         let old = chasm_model::browser_note::wire("old note", &[crop(Some(layout))]).into_owned();
         assert_eq!(shown(&old, None, &[crop(None)]), "old note");

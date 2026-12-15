@@ -1224,6 +1224,7 @@ mod tests {
                 bytes: 1,
                 name: Some("browser-note.png".into()),
                 layout: Some(layout.into()),
+                callouts: None,
             };
             chasm_model::browser_note::wire(comment, &[crop]).into_owned()
         };
@@ -1317,7 +1318,11 @@ mod tests {
         }
         assert!(
             Codex
-                .choose("i", Choice::Mode(chasm_model::AgentMode::Plan), Some(THREAD))
+                .choose(
+                    "i",
+                    Choice::Mode(chasm_model::AgentMode::Plan),
+                    Some(THREAD)
+                )
                 .is_none()
         );
         let interrupt = |turn| {
@@ -1678,7 +1683,12 @@ mod tests {
         ] {
             assert!(inherits(key), "{key}");
         }
-        for key in ["CODEX_THREAD_ID", "CODEX_SANDBOX", "EDITOR", "CHASM_CHANNEL"] {
+        for key in [
+            "CODEX_THREAD_ID",
+            "CODEX_SANDBOX",
+            "EDITOR",
+            "CHASM_CHANNEL",
+        ] {
             assert!(!inherits(key), "{key}");
         }
     }

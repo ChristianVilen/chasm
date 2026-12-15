@@ -13,8 +13,8 @@ use chasm_client::View;
 use chasm_daemon::outbox;
 use chasm_fake::claude;
 use chasm_model::{
-    Attachment, ChasmSource, Item, ItemBody, PromptSource, RequestId, Resolution, RunSeq, SessionId,
-    TurnState,
+    Attachment, ChasmSource, Item, ItemBody, PromptSource, RequestId, Resolution, RunSeq,
+    SessionId, TurnState,
 };
 use chasm_protocol::{
     ActResult, Action, Created, Draft, DraftRev, FetchBody, FetchReq, HistoryHit, QueuePlace,
@@ -3628,7 +3628,9 @@ fn a_rewind_cut_short_keeps_the_files_it_found_while_it_cannot_finish() {
         conflict(&r.cwd, "merging.txt");
     });
     wait_until("the rewind to be tried", || {
-        r.live.log().contains("tried again when chasmd starts again")
+        r.live
+            .log()
+            .contains("tried again when chasmd starts again")
     });
     assert_eq!(r.steps(), 1);
     let kept = format!("refs/chasm/checkpoints/{}/undo-{rewind}", r.id);
@@ -3674,7 +3676,9 @@ fn a_rewind_cut_short_stays_while_git_cant_run() {
         .push(("LC_CHASM_TEST", std::ffi::OsString::from_vec(vec![0xff])));
     r.restart();
     wait_until("the rewind to be tried", || {
-        r.live.log().contains("tried again when chasmd starts again")
+        r.live
+            .log()
+            .contains("tried again when chasmd starts again")
     });
     assert_eq!(r.steps(), 1);
     let kept = format!("refs/chasm/checkpoints/{}/undo-{rewind}", r.id);
@@ -3978,7 +3982,10 @@ fn a_rewind_fences_its_worktree_until_its_files_are_back() {
     let other = Rewinding::claude(&r.live, &mut r.app, &r.cwd);
     let live = r.app.subscribe(Topic::Live { session: r.session });
     r.app.wait("the live state", |app| app.live(live).is_some());
-    assert_eq!(r.rewind(chasm_client::new_action_id(), "second"), done(None));
+    assert_eq!(
+        r.rewind(chasm_client::new_action_id(), "second"),
+        done(None)
+    );
     // Another session there can't start meanwhile.
     let sent = r.app.act(send(other, "elsewhere", SendMode::Queue));
     assert_eq!(sent, rejected(Rejection::WorktreeBusy {}));
@@ -4696,9 +4703,13 @@ fn items_a_failed_cache_commit_left_out_are_still_served() {
     let live = Live::new(&[&script]);
     let (session_id, _) = live.new_session();
     let session: SessionId = session_id.parse().unwrap();
-    let cache =
-        rusqlite::Connection::open(live.env.paths.data_dir.join(chasm_daemon::cache::CACHE_FILE))
-            .unwrap();
+    let cache = rusqlite::Connection::open(
+        live.env
+            .paths
+            .data_dir
+            .join(chasm_daemon::cache::CACHE_FILE),
+    )
+    .unwrap();
     cache
         .execute_batch(
             "CREATE TRIGGER fail BEFORE INSERT ON projection_meta \
@@ -6263,6 +6274,7 @@ fn a_queued_prompt_keeps_its_attachments() {
             bytes: png.len() as u64,
             name: Some("shot.png".into()),
             layout: None,
+            callouts: None,
         },
         Attachment::Text {
             blob: paste.parse().unwrap(),
@@ -6415,6 +6427,7 @@ fn a_browser_note_keeps_its_layout_on_its_crop() {
         bytes: png.len() as u64,
         name: Some("browser-note.png".into()),
         layout: layout.map(str::to_owned),
+        callouts: None,
     };
     let with = |text: &str, attachments: Vec<Attachment>| Action::Send {
         session,
@@ -6518,6 +6531,7 @@ fn an_old_notes_draft_and_stash_come_back_as_its_comment() {
         bytes: 1,
         name: Some("browser-note.png".into()),
         layout: layout.map(str::to_owned),
+        callouts: None,
     };
     let old = chasm_model::browser_note::wire("tighten card", &[crop(Some(layout))]).into_owned();
     let stored = || {
@@ -8025,7 +8039,10 @@ fn a_side_chat_takes_no_checkpoints_and_holds_off_its_parents_rewind() {
         assert_eq!(r.app.act(action), rejected(Rejection::Unsupported {}));
     }
     // With the side chat idle, the parent's rewind goes ahead.
-    assert_eq!(r.rewind(chasm_client::new_action_id(), "second"), done(None));
+    assert_eq!(
+        r.rewind(chasm_client::new_action_id(), "second"),
+        done(None)
+    );
     wait_until("the rewind to show", || !r.rewound().is_empty());
 }
 

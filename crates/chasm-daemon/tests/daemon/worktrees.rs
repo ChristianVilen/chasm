@@ -1386,6 +1386,7 @@ fn an_unnamed_worktree_with_attachments_is_named_from_the_text_and_sends_them() 
         bytes: png.len() as u64,
         name: None,
         layout: None,
+        callouts: None,
     };
     let with = |prompt: Option<&str>| {
         let mut action = create_unnamed(&fx, prompt);

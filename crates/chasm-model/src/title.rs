@@ -411,6 +411,7 @@ mod tests {
             bytes: 1,
             name: Some("browser-note.png".into()),
             layout: layout.map(str::to_owned),
+            callouts: None,
         };
         let old = crate::browser_note::wire("", &[crop(Some(layout))]).into_owned();
         assert_eq!(prompt_title_with(&old, &[crop(None)]), None);

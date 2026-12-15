@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # The commit immediately before the latest chasm-protocol bump.
-default_old=872730822cffaad94b02b86d3094f40bc69173f2
+default_old=2be73f3f397f9a3807bc2207ccb9edda3e03d2d8
 
 usage() {
   cat <<USAGE

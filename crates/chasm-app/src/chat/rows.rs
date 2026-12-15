@@ -915,7 +915,9 @@ impl ChatView {
                     .ty(style::ty::CAPTION.mono())
                     .text_color(style::muted())
                     .child(plain(detail.to_owned()).selectable(Some(self.select_at(ix, 1))))
-                    .child(chasm_ui::scroll_edges::scroll_edges(&scroll).rounded(style::radius::R8)),
+                    .child(
+                        chasm_ui::scroll_edges::scroll_edges(&scroll).rounded(style::radius::R8),
+                    ),
             )
             .into_any_element()
     }
@@ -1133,8 +1135,14 @@ impl ChatView {
             .enumerate()
             .filter_map(|(i, a)| Some((i + 1, a.layout()?.to_owned())))
             .collect();
-        let note = layouts
-            .is_empty()
+        // Each marked-up image's callouts likewise.
+        let mut callouts: Vec<(usize, Vec<String>)> = (attachments.iter())
+            .filter(|a| a.is_image())
+            .enumerate()
+            .filter(|(_, a)| !a.callouts().is_empty())
+            .map(|(i, a)| (i + 1, a.callouts().to_vec()))
+            .collect();
+        let note = (layouts.is_empty() && callouts.is_empty())
             .then(|| chasm_model::browser_note::parse(text))
             .flatten();
         let text = match note {
@@ -1142,6 +1150,7 @@ impl ChatView {
                 layouts = (note.layouts.iter())
                     .map(|(image, layout)| (*image, (*layout).to_owned()))
                     .collect();
+                callouts = note.callouts;
                 note.comment
             }
             None => text,
@@ -1309,10 +1318,11 @@ impl ChatView {
         // Numbered as the agent got them, where the prompt has more images
         // than the one crop.
         let numbered = attachments.iter().filter(|a| a.is_image()).count() > 1
-            || layouts.iter().any(|(image, _)| *image != 1);
-        let last = layouts.len().saturating_sub(1);
-        let layout: Vec<AnyElement> = (layouts.iter().enumerate())
-            .map(|(i, (image, layout))| {
+            || (layouts.iter().map(|(image, _)| image))
+                .chain(callouts.iter().map(|(image, _)| image))
+                .any(|image| *image != 1);
+        let mut layout: Vec<AnyElement> = (layouts.iter())
+            .map(|(image, layout)| {
                 let body = self.select_body(ix, 1);
                 let select = Select {
                     state: body.state,
@@ -1322,12 +1332,21 @@ impl ChatView {
                     color: body.color,
                     registry: None,
                 };
-                if i < last {
-                    paragraph += super::browser_note::paragraphs(layout);
-                }
+                paragraph += super::browser_note::paragraphs(layout);
                 self.layout_line(key, *image, numbered, layout, select, cx)
             })
             .collect();
+        for (image, list) in &callouts {
+            let body = self.select_body(ix, 1);
+            let select = Select {
+                state: body.state,
+                key: (body.body, paragraph),
+                color: body.color,
+                registry: None,
+            };
+            paragraph += list.len();
+            layout.push(self.callouts_line(key, *image, numbered, list, select, cx));
+        }
         let prompt_group = group_name("prompt", key);
         div()
             .group(prompt_group.clone())
@@ -1633,19 +1652,19 @@ impl ChatView {
             });
         let me = cx.weak_entity();
         let target = m.path.clone();
-        let open: chasm_ui::inline_text::OpenLink = Box::new(move |window, cx| match &in_worktree {
-            Some((worktree, rel)) => {
-                let open = super::OpenFile {
-                    worktree: worktree.clone(),
-                    path: rel.clone(),
-                    line: None,
-                };
-                me.update(cx, |_, cx| cx.emit(open)).ok();
-            }
-            None => {
-                window.dispatch_action(Box::new(file_mention::OpenMentioned(target.clone())), cx)
-            }
-        });
+        let open: chasm_ui::inline_text::OpenLink =
+            Box::new(move |window, cx| match &in_worktree {
+                Some((worktree, rel)) => {
+                    let open = super::OpenFile {
+                        worktree: worktree.clone(),
+                        path: rel.clone(),
+                        line: None,
+                    };
+                    me.update(cx, |_, cx| cx.emit(open)).ok();
+                }
+                None => window
+                    .dispatch_action(Box::new(file_mention::OpenMentioned(target.clone())), cx),
+            });
         Some(file_mention::segments(&m.look(kind), self.zoom, open))
     }
 
@@ -2895,7 +2914,10 @@ pub(crate) fn selectable_tool_summary(
 /// The text of a prompt from `source` its bubble draws: a heartbeat's
 /// own words, an agent's without the header that names it, as the
 /// bubble's label does.
-pub(super) fn bubble_text<'a>(text: &'a str, source: Option<&chasm_model::PromptSource>) -> &'a str {
+pub(super) fn bubble_text<'a>(
+    text: &'a str,
+    source: Option<&chasm_model::PromptSource>,
+) -> &'a str {
     match source {
         Some(chasm_model::PromptSource::Chasm {
             reason: chasm_model::ChasmSource::Heartbeat { .. },
@@ -4129,6 +4151,8 @@ pub(super) enum Well {
     Thought,
     /// The layout sent with a browser note's crop, by the image's number.
     Layout(usize),
+    /// The callouts drawn on a marked-up image, by the image's number.
+    Callouts(usize),
 }
 
 /// "Read 2 files, searched once and ran 3 commands", for a session of
@@ -4148,8 +4172,8 @@ pub(super) fn run_sentence(
         .collect();
     // A Codex subagent, or one its call only launched, goes on past the
     // call that started it.
-    let started =
-        harness == chasm_model::Harness::Codex || members.iter().any(|m| m.item.subagent_launched());
+    let started = harness == chasm_model::Harness::Codex
+        || members.iter().any(|m| m.item.subagent_launched());
     let calls = members.iter().filter_map(|m| {
         let ItemBody::ToolCall {
             tool,
@@ -4534,7 +4558,9 @@ impl ChatView {
                     .flex_col()
                     .gap(style::space::S10)
                     .children(details)
-                    .child(chasm_ui::scroll_edges::scroll_edges(&scroll).rounded(style::radius::R8)),
+                    .child(
+                        chasm_ui::scroll_edges::scroll_edges(&scroll).rounded(style::radius::R8),
+                    ),
             )
             .into_any_element()
     }
@@ -4934,11 +4960,13 @@ fn command_chip(typed: &str, skill: bool, zoom: f32) -> Segment {
 }
 
 /// A part of a row that opens below it on its own: a browser note's
-/// layout.
+/// layout, or a marked-up image's callouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Disclosure {
     /// The layout sent with a browser note's crop, by the image's number.
     Layout(usize),
+    /// The callouts drawn on a marked-up image, by the image's number.
+    Callouts(usize),
 }
 
 impl Disclosure {
@@ -4946,6 +4974,7 @@ impl Disclosure {
     pub(super) fn well(self) -> Well {
         match self {
             Self::Layout(image) => Well::Layout(image),
+            Self::Callouts(image) => Well::Callouts(image),
         }
     }
 }

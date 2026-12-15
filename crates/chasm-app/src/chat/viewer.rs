@@ -70,7 +70,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("0", FitImage, Some(CONTEXT)),
         KeyBinding::new(chasm_editor::secondary!("0"), FitImage, Some(CONTEXT)),
         KeyBinding::new("1", ActualImageSize, Some(CONTEXT)),
-        KeyBinding::new(chasm_editor::secondary!("1"), ActualImageSize, Some(CONTEXT)),
+        KeyBinding::new(
+            chasm_editor::secondary!("1"),
+            ActualImageSize,
+            Some(CONTEXT),
+        ),
         KeyBinding::new("left", PreviousImage, Some(CONTEXT)),
         KeyBinding::new("right", NextImage, Some(CONTEXT)),
         KeyBinding::new("up", PanImageUp, Some(CONTEXT)),
@@ -313,8 +317,8 @@ fn deliver(read: Task<Option<Arc<RenderImage>>>, cx: &mut Context<ChatView>) -> 
 
 /// The room a fitted image leaves at the window's sides, and above and
 /// below it for the controls.
-const MARGIN_X: gpui::Rems = style::r(24.);
-const MARGIN_Y: gpui::Rems = style::r(56.);
+pub(super) const MARGIN_X: gpui::Rems = style::r(24.);
+pub(super) const MARGIN_Y: gpui::Rems = style::r(56.);
 
 impl ChatView {
     pub(crate) fn viewer_open(&self) -> bool {
@@ -1443,6 +1447,7 @@ mod tests {
             bytes: 1,
             name: Some("shot.png".into()),
             layout: None,
+            callouts: None,
         };
         chat.update_in(cx, |c, window, cx| c.open_image(image, window, cx));
         cx.run_until_parked();

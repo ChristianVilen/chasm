@@ -300,6 +300,7 @@ pub fn poster_image(poster: &Poster) -> Attachment {
         bytes: 0,
         name: None,
         layout: None,
+        callouts: None,
     }
 }
 

@@ -39,6 +39,7 @@ mod interaction;
 mod latch;
 pub mod launch;
 mod markdown;
+pub(crate) mod markup;
 mod mcp;
 mod mentions;
 mod meta;
@@ -313,10 +314,10 @@ pub struct ChatView {
     /// The selection and the scroll of the composer's open pasted text.
     draft_pasted_selection: Entity<TextSelection>,
     draft_pasted_scroll: ScrollHandle,
-    /// The chips taken from the draft by Edit as text or by a key, by the
-    /// mark of that step in the composer's undo history, each with its
-    /// index: undoing the step brings the chip back. Marks count up from 0.
-    converted: HashMap<u64, (chasm_model::Attachment, usize)>,
+    /// The chips the draft lost or had replaced by a step of the
+    /// composer's undo history, by that step's mark: undoing the step
+    /// brings the chip back. Marks count up from 0.
+    converted: HashMap<u64, composer::Converted>,
     /// The index of the composer's chip Backspace at the start of the
     /// text selected, which the next Backspace removes.
     picked_chip: Option<usize>,
@@ -334,6 +335,8 @@ pub struct ChatView {
     find: Option<find::Find>,
     /// The sent or replied image shown at full size, while one is.
     viewer: Option<viewer::Viewer>,
+    /// The draft image being marked up, and the marks of those that were.
+    marking: markup::State,
     /// The tool call's output shown in a view of its own, while one is.
     output_view: Option<output_view::OutputView>,
     /// The minimap's prompts, and its preview or list of them.
@@ -525,6 +528,7 @@ impl ChatView {
         // open full-resolution lightbox bitmap from the GPU atlas.
         cx.on_release(|this, cx| {
             this.release_viewer(cx);
+            this.release_markup(cx);
             if this.mode == Mode::Active {
                 let session = this.session;
                 this.actions.update(cx, |a, cx| a.flush(session, cx));
@@ -724,6 +728,7 @@ impl ChatView {
             selection,
             find: None,
             viewer: None,
+            marking: markup::State::default(),
             output_view: None,
             minimap: minimap::Minimap::default(),
             follow: follow::Follow::default(),
@@ -860,13 +865,14 @@ impl ChatView {
     }
 
     /// The transcript, an inline answer, its find bar, its image viewer or
-    /// its output view has focus.
+    /// its output view has focus, or the markup is open, which takes it.
     pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
         self.selection.focus_handle(cx).contains_focused(window, cx)
             || self.agent_pane_focused(window, cx)
             || self.find_focused(window, cx)
             || self.viewer_focused(window)
             || self.output_focused(window, cx)
+            || self.marking.open.is_some()
     }
 
     pub fn mode(&self) -> Mode {
@@ -1653,6 +1659,9 @@ impl ChatView {
             rows::Well::Layout(image) => self
                 .disclosed
                 .contains(&(k.clone(), rows::Disclosure::Layout(*image))),
+            rows::Well::Callouts(image) => self
+                .disclosed
+                .contains(&(k.clone(), rows::Disclosure::Callouts(*image))),
             _ => open.contains(k),
         });
         // Outputs go with their calls, drawn on their own rows or as a run's
@@ -2025,6 +2034,8 @@ impl Render for ChatView {
         #[cfg(test)]
         tests::RENDERS.with_borrow_mut(|r| *r.entry(cx.entity_id()).or_default() += 1);
         self.room = chasm_ui::menu::room(window);
+        // A toast's Undo asked for the markup back without a window.
+        self.reopen_discarded(window, cx);
         // A mentioned path found to exist or not since its chip was made.
         if self.completing.kinds_epoch != file_mention::kinds_epoch(cx) {
             self.paint_mentions(cx);
@@ -2179,6 +2190,7 @@ impl Render for ChatView {
                 )
                 .children(self.render_find(window, cx))
                 .children(self.render_viewer(window, cx))
+                .children(self.render_markup())
                 .children(output_view),
         };
         // It fills the place its host gives it as a cached view.
@@ -2339,6 +2351,7 @@ pub(crate) mod tests {
             composer::init(cx);
             find::init(cx);
             viewer::init(cx);
+            markup::init(cx);
             output_view::init(cx);
             rewind::init(cx);
             minimap::init(cx);
@@ -2570,6 +2583,7 @@ pub(crate) mod tests {
             composer::init(cx);
             find::init(cx);
             viewer::init(cx);
+            markup::init(cx);
             output_view::init(cx);
             rewind::init(cx);
             minimap::init(cx);
@@ -3350,7 +3364,10 @@ pub(crate) mod tests {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         chats[0].update(cx, |chat, cx| {
-            chat.facts = Some(facts(chasm_model::Harness::Codex, cwd.display().to_string()));
+            chat.facts = Some(facts(
+                chasm_model::Harness::Codex,
+                cwd.display().to_string(),
+            ));
             chat.style_links(false, cx);
             // Record the local target without revealing a file.
             let revealed = revealed.clone();
@@ -4195,6 +4212,7 @@ pub(crate) mod tests {
             bytes: 1,
             name: Some("shot.png".into()),
             layout: None,
+            callouts: None,
         };
         chat.update_in(cx, |c, window, cx| c.open_image(image, window, cx));
         cx.run_until_parked();
@@ -4513,7 +4531,9 @@ pub(crate) mod tests {
     }
 
     /// An attachment store in a temporary home, for pasted texts.
-    fn store(cx: &mut VisualTestContext) -> (tempfile::TempDir, chasm_core::channel::ChannelPaths) {
+    pub(super) fn store(
+        cx: &mut VisualTestContext,
+    ) -> (tempfile::TempDir, chasm_core::channel::ChannelPaths) {
         let home = tempfile::tempdir().unwrap();
         let channel = chasm_core::channel::Channel::parse("dev-attach").unwrap();
         let paths = chasm_core::channel::ChannelPaths::new(channel, home.path(), 501);
@@ -4521,7 +4541,10 @@ pub(crate) mod tests {
         (home, paths)
     }
 
-    fn chips(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<chasm_model::Attachment> {
+    pub(super) fn chips(
+        chat: &Entity<ChatView>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<chasm_model::Attachment> {
         chat.read_with(cx, |chat, cx| chat.draft_attachments(cx))
     }
 
@@ -5873,7 +5896,10 @@ pub(crate) mod tests {
         assert_eq!(text(&chat, cx), "see @src/ @nop");
     }
 
-    fn editor_chips(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<chasm_editor::Chip> {
+    fn editor_chips(
+        chat: &Entity<ChatView>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<chasm_editor::Chip> {
         chat.read_with(cx, |chat, cx| chat.editor.read(cx).chips().to_vec())
     }
 
