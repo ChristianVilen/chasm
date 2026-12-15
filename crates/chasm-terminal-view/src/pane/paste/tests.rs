@@ -1,13 +1,12 @@
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc;
-use std::time::Duration;
 
-use chasm_client::terminal::{Target, Viewer};
+use chasm_client::terminal::Target;
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_model::RunSeq;
-use chasm_shim_protocol::{Event, Features, PROTOCOL, Request, ShimKind, read_msg, write_msg};
+use chasm_shim_protocol::{Request, read_msg};
 use gpui::{AppContext, Entity, FileDropEvent, IntoElement, Render, div, point, prelude::*, px};
 
+use super::super::tests::attach;
 use super::*;
 
 fn bitmap() -> Vec<u8> {
@@ -92,46 +91,6 @@ impl Render for Split {
                 .map(|pane| div().w_1_2().h_full().child(pane.clone())),
         )
     }
-}
-
-// Observe the real viewer's input stream, including any unexpected Enter.
-fn attach(target: Target) -> (Viewer, UnixStream) {
-    let (mut socket, peer) = UnixStream::pair().unwrap();
-    let timeout = Duration::from_secs(3);
-    socket.set_read_timeout(Some(timeout)).unwrap();
-    let mut peer = Some(peer);
-    let (wake, ready) = mpsc::channel();
-    let viewer = Viewer::attach(
-        target,
-        move |_: &Target| peer.take().ok_or(std::io::ErrorKind::NotConnected.into()),
-        move || {
-            let _ = wake.send(());
-        },
-    );
-    let Some(Request::Hello {
-        session_id, run_id, ..
-    }) = read_msg(&mut socket).unwrap()
-    else {
-        panic!()
-    };
-    write_msg(
-        &mut socket,
-        &Event::HelloAck {
-            protocol: PROTOCOL,
-            kind: ShimKind::Pty,
-            build_id: "test".into(),
-            child_pid: 1,
-            pgid: 1,
-            out_start: 0,
-            out_end: 0,
-            session_id,
-            run_id,
-            features: Features::ALL,
-        },
-    )
-    .unwrap();
-    ready.recv_timeout(timeout).unwrap();
-    (viewer, socket)
 }
 
 fn next_input(socket: &mut UnixStream) -> InputEvent {

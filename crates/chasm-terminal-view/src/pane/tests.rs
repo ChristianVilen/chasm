@@ -1,7 +1,12 @@
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
+
+use chasm_client::terminal::Target;
+use chasm_config::{ThemeId, ThemeSetting};
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_shim::frames::{ClientFrames, Snapshot};
 use chasm_shim::vt::Core;
-use chasm_shim_protocol::Features;
+use chasm_shim_protocol::{Event, Features, PROTOCOL, Request, ShimKind, read_msg, write_msg};
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::*;
@@ -130,4 +135,287 @@ fn terminal_pane_reads_existing_terminal_settings_on_open(cx: &mut TestAppContex
     let (pane, cx) = connecting(cx);
     assert!(pane.read_with(cx, |pane, cx| pane.blinks(cx)));
     assert!(pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
+}
+
+pub(super) fn attach(target: Target) -> (Viewer, UnixStream) {
+    let (mut socket, peer) = UnixStream::pair().unwrap();
+    let timeout = Duration::from_secs(3);
+    socket.set_read_timeout(Some(timeout)).unwrap();
+    let mut peer = Some(peer);
+    let (wake, ready) = mpsc::channel();
+    let viewer = Viewer::attach(
+        target,
+        move |_: &Target| peer.take().ok_or(std::io::ErrorKind::NotConnected.into()),
+        move || {
+            let _ = wake.send(());
+        },
+    );
+    let Some(Request::Hello {
+        session_id, run_id, ..
+    }) = read_msg(&mut socket).unwrap()
+    else {
+        panic!("expected Hello");
+    };
+    write_msg(
+        &mut socket,
+        &Event::HelloAck {
+            protocol: PROTOCOL,
+            kind: ShimKind::Pty,
+            build_id: "test".into(),
+            child_pid: 1,
+            pgid: 1,
+            out_start: 0,
+            out_end: 0,
+            session_id,
+            run_id,
+            features: Features::ALL,
+        },
+    )
+    .unwrap();
+    ready.recv_timeout(timeout).unwrap();
+    (viewer, socket)
+}
+
+fn next_theme_or_paste(socket: &mut UnixStream) -> InputEvent {
+    loop {
+        match read_msg(socket).unwrap().unwrap() {
+            Request::Input(event @ (InputEvent::Theme { .. } | InputEvent::Paste(_))) => {
+                return event;
+            }
+            Request::Input(InputEvent::Focus(_))
+            | Request::Frames { .. }
+            | Request::Resize { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+fn theme_event(theme: &TerminalTheme) -> InputEvent {
+    InputEvent::Theme {
+        fg: theme.foreground,
+        bg: theme.background,
+        cursor: theme.cursor,
+        ansi: Some(theme.ansi),
+    }
+}
+
+fn feed_screen_with_find_hit(pane: &Entity<TerminalPane>, cx: &mut VisualTestContext) {
+    let mut core = Core::new(16, 2);
+    core.feed(b"hello world", &mut Vec::new());
+    let frame = ClientFrames::new(Features::EMPTY)
+        .frame(&Snapshot::of(&mut core), || 1)
+        .unwrap();
+    let history_gen = frame.history_gen.expect("full frame carries history_gen");
+    let view = pane.read_with(cx, |pane, _| pane.view.clone());
+    view.update(cx, |view, cx| {
+        view.apply_frame(&frame, cx).unwrap();
+        view.set_hits(
+            Some(crate::view::Hits {
+                history_gen,
+                matches: vec![
+                    chasm_client::terminal::FindMatch {
+                        start_line: 0,
+                        start_col: 0,
+                        end_line: 0,
+                        end_col: 5,
+                    },
+                    chasm_client::terminal::FindMatch {
+                        start_line: 0,
+                        start_col: 6,
+                        end_line: 0,
+                        end_col: 11,
+                    },
+                ],
+                active: Some(0),
+            }),
+            cx,
+        );
+        assert_eq!(
+            view.found_cells(2),
+            vec![(0, 0..5, true), (0, 6..11, false)]
+        );
+    });
+}
+
+#[gpui::test]
+fn terminal_pane_syncs_theme_live_without_resending_on_zoom_or_font(cx: &mut TestAppContext) {
+    cx.update(chasm_ui::theme::init);
+    cx.update(crate::bind_keys);
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ChannelPaths::new(Channel::parse("test-theme").unwrap(), tmp.path(), u32::MAX);
+    let id = format!("{:026}", 1).parse().unwrap();
+    let run = RunSeq(1);
+    let (viewer, mut socket) = attach(Target::new(&paths, id, run));
+    let mut viewer = Some(viewer);
+
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        TerminalPane::with_viewer(
+            paths.clone(),
+            id,
+            run,
+            viewer.take().unwrap(),
+            gpui::Task::ready(()),
+            window,
+            cx,
+        )
+    });
+    pane.update(cx, TerminalPane::pump);
+    feed_screen_with_find_hit(&pane, cx);
+    cx.run_until_parked();
+
+    let default_theme = TerminalTheme::from_scheme(&chasm_ui::scheme::DEFAULT);
+    assert_eq!(
+        pane.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
+        default_theme
+    );
+    assert_eq!(
+        next_theme_or_paste(&mut socket),
+        theme_event(&default_theme)
+    );
+
+    // Explicit no-op set_theme with the identical theme must not re-send InputEvent::Theme.
+    pane.update(cx, |pane, cx| pane.set_theme(default_theme.clone(), cx));
+    pane.update(cx, |pane, cx| {
+        pane.paste_text("after-same-theme".into(), cx)
+    });
+    assert_eq!(
+        next_theme_or_paste(&mut socket),
+        InputEvent::Paste("after-same-theme".into())
+    );
+
+    // Zoom, terminal offset, and terminal font changes must NOT re-send InputEvent::Theme.
+    cx.update(|_, cx| {
+        chasm_ui::theme::set_zoom(1.25, cx);
+        chasm_ui::theme::set_terminal_offset(2., cx);
+        chasm_ui::theme::set_terminal_font(
+            chasm_config::TerminalFont {
+                size: 15.,
+                ..chasm_config::TerminalFont::default()
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    pane.update(cx, |pane, cx| pane.paste_text("after-zoom".into(), cx));
+    assert_eq!(
+        next_theme_or_paste(&mut socket),
+        InputEvent::Paste("after-zoom".into())
+    );
+    assert_eq!(
+        pane.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
+        default_theme
+    );
+
+    // Switching the active theme updates TerminalView and pushes InputEvent::Theme.
+    cx.update(|_, cx| {
+        chasm_ui::theme::set_theme_config(
+            ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+            ThemeId::CatppuccinLatte,
+            ThemeId::Default,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    let latte_theme = TerminalTheme::from_scheme(&chasm_ui::scheme::LATTE);
+    assert_eq!(
+        pane.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
+        latte_theme
+    );
+    assert_eq!(next_theme_or_paste(&mut socket), theme_event(&latte_theme));
+
+    // Repeating the same theme config is a no-op (no extra InputEvent::Theme).
+    cx.update(|_, cx| {
+        chasm_ui::theme::set_theme_config(
+            ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+            ThemeId::CatppuccinLatte,
+            ThemeId::Default,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    pane.update(cx, |pane, cx| pane.paste_text("after-noop".into(), cx));
+    assert_eq!(
+        next_theme_or_paste(&mut socket),
+        InputEvent::Paste("after-noop".into())
+    );
+
+    // Switching to another dark flavour updates again.
+    cx.update(|_, cx| {
+        chasm_ui::theme::set_theme_config(
+            ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
+            ThemeId::CatppuccinLatte,
+            ThemeId::Default,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let mocha_theme = TerminalTheme::from_scheme(&chasm_ui::scheme::MOCHA);
+    assert_eq!(
+        pane.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
+        mocha_theme
+    );
+    assert_eq!(next_theme_or_paste(&mut socket), theme_event(&mocha_theme));
+}
+
+#[gpui::test]
+fn terminal_pane_opens_with_preconfigured_theme_and_without_theme_global(cx: &mut TestAppContext) {
+    // Without Theme global initialized, TerminalPane opens and paints cleanly using DEFAULT.
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ChannelPaths::new(
+        Channel::parse("test-no-theme").unwrap(),
+        tmp.path(),
+        u32::MAX,
+    );
+    let id = format!("{:026}", 2).parse().unwrap();
+    let (pane, cx) = cx
+        .add_window_view(|window, cx| TerminalPane::open(paths.clone(), id, RunSeq(1), window, cx));
+    feed_screen_with_find_hit(&pane, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
+        TerminalTheme::from_scheme(&chasm_ui::scheme::DEFAULT)
+    );
+
+    // Initializing Theme and switching to Latte updates the already-open pane too.
+    cx.update(|_, cx| {
+        chasm_ui::theme::init(cx);
+        chasm_ui::theme::set_theme_config(
+            ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+            ThemeId::CatppuccinLatte,
+            ThemeId::Default,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
+        TerminalTheme::from_scheme(&chasm_ui::scheme::LATTE)
+    );
+
+    // A pane opened while Latte is already active starts with Latte immediately.
+    let id2 = format!("{:026}", 3).parse().unwrap();
+    let (viewer, mut socket) = attach(Target::new(&paths, id2, RunSeq(1)));
+    let mut viewer = Some(viewer);
+    let pane2 = cx.update(|window, cx| {
+        cx.new(|cx| {
+            TerminalPane::with_viewer(
+                paths.clone(),
+                id2,
+                RunSeq(1),
+                viewer.take().unwrap(),
+                gpui::Task::ready(()),
+                window,
+                cx,
+            )
+        })
+    });
+    pane2.update(cx, TerminalPane::pump);
+    cx.run_until_parked();
+    let latte = TerminalTheme::from_scheme(&chasm_ui::scheme::LATTE);
+    assert_eq!(
+        pane2.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
+        latte
+    );
+    assert_eq!(next_theme_or_paste(&mut socket), theme_event(&latte));
 }

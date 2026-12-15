@@ -153,6 +153,9 @@ pub struct TerminalPane {
     /// "Connecting…" isn't drawn.
     start_grace: Option<Task<()>>,
     _pump: Task<()>,
+    /// The `Theme` global's colour revision last applied to `view` and sent to
+    /// `viewer`, or `None` when `Theme` was absent.
+    last_color_revision: Option<u64>,
     /// Whether the host shows the pane.
     shown: bool,
     /// Hidden past [`PARK_AFTER`]: frames are stopped until the pane is
@@ -186,15 +189,28 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let last_color_revision = cx
+            .try_global::<chasm_ui::theme::Theme>()
+            .map(|t| t.color_revision);
+        let initial_theme = TerminalTheme::from_scheme(chasm_ui::theme::scheme(cx));
         let view = cx.new(|cx| {
             let mut view = TerminalView::empty(cx);
             view.set_font(TerminalFont::from_theme(cx), cx);
+            view.set_theme(initial_theme, cx);
             view
         });
-        // The config's font and the terminal size are the theme's.
+        // The config's font, terminal size, and active colour scheme are the theme's.
         cx.observe_global::<chasm_ui::theme::Theme>(|pane: &mut Self, cx| {
             let font = TerminalFont::from_theme(cx);
             pane.view.update(cx, |view, cx| view.set_font(font, cx));
+            let color_revision = cx
+                .try_global::<chasm_ui::theme::Theme>()
+                .map(|t| t.color_revision);
+            if color_revision != pane.last_color_revision {
+                pane.last_color_revision = color_revision;
+                let theme = TerminalTheme::from_scheme(chasm_ui::theme::scheme(cx));
+                pane.set_theme(theme, cx);
+            }
         })
         .detach();
         // Host terminal settings (cursor blink, padding colour, Option-as-Meta,
@@ -262,6 +278,7 @@ impl TerminalPane {
             _notice_timer: None,
             start_grace: Some(start_grace),
             _pump: pump,
+            last_color_revision,
             shown: true,
             parked: false,
             _park: None,
@@ -299,6 +316,9 @@ impl TerminalPane {
     }
 
     pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {
+        if self.view.read(cx).theme() == &theme {
+            return;
+        }
         self.view.update(cx, |view, cx| view.set_theme(theme, cx));
         self.send_theme(cx);
     }

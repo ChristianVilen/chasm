@@ -12,10 +12,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use compact_str::CompactString;
 #[cfg(test)]
 use chasm_shim_protocol::Screen;
 use chasm_shim_protocol::{Cell, Rgb, Row, RowShift, Width};
+use compact_str::CompactString;
 use gpui::Hsla;
 
 use crate::theme::{DIM, TerminalTheme, hsla, mix};
@@ -710,5 +710,43 @@ mod tests {
         let bgs: Vec<_> = row.backgrounds.iter().map(|s| s.color).collect();
         assert_eq!(bgs, [hsla(theme.foreground), hsla(theme.ansi[2])]);
         assert!(row.underlines.is_empty());
+    }
+
+    #[test]
+    fn theme_change_invalidates_prepared_rows_and_updates_dim_named_colors() {
+        let mut dim = cell("d");
+        dim.fg = Color::Named(chasm_shim_protocol::NamedColor::DimForeground);
+        let screen = Screen::from_full(&frame(
+            1,
+            true,
+            vec![(
+                0,
+                Row {
+                    wrapped: false,
+                    cells: vec![dim],
+                },
+            )],
+        ))
+        .unwrap();
+        let mut grid = Grid::default();
+        let default = TerminalTheme::from_scheme(&chasm_ui::scheme::DEFAULT);
+        let stats = grid.sync(&screen, 0, &default, |key| key.clone());
+        assert_eq!(stats.rows_prepared, screen.rows.len());
+        let default_color = grid.rows()[0].glyphs[0].color;
+
+        // Same theme is a cache hit.
+        let stats = grid.sync(&screen, 0, &default, |key| key.clone());
+        assert_eq!(stats.rows_prepared, 0);
+
+        // Switching to Catppuccin Latte invalidates and re-resolves DimForeground.
+        let latte = TerminalTheme::from_scheme(&chasm_ui::scheme::LATTE);
+        let stats = grid.sync(&screen, 0, &latte, |key| key.clone());
+        assert_eq!(stats.rows_prepared, screen.rows.len());
+        let latte_color = grid.rows()[0].glyphs[0].color;
+        assert_ne!(latte_color, default_color);
+        assert_eq!(
+            latte_color,
+            hsla(mix(latte.background, latte.foreground, DIM))
+        );
     }
 }

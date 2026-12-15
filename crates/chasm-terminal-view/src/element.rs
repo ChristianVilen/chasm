@@ -177,7 +177,7 @@ impl Element for TerminalElement {
         let (selected, linked) = view.decorations(rows);
         let found = view.found_cells(rows);
         let selection = hsla(theme.selection);
-        let palette = chasm_ui::theme::Palette::dark();
+        let found_colors = (!found.is_empty()).then(|| find_highlight_colors(cx));
         let mode = crate::TerminalSettings::get(cx).padding_color;
         let prepared_rows = view.grid.rows();
         let padding = padding::fill(mode, &prepared_rows[..rows.min(prepared_rows.len())], cols);
@@ -191,14 +191,16 @@ impl Element for TerminalElement {
                     window.paint_quad(fill(g.cells_bounds(span.col, r, span.cols), span.color));
                 }
             }
-            for (r, cells, active) in &found {
-                let b = g.cells_bounds(cells.start, *r, cells.len());
-                let tint = if *active {
-                    palette.found_current
-                } else {
-                    palette.found
-                };
-                window.paint_quad(fill(b, tint));
+            if let Some((found_tint, found_current_tint)) = found_colors {
+                for (r, cells, active) in &found {
+                    let b = g.cells_bounds(cells.start, *r, cells.len());
+                    let tint = if *active {
+                        found_current_tint
+                    } else {
+                        found_tint
+                    };
+                    window.paint_quad(fill(b, tint));
+                }
             }
             for (r, cells) in &selected {
                 let b = g.cells_bounds(cells.start, *r, cells.len());
@@ -324,6 +326,17 @@ impl Element for TerminalElement {
             ),
         );
     }
+}
+
+/// Search-match highlight tints (`(found, found_current)`) from the active
+/// `Theme` global, falling back to the thread-local scheme when `Theme` hasn't
+/// been initialised.
+fn find_highlight_colors(cx: &App) -> (Hsla, Hsla) {
+    let palette = cx
+        .try_global::<chasm_ui::theme::Theme>()
+        .map(|t| t.palette)
+        .unwrap_or_else(chasm_ui::theme::Palette::current);
+    (palette.found, palette.found_current)
 }
 
 /// A cursor to paint.
@@ -505,5 +518,56 @@ fn paint_underline(
                 x += period;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_config::{ThemeId, ThemeSetting};
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn find_highlight_colors_follow_active_theme_and_fall_back_without_global(
+        cx: &mut TestAppContext,
+    ) {
+        // Without Theme global, falls back to the active thread-local scheme without panicking.
+        cx.update(|cx| {
+            let default = chasm_ui::theme::Palette::from_scheme(&chasm_ui::scheme::DEFAULT);
+            assert_eq!(
+                find_highlight_colors(cx),
+                (default.found, default.found_current)
+            );
+        });
+
+        // With Theme global, tracks live scheme transitions.
+        cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            let default = chasm_ui::theme::palette(cx);
+            assert_eq!(
+                find_highlight_colors(cx),
+                (default.found, default.found_current)
+            );
+
+            chasm_ui::theme::set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+            let latte = chasm_ui::theme::palette(cx);
+            assert_eq!(
+                find_highlight_colors(cx),
+                (latte.found, latte.found_current)
+            );
+            assert_ne!(
+                find_highlight_colors(cx),
+                (
+                    Hsla::from(chasm_ui::scheme::DEFAULT.highlights.found),
+                    Hsla::from(chasm_ui::scheme::DEFAULT.highlights.found_current),
+                )
+            );
+        });
     }
 }

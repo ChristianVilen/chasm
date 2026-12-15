@@ -528,8 +528,10 @@ impl TerminalView {
     }
 
     pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
+        if self.theme != theme {
+            self.theme = theme;
+            cx.notify();
+        }
     }
 
     pub fn font(&self) -> &TerminalFont {
