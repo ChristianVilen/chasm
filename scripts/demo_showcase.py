@@ -330,26 +330,57 @@ fn finds_files_with_non_utf8_names() {
 # --- fake gh -----------------------------------------------------------
 
 # Pull requests by repository and branch: number, title, state, draft,
-# checks, author, days since opened.
+# checks, author, days since opened, and the rest of what the hover card
+# shows: review decision, mergeability, hours since updated, checks as
+# (name, status, conclusion) and reviews as (login, state), a REQUESTED
+# state for a review asked for.
 PULLS = {
     "fernhill/lumen": {
-        "feature/passkey-login": (214, "Sign in with passkeys", "OPEN", False, "FAILURE", "mira", 2),
-        "fix/invoice-rounding": (219, "Round invoice totals to whole cents", "OPEN", True, "PENDING", "mira", 0),
-        "chore/upgrade-vite": (207, "Upgrade Vite to 7.2", "MERGED", False, "SUCCESS", "jun", 3),
+        "feature/passkey-login": (214, "Sign in with passkeys", "OPEN", False, "FAILURE", "mira", 2, {
+            "review": "REVIEW_REQUIRED", "mergeable": "MERGEABLE", "updated": 1,
+            "checks": [("e2e (webkit)", "COMPLETED", "FAILURE"), ("e2e (chromium)", "COMPLETED", "FAILURE"),
+                       ("typecheck", "COMPLETED", "FAILURE"), ("unit (node 22)", "COMPLETED", "TIMED_OUT"),
+                       ("deploy-preview", "IN_PROGRESS", None)]
+                      + [(f"lint / {n}", "COMPLETED", "SUCCESS") for n in ("eslint", "stylelint", "prettier")]
+                      + [("unit (node 20)", "COMPLETED", "SUCCESS"), ("build", "COMPLETED", "SUCCESS")],
+            "reviews": [("jun", "REQUESTED"), ("sol", "REQUESTED")]}),
+        "fix/invoice-rounding": (219, "Round invoice totals to whole cents", "OPEN", True, "SUCCESS", "mira", 0, {
+            "review": None, "mergeable": "MERGEABLE", "updated": 0,
+            "checks": [("build", "COMPLETED", "SUCCESS"), ("unit (node 22)", "COMPLETED", "SUCCESS"),
+                       ("typecheck", "COMPLETED", "SUCCESS")],
+            "reviews": []}),
+        "chore/upgrade-vite": (207, "Upgrade Vite to 7.2", "MERGED", False, "SUCCESS", "jun", 3, {
+            "review": "APPROVED", "mergeable": "UNKNOWN", "updated": 30,
+            "checks": [("build", "COMPLETED", "SUCCESS")], "reviews": [("mira", "APPROVED")]}),
     },
     "fernhill/ferrite": {
-        "feature/json-output": (88, "Add --json output", "OPEN", False, "SUCCESS", "sol", 4),
-        "fix/utf8-paths": (91, "Find files whose names aren't UTF-8", "OPEN", False, "PENDING", "mira", 1),
+        "feature/json-output": (88, "Add --json output", "OPEN", False, "SUCCESS", "sol", 4, {
+            "review": "APPROVED", "mergeable": "MERGEABLE", "updated": 5,
+            "checks": [(f"test ({os})", "COMPLETED", "SUCCESS") for os in ("ubuntu", "macos", "windows")]
+                      + [("clippy", "COMPLETED", "SUCCESS"), ("fmt", "COMPLETED", "SUCCESS"),
+                         ("msrv", "COMPLETED", "SKIPPED")],
+            "reviews": [("mira", "APPROVED"), ("jun", "APPROVED")]}),
+        "fix/utf8-paths": (91, "Find files whose names aren't UTF-8", "OPEN", False, "PENDING", "mira", 1, {
+            "review": "REVIEW_REQUIRED", "mergeable": "MERGEABLE", "updated": 0,
+            "checks": [("test (windows)", "IN_PROGRESS", None), ("test (macos)", "QUEUED", None),
+                       ("test (ubuntu)", "COMPLETED", "SUCCESS"), ("clippy", "COMPLETED", "SUCCESS"),
+                       ("fmt", "COMPLETED", "SUCCESS")],
+            "reviews": [("sol", "APPROVED")]}),
     },
     "fernhill/handbook": {
-        "docs/quickstart": (41, "Quickstart: create a project", "OPEN", False, "SUCCESS", "sol", 6),
+        "docs/quickstart": (41, "Quickstart: create a project, invite your team, connect the billing "
+                                "provider and publish the first release from the dashboard", "OPEN",
+                            False, "SUCCESS", "sol", 6, {
+            "review": "CHANGES_REQUESTED", "mergeable": "CONFLICTING", "updated": 26,
+            "checks": [("links", "COMPLETED", "SUCCESS"), ("spelling", "COMPLETED", "SUCCESS")],
+            "reviews": [("mira", "CHANGES_REQUESTED"), ("jun", "APPROVED")]}),
     },
 }
 
 GH = r'''#!/usr/bin/python3 -I
 # The demo's gh: answers chasmd's pull request queries from a fixed table,
 # and nothing else.
-import json, re, sys
+import json, re, sys, time
 PULLS = json.loads(%r)
 NOW = %d
 args = sys.argv[1:]
@@ -361,20 +392,33 @@ for i, a in enumerate(args):
         k, v = args[i + 1].split("=", 1)
         vars[k] = v
 query = vars.get("query", "")
-def node(repo, n, title, state, draft, checks, author, days):
-    return {"number": n, "url": f"https://github.com/{repo}/pull/{n}", "title": title,
-            "state": state, "isDraft": draft, "reviewDecision": None,
-            "createdAt": __import__("time").strftime("%%Y-%%m-%%dT%%H:%%M:%%SZ", __import__("time").gmtime(NOW // 1000 - days * 86400)),
-            "author": {"login": author},
-            "headRepository": {"nameWithOwner": repo}, "statusCheckRollup": {"state": checks}}
+def at(seconds_ago):
+    return time.strftime("%%Y-%%m-%%dT%%H:%%M:%%SZ", time.gmtime(NOW // 1000 - seconds_ago))
+def node(repo, branch, n, title, state, draft, checks, author, days, more):
+    url = f"https://github.com/{repo}/pull/{n}"
+    contexts = [{"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion,
+                 "detailsUrl": f"{url}/checks?check={i}"}
+                for i, (name, status, conclusion) in enumerate(more["checks"])]
+    done = [{"state": s, "author": {"login": who}} for who, s in more["reviews"] if s != "REQUESTED"]
+    asked = [{"requestedReviewer": {"login": who}} for who, s in more["reviews"] if s == "REQUESTED"]
+    return {"number": n, "url": url, "title": title,
+            "state": state, "isDraft": draft, "reviewDecision": more["review"],
+            "mergeable": more["mergeable"],
+            "createdAt": at(days * 86400), "updatedAt": at(more["updated"] * 3600 + 120),
+            "author": {"login": author}, "headRefName": branch, "baseRefName": "main",
+            "baseRepository": {"nameWithOwner": repo},
+            "headRepository": {"nameWithOwner": repo},
+            "statusCheckRollup": {"state": checks, "contexts": {"nodes": contexts}},
+            "latestOpinionatedReviews": {"nodes": done}, "reviewRequests": {"nodes": asked}}
 data = {}
 for m in re.finditer(r"(r\d+):repository\(owner:\$(o\d+),name:\$(n\d+)\)\{(.*?)\}(?=r\d+:|$)", query):
     alias, o, n, body = m.groups()
     repo = f"{vars.get(o, '')}/{vars.get(n, '')}".lower()
     branches = {}
     for b in re.findall(r"(b\d+):pullRequests", body):
-        pull = PULLS.get(repo, {}).get(vars.get(b, ""))
-        branches[b] = {"nodes": [node(repo, *pull)] if pull else []}
+        branch = vars.get(b, "")
+        pull = PULLS.get(repo, {}).get(branch)
+        branches[b] = {"nodes": [node(repo, branch, *pull)] if pull else []}
     data[alias] = branches
 print(json.dumps({"data": data}))
 '''

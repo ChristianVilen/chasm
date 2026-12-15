@@ -961,6 +961,7 @@ pub(crate) mod tests {
                 review: None,
                 head_sha: None,
                 base: None,
+                ..Default::default()
             });
         }
         let rows = [

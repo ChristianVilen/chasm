@@ -7,8 +7,8 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use chasm_protocol::{Harness, HistoryFilter, HistoryHit, HistoryScope, ProjectId};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 
 use crate::search;
 use crate::sidebar::SidebarModel;
@@ -260,6 +260,7 @@ mod tests {
                     review: None,
                     head_sha: None,
                     base: None,
+                    ..Default::default()
                 }),
             })
         };

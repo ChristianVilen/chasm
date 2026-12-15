@@ -613,6 +613,7 @@ mod tests {
                 name: "r".into(),
                 branch: "main".into(),
             }),
+            ..Default::default()
         }
     }
 

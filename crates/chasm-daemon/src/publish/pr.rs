@@ -32,7 +32,9 @@ use std::time::{Duration, Instant};
 
 use chasm_catalog::Tools;
 use chasm_catalog::github::{self, GhError, Lookup, Refs};
-use chasm_protocol::{Checks, PrState, ProjectId, PullRequest, Review};
+use chasm_protocol::{
+    CheckCounts, Checks, PrCheck, PrReviewer, PrState, ProjectId, PullRequest, Review,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::global::GlobalMsg;
@@ -211,7 +213,16 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         };
         let (first, cap) = intervals(pr.as_ref());
         let changed = e.known.as_ref() != Some(&pr);
-        e.interval = if changed || e.tried.is_none() {
+        // Its update time moves with every comment: that alone is news to
+        // show, not a reason to read sooner.
+        let timeless = |pr: &Option<PullRequest>| {
+            pr.clone().map(|pr| PullRequest {
+                updated_ms: None,
+                ..pr
+            })
+        };
+        let moved = changed && e.known.as_ref().map(timeless) != Some(timeless(&pr));
+        e.interval = if moved || e.tried.is_none() {
             first
         } else {
             (e.interval * 2).clamp(first, cap)
@@ -879,17 +890,45 @@ fn convert(pr: github::PullRequest) -> PullRequest {
             github::PrState::Closed => PrState::Closed,
         },
         checks: pr.checks.map(checks),
-        review: pr.review.map(|r| match r {
-            github::Review::Approved => Review::Approved,
-            github::Review::ChangesRequested => Review::ChangesRequested,
-            github::Review::Required => Review::Required,
-        }),
+        review: pr.review.map(review),
         head_sha: Some(pr.head_sha).filter(|s| !s.is_empty()),
         base: pr.base.map(|(repo, branch)| chasm_protocol::PrBase {
             owner: repo.owner,
             name: repo.name,
             branch,
         }),
+        title: Some(pr.title).filter(|t| !t.is_empty()),
+        head_branch: Some(pr.head_branch).filter(|b| !b.is_empty()),
+        updated_ms: pr.updated_ms,
+        mergeable: pr.mergeable,
+        check_counts: pr
+            .check_counts
+            .map(|[passing, failing, pending]| CheckCounts {
+                passing,
+                failing,
+                pending,
+            }),
+        check_runs: (pr.check_runs.into_iter())
+            .map(|c| PrCheck {
+                name: c.name,
+                state: checks(c.state),
+                url: c.url,
+            })
+            .collect(),
+        reviewers: (pr.reviewers.into_iter())
+            .map(|(name, r)| PrReviewer {
+                name,
+                review: review(r),
+            })
+            .collect(),
+    }
+}
+
+fn review(r: github::Review) -> Review {
+    match r {
+        github::Review::Approved => Review::Approved,
+        github::Review::ChangesRequested => Review::ChangesRequested,
+        github::Review::Required => Review::Required,
     }
 }
 
@@ -1005,6 +1044,7 @@ mod tests {
             review: None,
             head_sha: None,
             base: None,
+            ..Default::default()
         }
     }
 
@@ -1072,6 +1112,13 @@ mod tests {
             assert!(!s.answered(&"k", Some(open.clone()), t));
         }
         assert_eq!(gaps, vec![S(120), S(240), S(480), S(900), S(900)]);
+        // A new update time is news, but keeps the interval.
+        let commented = PullRequest {
+            updated_ms: Some(1),
+            ..open
+        };
+        assert!(s.answered(&"k", Some(commented), t));
+        assert_eq!(s.next().unwrap() - t, S(900));
         // Checks start: read every 30 seconds while they run.
         let pending = pr(PrState::Open, Some(Checks::Pending));
         assert!(s.answered(&"k", Some(pending.clone()), t));

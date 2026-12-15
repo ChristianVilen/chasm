@@ -29,11 +29,18 @@ use serde::Deserialize;
 use crate::Tools;
 use crate::proc::Run;
 
-/// gh's answer for a batch is a few hundred bytes per branch.
-const STDOUT_CAP: usize = 4 * 1024 * 1024;
+/// gh's answer for a batch is a few kilobytes per branch, its checks'
+/// names and links most of it.
+const STDOUT_CAP: usize = 16 * 1024 * 1024;
 /// Pull requests read per branch and repository; a branch name reused
 /// across forks may have several.
 const PER_BRANCH: usize = 10;
+/// Checks read per pull request; counts and names are of these.
+const CHECKS_READ: usize = 50;
+/// Failing and running checks kept by name per pull request.
+const CHECKS_KEPT: usize = 8;
+/// Reviews and review requests read per pull request.
+const REVIEWERS_READ: usize = 10;
 /// gh's exit status when it has no credentials.
 const GH_NO_AUTH: i32 = 4;
 
@@ -564,6 +571,30 @@ pub struct PullRequest {
     pub head_sha: String,
     /// The repository and branch it merges into, if GitHub said.
     pub base: Option<(Repo, String)>,
+    /// Empty if GitHub didn't say.
+    pub title: String,
+    /// The branch it merges from; empty if GitHub didn't say.
+    pub head_branch: String,
+    /// When it last changed, in Unix milliseconds, if GitHub said.
+    pub updated_ms: Option<i64>,
+    /// Whether it merges without conflicts, once GitHub knows.
+    pub mergeable: Option<bool>,
+    /// How many of the checks read pass, fail and run, in that order;
+    /// `None` when it has no checks.
+    pub check_counts: Option<[u32; 3]>,
+    /// Failing checks, then running ones, at most [`CHECKS_KEPT`].
+    pub check_runs: Vec<CheckRun>,
+    /// Who approved or asked for changes, then whose review is requested.
+    pub reviewers: Vec<(String, Review)>,
+}
+
+/// A check or commit status, by name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CheckRun {
+    pub name: String,
+    pub state: Checks,
+    /// Its details page, an `https` URL.
+    pub url: Option<String>,
 }
 
 /// Why `gh` gave no answer.
@@ -716,9 +747,15 @@ pub fn query(lookups: &[Lookup]) -> (String, Vec<(String, String)>) {
         body.push('}');
     }
     let query = format!(
-        "query({}){{{body}}}fragment P on PullRequest{{number url state isDraft createdAt \
-         reviewDecision headRefOid baseRefName headRepository{{nameWithOwner}} \
-         baseRepository{{nameWithOwner}} statusCheckRollup{{state}}}}",
+        "query({}){{{body}}}fragment P on PullRequest{{number url title state isDraft \
+         createdAt updatedAt reviewDecision mergeable headRefOid headRefName baseRefName \
+         headRepository{{nameWithOwner}} baseRepository{{nameWithOwner}} \
+         statusCheckRollup{{state contexts(first:{CHECKS_READ}){{nodes{{__typename \
+         ...on CheckRun{{name status conclusion detailsUrl}} \
+         ...on StatusContext{{context state targetUrl}}}}}}}} \
+         latestOpinionatedReviews(first:{REVIEWERS_READ},writersOnly:true){{nodes{{state \
+         author{{login}}}}}} reviewRequests(first:{REVIEWERS_READ}){{nodes{{requestedReviewer{{\
+         ...on User{{login}} ...on Team{{name}} ...on Mannequin{{login}}}}}}}}}}",
         params.join(",")
     );
     (query, vars)
@@ -763,6 +800,19 @@ struct Node {
     base_repository: Option<HeadRepo>,
     #[serde(default)]
     status_check_rollup: Option<Rollup>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    head_ref_name: String,
+    /// ISO 8601 in UTC.
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    mergeable: Option<String>,
+    #[serde(default)]
+    latest_opinionated_reviews: Option<Nodes<ReviewNode>>,
+    #[serde(default)]
+    review_requests: Option<Nodes<RequestNode>>,
 }
 
 #[derive(Deserialize)]
@@ -774,6 +824,83 @@ struct HeadRepo {
 #[derive(Deserialize)]
 struct Rollup {
     state: String,
+    #[serde(default)]
+    contexts: Option<Nodes<Context>>,
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    #[serde(default = "Vec::new")]
+    nodes: Vec<Option<T>>,
+}
+
+/// A check run or a commit status: GitHub names their fields apart.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Context {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    details_url: Option<String>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    target_url: Option<String>,
+}
+
+impl Context {
+    fn read(self) -> Option<CheckRun> {
+        let (name, state, url) = match (self.name, self.context) {
+            (Some(name), _) => {
+                let state = match (self.status.as_deref(), self.conclusion.as_deref()) {
+                    (Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL" | "SKIPPED" | "STALE")) => {
+                        Checks::Passing
+                    }
+                    (Some("COMPLETED"), _) => Checks::Failing,
+                    _ => Checks::Pending,
+                };
+                (name, state, self.details_url)
+            }
+            (None, Some(context)) => {
+                let state = match self.state.as_deref() {
+                    Some("SUCCESS") => Checks::Passing,
+                    Some("FAILURE" | "ERROR") => Checks::Failing,
+                    _ => Checks::Pending,
+                };
+                (context, state, self.target_url)
+            }
+            (None, None) => return None,
+        };
+        let url = url.filter(|u| u.starts_with("https://"));
+        Some(CheckRun { name, state, url })
+    }
+}
+
+#[derive(Deserialize)]
+struct ReviewNode {
+    state: String,
+    #[serde(default)]
+    author: Option<Login>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestNode {
+    #[serde(default)]
+    requested_reviewer: Option<Login>,
+}
+
+/// A user's login or a team's name.
+#[derive(Deserialize)]
+struct Login {
+    #[serde(default, alias = "name")]
+    login: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -861,7 +988,11 @@ fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
                 ("CLOSED", _) => PrState::Closed,
                 _ => return None,
             };
-            let checks = n.status_check_rollup.and_then(|r| match r.state.as_str() {
+            let (rollup, contexts) = match n.status_check_rollup {
+                Some(r) => (Some(r.state), r.contexts),
+                None => (None, None),
+            };
+            let checks = rollup.and_then(|r| match r.as_str() {
                 "SUCCESS" => Some(Checks::Passing),
                 "FAILURE" | "ERROR" => Some(Checks::Failing),
                 "PENDING" | "EXPECTED" => Some(Checks::Pending),
@@ -882,6 +1013,49 @@ fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
                 })
                 .filter(|_| !n.base_ref_name.is_empty())
                 .map(|repo| (repo, n.base_ref_name));
+            let runs: Vec<CheckRun> = (contexts.into_iter())
+                .flat_map(|c| c.nodes)
+                .flatten()
+                .filter_map(Context::read)
+                .collect();
+            let count = |s: Checks| runs.iter().filter(|r| r.state == s).count() as u32;
+            let check_counts = (!runs.is_empty()).then(|| {
+                [
+                    count(Checks::Passing),
+                    count(Checks::Failing),
+                    count(Checks::Pending),
+                ]
+            });
+            let mut check_runs: Vec<CheckRun> = Vec::new();
+            for wanted in [Checks::Failing, Checks::Pending] {
+                let more = runs.iter().filter(|r| r.state == wanted);
+                check_runs.extend(more.cloned());
+            }
+            check_runs.truncate(CHECKS_KEPT);
+            let mut reviewers: Vec<(String, Review)> = Vec::new();
+            let reviews = n
+                .latest_opinionated_reviews
+                .into_iter()
+                .flat_map(|r| r.nodes);
+            for review in reviews.flatten() {
+                let verdict = match review.state.as_str() {
+                    "APPROVED" => Review::Approved,
+                    "CHANGES_REQUESTED" => Review::ChangesRequested,
+                    _ => continue,
+                };
+                if let Some(login) = review.author.and_then(|a| a.login) {
+                    reviewers.push((login, verdict));
+                }
+            }
+            let requests = n.review_requests.into_iter().flat_map(|r| r.nodes);
+            for request in requests.flatten() {
+                let Some(name) = request.requested_reviewer.and_then(|r| r.login) else {
+                    continue;
+                };
+                // A re-request after a review supersedes it.
+                reviewers.retain(|(n, _)| n != &name);
+                reviewers.push((name, Review::Required));
+            }
             let pr = PullRequest {
                 number: n.number,
                 url: n.url,
@@ -893,11 +1067,44 @@ fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
                     .map(|oid| oid.to_ascii_lowercase())
                     .unwrap_or_default(),
                 base,
+                title: n.title,
+                head_branch: n.head_ref_name,
+                updated_ms: unix_ms(&n.updated_at),
+                mergeable: match n.mergeable.as_deref() {
+                    Some("MERGEABLE") if open => Some(true),
+                    Some("CONFLICTING") if open => Some(false),
+                    _ => None,
+                },
+                check_counts,
+                check_runs,
+                reviewers,
             };
             Some(((open, n.created_at, n.number), pr))
         })
         .max_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, pr)| pr)
+}
+
+/// `at`, GitHub's `YYYY-MM-DDTHH:MM:SSZ`, in Unix milliseconds.
+fn unix_ms(at: &str) -> Option<i64> {
+    let b = at.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || !at.ends_with('Z') {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| at.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, s) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + h) * 60 + mi) * 60_000 + s * 1000)
 }
 
 #[cfg(test)]
@@ -1303,6 +1510,64 @@ local\t/srv/git/widget.git (fetch)
         let one = [lookup("me/widget", "x", &["me/widget", "acme/widget"])];
         let answers = parse(answer.as_bytes(), &one).unwrap();
         assert_eq!(answers[0].clone().unwrap().unwrap().number, 12);
+    }
+
+    #[test]
+    fn a_pull_request_s_card_details_are_read() {
+        let answer = r#"{"data":{"r0":{"b0":{"nodes":[{"number":9,"url":"https://github.com/acme/widget/pull/9",
+            "title":"Add a widget","state":"OPEN","isDraft":false,"reviewDecision":"REVIEW_REQUIRED",
+            "mergeable":"CONFLICTING","headRefName":"feat","baseRefName":"main",
+            "updatedAt":"2026-12-15T10:30:00Z","headRepository":{"nameWithOwner":"acme/widget"},
+            "baseRepository":{"nameWithOwner":"acme/widget"},
+            "statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[
+                {"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://ci.example/1"},
+                {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://ci.example/2"},
+                {"__typename":"CheckRun","name":"lint","status":"IN_PROGRESS","conclusion":null,"detailsUrl":"javascript:alert(1)"},
+                {"__typename":"StatusContext","context":"ci/legacy","state":"ERROR","targetUrl":null},
+                {"__typename":"CheckRun","name":"msrv","status":"COMPLETED","conclusion":"SKIPPED","detailsUrl":null}]}},
+            "latestOpinionatedReviews":{"nodes":[{"state":"APPROVED","author":{"login":"ann"}},
+                {"state":"CHANGES_REQUESTED","author":{"login":"bo"}},{"state":"COMMENTED","author":{"login":"cy"}}]},
+            "reviewRequests":{"nodes":[{"requestedReviewer":{"login":"bo"}},{"requestedReviewer":{"name":"core"}}]}}]}}}}"#;
+        let one = [lookup("acme/widget", "feat", &["acme/widget"])];
+        let pr = parse(answer.as_bytes(), &one).unwrap()[0]
+            .clone()
+            .unwrap()
+            .unwrap();
+        assert_eq!(pr.title, "Add a widget");
+        assert_eq!(pr.head_branch, "feat");
+        assert_eq!(pr.updated_ms, Some(1_797_330_600_000));
+        assert_eq!(pr.mergeable, Some(false));
+        assert_eq!(pr.check_counts, Some([2, 2, 1]));
+        let runs: Vec<(&str, Checks, Option<&str>)> = (pr.check_runs.iter())
+            .map(|c| (c.name.as_str(), c.state, c.url.as_deref()))
+            .collect();
+        assert_eq!(
+            runs,
+            vec![
+                ("test", Checks::Failing, Some("https://ci.example/2")),
+                ("ci/legacy", Checks::Failing, None),
+                // Only https links are kept.
+                ("lint", Checks::Pending, None),
+            ]
+        );
+        // A re-requested reviewer waits again; comments don't count.
+        assert_eq!(
+            pr.reviewers,
+            vec![
+                ("ann".to_owned(), Review::Approved),
+                ("bo".to_owned(), Review::Required),
+                ("core".to_owned(), Review::Required),
+            ]
+        );
+    }
+
+    #[test]
+    fn github_times_are_read_as_unix_milliseconds() {
+        assert_eq!(unix_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix_ms("2000-03-01T00:00:01Z"), Some(951_868_801_000));
+        assert_eq!(unix_ms("2026-12-15T10:30:00Z"), Some(1_797_330_600_000));
+        assert_eq!(unix_ms(""), None);
+        assert_eq!(unix_ms("2026-13-01T00:00:00Z"), None);
     }
 
     #[test]

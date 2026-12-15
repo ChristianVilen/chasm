@@ -622,7 +622,7 @@ pub enum WorktreeOpState {
 }
 
 /// A worktree branch's pull request, as chasmd last read it from GitHub.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequest {
     pub number: u64,
     pub url: String,
@@ -639,6 +639,58 @@ pub struct PullRequest {
     /// What it merges into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<PrBase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The branch it merges from, as named in its head repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_branch: Option<String>,
+    /// When GitHub last saw it change, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_ms: Option<i64>,
+    /// Whether it merges without conflicts; absent while GitHub hasn't
+    /// worked it out, and once it is merged or closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mergeable: Option<bool>,
+    /// How many of its head commit's checks pass, fail and run, of those
+    /// GitHub listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_counts: Option<CheckCounts>,
+    /// Its failing checks, then its running ones, a few at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_runs: Vec<PrCheck>,
+    /// The reviewers who approved or asked for changes, then those whose
+    /// review is requested, each with that as their review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewers: Vec<PrReviewer>,
+}
+
+/// How many of a pull request's checks are in each state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckCounts {
+    #[serde(default)]
+    pub passing: u32,
+    #[serde(default)]
+    pub failing: u32,
+    #[serde(default)]
+    pub pending: u32,
+}
+
+/// One of a pull request's checks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrCheck {
+    pub name: String,
+    pub state: Checks,
+    /// Where its details are, an `https` URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// A user or team and their part in a pull request's review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrReviewer {
+    /// A user's login, or a team's name.
+    pub name: String,
+    pub review: Review,
 }
 
 /// The branch a pull request merges into, and its repository.
@@ -650,8 +702,9 @@ pub struct PrBase {
     pub branch: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PrState {
+    #[default]
     Open,
     Draft,
     Merged,

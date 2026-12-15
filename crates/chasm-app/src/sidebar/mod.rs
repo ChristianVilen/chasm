@@ -11,6 +11,7 @@ mod lines;
 pub mod menu;
 pub mod model;
 pub mod peek;
+pub mod pr_card;
 pub(crate) mod stats;
 pub mod traversal;
 mod workers;
@@ -20,7 +21,7 @@ use chrono::TimeZone as _;
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
 use chasm_model::{Harness, InterruptReason, RunOutcome, SessionId, TerminalId};
 use chasm_protocol::{
-    AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, Review, SessionStatus,
+    AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, SessionStatus,
     SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
 };
 use chasm_ui::fade::Hover;
@@ -1113,28 +1114,7 @@ fn pr_color(pr: &PullRequest) -> Rgba {
 /// and the chooser's: tinted in its state's colour. Otherwise it is the
 /// sidebar card's, plain, coloured only when merged or failing.
 pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> Stateful<Div> {
-    let state = match pr.state {
-        PrState::Open => "open",
-        PrState::Draft => "draft",
-        PrState::Merged => "merged",
-        PrState::Closed => "closed",
-    };
-    let mut tip = state.to_owned();
-    if let Some(checks) = pr.checks {
-        tip += match checks {
-            Checks::Passing => " · checks passing",
-            Checks::Failing => " · checks failing",
-            Checks::Pending => " · checks running",
-        };
-    }
-    if let Some(review) = pr.review {
-        tip += match review {
-            Review::Approved => " · approved",
-            Review::ChangesRequested => " · changes requested",
-            Review::Required => " · review required",
-        };
-    }
-    let tip = SharedString::from(tip);
+    let id: SharedString = id.into();
     let merged = pr.state == PrState::Merged;
     let mark = pr.checks.filter(|_| !merged).map(|checks| {
         let (glyph, color) = match checks {
@@ -1156,8 +1136,10 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
         _ => style::muted(),
     };
     let url = pr.url.clone();
-    div()
-        .id(id.into())
+    let pressed = id.clone();
+    let badge = div()
+        .id(id.clone())
+        .relative()
         .flex_none()
         .flex()
         .items_center()
@@ -1172,15 +1154,19 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
                 .bg(style::alpha(state_color, 0.11))
         })
         .when(!pill, |d| d.ty(style::ty::CAPTION.mono()))
-        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         // Before a row that acts on the press, such as the chooser's.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            pr_card::pressed(&pressed, window);
+        })
         .on_click(move |_: &ClickEvent, _, cx| {
             cx.stop_propagation();
             crate::dev_control::open_url(&url, cx);
         })
         .child(SharedString::from(format!("#{}", pr.number)))
         .children(mark)
+        .children(crate::dev_control::maybe_target(|| id.clone()));
+    pr_card::hook(badge, id, pr)
 }
 
 fn card_frame(on: bool, quiet: bool) -> Div {
@@ -1354,12 +1340,14 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                     group.label.clone()
                 })),
         )
-        .children(
-            group
-                .pr
-                .as_ref()
-                .map(|pr| pr_badge(format!("pr-{}", group.path), pr, false)),
-        )
+        // The badge's own card shows instead of the heading's.
+        .children(group.pr.as_ref().map(|pr| {
+            let badge = pr_badge(format!("pr-{}", group.path), pr, false);
+            worktree_hover::controls(
+                div().flex_none().flex().child(badge),
+                &cx.props.peek.worktree,
+            )
+        }))
         .children(diff)
         .children(op.map(|op| op_tag(op, worktree, cx)))
         .child(strip);
