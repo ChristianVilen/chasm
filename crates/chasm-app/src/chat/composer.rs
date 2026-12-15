@@ -622,9 +622,9 @@ impl ChatView {
         };
     }
 
-    /// The draft's mentions of files and folders as chips, but for the
-    /// one being typed, and its command and agents, if the agent has
-    /// them, as pills behind them.
+    /// The draft's mentions of files, folders and sessions as chips, but
+    /// for the one being typed, and its command and agents, if the agent
+    /// has them, as pills behind them.
     pub(super) fn paint_mentions(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).text().to_owned();
         let harness = self.harness();
@@ -652,7 +652,11 @@ impl ChatView {
                         continue;
                     };
                     let kind = file_mention::kind(&m.path, cx);
-                    chips.push(file_mention::editor_chip(token.range, &m, kind));
+                    chips.push(file_mention::editor_chip(token.range, &m.look(kind)));
+                }
+                mentions::Token::Session(id) => {
+                    let look = super::session_mention::look_in_app(*id, cx);
+                    chips.push(file_mention::editor_chip(token.range, &look));
                 }
                 kind if self.answering.is_none()
                     && known_command(kind, harness, commands, side_chat) =>
@@ -2978,7 +2982,7 @@ fn known_command(
                 || super::side_chat::is_command(typed, harness, side_chat)
         }
         mentions::Token::Agent(name) => mentions::has_agent(commands, name),
-        mentions::Token::Path(_) => false,
+        mentions::Token::Path(_) | mentions::Token::Session(_) => false,
     }
 }
 

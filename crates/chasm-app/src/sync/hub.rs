@@ -445,6 +445,15 @@ impl SyncHub {
         self.leases.holders(topic)
     }
 
+    /// The `Index`'s rows, while some view holds it.
+    pub fn index(&self) -> Option<&HashMap<chasm_protocol::Key, chasm_protocol::Row>> {
+        let handle = self.leases.handle(&Topic::Index {})?;
+        match self.state.view(handle)? {
+            (View::Index(rows), _) => Some(rows),
+            _ => None,
+        }
+    }
+
     /// A held topic's view, and whether it follows a live subscription.
     pub fn view(&self, lease: &Lease) -> Option<(&View, bool)> {
         self.state.view(lease.handle)

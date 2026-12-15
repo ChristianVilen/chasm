@@ -763,8 +763,8 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
     on_right_click(frame, id, cx)
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
-        .on_click(move |_: &ClickEvent, window, cx| {
-            on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
+        .on_click(move |event: &ClickEvent, window, cx| {
+            on_select(clicked(Selection::Agent(id), event, cx), window, cx)
         })
         .child(
             l1().h(style::r(18.))

@@ -1,7 +1,8 @@
 //! How a mention of a file or folder, `@path` or `@"a path"`, shows: as a
 //! chip with an icon, the file's name and its folder's, faint, and the
 //! whole path, `~` for home, in its tooltip. The composer, sent prompts
-//! and History draw it the same way; the text stays as typed.
+//! and History draw it the same way; the text stays as typed. A mention
+//! of a session is drawn as the same chip; see [`super::session_mention`].
 //!
 //! Whether the path exists is asked off the main thread and kept for a
 //! while; until it is known the chip shows as if it did.
@@ -186,11 +187,36 @@ pub fn kinds_epoch(cx: &App) -> u64 {
     cx.try_global::<Kinds>().map_or(0, |k| k.epoch)
 }
 
+/// What a mention's chip shows: an icon, a name, the name of where it
+/// is, faint, and a tooltip. A missing target's chip is muted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub icon: Icon,
+    pub name: String,
+    pub parent: Option<String>,
+    pub tip: String,
+    pub missing: bool,
+}
+
+impl Mention {
+    /// How its chip shows, as what it is, `kind`, is known.
+    pub fn look(&self, kind: Option<Kind>) -> Look {
+        let (name, parent) = self.label();
+        Look {
+            icon: self.icon(kind),
+            name,
+            parent,
+            tip: self.tip(kind),
+            missing: kind == Some(Kind::Missing),
+        }
+    }
+}
+
 /// The colors of a chip: its icon's, its name's, its folder's, its
-/// background and its border. A missing path's is muted, with an amber
-/// warning icon.
-fn colors(kind: Option<Kind>) -> [Hsla; 5] {
-    if kind == Some(Kind::Missing) {
+/// background and its border. A missing target's is muted, its icon
+/// amber.
+fn colors(missing: bool) -> [Hsla; 5] {
+    if missing {
         return [
             style::wait().into(),
             style::muted().into(),
@@ -208,37 +234,28 @@ fn colors(kind: Option<Kind>) -> [Hsla; 5] {
     ]
 }
 
-/// `mention`, the text at `range`, as a chip in the composer's editor.
-pub fn editor_chip(
-    range: Range<usize>,
-    mention: &Mention,
-    kind: Option<Kind>,
-) -> chasm_editor::Chip {
-    let [icon, name_color, parent_color, background, border] = colors(kind);
-    let (name, parent) = mention.label();
-    let mut label = vec![(SharedString::from(name), name_color)];
-    label.extend(parent.map(|p| (SharedString::from(format!(" {p}")), parent_color)));
+/// A mention, the text at `range`, as a chip in the composer's editor.
+pub fn editor_chip(range: Range<usize>, look: &Look) -> chasm_editor::Chip {
+    let [icon, name_color, parent_color, background, border] = colors(look.missing);
+    let mut label = vec![(SharedString::from(look.name.clone()), name_color)];
+    label.extend(
+        (look.parent.as_ref()).map(|p| (SharedString::from(format!(" {p}")), parent_color)),
+    );
     chasm_editor::Chip {
         range,
-        icon: Some(mention.icon(kind).path().into()),
+        icon: Some(look.icon.path().into()),
         icon_color: icon,
         label,
         background,
         border: Some(border),
-        tooltip: Some(mention.tip(kind).into()),
+        tooltip: Some(look.tip.clone().into()),
     }
 }
 
-/// `mention` as a sent prompt's segments: its name in a chip that goes
-/// on around its folder's name, which `open` opens on a click.
-pub fn segments(
-    mention: &Mention,
-    kind: Option<Kind>,
-    zoom: f32,
-    open: inline_text::OpenLink,
-) -> Vec<Segment> {
-    let [icon, name_color, parent_color, background, border] = colors(kind);
-    let (name, parent) = mention.label();
+/// A mention as a sent prompt's segments: its name in a chip that goes
+/// on around where it is, which `open` opens on a click.
+pub fn segments(look: &Look, zoom: f32, open: inline_text::OpenLink) -> Vec<Segment> {
+    let [icon, name_color, parent_color, background, border] = colors(look.missing);
     let chip = inline_text::Chip {
         background,
         border: Some(border),
@@ -247,28 +264,28 @@ pub fn segments(
         pad_top: px(1.),
         pad_bottom: px(1.),
         icon: Some(inline_text::Icon {
-            path: mention.icon(kind).path().into(),
+            path: look.icon.path().into(),
             size: px(11.),
             gap: px(4.),
             color: Some(icon),
         }),
-        joins_next: parent.is_some(),
+        joins_next: look.parent.is_some(),
     }
     .zoomed(zoom);
-    let tip: SharedString = mention.tip(kind).into();
+    let tip: SharedString = look.tip.clone().into();
     let link = Link::Action(std::rc::Rc::new(LinkAction {
         target: tip.clone(),
         open,
         tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
     }));
     let mut out = vec![Segment {
-        text: name.into(),
+        text: look.name.clone().into(),
         color: Some(name_color),
         chip: Some(chip.clone()),
         link: Some(link.clone()),
         ..Segment::default()
     }];
-    if let Some(parent) = parent {
+    if let Some(parent) = &look.parent {
         out.push(Segment {
             text: format!(" {parent}").into(),
             color: Some(parent_color),
@@ -284,15 +301,17 @@ pub fn segments(
     out
 }
 
-/// How the runs of plain text in prompt `doc` that mention paths show,
-/// for an agent working in `cwd` if known, by the address of their text
-/// in `doc`: each mention a chip that opens it in the editor or Finder.
+/// How the runs of plain text in prompt `doc` that mention paths or
+/// sessions show, for an agent working in `cwd` if known, by the address
+/// of their text in `doc`: each mention a chip that opens it, a path in
+/// the editor or Finder, a session in its chat.
 pub fn prompt_chips(
     doc: &markup::Document,
     cwd: Option<&Path>,
     zoom: f32,
     cx: &mut App,
 ) -> std::collections::HashMap<*const u8, Vec<Segment>> {
+    use super::mentions::{self, Token};
     let mut runs = Vec::new();
     super::markdown::plain_runs(&doc.blocks, &mut runs);
     let home = crate::paths::home_dir();
@@ -300,23 +319,27 @@ pub fn prompt_chips(
     for run in runs {
         let mut segments = Vec::new();
         let mut at = 0;
-        for token in super::mentions::tokens(run) {
-            let super::mentions::Token::Path(typed) = &token.kind else {
-                continue;
+        for token in mentions::tokens(run) {
+            let chip = match &token.kind {
+                Token::Path(typed) => {
+                    let resolved = resolve(typed, cwd.unwrap_or(Path::new("")), home.as_deref());
+                    // Without a folder to read it from, a relative mention
+                    // names nothing.
+                    let Some(m) = resolved.filter(|m| m.path.is_absolute()) else {
+                        continue;
+                    };
+                    let kind = kind(&m.path, cx);
+                    let target = m.path.clone();
+                    let open: inline_text::OpenLink = Box::new(move |window, cx| {
+                        window.dispatch_action(Box::new(OpenMentioned(target.clone())), cx);
+                    });
+                    self::segments(&m.look(kind), zoom, open)
+                }
+                Token::Session(id) => super::session_mention::segments(*id, zoom, cx),
+                _ => continue,
             };
-            let resolved = resolve(typed, cwd.unwrap_or(Path::new("")), home.as_deref());
-            // Without a folder to read it from, a relative mention names
-            // nothing.
-            let Some(m) = resolved.filter(|m| m.path.is_absolute()) else {
-                continue;
-            };
-            let kind = kind(&m.path, cx);
-            let target = m.path.clone();
-            let open: inline_text::OpenLink = Box::new(move |window, cx| {
-                window.dispatch_action(Box::new(OpenMentioned(target.clone())), cx);
-            });
             segments.push(plain(&run[at..token.range.start]));
-            segments.extend(self::segments(&m, kind, zoom, open));
+            segments.extend(chip);
             at = token.range.end;
         }
         if !segments.is_empty() {

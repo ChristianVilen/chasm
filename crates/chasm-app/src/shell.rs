@@ -1935,6 +1935,7 @@ impl Shell {
             | SidebarEvent::Settings
             | SidebarEvent::OpenChanges(..)
             | SidebarEvent::HideSidebar
+            | SidebarEvent::Mention(_)
             | SidebarEvent::ToggleProfileSwitcher => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             // The render that opens a pending Remove sheet shows the one
@@ -3144,6 +3145,23 @@ impl Shell {
         }
     }
 
+    /// Mentions `session` in the composer typed into, else the shown
+    /// chat's, if it shows one.
+    fn mention_session(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = |chat: &&Entity<ChatView>| {
+            (chat.read(cx).composer_focus(cx)).is_some_and(|f| f.contains_focused(window, cx))
+        };
+        let chats = self.slots.values().filter_map(|s| s.chat.as_ref());
+        let chat = (self.loose_chat.iter().chain(chats))
+            .find(typing)
+            .or_else(|| self.selected_chat())
+            .filter(|c| c.read(cx).composer_focus(cx).is_some())
+            .cloned();
+        if let Some(chat) = chat {
+            chat.update(cx, |chat, cx| chat.mention_session(session, window, cx));
+        }
+    }
+
     /// The selected agent's chat.
     fn selected_chat(&self) -> Option<&Entity<ChatView>> {
         match self.loose {
@@ -4072,6 +4090,11 @@ impl Shell {
             .on_action(
                 cx.listener(|this, open: &crate::chat::OpenMentioned, _, cx| {
                     this.open_mentioned(&open.0, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, show: &crate::chat::ShowMentionedSession, _, cx| {
+                    this.show(Selection::Agent(show.0), cx);
                 }),
             )
             // A divider is let go wherever the mouse is, over what lets

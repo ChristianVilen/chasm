@@ -1505,8 +1505,8 @@ impl ChatView {
         seen
     }
 
-    /// How the runs of plain text in prompt `doc` that mention files or
-    /// commands show, by the address of their text in `doc`, which tells
+    /// How the runs of plain text in prompt `doc` that mention files,
+    /// sessions or commands show, by the address of their text in `doc`, which tells
     /// apart runs that read the same.
     pub(super) fn prompt_decorations(
         &self,
@@ -1530,9 +1530,9 @@ impl ChatView {
         out
     }
 
-    /// A sent prompt's text: a mention of a file or folder as a chip
-    /// naming it, which opens it, and a command the agent has in its
-    /// color.
+    /// A sent prompt's text: a mention of a file, a folder or a session
+    /// as a chip naming it, which opens it, and a command the agent has in
+    /// its color.
     /// Without `command`, the text isn't the prompt's start, where a
     /// command would be.
     fn prompt_segments(&self, text: &str, command: bool, cx: &mut Context<Self>) -> Vec<Segment> {
@@ -1575,6 +1575,7 @@ impl ChatView {
                     };
                     segments
                 }
+                Token::Session(id) => super::session_mention::segments(*id, self.zoom, cx),
                 _ => continue,
             };
             out.push(plain(&text[at..token.range.start]));
@@ -1623,7 +1624,7 @@ impl ChatView {
                 window.dispatch_action(Box::new(file_mention::OpenMentioned(target.clone())), cx)
             }
         });
-        Some(file_mention::segments(&m, kind, self.zoom, open))
+        Some(file_mention::segments(&m.look(kind), self.zoom, open))
     }
 
     /// The directories this session runs in, its cwd and its worktree's

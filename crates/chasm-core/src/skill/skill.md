@@ -27,6 +27,8 @@ An agent's address is its worktree's handle (`feature-x`), `feature-x/2`
 when that worktree has several agents, and `project:feature-x` where two
 projects share a handle. A session ID or its unique prefix works too.
 `list` prints the shortest address and marks your own line `(you)`.
+A prompt can mention another agent's session as `@session:<id>`: read it
+with `chasm agent read <id>`, which also takes the mention as typed.
 Status is `working 3m`, `idle`, `needs you: approval`, `failed` or
 `archived`. `read` doesn't mark anything seen for the user.
 

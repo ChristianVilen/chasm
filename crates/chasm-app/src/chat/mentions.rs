@@ -1,11 +1,11 @@
 //! What a prompt names, without GPUI: its command, `/name` as its first
-//! word, and its mentions, `@path`, `@"a path"` or `@agent-name` starting
-//! a word. The composer draws the ones that exist as pills, and the
-//! transcript draws them in a sent prompt.
+//! word, and its mentions, `@path`, `@"a path"`, `@agent-name` or
+//! `@session:<id>` starting a word. The composer draws the ones that exist
+//! as pills, and the transcript draws them in a sent prompt.
 
 use std::ops::Range;
 
-use chasm_model::{AgentCommand, CommandKind, Harness};
+use chasm_model::{AgentCommand, CommandKind, Harness, SessionId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Token {
@@ -15,6 +15,22 @@ pub enum Token {
     Agent(String),
     /// `@path` or `@"path"`, as typed: relative to the session's directory.
     Path(String),
+    /// `@session:<id>`, another Chasm session, by its whole ID.
+    Session(SessionId),
+}
+
+/// What starts a mention of a session, before its ID.
+pub const SESSION_PREFIX: &str = "@session:";
+
+/// How a prompt mentions `session`: `@session:<id>`.
+pub fn session_mention(session: SessionId) -> String {
+    format!("{SESSION_PREFIX}{session}")
+}
+
+/// The session `word`, a mention without its `@`, names: `session:` and
+/// a whole ID in its canonical spelling, nothing else.
+fn session_id(word: &str) -> Option<SessionId> {
+    word.strip_prefix(&SESSION_PREFIX[1..])?.parse().ok()
 }
 
 /// A token and where it is in the text, in UTF-8 bytes, its `/` or `@`
@@ -83,9 +99,10 @@ pub fn tokens(text: &str) -> Vec<Found> {
             continue;
         }
         let range = i..i + 1 + word.len();
-        // An agent's name has no `/` or `.`, which a file's path has.
-        let kind = match word.strip_prefix("agent-") {
-            Some(name) if !name.is_empty() && !name.contains(['/', '.']) => {
+        let kind = match (session_id(word), word.strip_prefix("agent-")) {
+            (Some(id), _) => Token::Session(id),
+            // An agent's name has no `/` or `.`, which a file's path has.
+            (None, Some(name)) if !name.is_empty() && !name.contains(['/', '.']) => {
                 Token::Agent(name.to_owned())
             }
             _ => Token::Path(word.to_owned()),
@@ -104,10 +121,11 @@ pub fn mentionable(path: &str) -> bool {
 
 /// Whether `@path` would read as something else, so its mention needs
 /// quotes: whitespace or `@` in it, punctuation ending it, or a name like
-/// an agent's.
+/// an agent's or a session's.
 pub fn needs_quotes(path: &str) -> bool {
     path.contains(|c: char| c.is_whitespace() || c == '@')
         || path.ends_with(TRAILING)
+        || session_id(path).is_some()
         || path
             .strip_prefix("agent-")
             .is_some_and(|name| !name.contains(['/', '.']))
@@ -183,6 +201,42 @@ mod tests {
                 ("@agent-notes.md", Token::Path("agent-notes.md".into())),
             ]
         );
+    }
+
+    #[test]
+    fn a_session_is_mentioned_by_its_whole_id() {
+        const ID: &str = "01JQ5N2Z8X6Y7W3V4T5S6R7Q8P";
+        let id: SessionId = ID.parse().unwrap();
+        assert_eq!(session_mention(id), format!("@session:{ID}"));
+        assert_eq!(
+            found(&format!("ask @session:{ID}, then @session:{ID}.")),
+            [
+                (&*format!("@session:{ID}"), Token::Session(id)),
+                (&*format!("@session:{ID}"), Token::Session(id)),
+            ]
+        );
+        // Anything else after `session:` is a path: a short or lowercase
+        // ID, more after it, or nothing.
+        let lower = ID.to_ascii_lowercase();
+        for text in [
+            "@session:01JQ5N2Z".to_owned(),
+            format!("@session:{lower}"),
+            format!("@session:{ID}/x"),
+            "@session:".to_owned(),
+        ] {
+            assert!(matches!(found(&text)[..], [(_, Token::Path(_))]), "{text}");
+        }
+        // Mid-word, or quoted, it is no session.
+        assert_eq!(found(&format!("x@session:{ID}")), []);
+        assert_eq!(
+            found(&format!("@\"session:{ID}\"")),
+            [(
+                &*format!("@\"session:{ID}\""),
+                Token::Path(format!("session:{ID}"))
+            )]
+        );
+        assert!(needs_quotes(&format!("session:{ID}")));
+        assert!(!needs_quotes("session:notes.md"));
     }
 
     #[test]

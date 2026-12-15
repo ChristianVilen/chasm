@@ -281,8 +281,8 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let on_event = cx.on_event.clone();
     let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected)
         .pl(style::r(3.))
-        .on_click(move |_: &ClickEvent, window, cx| {
-            on_event(SidebarEvent::Select(selection), window, cx)
+        .on_click(move |event: &ClickEvent, window, cx| {
+            on_event(clicked(selection, event, cx), window, cx)
         });
     let frame = match row {
         Some(_) => on_right_click(frame, a.id, cx),

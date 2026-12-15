@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: ⌘-click (Ctrl-click off macOS) a session in the sidebar to mention it in the chat you're typing in. The mention, `@session:<id>`, shows as a chip with the session's title and worktree in the composer, sent prompts and History, and the receiving agent can read that session with `chasm agent read`.
 - New: `titles.harness: pi` has Pi (`pi -p`) write session titles and branch names, and an unset `titles.harness` uses the first of Claude Code, Codex and Pi installed, so a Pi-only setup gets titles without configuration.
 - New: `chasm terminal read <id> [--lines N]` prints a running or exited terminal's visible screen and recent scrollback as plain text (or `--json`) without resizing or disturbing the app's view.
 - Fix: Changing a running agent's effort no longer flashes the previous effort in its pill for a few frames while the agent takes the new one.

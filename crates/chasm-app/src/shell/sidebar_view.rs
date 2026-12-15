@@ -606,6 +606,9 @@ impl Render for SidebarView {
                 }
                 sidebar::SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
                 sidebar::SidebarEvent::HideSidebar => this.set_sidebar_hidden(true, window, cx),
+                sidebar::SidebarEvent::Mention(session) => {
+                    this.mention_session(session, window, cx)
+                }
                 event => this.sidebar_event(event, cx),
             });
         });

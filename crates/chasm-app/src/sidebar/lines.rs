@@ -110,8 +110,8 @@ pub(super) fn line_styled(
     let selected = cx.props.selected.is_some_and(|s| line.shows(s));
     let selection = line.selection();
     let on_event = cx.on_event.clone();
-    let click = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-        on_event(SidebarEvent::Select(selection), window, cx)
+    let click = move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+        on_event(clicked(selection, event, cx), window, cx)
     };
     let frame = match &line.kind {
         LineKind::Agent(a) => agent_line(a, line.shortcut, selected, cx).on_click(click),

@@ -97,6 +97,9 @@ pub fn patch_hidden(hidden: bool, blob: Option<&str>) -> Option<String> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SidebarEvent {
     Select(Selection),
+    /// A ⌘-click on a session's line: a mention of it in the composer
+    /// typed into, else the shown chat's.
+    Mention(SessionId),
     /// A session's subagent: the session, with the subagent open in its
     /// chat's agent pane.
     OpenSubagent(crate::subagents::OpenSubagent),
@@ -1014,6 +1017,15 @@ fn menu_button(id: SessionId, cx: &Ctx) -> Stateful<Div> {
             cx,
         )
     })
+}
+
+/// What a click on a line showing `selection` asks for: the line, or,
+/// with ⌘ (Ctrl off macOS) held, a mention of its session.
+pub(super) fn clicked(selection: Selection, event: &ClickEvent, cx: &App) -> SidebarEvent {
+    match selection {
+        Selection::Agent(id) if event.modifiers().secondary(cx) => SidebarEvent::Mention(id),
+        selection => SidebarEvent::Select(selection),
+    }
 }
 
 /// A right click on a session's row opens its menu there.

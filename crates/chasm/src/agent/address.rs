@@ -6,8 +6,8 @@
 //! `agent-cli/2` its agents in creation order when it has several. A
 //! handle two projects share takes the project's name first,
 //! `chasm:agent-cli`. Every session, archived or not, is also named by its
-//! ID or a prefix of it that no other session's ID starts with. Nothing
-//! is guessed: an address that names no session or several is an error
+//! ID or a prefix of it that no other session's ID starts with, and by a
+//! prompt's mention of it, `@session:<id>`. Nothing is guessed: an address that names no session or several is an error
 //! listing the candidates.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -192,6 +192,8 @@ impl Agents {
     }
 
     fn matching(&self, input: &str) -> Vec<&Agent> {
+        // A prompt's mention of a session, `@session:<id>`, names it by ID.
+        let input = input.strip_prefix("@session:").unwrap_or(input);
         let mut matches = self.by_address(input);
         let prefix = input.to_ascii_uppercase();
         if prefix.len() >= MIN_PREFIX {
@@ -561,6 +563,8 @@ mod tests {
         assert_eq!(resolved(&agents, "01jeb7"), D);
         // An archived session, by its ID.
         assert_eq!(resolved(&agents, "01JEB8V"), E);
+        // A prompt's mention of a session.
+        assert_eq!(resolved(&agents, &format!("@session:{E}")), E);
         // An only agent goes by its bare handle.
         let one = Agents::of(&[
             project("p1", "chasm"),

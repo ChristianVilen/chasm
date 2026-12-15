@@ -84,7 +84,6 @@ impl Leases {
     }
 
     /// The handle of a live or lingering subscription of `topic`.
-    #[cfg(test)]
     pub fn handle(&self, topic: &Topic) -> Option<TopicHandle> {
         self.entries.get(topic).map(|e| e.handle)
     }

@@ -54,6 +54,7 @@ mod rows;
 mod secret;
 pub(crate) use rows::{context_row, context_text, tool_arg};
 pub mod output_view;
+mod session_mention;
 mod settings;
 mod setup;
 mod side_chat;
@@ -354,6 +355,7 @@ pub use file_links::{EditFile, OpenFile, ViewFile};
 pub(crate) use file_links::{open_externally, opens_externally};
 pub use file_mention::OpenMentioned;
 pub use launch::{WorktreeChosen, WorktreeStarted};
+pub use session_mention::ShowMentionedSession;
 pub use side_chat::SideChatRequested;
 pub use subagent_pane::PaneWidth;
 
@@ -731,6 +733,10 @@ impl ChatView {
             self.choices_changed(completion::Kind::File, cx);
             cx.notify();
         }
+        // A session the draft mentions may have a new title or place.
+        if (self.editor.read(cx).text()).contains(mentions::SESSION_PREFIX) {
+            self.paint_mentions(cx);
+        }
         self.tell_model(cx);
     }
 
@@ -800,6 +806,29 @@ impl ChatView {
         editor.update(cx, |editor, cx| editor.paste_text(text, window, cx));
         let focus = editor.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
+    }
+
+    /// Mentions `session` at the composer's cursor, as
+    /// [`ChatView::insert_text`] inserts, a space on either side where
+    /// the text would otherwise run into it.
+    pub fn mention_session(
+        &mut self,
+        session: chasm_model::SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.editor.read(cx);
+        let at = editor.selected_range();
+        let text = editor.text();
+        let mut mention = mentions::session_mention(session);
+        if (text[..at.start].chars().next_back()).is_some_and(|c| !c.is_whitespace()) {
+            mention.insert(0, ' ');
+        }
+        // Typing goes on after a space, as after a chosen completion.
+        if !text[at.end..].starts_with(char::is_whitespace) {
+            mention.push(' ');
+        }
+        self.insert_text(&mention, window, cx);
     }
 
     /// The transcript, an inline answer, its find bar, its image viewer or
@@ -5729,6 +5758,39 @@ pub(crate) mod tests {
 
     fn caret_range(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> std::ops::Range<usize> {
         chat.read_with(cx, |chat, cx| chat.editor.read(cx).selected_range())
+    }
+
+    #[gpui::test]
+    fn a_mentioned_session_goes_in_at_the_caret_as_a_chip(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        let other = crate::sidebar::model::tests::id(9);
+        let mention = format!("@session:{other}");
+        cx.simulate_input("ask");
+        chat.update_in(cx, |chat, window, cx| {
+            chat.mention_session(other, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&chat, cx), format!("ask {mention} "));
+        // Between words it is set apart on both sides. The caret steps
+        // over the chip whole.
+        cx.simulate_keystrokes("left left");
+        let at = caret_range(&chat, cx);
+        chat.update_in(cx, |chat, window, cx| {
+            chat.editor
+                .update(cx, |e, cx| e.paste_text("x", window, cx));
+            chat.mention_session(other, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(at, 4..4);
+        assert_eq!(text(&chat, cx), format!("ask x {mention} {mention} "));
+        // A session the Index doesn't list shows muted, by its ID.
+        let shown = editor_chips(&chat, cx);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].range, 6..6 + mention.len());
+        assert_eq!(
+            shown[0].icon.as_deref(),
+            Some(crate::icons::Icon::Warn.path())
+        );
     }
 
     #[gpui::test]
