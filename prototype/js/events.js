@@ -105,7 +105,7 @@ document.addEventListener('click', e => {
     stash: () => { S.stashOpen = !S.stashOpen; renderComposer(); },
     unstash: () => { restoreComposer(s, s.stash.splice(+d.i, 1)[0]); },
     stashrm: () => { s.stash.splice(+d.i, 1); if (!s.stash.length) S.stashOpen = false; renderComposer(); },
-    setupStop: () => setupStop(s), setupRetry: () => setupRetry(s), setupGoOn: () => setupGoOn(s),
+    setupStop: () => setupStop(s), setupRetry: () => setupRetry(s), setupGoOn: () => setupGoOn(s), setupDrop: () => { s.setup.drop = true; renderMain(); }, setupDropNo: () => { s.setup.drop = false; renderMain(); }, setupDropYes: () => setupDrop(s),
     tui: () => toast('Resuming in the CLI', s.harness === 'claude' ? `${envPrefix()}claude --resume ${s.id}` : `PI_CODING_AGENT_DIR=${PROFILES[S.profile].env.PI_CODING_AGENT_DIR} pi --session ${s.id}`),
   })[d.act]?.();
 });

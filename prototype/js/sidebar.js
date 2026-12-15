@@ -28,7 +28,7 @@ function hl(text) {
 const sidebarQuestion = s => s.msgs.findLast(m => m.inline && !m.skipped && !m.answered);
 function waitOf(s) {
   if (s.draft) return 'draft';
-  if (s.setup) return 'setup';
+  if (s.setup) return s.setup.stop === 'failed' ? 'failed' : 'setup'; // a failed setup needs you, like a failed turn
   const m = lastMsg(s);
   if (m.approval) return 'approve';
   if ((!m.inline && (m.ask || m.form)) || sidebarQuestion(s)) return 'ask';

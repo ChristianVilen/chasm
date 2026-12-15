@@ -112,7 +112,7 @@ function launch(bg) {
   const id = Math.random().toString(16).slice(2, 10);
   const s = sess({ id, wt: w.id, harness: L.harness, model: DEFMODEL[L.harness], title: text.slice(0, 60) || 'New session', state: 'idle', ago: 0, msgs: [] });
   SESSIONS.push(s);
-  if (L.newWt) { s.msgs.push({ user: text, held: true }); startSetup(s); }
+  if (L.newWt) { if (text) s.queue.push({ user: text, first: true }); startSetup(s); }
   else if (text) { s.msgs.push({ user: text }); reply(s, "I'll start by reading the relevant code and recent commits, then come back with a short plan before changing anything.\n\n- Locating the files this touches\n- Checking how similar changes were made before\n- Running the existing tests to get a baseline\n\nThe baseline is green, so I'm starting on the change."); }
   if (bg) { toast('Started in the background', `${projOf(w).name} › ${w.name}`); return render(); }
   S.q = $('q').value = ''; select(id); $('input').focus();
@@ -226,8 +226,8 @@ function send(steer) {
   if (locUnsent(s) && locNew(s)) {
     const attachments = S.attachments, paste = S.paste;
     locStart(s, v);
-    if (!s.draft && lastMsg(s).held) {
-      Object.assign(lastMsg(s), { attachments, paste }); S.attachments = []; renderMain();
+    if (!s.draft && s.setup && s.queue[0]) {
+      Object.assign(s.queue[0], { attachments, paste }); S.attachments = []; renderMain();
     }
     return;
   }
@@ -252,9 +252,9 @@ function send(steer) {
   if (!inTurn(s) && !um.attachments && !um.paste && (['claude', 'codex'].includes(s.harness) && /^\/(clear|new)$/.test(v) || s.harness === 'claude' && v === '/reset')) {
     s.ctx = 0; s.msgs.push({ note: 'Conversation cleared' }); return renderMain();
   }
-  if (s.setup) { // the first prompt waits for the worktree; anything after it queues
-    if (!s.msgs.some(x => x.user !== undefined)) { s.msgs.push({ ...um, held: true }); if (s.title === 'New session') s.title = v.slice(0, 60); }
-    else s.queue.push(um);
+  if (s.setup) { // every prompt, the first too, waits in the queue until setup ends
+    if (!s.queue.length && s.title === 'New session') s.title = v.slice(0, 60);
+    s.queue.push(um);
     return render();
   }
   if (m.ask) return answer(s, v);

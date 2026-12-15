@@ -459,3 +459,5 @@ body.composing .appr .ahint { display: flex; }
 #requests .btn.quiet { color: var(--muted); background: transparent; border-color: transparent; }
 #requests .btn.quiet:hover { color: var(--text); background: var(--hover); }
 .na-scroll .col { justify-content: flex-start; }
+.qdock .qh .held { color: var(--wait); } .qdock .qh .bad { color: var(--fail); }
+.qdock .qi .first { flex: none; margin-right: 6px; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 11px; line-height: 16px; color: var(--muted); }
