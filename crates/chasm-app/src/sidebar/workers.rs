@@ -18,15 +18,22 @@ pub(super) const BADGE_ROOM: f32 = 84.;
 
 /// A lead's line with its workers under it while they show; folded, the
 /// badge counting them beside the line when `badge`.
-pub(super) fn lead_group(l: &Line, w: &Workers, badge: bool, cx: &Ctx) -> Div {
-    let lead = lead_line(l, w, cx).when(badge && w.folded, |d| d.child(folded_badge(w, cx)));
+pub(super) fn lead_group(
+    l: &Line,
+    w: &Workers,
+    worktree: &WorktreeRef,
+    badge: bool,
+    cx: &Ctx,
+) -> Div {
+    let lead =
+        lead_line(l, w, worktree, cx).when(badge && w.folded, |d| d.child(folded_badge(w, cx)));
     line_stack()
         .child(lead)
         .when(!w.folded, |d| d.child(rows(w, cx)))
 }
 
 /// The lead's line, behind the disclosure that folds its workers.
-fn lead_line(l: &Line, w: &Workers, cx: &Ctx) -> Div {
+fn lead_line(l: &Line, w: &Workers, worktree: &WorktreeRef, cx: &Ctx) -> Div {
     let hides = w.folded && w.holds(cx.props.worktree, cx.props.selected);
     let tip = match w.folded {
         true => "Show workers",
@@ -47,7 +54,11 @@ fn lead_line(l: &Line, w: &Workers, cx: &Ctx) -> Div {
             on_toggle(SidebarEvent::ToggleWorkers(lead), window, cx)
         }))
         .child(line_styled(l, cx, |d| {
-            d.flex_1().min_w_0().ml(px(0.)).pl(style::r(3.))
+            tab_drag_source(
+                d.flex_1().min_w_0().ml(px(0.)).pl(style::r(3.)),
+                l,
+                worktree,
+            )
         }))
 }
 

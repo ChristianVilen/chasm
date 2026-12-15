@@ -17,15 +17,15 @@ pub mod traversal;
 mod workers;
 pub mod worktree_hover;
 
-use chrono::TimeZone as _;
-use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
-use chasm_model::{Harness, InterruptReason, RunOutcome, SessionId, TerminalId};
+use chasm_model::{Harness, InterruptReason, RunOutcome, SessionId, TerminalId, WindowId};
 use chasm_protocol::{
     AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, SessionStatus,
     SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
 };
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
+use chrono::TimeZone as _;
+use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
     SharedString, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
@@ -127,6 +127,17 @@ pub enum SidebarEvent {
     /// A project let go on another's rows: it lands where the drag was
     /// last over, else at the place given.
     DropProject(ProjectId, folds::DropAt),
+    /// A worktree dragged over where it would land, or over nowhere it can.
+    DragWorktreeOver(Option<folds::WorktreeDropAt>),
+    /// A worktree let go on its project's cards: it lands where the drag
+    /// was last over, else at the place given, if any.
+    DropWorktree(WorktreeRef, Option<folds::WorktreeDropAt>),
+    /// A tab's line dragged over where the tab would land, or over
+    /// nowhere it can.
+    DragTabOver(Option<folds::TabDropAt>),
+    /// A tab's line let go on its worktree's card: the tab lands where
+    /// the drag was last over, else at the place given, if any.
+    DropTab(WorktreeRef, WindowId, Option<folds::TabDropAt>),
     /// Shows or hides a project's quiet worktrees past the first few.
     ToggleQuiet(ProjectId),
     /// Shows or hides the snoozed sessions.
@@ -222,6 +233,10 @@ pub struct Props<'a> {
     pub reveal: Option<&'a Reveal>,
     /// Where the project being dragged would land.
     pub drop: Option<&'a folds::DropAt>,
+    /// Where the worktree being dragged would land.
+    pub worktree_drop: Option<&'a folds::WorktreeDropAt>,
+    /// Where the tab whose line is dragged would land.
+    pub tab_drop: Option<&'a folds::TabDropAt>,
     /// The merges and removals to show, by worktree.
     pub ops: &'a std::collections::HashMap<WorktreeRef, WorktreeOp>,
 }
@@ -281,7 +296,27 @@ pub struct ProjectDrag {
     pub name: SharedString,
 }
 
-/// What follows the pointer while a project is dragged: its name.
+/// A worktree's card while it is dragged to another place among its
+/// project's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeDrag {
+    pub worktree: WorktreeRef,
+    pub name: SharedString,
+    /// It is quiet, so it lands only among its project's quiet cards.
+    pub quiet: bool,
+}
+
+/// A tab's line while it is dragged to another place in its worktree's
+/// tab strip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabDrag {
+    pub worktree: WorktreeRef,
+    pub window: WindowId,
+    pub name: SharedString,
+}
+
+/// What follows the pointer while a project, a worktree or a tab is
+/// dragged: its name.
 struct DragChip(SharedString);
 
 impl Render for DragChip {
@@ -366,6 +401,197 @@ fn drop_target(
             cx,
         );
     })
+}
+
+/// Makes `row` answer a dragged worktree, which can land beside `card`
+/// when it is another card of its project, as quiet as it, and nowhere
+/// else; and a tab's line, which nothing but its own card takes.
+fn reorder_target(row: Div, card: Option<&Card>, cx: &Ctx) -> Div {
+    let card = card.map(|c| (c.worktree.clone(), c.quiet(), c.group.main));
+    let (on_worktree, on_tab) = (cx.on_event.clone(), cx.on_event.clone());
+    let worktree_now = cx.props.worktree_drop.cloned();
+    let tab_now = cx.props.tab_drop.is_some();
+    let (over, dropped) = (card.clone(), card.clone());
+    let own = card.as_ref().map(|(w, ..)| w.clone());
+    let row = row
+        .on_drag_move(
+            move |event: &gpui::DragMoveEvent<WorktreeDrag>, window, cx| {
+                let at = event.event.position;
+                if !event.bounds.contains(&at) {
+                    return;
+                }
+                let to = worktree_lands(&over, event.drag(cx), at.y > event.bounds.center().y);
+                if to != worktree_now {
+                    on_worktree(SidebarEvent::DragWorktreeOver(to), window, cx);
+                }
+            },
+        )
+        .on_drag_move(move |event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
+            // Its own card's lines say where it lands.
+            if !event.bounds.contains(&event.event.position)
+                || own.as_ref() == Some(&event.drag(cx).worktree)
+                || !tab_now
+            {
+                return;
+            }
+            on_tab(SidebarEvent::DragTabOver(None), window, cx);
+        });
+    let Some((worktree, ..)) = card else {
+        return row;
+    };
+    let (on_worktree, on_tab) = (cx.on_event.clone(), cx.on_event.clone());
+    let project = worktree.project.clone();
+    row.on_drop(move |drag: &WorktreeDrag, window, cx| {
+        if drag.worktree.project == project {
+            // Before the card let go on, as a drag too quick to be seen
+            // over it lands.
+            let fallback = worktree_lands(&dropped, drag, false);
+            on_worktree(
+                SidebarEvent::DropWorktree(drag.worktree.clone(), fallback),
+                window,
+                cx,
+            );
+        }
+    })
+    .on_drop(move |drag: &TabDrag, window, cx| {
+        if drag.worktree == worktree {
+            on_tab(
+                SidebarEvent::DropTab(drag.worktree.clone(), drag.window, None),
+                window,
+                cx,
+            );
+        }
+    })
+}
+
+/// Where `drag` lands over `card`, its worktree, whether it is quiet and
+/// whether it is the main worktree: before it, or after it if `after`.
+fn worktree_lands(
+    card: &Option<(WorktreeRef, bool, bool)>,
+    drag: &WorktreeDrag,
+    after: bool,
+) -> Option<folds::WorktreeDropAt> {
+    let (worktree, quiet, main) = card.as_ref()?;
+    let fits = worktree.project == drag.worktree.project
+        && *worktree != drag.worktree
+        && *quiet == drag.quiet;
+    fits.then(|| folds::WorktreeDropAt {
+        worktree: worktree.clone(),
+        // Nothing goes before the main worktree.
+        after: *main || after,
+    })
+}
+
+/// Where a line stands among its tab's lines: a tab with several agents
+/// has a line for each.
+#[derive(Clone, Copy)]
+struct TabEnds {
+    first: bool,
+    last: bool,
+}
+
+/// Each of `lines`' place among its tab's lines.
+fn tab_ends(lines: &[Line]) -> Vec<TabEnds> {
+    let window = |k: usize| lines.get(k).and_then(Line::window);
+    (0..lines.len())
+        .map(|k| TabEnds {
+            first: k == 0 || window(k - 1) != window(k),
+            last: window(k + 1) != window(k),
+        })
+        .collect()
+}
+
+/// What a drag of a tab's line carries.
+fn tab_drag(l: &Line, worktree: &WorktreeRef) -> Option<TabDrag> {
+    let name = match &l.kind {
+        LineKind::Agent(a) => model::agent_name(a.row),
+        LineKind::Window(w) => w.name.clone(),
+        LineKind::Shell(_) => return None,
+    };
+    Some(TabDrag {
+        worktree: worktree.clone(),
+        window: l.window()?,
+        name: SharedString::from(name),
+    })
+}
+
+/// `frame`, line `l`'s, made to drag its tab.
+fn tab_drag_source(frame: Stateful<Div>, l: &Line, worktree: &WorktreeRef) -> Stateful<Div> {
+    match tab_drag(l, worktree) {
+        Some(drag) => frame.on_drag(drag, |drag, _, _, cx| {
+            cx.new(|_| DragChip(drag.name.clone()))
+        }),
+        None => frame,
+    }
+}
+
+/// `element`, the line `l` of `worktree`'s card, made a place a dragged
+/// tab of the worktree lands before or after `l`'s tab, with the line
+/// that shows where it would.
+fn tab_target(
+    element: AnyElement,
+    l: &Line,
+    ends: TabEnds,
+    worktree: &WorktreeRef,
+    cx: &Ctx,
+) -> Div {
+    let Some(target) = l.window() else {
+        return div().child(element);
+    };
+    let indicator = (cx.props.tab_drop)
+        .filter(|d| &d.worktree == worktree && d.window == target)
+        .filter(|d| if d.after { ends.last } else { ends.first })
+        .map(|d| drop_line(d.after));
+    let now = cx.props.tab_drop.cloned();
+    let (on_over, on_drop) = (cx.on_event.clone(), cx.on_event.clone());
+    let (worktree, dropped) = (worktree.clone(), worktree.clone());
+    div()
+        .relative()
+        .child(element)
+        .children(indicator)
+        .on_drag_move(move |event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
+            let at = event.event.position;
+            if !event.bounds.contains(&at) {
+                return;
+            }
+            let drag = event.drag(cx);
+            if drag.worktree != worktree {
+                return;
+            }
+            let after = at.y > event.bounds.center().y;
+            let to = if drag.window == target {
+                None
+            } else if (after && !ends.last) || (!after && !ends.first) {
+                // The halves inside a tab of several lines are no place.
+                return;
+            } else {
+                Some(folds::TabDropAt {
+                    worktree: worktree.clone(),
+                    window: target,
+                    after,
+                })
+            };
+            if to != now {
+                on_over(SidebarEvent::DragTabOver(to), window, cx);
+            }
+        })
+        .on_drop(move |drag: &TabDrag, window, cx| {
+            if drag.worktree != dropped {
+                return;
+            }
+            // Before the tab let go on, as a drag too quick to be seen
+            // over it lands.
+            let fallback = (drag.window != target).then(|| folds::TabDropAt {
+                worktree: dropped.clone(),
+                window: target,
+                after: false,
+            });
+            on_drop(
+                SidebarEvent::DropTab(drag.worktree.clone(), drag.window, fallback),
+                window,
+                cx,
+            );
+        })
 }
 
 /// The window's top left, which the sidebar's first row holds.
@@ -687,7 +913,7 @@ pub fn item(
     // A column, so the margins of what it holds count in its height, as
     // wide as the list: a row is laid out on its own, not in the list.
     let row = div().w_full().flex().flex_col();
-    match item {
+    let row = match item {
         Item::Heading(p) if focus.focused => {
             row.child(focused_heading(focus, &focus.projects[p], cx))
         }
@@ -712,6 +938,10 @@ pub fn item(
             edge,
         } => {
             let project = &focus.projects[p];
+            let shown = match part {
+                Part::Card(k) => Some(&project.cards[k]),
+                _ => None,
+            };
             let part = match part {
                 Part::Card(k) => card(&project.cards[k], cx).into_any_element(),
                 Part::Quiet => match quiet_toggle(project, cx) {
@@ -726,7 +956,11 @@ pub fn item(
             let line = (props.drop)
                 .filter(|d| d.project == project.group.id && d.after && edge.last)
                 .map(|_| drop_line(true));
-            let row = row.relative().child(body_part(edge).child(part));
+            let worktree_line = (props.worktree_drop)
+                .filter(|d| shown.is_some_and(|c| c.worktree == d.worktree))
+                .map(|d| drop_line(d.after));
+            let row = reorder_target(row.relative().child(body_part(edge).child(part)), shown, cx)
+                .children(worktree_line);
             if focus.focused {
                 row
             } else {
@@ -755,6 +989,11 @@ pub fn item(
                 .child("Loading…"),
         ),
         Item::Empty => row.child(empty_state(props.can_act, props.open_key, &cx.on_event)),
+    };
+    // A card answers drags of its own.
+    match item {
+        Item::Body { .. } => row,
+        _ => reorder_target(row, None, cx),
     }
     .into_any_element()
 }
@@ -1369,6 +1608,18 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 }))
             })
     }));
+    // The main worktree stays first, so only the others drag.
+    let drag = (!group.main && !group.folder).then(|| WorktreeDrag {
+        worktree: worktree.clone(),
+        name: SharedString::from(group.label.clone()),
+        quiet: card.quiet(),
+    });
+    let header = match drag {
+        Some(drag) => header.on_drag(drag, |drag, _, _, cx| {
+            cx.new(|_| DragChip(drag.name.clone()))
+        }),
+        None => header,
+    };
     let header = worktree_hover::hook(header, &cx.props.peek.worktree, worktree);
     let badge = header_badge.map(|w| folded_badge(w, cx));
     let lead_badges = header_badge.is_none();
@@ -1388,9 +1639,15 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                     card.lines
                         .iter()
                         .enumerate()
-                        .map(|(k, l)| match card.workers_at(k) {
-                            Some(w) => lead_group(l, w, lead_badges, cx).into_any_element(),
-                            None => line(l, cx),
+                        .zip(tab_ends(&card.lines))
+                        .map(|((k, l), ends)| {
+                            let element = match card.workers_at(k) {
+                                Some(w) => {
+                                    lead_group(l, w, worktree, lead_badges, cx).into_any_element()
+                                }
+                                None => line_styled(l, cx, |f| tab_drag_source(f, l, worktree)),
+                            };
+                            tab_target(element, l, ends, worktree, cx)
                         }),
                 )
                 .children(

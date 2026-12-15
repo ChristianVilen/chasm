@@ -74,6 +74,10 @@ pub(super) struct SidebarInputs {
     pub open_key: Option<String>,
     /// Where the project being dragged would land.
     pub drop: Option<crate::sidebar::folds::DropAt>,
+    /// Where the worktree being dragged would land.
+    pub worktree_drop: Option<crate::sidebar::folds::WorktreeDropAt>,
+    /// Where the tab whose line is dragged would land.
+    pub tab_drop: Option<crate::sidebar::folds::TabDropAt>,
     /// The merges and removals on worktrees' lines.
     pub ops: std::collections::HashMap<WorktreeRef, sidebar::WorktreeOp>,
 }
@@ -353,6 +357,7 @@ impl SidebarView {
                 strays: &s.strays.0,
                 removed: &s.strays.1,
                 order: s.view.as_ref().map_or(&[], |v| &v.sidebar_projects),
+                worktrees: None,
             };
             FocusModel::build(&s.model, s.view.as_ref(), shown)
         });
@@ -419,6 +424,7 @@ impl Shell {
             strays: &self.stray_shape.0,
             removed: &self.stray_shape.1,
             order: view.map_or(&[], |v| &v.sidebar_projects),
+            worktrees: None,
         };
         FocusModel::build(&self.model, view, shown)
     }
@@ -435,6 +441,7 @@ impl Shell {
             strays: &self.stray_shape.0,
             removed: &self.stray_shape.1,
             order: view.map_or(&[], |v| &v.sidebar_projects),
+            worktrees: Some(&self.folds.worktrees),
             ..Presentation::default()
         };
         FocusModel::build(&self.model, view, shown)
@@ -515,6 +522,8 @@ impl Shell {
             profile: self.profile_button(),
             open_key: self.keymap.shortcut(crate::prefix::Cmd::NewShellIn),
             drop: self.project_drop.clone(),
+            worktree_drop: self.worktree_drop.clone(),
+            tab_drop: self.tab_drop.clone(),
             ops: self.worktree_ops(cx),
         }
     }
@@ -542,8 +551,10 @@ impl Shell {
         };
         let layer = spinners.into_any_element();
         // A drag let go anywhere takes its indicator with it.
-        if self.project_drop.is_some() && !cx.has_active_drag() {
+        if !cx.has_active_drag() {
             self.project_drop = None;
+            self.worktree_drop = None;
+            self.tab_drop = None;
         }
         let inputs = self.sidebar_inputs(cx);
         let width = inputs.width;
@@ -634,8 +645,27 @@ impl Render for SidebarView {
         let list = sidebar::list_style(list(self.list.clone(), move |ix, window, _| {
             rows.row(ix, window)
         }));
-        // A project dragged near the list's top or bottom scrolls it.
-        let scrolled = self.list.clone();
+        // A project, a worktree or a tab dragged near the list's top or
+        // bottom scrolls it.
+        let scroll = |list: &ListState| {
+            let list = list.clone();
+            move |at: gpui::Point<gpui::Pixels>, bounds: gpui::Bounds<gpui::Pixels>| {
+                if !bounds.contains(&at) {
+                    return false;
+                }
+                let step = if at.y < bounds.top() + px(DRAG_EDGE) {
+                    -DRAG_STEP
+                } else if at.y > bounds.bottom() - px(DRAG_EDGE) {
+                    DRAG_STEP
+                } else {
+                    return false;
+                };
+                list.scroll_by(px(step));
+                true
+            }
+        };
+        let (projects, worktrees, tabs) =
+            (scroll(&self.list), scroll(&self.list), scroll(&self.list));
         let list = div()
             .flex_1()
             .min_h_0()
@@ -643,19 +673,23 @@ impl Render for SidebarView {
             .flex_col()
             .on_drag_move(cx.listener(
                 move |_, event: &gpui::DragMoveEvent<sidebar::ProjectDrag>, _, cx| {
-                    let (y, bounds) = (event.event.position.y, event.bounds);
-                    if !bounds.contains(&event.event.position) {
-                        return;
+                    if projects(event.event.position, event.bounds) {
+                        cx.notify();
                     }
-                    let step = if y < bounds.top() + px(DRAG_EDGE) {
-                        -DRAG_STEP
-                    } else if y > bounds.bottom() - px(DRAG_EDGE) {
-                        DRAG_STEP
-                    } else {
-                        return;
-                    };
-                    scrolled.scroll_by(px(step));
-                    cx.notify();
+                },
+            ))
+            .on_drag_move(cx.listener(
+                move |_, event: &gpui::DragMoveEvent<sidebar::WorktreeDrag>, _, cx| {
+                    if worktrees(event.event.position, event.bounds) {
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_drag_move(cx.listener(
+                move |_, event: &gpui::DragMoveEvent<sidebar::TabDrag>, _, cx| {
+                    if tabs(event.event.position, event.bounds) {
+                        cx.notify();
+                    }
                 },
             ))
             .child(list);
@@ -758,6 +792,8 @@ impl Rows {
             open_key: inputs.open_key.as_deref(),
             reveal: self.reveal.as_ref(),
             drop: inputs.drop.as_ref(),
+            worktree_drop: inputs.worktree_drop.as_ref(),
+            tab_drop: inputs.tab_drop.as_ref(),
             ops: &inputs.ops,
         };
         let focus = self.listing.borrow_dependent();
@@ -1740,11 +1776,13 @@ pub(super) mod tests {
                 main: false,
                 ..worktree.clone()
             }));
-            listed.push(chasm_protocol::Row::Session(chasm_protocol::SessionSummary {
-                id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap(),
-                cwd: path.into(),
-                ..agent.clone()
-            }));
+            listed.push(chasm_protocol::Row::Session(
+                chasm_protocol::SessionSummary {
+                    id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap(),
+                    cwd: path.into(),
+                    ..agent.clone()
+                },
+            ));
         }
         shell.update(cx, |shell, cx| {
             let model = SidebarModel::build_placed(listed.iter());

@@ -11,7 +11,7 @@ use chasm_protocol::{FetchBody, FetchReq, HistoryFilter, HistoryHit, HistoryScop
 
 use super::*;
 use crate::prefix::Cmd;
-use crate::sidebar::folds::DropAt;
+use crate::sidebar::folds::{DropAt, TabDropAt, WorktreeDropAt};
 use crate::sidebar::model::ProjectGroup;
 use chasm_protocol::{Action, SidebarPlace};
 
@@ -327,10 +327,91 @@ impl Shell {
         cx.notify();
     }
 
+    /// `worktree`'s card was let go among its project's: it lands where
+    /// the drag was last over, else at `fallback`, and its project keeps
+    /// that order.
+    pub(super) fn worktree_dropped(
+        &mut self,
+        worktree: WorktreeRef,
+        fallback: Option<WorktreeDropAt>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let Some(at) = (self.worktree_drop.take().or(fallback))
+            .filter(|at| at.worktree.project == worktree.project)
+        else {
+            return;
+        };
+        let Some(group) = self
+            .model
+            .projects
+            .iter()
+            .find(|g| g.id == worktree.project)
+        else {
+            return;
+        };
+        let mut paths: Vec<(String, bool)> = (group.worktrees.iter())
+            .map(|w| (w.path.clone(), w.main))
+            .collect();
+        let order = self
+            .folds
+            .worktrees
+            .get(&worktree.project)
+            .map(Vec::as_slice);
+        crate::sidebar::folds::arrange(&mut paths, |(p, main)| (p, *main), order);
+        if let Some(order) =
+            crate::sidebar::folds::moved(&paths, &worktree.path, &at.worktree.path, at.after)
+        {
+            self.folds.worktrees.insert(worktree.project, order);
+            self.ui_dirty = true;
+            self.save_ui_state(cx);
+        }
+    }
+
+    /// The line of `worktree`'s tab `window` was let go on its card: the
+    /// tab moves where the drag was last over, else to `fallback`, in the
+    /// worktree's strip.
+    pub(super) fn tab_dropped(
+        &mut self,
+        worktree: WorktreeRef,
+        window: WindowId,
+        fallback: Option<TabDropAt>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let Some(at) = (self.tab_drop.take().or(fallback)).filter(|at| at.worktree == worktree)
+        else {
+            return;
+        };
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; the tab can't be moved now.", cx);
+        }
+        let windows: Vec<WindowId> = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), _)) => (view.layouts.get(&worktree))
+                .map(|l| l.windows.iter().map(|w| w.id).collect())
+                .unwrap_or_default(),
+            _ => return,
+        };
+        if let Some(before) = at.before(&windows, window) {
+            let target = workspace::target(&worktree);
+            self.layout(
+                LayoutAction::MoveTab {
+                    target,
+                    window,
+                    before,
+                },
+                cx,
+            );
+        }
+    }
+
     /// Asks chasmd to move `project` in the sidebar's list.
     fn move_in_sidebar(&mut self, project: ProjectId, to: SidebarPlace, cx: &mut Context<Self>) {
         if !self.hub.read(cx).state().can_act() {
-            return self.hint("chasmd isn't connected; the project can't be moved now.", cx);
+            return self.hint(
+                "chasmd isn't connected; the project can't be moved now.",
+                cx,
+            );
         }
         self.hub.update(cx, |hub, _| {
             hub.act(Action::MoveSidebarProject { project, to })

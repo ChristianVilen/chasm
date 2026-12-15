@@ -1,12 +1,12 @@
 //! Which projects the Focus sidebar folds, which show all their quiet
-//! worktrees, and whether it lists only the current project: the app's
-//! own presentation, kept under the `focus` key of
+//! worktrees, the order of each project's worktrees, and whether it lists
+//! only the current project: the app's own presentation, kept under the `focus` key of
 //! the `Workspace` topic's `ui_state` blob, beside whatever else is in it.
 //!
 //! Which projects the sidebar lists, and in what order, is chasmd's: the
 //! `Workspace` topic's `sidebar_projects`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chasm_model::SessionId;
 use chasm_protocol::{ProjectId, SidebarPlace};
@@ -29,6 +29,9 @@ pub struct Folds {
     pub focused: bool,
     /// Leads whose workers show as a count on the lead's card.
     pub workers_folded: BTreeSet<SessionId>,
+    /// The worktree paths of projects whose worktrees the user arranged,
+    /// in their order: see [`arrange`].
+    pub worktrees: BTreeMap<ProjectId, Vec<String>>,
 }
 
 /// Where a dragged project's heading would land.
@@ -48,6 +51,86 @@ pub fn step_place(listed: &[ProjectId], project: &ProjectId, down: bool) -> Opti
         false => k
             .checked_sub(1)
             .map(|k| SidebarPlace::Before(listed[k].clone())),
+    }
+}
+
+/// Where a dragged worktree's card would land, beside another card of
+/// its project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeDropAt {
+    pub worktree: chasm_protocol::WorktreeRef,
+    /// After `worktree`, not before it.
+    pub after: bool,
+}
+
+/// Where a dragged tab's line would land, beside a line of another tab
+/// of its worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabDropAt {
+    pub worktree: chasm_protocol::WorktreeRef,
+    pub window: chasm_model::WindowId,
+    /// After `window`, not before it.
+    pub after: bool,
+}
+
+/// Puts `items`, a project's worktrees as `path` gives each one's path
+/// and whether it is the main worktree, in `order`: the main worktree
+/// stays first, those `order` names follow in its order, and the rest,
+/// new since it was set, keep their places after them.
+pub fn arrange<T>(items: &mut [T], path: impl Fn(&T) -> (&str, bool), order: Option<&[String]>) {
+    let Some(order) = order else {
+        return;
+    };
+    items.sort_by_cached_key(|item| {
+        let (p, main) = path(item);
+        (
+            !main,
+            order.iter().position(|o| o == p).unwrap_or(usize::MAX),
+        )
+    });
+}
+
+/// The order of a project's worktrees, `paths` as they are listed now,
+/// once `moving` lands beside `at`: the main worktree, which stays first,
+/// is left out. `None` when the move goes nowhere.
+pub fn moved(paths: &[(String, bool)], moving: &str, at: &str, after: bool) -> Option<Vec<String>> {
+    let movable = |p: &str| paths.iter().any(|(q, main)| q == p && !main);
+    if moving == at || !movable(moving) || !paths.iter().any(|(q, _)| q == at) {
+        return None;
+    }
+    let mut order: Vec<String> = (paths.iter())
+        .filter(|(p, main)| !main && p != moving)
+        .map(|(p, _)| p.clone())
+        .collect();
+    let k = match order.iter().position(|p| p == at) {
+        Some(k) => k + usize::from(after),
+        // Beside the main worktree is after it.
+        None => 0,
+    };
+    order.insert(k, moving.to_owned());
+    Some(order)
+}
+
+impl TabDropAt {
+    /// The tab `MoveTab` puts `moving` in front of, `None` for the end,
+    /// among `windows`, the worktree's tabs in strip order; `None` when
+    /// it would stay where it is.
+    pub fn before(
+        &self,
+        windows: &[chasm_model::WindowId],
+        moving: chasm_model::WindowId,
+    ) -> Option<Option<chasm_model::WindowId>> {
+        let k = windows.iter().position(|w| *w == self.window)?;
+        let from = windows.iter().position(|w| *w == moving)?;
+        let mut before = match self.after {
+            true => windows.get(k + 1).copied(),
+            false => Some(self.window),
+        };
+        if before == Some(moving) {
+            before = windows.get(from + 1).copied();
+        }
+        let stays = moving == self.window || windows.get(from + 1).copied() == before;
+        (!stays).then_some(before)
     }
 }
 
@@ -96,6 +179,18 @@ impl Folds {
                 .flatten()
                 .filter_map(|id| id.as_str()?.parse().ok())
                 .collect(),
+            worktrees: focus
+                .get("worktree_order")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .map(|(project, paths)| {
+                    let paths = (paths.as_array().into_iter().flatten())
+                        .filter_map(|p| p.as_str().map(str::to_owned))
+                        .collect();
+                    (ProjectId(project.clone()), paths)
+                })
+                .collect(),
         }
     }
 
@@ -129,6 +224,14 @@ impl Folds {
             (self.workers_folded.iter())
                 .map(|id| Value::String(id.to_string()))
                 .collect(),
+        );
+        focus.insert(
+            "worktree_order".into(),
+            Value::Object(
+                (self.worktrees.iter())
+                    .map(|(project, paths)| (project.0.clone(), paths.clone().into()))
+                    .collect(),
+            ),
         );
         root.insert(KEY.into(), Value::Object(focus));
         Some(Value::Object(root).to_string())
@@ -240,6 +343,104 @@ mod tests {
             after: true,
         };
         assert_eq!(at.place(), SidebarPlace::After(p("b")));
+    }
+
+    #[test]
+    fn keeps_the_order_of_worktrees() {
+        let mut folds = Folds::default();
+        folds
+            .worktrees
+            .insert(p("a"), vec!["/a/wt/z".into(), "/a/wt/b".into()]);
+        let blob = folds.patch(None).unwrap();
+        assert_eq!(Folds::parse(Some(&blob)), folds);
+    }
+
+    #[test]
+    fn arranges_worktrees_main_first_then_in_order_then_new_ones() {
+        let mut items = vec![
+            ("/a", true),
+            ("/a/b", false),
+            ("/a/c", false),
+            ("/a/d", false),
+        ];
+        let order = ["/a/d".to_owned(), "/a".to_owned(), "/a/b".to_owned()];
+        arrange(&mut items, |&(p, main)| (p, main), Some(&order));
+        assert_eq!(
+            items,
+            [
+                ("/a", true),
+                ("/a/d", false),
+                ("/a/b", false),
+                ("/a/c", false)
+            ]
+        );
+        // Without an order they stay as listed.
+        let mut items = vec![("/a", true), ("/a/c", false), ("/a/b", false)];
+        arrange(&mut items, |&(p, main)| (p, main), None);
+        assert_eq!(items, [("/a", true), ("/a/c", false), ("/a/b", false)]);
+    }
+
+    #[test]
+    fn moves_a_worktree_beside_another_keeping_main_first() {
+        let paths: Vec<(String, bool)> = [
+            ("/a", true),
+            ("/a/b", false),
+            ("/a/c", false),
+            ("/a/d", false),
+        ]
+        .into_iter()
+        .map(|(p, main)| (p.to_owned(), main))
+        .collect();
+        let mv = |moving, at, after| moved(&paths, moving, at, after);
+        assert_eq!(
+            mv("/a/d", "/a/b", false),
+            Some(vec!["/a/d".into(), "/a/b".into(), "/a/c".into()])
+        );
+        assert_eq!(
+            mv("/a/b", "/a/d", true),
+            Some(vec!["/a/c".into(), "/a/d".into(), "/a/b".into()])
+        );
+        assert_eq!(
+            mv("/a/c", "/a/b", true),
+            Some(vec!["/a/b".into(), "/a/c".into(), "/a/d".into()])
+        );
+        // Onto main lands right after it; main itself doesn't move.
+        assert_eq!(
+            mv("/a/d", "/a", false),
+            Some(vec!["/a/d".into(), "/a/b".into(), "/a/c".into()])
+        );
+        assert_eq!(mv("/a", "/a/b", true), None);
+        assert_eq!(mv("/a/b", "/a/b", true), None);
+        assert_eq!(mv("/a/x", "/a/b", true), None);
+        assert_eq!(mv("/a/b", "/a/x", true), None);
+    }
+
+    #[test]
+    fn puts_a_tab_in_front_of_the_one_after_where_it_lands() {
+        let w = |n: u8| -> chasm_model::WindowId {
+            format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
+        };
+        let windows = [w(1), w(2), w(3)];
+        let wt = chasm_protocol::WorktreeRef {
+            project: p("a"),
+            path: "/a".into(),
+        };
+        let at = |window, after| TabDropAt {
+            worktree: wt.clone(),
+            window: w(window),
+            after,
+        };
+        let before = |moving, window, after| at(window, after).before(&windows, w(moving));
+        assert_eq!(before(3, 1, true), Some(Some(w(2))));
+        assert_eq!(before(3, 1, false), Some(Some(w(1))));
+        assert_eq!(before(1, 2, true), Some(Some(w(3))));
+        assert_eq!(before(1, 3, true), Some(None));
+        // Beside where it already is, it stays.
+        assert_eq!(before(1, 2, false), None);
+        assert_eq!(before(2, 1, true), None);
+        assert_eq!(before(3, 2, true), None);
+        assert_eq!(before(2, 2, true), None);
+        assert_eq!(before(2, 9, true), None);
     }
 
     #[test]

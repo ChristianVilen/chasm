@@ -42,6 +42,8 @@ Once a project has an agent or shell, it stays in the sidebar until you close it
 - Click a project heading to return to where you were in that project. Double-click a heading to fold or unfold its worktrees.
 - Run `toggle-focus` (`⌥⌘F` on macOS, or prefix `⌃O`) to filter the sidebar to the current project only.
 - Reorder projects by dragging a project heading or running `move-project-up` / `move-project-down` (`⌥⇧⌘K` / `⌥⇧⌘J` on macOS, or repeating prefix `m u` / `m d`).
+- Reorder a project's worktrees by dragging a worktree's row among the others. The main worktree stays first, worktrees with sessions or tabs stay above quiet ones, and a new worktree goes after the ones you arranged. Chasm remembers the order across restarts.
+- Reorder a worktree's tabs by dragging an agent or terminal row within its worktree. The tab strip and the row numbers follow.
 
 ### Hiding the sidebar
 

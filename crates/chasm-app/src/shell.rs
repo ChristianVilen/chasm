@@ -495,6 +495,10 @@ pub struct Shell {
     worktree_log: Option<worktree_log::Shown>,
     /// Where the project being dragged in the sidebar would land.
     project_drop: Option<sidebar::folds::DropAt>,
+    /// Where the worktree being dragged in the sidebar would land.
+    worktree_drop: Option<sidebar::folds::WorktreeDropAt>,
+    /// Where the tab whose line is dragged in the sidebar would land.
+    tab_drop: Option<sidebar::folds::TabDropAt>,
     /// A confirmed close waiting for local draft saves.
     project_close: Option<(ProjectId, chasm_protocol::ProjectClosePlan)>,
     /// The projects last asked of chasmd to keep in the sidebar.
@@ -888,6 +892,8 @@ impl Shell {
             recent: None,
             worktree_log: None,
             project_drop: None,
+            worktree_drop: None,
+            tab_drop: None,
             project_close: None,
             keeping: Vec::new(),
             clicked: None,
@@ -1959,6 +1965,24 @@ impl Shell {
             SidebarEvent::DragOver(at) => self.project_dragged(at, cx),
             SidebarEvent::DropProject(project, fallback) => {
                 self.project_dropped(project, fallback, cx)
+            }
+            SidebarEvent::DragWorktreeOver(at) => {
+                if self.worktree_drop != at {
+                    self.worktree_drop = at;
+                    cx.notify();
+                }
+            }
+            SidebarEvent::DropWorktree(worktree, fallback) => {
+                self.worktree_dropped(worktree, fallback, cx)
+            }
+            SidebarEvent::DragTabOver(at) => {
+                if self.tab_drop != at {
+                    self.tab_drop = at;
+                    cx.notify();
+                }
+            }
+            SidebarEvent::DropTab(worktree, window, fallback) => {
+                self.tab_dropped(worktree, window, fallback, cx)
             }
             SidebarEvent::ToggleFocus => self.toggle_focus(cx),
             SidebarEvent::ShowAllProjects => self.set_focused(false, cx),
@@ -4372,7 +4396,8 @@ pub(crate) mod tests {
         let workspace = workspace_events(cx, 0, vec![]);
         hub.update(cx, |hub, cx| {
             let handle = hub.handle(&Topic::Index {}).unwrap();
-            let rows = [1, 2].map(|n| session(n, "/w", None, chasm_protocol::SessionStatus::New {}));
+            let rows =
+                [1, 2].map(|n| session(n, "/w", None, chasm_protocol::SessionStatus::New {}));
             hub.apply_events(index_events(handle, true, 0, rows.into()), cx);
             hub.apply_events(workspace, cx);
         });

@@ -13,6 +13,10 @@
 //! projects come in the user's order, then the others in the order their
 //! live work began, so one that becomes live goes last.
 //!
+//! A project's cards follow the order the user arranged by dragging
+//! ([`Folds::worktrees`]), the main worktree first and the worktrees it
+//! doesn't name after those it does.
+//!
 //! A snoozed agent leaves its card for the channel's Snoozed group, and an
 //! archived one leaves the list, kept apart to be restored. A
 //! project's quiet worktrees, with no tab and no line, come after the
@@ -64,6 +68,9 @@ pub struct Presentation<'a> {
     pub removed: &'a [GoneWorktree],
     /// The projects kept listed without live work, in the user's order.
     pub order: &'a [ProjectId],
+    /// The order of worktrees the user arranged, by project, when not
+    /// the one `folds` holds.
+    pub worktrees: Option<&'a BTreeMap<ProjectId, Vec<String>>>,
 }
 
 /// A place line navigation stops at: a line, or a snoozed session's row.
@@ -363,6 +370,8 @@ pub struct AgentLine<'a> {
     /// The terminals of its tab, on the tab's first agent line only:
     /// their runaways show on it.
     pub beside: Vec<TerminalId>,
+    /// The tab it is in.
+    pub window: Option<WindowId>,
 }
 
 #[derive(Debug)]
@@ -419,6 +428,15 @@ impl<'a> Line<'a> {
         match &self.kind {
             LineKind::Agent(a) => a.row,
             _ => None,
+        }
+    }
+
+    /// The tab it is a line of, which a drag of it moves.
+    pub fn window(&self) -> Option<WindowId> {
+        match &self.kind {
+            LineKind::Agent(a) => a.window,
+            LineKind::Window(w) => Some(w.id),
+            LineKind::Shell(_) => None,
         }
     }
 }
@@ -529,6 +547,7 @@ impl<'a> Join<'a> {
                     row: self.agents.get(&id).copied(),
                     detached: false,
                     beside: std::mem::take(&mut terminals),
+                    window: Some(window.id),
                 }))
             }));
             return;
@@ -682,6 +701,7 @@ impl<'a> FocusModel<'a> {
                 row: Some(a),
                 detached: view.is_some(),
                 beside: Vec::new(),
+                window: None,
             })));
         }
 
@@ -690,13 +710,16 @@ impl<'a> FocusModel<'a> {
                 former_card(&mut former, &gone.worktree).removed = Some(gone.clone());
             }
         }
+        let arranged = shown.worktrees.or(shown.folds.map(|f| &f.worktrees));
         let mut projects: Vec<FocusProject> = model
             .projects
             .iter()
             .map(|group| {
-                let (cards, quiet): (Vec<Card>, Vec<Card>) = group
-                    .worktrees
-                    .iter()
+                let mut worktrees: Vec<&WorktreeGroup> = group.worktrees.iter().collect();
+                let order = arranged.and_then(|a| a.get(&group.id)).map(Vec::as_slice);
+                super::folds::arrange(&mut worktrees, |w| (&w.path, w.main), order);
+                let (cards, quiet): (Vec<Card>, Vec<Card>) = worktrees
+                    .into_iter()
                     .map(|w| {
                         let worktree = WorktreeRef {
                             project: group.id.clone(),
@@ -1693,6 +1716,25 @@ mod tests {
         let (cards, hidden, open) = build(&folds, None);
         assert_eq!(cards, ["/a", "/c", "/e", "/d", "/f", "/b", "/g", "/h"]);
         assert_eq!((hidden, open), (0, true));
+        // Arranged, the main worktree stays first, those arranged follow
+        // in their order within cards with lines and quiet ones, and the
+        // rest keep theirs after them.
+        let mut folds = Folds::default();
+        let order = ["/e", "/a", "/c", "/h", "/f"].map(String::from).to_vec();
+        folds.worktrees.insert(ProjectId("p".into()), order);
+        let (cards, hidden, _) = build(&folds, None);
+        assert_eq!(cards, ["/a", "/e", "/c", "/h", "/f", "/d"]);
+        assert_eq!(hidden, 2);
+        // So do what acts on projects whatever the sidebar shows.
+        let all = FocusModel::build(
+            &m,
+            Some(&v),
+            Presentation {
+                worktrees: Some(&folds.worktrees),
+                ..Presentation::default()
+            },
+        );
+        assert_eq!(paths(&all.projects[0])[..3], ["/a", "/e", "/c"]);
     }
 
     /// A second project, "zeta" at /z, with its main worktree.
