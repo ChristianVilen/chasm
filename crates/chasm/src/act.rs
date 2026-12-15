@@ -785,3 +785,37 @@ pub fn session_info(paths: &ChannelPaths, session: SessionId, json: bool) -> Res
 pub fn ack(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<ActResult> {
     Chasmd::connect(paths)?.act_with_id(id, action)
 }
+
+/// How many times a layout action retries on [`chasm_protocol::Rejection::LayoutConflict`].
+pub const LAYOUT_CONFLICT_RETRIES: usize = 5;
+
+/// Sends a layout action built from `base_rev`, retrying up to
+/// [`LAYOUT_CONFLICT_RETRIES`] times when chasmd rejects it with
+/// [`chasm_protocol::Rejection::LayoutConflict`] and `retry_on_conflict` is
+/// `true`. Returns the `ActionId` and final [`ActResult`].
+pub fn ack_layout(
+    paths: &ChannelPaths,
+    mut base_rev: Option<chasm_protocol::layout::LayoutRev>,
+    retry_on_conflict: bool,
+    mut build: impl FnMut(Option<chasm_protocol::layout::LayoutRev>) -> Action,
+) -> Result<(ActionId, ActResult)> {
+    let mut retries = if retry_on_conflict {
+        LAYOUT_CONFLICT_RETRIES
+    } else {
+        0
+    };
+    loop {
+        let id = chasm_client::new_action_id();
+        // A lost result is retried under the same ID inside `ack`, so the
+        // action never runs twice; only a stored conflict gets a new one.
+        match ack(paths, id, build(base_rev))? {
+            ActResult::Rejected {
+                reason: chasm_protocol::Rejection::LayoutConflict { current },
+            } if retries > 0 => {
+                retries -= 1;
+                base_rev = current;
+            }
+            other => return Ok((id, other)),
+        }
+    }
+}

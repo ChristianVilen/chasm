@@ -396,7 +396,7 @@ fn worktree_ref(
 /// The agent session this command runs in, if any: its own turn doesn't
 /// keep chasmd from rewriting its worktree.
 fn caller() -> Option<SessionId> {
-    std::env::var(crate::agent::SESSION_ENV).ok()?.parse().ok()
+    crate::agent::me()
 }
 
 /// Why chasmd refused a rebase or merge.
@@ -405,17 +405,7 @@ fn refusal(reason: &Rejection) -> String {
         Rejection::Busy {
             reason: BusyReason::Turn {},
         } => "an agent there is working; try again once its turn ends".to_owned(),
-        Rejection::RebaseStopped { onto, conflicts } => format!(
-            "the rebase onto {onto} stopped on conflicts in {}; resolve them and run \
-             `git rebase --continue`, or `git rebase --abort`",
-            conflicts.join(", ")
-        ),
-        Rejection::MergeConflict { into, conflicts } => format!(
-            "rebasing onto {into} conflicts in {}, so {into} didn't move; `chasm worktree rebase` \
-             it and resolve them, then merge again",
-            conflicts.join(", ")
-        ),
-        other => crate::agent::rejection(other),
+        other => crate::fmt::rejection(other),
     }
 }
 

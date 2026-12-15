@@ -17,6 +17,7 @@ mod agent;
 mod browser;
 mod closed_stdout;
 mod config;
+mod fmt;
 mod fold;
 mod chasmd;
 mod history;
@@ -486,12 +487,11 @@ fn run() -> Result<ExitCode> {
         }
         Ctl::Session(Session::Info { session, json }) => {
             let session = match session.as_str() {
-                "current" => std::env::var(chasm_core::SESSION_ENV)
-                    .map_err(|_| anyhow::anyhow!("chasm doesn't run this in a session"))?,
-                _ => session,
+                "current" => agent::me()
+                    .ok_or_else(|| anyhow::anyhow!("chasm doesn't run this in a session"))?,
+                _ => (session.parse())
+                    .map_err(|e| anyhow::anyhow!("{session:?} isn't a session id: {e}"))?,
             };
-            let session = (session.parse())
-                .map_err(|e| anyhow::anyhow!("{session:?} isn't a session id: {e}"))?;
             if !act::session_info(&paths, session, json)? {
                 return Ok(ExitCode::FAILURE);
             }

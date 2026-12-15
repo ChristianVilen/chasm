@@ -387,14 +387,7 @@ fn outcome_word(outcome: SubagentOutcome) -> &'static str {
 
 /// `text` with every line indented two spaces.
 fn indent(out: &mut String, text: &str) {
-    for line in text.trim_end().lines() {
-        match line.is_empty() {
-            true => out.push('\n'),
-            false => {
-                let _ = writeln!(out, "  {line}");
-            }
-        }
-    }
+    crate::fmt::indent(out, text);
 }
 
 /// An open request, numbered `n` as `approve --request` takes it.

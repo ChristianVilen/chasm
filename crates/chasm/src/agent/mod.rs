@@ -436,52 +436,7 @@ impl<'a> Ctx<'a> {
 
 /// What a rejected action means for the caller.
 pub fn rejection(reason: &Rejection) -> String {
-    match reason {
-        Rejection::NotReady {} => "chasmd is still starting; try again".to_owned(),
-        Rejection::DaemonFailed {} => {
-            "chasmd hit errors and needs a restart: `chasm ctl restart`".to_owned()
-        }
-        Rejection::InProgress {} => "it is still under way; try again once it is done".to_owned(),
-        Rejection::RunUnavailable {} => "the agent's run can't take it now; try again".to_owned(),
-        Rejection::NotFound {} => "not found: the request or agent is gone".to_owned(),
-        Rejection::AlreadyResolved {} => "already answered or done".to_owned(),
-        Rejection::Expired {} => "the request's run has ended".to_owned(),
-        Rejection::NotCurrentTurn {} => "that turn has already ended".to_owned(),
-        Rejection::UnsupportedRequest {} => {
-            "the agent waits on a request chasm can't answer: deny it or interrupt".to_owned()
-        }
-        Rejection::Unsupported {} => "the agent's harness doesn't support that".to_owned(),
-        Rejection::BadAttachment { reason } | Rejection::BadHeartbeat { reason } => reason.clone(),
-        Rejection::HarnessUnavailable { harness, reason } => {
-            format!("chasm can't run {}: {reason}", harness.as_str())
-        }
-        Rejection::Archived {} => "the agent is archived; `chasm agent restore` it first".to_owned(),
-        Rejection::Busy { reason } => match reason {
-            BusyReason::Turn {} => "the agent is working; --force interrupts it".to_owned(),
-            BusyReason::Request {} => "the agent waits on a request".to_owned(),
-            BusyReason::Prompt {} => "the agent has prompts queued or on their way".to_owned(),
-            BusyReason::Task {} => "a background task the agent started is running".to_owned(),
-            BusyReason::AlreadyRan {} => {
-                "the agent has already run, so it can't change this".to_owned()
-            }
-        },
-        Rejection::StopPending {} => "the agent's run is still stopping; try again".to_owned(),
-        Rejection::WorktreeFailed(failure) => {
-            let mut message = failure.message.clone();
-            if !failure.output.trim().is_empty() {
-                message += "\n";
-                message += failure.output.trim_end();
-            }
-            message
-        }
-        Rejection::WorktreeChanged { changes, .. } => {
-            format!("the worktree changed meanwhile: {}", changes.join(", "))
-        }
-        Rejection::WorktreeBusy {} => "another worktree operation is running".to_owned(),
-        Rejection::CannotHandOver { reason } => format!("can't hand it over: {reason}"),
-        Rejection::Internal { message } => message.clone(),
-        other => format!("{other:?}"),
-    }
+    crate::fmt::rejection(reason)
 }
 
 pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {

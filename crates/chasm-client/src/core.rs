@@ -103,6 +103,12 @@ pub enum ConnState {
     /// Welcomed; waiting for the first snapshot of every topic.
     Synchronizing,
     Ready,
+    /// chasmd exited too often and the connector stopped starting it until
+    /// [`ClientCore::retry`]. The driver still connects to a chasmd started
+    /// by someone else.
+    CrashLoop {
+        detail: String,
+    },
     /// chasmd refused the client or speaks no common protocol. The client
     /// stops connecting until [`ClientCore::retry`].
     Incompatible(Incompatible),
@@ -301,6 +307,16 @@ impl ClientCore {
     /// The connection is gone, or the attempt failed. Subscriptions and
     /// fetches end with it; pending actions stay.
     pub fn disconnected(&mut self) -> Effects {
+        self.disconnect_to(ConnState::Disconnected)
+    }
+
+    /// Like [`Self::disconnected`], but the connector stopped starting
+    /// chasmd after repeated exits until [`Self::retry`].
+    pub fn crash_loop(&mut self, detail: String) -> Effects {
+        self.disconnect_to(ConnState::CrashLoop { detail })
+    }
+
+    fn disconnect_to(&mut self, next: ConnState) -> Effects {
         let mut fx = Effects::default();
         self.daemon_ready = false;
         self.by_sub.clear();
@@ -323,15 +339,19 @@ impl ClientCore {
             });
         }
         if !self.is_incompatible() {
-            self.set_state(ConnState::Disconnected, &mut fx);
+            self.set_state(next, &mut fx);
         }
         fx
     }
 
-    /// Leaves [`ConnState::Incompatible`], so the driver connects again.
+    /// Leaves [`ConnState::Incompatible`] or [`ConnState::CrashLoop`], so
+    /// the driver connects again.
     pub fn retry(&mut self) -> Effects {
         let mut fx = Effects::default();
-        if self.is_incompatible() {
+        if matches!(
+            self.state,
+            ConnState::Incompatible(_) | ConnState::CrashLoop { .. }
+        ) {
             self.set_state(ConnState::Disconnected, &mut fx);
         }
         fx

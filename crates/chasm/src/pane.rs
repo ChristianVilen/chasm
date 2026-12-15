@@ -1,7 +1,6 @@
 //! Scripts use pane IDs. Only the CLI deals in layout and selection revisions.
 use crate::{Split, terminal};
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Args, Subcommand};
 use chasm_client::ctl::{Request, Response};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{Harness, PaneId, SessionId, TerminalId, WindowId};
@@ -10,7 +9,8 @@ use chasm_protocol::layout::{
     Placement, Ratio, Side, WorktreeLayout,
 };
 use chasm_protocol::pane::{Row, Snapshot, Token};
-use chasm_protocol::{ActResult, Action, Created, Rejection, TerminalLifecycle as Life};
+use chasm_protocol::{ActResult, Action, Created, TerminalLifecycle as Life};
+use clap::{Args, Subcommand};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -541,37 +541,27 @@ fn place(
 }
 
 fn submit(paths: &ChannelPaths, mut action: LayoutAction, json: bool) -> Result<ExitCode> {
-    let mut retries = terminal::CONFLICT_RETRIES;
-    loop {
-        match crate::act::ack(
-            paths,
-            chasm_client::new_action_id(),
-            Action::Layout(action.clone()),
-        )? {
-            ActResult::Done {
-                created: Some(Created::Placed { row: Some(row), .. }),
-                ..
-            } => return Ok(print_row(&row, json)),
-            ActResult::Done { created: None, .. } => return Ok(ExitCode::SUCCESS),
-            ActResult::Done { .. } => bail!("missing pane receipt"),
-            ActResult::Rejected {
-                reason: Rejection::LayoutConflict { current },
-            } if retries > 0
-                && matches!(
-                    action,
-                    LayoutAction::Place {
-                        at: Placement::Pane { focus: None, .. },
-                        ..
-                    }
-                ) =>
-            {
-                retries -= 1;
-                if let LayoutAction::Place { target, .. } = &mut action {
-                    target.base_rev = current;
-                }
-            }
-            ActResult::Rejected { reason } => bail!("{}", terminal::reason_text(&reason)),
+    let (base_rev, retry_on_conflict) = match &action {
+        LayoutAction::Place { target, at, .. } => (
+            target.base_rev,
+            matches!(at, Placement::Pane { focus: None, .. }),
+        ),
+        _ => (None, false),
+    };
+    let (_, result) = crate::act::ack_layout(paths, base_rev, retry_on_conflict, |rev| {
+        if retry_on_conflict && let LayoutAction::Place { target, .. } = &mut action {
+            target.base_rev = rev;
         }
+        Action::Layout(action.clone())
+    })?;
+    match result {
+        ActResult::Done {
+            created: Some(Created::Placed { row: Some(row), .. }),
+            ..
+        } => Ok(print_row(&row, json)),
+        ActResult::Done { created: None, .. } => Ok(ExitCode::SUCCESS),
+        ActResult::Done { .. } => bail!("missing pane receipt"),
+        ActResult::Rejected { reason } => bail!("{}", crate::fmt::rejection(&reason)),
     }
 }
 

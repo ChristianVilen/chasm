@@ -61,6 +61,12 @@ pub trait Connector: Send + 'static {
     /// failures.
     fn reset(&mut self) {}
 
+    /// Whether the connector stopped starting chasmd after repeated exits,
+    /// until [`Self::reset`].
+    fn is_crash_loop(&self) -> bool {
+        false
+    }
+
     /// chasmd refused `hello` for its protocol with `refusal`: replaces it,
     /// if this connector may, so connecting again reaches a chasmd that
     /// speaks the client's protocol. Returns whether chasmd was asked to
@@ -310,13 +316,6 @@ fn crash_loop_lead() -> String {
     format!("chasmd exited {CRASH_LIMIT} times")
 }
 
-/// Whether a connection error is the one given once chasmd has exited
-/// [`CRASH_LIMIT`] times within [`CRASH_WINDOW`]: no chasmd is started
-/// again until the connection is retried.
-pub fn stopped_starting(error: &str) -> bool {
-    error.starts_with(&crash_loop_lead())
-}
-
 /// Bytes of chasmd's log a crash-loop error quotes.
 const LOG_TAIL: u64 = 2048;
 
@@ -433,6 +432,14 @@ impl Connector for ChannelConnector {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .reset();
+    }
+
+    fn is_crash_loop(&self) -> bool {
+        !self
+            .started
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .may_start()
     }
 
     /// A connector that starts chasmd replaces one that refuses its protocol
@@ -725,7 +732,10 @@ impl Client {
         let mut shared = self.inner.lock();
         if !matches!(
             shared.core.state(),
-            ConnState::Disconnected | ConnState::Incompatible(_) | ConnState::Connecting
+            ConnState::Disconnected
+                | ConnState::CrashLoop { .. }
+                | ConnState::Incompatible(_)
+                | ConnState::Connecting
         ) {
             return;
         }
@@ -864,28 +874,34 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
         let Some(mut shared) = inner.wait_room(shared) else {
             return;
         };
-        let fx = shared.core.connecting();
-        inner.apply(&mut shared, fx);
+        if !matches!(shared.core.state(), ConnState::CrashLoop { .. }) {
+            let fx = shared.core.connecting();
+            inner.apply(&mut shared, fx);
+        }
         drop(shared);
 
-        let (welcomed, failure) = match connector.connect() {
+        let (welcomed, failure, crash_loop) = match connector.connect() {
             Ok(stream) => match serve(inner, stream) {
-                Some(Served::Welcomed) => (true, None),
-                Some(Served::NotWelcomed) => (false, None),
-                Some(Served::Unreadable(error)) => (false, Some(error)),
+                Some(Served::Welcomed) => (true, None, false),
+                Some(Served::NotWelcomed) => (false, None, false),
+                Some(Served::Unreadable(error)) => (false, Some(error), false),
                 None => return,
             },
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (false, None),
-            Err(e) => (false, Some(e.to_string())),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (false, None, false),
+            Err(e) => (false, Some(e.to_string()), connector.is_crash_loop()),
         };
-        if let Some(error) = failure
-            && last_error.as_ref() != Some(&error)
+        if let Some(error) = &failure
+            && last_error.as_ref() != Some(error)
         {
             inner.push(&mut inner.lock(), Event::ConnectFailed(error.clone()));
-            last_error = Some(error);
+            last_error = Some(error.clone());
         }
         let mut shared = inner.lock();
-        let fx = shared.core.disconnected();
+        let fx = if crash_loop {
+            shared.core.crash_loop(failure.unwrap_or_default())
+        } else {
+            shared.core.disconnected()
+        };
         inner.apply(&mut shared, fx);
         if welcomed {
             delay = min;
@@ -1185,13 +1201,14 @@ mod tests {
         }
     }
 
-    /// The error a tripped connector gives says so, and no other does.
+    /// A tripped connector reports crash-loop state and leaves it on retry.
     #[test]
-    fn a_tripped_connector_says_it_stopped_starting() {
+    fn a_tripped_connector_reports_crash_loop_state() {
         let tmp = tempfile::tempdir().unwrap();
         let channel = chasm_core::channel::Channel::parse("trip").unwrap();
         let paths = ChannelPaths::new(channel, tmp.path(), 0);
         let mut connector = ChannelConnector::new(paths, true);
+        assert!(!connector.is_crash_loop());
         {
             let mut started = connector.started.lock().unwrap();
             let now = Instant::now();
@@ -1199,9 +1216,66 @@ mod tests {
                 started.exited(now);
             }
         }
+        assert!(connector.is_crash_loop());
         let error = connector.ensure_started().unwrap_err().to_string();
-        assert!(stopped_starting(&error), "{error}");
-        assert!(!stopped_starting("connection refused"));
+        assert!(error.starts_with(&crash_loop_lead()), "{error}");
+
+        struct TrippedConnector {
+            tripped: bool,
+            detail: String,
+        }
+        impl Connector for TrippedConnector {
+            fn connect(&mut self) -> io::Result<UnixStream> {
+                if self.tripped {
+                    Err(io::Error::other(self.detail.clone()))
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::ConnectionRefused,
+                        "connection refused",
+                    ))
+                }
+            }
+            fn reset(&mut self) {
+                self.tripped = false;
+            }
+            fn is_crash_loop(&self) -> bool {
+                self.tripped
+            }
+        }
+
+        let config = Config {
+            channel: "trip".into(),
+            kind: chasm_protocol::ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        };
+        let (client, events) = Client::with_backoff(
+            config,
+            TrippedConnector {
+                tripped: true,
+                detail: error,
+            },
+            Duration::from_millis(1),
+            Duration::from_millis(5),
+        );
+        let detail = loop {
+            if let Event::State(ConnState::CrashLoop { detail }) =
+                events.recv_timeout(Duration::from_secs(2)).unwrap()
+            {
+                break detail;
+            }
+        };
+        assert!(detail.starts_with(&crash_loop_lead()), "{detail}");
+
+        client.retry();
+        let left_crash_loop = loop {
+            if let Event::State(ConnState::Disconnected) =
+                events.recv_timeout(Duration::from_secs(2)).unwrap()
+            {
+                break true;
+            }
+        };
+        assert!(left_crash_loop);
     }
 
     #[test]

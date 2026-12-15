@@ -10,13 +10,13 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
-use clap::{Args, Subcommand};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{Harness, envelope};
 use chasm_protocol::{
     Action, Created, FetchBody, FetchError, FetchReq, HistoryCursor, HistoryFilter, HistoryHit,
     HistoryMessage,
 };
+use clap::{Args, Subcommand};
 use serde_json::json;
 
 use crate::agent::address::{Agents, handle};
@@ -651,14 +651,7 @@ fn summary(reply: &str) -> String {
 }
 
 fn indent(out: &mut String, text: &str) {
-    for line in text.trim_end().lines() {
-        match line.is_empty() {
-            true => out.push('\n'),
-            false => {
-                let _ = writeln!(out, "  {line}");
-            }
-        }
-    }
+    crate::fmt::indent(out, text);
 }
 
 /// `chasm agent resume <harness>:<id>`: continues a past session as ⌘K

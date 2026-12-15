@@ -15,7 +15,6 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use clap::{Args, Subcommand};
 use chasm_client::View;
 use chasm_client::ctl::{self, Response};
 use chasm_core::channel::ChannelPaths;
@@ -26,6 +25,7 @@ use chasm_protocol::layout::{
 use chasm_protocol::{
     ActResult, Action, Created, Key, Rejection, Row, TerminalRow, Topic, TopicSnapshot, WorktreeRef,
 };
+use clap::{Args, Subcommand};
 
 use crate::agent::parse_duration;
 use crate::chasmd::Chasmd;
@@ -40,8 +40,6 @@ const EXIT_TIMEOUT: u8 = 124;
 /// The exit code of `create --wait` when it couldn't run the command to its
 /// end, learn how it ended, or capture all of its output.
 const EXIT_UNKNOWN: u8 = 125;
-/// How often a create retries when another edit moved the layout on.
-pub(crate) const CONFLICT_RETRIES: usize = 5;
 /// Scrollback rows `read` includes above the visible screen by default.
 const DEFAULT_READ_LINES: u64 = 200;
 
@@ -294,7 +292,10 @@ fn create(
     let placed = match place(paths, &resolved, &command, destination, remain_on_exit)? {
         Ok(placed) => placed,
         Err(reason) => {
-            eprintln!("chasm: cannot create the terminal: {}", reason_text(&reason));
+            eprintln!(
+                "chasm: cannot create the terminal: {}",
+                reason_text(&reason)
+            );
             return Ok(false);
         }
     };
@@ -454,7 +455,10 @@ fn create_wait(
     let placed = match place(paths, &resolved, &wrapped, destination, true)? {
         Ok(placed) => placed,
         Err(reason) => {
-            eprintln!("chasm: cannot create the terminal: {}", reason_text(&reason));
+            eprintln!(
+                "chasm: cannot create the terminal: {}",
+                reason_text(&reason)
+            );
             return Ok(ExitCode::from(EXIT_UNKNOWN));
         }
     };
@@ -527,11 +531,8 @@ fn place(
     remain_on_exit: bool,
 ) -> Result<std::result::Result<PlacedTerminal, Rejection>> {
     let at = destination.placement()?;
-    let mut base_rev = resolved.layout_rev;
-    let mut retries = CONFLICT_RETRIES;
-    let mut id = chasm_client::new_action_id();
-    loop {
-        let action = Action::Layout(LayoutAction::Place {
+    let (id, result) = act::ack_layout(paths, resolved.layout_rev, true, |base_rev| {
+        Action::Layout(LayoutAction::Place {
             target: LayoutTarget {
                 worktree: resolved.worktree.clone(),
                 base_rev,
@@ -543,66 +544,40 @@ fn place(
                 env: Vec::new(),
             },
             at: at.clone(),
-        });
-        // A lost result is retried under the same ID, inside `ack`, so the
-        // command never starts twice; only a stored rejection gets a new one.
-        match act::ack(paths, id, action)? {
-            ActResult::Done {
-                created:
-                    Some(Created::Placed {
-                        window,
-                        pane,
-                        resource: Placed::Terminal { terminal, run },
-                        ..
-                    }),
-                ..
-            } => {
-                return Ok(Ok(PlacedTerminal {
-                    action_id: id,
-                    terminal,
-                    run,
+        })
+    })?;
+    match result {
+        ActResult::Done {
+            created:
+                Some(Created::Placed {
                     window,
                     pane,
-                }));
-            }
-            ActResult::Done { created, .. } => bail!(crate::unexpected("result", created)),
-            ActResult::Rejected {
-                reason: Rejection::LayoutConflict { current },
-            } if retries > 0 => {
-                retries -= 1;
-                base_rev = current;
-                id = chasm_client::new_action_id();
-            }
-            ActResult::Rejected {
-                reason: Rejection::NotFound {} | Rejection::NotPlaceable {} | Rejection::Archived {},
-            } if matches!(at, Placement::BesideAgent { .. }) => {
-                bail!(
-                    "--split requires both the calling agent's open chat pane and the command directory in {}",
-                    resolved.worktree.path
-                );
-            }
-            ActResult::Rejected { reason } => return Ok(Err(reason)),
+                    resource: Placed::Terminal { terminal, run },
+                    ..
+                }),
+            ..
+        } => Ok(Ok(PlacedTerminal {
+            action_id: id,
+            terminal,
+            run,
+            window,
+            pane,
+        })),
+        ActResult::Done { created, .. } => bail!(crate::unexpected("result", created)),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {} | Rejection::NotPlaceable {} | Rejection::Archived {},
+        } if matches!(at, Placement::BesideAgent { .. }) => {
+            bail!(
+                "--split requires both the calling agent's open chat pane and the command directory in {}",
+                resolved.worktree.path
+            );
         }
+        ActResult::Rejected { reason } => Ok(Err(reason)),
     }
 }
 
 pub fn reason_text(reason: &Rejection) -> String {
-    match reason {
-        Rejection::Internal { message } => message.clone(),
-        Rejection::NotFound {} => "not found".to_owned(),
-        Rejection::HarnessUnavailable { harness, reason } => {
-            format!("{harness} unavailable: {reason}")
-        }
-        Rejection::ProfileRequired { path } => format!("choose a profile for {path} first"),
-        Rejection::LayoutConflict { .. } => {
-            "layout changed, check the current panes and retry".into()
-        }
-        Rejection::AlreadyPlaced {} => "already displayed in a pane".into(),
-        Rejection::NotPlaceable {} => "cannot place this resource in the target worktree".into(),
-        Rejection::LayoutLimit {} => "workspace layout limit reached".into(),
-        Rejection::Archived {} => "session is archived".into(),
-        other => format!("{other:?}"),
-    }
+    crate::fmt::rejection(reason)
 }
 
 fn list(paths: &ChannelPaths, target: Target, all: bool, json: bool) -> Result<bool> {

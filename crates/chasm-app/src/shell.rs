@@ -3373,7 +3373,7 @@ impl Shell {
                     .to_owned(),
                 state.error().is_some(),
             ),
-            _ if state.error().is_some_and(chasm_client::stopped_starting) => (
+            ConnState::CrashLoop { .. } => (
                 style::fail(),
                 "chasmd keeps exiting, so Chasm stopped starting it. Fix the cause, then Retry."
                     .to_owned(),
