@@ -36,7 +36,7 @@ use gpui::{
     actions, div, font, prelude::*, px,
 };
 
-use crate::icons::{Icon, icon, status_icon};
+use crate::icons::{Icon, status_icon};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
