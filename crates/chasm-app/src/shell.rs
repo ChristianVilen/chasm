@@ -510,6 +510,9 @@ pub struct Shell {
     pane_width: chat::PaneWidth,
     /// The changes panel's tree's share, as dragged.
     tree_share: crate::changes::TreeShare,
+    /// The changes panel's toolbar choices as last read or stored, which
+    /// the panels' global follows.
+    changes_prefs: crate::changes::ChangesPrefs,
     /// The `display` the sizes were last read from; `None` before the
     /// first `Workspace`.
     display_seen: Option<Option<String>>,
@@ -636,6 +639,16 @@ impl Shell {
             let share = *cx.global::<crate::changes::TreeShare>();
             if share != this.tree_share {
                 this.tree_share = share;
+                this.display_dirty = true;
+                this.save_display_state(cx);
+            }
+        })
+        .detach();
+        // A choice in the changes panel's toolbar is stored.
+        cx.observe_global::<crate::changes::ChangesPrefs>(|this, cx| {
+            let prefs = *cx.global::<crate::changes::ChangesPrefs>();
+            if prefs != this.changes_prefs {
+                this.changes_prefs = prefs;
                 this.display_dirty = true;
                 this.save_display_state(cx);
             }
@@ -881,6 +894,7 @@ impl Shell {
             display_dirty: false,
             pane_width: chat::PaneWidth::default(),
             tree_share: crate::changes::TreeShare::default(),
+            changes_prefs: Default::default(),
             display_seen: None,
             display_sent: None,
             ui_state_seen: None,
@@ -1330,6 +1344,7 @@ impl Shell {
                 terminal_size.offset = text_size::parse_terminal(view.display.as_deref());
                 self.pane_width = chat::PaneWidth::parse(view.display.as_deref());
                 self.tree_share = crate::changes::TreeShare::parse(view.display.as_deref());
+                self.changes_prefs = crate::changes::ChangesPrefs::parse(view.display.as_deref());
                 self.sidebar_hidden = sidebar::hidden_in(view.display.as_deref());
                 self.display_dirty = false;
             }
@@ -1420,6 +1435,9 @@ impl Shell {
         }
         if cx.try_global::<crate::changes::TreeShare>() != Some(&self.tree_share) {
             cx.set_global(self.tree_share);
+        }
+        if cx.try_global::<crate::changes::ChangesPrefs>() != Some(&self.changes_prefs) {
+            cx.set_global(self.changes_prefs);
         }
         if cx.try_global::<chasm_terminal_view::TerminalSettings>() != Some(&terminal_settings) {
             cx.set_global(terminal_settings);
@@ -2161,6 +2179,7 @@ impl Shell {
             .and_then(|blob| text_size::patch_terminal(self.terminal_size.offset, Some(&blob)))
             .and_then(|blob| self.pane_width.patch(Some(&blob)))
             .and_then(|blob| self.tree_share.patch(Some(&blob)))
+            .and_then(|blob| self.changes_prefs.patch(Some(&blob)))
             .and_then(|blob| sidebar::patch_hidden(self.sidebar_hidden, Some(&blob)))
         else {
             return;

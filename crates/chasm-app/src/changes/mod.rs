@@ -34,6 +34,7 @@ mod file_list;
 mod file_mode;
 pub mod find;
 mod picture;
+mod prefs;
 mod rendered;
 pub mod review;
 mod toolbar;
@@ -41,6 +42,7 @@ mod tray;
 pub mod tree;
 mod tree_split;
 
+pub use self::prefs::ChangesPrefs;
 pub use self::tree_split::TreeShare;
 
 use chasm_ui::tip::Beside as _;
@@ -501,6 +503,12 @@ impl ChangesView {
             });
         });
         let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| comment_style(), cx));
+        // Another panel's choice, or the stored one read, shows here too.
+        cx.observe_global::<ChangesPrefs>(|this: &mut Self, cx| {
+            this.apply_prefs(*cx.global::<ChangesPrefs>(), cx)
+        })
+        .detach();
+        let prefs = cx.try_global::<ChangesPrefs>().copied().unwrap_or_default();
         Self {
             hub,
             actions,
@@ -515,7 +523,7 @@ impl ChangesView {
             turns: Vec::new(),
             rows: Vec::new(),
             selected: None,
-            all_files: false,
+            all_files: prefs.all_files,
             folded: HashSet::new(),
             went_to: None,
             patches: HashMap::new(),
@@ -535,10 +543,10 @@ impl ChangesView {
             scale: 2.,
             syntax: style::chat_markup(true, 1.).syntax,
             maximised: false,
-            ignore_whitespace: false,
-            hide_tests: false,
-            split: false,
-            wrap: None,
+            ignore_whitespace: prefs.ignore_whitespace,
+            hide_tests: prefs.hide_tests,
+            split: prefs.split,
+            wrap: prefs.wrap,
             width: px(0.),
             items: Vec::new(),
             selection: code_selection(&list, cx),
@@ -1069,14 +1077,65 @@ impl ChangesView {
         self.wanted.clear();
         self.relist();
         self.refresh(cx);
+        self.store_prefs(cx);
         cx.notify();
     }
 
     /// Hides test files, or shows them again.
     fn set_tests(&mut self, hide: bool, cx: &mut Context<Self>) {
+        if hide == self.hide_tests {
+            return;
+        }
         self.hide_tests = hide;
         self.retree();
         self.relist();
+        self.store_prefs(cx);
+        cx.notify();
+    }
+
+    /// Shows the diff side by side when there is room, or stacked.
+    fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
+        self.split = split;
+        self.store_prefs(cx);
+        cx.notify();
+    }
+
+    /// Wraps long lines, or scrolls them.
+    fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        self.wrap = Some(wrap);
+        self.store_prefs(cx);
+        cx.notify();
+    }
+
+    /// The toolbar's choices as they are.
+    fn prefs(&self) -> ChangesPrefs {
+        ChangesPrefs {
+            all_files: self.all_files,
+            split: self.split,
+            wrap: self.wrap,
+            ignore_whitespace: self.ignore_whitespace,
+            hide_tests: self.hide_tests,
+        }
+    }
+
+    /// Makes the toolbar's choices every panel's, which the shell stores.
+    fn store_prefs(&self, cx: &mut Context<Self>) {
+        let prefs = self.prefs();
+        if cx.try_global::<ChangesPrefs>() != Some(&prefs) {
+            cx.set_global(prefs);
+        }
+    }
+
+    /// Takes the choices made in another panel, or read from the store.
+    fn apply_prefs(&mut self, prefs: ChangesPrefs, cx: &mut Context<Self>) {
+        if prefs == self.prefs() {
+            return;
+        }
+        self.split = prefs.split;
+        self.wrap = prefs.wrap;
+        self.set_all_files(prefs.all_files, cx);
+        self.set_whitespace(prefs.ignore_whitespace, cx);
+        self.set_tests(prefs.hide_tests, cx);
         cx.notify();
     }
 
@@ -1164,6 +1223,7 @@ impl ChangesView {
             Some(index) if all => self.select(index, cx),
             _ => self.list.scroll_to(ListOffset::default()),
         }
+        self.store_prefs(cx);
         cx.notify();
     }
 

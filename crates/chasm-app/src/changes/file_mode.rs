@@ -890,7 +890,7 @@ impl ChangesView {
             }
             MenuPick::CopyAbsolute => copy(absolute.to_string_lossy().into_owned(), cx),
             MenuPick::GoToLine => self.open_find(Some(":"), window, cx),
-            MenuPick::Wrap => self.wrap = Some(!self.wrap_on),
+            MenuPick::Wrap => self.set_wrap(!self.wrap_on, cx),
             MenuPick::OpenExternally => crate::chat::open_externally(&absolute, cx),
             MenuPick::Reveal => crate::shell::reveal(&absolute, cx),
             MenuPick::Find => self.open_find(None, window, cx),
@@ -1205,8 +1205,7 @@ impl ChangesView {
                 )
                 .when(fits, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| {
-                        this.split = !this.split_on;
-                        cx.notify();
+                        this.set_split(!this.split_on, cx);
                     }))
                 });
                 let wrap_on = self.wrap_on;
@@ -1223,8 +1222,7 @@ impl ChangesView {
                 )
                 .when(!self.split_on, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.wrap = Some(!wrap_on);
-                        cx.notify();
+                        this.set_wrap(!wrap_on, cx);
                     }))
                 });
                 [split, wrap]

@@ -366,8 +366,7 @@ impl ChangesView {
         )
         .when(fits, |d| {
             d.on_click(cx.listener(|this, _, _, cx| {
-                this.split = !this.split_on;
-                cx.notify();
+                this.set_split(!this.split_on, cx);
             }))
         });
         let wrap_on = self.wrap_on;
@@ -385,8 +384,7 @@ impl ChangesView {
         )
         .when(!self.split_on, |d| {
             d.on_click(cx.listener(move |this, _, _, cx| {
-                this.wrap = Some(!wrap_on);
-                cx.notify();
+                this.set_wrap(!wrap_on, cx);
             }))
         });
         let ignore = self.ignore_whitespace;
