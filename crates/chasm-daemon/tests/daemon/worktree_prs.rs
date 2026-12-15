@@ -286,6 +286,7 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
     }) {
         Ok(FetchBody::PullRequests { repo, pulls }) => {
             assert_eq!(repo, "acme/widget");
+            assert_eq!(pulls[0].url, "https://github.com/acme/widget/pull/2");
             let rows: Vec<_> = pulls
                 .iter()
                 .map(|p| (p.number, p.review_requested, p.checks, p.draft))

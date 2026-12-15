@@ -8,6 +8,7 @@
           "pulls": [
             {
               "number": 42,
+              "url": "https://github.com/acme/chasm/pull/42",
               "title": "Fix the sidebar",
               "author": "ann",
               "checks": "Failing",
@@ -15,6 +16,7 @@
             },
             {
               "number": 41,
+              "url": "https://github.com/acme/chasm/pull/41",
               "title": "Bump dependencies",
               "author": "dependabot",
               "draft": true

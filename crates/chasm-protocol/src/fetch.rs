@@ -527,6 +527,8 @@ impl PromptSummary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenPullRequest {
     pub number: u64,
+    /// The pull request's web URL, on its repository's host.
+    pub url: String,
     pub title: String,
     /// The author's login; empty for a deleted account.
     pub author: String,

@@ -116,6 +116,7 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
                 pulls: pulls
                     .into_iter()
                     .map(|p| OpenPullRequest {
+                        url: repo.pull_url(p.number),
                         number: p.number,
                         title: p.title,
                         author: p.author,

@@ -150,6 +150,14 @@ impl Repo {
         }
     }
 
+    /// The web URL of pull request `number`, on the repository's own host.
+    pub fn pull_url(&self, number: u64) -> String {
+        format!(
+            "https://{}/{}/{}/pull/{number}",
+            self.host, self.owner, self.name
+        )
+    }
+
     /// The GitHub repository a remote URL names: HTTPS, `ssh://` or
     /// scp-like `git@github.com:owner/name`, with or without `.git`, on
     /// github.com or a known Enterprise host of `hosts`.
@@ -1106,7 +1114,7 @@ fn card_only(path: &[serde_json::Value], repo: &serde_json::Value) -> bool {
 }
 
 /// The pull request from the lookup's head repository: the newest open
-/// one, else the newest. Its URL is on github.com, to be opened safely.
+/// one, else the newest. Its URL is on the lookup's host, to be opened safely.
 fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
     let host = lookup.head.host.as_str();
     let head = format!("{}/{}", lookup.head.owner, lookup.head.name);

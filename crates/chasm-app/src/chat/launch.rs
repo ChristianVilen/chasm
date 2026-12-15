@@ -264,16 +264,25 @@ fn typed_pull(text: &str) -> Option<Chosen> {
     let number = match text.strip_prefix('#') {
         Some(n) => n,
         None => {
-            // `/pull/45`, then perhaps `/files`, `?w=1` or `#issuecomment-2`.
-            let lower = text.to_ascii_lowercase();
-            if !lower.contains("github.com/") {
-                return None;
+            // `host/owner/name/pull/45` on github.com or an Enterprise
+            // host, then perhaps `/files`, `?w=1` or `#issuecomment-2`.
+            let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
+            let rest = rest.split(['?', '#']).next().unwrap_or_default();
+            let mut parts = rest.split('/');
+            match (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) {
+                (Some(host), Some(owner), Some(name), Some("pull"), Some(n))
+                    if host.contains('.') && !owner.is_empty() && !name.is_empty() =>
+                {
+                    n
+                }
+                _ => return None,
             }
-            let at = lower.find("/pull/")?;
-            text[at + "/pull/".len()..]
-                .split(['/', '?', '#'])
-                .next()
-                .unwrap_or_default()
         }
     };
     let number: u64 = number.parse().ok()?;
@@ -851,7 +860,7 @@ impl ChatView {
                     }
                     for (p, ..) in shown {
                         let chosen = Chosen {
-                            arg: format!("https://github.com/{repo}/pull/{}", p.number),
+                            arg: p.url.clone(),
                             label: format!("#{}", p.number),
                             title: p.title.clone(),
                         };
@@ -1786,7 +1795,12 @@ mod tests {
                 "{url}"
             );
         }
+        assert_eq!(
+            typed_pull("https://ghe.acme.test/o/r/pull/45").map(|c| c.label),
+            Some("#45".into())
+        );
         assert!(typed_pull("https://github.com/o/r/pull/").is_none());
+        assert!(typed_pull("feature/pull/45").is_none());
         assert!(typed_pull("https://github.com/o/r/pull/files").is_none());
         assert!(typed_pull("123").is_none());
         assert!(typed_pull("feature/x").is_none());

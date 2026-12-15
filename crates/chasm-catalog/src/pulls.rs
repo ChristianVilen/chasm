@@ -407,6 +407,24 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_requests_url_names_it_on_its_own_host() {
+        let hosts = Hosts::default();
+        hosts.learn("ghe.acme.test");
+        for repo in [
+            Repo::github("acme", "widget"),
+            Repo::on("ghe.acme.test", "acme", "widget"),
+        ] {
+            let sel = Selector::parse(&hosts, &repo.pull_url(17300)).unwrap();
+            assert_eq!(sel.number, 17300, "{repo}");
+            assert_eq!(sel.repo.as_ref(), Some(&repo));
+        }
+        assert_eq!(
+            Repo::on("ghe.acme.test", "acme", "widget").pull_url(7),
+            "https://ghe.acme.test/acme/widget/pull/7"
+        );
+    }
+
+    #[test]
     fn review_requests_come_first_and_once() {
         let json = br#"{"data":{
             "repository":{"pullRequests":{"nodes":[
