@@ -33,8 +33,8 @@ use gpui::{
 };
 pub use headings::*;
 use lines::*;
-use model::AgentRow;
 pub use model::SidebarModel;
+use model::{AgentRow, Setup};
 use workers::*;
 
 use crate::actions::focus::FocusOp;
@@ -1485,6 +1485,13 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
     // a prompt chasmd holds.
     let follows =
         !row.subagents.is_empty() || (row.status == SessionStatus::Idle {} && row.queued > 0);
+    // Nothing runs in a session whose worktree is still being set up.
+    match row.setup {
+        Some(Setup::Running) => return (Icon::StatusRunning, GlyphTone::Run),
+        Some(Setup::Failed) => return (Icon::StatusFailed, GlyphTone::Fail),
+        Some(Setup::Interrupted) => return (Icon::StatusStopped, GlyphTone::Wait),
+        None => {}
+    }
     if let Some(cause) = cause.filter(|_| !(finished && follows)) {
         return match cause.reason {
             AttentionReason::Approval { .. } => (Icon::StatusApproval, GlyphTone::Wait),
@@ -1832,6 +1839,14 @@ pub fn status_label(
     if row.snoozed() {
         return StatusLabel::plain(glyph, "Snoozed".into(), style::faint());
     }
+    if let Some(setup) = row.setup {
+        let (label, color) = match setup {
+            Setup::Running => ("Setting up the worktree", style::run()),
+            Setup::Failed => ("Setup failed", style::fail()),
+            Setup::Interrupted => ("Setup interrupted", style::wait()),
+        };
+        return StatusLabel::plain(glyph, label.into(), color);
+    }
     let cause = row.effective.as_ref().filter(|_| row.needs_attention());
     // The subagents speak for the session unless the lead itself waits on
     // something else: an approval may be theirs, a finished turn is the
@@ -1986,7 +2001,7 @@ mod tests {
     use chasm_protocol::{AttentionRank, AttentionReason, EffectiveAttention, SessionStatus};
 
     use super::menu::tests::row;
-    use super::{IdleStop, agent_glyph, process_tip, status_label};
+    use super::{IdleStop, Setup, agent_glyph, process_tip, status_label};
     use crate::icons::Icon;
     use crate::style;
 
@@ -2304,6 +2319,22 @@ mod tests {
             (Icon::StatusRunning, style::soft())
         );
         assert_eq!(status_label(Some(&idle), true, None).text, "Prompt queued");
+        // What holds the prompt is said when it is the setup of the
+        // session's new worktree, and once that stopped short.
+        for (setup, glyph, text) in [
+            (
+                Setup::Running,
+                Icon::StatusRunning,
+                "Setting up the worktree",
+            ),
+            (Setup::Failed, Icon::StatusFailed, "Setup failed"),
+            (Setup::Interrupted, Icon::StatusStopped, "Setup interrupted"),
+        ] {
+            idle.setup = Some(setup);
+            assert_eq!(agent_glyph(Some(&idle)).0, glyph);
+            assert_eq!(status_label(Some(&idle), true, None).text, text);
+        }
+        idle.setup = None;
         idle.queued = 0;
         // An unseen finished turn is green wherever the glyph shows: the
         // sidebar line, its tab, the chooser.

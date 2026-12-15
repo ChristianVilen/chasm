@@ -7,13 +7,13 @@
 //! Items chasmd would refuse are disabled, with the reason where it fits;
 //! chasmd still decides, and its refusals show as a notice.
 
-use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
 use chasm_model::{Harness, RunSeq, SessionId};
 use chasm_protocol::{
     AttentionRank, Disposition, HarnessRow, ProjectId, ProjectKind, RunStop, SessionStatus,
     SnoozeUntil, StopState, WorktreeRef,
 };
 use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
+use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
 use gpui::{AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, prelude::*};
 
 use super::model::AgentRow;
@@ -861,7 +861,11 @@ pub fn project_menu(
         },
         separator(),
         match (can_act, closing.summary()) {
-            (false, _) => disabled("Close project", Some("chasmd isn't available".into()), close),
+            (false, _) => disabled(
+                "Close project",
+                Some("chasmd isn't available".into()),
+                close,
+            ),
             (true, None) => disabled("Close project", Some("nothing to close".into()), close),
             (true, Some(what)) => item("Close project", Some(what), close),
         },
@@ -964,9 +968,9 @@ pub fn toast(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use chrono::{FixedOffset, TimeZone};
     use chasm_model::RunSeq;
     use chasm_protocol::AttentionReason;
+    use chrono::{FixedOffset, TimeZone};
 
     use super::*;
 
@@ -993,6 +997,7 @@ pub(crate) mod tests {
             draft: false,
             draft_preview: None,
             queued: 0,
+            setup: None,
             background: None,
             project: None,
             worktree: None,

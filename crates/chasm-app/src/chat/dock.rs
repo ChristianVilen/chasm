@@ -8,7 +8,9 @@ use chasm_model::{
     ActionId, AlwaysOffer, LiveState, OpenRequest, Question, Request, RequestId, RunState,
     SessionId, TurnState,
 };
-use chasm_protocol::{Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode};
+use chasm_protocol::{
+    Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode, WorktreeOpState,
+};
 use chasm_ui::tip::Beside as _;
 use std::time::Duration;
 
@@ -1609,7 +1611,17 @@ impl ChatView {
             .collect();
         let queued = (!waiting.is_empty()).then(|| {
             let running = matches!(live.state.turn, TurnState::Running { .. });
-            let held = self.setup_row().is_some();
+            let setup = self.setup_row().map(|row| &row.state);
+            let held = setup.is_some();
+            // A setup that stopped short holds the queue until the user
+            // retries or continues it.
+            let stopped = match setup {
+                Some(WorktreeOpState::Failed { .. }) => Some(("held: setup failed", style::fail())),
+                Some(WorktreeOpState::Interrupted {}) => {
+                    Some(("held: setup interrupted", style::wait()))
+                }
+                _ => None,
+            };
             // The follow-up a queued prompt is edited in is set aside.
             let answering = self.answering.is_some();
             let n = waiting.len();
@@ -1623,14 +1635,19 @@ impl ChatView {
                         .text_color(style::muted())
                         .child(SharedString::from(format!(
                             "{n} queued{}",
-                            if held {
+                            if stopped.is_some() {
+                                " · "
+                            } else if held {
                                 " · runs after setup"
                             } else if running {
                                 " · runs after this turn"
                             } else {
                                 ""
                             }
-                        ))),
+                        )))
+                        .when_some(stopped, |d, (why, tone)| {
+                            d.child(div().text_color(tone).child(why))
+                        }),
                 )
                 .when_some(live.resume_blocked.as_deref(), |d, why| {
                     d.child(
@@ -1756,7 +1773,9 @@ impl ChatView {
                         .child(act("edit", "Edit", |_, _| None))
                         // Sending again retries a resume that can't start,
                         // whichever way the prompt was queued.
-                        .when(q.mode == SendMode::Queue || blocked, |d| {
+                        // Nothing is sent while a setup holds the session;
+                        // its card's buttons are what start it early.
+                        .when(!held && (q.mode == SendMode::Queue || blocked), |d| {
                             d.child(act("send", "Send now", |session, prompt| {
                                 Some(Action::SendQueuedNow { session, prompt })
                             }))
@@ -2774,8 +2793,8 @@ mod rate_limit_tests {
     use super::*;
     use crate::chat::find::tests::frames;
     use crate::chat::tests::{live, mount_split, renders, serve_live};
-    use chrono::{Local, TimeZone};
     use chasm_model::{RateLimitEpisode, RunSeq};
+    use chrono::{Local, TimeZone};
 
     fn wait(now: i64) -> chasm_model::RetryWait {
         chasm_model::RetryWait {
@@ -3075,7 +3094,10 @@ mod asked_tests {
     /// A turn paused on `live`'s question: the call asking it, then the
     /// question's row if `asked_row`, or the other way round if
     /// `call_last`.
-    fn paused(asked_row: bool, call_last: bool) -> (LiveSnapshot, Vec<chasm_protocol::TimelineRow>) {
+    fn paused(
+        asked_row: bool,
+        call_last: bool,
+    ) -> (LiveSnapshot, Vec<chasm_protocol::TimelineRow>) {
         let turn = chasm_model::TurnId {
             run: chasm_model::RunSeq(1),
             n: 1,

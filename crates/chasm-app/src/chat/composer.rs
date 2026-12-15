@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
-use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
+use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode, WorktreeOpState};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, Div, Entity, Focusable, FollowMode, FontWeight,
@@ -1820,7 +1820,20 @@ impl ChatView {
         } else if idle_goal {
             Some(hint_text(super::goal::idle_hint(harness), style::wait()))
         } else if held {
-            Some(hint_text("Sends when the worktree is ready", style::wait()))
+            let stopped = self.setup_row().is_some_and(|row| {
+                matches!(
+                    row.state,
+                    WorktreeOpState::Failed { .. } | WorktreeOpState::Interrupted {}
+                )
+            });
+            Some(hint_text(
+                if stopped {
+                    "Sends once setup is retried or continued"
+                } else {
+                    "Sends when the worktree is ready"
+                },
+                style::wait(),
+            ))
         } else if turn.running.is_some()
             && !empty
             && own.is_none()

@@ -217,6 +217,28 @@ impl ShellRow {
     }
 }
 
+/// The setup of the new worktree a session was made in, which holds the
+/// session's prompts until it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setup {
+    Running,
+    /// A step failed; it waits for a retry or to be continued.
+    Failed,
+    /// chasmd stopped while it ran; it waits likewise.
+    Interrupted,
+}
+
+impl Setup {
+    fn of(state: &chasm_protocol::WorktreeOpState) -> Self {
+        use chasm_protocol::WorktreeOpState as State;
+        match state {
+            State::Running {} | State::Stopping {} => Self::Running,
+            State::Failed { .. } => Self::Failed,
+            State::Interrupted {} => Self::Interrupted,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentRow {
     pub id: SessionId,
@@ -255,6 +277,8 @@ pub struct AgentRow {
     /// no title yet.
     pub draft_preview: Option<String>,
     pub queued: u32,
+    /// The setup of its new worktree, while that holds its prompts.
+    pub setup: Option<Setup>,
     /// What the background command keeping its idle process up runs.
     pub background: Option<String>,
     /// Its project, if registered.
@@ -331,6 +355,7 @@ impl AgentRow {
                 .is_some_and(|d| !d.trim().is_empty()),
             draft_preview: s.draft_preview.clone().filter(|d| !d.trim().is_empty()),
             queued: s.queued,
+            setup: None,
             background: s.background.clone(),
             project: None,
             worktree: None,
@@ -401,8 +426,14 @@ impl SidebarModel {
         let mut daemon = None;
         let mut harnesses = Vec::new();
         let mut profiles = Vec::new();
+        let mut setups = BTreeMap::new();
         for row in rows {
             match row {
+                Row::WorktreeOp(op) => {
+                    if let Some(session) = op.session {
+                        setups.insert(session, Setup::of(&op.state));
+                    }
+                }
                 Row::Project(p) => {
                     projects.insert(
                         p.id.clone(),
@@ -484,6 +515,7 @@ impl SidebarModel {
             .collect();
         for s in sessions {
             let mut row = AgentRow::new(s);
+            row.setup = setups.get(&s.id).copied();
             let Some(project) = s
                 .project
                 .as_ref()
@@ -1056,6 +1088,47 @@ pub(crate) mod tests {
             default: false,
             harnesses: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_agent_says_the_setup_its_prompts_wait_on() {
+        use chasm_protocol::{WorktreeOpKind, WorktreeOpRow, WorktreeOpState};
+        let op = |n: u8, session: Option<u8>, state| {
+            let action: ActionId = format!("01JEB6Q8Z3M4N5P6Q7R8S9T1{n:02}").parse().unwrap();
+            Row::WorktreeOp(Box::new(WorktreeOpRow {
+                id: action,
+                kind: WorktreeOpKind::Create,
+                project: ProjectId("p".into()),
+                path: "/a/fix".into(),
+                branch: Some("fix".into()),
+                steps: vec!["Run hook".into()],
+                step: 0,
+                state,
+                attempt: action,
+                session: session.map(id),
+                can_continue: false,
+                log: Vec::new(),
+                log_truncated: false,
+                started_ms: 0,
+            }))
+        };
+        let rows = [
+            project("p", "alpha", "/a"),
+            worktree("p", "/a", Some("main"), true),
+            session(1, "/a", Some("p"), SessionStatus::Idle {}),
+            session(2, "/a", Some("p"), SessionStatus::Idle {}),
+            session(3, "/a", Some("p"), SessionStatus::Idle {}),
+            op(1, Some(1), WorktreeOpState::Stopping {}),
+            op(2, Some(2), WorktreeOpState::Interrupted {}),
+            // One that made no session yet holds none.
+            op(3, None, WorktreeOpState::Running {}),
+        ];
+        let model = SidebarModel::build_placed(&rows);
+        let setups: Vec<_> = model.agents().map(|a| a.setup).collect();
+        assert_eq!(
+            setups,
+            [Some(Setup::Running), Some(Setup::Interrupted), None]
+        );
     }
 
     #[test]
