@@ -63,17 +63,16 @@ function suggestedRoots() {
 }
 
 function explainCopy() {
-  const typed = 'You can also type a path above; ⇥ completes it.';
   const what = 'Open a folder, or add a project root: a folder whose Git repositories Chasm lists here.';
-  if (S.profile) return ['No projects yet', `The <b>Work</b> profile has no project roots. ${what}`, typed];
-  if (!S.roots.length) return ['No projects yet', what, typed];
+  if (S.profile) return ['No projects yet', `The <b>Work</b> profile has no project roots. ${what}`];
+  if (!S.roots.length) return ['No projects yet', what];
   if (S.roots.length === 1) {
     const r = `<code>${S.roots[0]}</code>`;
     const say = { missing: `Your project root ${r} doesn't exist.`, unreadable: `Couldn't read your project root ${r}: permission denied.`, empty: `Your project root ${r} has no Git repositories directly inside it.` }[rootState(S.roots[0])];
-    return ['No projects found', say, typed];
+    return ['No projects found', say];
   }
   const names = S.roots.map(r => `<code>${r}</code>${rootState(r) === 'missing' ? ' (missing)' : rootState(r) === 'unreadable' ? ' (can\'t be read)' : ''}`);
-  return ['No projects found', `Your project roots are ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}. None has any Git repositories yet.`, typed];
+  return ['No projects found', `Your project roots are ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}. None has any Git repositories yet.`];
 }
 
 function buildItems() {
@@ -114,7 +113,7 @@ function rowHtml(it, i) {
   const sel = i === S.sel ? ' sel' : '';
   const row = (cls, icon, body, tail = '') => `<div class="prow${cls}${sel}" data-pick="${i}"><span class="pic">${svg(icon)}</span><div class="sbody"><div class="stitle">${body}</div></div>${tail}</div>`;
   switch (it.kind) {
-    case 'explain': { const [t, d, d2] = explainCopy(); return `<div class="ob-explain"><div class="t">${t}</div><div class="d">${d}</div><div class="d dim">${d2}</div></div>`; }
+    case 'explain': { const [t, d] = explainCopy(); return `<div class="ob-explain"><div class="t">${t}</div><div class="d">${d}</div></div>`; }
     case 'sec': return `<div class="sec">${esc(it.label)}</div>`;
     case 'sep': return '<div class="ob-sep"></div>';
     case 'nomatch': return `<div class="ob-nomatch"><b>No project matches.</b>Type a path, or choose Open folder…</div>`;

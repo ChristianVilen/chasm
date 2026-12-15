@@ -40,7 +40,6 @@ body { --edge: #3a3d46; --soft: #b6bac3; --strong: #eceef2; --ring: color-mix(in
 .ob-explain { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 14px 12px 12px; }
 .ob-explain .t { color: var(--strong); font-weight: 600; font-size: 13.5px; }
 .ob-explain .d { color: var(--muted); font-size: 12.5px; line-height: 1.5; max-width: 560px; }
-.ob-explain .d.dim { color: var(--faint); font-size: 12px; }
 .ob-explain code, .ob-sheet code, .ob-setc code { font: 11.5px var(--mono); color: var(--soft); }
 .prow .ob-rpath { color: var(--faint); font: 11.5px var(--mono); }
 .prow.ob-act .pic { color: var(--muted); }
