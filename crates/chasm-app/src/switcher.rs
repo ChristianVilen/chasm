@@ -607,12 +607,7 @@ fn keycap(key: &'static str) -> Div {
 /// The profile switcher's drop shadows, matching GPUI's `shadow_lg` geometry
 /// while following the active colour scheme.
 fn switcher_shadows() -> Vec<gpui::BoxShadow> {
-    let shadow = style::shadows::float_shadow();
-    let color: gpui::Hsla = style::alpha(shadow, shadow.a * 0.2).into();
-    vec![
-        chasm_ui::shadow(color, 10., 15., -3.),
-        chasm_ui::shadow(color, 4., 6., -4.),
-    ]
+    chasm_ui::shadow_lg()
 }
 
 /// A profile's `#rrggbb`, or the accent if it can't be read.

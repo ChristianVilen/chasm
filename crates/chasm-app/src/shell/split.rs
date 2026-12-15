@@ -1066,7 +1066,7 @@ impl Shell {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .bg(style::well())
+                .bg(style::terminal_bg())
                 .child(
                     div()
                         .flex_1()
@@ -1096,7 +1096,7 @@ impl Shell {
             // The screen is gone: what it said is lost, as after a restart.
             (None, Some((reason, next))) => div()
                 .flex_1()
-                .bg(style::well())
+                .bg(style::terminal_bg())
                 .px(style::r(12.))
                 .pt(style::r(8.))
                 .child(ended_line(reason, next)),
@@ -1114,7 +1114,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(style::well())
+                    .bg(style::terminal_bg())
                     .child(placeholder(text))
             }
         };

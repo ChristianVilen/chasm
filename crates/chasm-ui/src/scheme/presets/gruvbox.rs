@@ -61,9 +61,10 @@ const DARK_PALETTE: PresetPalette = PresetPalette {
         foreground: LIGHT1,
         cursor: LIGHT1,
         selection: DARK2,
-        // Official Gruvbox Dark ANSI mapping from upstream swatches
+        // Official Gruvbox Dark ANSI mapping from upstream swatches, using
+        // `dark0_hard` (`#1d2021`) for ANSI 0 so it stays distinct from `bg`.
         ansi: ansi([
-            0x282828, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984,
+            0x1d2021, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984,
             0x928374, 0xfb4934, 0xb8bb26, 0xfabd2f, 0x83a598, 0xd3869b, 0x8ec07c, 0xebdbb2,
         ]),
     },
@@ -104,9 +105,11 @@ const LIGHT_PALETTE: PresetPalette = PresetPalette {
         foreground: DARK1,
         cursor: DARK1,
         selection: LIGHT2,
-        // Official Gruvbox Light ANSI mapping from upstream swatches
+        // Official Gruvbox Light ANSI mapping from upstream swatches, using
+        // `dark3` (`#665c54`) for ANSI 0 so black text stays visible against `bg`
+        // and distinct from `selection`.
         ansi: ansi([
-            0xfbf1c7, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0x7c6f64,
+            0x665c54, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0x7c6f64,
             0x928374, 0x9d0006, 0x79740e, 0xb57614, 0x076678, 0x8f3f71, 0x427b58, 0x3c3836,
         ]),
     },

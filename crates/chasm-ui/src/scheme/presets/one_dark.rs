@@ -27,7 +27,7 @@ const ONE_DARK_PALETTE: PresetPalette = PresetPalette {
         panel2: BG1,
         hover: BG2,
         sel: BG3,
-        border: BG1,
+        border: mix(BG1, 0.50, BG2),
         edge: BG2,
         edge_hover: GREY,
     },

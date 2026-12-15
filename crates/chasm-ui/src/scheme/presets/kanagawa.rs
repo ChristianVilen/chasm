@@ -29,7 +29,7 @@ const KANAGAWA_PALETTE: PresetPalette = PresetPalette {
         panel2: SUMI_INK4,
         hover: WAVE_BLUE1,
         sel: WAVE_BLUE2,
-        border: SUMI_INK4,
+        border: mix(SUMI_INK4, 0.55, SUMI_INK5),
         edge: SUMI_INK5,
         edge_hover: SUMI_INK6,
     },

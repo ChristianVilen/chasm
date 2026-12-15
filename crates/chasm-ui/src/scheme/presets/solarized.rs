@@ -29,10 +29,17 @@ const ACCENTS: AccentSet = AccentSet {
     variable: rgb(0x2aa198),
 };
 
-// Canonical 16-colour Solarized ANSI table (identical between Dark and Light).
-const SOLARIZED_ANSI: [[u8; 3]; 16] = ansi([
-    0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5, 0x002b36,
+// Derived from canonical 16-colour Solarized ANSI entries, keeping the bright
+// black/white slot that matches each polarity's background (`base03` on Dark,
+// `base3` on Light) legible and distinct from all other ANSI entries.
+const SOLARIZED_DARK_ANSI: [[u8; 3]; 16] = ansi([
+    0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5, 0x465b62,
     0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+]);
+
+const SOLARIZED_LIGHT_ANSI: [[u8; 3]; 16] = ansi([
+    0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5, 0x002b36,
+    0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xb7b9b0,
 ]);
 
 const DARK_PALETTE: PresetPalette = PresetPalette {
@@ -43,7 +50,7 @@ const DARK_PALETTE: PresetPalette = PresetPalette {
         panel2: BASE02,
         hover: mix(BASE03, 0.45, BASE02),
         sel: mix(BASE02, 0.86, BASE01),
-        border: BASE02,
+        border: mix(BASE02, 0.82, BASE01),
         edge: mix(BASE02, 0.65, BASE01),
         edge_hover: BASE01,
     },
@@ -59,8 +66,8 @@ const DARK_PALETTE: PresetPalette = PresetPalette {
         background: BASE03,
         foreground: BASE0,
         cursor: BASE1,
-        selection: BASE02,
-        ansi: SOLARIZED_ANSI,
+        selection: mix(BASE02, 0.70, BASE01),
+        ansi: SOLARIZED_DARK_ANSI,
     },
 };
 
@@ -88,8 +95,8 @@ const LIGHT_PALETTE: PresetPalette = PresetPalette {
         background: BASE3,
         foreground: BASE01,
         cursor: BASE01,
-        selection: BASE2,
-        ansi: SOLARIZED_ANSI,
+        selection: mix(BASE2, 0.78, BASE1),
+        ansi: SOLARIZED_LIGHT_ANSI,
     },
 };
 

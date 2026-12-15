@@ -205,7 +205,6 @@ fn apply_resolved(
 
     let next_resolved = setting.resolve(system_dark, light_theme, dark_theme);
     let colors_changed = old.resolved != next_resolved;
-    let appearance_changed = old.system_dark != system_dark;
     let next_colors = colors_changed.then(|| {
         let next_scheme = scheme::get(next_resolved);
         let next_palette = Palette::from_scheme(next_scheme);
@@ -234,7 +233,7 @@ fn apply_resolved(
         }
     }
 
-    if colors_changed || appearance_changed {
+    if colors_changed {
         cx.refresh_windows();
     }
 }
@@ -716,5 +715,61 @@ mod tests {
             assert_eq!(crate::tokens::color::current().id, ThemeId::CatppuccinMocha);
             assert_eq!(crate::tokens::color::bg(), scheme::MOCHA.bg);
         });
+    }
+
+    #[gpui::test]
+    fn fixed_theme_os_appearance_flip_skips_window_refresh(cx: &mut gpui::TestAppContext) {
+        struct CountingView(std::rc::Rc<std::cell::Cell<usize>>);
+        impl Render for CountingView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                gpui::div()
+            }
+        }
+
+        cx.update(|cx| {
+            init(cx);
+            set_system_dark(true, cx);
+            set_theme_config(
+                ThemeSetting::Fixed(ThemeId::Default),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+        });
+
+        let renders = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let renders_c = renders.clone();
+        let (_view, cx) = cx.add_window_view(|_, _| CountingView(renders_c));
+        cx.run_until_parked();
+
+        let renders_before = renders.get();
+        let rev_before = cx.update(|_, cx| color_revision(cx));
+
+        cx.update(|_, cx| set_system_dark(false, cx));
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            assert!(!system_dark(cx));
+            assert_eq!(resolved(cx), ThemeId::Default);
+            assert_eq!(color_revision(cx), rev_before);
+        });
+        assert_eq!(
+            renders.get(),
+            renders_before,
+            "OS appearance flip under a fixed theme must not refresh windows"
+        );
+
+        // Switching to System mode with OS light DOES refresh windows.
+        cx.update(|_, cx| {
+            set_theme_config(
+                ThemeSetting::System,
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(renders.get() > renders_before);
     }
 }

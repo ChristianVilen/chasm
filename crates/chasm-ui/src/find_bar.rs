@@ -33,7 +33,7 @@ pub fn bar(focused: bool) -> Div {
             color::edge()
         })
         .rounded(radius::R8)
-        .shadow_lg()
+        .shadow(crate::shadow_lg())
         .text_color(color::faint())
         .child(
             svg()
@@ -240,4 +240,29 @@ pub fn compose(spec: FindBar) -> Stateful<Div> {
                 .tooltip_beside(|_, cx| crate::tip::labelled("Close", Some("esc"), cx))
                 .on_click(move |event, window, cx| on_close(event, window, cx)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_config::ThemeId;
+
+    use super::*;
+
+    #[test]
+    fn bar_shadows_preserve_default_and_soften_on_light_theme() {
+        let default = color::with_scheme(ThemeId::Default, crate::shadow_lg);
+        assert_eq!(default.len(), 2);
+        assert_eq!(default[0].color, gpui::black().opacity(0.10));
+        assert_eq!(default[1].color, gpui::black().opacity(0.10));
+
+        let latte = color::with_scheme(ThemeId::CatppuccinLatte, crate::shadow_lg);
+        assert_eq!(latte.len(), 2);
+        let expected: Hsla = color::alpha(
+            crate::scheme::LATTE.float_shadow,
+            crate::scheme::LATTE.float_shadow.a * 0.2,
+        )
+        .into();
+        assert_eq!(latte[0].color, expected);
+        assert!(latte[0].color.a < default[0].color.a);
+    }
 }

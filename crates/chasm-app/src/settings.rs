@@ -486,6 +486,10 @@ struct PendingWrite {
     seq: u64,
     value: Option<String>,
     acked: bool,
+    /// `SettingsPage::config_rev` when this write was initiated.
+    started_at_rev: u64,
+    /// The published setting snapshot for this key when the write started.
+    baseline: Option<(String, Source)>,
 }
 
 pub struct SettingsPage {
@@ -502,6 +506,11 @@ pub struct SettingsPage {
     /// them, so rapid edits to one or more settings don't clobber each other.
     pending: HashMap<String, PendingWrite>,
     next_pending: u64,
+    /// Last `AppConfig` observed from `Topic::Workspace`, used to ignore
+    /// unrelated workspace ticks that carry an unchanged config snapshot.
+    last_config: Option<AppConfig>,
+    /// Monotonic counter incremented whenever `last_config` changes.
+    config_rev: u64,
     _observe: [Subscription; 3],
 }
 
@@ -516,12 +525,15 @@ impl Focusable for SettingsPage {
 impl SettingsPage {
     pub fn new(hub: Entity<SyncHub>, cx: &mut Context<Self>) -> Self {
         let workspace = hub.update(cx, |hub, cx| hub.acquire(Topic::Workspace {}, cx));
+        let last_config = match hub.read(cx).view(&workspace) {
+            Some((View::Workspace(view), _)) => view.config.clone(),
+            _ => None,
+        };
         let observe = [
-            // What chasmd then publishes supersedes its last refusal.
             cx.observe(workspace.cell(), |this: &mut Self, _, cx| {
-                this.refused = None;
-                this.reconcile_pending(true, cx);
-                cx.notify()
+                if this.on_workspace_update(cx) {
+                    cx.notify();
+                }
             }),
             cx.observe(&hub, |_, _, cx| cx.notify()),
             style::observe_theme_colors(cx),
@@ -536,6 +548,8 @@ impl SettingsPage {
             refused: None,
             pending: HashMap::new(),
             next_pending: 0,
+            last_config,
+            config_rev: 0,
             _observe: observe,
         }
     }
@@ -563,19 +577,55 @@ impl SettingsPage {
         }
     }
 
-    fn reconcile_pending(&mut self, from_workspace: bool, cx: &App) {
+    fn on_workspace_update(&mut self, cx: &App) -> bool {
+        let current = self.config(cx);
+        if current == self.last_config.as_ref() {
+            return false;
+        }
+        let prev = std::mem::replace(&mut self.last_config, current.cloned());
+        self.config_rev += 1;
+        // Clear a refusal only when its own key's published state changed.
+        if let Some((refused_key, _)) = &self.refused {
+            let cur = current
+                .and_then(|c| c.settings.iter().find(|s| s.key == *refused_key))
+                .map(|s| (s.value.as_str(), s.source));
+            let old = prev
+                .as_ref()
+                .and_then(|c| c.settings.iter().find(|s| s.key == *refused_key))
+                .map(|s| (s.value.as_str(), s.source));
+            if cur != old {
+                self.refused = None;
+            }
+        }
+        self.reconcile_pending(cx);
+        true
+    }
+
+    fn reconcile_pending(&mut self, cx: &App) {
         let published = self.config(cx);
+        let config_rev = self.config_rev;
         self.pending.retain(|key, pending| {
-            if from_workspace && pending.acked {
+            if !pending.acked {
+                // Keep unacked writes until chasmd either acknowledges or
+                // rejects them, even if a stale published snapshot happens to
+                // match `pending.value` (such as a rapid reversal).
+                return true;
+            }
+            let current = published.and_then(|c| c.settings.iter().find(|s| s.key == *key));
+            let matched = current.is_some_and(|s| match &pending.value {
+                Some(v) => s.value == *v,
+                None => s.source != Source::File,
+            });
+            if matched {
                 return false;
             }
-            let matched = published
-                .and_then(|c| c.settings.iter().find(|s| s.key == *key))
-                .is_some_and(|s| match &pending.value {
-                    Some(v) => s.value == *v,
-                    None => s.source == Source::Default,
-                });
-            !matched
+            // If a newer AppConfig arrived since the write started and moved
+            // this key away from its pre-edit snapshot (for example a
+            // normalized value or concurrent edit), let the published config
+            // take over.
+            let key_changed = current.map(|s| (s.value.as_str(), s.source))
+                != pending.baseline.as_ref().map(|(v, src)| (v.as_str(), *src));
+            !(config_rev > pending.started_at_rev && key_changed)
         });
     }
 
@@ -588,12 +638,18 @@ impl SettingsPage {
         }
         self.next_pending += 1;
         let seq = self.next_pending;
+        let baseline = self
+            .config(cx)
+            .and_then(|c| c.settings.iter().find(|s| s.key == key))
+            .map(|s| (s.value.clone(), s.source));
         self.pending.insert(
             key.to_owned(),
             PendingWrite {
                 seq,
                 value: value.clone(),
                 acked: false,
+                started_at_rev: self.config_rev,
+                baseline,
             },
         );
         let action = Action::SetConfig {
@@ -617,7 +673,7 @@ impl SettingsPage {
                         && p.seq == seq
                     {
                         p.acked = true;
-                        this.reconcile_pending(false, cx);
+                        this.reconcile_pending(cx);
                         cx.notify();
                     }
                 }
@@ -1960,7 +2016,22 @@ mod tests {
         assert!(cx.debug_bounds("settings-ui.light_theme").is_some());
         assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
 
-        // Daemon snapshot with ui.theme: system keeps them visible and allows picking a preset.
+        // Daemon acknowledges both SetConfig actions and publishes ui.theme: system.
+        hub.update(cx, |hub, cx| {
+            let acks = hub
+                .acted()
+                .iter()
+                .map(|&(action_id, _)| Event::Ack {
+                    action_id,
+                    result: ActResult::Done {
+                        created: None,
+                        draft_rev: None,
+                    },
+                })
+                .collect();
+            hub.apply_events(acks, cx);
+        });
+        cx.run_until_parked();
         push_config("ui:\n  theme: system\n", 2, cx);
         assert!(cx.debug_bounds("settings-ui.light_theme").is_some());
         assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
@@ -1994,5 +2065,147 @@ mod tests {
         assert!(cx.debug_bounds("settings-ui.theme").is_some());
         assert!(cx.debug_bounds("settings-ui.light_theme").is_none());
         assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
+    }
+
+    #[gpui::test]
+    fn pending_writes_survive_unrelated_workspace_ticks_and_surface_reversal_rejections(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use chasm_client::{ConnState, Event};
+        use chasm_protocol::{DaemonPhase, Rejection, ServerMsg, SubId, TopicSnapshot};
+
+        cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            chasm_ui::menu::init(cx);
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let hub = cx.update(|cx| SyncHub::global(cx));
+        let (page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
+        let push_workspace = |yaml: &str, rev: u32, cx: &mut gpui::VisualTestContext| {
+            let config = app_config_from_yaml(yaml);
+            hub.update(cx, |hub, cx| {
+                let handle = hub.handle(&Topic::Workspace {}).unwrap();
+                let sub = SubId(rev);
+                let mut events = Vec::new();
+                if rev == 1 {
+                    events.extend([
+                        Event::State(ConnState::Connecting),
+                        Event::State(ConnState::Negotiating),
+                        Event::Welcome {
+                            instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                            build_id: "b".into(),
+                            build_seq: 1,
+                            projection_epoch: 1,
+                            phase: DaemonPhase::Ready {},
+                        },
+                        Event::State(ConnState::Synchronizing),
+                    ]);
+                }
+                events.extend([
+                    Event::Resubscribed { handle, sub },
+                    Event::Topic {
+                        handle,
+                        msg: ServerMsg::Snapshot {
+                            sub,
+                            seq: 0,
+                            body: TopicSnapshot::Workspace {
+                                sidebar_projects: Vec::new(),
+                                profile: None,
+                                ui_state: None,
+                                display: None,
+                                config: Some(Box::new(config)),
+                                rows: Vec::new(),
+                            },
+                        },
+                    },
+                    Event::State(ConnState::Ready),
+                ]);
+                hub.apply_events(events, cx);
+            });
+            cx.run_until_parked();
+        };
+
+        page.update(cx, |page, cx| page.show(Section::Appearance, cx));
+        push_workspace("", 1, cx);
+        assert!(cx.debug_bounds("settings-ui.light_theme").is_none());
+
+        // (a) Acked pending write must not be evicted by an unrelated Workspace
+        // snapshot carrying the unchanged AppConfig.
+        page.update(cx, |page, cx| {
+            page.set("ui.theme", Some("system".to_owned()), cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-ui.light_theme").is_some());
+        assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
+
+        let first_action = hub.read_with(cx, |hub, _| hub.acted().last().unwrap().0);
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![Event::Ack {
+                    action_id: first_action,
+                    result: ActResult::Done {
+                        created: None,
+                        draft_rev: None,
+                    },
+                }],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        // Unrelated workspace tick with the exact same pre-edit config arrives
+        // after Done and before the new AppConfig snapshot.
+        push_workspace("", 2, cx);
+        assert!(
+            page.read_with(cx, |page, _| page.pending.contains_key("ui.theme")),
+            "unrelated workspace tick must not evict acked pending write"
+        );
+        assert!(cx.debug_bounds("settings-ui.light_theme").is_some());
+        assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
+
+        // Once the new AppConfig arrives with ui.theme: system, pending clears.
+        push_workspace("ui:\n  theme: system\n", 3, cx);
+        assert!(!page.read_with(cx, |page, _| page.pending.contains_key("ui.theme")));
+
+        // (b) Rapid reversal (system -> catppuccin-latte -> system) while unacked:
+        // a workspace snapshot matching the stale value ("system") must not drop
+        // the unacked reversal, so a later SetConfig rejection is surfaced.
+        page.update(cx, |page, cx| {
+            page.set("ui.theme", Some("catppuccin-latte".to_owned()), cx);
+            page.set("ui.theme", Some("system".to_owned()), cx);
+        });
+        cx.run_until_parked();
+        let reversal_action = hub.read_with(cx, |hub, _| hub.acted().last().unwrap().0);
+
+        // Even a new AppConfig snapshot arriving while the reversal is unacked
+        // (matching "system" on another key change) must keep the unacked entry.
+        push_workspace("ui:\n  theme: system\n  text_size: 15\n", 4, cx);
+        assert!(
+            page.read_with(cx, |page, _| page.pending.contains_key("ui.theme")),
+            "unacked reversal must not be dropped when published config matches"
+        );
+
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![Event::Ack {
+                    action_id: reversal_action,
+                    result: ActResult::Rejected {
+                        reason: Rejection::RunUnavailable {},
+                    },
+                }],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        page.read_with(cx, |page, _| {
+            assert!(!page.pending.contains_key("ui.theme"));
+            assert_eq!(
+                page.refused.as_ref().map(|(k, _)| k.as_str()),
+                Some("ui.theme"),
+                "rejection of rapid reversal must be surfaced, not swallowed"
+            );
+        });
     }
 }

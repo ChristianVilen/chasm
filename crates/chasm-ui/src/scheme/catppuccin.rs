@@ -7,6 +7,7 @@
 use chasm_config::ThemeId;
 use gpui::Rgba;
 
+use super::contrast::{composite_over, ensure_contrast_on_all};
 use super::{
     ColorScheme, HighlightScheme, MarkupScheme, SyntaxScheme, TerminalScheme, alpha, mix, rgb,
     rgb_bytes, rgba, rgba_to_bytes,
@@ -363,22 +364,67 @@ const fn build_latte(p: &CatppuccinPalette) -> ColorScheme {
     let hover = mix(p.mantle, 0.78, p.surface0);
     let sel = mix(p.mantle, 0.46, p.surface0);
     let strong = mix(p.text, 0.78, BLACK);
-    let muted = mix(p.subtext1, 0.40, p.subtext0);
 
     // Light-mode status and syntax hues darkened toward black (preserving
     // Catppuccin hue/saturation) where the raw Latte pastel swatch falls below
-    // readable contrast on `base` / `mantle`.
+    // readable contrast on `base`, `mantle`, `crust` (`well`), or diff washes.
     let blue_fg = mix(p.blue, 0.88, BLACK);
-    let mauve_fg = mix(p.mauve, 0.95, BLACK);
-    let red_fg = mix(p.red, 0.95, BLACK);
-    let run = mix(p.green, 0.70, BLACK);
+    let run = ensure_contrast_on_all(
+        mix(p.green, 0.70, BLACK),
+        &[p.base, p.mantle, p.crust],
+        BLACK,
+        4.5,
+    );
+    let fail = ensure_contrast_on_all(p.red, &[p.base, p.mantle, p.crust], BLACK, 4.5);
     let wait = mix(p.yellow, 0.65, BLACK);
     let hot = mix(p.peach, 0.70, BLACK);
     let done = mix(p.teal, 0.75, BLACK);
     let ask = mix(p.lavender, 0.66, BLACK);
     let claude = mix(p.peach, 0.72, BLACK);
-    let diff_added = mix(p.green, 0.68, BLACK);
-    let variable = mix(p.maroon, 0.76, BLACK);
+    let diff_add_bg = composite_over(alpha(run, 0.13), p.crust);
+    let diff_rem_bg = composite_over(alpha(fail, 0.12), p.crust);
+    let diff_added = ensure_contrast_on_all(
+        mix(p.green, 0.68, BLACK),
+        &[p.base, p.crust, diff_add_bg],
+        BLACK,
+        4.5,
+    );
+    let diff_removed = ensure_contrast_on_all(fail, &[p.base, p.crust, diff_rem_bg], BLACK, 4.5);
+
+    let syntax_surfaces = [p.mantle, p.crust, diff_add_bg, diff_rem_bg];
+    let syn_keyword =
+        ensure_contrast_on_all(mix(p.mauve, 0.95, BLACK), &syntax_surfaces, BLACK, 4.5);
+    let syn_string = ensure_contrast_on_all(run, &syntax_surfaces, BLACK, 4.5);
+    let syn_number = ensure_contrast_on_all(hot, &syntax_surfaces, BLACK, 4.5);
+    let syn_ty = ensure_contrast_on_all(wait, &syntax_surfaces, BLACK, 4.5);
+    let syn_blue = ensure_contrast_on_all(blue_fg, &syntax_surfaces, BLACK, 4.5);
+    let syn_variable =
+        ensure_contrast_on_all(mix(p.maroon, 0.76, BLACK), &syntax_surfaces, BLACK, 4.5);
+    let syn_list_marker = ensure_contrast_on_all(done, &syntax_surfaces, BLACK, 4.5);
+    let syn_red = ensure_contrast_on_all(mix(p.red, 0.95, BLACK), &syntax_surfaces, BLACK, 4.5);
+
+    let text2 = ensure_contrast_on_all(
+        p.subtext1,
+        &[
+            p.base,
+            p.mantle,
+            hover,
+            sel,
+            p.crust,
+            diff_add_bg,
+            diff_rem_bg,
+        ],
+        p.text,
+        4.5,
+    );
+    let muted = ensure_contrast_on_all(
+        mix(p.subtext1, 0.40, p.subtext0),
+        &[p.base, p.crust],
+        p.text,
+        4.35,
+    );
+    let faint = ensure_contrast_on_all(p.subtext0, &[p.base, p.crust], p.text, 4.0);
+    let comment = ensure_contrast_on_all(p.subtext0, &syntax_surfaces, p.text, 4.0);
 
     // Dark warm cursor so block cursor and `cursor_text` (`base`) both stay
     // legible on Latte's light terminal background.
@@ -402,16 +448,16 @@ const fn build_latte(p: &CatppuccinPalette) -> ColorScheme {
         well: p.crust,
 
         text: p.text,
-        text2: p.subtext1,
+        text2,
         image_canvas: WHITE,
         strong,
-        soft: p.subtext1,
+        soft: text2,
         muted,
-        faint: p.subtext0,
+        faint,
 
         run,
         wait,
-        fail: p.red,
+        fail,
         hot,
         merged: p.mauve,
         draft: muted,
@@ -422,7 +468,7 @@ const fn build_latte(p: &CatppuccinPalette) -> ColorScheme {
         claude,
 
         diff_added,
-        diff_removed: p.red,
+        diff_removed,
 
         wash: alpha(p.text, 0.08),
         wash_dark: rgba(0x00000024),
@@ -449,21 +495,21 @@ const fn build_latte(p: &CatppuccinPalette) -> ColorScheme {
         },
 
         syntax: SyntaxScheme {
-            keyword: mauve_fg,
-            string: run,
-            number: hot,
-            ty: wait,
-            function: blue_fg,
-            comment: p.subtext0,
-            variable,
-            tag: blue_fg,
-            heading: blue_fg,
-            list_marker: done,
-            inserted: run,
-            deleted: red_fg,
-            changed: wait,
-            diff_range: mauve_fg,
-            invalid: red_fg,
+            keyword: syn_keyword,
+            string: syn_string,
+            number: syn_number,
+            ty: syn_ty,
+            function: syn_blue,
+            comment,
+            variable: syn_variable,
+            tag: syn_blue,
+            heading: syn_blue,
+            list_marker: syn_list_marker,
+            inserted: syn_string,
+            deleted: syn_red,
+            changed: syn_ty,
+            diff_range: syn_keyword,
+            invalid: syn_red,
         },
 
         markup: MarkupScheme {

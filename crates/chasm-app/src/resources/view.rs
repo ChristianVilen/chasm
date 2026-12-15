@@ -731,17 +731,28 @@ pub fn memory_summary(
         .child(note(includes(multi)))
 }
 
+/// A darker step of `c` for paired chart segments, mixing toward the dark
+/// recessed `well` on dark themes and toward dark ink (`strong`) on light
+/// themes so segments stay richer rather than washing out toward light gray.
+fn darker_step(c: Rgba) -> Rgba {
+    let target = if style::current().is_dark {
+        style::well()
+    } else {
+        style::strong()
+    };
+    style::mix(c, 0.68, target)
+}
+
 /// The colours of the desktop app's parts in use, as listed. Parts of a
 /// kind share a hue, the smaller a darker step of it: what is drawn, the
 /// terminals, what chats show, and a neutral for the rest. None is a
 /// status colour.
 fn part_colors() -> [Rgba; 6] {
-    let step = |c| style::mix(c, 0.68, style::well());
     [
         style::accent(),
-        step(style::accent()),
+        darker_step(style::accent()),
         style::syntax::ty(),
-        step(style::merged()),
+        darker_step(style::merged()),
         style::merged(),
         style::faint(),
     ]
@@ -876,7 +887,7 @@ impl Part {
     fn color(self) -> Rgba {
         match self {
             Self::Agents => style::accent(),
-            Self::Terminals => style::mix(style::accent(), 0.68, style::well()),
+            Self::Terminals => darker_step(style::accent()),
             Self::App => style::mix(style::text2(), 0.7, style::muted()),
             Self::Daemon => style::faint(),
         }
@@ -1552,5 +1563,23 @@ mod tests {
         assert_eq!(r.stopped, 0);
         assert_eq!(r.rows.len(), 2);
         assert_eq!(tree::usage(&r.tracked).1, 100);
+    }
+
+    #[test]
+    fn darker_step_preserves_default_and_darkens_on_light_themes() {
+        use chasm_config::ThemeId;
+
+        style::with_scheme(ThemeId::Default, || {
+            let accent = style::accent();
+            assert_eq!(darker_step(accent), style::mix(accent, 0.68, style::well()));
+        });
+
+        style::with_scheme(ThemeId::CatppuccinLatte, || {
+            let accent = style::accent();
+            let stepped = darker_step(accent);
+            assert_eq!(stepped, style::mix(accent, 0.68, style::strong()));
+            // Must darken toward ink rather than lighten toward well.
+            assert!(stepped.r + stepped.g + stepped.b < accent.r + accent.g + accent.b);
+        });
     }
 }

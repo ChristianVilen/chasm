@@ -110,7 +110,7 @@ const DAY_FG: Rgba = rgb(0x3760bf);
 const DAY_FG_DARK: Rgba = rgb(0x6172b0);
 const DAY_PALETTE: PresetPalette = PresetPalette {
     surfaces: SurfaceRamp {
-        well: DAY_BG_HIGHLIGHT,
+        well: mix(DAY_BG_DARK, 0.55, DAY_BG_HIGHLIGHT),
         bg: DAY_BG,
         panel: DAY_BG_DARK,
         panel2: mix(WHITE, 0.72, DAY_BG),

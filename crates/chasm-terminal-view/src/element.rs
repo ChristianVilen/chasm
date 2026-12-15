@@ -8,7 +8,7 @@
 //! shapes. Glyphs a fallback font draws, emoji, private-use icons and
 //! glyphs wider than their cells are clipped to their cells.
 
-use chasm_shim_protocol::{CursorShape, Width};
+use chasm_shim_protocol::{CursorShape, Rgb, Width};
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior,
     Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, StrikethroughStyle, Style,
@@ -384,7 +384,7 @@ fn cursor(view: &TerminalView, focused: bool, blink_off: bool) -> Option<Painted
         .map_or((theme.foreground, theme.background), |cell| {
             cell_colors(cell, theme, &screen.palette)
         });
-    let (color, text) = if shape == CursorShape::HollowBlock {
+    let (color, mut text) = if shape == CursorShape::HollowBlock {
         // An outline the cell's own background would hide takes its text's
         // colour.
         if bg == theme.hollow_cursor {
@@ -397,6 +397,9 @@ fn cursor(view: &TerminalView, focused: bool, blink_off: bool) -> Option<Painted
     } else {
         (theme.cursor, theme.cursor_text)
     };
+    if shape == CursorShape::Block && screen.default_colors.cursor.is_some() {
+        text = readable_cursor_text(color, text, theme.foreground);
+    }
     Some(PaintedCursor {
         row,
         col,
@@ -405,6 +408,48 @@ fn cursor(view: &TerminalView, focused: bool, blink_off: bool) -> Option<Painted
         color: hsla(color),
         text: hsla(text),
     })
+}
+
+/// Ensures text under an OSC 12 custom block cursor stays legible when the
+/// program's cursor colour clashes with the theme's default `cursor_text`.
+fn readable_cursor_text(cursor: Rgb, cursor_text: Rgb, foreground: Rgb) -> Rgb {
+    const MIN_CONTRAST: f64 = 4.5;
+    if rgb_contrast(cursor_text, cursor) >= MIN_CONTRAST {
+        return cursor_text;
+    }
+    if rgb_contrast(foreground, cursor) >= MIN_CONTRAST {
+        return foreground;
+    }
+    let black = Rgb { r: 0, g: 0, b: 0 };
+    let white = Rgb {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
+    if rgb_contrast(black, cursor) >= rgb_contrast(white, cursor) {
+        black
+    } else {
+        white
+    }
+}
+
+fn srgb_luminance(c: Rgb) -> f64 {
+    let channel = |v: u8| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+}
+
+fn rgb_contrast(a: Rgb, b: Rgb) -> f64 {
+    let la = srgb_luminance(a);
+    let lb = srgb_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
 }
 
 /// Paints `padding` round the `cols` columns of `g`'s grid, out to
@@ -568,6 +613,116 @@ mod tests {
                     Hsla::from(chasm_ui::scheme::DEFAULT.highlights.found_current),
                 )
             );
+        });
+    }
+
+    #[gpui::test]
+    fn osc12_block_cursor_override_preserves_text_contrast(cx: &mut TestAppContext) {
+        use chasm_shim_protocol::{Cell, Color, Cursor, DefaultColors, Frame, Row, Screen};
+        use gpui::AppContext as _;
+
+        let make_screen = |override_cursor: Option<Rgb>| {
+            let cell = Cell {
+                text: "a".into(),
+                width: Default::default(),
+                fg: Color::fg(),
+                bg: Color::bg(),
+                underline: None,
+                flags: 0,
+                link: None,
+            };
+            Screen::from_full(&Frame {
+                stream_gen: 1,
+                rev: 1,
+                full: true,
+                size: (4, 1),
+                cursor: Cursor {
+                    col: 0,
+                    row: 0,
+                    visible: true,
+                    shape: CursorShape::Block,
+                    blinking: false,
+                },
+                alt_screen: false,
+                history_len: 0,
+                rows: vec![(
+                    0,
+                    Row {
+                        wrapped: false,
+                        cells: vec![cell; 4],
+                    },
+                )],
+                palette: None,
+                title: None,
+                history_start: 0,
+                history_gen: None,
+                modes: None,
+                palette_resets: Vec::new(),
+                default_colors: Some(DefaultColors {
+                    cursor: override_cursor,
+                    ..DefaultColors::default()
+                }),
+                links: Vec::new(),
+                shift: None,
+                packed: None,
+            })
+            .unwrap()
+        };
+
+        let latte_theme = crate::TerminalTheme::from_scheme(&chasm_ui::scheme::LATTE);
+        let default_theme = crate::TerminalTheme::from_scheme(&chasm_ui::scheme::DEFAULT);
+
+        // Light OSC 12 cursor override under Catppuccin Latte clashes with
+        // Latte's light `cursor_text` (`#eff1f5`); falls back to dark foreground.
+        let light_cursor = Rgb {
+            r: 0xf8,
+            g: 0xf8,
+            b: 0xf8,
+        };
+        let view = cx.new(|cx| {
+            let mut v = TerminalView::new(make_screen(Some(light_cursor)), cx);
+            v.set_theme(latte_theme.clone(), cx);
+            v
+        });
+        view.read_with(cx, |v, _| {
+            let painted = cursor(v, true, false).unwrap();
+            assert_eq!(painted.color, hsla(light_cursor));
+            assert_eq!(painted.text, hsla(latte_theme.foreground));
+            assert!(rgb_contrast(latte_theme.foreground, light_cursor) >= 4.5);
+        });
+
+        // Mid-tone OSC 12 cursor where both cursor_text and foreground clash
+        // falls back to black/white with high contrast.
+        let mid_cursor = Rgb {
+            r: 0x80,
+            g: 0x80,
+            b: 0x80,
+        };
+        let picked = readable_cursor_text(
+            mid_cursor,
+            Rgb {
+                r: 0x78,
+                g: 0x78,
+                b: 0x78,
+            },
+            Rgb {
+                r: 0x88,
+                g: 0x88,
+                b: 0x88,
+            },
+        );
+        assert!(rgb_contrast(picked, mid_cursor) >= 4.5);
+
+        // Without an OSC 12 override, DEFAULT keeps its exact cursor_text.
+        let default_view = cx.new(|cx| {
+            let mut v = TerminalView::new(make_screen(None), cx);
+            v.set_theme(default_theme.clone(), cx);
+            v
+        });
+        default_view.read_with(cx, |v, _| {
+            let painted = cursor(v, true, false).unwrap();
+            assert_eq!(painted.color, hsla(default_theme.cursor));
+            assert_eq!(painted.text, hsla(default_theme.cursor_text));
         });
     }
 }

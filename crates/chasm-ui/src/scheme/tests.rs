@@ -112,6 +112,7 @@ fn default_scheme_matches_legacy_tokens_bit_for_bit() {
             ("on_accent", color::on_accent(), golden_rgb(0x0e1014)),
             ("ask", color::ask(), golden_rgb(0xa3adff)),
             ("well", color::well(), golden_rgb(0x0f1013)),
+            ("terminal_bg", color::terminal_bg(), golden_rgb(0x0f1013)),
             ("claude", color::claude(), golden_rgb(0xd97757)),
             ("diff_added", color::diff_added(), golden_rgb(0xa8e0bf)),
             ("diff_removed", color::diff_removed(), golden_rgb(0xf0a3a8)),
@@ -466,6 +467,11 @@ fn every_theme_resolves_to_its_static_scheme() {
             assert_eq!(color::current().id, id);
             assert_eq!(color::bg(), s.bg);
             assert_eq!(color::accent(), s.accent);
+            assert_eq!(
+                bits(color::terminal_bg()),
+                bits(bytes_to_rgba(s.terminal.background)),
+                "{id}: terminal_bg() must match terminal.background"
+            );
         });
     }
 }
@@ -553,6 +559,48 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
         check("claude on bg", s.claude, s.bg, 4.0);
         check("diff_added on bg", s.diff_added, s.bg, 4.5);
         check("diff_removed on bg", s.diff_removed, s.bg, 4.5);
+        if !s.is_dark {
+            check("text on well", s.text, s.well, 4.5);
+            check("text2 on well", s.text2, s.well, 4.5);
+            check("muted on well", s.muted, s.well, 4.0);
+            check("faint on well", s.faint, s.well, 4.0);
+            check("syntax.comment on well", s.syntax.comment, s.well, 4.0);
+            check("run on well", s.run, s.well, 4.5);
+            check("fail on well", s.fail, s.well, 4.5);
+            check("diff_added on well", s.diff_added, s.well, 4.5);
+            check("diff_removed on well", s.diff_removed, s.well, 4.5);
+
+            let diff_add_bg = composite_over(super::alpha(s.run, 0.13), s.well);
+            let diff_rem_bg = composite_over(super::alpha(s.fail, 0.12), s.well);
+            check("text on diff_add@well", s.text, diff_add_bg, 4.5);
+            check("text on diff_rem@well", s.text, diff_rem_bg, 4.5);
+            check("text2 on diff_add@well", s.text2, diff_add_bg, 4.5);
+            check("text2 on diff_rem@well", s.text2, diff_rem_bg, 4.5);
+            check(
+                "syntax.comment on diff_add@well",
+                s.syntax.comment,
+                diff_add_bg,
+                4.0,
+            );
+            check(
+                "syntax.comment on diff_rem@well",
+                s.syntax.comment,
+                diff_rem_bg,
+                4.0,
+            );
+            check(
+                "diff_added on diff_add@well",
+                s.diff_added,
+                diff_add_bg,
+                4.5,
+            );
+            check(
+                "diff_removed on diff_rem@well",
+                s.diff_removed,
+                diff_rem_bg,
+                4.5,
+            );
+        }
 
         for (label, fg) in [
             ("alert_note", s.markup.alert_note),
@@ -581,6 +629,13 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
             ("syntax.invalid", s.syntax.invalid),
         ] {
             check(label, fg, s.panel, 4.5);
+            if !s.is_dark {
+                let diff_add_bg = composite_over(super::alpha(s.run, 0.13), s.well);
+                let diff_rem_bg = composite_over(super::alpha(s.fail, 0.12), s.well);
+                check(&format!("{label} on well"), fg, s.well, 4.5);
+                check(&format!("{label} on diff_add@well"), fg, diff_add_bg, 4.5);
+                check(&format!("{label} on diff_rem@well"), fg, diff_rem_bg, 4.5);
+            }
         }
         check("syntax.comment on panel", s.syntax.comment, s.panel, 4.0);
 
@@ -747,6 +802,10 @@ fn all_schemes_have_distinct_surfaces_borders_and_text_roles() {
         assert_distinct(id, "bg vs panel2", s.bg, s.panel2);
         assert_distinct(id, "panel vs panel2", s.panel, s.panel2);
         assert_distinct(id, "bg vs well", s.bg, s.well);
+        assert_distinct(id, "bg vs border", s.bg, s.border);
+        assert_distinct(id, "panel vs border", s.panel, s.border);
+        assert_distinct(id, "well vs border", s.well, s.border);
+        assert_distinct(id, "panel2 vs border", s.panel2, s.border);
         assert_distinct(id, "hover vs sel", s.hover, s.sel);
         assert_distinct(id, "border vs edge", s.border, s.edge);
         assert_distinct(id, "edge vs edge_hover", s.edge, s.edge_hover);
@@ -870,7 +929,7 @@ fn preset_terminal_palettes_match_golden_tables() {
             0xebdbb2,
             0x504945,
             [
-                0x282828, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984,
+                0x1d2021, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984,
                 0x928374, 0xfb4934, 0xb8bb26, 0xfabd2f, 0x83a598, 0xd3869b, 0x8ec07c, 0xebdbb2,
             ],
         ),
@@ -880,7 +939,7 @@ fn preset_terminal_palettes_match_golden_tables() {
             0x3c3836,
             0xd5c4a1,
             [
-                0xfbf1c7, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0x7c6f64,
+                0x665c54, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0x7c6f64,
                 0x928374, 0x9d0006, 0x79740e, 0xb57614, 0x076678, 0x8f3f71, 0x427b58, 0x3c3836,
             ],
         ),
@@ -948,20 +1007,20 @@ fn preset_terminal_palettes_match_golden_tables() {
             ThemeId::SolarizedDark,
             0x002b36,
             0x839496,
-            0x073642,
+            0x1f4751,
             [
                 0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
-                0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+                0x465b62, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
             ],
         ),
         (
             ThemeId::SolarizedLight,
             0xfdf6e3,
             0x586e75,
-            0xeee8d5,
+            0xdad8ca,
             [
                 0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
-                0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+                0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xb7b9b0,
             ],
         ),
         (
@@ -1006,6 +1065,37 @@ fn preset_terminal_palettes_match_golden_tables() {
         assert_eq!(t.selection, hex_bytes(sel), "{id} terminal selection");
         assert_eq!(t.ansi, ansi.map(hex_bytes), "{id} terminal ANSI");
         assert!(t.dim_toward_bg, "{id} dim_toward_bg");
+        for (idx, entry) in t.ansi.into_iter().enumerate() {
+            assert_ne!(
+                t.selection, entry,
+                "{id} terminal selection collides with ansi[{idx}]"
+            );
+        }
+    }
+}
+
+#[test]
+fn all_schemes_keep_ansi_and_selection_distinct_from_terminal_background() {
+    for &id in ThemeId::ALL {
+        let t = get(id).terminal;
+        assert_ne!(
+            t.selection, t.background,
+            "{id}: terminal selection equals background"
+        );
+        for (idx, entry) in t.ansi.into_iter().enumerate() {
+            assert_ne!(
+                entry, t.background,
+                "{id}: terminal ansi[{idx}] equals background (1.00:1 invisible)"
+            );
+        }
+    }
+    for id in [ThemeId::SolarizedDark, ThemeId::SolarizedLight] {
+        let ansi = get(id).terminal.ansi;
+        for i in 0..ansi.len() {
+            for j in (i + 1)..ansi.len() {
+                assert_ne!(ansi[i], ansi[j], "{id}: ansi[{i}] collides with ansi[{j}]");
+            }
+        }
     }
 }
 

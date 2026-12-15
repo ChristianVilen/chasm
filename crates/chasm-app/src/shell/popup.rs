@@ -398,7 +398,7 @@ impl Shell {
                         .h(card_h)
                         .flex()
                         .flex_col()
-                        .bg(style::well())
+                        .bg(style::terminal_bg())
                         .border_1()
                         .border_color(style::edge())
                         .rounded(style::radius::R10)

@@ -77,7 +77,8 @@ fn fractional_drags_leave_no_seams_in_the_shade(cx: &mut TestAppContext) {
                     .painted_quads()
                     .into_iter()
                     .filter(|q| {
-                        q.background.as_solid() == Some(style::alpha(style::well(), 0.42).into())
+                        q.background.as_solid()
+                            == Some(style::alpha(style::annotate_veil(), 0.42).into())
                     })
                     .map(|q| q.bounds)
                     .collect::<Vec<_>>()

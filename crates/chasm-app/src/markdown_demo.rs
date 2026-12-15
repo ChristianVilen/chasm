@@ -20,7 +20,7 @@ struct MarkdownDemo {
 
 impl Render for MarkdownDemo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let style = MarkupStyle::github(theme::get(cx).dark);
+        let style = MarkupStyle::github(theme::is_dark(cx));
         let body = div()
             .id("markdown-demo")
             .size_full()
@@ -60,6 +60,12 @@ pub fn run(path: &Path) -> Result<()> {
 
     let open = move |cx: &mut App| -> Result<()> {
         theme::init(cx);
+        theme::set_theme_config(
+            chasm_config::ThemeSetting::System,
+            chasm_config::ThemeId::GitHubLight,
+            chasm_config::ThemeId::GitHubDark,
+            cx,
+        );
         chasm_markup_view::init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

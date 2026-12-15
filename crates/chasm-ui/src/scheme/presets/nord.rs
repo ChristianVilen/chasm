@@ -23,7 +23,7 @@ const NORD_PALETTE: PresetPalette = PresetPalette {
         panel2: NORD1,
         hover: mix(NORD1, 0.55, NORD2),
         sel: NORD2,
-        border: NORD1,
+        border: mix(NORD1, 0.50, NORD2),
         edge: NORD2,
         edge_hover: NORD3,
     },

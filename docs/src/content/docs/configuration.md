@@ -261,7 +261,7 @@ ui:
   dark_theme: tokyo-night
 ```
 
-Choose a theme in **Settings → Appearance** or edit `config.yaml`. Changes apply live across every open window and running terminal without restarting the app or shells; terminal color queries use the new theme's defaults for ANSI colors 0–15 (OSC 4) and foreground, background, and cursor colors (OSC 10/11/12).
+Choose a theme in **Settings → Appearance** or edit `config.yaml`. Changes apply live across open windows and mounted terminals without restarting the app or shells (newly opened or reattached terminals pick up the current theme automatically); terminal color queries use the new theme's defaults for ANSI colors 0–15 (OSC 4) and foreground, background, and cursor colors (OSC 10/11/12).
 
 ### Notification sounds
 

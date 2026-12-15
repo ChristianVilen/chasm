@@ -183,6 +183,18 @@ pub mod color {
         annotate_veil,
     }
 
+    /// The active colour scheme's terminal canvas background.
+    #[inline]
+    pub fn terminal_bg() -> Rgba {
+        let [r, g, b] = current().terminal.background;
+        Rgba {
+            r: f32::from(r) / 255.,
+            g: f32::from(g) / 255.,
+            b: f32::from(b) / 255.,
+            a: 1.,
+        }
+    }
+
     /// Ring and drop-shadow colours for elevated surfaces.
     pub mod shadows {
         use gpui::Rgba;
