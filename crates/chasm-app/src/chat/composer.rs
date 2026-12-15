@@ -1177,7 +1177,8 @@ impl ChatView {
         if self.mode != Mode::Active || self.answering.is_some() {
             return;
         }
-        if !self.draft_attachments(cx).contains(old) {
+        let list = self.draft_attachments(cx);
+        if old == &new || !list.contains(old) || list.contains(&new) {
             return;
         }
         let mark = self.converted.len() as u64;
@@ -1188,8 +1189,6 @@ impl ChatView {
                 new: new.clone(),
             },
         );
-        let handle = self.editor.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
         self.editor
             .update(cx, |e, cx| e.paste_text_marked("", mark, window, cx));
         self.swap_attachment(old, new, cx);
@@ -1282,7 +1281,9 @@ impl ChatView {
             Some((request, qi)) => (self.forms.get(request))
                 .and_then(|f| f.own.get(*qi))
                 .is_some_and(|o| o.importing > 0),
-            None => self.actions.read(cx).importing(self.session),
+            None => {
+                self.actions.read(cx).importing(self.session) || !self.marking.flattening.is_empty()
+            }
         }
     }
 

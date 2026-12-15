@@ -322,13 +322,21 @@ fn segment_dist(p: P, a: P, b: P) -> f32 {
     dist(p, point(a.x + ab.x * t, a.y + ab.y * t))
 }
 
+/// Whether `p` is inside triangle `t`, whichever way it is wound.
+fn in_triangle(p: P, t: [P; 3]) -> bool {
+    let side = |a: P, b: P| (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+    let (d1, d2, d3) = (side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0]));
+    let neg = d1 < 0. || d2 < 0. || d3 < 0.;
+    let pos = d1 > 0. || d2 > 0. || d3 > 0.;
+    !(neg && pos)
+}
+
 /// The area mark `mark` covers. A callout's is `boxed`, if measured.
 pub fn bounds(mark: &Mark, m: &Metrics, boxed: Option<Rect>) -> Rect {
     let reach = |r: Rect, by: f32| r.dilate(by);
     match &mark.shape {
-        Shape::Arrow { from, to } | Shape::Box { from, to } => {
-            reach(Rect::between(*from, *to), m.stroke * 2.4)
-        }
+        Shape::Arrow { from, to } => reach(Rect::between(*from, *to), m.stroke * 2.4),
+        Shape::Box { from, to } => reach(Rect::between(*from, *to), m.stroke / 2. + m.halo),
         Shape::Highlight { points } => {
             let first = points.first().copied().unwrap_or_default();
             let (lo, hi) = points.iter().fold((first, first), |(lo, hi), p| {
@@ -349,7 +357,12 @@ pub fn bounds(mark: &Mark, m: &Metrics, boxed: Option<Rect>) -> Rect {
 pub fn hit(list: &[Mark], p: P, slack: f32, m: &Metrics, boxes: &[Option<Rect>]) -> Option<usize> {
     let near = |reach: f32| reach + slack + m.halo;
     (0..list.len()).rev().find(|&ix| match &list[ix].shape {
-        Shape::Arrow { from, to } => segment_dist(p, *from, *to) <= near(m.stroke * 1.2),
+        Shape::Arrow { from, to } => {
+            let (_, head) = arrow(*from, *to, m);
+            segment_dist(p, *from, *to) <= near(m.stroke * 1.2)
+                || in_triangle(p, head)
+                || (0..3).any(|i| segment_dist(p, head[i], head[(i + 1) % 3]) <= near(m.stroke))
+        }
         Shape::Box { from, to } => {
             let r = Rect::between(*from, *to);
             let corners = [
@@ -419,7 +432,8 @@ pub fn measure_svg(list: &[Mark], m: &Metrics) -> String {
             for (j, line) in text.lines().enumerate() {
                 let _ = write!(
                     out,
-                    "<text id=\"{}\" x=\"0\" y=\"50\" font-size=\"{}\" {FONT}>{}</text>",
+                    "<text id=\"{}\" x=\"0\" y=\"50\" font-size=\"{}\" xml:space=\"preserve\" \
+                     {FONT}>{}</text>",
                     line_id(ix, j),
                     m.text,
                     escape(line)
@@ -535,7 +549,7 @@ pub fn svg(
                     let _ = write!(
                         out,
                         "<text x=\"{}\" y=\"{}\" font-size=\"{}\" fill=\"{on}\" \
-                         dominant-baseline=\"central\" {FONT}>{}</text>",
+                         dominant-baseline=\"central\" xml:space=\"preserve\" {FONT}>{}</text>",
                         b.text_x,
                         b.first_y + j as f32 * m.line(),
                         m.text,
@@ -695,5 +709,35 @@ mod tests {
         assert!(!without.contains("second"));
         let measure = measure_svg(&list, &m);
         assert!(measure.contains(&format!("id=\"{}\"", line_id(0, 1))));
+    }
+
+    #[test]
+    fn an_indented_callout_line_keeps_its_spaces() {
+        let m = m();
+        let list = [mark(Shape::Callout {
+            at: point(10., 10.),
+            text: "a\n   b".into(),
+        })];
+        let svg = svg(&list, None, 100., 50., &m, &[40.]);
+        assert!(svg.contains("xml:space=\"preserve\""));
+        assert!(svg.contains(">   b</text>"));
+        let measure = measure_svg(&list, &m);
+        assert!(measure.contains("xml:space=\"preserve\""));
+        assert!(measure.contains(">   b</text>"));
+    }
+
+    #[test]
+    fn an_arrowhead_wing_is_hit_off_the_shaft() {
+        let m = m();
+        let list = [mark(Shape::Arrow {
+            from: point(0., 150.),
+            to: point(400., 150.),
+        })];
+        // Off the shaft, on the upper wing of the head at the tip.
+        let wing = point(390., 157.);
+        assert_eq!(hit(&list, wing, 0., &m, &[]), Some(0));
+        // Inside the head's filled triangle, off the shaft.
+        assert_eq!(hit(&list, point(385., 158.), 0., &m, &[]), Some(0));
+        assert_eq!(hit(&list, point(390., 180.), 0., &m, &[]), None);
     }
 }

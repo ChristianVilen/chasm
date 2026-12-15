@@ -60,25 +60,26 @@ fn widths(list: &[Mark], m: &Metrics, options: &usvg::Options) -> Vec<f32> {
 }
 
 /// Draws `list`'s marks but `skip` onto `pixmap`, which is the image's
-/// size. Each callout's area, where it is one.
+/// size. Each callout's area, where it is one. Errs when the marks' SVG
+/// does not parse.
 fn draw(
     pixmap: &mut tiny_skia::Pixmap,
     list: &[Mark],
     skip: Option<usize>,
     m: &Metrics,
-) -> Vec<Option<Rect>> {
+) -> Result<Vec<Option<Rect>>, String> {
     let options = options(list);
     let widths = widths(list, m, &options);
     let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
     let svg = marks::svg(list, skip, w, h, m, &widths);
-    if let Ok(tree) = usvg::Tree::from_str(&svg, &options) {
-        resvg::render(
-            &tree,
-            tiny_skia::Transform::identity(),
-            &mut pixmap.as_mut(),
-        );
-    }
-    list.iter()
+    let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    Ok(list
+        .iter()
         .zip(&widths)
         .map(|(mark, width)| match &mark.shape {
             Shape::Callout { at, text } => {
@@ -86,7 +87,7 @@ fn draw(
             }
             _ => None,
         })
-        .collect()
+        .collect())
 }
 
 /// The marks as a layer the overlay draws over the picture.
@@ -103,7 +104,7 @@ pub struct Layer {
 pub fn layer(width: u32, height: u32, list: &[Mark], skip: Option<usize>) -> Option<Layer> {
     let mut pixmap = tiny_skia::Pixmap::new(width.max(1), height.max(1))?;
     let m = Metrics::of(width as f32, height as f32);
-    let boxes = draw(&mut pixmap, list, skip, &m);
+    let boxes = draw(&mut pixmap, list, skip, &m).ok()?;
     let mut bgra = Vec::with_capacity(pixmap.data().len());
     for px in pixmap.pixels() {
         let c = px.demultiply();
@@ -155,15 +156,25 @@ pub fn flatten(
         list.iter().map(|mark| scaled(mark, sx, sy)).collect()
     };
     let m = Metrics::of(w as f32, h as f32);
-    draw(&mut pixmap, &list, None, &m);
+    draw(&mut pixmap, &list, None, &m)?;
+    // An opaque picture stays opaque under the marks, so RGB is lossless.
+    let opaque = pixmap.pixels().iter().all(|px| px.alpha() == 255);
     let mut pixels = Vec::with_capacity(pixmap.data().len());
     for px in pixmap.pixels() {
         let c = px.demultiply();
-        pixels.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+        if opaque {
+            pixels.extend_from_slice(&[c.red(), c.green(), c.blue()]);
+        } else {
+            pixels.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+        }
     }
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, w, h);
-    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_color(if opaque {
+        png::ColorType::Rgb
+    } else {
+        png::ColorType::Rgba
+    });
     encoder.set_depth(png::BitDepth::Eight);
     if density > 1. {
         // As a Retina screenshot says it, so it shows at its size.
@@ -247,6 +258,25 @@ mod tests {
         let decoder = png::Decoder::new(std::io::Cursor::new(&out));
         let reader = decoder.read_info().unwrap();
         assert_eq!(reader.info().pixel_dims.unwrap().xppu, 5669);
+        assert_eq!(reader.info().color_type, png::ColorType::Rgb);
+    }
+
+    #[test]
+    fn done_keeps_alpha_for_a_picture_with_transparency() {
+        let mut source = image::RgbaImage::from_pixel(100, 80, image::Rgba([10, 20, 30, 255]));
+        source.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
+        let mut bytes = Vec::new();
+        source
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let out = flatten(&bytes, 100, 80, &[], 1.).unwrap();
+        assert_eq!(at(&out, 0, 0), [0, 0, 0, 0]);
+        let decoder = png::Decoder::new(std::io::Cursor::new(&out));
+        let reader = decoder.read_info().unwrap();
+        assert_eq!(reader.info().color_type, png::ColorType::Rgba);
     }
 
     #[test]

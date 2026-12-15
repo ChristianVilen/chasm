@@ -11,6 +11,7 @@ mod raster;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chasm_editor::Editor;
 use chasm_model::{Attachment, BlobId};
@@ -131,8 +132,9 @@ enum Gesture {
         at: Point<Pixels>,
         pan: Point<Pixels>,
     },
-    /// Draws a new mark, not yet among the marks.
-    Draw { from: P, mark: Mark },
+    /// Draws a new mark, not yet among the marks. `straight` while shift
+    /// makes the highlight a straight line.
+    Draw { from: P, mark: Mark, straight: bool },
     /// Moves mark `ix` from where it was, `before` the marks then.
     Move {
         ix: usize,
@@ -178,6 +180,7 @@ pub struct Markup {
     drawing: Option<Task<()>>,
     redraw: bool,
     focus: FocusHandle,
+    _blur: Subscription,
 }
 
 impl EventEmitter<MarkupEvent> for Markup {}
@@ -209,6 +212,10 @@ impl Markup {
         // composer as it ends.
         let first = focus.clone();
         window.defer(cx, move |window, cx| window.focus(&first, cx));
+        let blur = cx.on_blur(&focus, window, |this: &mut Self, _, cx| {
+            this.space = false;
+            cx.notify();
+        });
         let mut markup = Markup {
             image,
             density,
@@ -229,6 +236,7 @@ impl Markup {
             drawing: None,
             redraw: false,
             focus,
+            _blur: blur,
         };
         markup.draw_layer(cx);
         markup
@@ -349,13 +357,71 @@ impl Markup {
         }
     }
 
-    fn changed(&self) -> Option<Vec<Mark>> {
-        (self.marks.list != self.opened).then(|| self.marks.list.clone())
+    /// The marks as they would be if the callout being typed were kept, if
+    /// the visit changed them.
+    fn changed(&self, cx: &App) -> Option<Vec<Mark>> {
+        let mut list = self.marks.list.clone();
+        if let Some(t) = &self.typing {
+            match (Self::kept_text(t, cx), t.ix) {
+                (Some(text), _) => Self::put_typed(&mut list, t, text),
+                // An emptied callout goes, as keeping it would.
+                (None, Some(ix)) if ix < list.len() => {
+                    list.remove(ix);
+                }
+                (None, _) => {}
+            }
+        }
+        (list != self.opened).then_some(list)
+    }
+
+    /// The text of the callout being typed as keeping it gives it, or
+    /// `None` if that is empty.
+    fn kept_text(t: &Typing, cx: &App) -> Option<String> {
+        let typed: String = (t.editor.read(cx).text().chars())
+            .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+            .collect();
+        let mut text = chasm_model::browser_note::callout(&typed);
+        if let Some(text) = &mut text
+            && text.len() > chasm_model::browser_note::MAX_CALLOUT
+        {
+            let mut end = chasm_model::browser_note::MAX_CALLOUT;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            *text = chasm_model::browser_note::callout(text).unwrap_or_default();
+        }
+        text
+    }
+
+    /// Puts the callout being typed into `list` with `text`: a new one is
+    /// added, and mark `ix` takes the text and ink.
+    fn put_typed(list: &mut Vec<Mark>, t: &Typing, text: String) {
+        match t.ix {
+            Some(ix) => {
+                if let Some(mark) = list.get_mut(ix) {
+                    mark.ink = t.ink;
+                    if let Shape::Callout { text: old, .. } = &mut mark.shape {
+                        *old = text;
+                    }
+                }
+            }
+            None => list.push(Mark {
+                shape: Shape::Callout { at: t.at, text },
+                ink: t.ink,
+            }),
+        }
+    }
+
+    /// Ends what a change to the marks would cut across: the drag under
+    /// way is dropped, and the callout being typed is kept.
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_gesture(false, cx);
+        self.commit_typing(window, cx);
     }
 
     fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
-        self.end_gesture(false, cx);
+        self.settle(window, cx);
         cx.emit(MarkupEvent::Done(self.marks.list.clone()));
     }
 
@@ -365,7 +431,7 @@ impl Markup {
             self.end_gesture(false, cx);
             return;
         }
-        cx.emit(MarkupEvent::Cancel(self.changed()));
+        cx.emit(MarkupEvent::Cancel(self.changed(cx)));
     }
 
     fn pick_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -377,29 +443,56 @@ impl Markup {
         cx.notify();
     }
 
+    /// The ink the swatches show and Cycle Ink moves on from: the callout
+    /// being typed's, else the selected mark's, else the picked one.
+    fn current_ink(&self) -> usize {
+        match (&self.typing, self.selected) {
+            (Some(t), _) => t.ink,
+            (None, Some(ix)) => self.marks.list.get(ix).map_or(self.ink, |m| m.ink),
+            (None, None) => self.ink,
+        }
+    }
+
     fn pick_ink(&mut self, ink: usize, cx: &mut Context<Self>) {
         self.ink = ink;
         if let Some(t) = &mut self.typing {
             t.ink = ink;
+            // The ink is applied to a mark on commit, so Esc can drop it.
+            if t.size > 0. {
+                let size = t.size;
+                t.editor
+                    .update(cx, |e, cx| e.set_style(field_style(ink, size), cx));
+            }
+            cx.notify();
+            return;
         }
-        if let Some(ix) = self.selected {
+        if let Some(ix) = self.selected.filter(|&ix| ix < self.marks.list.len()) {
             self.marks.edit(|l| l[ix].ink = ink);
             self.draw_layer(cx);
         }
         cx.notify();
     }
 
-    fn delete(&mut self, cx: &mut Context<Self>) {
-        if let Some(ix) = self.selected.take() {
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_none() {
+            return;
+        }
+        self.settle(window, cx);
+        if let Some(ix) = self
+            .selected
+            .take()
+            .filter(|&ix| ix < self.marks.list.len())
+        {
             self.marks.edit(|l| {
                 l.remove(ix);
             });
-            self.draw_layer(cx);
-            cx.notify();
         }
+        self.draw_layer(cx);
+        cx.notify();
     }
 
-    fn step(&mut self, back: bool, cx: &mut Context<Self>) {
+    fn step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
         let stepped = if back {
             self.marks.undo()
         } else {
@@ -412,8 +505,12 @@ impl Markup {
         }
     }
 
-    fn nudge(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
-        if let Some(ix) = self.selected {
+    fn nudge(&mut self, dx: f32, dy: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_none() {
+            return;
+        }
+        self.settle(window, cx);
+        if let Some(ix) = self.selected.filter(|&ix| ix < self.marks.list.len()) {
             self.marks
                 .edit(|l| l[ix].shape = marks::moved(&l[ix].shape, point(dx, dy)));
             self.draw_layer(cx);
@@ -491,6 +588,7 @@ impl Markup {
         let field = editor.focus_handle(cx);
         window.defer(cx, move |window, cx| window.focus(&field, cx));
         self.selected = ix;
+        self.space = false;
         self.typing = Some(Typing {
             ix,
             at,
@@ -507,40 +605,16 @@ impl Markup {
         let Some(t) = self.typing.take() else {
             return;
         };
-        let typed: String = (t.editor.read(cx).text().chars())
-            .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-            .collect();
-        let mut text = chasm_model::browser_note::callout(&typed);
-        if let Some(text) = &mut text
-            && text.len() > chasm_model::browser_note::MAX_CALLOUT
-        {
-            let mut end = chasm_model::browser_note::MAX_CALLOUT;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            text.truncate(end);
-            *text = chasm_model::browser_note::callout(text).unwrap_or_default();
-        }
-        let ink = t.ink;
-        match (t.ix, text) {
-            (Some(ix), Some(text)) => self.marks.edit(|l| {
-                l[ix].ink = ink;
-                if let Shape::Callout { text: old, .. } = &mut l[ix].shape {
-                    *old = text;
-                }
-            }),
+        match (t.ix, Self::kept_text(&t, cx)) {
+            (_, Some(text)) => self.marks.edit(|l| Self::put_typed(l, &t, text)),
             (Some(ix), None) => {
                 self.marks.edit(|l| {
-                    l.remove(ix);
+                    if ix < l.len() {
+                        l.remove(ix);
+                    }
                 });
                 self.selected = None;
             }
-            (None, Some(text)) => self.marks.edit(|l| {
-                l.push(Mark {
-                    shape: Shape::Callout { at: t.at, text },
-                    ink,
-                })
-            }),
             (None, None) => {}
         }
         window.focus(&self.focus, cx);
@@ -559,7 +633,7 @@ impl Markup {
     /// Ends the drag under way, keeping what it did if `keep`.
     fn end_gesture(&mut self, keep: bool, cx: &mut Context<Self>) {
         match self.gesture.take() {
-            Some(Gesture::Draw { from, mark }) if keep => {
+            Some(Gesture::Draw { from, mark, .. }) if keep => {
                 let m = self.metrics();
                 let big = match &mark.shape {
                     Shape::Arrow { to, .. } => {
@@ -603,6 +677,8 @@ impl Markup {
         let slack = 4. / per;
         let hit = marks::hit(&self.marks.list, p, slack, &m, &self.boxes);
         let callout = |ix: usize| matches!(self.marks.list[ix].shape, Shape::Callout { .. });
+        let (w, h) = self.natural();
+        let on_image = (0.0..w as f32).contains(&p.x) && (0.0..h as f32).contains(&p.y);
         let ink = self.ink;
         match self.tool {
             Tool::Move => match hit {
@@ -622,36 +698,41 @@ impl Markup {
             },
             Tool::Text => match hit {
                 Some(ix) if callout(ix) => self.type_callout(Some(ix), p, window, cx),
-                _ => self.type_callout(None, p, window, cx),
+                _ if on_image => self.type_callout(None, p, window, cx),
+                _ => {}
             },
-            Tool::Arrow => {
+            Tool::Arrow if on_image => {
                 self.gesture = Some(Gesture::Draw {
                     from: p,
                     mark: Mark {
                         shape: Shape::Arrow { from: p, to: p },
                         ink,
                     },
+                    straight: false,
                 })
             }
-            Tool::Box => {
+            Tool::Box if on_image => {
                 self.gesture = Some(Gesture::Draw {
                     from: p,
                     mark: Mark {
                         shape: Shape::Box { from: p, to: p },
                         ink,
                     },
+                    straight: false,
                 })
             }
-            Tool::Highlight => {
+            Tool::Highlight if on_image => {
                 self.gesture = Some(Gesture::Draw {
                     from: p,
                     mark: Mark {
                         shape: Shape::Highlight { points: vec![p] },
                         ink,
                     },
+                    straight: false,
                 });
                 self.draw_layer(cx);
             }
+            Tool::Arrow | Tool::Box | Tool::Highlight => {}
         }
         cx.notify();
     }
@@ -673,15 +754,21 @@ impl Markup {
                 self.zoom_with(window, cx, |_, zoom| zoom.pan = pan);
                 return;
             }
-            Some(Gesture::Draw { from, mark }) => match &mut mark.shape {
+            Some(Gesture::Draw {
+                from,
+                mark,
+                straight,
+            }) => match &mut mark.shape {
                 Shape::Arrow { to, .. } => *to = if shift { marks::snap45(*from, p) } else { p },
                 Shape::Box { to, .. } => *to = if shift { marks::square(*from, p) } else { p },
                 Shape::Highlight { points } => {
                     if shift {
                         *points = vec![*from, marks::snap45(*from, p)];
-                    } else if points.len() == 2 && points[0] == *from && !points.is_empty() {
-                        // A straight line given up for freehand starts over.
-                        points.push(p);
+                        *straight = true;
+                    } else if *straight {
+                        // Freehand again from where the stroke began.
+                        *points = vec![*from, p];
+                        *straight = false;
                     } else if (points.last()).is_none_or(|last| {
                         let d = p - *last;
                         (d.x * d.x + d.y * d.y).sqrt() >= min_step
@@ -694,10 +781,10 @@ impl Markup {
             Some(Gesture::Move {
                 ix, from, origin, ..
             }) => {
-                let d = p - *from;
-                let shape = marks::moved(origin, d);
-                let ix = *ix;
-                self.marks.list[ix].shape = shape;
+                let shape = marks::moved(origin, p - *from);
+                if let Some(mark) = self.marks.list.get_mut(*ix) {
+                    mark.shape = shape;
+                }
             }
             None => {}
         }
@@ -712,7 +799,9 @@ impl Markup {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "space" && self.typing.is_none() && !self.space {
+        let m = event.keystroke.modifiers;
+        let bare = !(m.platform || m.control || m.alt || m.function || m.shift);
+        if event.keystroke.key == "space" && bare && self.typing.is_none() && !self.space {
             self.space = true;
             cx.notify();
         }
@@ -977,7 +1066,7 @@ impl gpui::Render for Markup {
                 }))
                 .into_any_element()
             });
-        let current = self.typing.as_ref().map_or(self.ink, |t| t.ink);
+        let current = self.current_ink();
         let swatches = (0..ink::INKS.len()).map(|i| {
             let on = current == i;
             div()
@@ -1025,58 +1114,63 @@ impl gpui::Render for Markup {
                     this.zoom_with(window, cx, |_, zoom| *zoom = Zoom::default())
                 })),
         };
-        let toolbar = surface()
-            .max_w(viewport.width - super::viewer::MARGIN_X.to_pixels(window.rem_size()))
-            .h(style::height::H32)
-            .px(style::space::S4)
-            .gap(style::space::S2)
-            .children(tools)
-            .child(rule())
-            .children(swatches)
-            .child(rule())
-            .child(
-                button("markup-undo".into(), "Undo".into())
-                    .child(glyph(Icon::Undo))
-                    .when(!can_undo, |d| d.opacity(0.4))
-                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Undo", Some(UNDO_KEY), cx))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(true, cx))),
-            )
-            .child(
-                button("markup-redo".into(), "Redo".into())
-                    .child(glyph(Icon::Redo))
-                    .when(!can_redo, |d| d.opacity(0.4))
-                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Redo", Some(REDO_KEY), cx))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(false, cx))),
-            )
-            .child(rule())
-            .child(
-                button("markup-zoom-out".into(), "Zoom out".into())
-                    .child(glyph(Icon::Minus))
-                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Zoom out", Some("-"), cx))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.step_zoom(false, window, cx)
-                    })),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(style::r(40.))
-                    .flex()
-                    .justify_center()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::text())
-                    .debug_selector(|| "markup-level".to_owned())
-                    .child(SharedString::from(format!("{:.0}%", level * 100.))),
-            )
-            .child(
-                button("markup-zoom-in".into(), "Zoom in".into())
-                    .child(glyph(Icon::Plus))
-                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Zoom in", Some("+"), cx))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.step_zoom(true, window, cx)
-                    })),
-            )
-            .child(reset);
+        let toolbar =
+            surface()
+                .max_w(viewport.width - super::viewer::MARGIN_X.to_pixels(window.rem_size()))
+                .h(style::height::H32)
+                .px(style::space::S4)
+                .gap(style::space::S2)
+                .children(tools)
+                .child(rule())
+                .children(swatches)
+                .child(rule())
+                .child(
+                    button("markup-undo".into(), "Undo".into())
+                        .child(glyph(Icon::Undo))
+                        .when(!can_undo, |d| d.opacity(0.4))
+                        .tooltip_beside(|_, cx| crate::tooltip::keyed("Undo", Some(UNDO_KEY), cx))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.step(true, window, cx)
+                        })),
+                )
+                .child(
+                    button("markup-redo".into(), "Redo".into())
+                        .child(glyph(Icon::Redo))
+                        .when(!can_redo, |d| d.opacity(0.4))
+                        .tooltip_beside(|_, cx| crate::tooltip::keyed("Redo", Some(REDO_KEY), cx))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.step(false, window, cx)
+                        })),
+                )
+                .child(rule())
+                .child(
+                    button("markup-zoom-out".into(), "Zoom out".into())
+                        .child(glyph(Icon::Minus))
+                        .tooltip_beside(|_, cx| crate::tooltip::keyed("Zoom out", Some("-"), cx))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.step_zoom(false, window, cx)
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(style::r(40.))
+                        .flex()
+                        .justify_center()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::text())
+                        .debug_selector(|| "markup-level".to_owned())
+                        .child(SharedString::from(format!("{:.0}%", level * 100.))),
+                )
+                .child(
+                    button("markup-zoom-in".into(), "Zoom in".into())
+                        .child(glyph(Icon::Plus))
+                        .tooltip_beside(|_, cx| crate::tooltip::keyed("Zoom in", Some("+"), cx))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.step_zoom(true, window, cx)
+                        })),
+                )
+                .child(reset);
         let title = surface()
             .h(style::height::H32)
             .px(style::space::S10)
@@ -1099,10 +1193,12 @@ impl gpui::Render for Markup {
             .child(
                 ui::button("markup-cancel", "Cancel", Tone::Secondary, true)
                     .h(style::height::H24)
+                    .debug_selector(|| "markup-cancel".to_owned())
                     .child(ui::kbd("esc", Cap::Fill))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.end_gesture(false, cx);
-                        cx.emit(MarkupEvent::Cancel(this.changed()));
+                        let changed = this.changed(cx);
+                        cx.emit(MarkupEvent::Cancel(changed));
                     })),
             )
             .child(
@@ -1143,19 +1239,33 @@ impl gpui::Render for Markup {
                 this.pick_tool(Tool::Text, window, cx)
             }))
             .on_action(cx.listener(|this, _: &CycleInk, _, cx| {
-                this.pick_ink((this.ink + 1) % ink::INKS.len(), cx)
+                this.pick_ink((this.current_ink() + 1) % ink::INKS.len(), cx)
             }))
-            .on_action(cx.listener(|this, _: &DeleteMark, _, cx| this.delete(cx)))
-            .on_action(cx.listener(|this, _: &UndoMark, _, cx| this.step(true, cx)))
-            .on_action(cx.listener(|this, _: &RedoMark, _, cx| this.step(false, cx)))
-            .on_action(cx.listener(|this, _: &NudgeLeft, _, cx| this.nudge(-1., 0., cx)))
-            .on_action(cx.listener(|this, _: &NudgeRight, _, cx| this.nudge(1., 0., cx)))
-            .on_action(cx.listener(|this, _: &NudgeUp, _, cx| this.nudge(0., -1., cx)))
-            .on_action(cx.listener(|this, _: &NudgeDown, _, cx| this.nudge(0., 1., cx)))
-            .on_action(cx.listener(|this, _: &NudgeLeftFar, _, cx| this.nudge(-10., 0., cx)))
-            .on_action(cx.listener(|this, _: &NudgeRightFar, _, cx| this.nudge(10., 0., cx)))
-            .on_action(cx.listener(|this, _: &NudgeUpFar, _, cx| this.nudge(0., -10., cx)))
-            .on_action(cx.listener(|this, _: &NudgeDownFar, _, cx| this.nudge(0., 10., cx)))
+            .on_action(cx.listener(|this, _: &DeleteMark, window, cx| this.delete(window, cx)))
+            .on_action(cx.listener(|this, _: &UndoMark, window, cx| this.step(true, window, cx)))
+            .on_action(cx.listener(|this, _: &RedoMark, window, cx| this.step(false, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NudgeLeft, window, cx| this.nudge(-1., 0., window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NudgeRight, window, cx| this.nudge(1., 0., window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NudgeUp, window, cx| this.nudge(0., -1., window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NudgeDown, window, cx| this.nudge(0., 1., window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NudgeLeftFar, window, cx| this.nudge(-10., 0., window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NudgeRightFar, window, cx| this.nudge(10., 0., window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NudgeUpFar, window, cx| this.nudge(0., -10., window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NudgeDownFar, window, cx| this.nudge(0., 10., window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &ZoomImageIn, window, cx| this.step_zoom(true, window, cx)),
             )
@@ -1257,9 +1367,16 @@ pub(super) struct State {
     /// The marks of each draft image marked up, by its blob.
     pub memory: HashMap<BlobId, Memory>,
     pub discarded: Option<Discarded>,
-    pub reopen: bool,
-    _flatten: Option<Task<()>>,
+    /// When the toast's Undo asked for the markup back. The ask lapses if
+    /// the chat isn't drawn soon after.
+    pub reopen: Option<Instant>,
+    /// The flattens in flight, by the blob of the draft image each is for.
+    /// The draft isn't sent while any runs.
+    pub flattening: HashMap<BlobId, Task<()>>,
 }
+
+/// How long a toast's Undo waits for the chat to be drawn.
+const REOPEN_WINDOW: Duration = Duration::from_secs(2);
 
 impl ChatView {
     /// How many marks draft image `a` was drawn with, if it was marked up
@@ -1365,13 +1482,16 @@ impl ChatView {
     /// marks it closed with, once the chat is drawn.
     pub fn reopen_markup(&mut self, cx: &mut Context<Self>) {
         if self.marking.discarded.is_some() {
-            self.marking.reopen = true;
+            self.marking.reopen = Some(Instant::now());
             cx.notify();
         }
     }
 
     pub(super) fn reopen_discarded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.marking.reopen) {
+        let Some(asked) = self.marking.reopen.take() else {
+            return;
+        };
+        if asked.elapsed() > REOPEN_WINDOW {
             return;
         }
         let Some(d) = self.marking.discarded.take() else {
@@ -1388,6 +1508,9 @@ impl ChatView {
         let Some((target, original)) = self.close_markup(window, cx) else {
             return;
         };
+        // Done hands focus to the composer, whatever it changed.
+        let handle = self.editor.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
         let remembered = target
             .blob()
             .and_then(|b| self.marking.memory.get(b))
@@ -1447,33 +1570,46 @@ impl ChatView {
             })
         });
         let window_handle = window.window_handle();
-        self.marking._flatten = Some(cx.spawn(async move |this, cx| {
+        let Some(key) = target.blob().cloned() else {
+            return;
+        };
+        let done = key.clone();
+        let flatten = cx.spawn(async move |this, cx| {
             let made = task.await;
             cx.update_window(window_handle, |_, window, cx| {
-                this.update(cx, |this, cx| match made {
-                    Ok(made) => {
-                        if let Some(blob) = made.blob().cloned() {
-                            this.marking.memory.insert(
-                                blob,
-                                Memory {
-                                    original,
-                                    marks: list,
-                                },
-                            );
+                this.update(cx, |this, cx| {
+                    this.marking.flattening.remove(&done);
+                    cx.notify();
+                    match made {
+                        Ok(made) => {
+                            if let Some(blob) = made.blob().cloned() {
+                                this.marking.memory.insert(
+                                    blob,
+                                    Memory {
+                                        original,
+                                        marks: list,
+                                    },
+                                );
+                            }
+                            this.replace_attachment(&target, made, window, cx);
                         }
-                        this.replace_attachment(&target, made, window, cx);
-                    }
-                    Err(e) => {
-                        let session = this.session;
-                        this.actions.update(cx, |a, cx| {
-                            a.set_notice(session, format!("Couldn't mark up the image: {e}"), cx)
-                        });
+                        Err(e) => {
+                            let session = this.session;
+                            this.actions.update(cx, |a, cx| {
+                                a.set_notice(
+                                    session,
+                                    format!("Couldn't mark up the image: {e}"),
+                                    cx,
+                                )
+                            });
+                        }
                     }
                 })
                 .ok();
             })
             .ok();
-        }));
+        });
+        self.marking.flattening.insert(key, flatten);
     }
 
     /// The markup over the window, while open.
@@ -1553,6 +1689,22 @@ mod tests {
             b.origin.x + b.size.width * x,
             b.origin.y + b.size.height * y,
         )
+    }
+
+    /// Counts the chat's [`MarkupDiscarded`] events.
+    fn count_discards(
+        chat: &Entity<ChatView>,
+        cx: &mut VisualTestContext,
+    ) -> std::rc::Rc<std::cell::Cell<usize>> {
+        let discarded = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = discarded.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(chat, move |_, _: &MarkupDiscarded, _| {
+                counted.set(counted.get() + 1)
+            })
+            .detach();
+        });
+        discarded
     }
 
     fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
@@ -1636,14 +1788,7 @@ mod tests {
     #[gpui::test]
     fn cancel_changes_nothing_and_its_undo_reopens_the_marks(cx: &mut TestAppContext) {
         let (chat, cx, _home, image) = drafted(cx);
-        let discarded = std::rc::Rc::new(std::cell::Cell::new(0));
-        let counted = discarded.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(&chat, move |_, _: &MarkupDiscarded, _| {
-                counted.set(counted.get() + 1)
-            })
-            .detach();
-        });
+        let discarded = count_discards(&chat, cx);
         // Closed unchanged, it says nothing.
         open(&chat, &image, cx);
         cx.simulate_keystrokes("escape");
@@ -1689,6 +1834,91 @@ mod tests {
     }
 
     #[gpui::test]
+    fn undo_while_a_callout_is_typed_leaves_no_stale_index(cx: &mut TestAppContext) {
+        let (chat, cx, _home, image) = drafted(cx);
+        let markup = open(&chat, &image, cx);
+        let (a, b) = (on_picture(cx, 0.2, 0.2), on_picture(cx, 0.6, 0.5));
+        drag(cx, a, b);
+        cx.simulate_keystrokes("t");
+        let at = on_picture(cx, 0.7, 0.2);
+        cx.simulate_click(at, Modifiers::none());
+        cx.simulate_input("one");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(markup.read_with(cx, |m, _| m.marks().len()), 2);
+        // Typing the callout again, at index 1, while Undo takes it away.
+        markup.update_in(cx, |m, window, cx| {
+            m.type_callout(Some(1), point(0., 0.), window, cx)
+        });
+        cx.run_until_parked();
+        let undo = cx
+            .debug_bounds("markup-undo")
+            .expect("the undo button shows");
+        cx.simulate_click(undo.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(!markup.read_with(cx, |m, _| m.typing()));
+        assert_eq!(markup.read_with(cx, |m, _| m.marks().len()), 1);
+    }
+
+    #[gpui::test]
+    fn undo_during_a_move_drag_drops_the_drag(cx: &mut TestAppContext) {
+        let (chat, cx, _home, image) = drafted(cx);
+        let markup = open(&chat, &image, cx);
+        let (a, b) = (on_picture(cx, 0.2, 0.2), on_picture(cx, 0.6, 0.5));
+        drag(cx, a, b);
+        let (a, b) = (on_picture(cx, 0.1, 0.8), on_picture(cx, 0.4, 0.9));
+        drag(cx, a, b);
+        assert_eq!(markup.read_with(cx, |m, _| m.marks().len()), 2);
+        // Grab the second arrow, then undo its drawing mid-drag.
+        cx.simulate_keystrokes("v");
+        let (on, up) = (on_picture(cx, 0.25, 0.85), on_picture(cx, 0.3, 0.6));
+        cx.simulate_mouse_down(on, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(up, MouseButton::Left, Modifiers::none());
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        let rest = on_picture(cx, 0.5, 0.6);
+        cx.simulate_mouse_move(rest, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(rest, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(markup.read_with(cx, |m, _| m.marks().len()), 1);
+    }
+
+    #[gpui::test]
+    fn presses_off_the_picture_place_nothing(cx: &mut TestAppContext) {
+        let (chat, cx, _home, image) = drafted(cx);
+        let markup = open(&chat, &image, cx);
+        // The scrim left of the picture.
+        let scrim = point(px(4.), px(200.));
+        cx.simulate_keystrokes("t");
+        cx.simulate_click(scrim, Modifiers::none());
+        cx.run_until_parked();
+        assert!(!markup.read_with(cx, |m, _| m.typing()));
+        cx.simulate_keystrokes("a");
+        let inside = on_picture(cx, 0.5, 0.5);
+        drag(cx, scrim, inside);
+        assert!(markup.read_with(cx, |m, _| m.marks().is_empty()));
+        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_some());
+    }
+
+    #[gpui::test]
+    fn cancel_while_typing_a_callout_says_it_was_discarded(cx: &mut TestAppContext) {
+        let (chat, cx, _home, image) = drafted(cx);
+        let discarded = count_discards(&chat, cx);
+        open(&chat, &image, cx);
+        cx.simulate_keystrokes("t");
+        let at = on_picture(cx, 0.5, 0.5);
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_input("unsaved");
+        let cancel = cx
+            .debug_bounds("markup-cancel")
+            .expect("the cancel button shows");
+        cx.simulate_click(cancel.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
+        assert_eq!(discarded.get(), 1);
+        assert_eq!(chips(&chat, cx), std::slice::from_ref(&image));
+    }
+
+    #[gpui::test]
     fn a_picked_image_chip_opens_on_enter(cx: &mut TestAppContext) {
         let (chat, cx, _home, _image) = drafted(cx);
         // Backspace at the start picks the last chip, Enter opens it.
@@ -1710,6 +1940,53 @@ mod tests {
         cx.simulate_keystrokes("r");
         assert_eq!(markup.read_with(cx, |m, _| m.tool()), Tool::Box);
         assert_eq!(crate::chat::tests::text(&chat, cx), "");
+    }
+
+    #[gpui::test]
+    fn images_marked_up_back_to_back_are_both_replaced(cx: &mut TestAppContext) {
+        let (chat, cx, _home, first) = drafted(cx);
+        let paths = cx
+            .update(|_, cx| super::super::attachments::paths(cx))
+            .unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(400, 300, image::Rgba([20, 90, 200, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let second = super::super::attachments::import(
+            &paths,
+            super::super::attachments::Pending::Image {
+                bytes: png,
+                name: Some("other.png".into()),
+            },
+        )
+        .unwrap();
+        chat.update(cx, |chat, cx| {
+            let session = chat.session;
+            let list = vec![first.clone(), second.clone()];
+            (chat.actions).update(cx, |a, cx| a.set_attachments(session, list, cx));
+        });
+        cx.run_until_parked();
+        let markup = open(&chat, &first, cx);
+        let (a, b) = (on_picture(cx, 0.2, 0.2), on_picture(cx, 0.6, 0.5));
+        drag(cx, a, b);
+        let list = markup.read_with(cx, |m, _| m.marks().to_vec());
+        chat.update_in(cx, |chat, window, cx| {
+            chat.finish_markup(list.clone(), window, cx);
+            // The first is still being drawn when the second is done.
+            chat.open_markup(&second, window, cx);
+            chat.finish_markup(list.clone(), window, cx);
+            assert!(chat.composer_importing(cx));
+        });
+        cx.run_until_parked();
+        let marked = chips(&chat, cx);
+        assert_eq!(marked.len(), 2);
+        assert!(marked.iter().all(|a| a != &first && a != &second));
+        assert!(
+            marked
+                .iter()
+                .all(|a| chat.read_with(cx, |c, _| c.marked(a)) == Some(1))
+        );
+        assert!(!chat.read_with(cx, |c, cx| c.composer_importing(cx)));
     }
 }
 

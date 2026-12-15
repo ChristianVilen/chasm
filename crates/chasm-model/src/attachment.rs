@@ -88,8 +88,9 @@ pub enum Attachment {
         layout: Option<String>,
         /// For an image the user marked up, the words of each numbered
         /// callout drawn on it, in order (see [`crate::browser_note`]).
-        /// The image shows only the numbers; the agent gets the words
-        /// after the prompt's text, numbered for this image.
+        /// The image shows each callout with its number; the agent also
+        /// gets the words as text after the prompt's, numbered for this
+        /// image.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         callouts: Option<Vec<String>>,
     },
