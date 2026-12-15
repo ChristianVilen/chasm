@@ -1,0 +1,369 @@
+use super::*;
+
+/// What an action that starts comes to.
+pub(super) enum Planned {
+    /// An operation planned in a profile, by ID, and the branch's name
+    /// asked for if a temporary branch waits for it.
+    Op(String, Box<Op>, Option<Namer>),
+    /// A pull request's worktree is there already; an agent for the
+    /// request's first prompt starts in `working_dir`.
+    Reopen {
+        path: PathBuf,
+        working_dir: PathBuf,
+        owner: Box<Owner>,
+        request: Box<Request>,
+        harness: Harness,
+    },
+}
+
+/// The project a reopened worktree is of, and the profile its plan was
+/// made in.
+pub(super) struct Owner {
+    pub(super) project: ProjectId,
+    pub(super) profile: crate::profile::Profile,
+}
+
+/// Whether `project` is in profile `profile`.
+pub(super) fn still_in(
+    db: &Connection,
+    project: &ProjectId,
+    profile: &str,
+) -> rusqlite::Result<bool> {
+    let id: Option<Option<String>> = db
+        .query_row(
+            "SELECT profile_id FROM projects WHERE project_id = ?1",
+            [&project.0],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(id.flatten().as_deref() == Some(profile))
+}
+
+/// Plans a new operation, or returns the action's result.
+pub(super) fn plan(
+    shared: &Shared,
+    action_id: ActionId,
+    hash: &[u8],
+    action: &Action,
+    on_merge: Option<i64>,
+) -> Result<Planned, ActResult> {
+    let (project_id, kind) = match action {
+        Action::CreateWorktree { project, .. } => (project, WorktreeOpKind::Create),
+        Action::RecreateWorktree { worktree, .. } => (&worktree.project, WorktreeOpKind::Create),
+        Action::RestoreWorktree { project, .. } => (project, WorktreeOpKind::Restore),
+        Action::RemoveWorktree { worktree, .. } => (&worktree.project, WorktreeOpKind::Remove),
+        _ => unreachable!("only operations that start are admitted"),
+    };
+    {
+        let db = shared.db();
+        decided(&db, shared, action_id, hash)?;
+    }
+    let fail = |message: String| store_rejection(shared, action_id, hash, plan_failure(message));
+    // A folder project's says worktrees need git.
+    let Some(project) = project_of(shared, project_id).map_err(fail)? else {
+        return Err(store_rejection(
+            shared,
+            action_id,
+            hash,
+            rejected(Rejection::NotFound {}),
+        ));
+    };
+    // One profile for the whole plan; admission checks the project is
+    // still in it.
+    let profile = crate::profile::of_project(shared, project_id).map_err(fail)?;
+    let tools = tools_for(shared, &profile).map_err(fail)?;
+    let mut request = Request::default();
+    let mut namer_asked = None;
+    let plan = match action {
+        Action::CreateWorktree {
+            name,
+            base,
+            pr,
+            prompt,
+            attachments,
+            agent,
+            harness,
+            from,
+            model,
+            effort,
+            ..
+        } => {
+            if let Some(model) = model {
+                harness.check_model(model).map_err(&fail)?;
+            }
+            if let Some(effort) = effort {
+                harness.check_effort(effort).map_err(&fail)?;
+            }
+            // By the models its agent listed in the project, if it did:
+            // `chasm agent new` asks for them first.
+            if (model.is_some() || effort.is_some()) && harness.caps().reported_models {
+                let listed = (shared.engine().slash()).models(*harness, &project.root, &profile);
+                let default = (model.is_none() && effort.is_some())
+                    .then(|| {
+                        crate::harness::defaults::of_session(
+                            &profile,
+                            *harness,
+                            &project.root,
+                            None,
+                            None,
+                        )
+                        .model
+                    })
+                    .flatten();
+                let default = default.as_ref().map(|d| d.value());
+                harness
+                    .check_listed(&listed, model.as_deref(), effort.as_deref(), default)
+                    .map_err(&fail)?;
+            }
+            let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
+            let first = prompt.is_some() || !attachments.is_empty();
+            if (model.is_some() || effort.is_some()) && !*agent && !first {
+                return Err(fail("a model or effort needs an agent".into()));
+            }
+            request.model = model.clone();
+            request.effort = effort.clone();
+            // Only a worktree with an agent needs its harness to start.
+            if *agent || first {
+                let driver = crate::harness::startable(*harness, &profile).map_err(|reason| {
+                    store_rejection(shared, action_id, hash, rejected(Rejection::from(reason)))
+                })?;
+                crate::attach::check(&shared.paths, attachments).map_err(|reason| {
+                    store_rejection(
+                        shared,
+                        action_id,
+                        hash,
+                        rejected(Rejection::BadAttachment { reason }),
+                    )
+                })?;
+                if first
+                    && !crate::harness::prompt_fits(
+                        driver,
+                        action_id,
+                        &crate::attach::content(
+                            &shared.paths,
+                            prompt.as_deref().unwrap_or_default(),
+                            attachments,
+                        ),
+                        MAX_WRITE,
+                        &profile.harness_env(),
+                    )
+                {
+                    return Err(internal(format!(
+                        "the prompt is over the {MAX_WRITE}-byte limit"
+                    )));
+                }
+            }
+            request.harness = Some(*harness);
+            if let Some(selector) = pr {
+                if !name.trim().is_empty() || base.is_some() {
+                    return Err(fail(
+                        "a pull request's worktree takes no branch name or base".into(),
+                    ));
+                }
+                request.agent = *agent || first;
+                request.prompt = prompt;
+                request.attachments = attachments.clone();
+                request.from = *from;
+                let pull = pull_request(&tools, shared.settings.hosts(), &project, selector)
+                    .map_err(fail)?;
+                match chasm_worktree::pr::plan(&tools, shared.settings.hosts(), &project, &pull)
+                    .map_err(fail)?
+                {
+                    PrPlan::Create(plan) => Plan::Create(plan),
+                    PrPlan::Existing {
+                        path, working_dir, ..
+                    } => {
+                        // The Index lists it, so an agent there gets a tab.
+                        refresh(shared, &project.root);
+                        return Ok(Planned::Reopen {
+                            path,
+                            working_dir,
+                            owner: Box::new(Owner {
+                                project: project_id.clone(),
+                                profile,
+                            }),
+                            request: Box::new(request),
+                            harness: *harness,
+                        });
+                    }
+                }
+            } else {
+                let name = name.trim();
+                if name.is_empty() && !first {
+                    return Err(fail(
+                        "name the branch, or give a first prompt to name it from".into(),
+                    ));
+                }
+                request.agent = *agent || first;
+                request.prompt = prompt;
+                request.attachments = attachments.clone();
+                request.from = *from;
+                let mut generated = None;
+                if name.is_empty()
+                    && let Some(prompt) = &request.prompt
+                {
+                    match name_first(shared, action_id, &profile, prompt) {
+                        Named::Stopped => {
+                            return Err(store_rejection(
+                                shared,
+                                action_id,
+                                hash,
+                                rejected(Rejection::WorktreeFailed(WorktreeFailure {
+                                    stage: WorktreeStage::Stopped,
+                                    message: "naming the worktree was stopped".into(),
+                                    exit_code: None,
+                                    output: String::new(),
+                                    truncated: false,
+                                })),
+                            ));
+                        }
+                        Named::Name(name) => {
+                            // Keep the answered name in case planning rejects it (for example
+                            // if it looks temporary) and keeps Step::Name, so the model is
+                            // never asked twice for the same attempt.
+                            namer_asked = Some(Namer::Ready(Ok(name.clone())));
+                            generated = Some(name);
+                        }
+                        Named::Later(asked) => namer_asked = Some(asked),
+                    }
+                }
+                let req = CreateRequest {
+                    branch: (!name.is_empty()).then_some(name),
+                    generated: generated.as_deref(),
+                    base: base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
+                    start: None,
+                };
+                Plan::Create(Box::new(
+                    create::plan(&tools, &project, &req).map_err(fail)?,
+                ))
+            }
+        }
+        Action::RecreateWorktree { worktree, branch } => {
+            let known: bool = shared.db().query_row(
+                "SELECT EXISTS(SELECT 1 FROM checkout_history WHERE project_id=?1 AND path=?2 AND branch=?3)",
+                params![project_id.0, worktree.path, branch], |r| r.get(0)
+            ).map_err(|e| fail(e.to_string()))?;
+            if !known {
+                return Err(fail("the recorded checkout has changed".into()));
+            }
+            Plan::Create(Box::new(
+                create::recreate(&tools, &project, Path::new(&worktree.path), branch)
+                    .map_err(fail)?,
+            ))
+        }
+        Action::RestoreWorktree { snapshot, .. } => {
+            let found =
+                chasm_worktree::snapshot::find(&tools, &project.root, snapshot).map_err(fail)?;
+            Plan::Create(Box::new(
+                chasm_worktree::snapshot::restore_plan(&tools, &project, &found).map_err(fail)?,
+            ))
+        }
+        Action::RemoveWorktree {
+            worktree,
+            token,
+            delete_branch,
+            policy,
+        } => {
+            let token = RemoveToken::decode(token).map_err(fail)?;
+            let mut plan =
+                remove::plan(&tools, &project, Path::new(&worktree.path), *delete_branch)
+                    .map_err(fail)?;
+            let policy = match on_merge {
+                Some(intent) => Policy::OnMerge { intent },
+                None => Policy::from(*policy),
+            };
+            // No one looks at it again before it goes.
+            plan.complete_scan = matches!(policy, Policy::Cleanup {} | Policy::OnMerge { .. });
+            if plan.path != token.git.path {
+                return Err(fail(format!(
+                    "the token is of {}, not {}",
+                    token.git.path.display(),
+                    plan.path.display()
+                )));
+            }
+            request.token = Some(token);
+            request.policy = Some(policy);
+            Plan::Remove(Box::new(plan))
+        }
+        _ => unreachable!(),
+    };
+    // A plan that kept its temporary name renames it with the answer.
+    let renames = matches!(&plan, Plan::Create(p) if p.steps.contains(&chasm_worktree::Step::Name));
+    Ok(Planned::Op(
+        profile.id,
+        Box::new(Op {
+            id: action_id,
+            kind,
+            project: project_id.clone(),
+            plan,
+            request,
+            action: action_id,
+            hash: hash.to_vec(),
+            from: 0,
+            started_ms: now_ms(),
+            session: None,
+        }),
+        namer_asked.filter(|_| renames),
+    ))
+}
+
+/// Records a planned operation as running, unless another run holds its
+/// worktree.
+pub(super) fn admit(
+    shared: &Shared,
+    running: &HashMap<ActionId, Waiters>,
+    op: Op,
+    profile: &str,
+) -> Result<Op, ActResult> {
+    let (action_id, hash, kind) = (op.id, op.hash.clone(), op.kind);
+    let hash = hash.as_slice();
+    let held =
+        op.kind == WorktreeOpKind::Remove && held(&shared.db(), op.path()).map_err(internal)?;
+    if held || busy(shared, running, op.path()) {
+        return Err(store_rejection(
+            shared,
+            action_id,
+            hash,
+            rejected(Rejection::WorktreeBusy {}),
+        ));
+    }
+    let mut db = shared.db();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    decided(&tx, shared, action_id, hash)?;
+    // A rewind or undo putting files back there: a setup hook would
+    // write between its copy of the files and its restore.
+    if crate::rewind::stepping_in(&tx, op.path()).map_err(internal)? {
+        let result = rejected(Rejection::WorktreeBusy {});
+        command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        return Err(result);
+    }
+    // Planned in a profile the project moved out of since: its steps
+    // would run in another.
+    if !still_in(&tx, &op.project, profile).map_err(internal)? {
+        let result = plan_failure("the project moved to another profile; try again");
+        command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        return Err(result);
+    }
+    tx.execute(
+        "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+         pending_action, pending_hash, started_at, updated_at, path, attempt) \
+         VALUES (?1, ?2, ?3, 'running', ?4, ?5, 0, ?1, ?6, ?7, ?7, ?8, ?1)",
+        params![
+            action_id.to_string(),
+            kind_name(kind),
+            op.project.0,
+            serde_json::to_string(&op.plan).expect("a plan encodes"),
+            serde_json::to_string(&op.request).expect("a request encodes"),
+            hash,
+            op.started_ms,
+            op.path().to_string_lossy()
+        ],
+    )
+    .map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(op)
+}

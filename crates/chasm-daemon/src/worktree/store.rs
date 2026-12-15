@@ -1,0 +1,559 @@
+use super::*;
+
+/// Whether an operation, rebase, merge or unlock runs on the worktree at
+/// `dir`, one in it, or one above it: a rewind or undo doesn't put files
+/// back there meanwhile.
+pub(crate) fn running_in(ops: &Running, db: &Connection, dir: &Path) -> rusqlite::Result<bool> {
+    if held_over(ops, dir) {
+        return Ok(true);
+    }
+    let mut stmt = db.prepare_cached(
+        "SELECT path FROM worktree_ops WHERE state = 'running' AND path IS NOT NULL",
+    )?;
+    let paths = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(paths
+        .iter()
+        .map(Path::new)
+        .any(|path| path.starts_with(dir) || dir.starts_with(path)))
+}
+
+/// Whether a running operation other than `except`, or a rebase, merge
+/// or unlock, is on, in or above the worktree at `path`, a setup holding
+/// a session keeps it, or a rewind or undo puts files back there.
+pub(crate) fn op_holds(
+    ops: &Running,
+    db: &Connection,
+    path: &Path,
+    except: Option<ActionId>,
+) -> rusqlite::Result<bool> {
+    if held_over(ops, path) {
+        return Ok(true);
+    }
+    let mut stmt = db.prepare_cached(
+        "SELECT op_id, path FROM worktree_ops WHERE state = 'running' AND path IS NOT NULL",
+    )?;
+    let running = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let except = except.map(|id| id.to_string());
+    let overlaps = running.iter().any(|(id, p)| {
+        let p = Path::new(p);
+        except.as_ref() != Some(id) && (p.starts_with(path) || path.starts_with(p))
+    });
+    Ok(overlaps || held(db, path)? || crate::rewind::stepping_in(db, path)?)
+}
+
+/// Whether a setup that holds a session, unfinished, keeps the worktree
+/// at `path` until it ends.
+pub(super) fn held(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
+    let mut stmt = db.prepare("SELECT op_id FROM worktree_ops WHERE session_id IS NOT NULL")?;
+    let ids: Vec<String> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in ids.iter().filter_map(|id| id.parse::<ActionId>().ok()) {
+        if let Some(Ok(stored)) = read_op(db, id)?
+            && stored.op.path() == path
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn kind_name(kind: WorktreeOpKind) -> &'static str {
+    match kind {
+        WorktreeOpKind::Create => "create",
+        WorktreeOpKind::Restore => "restore",
+        WorktreeOpKind::Remove => "remove",
+    }
+}
+
+pub(super) fn kind_of(name: &str) -> Option<WorktreeOpKind> {
+    Some(match name {
+        "create" => WorktreeOpKind::Create,
+        "restore" => WorktreeOpKind::Restore,
+        "remove" => WorktreeOpKind::Remove,
+        _ => return None,
+    })
+}
+
+/// The project `id` names, as git finds it at its root now.
+pub(crate) fn project_of(shared: &Shared, id: &ProjectId) -> Result<Option<Project>, String> {
+    Ok(catalog_of(shared, id, None)?.map(|c| c.project))
+}
+
+/// The catalog of project `id`, checked to be still the repository it was
+/// registered as, its git stopped at `deadline` if given. A folder
+/// project has none: that is an error saying worktrees need git.
+pub(crate) fn catalog_of(
+    shared: &Shared,
+    id: &ProjectId,
+    deadline: Option<std::time::Instant>,
+) -> Result<Option<Catalog>, String> {
+    let row: Option<(String, Option<String>, String, String)> = shared
+        .with_db(|db| {
+            db.query_row(
+                "SELECT root, common_git_dir, name, kind FROM projects WHERE project_id = ?1",
+                [&id.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+        })
+        .map_err(|e| e.to_string())?;
+    let Some((root, git_dir, name, kind)) = row else {
+        return Ok(None);
+    };
+    let Some(git_dir) = git_dir else {
+        return Err(crate::folder::no_git(&name, crate::folder::kind_of(&kind)));
+    };
+    let tools = tools(shared)?;
+    let catalog =
+        Catalog::load_by(&tools, Path::new(&root), deadline).map_err(|e| e.to_string())?;
+    if catalog.project.git_dir != Path::new(&git_dir) {
+        return Err(format!(
+            "{root} is no longer in the project's repository {git_dir}"
+        ));
+    }
+    Ok(Some(catalog))
+}
+
+/// A stored operation.
+pub(super) struct Stored {
+    pub(super) op: Op,
+    state: String,
+    pub(super) step: usize,
+    pub(super) log: Vec<String>,
+    log_truncated: bool,
+    pub(super) failure: Option<WorktreeFailure>,
+}
+
+pub(super) fn read_op(
+    db: &Connection,
+    id: ActionId,
+) -> rusqlite::Result<Option<Result<Stored, String>>> {
+    db.query_row(
+        "SELECT kind, project_id, state, plan, request, step, log, log_truncated, failure, \
+         started_at, pending_action, pending_hash, session_id, attempt FROM worktree_ops \
+         WHERE op_id = ?1",
+        [id.to_string()],
+        |r| {
+            let kind: String = r.get(0)?;
+            let plan: String = r.get(3)?;
+            let request: String = r.get(4)?;
+            let log: String = r.get(6)?;
+            let failure: Option<String> = r.get(8)?;
+            let pending: Option<String> = r.get(10)?;
+            let hash: Option<Vec<u8>> = r.get(11)?;
+            let session: Option<String> = r.get(12)?;
+            let attempt: Option<String> = r.get(13)?;
+            let parsed = (|| -> Result<Stored, String> {
+                Ok(Stored {
+                    op: Op {
+                        id,
+                        kind: kind_of(&kind).ok_or_else(|| format!("unknown kind {kind}"))?,
+                        project: ProjectId(r.get(1).map_err(|e| e.to_string())?),
+                        plan: serde_json::from_str(&plan).map_err(|e| e.to_string())?,
+                        request: serde_json::from_str(&request).map_err(|e| e.to_string())?,
+                        action: attempt
+                            .or(pending)
+                            .and_then(|p| p.parse().ok())
+                            .unwrap_or(id),
+                        hash: hash.unwrap_or_default(),
+                        from: 0,
+                        started_ms: r.get(9).map_err(|e| e.to_string())?,
+                        session: session
+                            .map(|s| s.parse().map_err(|_| format!("bad session {s}")))
+                            .transpose()?,
+                    },
+                    state: r.get(2).map_err(|e| e.to_string())?,
+                    step: r.get::<_, i64>(5).map_err(|e| e.to_string())? as usize,
+                    log: serde_json::from_str(&log).unwrap_or_default(),
+                    log_truncated: r.get(7).map_err(|e| e.to_string())?,
+                    failure: failure.and_then(|f| serde_json::from_str(&f).ok()),
+                })
+            })();
+            Ok(parsed)
+        },
+    )
+    .optional()
+}
+
+impl Stored {
+    pub(super) fn row(&self) -> WorktreeOpRow {
+        let state = match (self.state.as_str(), &self.failure) {
+            ("failed", Some(failure)) => WorktreeOpState::Failed {
+                failure: failure.clone(),
+            },
+            ("running", _) => WorktreeOpState::Running {},
+            _ => WorktreeOpState::Interrupted {},
+        };
+        let mut row = self.op.row(self.step, state);
+        row.log = self.log.clone();
+        row.log_truncated = self.log_truncated;
+        row
+    }
+}
+
+/// The rows of every stored operation, for the Index topic.
+pub(crate) fn rows(db: &Connection) -> rusqlite::Result<Vec<WorktreeOpRow>> {
+    let ids: Vec<String> = db
+        .prepare("SELECT op_id FROM worktree_ops ORDER BY started_at")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut rows = Vec::new();
+    for id in ids {
+        let Ok(id) = id.parse::<ActionId>() else {
+            continue;
+        };
+        if let Some(Ok(stored)) = read_op(db, id)? {
+            rows.push(stored.row());
+        }
+    }
+    Ok(rows)
+}
+
+/// Whether a create may skip step `step`: copying files or a hook, not
+/// making the worktree or restoring its files.
+pub(super) fn skippable(plan: &Plan, step: usize) -> bool {
+    match plan {
+        Plan::Create(p) => matches!(
+            p.steps.get(step),
+            Some(
+                chasm_worktree::Step::Files
+                    | chasm_worktree::Step::Hook { .. }
+                    | chasm_worktree::Step::Name
+            )
+        ),
+        Plan::Remove(_) => false,
+    }
+}
+
+/// Starts a failed or interrupted operation again: from the step it
+/// stopped at, or with `skip`, the one after. `attempt` is the run it
+/// was shown.
+pub(super) fn resume(
+    shared: &Shared,
+    running: &HashMap<ActionId, Waiters>,
+    action_id: ActionId,
+    hash: &[u8],
+    id: ActionId,
+    attempt: ActionId,
+    skip: bool,
+) -> Result<Op, ActResult> {
+    if let Some(waiters) = running.get(&id) {
+        let reason = match waiters.action == attempt {
+            true => Rejection::WorktreeBusy {},
+            false => Rejection::AlreadyResolved {},
+        };
+        return Err(store_rejection(shared, action_id, hash, rejected(reason)));
+    }
+    let mut db = shared.db();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    decided(&tx, shared, action_id, hash)?;
+    let stored = match read_op(&tx, id).map_err(internal)? {
+        None => Err(rejected(Rejection::NotFound {})),
+        Some(Err(e)) => Err(internal(format!(
+            "worktree operation {id} is unreadable: {e}"
+        ))),
+        // Another run took the place of the one shown.
+        Some(Ok(stored)) if stored.op.action != attempt => {
+            Err(rejected(Rejection::AlreadyResolved {}))
+        }
+        Some(Ok(stored)) if stored.state == "running" => Err(rejected(Rejection::WorktreeBusy {})),
+        Some(Ok(stored)) if busy(shared, running, stored.op.path()) => {
+            Err(rejected(Rejection::WorktreeBusy {}))
+        }
+        // A rewind or undo putting files back there.
+        Some(Ok(stored))
+            if crate::rewind::stepping_in(&tx, stored.op.path()).map_err(internal)? =>
+        {
+            Err(rejected(Rejection::WorktreeBusy {}))
+        }
+        // Only a step after the worktree has its files may be skipped.
+        Some(Ok(stored)) if skip && !skippable(&stored.op.plan, stored.step) => {
+            Err(rejected(Rejection::Unsupported {}))
+        }
+        Some(Ok(stored)) => Ok(stored),
+    };
+    let stored = match stored {
+        Ok(stored) => stored,
+        Err(result) => {
+            command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+            tx.commit().map_err(internal)?;
+            return Err(result);
+        }
+    };
+    let mut op = stored.op;
+    // A user retrying a removal on merge asks for it: it is checked as
+    // cleanup's.
+    if let Some(Policy::OnMerge { .. }) = op.request.policy {
+        op.request.policy = Some(Policy::Cleanup {});
+    }
+    op.action = action_id;
+    op.hash = hash.to_vec();
+    // What a removal's run took is told apart by when the run started.
+    op.started_ms = now_ms();
+    op.from = match &op.plan {
+        // A removal checks the worktree against the token first.
+        Plan::Remove(_) => 0,
+        Plan::Create(p) => (stored.step + usize::from(skip)).min(p.steps.len()),
+    };
+    tx.execute(
+        "UPDATE worktree_ops SET state = 'running', step = ?2, failure = NULL, \
+         pending_action = ?3, pending_hash = ?4, attempt = ?3, started_at = ?5, updated_at = ?5 \
+         WHERE op_id = ?1",
+        params![
+            id.to_string(),
+            op.from as i64,
+            action_id.to_string(),
+            hash,
+            op.started_ms
+        ],
+    )
+    .map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(op)
+}
+
+/// Stops run `attempt` of operation `id`, if it still runs.
+pub(super) fn stop(
+    shared: &Shared,
+    running: &HashMap<ActionId, Waiters>,
+    action_id: ActionId,
+    hash: &[u8],
+    id: ActionId,
+    attempt: ActionId,
+) -> ActResult {
+    if let Err(result) = decided(&shared.db(), shared, action_id, hash) {
+        return result;
+    }
+    // A create waiting for its branch's name, before it has a row.
+    if id == attempt
+        && let Some(naming) = shared.worktree_ops.naming.lock().unwrap().get(&id).cloned()
+    {
+        naming.trigger();
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        return store_rejection(shared, action_id, hash, done);
+    }
+    // A run stays in the map a moment after its end is stored: the row
+    // says whether it still runs.
+    let runs = shared.with_db(|db| {
+        db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE op_id = ?1 \
+             AND state = 'running' AND attempt = ?2)",
+            [id.to_string(), attempt.to_string()],
+            |r| r.get::<_, bool>(0),
+        )
+    });
+    let runs = match runs {
+        Ok(runs) => runs,
+        Err(e) => return internal(e),
+    };
+    let result = if let Some(waiters) = running.get(&id).filter(|w| runs && w.action == attempt) {
+        waiters.stop.trigger();
+        waiters
+            .progress
+            .update(shared, |row| row.state = WorktreeOpState::Stopping {});
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        }
+    } else {
+        match shared.with_db(|db| read_op(db, id)) {
+            Ok(Some(_)) => rejected(Rejection::AlreadyResolved {}),
+            Ok(None) => rejected(Rejection::NotFound {}),
+            Err(e) => return internal(e),
+        }
+    };
+    store_rejection(shared, action_id, hash, result)
+}
+
+/// Forgets operation `id`, failed or interrupted in run `attempt`.
+pub(super) fn dismiss(
+    shared: &Shared,
+    running: &HashMap<ActionId, Waiters>,
+    action_id: ActionId,
+    hash: &[u8],
+    id: ActionId,
+    attempt: ActionId,
+) -> ActResult {
+    if let Some(waiters) = running.get(&id) {
+        let reason = match waiters.action == attempt {
+            true => Rejection::WorktreeBusy {},
+            false => Rejection::AlreadyResolved {},
+        };
+        return store_rejection(shared, action_id, hash, rejected(reason));
+    }
+    let decided = (|| -> Result<ActResult, ActResult> {
+        let mut db = shared.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(internal)?;
+        decided(&tx, shared, action_id, hash)?;
+        let state: Option<(String, bool, bool)> = tx
+            .query_row(
+                "SELECT state, session_id IS NOT NULL, attempt IS ?2 FROM worktree_ops \
+                 WHERE op_id = ?1",
+                [id.to_string(), attempt.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(internal)?;
+        let result = match state
+            .as_ref()
+            .map(|(s, held, shown)| (s.as_str(), *held, *shown))
+        {
+            None => rejected(Rejection::NotFound {}),
+            // Another run took the place of the one shown.
+            Some((_, _, false)) => rejected(Rejection::AlreadyResolved {}),
+            Some(("running", _, _)) => rejected(Rejection::WorktreeBusy {}),
+            // Its session's prompts wait on it: continuing past the failed
+            // step lets them go, deliberately.
+            Some((_, true, _)) => rejected(Rejection::Unsupported {}),
+            Some(_) => {
+                tx.execute(
+                    "DELETE FROM worktree_ops WHERE op_id = ?1",
+                    [id.to_string()],
+                )
+                .map_err(internal)?;
+                ActResult::Done {
+                    created: None,
+                    draft_rev: None,
+                }
+            }
+        };
+        command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        Ok(result)
+    })();
+    let result = decided.unwrap_or_else(|r| r);
+    if matches!(result, ActResult::Done { .. }) {
+        publish(shared, id, None);
+    }
+    result
+}
+
+/// The payload hash of the action a run of an operation holds `action_id`
+/// for, if one does.
+pub(crate) fn pending(db: &Connection, action_id: ActionId) -> rusqlite::Result<Option<Vec<u8>>> {
+    db.query_row(
+        "SELECT pending_hash FROM worktree_ops WHERE pending_action = ?1",
+        [action_id.to_string()],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// In one transaction: the receipt; the row deleted on `Ok`, with
+/// `session`'s tab laid out as the config's panes say, or failed at the
+/// step of an `Err`, with `log`.
+pub(super) fn store(
+    shared: &Shared,
+    op: &Op,
+    log: &[String],
+    result: Result<ActResult, (usize, WorktreeFailure)>,
+    session: Option<SessionId>,
+) -> Result<Concluded, String> {
+    let panes = match (&op.plan, session, &result) {
+        (Plan::Create(plan), Some(session), Ok(_)) => plan
+            .panes
+            .as_ref()
+            .filter(|p| !p.is_agent_alone())
+            .map(|panes| (plan, session, panes)),
+        _ => None,
+    };
+    // The worktree's key, as the Index lists it, for its layout.
+    let owner = match panes {
+        Some((plan, ..)) => {
+            crate::layout::owner_of_dir(shared, plan.working_dir()).unwrap_or_else(|e| {
+                eprintln!("chasmd: no layout for {}: {e}", plan.path.display());
+                None
+            })
+        }
+        None => None,
+    };
+    let mut db = shared.db();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let now = now_ms();
+    let mut terminals = Vec::new();
+    let (result, row, released) = match result {
+        // chasmd's own removal on merge that failed before changing anything
+        // leaves nothing to retry: merge removal records why.
+        Err((0, failure)) if matches!(op.request.policy, Some(Policy::OnMerge { .. })) => {
+            tx.execute(
+                "DELETE FROM worktree_ops WHERE op_id = ?1",
+                [op.id.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            (rejected(Rejection::WorktreeFailed(failure)), None, None)
+        }
+        Err((step, failure)) => {
+            let log = serde_json::to_string(log).expect("lines encode");
+            tx.execute(
+                "UPDATE worktree_ops SET state = 'failed', step = ?2, failure = ?3, log = ?4, \
+                 log_truncated = ?5, pending_action = NULL, pending_hash = NULL, \
+                 hook_pid = NULL, hook_start_us = NULL, updated_at = ?6 WHERE op_id = ?1",
+                params![
+                    op.id.to_string(),
+                    step as i64,
+                    serde_json::to_string(&failure).expect("a failure encodes"),
+                    log,
+                    failure.truncated,
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let row = read_op(&tx, op.id)
+                .map_err(|e| e.to_string())?
+                .and_then(Result::ok)
+                .map(|s| s.row());
+            (rejected(Rejection::WorktreeFailed(failure)), row, None)
+        }
+        Ok(result) => {
+            if let (Some((plan, session, panes)), Some(owner)) = (panes, &owner) {
+                terminals = crate::layout::lay_out_panes(
+                    &tx,
+                    owner,
+                    session,
+                    panes,
+                    &plan.working_dir().to_string_lossy(),
+                    now,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.execute(
+                "DELETE FROM worktree_ops WHERE op_id = ?1",
+                [op.id.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            (result, None, session)
+        }
+    };
+    command::store_receipt(&tx, op.action, &op.hash, &result).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(Concluded {
+        result,
+        released,
+        row,
+        terminals,
+    })
+}
+
+/// Whether `session`'s worktree is being set up, or its setup failed and
+/// waits: its prompts wait too.
+pub(crate) fn holds(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE session_id = ?1)",
+        [session],
+        |r| r.get(0),
+    )
+}

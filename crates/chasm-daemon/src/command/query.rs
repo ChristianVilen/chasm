@@ -1,0 +1,419 @@
+use super::*;
+
+/// A session's durable state beside its evidence.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Control {
+    pub speed: chasm_protocol::SpeedSelection,
+    pub draft: Option<Draft>,
+    /// Prompts not yet written, in the order they go out.
+    pub queued: Vec<QueuedPrompt>,
+    /// The texts of prompts in the outbox not written, oldest first: on
+    /// their way, or needing the user to send them again.
+    pub unwritten: Vec<String>,
+    /// Drafts set aside, newest first.
+    pub stash: Vec<StashedDraft>,
+    /// The latest turn the user has seen.
+    pub seen: Option<TurnId>,
+    /// The runs the user asked to stop ([`crate::stop`]).
+    pub stopped: Vec<chasm_model::RunSeq>,
+    /// Why the last resume from the current run was blocked, while no
+    /// resume from it has started since.
+    pub resume_blocked: Option<String>,
+    /// The session's heartbeats ([`crate::schedule::recent`]).
+    pub heartbeats: Vec<chasm_protocol::Heartbeat>,
+    /// The ended runs queued prompts ask to resume from.
+    pub resuming: Vec<chasm_model::RunSeq>,
+    /// The session's current run (`sessions.current_run`): the run chasmd
+    /// last launched for it, which may not have shown any evidence yet.
+    pub current_run: Option<chasm_model::RunSeq>,
+    /// What chasm calls the session besides its agent ([`Titles`]).
+    pub titles: Titles,
+}
+
+/// The session's names chasm keeps (`sessions.renamed`,
+/// `generated_title` and `title_claimed`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Titles {
+    /// The name the user gave it, over every other.
+    pub renamed: Option<String>,
+    /// The title chasm generated for it ([`crate::titles`]).
+    pub generated: Option<String>,
+    /// A generation was started for it.
+    pub claimed: bool,
+}
+
+/// The title a session shows: the user's name for it, else its agent's
+/// (`agent`), else the one chasm generated, else its first prompt read as
+/// a title (`first`). One with no text but whitespace counts as none.
+pub fn title_over(
+    renamed: Option<&str>,
+    agent: Option<&str>,
+    generated: Option<&str>,
+    first: Option<&str>,
+) -> Option<String> {
+    [renamed, agent, generated, first]
+        .into_iter()
+        .flatten()
+        .find(|t| !t.trim().is_empty())
+        .map(str::to_owned)
+}
+
+impl Titles {
+    /// The title shown over `live`'s own (see [`title_over`]).
+    pub fn over(&self, live: &LiveState) -> Option<String> {
+        title_over(
+            self.renamed.as_deref(),
+            live.title.as_deref(),
+            self.generated.as_deref(),
+            live.first_prompt.as_deref(),
+        )
+    }
+}
+
+/// What a side chat is called, whatever its agent or first prompt says.
+const SIDE_CHAT_TITLE: &str = "Side chat";
+
+/// The title `session`, whose live state is `live`, shows; its own, if
+/// its stored titles can't be read.
+pub(crate) fn shown_title(db: &Connection, session: &str, live: &LiveState) -> Option<String> {
+    let side_chat = db
+        .query_row(
+            "SELECT side_chat_of IS NOT NULL FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()
+        .inspect_err(|e| eprintln!("chasmd: cannot read session {session}: {e}"))
+        .unwrap_or_default()
+        .unwrap_or(false);
+    if side_chat {
+        return Some(SIDE_CHAT_TITLE.to_owned());
+    }
+    titles(db, session)
+        .inspect_err(|e| eprintln!("chasmd: cannot read session {session}'s titles: {e}"))
+        .unwrap_or_default()
+        .over(live)
+}
+
+/// The session's [`Titles`]; the default for a session without a row.
+pub fn titles(db: &Connection, session: &str) -> rusqlite::Result<Titles> {
+    db.query_row(
+        "SELECT renamed, generated_title, title_claimed FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| titles_at(r, 0),
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
+}
+
+/// [`Titles`] from `renamed`, `generated_title` and `title_claimed` of
+/// `row`, from column `at` on.
+pub(super) fn titles_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Titles> {
+    Ok(Titles {
+        renamed: row.get(at)?,
+        generated: row.get(at + 1)?,
+        claimed: row.get(at + 2)?,
+    })
+}
+
+pub(super) fn speed_selection(
+    db: &Connection,
+    session: &str,
+) -> rusqlite::Result<chasm_protocol::SpeedSelection> {
+    Ok(db
+        .query_row(
+            "SELECT speed, confirmed_speeds FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| {
+                let json: String = r.get(1)?;
+                Ok(chasm_protocol::SpeedSelection {
+                    tier: r.get(0)?,
+                    confirmed: serde_json::from_str(&json).unwrap_or_default(),
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+impl Control {
+    pub fn draft(&self) -> Draft {
+        self.draft.clone().unwrap_or(empty_draft())
+    }
+}
+
+pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
+    let draft = draft(db, session)?.map(editable);
+    let mut stmt = db.prepare_cached(
+        "SELECT action_id, text, mode, queued_at, attachments FROM prompts \
+         WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
+    )?;
+    let queued = stmt
+        .query_map([session], |r| queued_at(r, 0))?
+        .filter_map(Result::transpose)
+        .collect::<rusqlite::Result<_>>()?;
+    let mut stmt =
+        db.prepare_cached(&format!("{UNWRITTEN} AND o.session_id = ?1 ORDER BY o.seq"))?;
+    let unwritten = stmt
+        .query_map([session], |r| r.get(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Control {
+        speed: speed_selection(db, session)?,
+        draft,
+        queued,
+        unwritten,
+        stash: stash(db, session)?,
+        seen: seen(db, session)?,
+        stopped: crate::stop::stopped_runs(db, session)?,
+        resume_blocked: resume_blocked(db, session)?,
+        heartbeats: crate::schedule::recent(db, session)?,
+        resuming: resuming(db, session)?,
+        current_run: current_run(db, session)?,
+        titles: titles(db, session)?,
+    })
+}
+
+/// The session and text of each prompt in the outbox not written.
+const UNWRITTEN: &str = "SELECT o.session_id, p.text FROM outbox o \
+     JOIN prompts p ON p.intent_id = o.intent_id \
+     WHERE o.retired_by IS NULL AND o.status <> 'written'";
+
+/// A queued prompt from `action_id`, `text`, `mode`, `queued_at` and
+/// `attachments` of `row`, from column `at` on; none if its action ID
+/// can't be read.
+pub(super) fn queued_at(
+    row: &rusqlite::Row<'_>,
+    at: usize,
+) -> rusqlite::Result<Option<QueuedPrompt>> {
+    let action: String = row.get(at)?;
+    let text = row.get(at + 1)?;
+    let mode: String = row.get(at + 2)?;
+    let queued_ms = row.get(at + 3)?;
+    let attachments: String = row.get(at + 4)?;
+    Ok(action.parse().ok().map(|action| QueuedPrompt {
+        action,
+        text,
+        attachments: attach::from_json(&attachments),
+        mode: parse_mode(&mode),
+        queued_ms,
+    }))
+}
+
+/// Every stored session's [`control`] as the Index reads it, each table
+/// read once: without the stash and heartbeats, which only a session's own
+/// topics show. Read in a transaction, they are of one state.
+pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Control>> {
+    let mut controls: HashMap<String, Control> = HashMap::new();
+    let mut stmt = db.prepare(
+        "SELECT session_id, renamed, generated_title, title_claimed, current_run FROM sessions",
+    )?;
+    for row in stmt.query_map([], |r| {
+        let current_run: Option<String> = r.get(4)?;
+        Ok((
+            r.get::<_, String>(0)?,
+            titles_at(r, 1)?,
+            current_run.as_deref().and_then(crate::source::parse_run),
+        ))
+    })? {
+        let (session, titles, current_run) = row?;
+        controls.insert(
+            session,
+            Control {
+                titles,
+                current_run,
+                ..Control::default()
+            },
+        );
+    }
+    // Rows of sessions no longer stored are left out.
+    let mut each =
+        |sql: &str,
+         fold: &mut dyn FnMut(&mut Control, &rusqlite::Row<'_>) -> rusqlite::Result<()>|
+         -> rusqlite::Result<()> {
+            let mut stmt = db.prepare(sql)?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                if let Some(control) = controls.get_mut(&row.get::<_, String>(0)?) {
+                    fold(control, row)?;
+                }
+            }
+            Ok(())
+        };
+    each(
+        "SELECT session_id, rev, text, attachments FROM drafts",
+        &mut |c, r| {
+            c.draft = Some(editable(draft_at(r, 1)?));
+            Ok(())
+        },
+    )?;
+    each(
+        "SELECT session_id, action_id, text, mode, queued_at, attachments, resume_from \
+         FROM prompts WHERE status = 'queued' ORDER BY seq",
+        &mut |c, r| {
+            c.queued.extend(queued_at(r, 1)?);
+            let from: Option<String> = r.get(6)?;
+            if let Some(run) = from.as_deref().and_then(crate::source::parse_run)
+                && !c.resuming.contains(&run)
+            {
+                c.resuming.push(run);
+            }
+            Ok(())
+        },
+    )?;
+    each(&format!("{UNWRITTEN} ORDER BY o.seq"), &mut |c, r| {
+        c.unwritten.push(r.get(1)?);
+        Ok(())
+    })?;
+    each(
+        "SELECT session_id, run, turn FROM seen_marks",
+        &mut |c, r| {
+            c.seen = Some(turn_at(r, 1)?);
+            Ok(())
+        },
+    )?;
+    each(
+        "SELECT session_id, run_id FROM stop_intents WHERE cleanup = 0",
+        &mut |c, r| {
+            c.stopped
+                .extend(crate::source::parse_run(&r.get::<_, String>(1)?));
+            Ok(())
+        },
+    )?;
+    // As [`resume_blocked`] reads it: the latest attempt from the current
+    // run wins.
+    each(
+        "SELECT a.session_id, a.new_run, a.detail FROM resume_attempts a JOIN sessions s \
+         ON s.session_id = a.session_id AND s.current_run = a.from_run ORDER BY a.attempt_id",
+        &mut |c, r| {
+            let new_run: Option<String> = r.get(1)?;
+            c.resume_blocked = new_run.is_none().then(|| r.get(2)).transpose()?;
+            Ok(())
+        },
+    )?;
+    Ok(controls)
+}
+
+/// The latest turn the user has seen of the session, if any.
+pub fn seen(db: &Connection, session: &str) -> rusqlite::Result<Option<TurnId>> {
+    db.query_row(
+        "SELECT run, turn FROM seen_marks WHERE session_id = ?1",
+        [session],
+        |r| turn_at(r, 0),
+    )
+    .optional()
+}
+
+/// A [`TurnId`] from `run` and `turn` of `row`, from column `at` on.
+pub(super) fn turn_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<TurnId> {
+    Ok(TurnId {
+        run: chasm_model::RunSeq(row.get(at)?),
+        n: row.get(at + 1)?,
+    })
+}
+
+/// The actions that queued the session's queued prompts.
+pub fn queued_actions(db: &Connection, session: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT action_id FROM prompts WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
+    )?;
+    stmt.query_map([session], |r| r.get(0))?.collect()
+}
+
+pub(super) fn resuming(
+    db: &Connection,
+    session: &str,
+) -> rusqlite::Result<Vec<chasm_model::RunSeq>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT DISTINCT resume_from FROM prompts WHERE session_id = ?1 AND status = 'queued' \
+         AND resume_from IS NOT NULL",
+    )?;
+    stmt.query_map([session], |r| r.get::<_, String>(0))?
+        .filter_map(|run| run.map(|run| crate::source::parse_run(&run)).transpose())
+        .collect()
+}
+
+pub(super) fn current_run(
+    db: &Connection,
+    session: &str,
+) -> rusqlite::Result<Option<chasm_model::RunSeq>> {
+    let run: Option<Option<String>> = db
+        .query_row(
+            "SELECT current_run FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(run.flatten().as_deref().and_then(crate::source::parse_run))
+}
+
+/// The detail of the session's last resume attempt from its current run,
+/// if that attempt was blocked: a resume that starts moves the current run
+/// on.
+pub(super) fn resume_blocked(db: &Connection, session: &str) -> rusqlite::Result<Option<String>> {
+    let last: Option<(Option<String>, String)> = db
+        .prepare_cached(
+            "SELECT a.new_run, a.detail FROM resume_attempts a JOIN sessions s \
+             ON s.session_id = a.session_id AND s.current_run = a.from_run \
+             WHERE a.session_id = ?1 ORDER BY a.attempt_id DESC LIMIT 1",
+        )?
+        .query_row([session], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(last.and_then(|(new_run, detail)| new_run.is_none().then_some(detail)))
+}
+
+pub(crate) fn draft(db: &Connection, session: &str) -> rusqlite::Result<Option<Draft>> {
+    db.query_row(
+        "SELECT rev, text, attachments FROM drafts WHERE session_id = ?1",
+        [session],
+        |r| draft_at(r, 0),
+    )
+    .optional()
+}
+
+/// A [`Draft`] from `rev`, `text` and `attachments` of `row`, from column
+/// `at` on.
+pub(super) fn draft_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Draft> {
+    Ok(Draft {
+        rev: DraftRev(row.get::<_, i64>(at)? as u64),
+        text: row.get(at + 1)?,
+        attachments: attach::from_json(&row.get::<_, String>(at + 2)?),
+    })
+}
+
+/// `draft` as the composer takes it back ([`attach::editable`]); stored,
+/// it stays as it was until the composer saves it.
+pub(super) fn editable(draft: Draft) -> Draft {
+    let (text, attachments) = attach::editable(draft.text, draft.attachments);
+    Draft {
+        text,
+        attachments,
+        ..draft
+    }
+}
+
+pub(super) fn empty_draft() -> Draft {
+    Draft {
+        rev: DraftRev(0),
+        text: String::new(),
+        attachments: Vec::new(),
+    }
+}
+
+pub(super) fn parse_mode(mode: &str) -> SendMode {
+    match mode {
+        "steer" => SendMode::Steer,
+        _ => SendMode::Queue,
+    }
+}
+
+pub(super) fn mode_str(mode: SendMode) -> &'static str {
+    match mode {
+        SendMode::Queue => "queue",
+        SendMode::Steer => "steer",
+    }
+}
+
+/// A turn as a prompt's `wait_turn` records it.
+pub fn turn_key(turn: Option<TurnId>) -> String {
+    turn.map_or_else(String::new, |t| format!("{}.{}", t.run, t.n))
+}

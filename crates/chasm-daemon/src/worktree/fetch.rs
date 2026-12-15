@@ -1,0 +1,133 @@
+use super::*;
+
+/// The paths of project `id`'s removed worktrees, each once as it was
+/// last removed, with the branch it had. Runs git.
+pub(crate) fn removed_snapshots(
+    shared: &Shared,
+    id: &ProjectId,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let Some(project) = project_of(shared, id)? else {
+        return Ok(Vec::new());
+    };
+    let listed = chasm_worktree::snapshot::list(&tools(shared)?, &project.root)?;
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    // Newest first: the first of a path is its last removal.
+    for s in listed {
+        let path = s.path.to_string_lossy().into_owned();
+        if !out.iter().any(|(p, _)| *p == path) {
+            out.push((path, s.branch));
+        }
+    }
+    Ok(out)
+}
+
+/// Answers `InspectWorktree`, `WorktreeLog`, `RemovedWorktrees`, `PullRequests` and `Branches`. Runs
+/// git and `gh`, so on a thread of the caller's.
+pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> {
+    let internal = |message: String| FetchError::Internal { message };
+    let project_id = match what {
+        FetchReq::InspectWorktree { worktree } | FetchReq::WorktreeLog { worktree, .. } => {
+            &worktree.project
+        }
+        FetchReq::RemovedWorktrees { project }
+        | FetchReq::PullRequests { project }
+        | FetchReq::Branches { project } => project,
+        _ => unreachable!("only worktree fetches come here"),
+    };
+    let project = project_of(shared, project_id)
+        .map_err(internal)?
+        .ok_or(FetchError::NotFound {})?;
+    let tools = crate::profile::of_project(shared, project_id)
+        .and_then(|profile| tools_for(shared, &profile))
+        .map_err(internal)?;
+    match what {
+        FetchReq::InspectWorktree { worktree } => {
+            let found =
+                inspect::inspect(&tools, &project, Path::new(&worktree.path)).map_err(internal)?;
+            Ok(FetchBody::InspectWorktree {
+                inspection: Box::new(
+                    crate::removal::inspection(shared, project_id, found, None)
+                        .map_err(internal)?,
+                ),
+            })
+        }
+        FetchReq::RemovedWorktrees { .. } => {
+            expire(shared, &tools, &project.root).map_err(internal)?;
+            let listed = chasm_worktree::snapshot::list(&tools, &project.root).map_err(internal)?;
+            // Read after the list: a removal whose snapshot is listed
+            // started before it, so it is here unless it has ended.
+            let running = running_removals(shared, &project.root).map_err(internal)?;
+            // One that ended meanwhile without removing its worktree
+            // deleted its snapshot first: what is still there is kept.
+            let still = chasm_worktree::snapshot::list(&tools, &project.root).map_err(internal)?;
+            Ok(FetchBody::RemovedWorktrees {
+                snapshots: listed
+                    .into_iter()
+                    .filter(|s| !taken_by(&running, s) && still.contains(s))
+                    .map(|s| RemovedWorktree {
+                        snapshot: s.reference,
+                        path: s.path.to_string_lossy().into_owned(),
+                        branch: s.branch,
+                        removed_ms: s.removed_ms,
+                        reason: s.reason.as_deref().and_then(RemovalReason::parse),
+                        pr: s.pr,
+                    })
+                    .collect(),
+            })
+        }
+        FetchReq::WorktreeLog { worktree, limit } => {
+            let listed = chasm_catalog::list_worktrees(&tools, &project)
+                .map_err(|e| internal(e.to_string()))?;
+            let path = Path::new(&worktree.path);
+            let canonical = std::fs::canonicalize(path).ok();
+            let found = (listed.iter())
+                .find(|w| w.path == path || Some(&w.path) == canonical.as_ref())
+                .ok_or(FetchError::NotFound {})?;
+            let log = chasm_worktree::log::log(&tools, &project, found, *limit as usize);
+            let commit = |c: chasm_worktree::log::Commit| chasm_protocol::LogCommit {
+                oid: c.oid,
+                subject: c.subject,
+                committed_ms: c.committed_ms,
+            };
+            Ok(FetchBody::WorktreeLog {
+                log: chasm_protocol::WorktreeLog {
+                    base: log.base,
+                    ahead: log.ahead,
+                    behind: log.behind,
+                    moved: log.moved,
+                    changed: log.changed.map(|n| n as u32),
+                    untracked: log.untracked.map(|n| n as u32),
+                    commits: log.commits.into_iter().map(commit).collect(),
+                    head: log.head.map(commit),
+                },
+            })
+        }
+        FetchReq::Branches { .. } => Ok(FetchBody::Branches {
+            branches: chasm_worktree::list::branches(&tools, &project).map_err(internal)?,
+        }),
+        FetchReq::PullRequests { .. } => {
+            let repo = chasm_worktree::pr::repo(&tools, shared.settings.hosts(), &project, None)
+                .map_err(internal)?;
+            let gh = crate::publish::pr::gh_bin();
+            let pulls = chasm_catalog::pulls::list_open(&tools, &gh, &repo, GH_TIMEOUT)
+                .map_err(|e| internal(e.to_string()))?;
+            Ok(FetchBody::PullRequests {
+                repo: repo.to_string(),
+                pulls: pulls
+                    .into_iter()
+                    .map(|p| OpenPullRequest {
+                        number: p.number,
+                        title: p.title,
+                        author: p.author,
+                        draft: p.draft,
+                        checks: p.checks.map(crate::publish::pr::checks),
+                        review_requested: p.review_requested,
+                        branch: p.branch,
+                        fork: p.fork,
+                    })
+                    .collect(),
+            })
+        }
+        _ => unreachable!(),
+    }
+}

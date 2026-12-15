@@ -1,0 +1,296 @@
+use super::*;
+
+pub(super) enum ActionTarget {
+    Global,
+    SessionLive(SessionId),
+    SessionStored(SessionId),
+}
+
+impl ActionTarget {
+    pub(super) fn session(&self) -> Option<SessionId> {
+        match self {
+            Self::Global => None,
+            Self::SessionLive(session) | Self::SessionStored(session) => Some(*session),
+        }
+    }
+}
+
+/// The session an action targets and whether deciding it reads the actor.
+pub(super) fn target(action: &Action) -> ActionTarget {
+    match action {
+        Action::Send { session, .. }
+        | Action::Approve { session, .. }
+        | Action::ApproveAlways { session, .. }
+        | Action::Deny { session, .. }
+        | Action::Answer { session, .. }
+        | Action::Interrupt { session, .. }
+        | Action::StopPrompt { session, .. }
+        | Action::StopTask { session, .. }
+        | Action::SetGoal { session, .. }
+        | Action::MarkSeen { session, .. }
+        | Action::MarkUnread { session }
+        | Action::SendQueuedNow { session, .. }
+        | Action::Snooze { session, .. }
+        | Action::Archive { session, .. }
+        | Action::StopAgent { session, .. }
+        | Action::SetModel { session, .. }
+        | Action::SetSpeed { session, .. }
+        | Action::SetEffort { session, .. }
+        | Action::Rewind { session, .. }
+        | Action::DeleteSideChat { session } => ActionTarget::SessionLive(*session),
+        Action::AddHeartbeat { session, .. }
+        | Action::RemoveHeartbeat { session, .. }
+        | Action::SetDraft { session, .. }
+        | Action::StashDraft { session, .. }
+        | Action::RestoreStashed { session, .. }
+        | Action::DropStashed { session, .. }
+        | Action::Resend { session, .. }
+        | Action::Discard { session, .. }
+        | Action::EditQueued { session, .. }
+        | Action::RemoveQueued { session, .. }
+        | Action::MoveQueued { session, .. }
+        | Action::Wake { session }
+        | Action::UndoSnooze { session, .. }
+        | Action::UndoArchive { session, .. }
+        | Action::Restore { session }
+        | Action::RenameSession { session, .. }
+        | Action::SetHarness { session, .. }
+        | Action::SetApprovals { session, .. }
+        | Action::SetMode { session, .. }
+        | Action::UndoRewind { session, .. } => ActionTarget::SessionStored(*session),
+        Action::NewSession { .. }
+        | Action::ForkSession { .. }
+        | Action::StartSideChat { .. }
+        | Action::ReopenSideChat { .. }
+        | Action::HandOver { .. }
+        | Action::CreateWorktree { .. }
+        | Action::RecreateWorktree { .. }
+        | Action::RestoreWorktree { .. }
+        | Action::RemoveWorktree { .. }
+        | Action::RetryWorktreeOp { .. }
+        | Action::ContinueWorktreeOp { .. }
+        | Action::StopWorktreeOp { .. }
+        | Action::DismissWorktreeOp { .. }
+        | Action::UnlockWorktree { .. }
+        | Action::RebaseWorktree { .. }
+        | Action::MergeWorktree { .. }
+        | Action::OpenProject { .. }
+        | Action::CreateProject { .. }
+        | Action::DismissRunaway { .. }
+        | Action::StopProcesses { .. }
+        | Action::StopJob { .. }
+        | Action::SetUiState { .. }
+        | Action::SetDisplayState { .. }
+        | Action::KeepSidebarProjects { .. }
+        | Action::MoveSidebarProject { .. }
+        | Action::RemoveSidebarProject { .. }
+        | Action::CloseProject { .. }
+        | Action::SetActiveProfile { .. }
+        | Action::MoveProjectProfile { .. }
+        | Action::AssignPlaceProfile { .. }
+        | Action::CreateShell { .. }
+        | Action::EnsurePopup { .. }
+        | Action::EnsureGlobalPopup { .. }
+        | Action::RunPopup { .. }
+        | Action::CloseTerminal { .. }
+        | Action::ReopenTerminal { .. }
+        | Action::DiscardUntouched {}
+        | Action::DeleteHistory { .. }
+        | Action::SetDefaultMode { .. }
+        | Action::SetConfig { .. }
+        | Action::RecheckHarnesses {}
+        | Action::Layout(_) => ActionTarget::Global,
+    }
+}
+
+/// The work a detached action runs on a thread of its own.
+pub(super) type DetachedWork =
+    fn(&Arc<Shared>, ActionId, &Action) -> Result<Option<Created>, Rejection>;
+
+/// How [`act`] carries out an action.
+pub(super) enum Route<'a> {
+    /// Detached, with the connection for canceling a queued merge.
+    Land,
+    /// [`crate::worktree::act`].
+    Worktree,
+    /// [`crate::history_delete::act`].
+    DeleteHistory,
+    OpenProject(&'a str),
+    DismissRunaway {
+        pid: i32,
+        start_us: u64,
+    },
+    StopProcesses,
+    /// Work that waits, so it runs through [`act_detached`].
+    Detached(DetachedWork),
+    /// Decided in one database transaction by [`execute`].
+    Transactional,
+}
+
+/// Which path carries out `action`. Exhaustive, so a new action is placed
+/// deliberately.
+pub(super) fn route(action: &Action) -> Route<'_> {
+    match action {
+        Action::CreateWorktree { .. }
+        | Action::RecreateWorktree { .. }
+        | Action::RestoreWorktree { .. }
+        | Action::RemoveWorktree { .. }
+        | Action::RetryWorktreeOp { .. }
+        | Action::ContinueWorktreeOp { .. }
+        | Action::StopWorktreeOp { .. }
+        | Action::DismissWorktreeOp { .. } => Route::Worktree,
+        Action::UnlockWorktree { .. }
+        | Action::RebaseWorktree { .. }
+        | Action::MergeWorktree { .. } => Route::Land,
+        Action::DeleteHistory { .. } => Route::DeleteHistory,
+        Action::DeleteSideChat { .. } => Route::Detached(crate::side_chat::delete),
+        Action::OpenProject { path } => Route::OpenProject(path),
+        Action::CreateProject { .. } => Route::Detached(create_project),
+        Action::DismissRunaway { pid, start_us } => Route::DismissRunaway {
+            pid: *pid,
+            start_us: *start_us,
+        },
+        Action::StopProcesses { .. } => Route::StopProcesses,
+        Action::StopJob { .. } => Route::Detached(|shared, id, action| {
+            crate::stop_job::stop(shared, id, action).map(|()| None)
+        }),
+        Action::MoveProjectProfile { .. } | Action::AssignPlaceProfile { .. } => {
+            Route::Detached(|shared, id, action| {
+                crate::ownership::act(shared, id, action).map(|()| None)
+            })
+        }
+        Action::SetDefaultMode { .. } | Action::SetConfig { .. } => {
+            Route::Detached(|shared, id, action| {
+                crate::config::set(shared, id, action).map(|()| None)
+            })
+        }
+        Action::RecheckHarnesses {} => Route::Detached(|shared, _, _| {
+            shared.publish(GlobalMsg::Harnesses);
+            Ok(None)
+        }),
+        Action::Send { .. }
+        | Action::AddHeartbeat { .. }
+        | Action::RemoveHeartbeat { .. }
+        | Action::Approve { .. }
+        | Action::ApproveAlways { .. }
+        | Action::Deny { .. }
+        | Action::Answer { .. }
+        | Action::Interrupt { .. }
+        | Action::StopPrompt { .. }
+        | Action::StopTask { .. }
+        | Action::SetGoal { .. }
+        | Action::SetDraft { .. }
+        | Action::StashDraft { .. }
+        | Action::RestoreStashed { .. }
+        | Action::DropStashed { .. }
+        | Action::MarkSeen { .. }
+        | Action::MarkUnread { .. }
+        | Action::Resend { .. }
+        | Action::Discard { .. }
+        | Action::EditQueued { .. }
+        | Action::SendQueuedNow { .. }
+        | Action::RemoveQueued { .. }
+        | Action::MoveQueued { .. }
+        | Action::Snooze { .. }
+        | Action::Wake { .. }
+        | Action::UndoSnooze { .. }
+        | Action::Archive { .. }
+        | Action::StopAgent { .. }
+        | Action::UndoArchive { .. }
+        | Action::Restore { .. }
+        | Action::RenameSession { .. }
+        | Action::SetHarness { .. }
+        | Action::SetApprovals { .. }
+        | Action::SetModel { .. }
+        | Action::SetMode { .. }
+        | Action::SetSpeed { .. }
+        | Action::SetEffort { .. }
+        | Action::Rewind { .. }
+        | Action::UndoRewind { .. }
+        | Action::NewSession { .. }
+        | Action::ForkSession { .. }
+        | Action::StartSideChat { .. }
+        | Action::ReopenSideChat { .. }
+        | Action::HandOver { .. }
+        | Action::SetUiState { .. }
+        | Action::SetDisplayState { .. }
+        | Action::KeepSidebarProjects { .. }
+        | Action::MoveSidebarProject { .. }
+        | Action::RemoveSidebarProject { .. }
+        | Action::CloseProject { .. }
+        | Action::SetActiveProfile { .. }
+        | Action::CreateShell { .. }
+        | Action::EnsurePopup { .. }
+        | Action::EnsureGlobalPopup { .. }
+        | Action::RunPopup { .. }
+        | Action::CloseTerminal { .. }
+        | Action::ReopenTerminal { .. }
+        | Action::DiscardUntouched {}
+        | Action::Layout(_) => Route::Transactional,
+    }
+}
+
+/// The terminal whose row a terminal action's result may have changed.
+pub(super) fn terminal_changed(action: &Action, result: &ActResult) -> Option<TerminalId> {
+    match (action, result) {
+        (
+            Action::CreateShell { .. }
+            | Action::EnsurePopup { .. }
+            | Action::EnsureGlobalPopup { .. }
+            | Action::RunPopup { .. }
+            | Action::ReopenTerminal { .. },
+            ActResult::Done {
+                created: Some(Created::Terminal { terminal }),
+                ..
+            },
+        )
+        | (Action::CloseTerminal { terminal }, ActResult::Done { .. })
+        | (
+            Action::Layout(_),
+            ActResult::Done {
+                created:
+                    Some(Created::Placed {
+                        resource: Placed::Terminal { terminal, .. },
+                        ..
+                    }),
+                ..
+            },
+        ) => Some(*terminal),
+        _ => None,
+    }
+}
+
+/// Whether the action made a terminal in a pane of its own.
+pub(super) fn places_terminal(action: &Action, result: &ActResult) -> bool {
+    matches!(
+        (action, result),
+        (
+            Action::CreateShell { .. },
+            ActResult::Done {
+                created: Some(Created::Terminal { .. }),
+                ..
+            }
+        ) | (
+            Action::Layout(_),
+            ActResult::Done {
+                created: Some(Created::Placed {
+                    resource: Placed::Terminal { .. },
+                    ..
+                }),
+                ..
+            }
+        )
+    )
+}
+
+/// Whether the action closed panes, and so the terminals they showed.
+pub(super) fn closes_panes(action: &Action, result: &ActResult) -> bool {
+    matches!(
+        (action, result),
+        (
+            Action::Layout(LayoutAction::ClosePane { .. } | LayoutAction::CloseTab { .. })
+                | Action::CloseProject { .. },
+            ActResult::Done { .. }
+        )
+    )
+}
