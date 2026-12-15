@@ -128,7 +128,7 @@ fn run_shell() -> Result<()> {
         // First, so a banner click that launched the app reaches it.
         chasm_ui::notify::init(cx);
         chasm_ui::theme::init(cx);
-        chasm_ui::spin::set_window_shown(crate::dev_control::shown);
+        cx.set_global(chasm_ui::spin::WindowShown(crate::dev_control::shown));
         cx.set_global(chasm_ui::inline_text::UrlOpener(dev_control::open_url));
         if controlled {
             // Prompts drawn in the window, as no native sheet shows on a

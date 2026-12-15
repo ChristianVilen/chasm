@@ -1118,6 +1118,19 @@ impl ChatView {
         }
     }
 
+    fn has_shown_attachments(&self, cx: &App) -> bool {
+        match &self.answering {
+            Some((request, qi)) => (self.forms.get(request))
+                .and_then(|f| f.own.get(*qi))
+                .is_some_and(|o| !o.attachments.is_empty()),
+            None => self
+                .actions
+                .read(cx)
+                .draft(self.session)
+                .is_some_and(|d| !d.attachments().is_empty()),
+        }
+    }
+
     /// Only the draft the composer is editing waits for its imports.
     pub(super) fn composer_importing(&self, cx: &App) -> bool {
         match &self.answering {
@@ -1743,13 +1756,10 @@ impl ChatView {
             None
         };
         let bare = match &answering {
-            Some(_) => {
-                self.editor.read(cx).text().is_empty() && self.shown_attachments(cx).is_empty()
-            }
+            Some(_) => self.editor.read(cx).text().is_empty() && !self.has_shown_attachments(cx),
             None => empty && draft.is_none_or(|d| d.text().is_empty()),
         };
-        let has_attachments = !self.shown_attachments(cx).is_empty();
-        let placeholder_for_editor = if has_attachments {
+        let placeholder_for_editor = if !bare {
             SharedString::default()
         } else {
             match &answering {

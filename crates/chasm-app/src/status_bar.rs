@@ -81,7 +81,7 @@ impl Conn {
             ConnState::Ready => Self::Recovering,
             ConnState::Synchronizing => Self::Syncing,
             ConnState::Incompatible(_) if state.superseded() => Self::Superseded,
-            ConnState::Incompatible(_) => Self::Unavailable,
+            ConnState::Incompatible(_) | ConnState::CrashLoop { .. } => Self::Unavailable,
             // Welcomed, before the state that says so.
             ConnState::Negotiating if state.welcomed() => Self::Syncing,
             _ if state.welcomed() => Self::Reconnecting,
@@ -877,6 +877,23 @@ pub(crate) mod tests {
             Incompatible::Refused(Refusal::UiLocked {}),
         )));
         assert_eq!(Conn::of(&sync), Conn::Unavailable);
+    }
+
+    #[test]
+    fn a_crash_loop_reads_unavailable_before_and_after_welcome() {
+        let mut pre = SyncState::default();
+        pre.apply(Event::State(ConnState::CrashLoop {
+            detail: "exit 1".into(),
+        }));
+        assert_eq!(Conn::of(&pre), Conn::Unavailable);
+
+        let mut post = SyncState::default();
+        post.apply(welcome(DaemonPhase::Ready {}));
+        post.apply(Event::State(ConnState::Ready));
+        post.apply(Event::State(ConnState::CrashLoop {
+            detail: "exit 1".into(),
+        }));
+        assert_eq!(Conn::of(&post), Conn::Unavailable);
     }
 
     #[test]

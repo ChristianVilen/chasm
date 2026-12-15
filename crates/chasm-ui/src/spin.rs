@@ -2,7 +2,6 @@
 //! and pulsing carets.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -14,23 +13,15 @@ use gpui::{
 
 use crate::tokens::motion;
 
-static WINDOW_SHOWN: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+/// Predicate that overrides `window.is_visible()` when deciding whether to
+/// schedule animation frames (e.g. for offscreen controlled demos).
+pub struct WindowShown(pub fn(&Window) -> bool);
 
-/// Registers a predicate that overrides `window.is_visible()` when deciding
-/// whether to schedule animation frames (e.g. for offscreen controlled demos).
-pub fn set_window_shown(f: fn(&Window) -> bool) {
-    WINDOW_SHOWN.store(f as *mut (), Ordering::Relaxed);
-}
+impl Global for WindowShown {}
 
-fn window_shown(window: &Window) -> bool {
-    let ptr = WINDOW_SHOWN.load(Ordering::Relaxed);
-    if ptr.is_null() {
-        window.is_visible()
-    } else {
-        // SAFETY: `ptr` was stored from a `fn(&Window) -> bool` in `set_window_shown`.
-        let f: fn(&Window) -> bool = unsafe { std::mem::transmute(ptr) };
-        f(window)
-    }
+fn window_shown(window: &Window, cx: &App) -> bool {
+    cx.try_global::<WindowShown>()
+        .map_or_else(|| window.is_visible(), |shown| (shown.0)(window))
 }
 
 /// Wraps `svg` (with static asset `path` and `color`) so it turns on the
@@ -211,7 +202,7 @@ impl SpinClock {
     /// draws and the spinners book again. The timer runs on the app, so a
     /// closed window can't strand the booking.
     fn book(delay: Duration, window: &mut Window, cx: &mut App) {
-        if !window_shown(window) {
+        if !window_shown(window, cx) {
             return;
         }
         let view = window.current_view();
@@ -232,7 +223,7 @@ impl SpinClock {
                 }
                 pending.remove(&view);
                 let _ = handle.update(cx, |_, window, cx| {
-                    if window_shown(window) {
+                    if window_shown(window, cx) {
                         cx.notify(view);
                     }
                 });

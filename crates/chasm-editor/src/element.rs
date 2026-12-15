@@ -25,10 +25,20 @@ struct LayoutKey {
     marked: Option<Range<usize>>,
     read_only: bool,
     shaping_epoch: u64,
+    placeholder: Option<SharedString>,
+    placeholder_single_line: bool,
 }
 
 impl LayoutKey {
-    fn new(editor: &Editor, wrap_width: Pixels) -> Self {
+    fn new(editor: &Editor, wrap_width: Pixels, bounds: Bounds<Pixels>) -> Self {
+        let placeholder = if editor.buffer.text().is_empty() && editor.buffer.marked().is_none() {
+            editor.placeholder.clone()
+        } else {
+            None
+        };
+        let placeholder_single_line = placeholder.is_some()
+            && bounds.size.height - editor.style.padding_top - editor.style.padding_bottom
+                < editor.style.line_height * 2.;
         Self {
             revision: editor.buffer.revision(),
             wrap_width,
@@ -36,6 +46,8 @@ impl LayoutKey {
             marked: editor.buffer.marked(),
             read_only: editor.read_only,
             shaping_epoch: editor.shaping_epoch,
+            placeholder,
+            placeholder_single_line,
         }
     }
 }
@@ -54,6 +66,7 @@ pub(crate) struct Layout {
     /// Height of the text plus padding, before scrolling.
     pub content_height: Pixels,
     lines: Rc<Vec<Line>>,
+    placeholder_lines: Rc<Vec<WrappedLine>>,
     /// Rows' and lines' offsets are in the laid-out text, which shows
     /// chips' labels in place of their text; the map converts.
     rows: Rc<Vec<Row>>,
@@ -304,7 +317,7 @@ impl Element for EditorElement {
         let style = editor.style.clone();
         let wrap_width = (bounds.size.width - style.padding_x * 2.).max(px(1.));
 
-        let key = LayoutKey::new(editor, wrap_width);
+        let key = LayoutKey::new(editor, wrap_width, bounds);
         let mut layout =
             if let Some(previous) = editor.layout.as_ref().filter(|layout| layout.key == key) {
                 (**previous).clone()
@@ -373,11 +386,6 @@ impl Element for EditorElement {
         let focused = focus_handle.is_focused(window) && window.is_window_active();
         let caret_on = editor.caret_on;
         let read_only = editor.read_only;
-        let placeholder = if editor.buffer.text().is_empty() && editor.buffer.marked().is_none() {
-            editor.placeholder.clone()
-        } else {
-            None
-        };
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.editor.clone()),
@@ -449,38 +457,22 @@ impl Element for EditorElement {
                     .ok();
             }
 
-            if let Some(placeholder) = placeholder {
-                let run = TextRun {
-                    len: placeholder.len(),
-                    font: style.font.clone(),
-                    color: style.faint,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                if let Ok(lines) = window.text_system().shape_text(
-                    placeholder,
-                    style.font_size,
-                    &[run],
-                    Some(layout.wrap_width),
-                    None,
-                ) {
-                    let mut y = layout.origin.y;
-                    for line in lines {
-                        let height = layout.line_height * (line.wrap_boundaries().len() + 1);
-                        if y + height >= bounds.top() && y <= bounds.bottom() {
-                            line.paint(
-                                point(layout.origin.x, y),
-                                layout.line_height,
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            )
-                            .ok();
-                        }
-                        y += height;
+            if !layout.placeholder_lines.is_empty() {
+                let mut y = layout.origin.y;
+                for line in layout.placeholder_lines.iter() {
+                    let height = layout.line_height * (line.wrap_boundaries().len() + 1);
+                    if y + height >= bounds.top() && y <= bounds.bottom() {
+                        line.paint(
+                            point(layout.origin.x, y),
+                            layout.line_height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        )
+                        .ok();
                     }
+                    y += height;
                 }
             }
 
@@ -623,6 +615,32 @@ fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut W
         y = row_y + style.line_height;
     }
 
+    let placeholder_lines = match &key.placeholder {
+        Some(placeholder) => {
+            let run = TextRun {
+                len: placeholder.len(),
+                font: style.font.clone(),
+                color: style.faint,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line_clamp = key.placeholder_single_line.then_some(1);
+            window
+                .text_system()
+                .shape_text(
+                    placeholder.clone(),
+                    style.font_size,
+                    &[run],
+                    Some(wrap_width),
+                    line_clamp,
+                )
+                .unwrap_or_default()
+                .into_vec()
+        }
+        None => Vec::new(),
+    };
+
     let content_height = y + style.padding_top + style.padding_bottom;
     Layout {
         key,
@@ -633,6 +651,7 @@ fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut W
         wrap_width,
         content_height,
         lines: Rc::new(lines),
+        placeholder_lines: Rc::new(placeholder_lines),
         rows: Rc::new(rows),
         map: Rc::new(map),
         chips: Rc::new(chips),
@@ -825,13 +844,15 @@ mod tests {
             marked: None,
             read_only: false,
             shaping_epoch: 0,
+            placeholder: None,
+            placeholder_single_line: false,
         }
     }
 
     #[test]
     fn invalidates_geometry_for_every_shaping_input() {
         let original = key();
-        let changes: [fn(&mut LayoutKey); 9] = [
+        let changes: [fn(&mut LayoutKey); 11] = [
             |key| key.revision += 1,
             |key| key.wrap_width += px(1.),
             |key| key.marked = Some(0..1),
@@ -841,6 +862,8 @@ mod tests {
             |key| key.style.line_height += px(1.),
             |key| key.style.padding_top += px(1.),
             |key| key.style.text = gpui::red(),
+            |key| key.placeholder = Some("hint".into()),
+            |key| key.placeholder_single_line = true,
         ];
         assert!(original == original.clone());
         for change in changes {
@@ -854,7 +877,7 @@ mod tests {
     fn late_command_emphasis_invalidates_layout(cx: &mut gpui::TestAppContext) {
         let editor = cx.new(|cx| Editor::new("/help", cx));
         editor.update(cx, |editor, cx| {
-            let key = |editor: &Editor| LayoutKey::new(editor, px(400.));
+            let key = |editor: &Editor| LayoutKey::new(editor, px(400.), Bounds::default());
             let plain = key(editor);
             editor.set_emphasis(vec![(0..5, gpui::red())], cx);
             let emphasized = key(editor);
@@ -895,6 +918,7 @@ mod tests {
             wrap_width: px(400.),
             content_height: px(100.),
             lines: Rc::new(Vec::new()),
+            placeholder_lines: Rc::new(Vec::new()),
             rows: Rc::new(Vec::new()),
             map: Rc::default(),
             chips: Rc::default(),
@@ -906,5 +930,39 @@ mod tests {
         assert!(Rc::ptr_eq(&layout.rows, &moved.rows));
         assert_eq!(layout.origin, point(px(12.), px(-20.)));
         assert_eq!(layout.bounds.origin, Point::default());
+    }
+
+    #[gpui::test]
+    fn placeholder_key_clamps_single_row_and_skips_nonempty(cx: &mut gpui::TestAppContext) {
+        let editor = cx.new(|cx| Editor::new("", cx));
+        editor.update(cx, |editor, cx| {
+            editor.set_placeholder("Write a long placeholder", cx);
+            let style = &editor.style;
+            let one_row = Bounds::new(
+                Point::default(),
+                size(
+                    px(200.),
+                    style.line_height + style.padding_top + style.padding_bottom,
+                ),
+            );
+            let two_rows = Bounds::new(
+                Point::default(),
+                size(
+                    px(200.),
+                    style.line_height * 2. + style.padding_top + style.padding_bottom,
+                ),
+            );
+            let k1 = LayoutKey::new(editor, px(180.), one_row);
+            let k2 = LayoutKey::new(editor, px(180.), two_rows);
+            assert_eq!(k1.placeholder.as_deref(), Some("Write a long placeholder"));
+            assert!(k1.placeholder_single_line);
+            assert!(!k2.placeholder_single_line);
+            assert!(k1 != k2);
+
+            editor.set_text("hello", cx);
+            let k_nonempty = LayoutKey::new(editor, px(180.), one_row);
+            assert_eq!(k_nonempty.placeholder, None);
+            assert!(!k_nonempty.placeholder_single_line);
+        });
     }
 }

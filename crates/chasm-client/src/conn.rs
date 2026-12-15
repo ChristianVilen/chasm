@@ -862,7 +862,8 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
         {
             shared = inner.wake.wait(shared).unwrap_or_else(|e| e.into_inner());
         }
-        if std::mem::take(&mut shared.retry) {
+        let retried = std::mem::take(&mut shared.retry);
+        if retried {
             drop(shared);
             connector.reset();
             delay = min;
@@ -874,7 +875,7 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
         let Some(mut shared) = inner.wait_room(shared) else {
             return;
         };
-        if !matches!(shared.core.state(), ConnState::CrashLoop { .. }) {
+        if retried || !matches!(shared.core.state(), ConnState::CrashLoop { .. }) {
             let fx = shared.core.connecting();
             inner.apply(&mut shared, fx);
         }
@@ -1478,5 +1479,86 @@ mod tests {
         assert!(tail.starts_with("line "), "{tail:?}");
         std::fs::write(&path, "chasmd: boom\n").unwrap();
         assert_eq!(log_tail(&path), "chasmd: boom");
+    }
+
+    #[test]
+    fn retry_during_inflight_crash_loop_connect_transitions_to_connecting() {
+        use std::sync::atomic::AtomicBool;
+
+        struct CrashLoopConnector {
+            crash_loop: Arc<AtomicBool>,
+            attempts: usize,
+            entered: mpsc::Sender<usize>,
+            go: mpsc::Receiver<()>,
+        }
+
+        impl Connector for CrashLoopConnector {
+            fn connect(&mut self) -> io::Result<UnixStream> {
+                self.attempts += 1;
+                let _ = self.entered.send(self.attempts);
+                let _ = self.go.recv();
+                Err(io::Error::new(io::ErrorKind::ConnectionRefused, "crashed"))
+            }
+
+            fn is_crash_loop(&self) -> bool {
+                self.crash_loop.load(Ordering::SeqCst)
+            }
+
+            fn reset(&mut self) {
+                self.crash_loop.store(false, Ordering::SeqCst);
+            }
+        }
+
+        let (entered_tx, entered) = mpsc::channel();
+        let (go_tx, go) = mpsc::channel();
+        let connector = CrashLoopConnector {
+            crash_loop: Arc::new(AtomicBool::new(true)),
+            attempts: 0,
+            entered: entered_tx,
+            go,
+        };
+        let config = Config {
+            channel: "test".into(),
+            kind: chasm_protocol::ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        };
+        let (client, events) = Client::with_backoff(
+            config,
+            connector,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        );
+
+        // Wait for attempt 1 to be in-flight, then request a retry before it fails.
+        assert_eq!(entered.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        client.retry();
+        go_tx.send(()).unwrap();
+
+        // Attempt 1 fails while is_crash_loop() is still true, then the loop
+        // consumes shared.retry, resets the connector, and starts attempt 2.
+        assert_eq!(entered.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_crash_loop = false;
+        let mut saw_connecting_after_crash_loop = false;
+        while !saw_connecting_after_crash_loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "never transitioned from CrashLoop to Connecting"
+            );
+            match events.recv_timeout(left) {
+                Ok(Event::State(ConnState::CrashLoop { .. })) => saw_crash_loop = true,
+                Ok(Event::State(ConnState::Connecting)) if saw_crash_loop => {
+                    saw_connecting_after_crash_loop = true;
+                }
+                Ok(_) => {}
+                Err(_) => panic!("timed out waiting for Connecting after CrashLoop"),
+            }
+        }
+
+        drop(go_tx);
+        drop(client);
     }
 }

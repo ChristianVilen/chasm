@@ -3363,6 +3363,12 @@ impl Shell {
             }
             ConnState::Incompatible(reason) => (style::fail(), refusal_text(reason), true),
             ConnState::Synchronizing => (style::muted(), "Syncing with chasmd…".to_owned(), false),
+            ConnState::CrashLoop { .. } => (
+                style::fail(),
+                "chasmd keeps exiting, so Chasm stopped starting it. Fix the cause, then Retry."
+                    .to_owned(),
+                true,
+            ),
             _ if !state.welcomed() && state.error().is_none() => {
                 (style::muted(), "Connecting to chasmd…".to_owned(), false)
             }
@@ -3373,19 +3379,18 @@ impl Shell {
                     .to_owned(),
                 state.error().is_some(),
             ),
-            ConnState::CrashLoop { .. } => (
-                style::fail(),
-                "chasmd keeps exiting, so Chasm stopped starting it. Fix the cause, then Retry."
-                    .to_owned(),
-                true,
-            ),
             _ => (
                 style::fail(),
                 "Cannot connect to chasmd. Retrying.".to_owned(),
                 true,
             ),
         };
-        let detail = state.error().map(|e| SharedString::from(e.to_owned()));
+        let detail = match state.conn() {
+            ConnState::CrashLoop { detail } if !detail.is_empty() => {
+                Some(SharedString::from(detail.clone()))
+            }
+            _ => state.error().map(|e| SharedString::from(e.to_owned())),
+        };
         // The held close's notice keeps the connection's Retry, which a
         // save may need first.
         let (tone, message) = match held {
