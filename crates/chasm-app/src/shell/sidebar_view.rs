@@ -1877,6 +1877,37 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn a_hidden_sidebar_leaves_no_spinners_turning(cx: &mut TestAppContext) {
+        let (_, cx, _) = mount_listing(cx, rows(4, 3));
+        let spinners =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| crate::icons::visible_spinners(cx));
+        assert_eq!(spinners(cx), 3);
+
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleSidebar));
+        cx.run_until_parked();
+        assert_eq!(
+            spinners(cx),
+            0,
+            "the layer turns the hidden sidebar's spinners"
+        );
+        let painted = crate::icons::tests::layer_paints();
+        for _ in 0..5 {
+            cx.executor().advance_clock(Duration::from_millis(34));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            crate::icons::tests::layer_paints(),
+            painted,
+            "the hidden sidebar's spinners kept turning"
+        );
+
+        // Shown again, its spinners turn again.
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleSidebar));
+        cx.run_until_parked();
+        assert_eq!(spinners(cx), 3);
+    }
+
+    #[gpui::test]
     fn a_frame_draws_the_pane_again_for_what_changed_unnotified(cx: &mut TestAppContext) {
         let (shell, cx) = mount(cx);
         let panes = super::super::tests::panes();

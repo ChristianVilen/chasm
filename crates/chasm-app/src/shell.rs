@@ -4200,8 +4200,9 @@ impl Shell {
 
 impl Shell {
     /// Has the spinners' layer draw the ink of `shown`, the chats on
-    /// screen, each painted in its own scope, and forgets what hidden
-    /// chats last painted.
+    /// screen, each painted in its own scope, and of the sidebar while it
+    /// shows, and forgets what hidden chats and a hidden sidebar last
+    /// painted: the layer would go on turning it where they were.
     fn show_chat_ink(&mut self, shown: &[EntityId], cx: &mut Context<Self>) {
         let mounted = (self.slots.values().filter_map(|slot| slot.chat.as_ref()))
             .chain(self.loose_chat.as_ref())
@@ -4210,8 +4211,14 @@ impl Shell {
             forget_spin_scope(hidden, cx);
         }
         if let Some((sidebar, spinners)) = &self.sidebar {
-            let scopes = [sidebar.entity_id(), cx.entity_id()]
+            let sidebar = sidebar.entity_id();
+            if self.sidebar_hidden {
+                forget_spin_scope(sidebar, cx);
+            }
+            let scopes = (!self.sidebar_hidden)
+                .then_some(sidebar)
                 .into_iter()
+                .chain([cx.entity_id()])
                 .chain(shown.iter().copied())
                 .collect();
             spinners.update(cx, |spinners, _| spinners.set_scopes(scopes));
