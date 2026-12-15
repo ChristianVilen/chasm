@@ -118,6 +118,7 @@ pub struct MarkupStyle {
     pub rule_height: Pixels,
     pub rule_color: Hsla,
     pub checkbox_checked: Hsla,
+    pub checkbox_check: Hsla,
     pub checkbox_unchecked_background: Hsla,
     pub checkbox_unchecked_border: Hsla,
     pub alert_colors: AlertColors,
@@ -213,7 +214,7 @@ pub struct Bullet {
 }
 
 /// Colors of highlighted code by [`Token`] class.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SyntaxColors {
     pub comment: Hsla,
     pub constant: Hsla,
@@ -297,6 +298,7 @@ pub struct InlineBox {
     pub chip: Chip,
 }
 
+#[derive(Debug, PartialEq)]
 pub struct AlertColors {
     pub note: Hsla,
     pub tip: Hsla,
@@ -462,6 +464,7 @@ impl MarkupStyle {
             rule_height: px(1.),
             rule_color: c(0xd1d9e0ff, 0x3d444dff),
             checkbox_checked: c(0x0969daff, 0x4493f8ff),
+            checkbox_check: gpui::white(),
             // The browser's own checkbox.
             checkbox_unchecked_background: c(0xffffffff, 0x3b3b3bff),
             checkbox_unchecked_border: c(0x767676ff, 0x858585ff),
@@ -1007,6 +1010,7 @@ impl<'a> Renderer<'a> {
         // Centered on the text rather than the line box, whose center sits
         // above the text's because of the space reserved for descenders.
         let top = (style.text_size * style.line_height - size) / 2. + px(1.);
+        let parts = checkbox_parts(style, checked);
         let check = div()
             .size(size)
             .flex()
@@ -1014,23 +1018,9 @@ impl<'a> Renderer<'a> {
             .justify_center()
             .rounded(px(3.))
             .border_1()
-            .when_else(
-                checked,
-                |this| {
-                    this.bg(style.checkbox_checked)
-                        .border_color(style.checkbox_checked)
-                        .child(
-                            svg()
-                                .path(CHECK_ICON)
-                                .size(px(11.) * style.zoom)
-                                .text_color(gpui::white()),
-                        )
-                },
-                |this| {
-                    this.bg(style.checkbox_unchecked_background)
-                        .border_color(style.checkbox_unchecked_border)
-                },
-            );
+            .bg(parts.background)
+            .border_color(parts.border)
+            .children(parts.icon);
         div()
             .h(style.text_size * style.line_height)
             .pt(top)
@@ -1296,6 +1286,34 @@ fn runs(text: &str) -> Vec<(&str, Run)> {
         out.push((&text[start..], Run::Text));
     }
     out
+}
+
+struct CheckboxParts {
+    background: Hsla,
+    border: Hsla,
+    icon: Option<gpui::Svg>,
+}
+
+/// The visual parts of a task list checkbox for `checked`.
+fn checkbox_parts(style: &MarkupStyle, checked: bool) -> CheckboxParts {
+    if checked {
+        CheckboxParts {
+            background: style.checkbox_checked,
+            border: style.checkbox_checked,
+            icon: Some(
+                svg()
+                    .path(CHECK_ICON)
+                    .size(px(11.) * style.zoom)
+                    .text_color(style.checkbox_check),
+            ),
+        }
+    } else {
+        CheckboxParts {
+            background: style.checkbox_unchecked_background,
+            border: style.checkbox_unchecked_border,
+            icon: None,
+        }
+    }
 }
 
 fn alert_icon(kind: AlertKind) -> &'static str {
@@ -1964,5 +1982,93 @@ mod tests {
         assert!(!is_openable("docs/design.md"));
         assert!(!is_openable("#section"));
         assert!(!is_openable("ht"));
+    }
+
+    #[test]
+    fn checkbox_check_defaults_to_white_and_respects_custom_color() {
+        let dark = super::MarkupStyle::github(true);
+        let light = super::MarkupStyle::github(false);
+        assert_eq!(dark.checkbox_check, gpui::white());
+        assert_eq!(light.checkbox_check, gpui::white());
+
+        let mut custom_style = super::MarkupStyle::github(true);
+        let custom_bg = gpui::hsla(0.6, 0.8, 0.5, 1.);
+        let custom_check = gpui::hsla(0.65, 0.4, 0.15, 1.);
+        let custom_unchecked_bg = gpui::hsla(0.0, 0.0, 0.95, 1.);
+        let custom_unchecked_border = gpui::hsla(0.55, 0.2, 0.45, 1.);
+        custom_style.checkbox_checked = custom_bg;
+        custom_style.checkbox_check = custom_check;
+        custom_style.checkbox_unchecked_background = custom_unchecked_bg;
+        custom_style.checkbox_unchecked_border = custom_unchecked_border;
+        let zoomed = custom_style.zoomed(1.25);
+        assert_eq!(zoomed.checkbox_check, custom_check);
+
+        let checked = super::checkbox_parts(&zoomed, true);
+        assert_eq!(checked.background, custom_bg);
+        assert_eq!(checked.border, custom_bg);
+        let mut icon = checked.icon.expect("checked item has checkmark svg");
+        assert_eq!(icon.style().text.color, Some(custom_check));
+        assert_eq!(icon.style().size.width, Some(gpui::px(11. * 1.25).into()));
+        assert_eq!(icon.style().size.height, Some(gpui::px(11. * 1.25).into()));
+
+        let unchecked = super::checkbox_parts(&zoomed, false);
+        assert_eq!(unchecked.background, custom_unchecked_bg);
+        assert_eq!(unchecked.border, custom_unchecked_border);
+        assert!(unchecked.icon.is_none());
+    }
+
+    #[gpui::test]
+    fn task_list_checkboxes_paint_configured_box_colors(cx: &mut gpui::TestAppContext) {
+        struct TaskBody {
+            doc: markup::Document,
+            checked_bg: gpui::Hsla,
+            unchecked_bg: gpui::Hsla,
+            unchecked_border: gpui::Hsla,
+        }
+
+        impl gpui::Render for TaskBody {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let mut style = super::MarkupStyle::github(false);
+                style.checkbox_checked = self.checked_bg;
+                style.checkbox_unchecked_background = self.unchecked_bg;
+                style.checkbox_unchecked_border = self.unchecked_border;
+                gpui::div()
+                    .w(gpui::px(400.))
+                    .child(super::render(&self.doc, &style, "tasks", None))
+            }
+        }
+
+        let checked_bg = gpui::hsla(0.6, 0.8, 0.5, 1.);
+        let unchecked_bg = gpui::hsla(0.0, 0.0, 0.95, 1.);
+        let unchecked_border = gpui::hsla(0.55, 0.2, 0.45, 1.);
+
+        let doc = markup::github::parse("- [x] done\n- [ ] todo\n");
+        let (_, cx) = cx.add_window_view(|_, _| TaskBody {
+            doc,
+            checked_bg,
+            unchecked_bg,
+            unchecked_border,
+        });
+        cx.run_until_parked();
+
+        let quads = cx.update(|window, _| window.painted_quads());
+        let has_bg = |color: gpui::Hsla| quads.iter().any(|q| q.background == color.into());
+        let has_border = |color: gpui::Hsla| {
+            quads
+                .iter()
+                .any(|q| q.border_color == color && q.border_widths != gpui::Edges::default())
+        };
+        assert!(
+            has_bg(checked_bg) && has_border(checked_bg),
+            "checked checkbox should paint background and border in style.checkbox_checked"
+        );
+        assert!(
+            has_bg(unchecked_bg) && has_border(unchecked_border),
+            "unchecked checkbox should paint background and border in style.checkbox_unchecked_*"
+        );
     }
 }
