@@ -6,21 +6,21 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-async-channel = "2.5.0"
+async-channel.workspace = true
 editor = { package = "chasm-editor", path = "../chasm-editor" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
 gpui.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-async-io = "2"
-futures-lite = "2"
-zbus = "5.19"
+async-io.workspace = true
+futures-lite.workspace = true
+zbus.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
-objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = [
     "std",
     "NSAppearance",
     "NSApplication",
@@ -29,7 +29,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSSound",
     "NSWorkspace",
 ] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = [
+objc2-foundation = { workspace = true, features = [
     "std",
     "block2",
     "NSArray",
@@ -51,10 +51,10 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
     "UNNotificationTrigger",
     "UNUserNotificationCenter",
 ] }
-raw-window-handle = "0.6"
+raw-window-handle.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

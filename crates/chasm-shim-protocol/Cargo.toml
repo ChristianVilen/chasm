@@ -7,10 +7,10 @@ license.workspace = true
 
 [dependencies]
 ciborium = "0.2"
-compact_str = { version = "0.9", features = ["serde"] }
+compact_str = { workspace = true, features = ["serde"] }
 crc32fast = "1"
-serde = { version = "1", features = ["derive"] }
-serde_bytes = "0.11"
+serde = { workspace = true, features = ["derive"] }
+serde_bytes.workspace = true
 
 # Used only through `#[serde(with = "serde_bytes")]`, which machete can't see.
 [package.metadata.cargo-machete]

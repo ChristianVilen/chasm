@@ -6,8 +6,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-async-channel = "2.5.0"
-compact_str = "0.9"
+async-channel.workspace = true
+compact_str.workspace = true
 chasm-client = { path = "../chasm-client" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
@@ -17,13 +17,13 @@ chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 chasm-ui = { path = "../chasm-ui" }
 gpui.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico", "pnm"] }
-tempfile = "3"
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico", "pnm"] }
+tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSString"] }
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["std", "NSPasteboard"] }
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSData", "NSString"] }
 
 [dev-dependencies]
 # The `record` example feeds a VT specimen through the shim's terminal to
@@ -31,4 +31,4 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 chasm-shim = { path = "../chasm-shim" }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["font-kit"] }
-serde_json = "1"
+serde_json.workspace = true

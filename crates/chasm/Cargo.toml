@@ -12,8 +12,8 @@ license.workspace = true
 update-test = ["chasm-update/update-test"]
 
 [dependencies]
-anyhow = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+anyhow.workspace = true
+chrono = { workspace = true, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 chasm-build = { path = "../chasm-build" }
 chasm-catalog = { path = "../chasm-catalog" }
@@ -26,13 +26,13 @@ chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-update = { path = "../chasm-update" }
 chasm-worktree = { path = "../chasm-worktree" }
-libc = "0.2"
-semver = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+libc.workspace = true
+semver.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 unicode-width = "0.2"
 
 [dev-dependencies]
 chasm-fake = { path = "../chasm-fake" }
-shlex = "2"
-tempfile = "3"
+shlex.workspace = true
+tempfile.workspace = true

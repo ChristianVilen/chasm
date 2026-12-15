@@ -12,9 +12,9 @@ license.workspace = true
 [dependencies]
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-update = { path = "../chasm-update" }
-minisign = { version = "0.11", default-features = false }
-semver = "1"
+minisign.workspace = true
+semver.workspace = true
 
 [dev-dependencies]
-minisign-verify = "0.3"
-tempfile = "3"
+minisign-verify.workspace = true
+tempfile.workspace = true

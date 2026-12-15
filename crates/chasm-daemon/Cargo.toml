@@ -25,20 +25,20 @@ chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 chasm-worktree = { path = "../chasm-worktree" }
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-libc = "0.2"
+chrono = { workspace = true, features = ["clock"] }
+libc.workspace = true
 notify = "8.2"
-rustix = { version = "1", features = ["fs"] }
-rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
-sha2 = "0.10"
-tempfile = "3"
-toml = "0.8"
-ulid = { version = "3", default-features = false, features = ["std"] }
+rustix = { workspace = true, features = ["fs"] }
+rusqlite = { workspace = true, features = ["bundled", "fallible_uint"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+ulid = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { version = "0.3.2", default-features = false, features = [
+objc2-foundation = { workspace = true, features = [
     "std",
     "NSError",
     "NSFileManager",
@@ -55,4 +55,4 @@ test = false
 [dev-dependencies]
 chasm-client = { path = "../chasm-client" }
 chasm-fake = { path = "../chasm-fake" }
-proptest = "1"
+proptest.workspace = true

@@ -11,7 +11,7 @@ license.workspace = true
 # dev-dependency only, so nothing here is linked into what ships.
 [dependencies]
 chasm-model = { path = "../chasm-model" }
-serde_json = "1"
+serde_json.workspace = true
 
 [[bin]]
 name = "fake-claude"
@@ -39,9 +39,9 @@ doc = false
 
 [target.'cfg(unix)'.dependencies]
 # The fakes' kill, signal, stdin and poll directives.
-libc = "0.2"
+libc.workspace = true
 
 [dev-dependencies]
 chasm-acp = { path = "../chasm-acp" }
 chasm-claude-rpc = { path = "../chasm-claude-rpc" }
-tempfile = "3"
+tempfile.workspace = true

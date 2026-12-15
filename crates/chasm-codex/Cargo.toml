@@ -9,7 +9,7 @@ license.workspace = true
 # items as chasm's tools, the command line.
 [dependencies]
 chasm-model = { path = "../chasm-model" }
-serde_json = "1"
+serde_json.workspace = true
 
 [dev-dependencies]
 chasm-fake = { path = "../chasm-fake" }

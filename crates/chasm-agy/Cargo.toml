@@ -10,8 +10,8 @@ license.workspace = true
 [dependencies]
 chasm-acp = { path = "../chasm-acp" }
 chasm-model = { path = "../chasm-model" }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
 chasm-fake = { path = "../chasm-fake" }

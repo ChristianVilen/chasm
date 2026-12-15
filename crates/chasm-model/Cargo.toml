@@ -7,9 +7,9 @@ license.workspace = true
 
 # Types and the pure reducer: no I/O, no clocks, no ID generation.
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
-ulid = { version = "3", default-features = false }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
+ulid.workspace = true
 
 [dev-dependencies]
-proptest = "1"
+proptest.workspace = true

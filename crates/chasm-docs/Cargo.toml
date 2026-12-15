@@ -10,9 +10,9 @@ license.workspace = true
 # rewritten to `chasm docs` commands. A leaf crate, so editing the docs
 # rebuilds only the CLI.
 [build-dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_yaml_ng = "0.10"
+serde = { workspace = true, features = ["derive"] }
+serde_yaml_ng.workspace = true
 
 [dev-dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_yaml_ng = "0.10"
+serde = { workspace = true, features = ["derive"] }
+serde_yaml_ng.workspace = true

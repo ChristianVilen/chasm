@@ -14,11 +14,11 @@ chasm-claude = { path = "../chasm-claude" }
 chasm-config = { path = "../chasm-config" }
 chasm-model = { path = "../chasm-model" }
 chasm-pi = { path = "../chasm-pi" }
-rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
-sha2 = "0.10"
+rusqlite = { workspace = true, features = ["bundled", "fallible_uint"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
 zstd = "0.13"
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true

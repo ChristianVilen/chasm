@@ -14,10 +14,10 @@ chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
-ulid = { version = "3", default-features = false, features = ["std"] }
+ulid = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 chasm-fake = { path = "../chasm-fake" }
-libc = "0.2"
-serde_json = "1"
-tempfile = "3"
+libc.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

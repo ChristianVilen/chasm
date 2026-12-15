@@ -10,4 +10,4 @@ license.workspace = true
 # clocks or process handling.
 [dependencies]
 chasm-model = { path = "../chasm-model" }
-serde_json = "1"
+serde_json.workspace = true

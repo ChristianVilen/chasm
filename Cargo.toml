@@ -25,6 +25,38 @@ gpui = { git = "https://github.com/zed-industries/zed", rev = "b5cd310b3b54dfc65
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "b5cd310b3b54dfc659fcc06453e6358843dfe216", default-features = false }
 gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "b5cd310b3b54dfc659fcc06453e6358843dfe216", default-features = false }
 
+anyhow = "1"
+async-channel = "2.5.0"
+async-io = "2"
+chrono = { version = "0.4", default-features = false }
+compact_str = "0.9"
+comrak = { version = "0.59", default-features = false }
+futures-lite = "2.6.1"
+image = { version = "0.25", default-features = false }
+libc = "0.2"
+minisign = { version = "0.11", default-features = false }
+minisign-verify = "0.3"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
+proptest = "1"
+raw-window-handle = "0.6"
+rusqlite = "0.44"
+rustix = "1"
+semver = "1"
+serde = "1"
+serde_bytes = "0.11"
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+shlex = "2"
+tempfile = "3"
+toml = "0.8"
+ulid = { version = "3", default-features = false }
+unicode-segmentation = "1.13"
+url = "2"
+zbus = "5.19"
+
 # Mirrors Zed's root [patch.crates-io] at the pinned rev for crates in the
 # gpui graph; git dependents don't inherit Zed's patches.
 [patch.crates-io]
