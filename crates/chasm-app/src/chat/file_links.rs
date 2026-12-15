@@ -1,5 +1,6 @@
-//! Transcript citations open in the changes panel, except HTML documents
-//! without a line number, which open in the system's browser.
+//! Transcript citations open in the changes panel, except those without a
+//! line number of HTML documents, which open in the system's browser, and
+//! of images, which open in the chat's image viewer.
 //!
 //! Source citations resolve against the session worktree's file index:
 //! tracked files and untracked files that aren't ignored. The index is
@@ -8,7 +9,8 @@
 //! written as relative or absolute paths or `file://` URLs: HTML in the
 //! browser at its fragment, Markdown rendered in the file viewer. A `#L42`
 //! fragment or `:42` suffix cites the source instead.
-//! Explicit links to PNG and JPEG files open them in the chat's image viewer.
+//! Links and citations naming an image file, as a path or a `file://` URL,
+//! open it in the chat's image viewer.
 //! An explicit link or image naming a local video shows the video's card
 //! under its paragraph, and plays it in the system's default app.
 //! An explicit link to any other existing local file, optionally with a
@@ -138,18 +140,25 @@ fn local_document_link(
     ))
 }
 
-/// Where the PNG or JPEG file a link's `target` names would be, which the
-/// chat's image viewer opens.
+/// Extensions of the image files the chat's viewer reads.
+const IMAGE_EXTENSIONS: [&str; 9] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "svg",
+];
+
+fn is_image(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| IMAGE_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
+/// Where the image file a link's `target` names would be, written as a
+/// path or a `file://` URL, which the chat's image viewer opens.
 fn image_target(
     target: &str,
     workspace: Option<&(PathBuf, String)>,
 ) -> Option<(PathBuf, Option<PathBuf>)> {
-    let (path, fallback) = locate(target, workspace)?;
-    let ext = path.extension()?;
-    ["png", "jpg", "jpeg"]
-        .iter()
-        .any(|e| ext.eq_ignore_ascii_case(e))
-        .then_some((path, fallback))
+    let (path, _) = document_target(target)?;
+    let (path, fallback) = locate(&path, workspace)?;
+    is_image(&path).then_some((path, fallback))
 }
 
 /// Cards for the local videos explicit links and images name in `chat`,
@@ -315,8 +324,9 @@ fn document_link(
     }))
 }
 
-/// Opens the image in `chat`'s viewer, or reveals a file the viewer can't
-/// read, such as one that isn't really a PNG or JPEG. It never launches it.
+/// Opens the image in `chat`'s viewer. A file the viewer can't read, such
+/// as one that isn't really an image or is too large, opens in the file
+/// viewer of `chat`'s host as other files do. It never launches it.
 fn image_link(
     target: SharedString,
     path: PathBuf,
@@ -342,6 +352,15 @@ fn image_link(
                         Some(image) => {
                             let _ = chat.update(cx, |chat, cx| {
                                 chat.open_local_image(path, image, window, cx);
+                            });
+                        }
+                        None if viewable(&path) == Some(true) => {
+                            let _ = chat.update(cx, |chat, cx| {
+                                cx.emit(ViewFile {
+                                    worktree: chat.worktree(),
+                                    path,
+                                    line: None,
+                                });
                             });
                         }
                         None => crate::shell::reveal(&path, cx),
@@ -550,6 +569,10 @@ impl ChatView {
             let path =
                 file_links::resolve(&cite.path, &worktree.path, &inside, |p| paths.contains(p))?;
             let line = cite.line;
+            if line.is_none() && is_image(Path::new(&path)) {
+                let absolute = Path::new(&worktree.path).join(&path);
+                return Some(image_link(path.into(), absolute, None, me.clone()));
+            }
             if line.is_none() && is_html(Path::new(&path)) {
                 let absolute = Path::new(&worktree.path).join(&path);
                 return Some(document_link(
@@ -842,8 +865,128 @@ mod tests {
         assert_eq!(cx.opened_url(), None);
         chat.update(cx, |chat, cx| chat.release_viewer(cx));
 
-        click_first("[Card](./masked.png)", markup, cx);
+        click_first("[Card](./masked.png)", markup.clone(), cx);
         assert!(viewed(cx));
+        chat.update(cx, |chat, cx| chat.release_viewer(cx));
+
+        // As a `file://` URL, and in any format the viewer reads.
+        let gif = dir.path().join("sheet two.GIF");
+        image::RgbImage::from_pixel(40, 20, image::Rgb([200, 90, 60]))
+            .save_with_format(&gif, image::ImageFormat::Gif)
+            .unwrap();
+        for target in [
+            url::Url::from_file_path(&shot).unwrap().to_string(),
+            url::Url::from_file_path(&gif).unwrap().to_string(),
+        ] {
+            click_first(&format!("[Sheet]({target})"), markup.clone(), cx);
+            assert!(viewed(cx), "{target}");
+            chat.update(cx, |chat, cx| chat.release_viewer(cx));
+        }
+        assert_eq!(cx.opened_url(), None);
+    }
+
+    /// A cited image in the worktree opens in the viewer, in a link or a
+    /// code span; with a line, it cites the file instead.
+    #[gpui::test]
+    fn cited_images_open_in_the_viewer(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        image::RgbImage::from_pixel(30, 20, image::Rgb([10, 200, 90]))
+            .save(root.join("assets/logo.png"))
+            .unwrap();
+        let (chats, cx) = mount_split(cx);
+        let chat = chats[0].clone();
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let opened = opened.clone();
+            cx.subscribe(&chat, move |_, open: &OpenFile, _| {
+                opened.borrow_mut().push((open.path.clone(), open.line));
+            })
+            .detach();
+        });
+        chat.update(cx, |chat, cx| {
+            let mut session = facts(chasm_model::Harness::Codex, root.display().to_string());
+            session.worktree = Some((
+                WorktreeRef {
+                    project: ProjectId("repo".into()),
+                    path: root.display().to_string(),
+                },
+                None,
+            ));
+            chat.facts = Some(session);
+            chat.style_links(false, cx);
+        });
+        cx.run_until_parked();
+        let files = chat.update(cx, |chat, cx| {
+            chat.style_links(false, cx);
+            chat.markup.file_links.clone().unwrap()
+        });
+        for (cite, plain) in [("assets/logo.png", false), ("assets/logo.png", true)] {
+            let Some(Link::Action(link)) = files(cite, plain) else {
+                panic!("{cite} isn't linked");
+            };
+            cx.update(|window, cx| (link.open)(window, cx));
+            cx.run_until_parked();
+            assert!(
+                chat.read_with(cx, |chat, _| chat.viewer.is_some()),
+                "{cite}"
+            );
+            chat.update(cx, |chat, cx| chat.release_viewer(cx));
+        }
+        let Some(Link::Action(link)) = files("assets/logo.png:3", false) else {
+            panic!("the line isn't linked");
+        };
+        cx.update(|window, cx| (link.open)(window, cx));
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |chat, _| chat.viewer.is_none()));
+        assert_eq!(opened.take(), [("assets/logo.png".to_owned(), Some(3))]);
+    }
+
+    /// An image the viewer can't read, and a file that isn't an image,
+    /// open in the file viewer.
+    #[gpui::test]
+    fn unreadable_images_and_other_files_open_in_the_file_viewer(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("broken.png");
+        std::fs::write(&broken, "not a png").unwrap();
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, "notes\n").unwrap();
+        let viewed_files = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (chat, markup) = {
+            let (chats, cx) = mount_split(cx);
+            let chat = chats[0].clone();
+            cx.update(|_, cx| {
+                let viewed_files = viewed_files.clone();
+                cx.subscribe(&chat, move |_, view: &ViewFile, _| {
+                    viewed_files.borrow_mut().push(view.path.clone());
+                })
+                .detach();
+            });
+            let markup = chat.update(cx, |chat, cx| {
+                let cwd = dir.path().display().to_string();
+                chat.facts = Some(facts(chasm_model::Harness::Codex, cwd));
+                chat.style_links(false, cx);
+                chat.markup.clone()
+            });
+            (chat, markup)
+        };
+        for path in [&broken, &notes] {
+            let target = url::Url::from_file_path(path).unwrap();
+            click_first(&format!("[File]({target})"), markup.clone(), cx);
+            cx.run_until_parked();
+            assert!(chat.read_with(cx, |chat, _| chat.viewer.is_none()));
+            assert_eq!(viewed_files.take(), std::slice::from_ref(path));
+        }
+        assert!(crate::shell::REVEALED.take().is_empty());
     }
 
     #[gpui::test]
@@ -1003,6 +1146,13 @@ mod tests {
         let images = local_document_links(None, Some(WeakEntity::new_invalid()));
         assert!(images("/tmp/a.png").is_some() && images("/tmp/b.JPEG").is_some());
         assert!(images("a.png").is_none());
+        // The viewer's arrows find the same images among the transcript's.
+        for target in ["file:///tmp/a.png", "file:///tmp/a%20b.webp", "/tmp/a.svg"] {
+            assert!(image_target(target, None).is_some(), "{target}");
+        }
+        for target in ["/tmp/a.png:3", "file://host/tmp/a.png", "/tmp/a.txt"] {
+            assert!(image_target(target, None).is_none(), "{target}");
+        }
         // Without a chat to show them, images stay plain text.
         assert!(local_document_links(None, None)("/tmp/a.png").is_none());
         let link = local_document_links(Some(("/repo".into(), "sub".into())), None);
