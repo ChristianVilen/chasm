@@ -441,6 +441,11 @@ impl TextSelection {
         &self.rects
     }
 
+    /// Whether a drag that started on this selection's text is under way.
+    pub fn dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
     /// Whether the last press dragged rather than clicked, until the next
     /// press; a control in the surface can ignore a click that ends one.
     pub fn moved(&self) -> bool {

@@ -484,6 +484,11 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Whether a text selection is being dragged in the transcript.
+    fn selecting(&self, cx: &App) -> bool {
+        self.selection.read(cx).dragging()
+    }
+
     /// The pointer came onto the rail or left it.
     fn hover_rail(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) {
         let m = &mut self.minimap;
@@ -687,6 +692,7 @@ impl ChatView {
         };
         let width = from + (to - from) * eased;
 
+        let selecting = self.selecting(cx);
         let hovered = self.minimap.hovered;
         let preview = (hovered.filter(|_| !self.minimap.long()))
             .and_then(|k| self.render_preview(k, ids[k], cx));
@@ -707,8 +713,11 @@ impl ChatView {
                 .items_center()
                 .justify_end()
                 .pr(px(3.))
-                .cursor_pointer()
+                .when(!selecting, |tick| tick.cursor_pointer())
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    if *over && this.selecting(cx) {
+                        return;
+                    }
                     let m = &mut this.minimap;
                     if *over && !m.long() {
                         m.hovered = Some(k);
@@ -730,9 +739,13 @@ impl ChatView {
             .w(RAIL_WIDTH)
             .flex()
             .flex_col()
-            .on_hover(
-                cx.listener(|this, over: &bool, window, cx| this.hover_rail(*over, window, cx)),
-            )
+            // A selection dragged across the rail goes on as if it weren't
+            // there: the rail neither widens nor previews.
+            .on_hover(cx.listener(|this, over: &bool, window, cx| {
+                if !*over || !this.selecting(cx) {
+                    this.hover_rail(*over, window, cx)
+                }
+            }))
             // A press on the rail doesn't start a selection.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .debug_selector(|| "minimap-rail".into())
@@ -1405,6 +1418,54 @@ mod tests {
             )
         });
         assert_eq!(top + gap, viewport + JUMP_MARGIN);
+    }
+
+    /// A selection dragged from the transcript across the rail of `n`
+    /// prompts goes on as if the rail weren't there: no tick previews, the
+    /// list stays shut, and the selection holds. After the drag the rail
+    /// works again.
+    fn drag_across_the_rail(n: u64, cx: &mut TestAppContext) {
+        use gpui::MouseButton;
+        cx.update(chasm_ui::selectable::init);
+        let (chat, cx) = mount(n, cx);
+        let start = away(cx);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        for k in [1, 2, 3] {
+            let at = tick(k, cx);
+            cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+            frames(cx);
+        }
+        cx.executor().advance_clock(Duration::from_millis(1000));
+        frames(cx);
+        chat.read_with(cx, |c, cx| {
+            assert!(c.selection.read(cx).dragging(), "the drag broke");
+            assert_eq!(c.minimap.hovered, None, "a tick took the drag");
+            assert!(!c.minimap.over_rail, "the rail took the drag");
+        });
+        assert!(!open(&chat, cx), "the list opened mid-drag");
+        let at = tick(3, cx);
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        frames(cx);
+        chat.read_with(cx, |c, cx| {
+            let selection = c.selection.read(cx);
+            assert!(!selection.dragging());
+            assert!(selection.range().is_some(), "the selection went");
+        });
+
+        hover(away(cx), cx);
+        hover(tick(2, cx), cx);
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.minimap.over_rail));
+    }
+
+    #[gpui::test]
+    fn a_selection_dragged_across_the_ticks_passes_through_them(cx: &mut TestAppContext) {
+        drag_across_the_rail(6, cx);
+    }
+
+    #[gpui::test]
+    fn a_selection_dragged_across_a_long_rail_leaves_its_list_shut(cx: &mut TestAppContext) {
+        drag_across_the_rail(MAX_TICKS as u64 + 5, cx);
     }
 
     #[gpui::test]
