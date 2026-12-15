@@ -36,7 +36,7 @@ use gpui::{
     actions, div, font, prelude::*, px,
 };
 
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
@@ -1654,13 +1654,17 @@ impl Chooser {
             _ => false,
         };
         let mark = match (&row.glyph, tab) {
-            (Some((glyph, color)), _) => icon(*glyph, style::icon::I13).text_color(*color),
-            (None, true) => icon(Icon::Terminal, style::icon::I13).text_color(style::muted()),
-            (None, false) => icon(Icon::Branch, style::icon::I13).text_color(if selected {
-                style::muted()
-            } else {
-                style::faint()
-            }),
+            (Some((glyph, color)), _) => status_icon(*glyph, style::icon::I13, *color),
+            (None, true) => status_icon(Icon::Terminal, style::icon::I13, style::muted()),
+            (None, false) => status_icon(
+                Icon::Branch,
+                style::icon::I13,
+                if selected {
+                    style::muted()
+                } else {
+                    style::faint()
+                },
+            ),
         };
         let count = match (tab, row.tabs) {
             (true, _) if row.panes > 1 => Some(format!("{} panes", row.panes)),
