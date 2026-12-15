@@ -22,7 +22,6 @@ block2 = "0.6.2"
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = [
     "std",
-    "NSAppearance",
     "NSApplication",
     "NSDockTile",
     "NSResponder",
@@ -34,10 +33,12 @@ objc2-foundation = { workspace = true, features = [
     "block2",
     "NSArray",
     "NSBundle",
+    "NSDistributedNotificationCenter",
     "NSError",
     "NSNotification",
     "NSOperation",
     "NSString",
+    "NSUserDefaults",
 ] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
     "std",

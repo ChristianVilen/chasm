@@ -131,15 +131,16 @@ fn square(id: &'static str) -> Stateful<Div> {
 /// (`.cur`), as [`crate::selectable::TextSelection::set_found_colors`]
 /// takes them.
 pub fn found_colors() -> (Hsla, Hsla) {
+    let highlights = color::current().highlights;
     (
-        color::alpha(color::wait(), 0.3).into(),
-        color::alpha(color::wait(), 0.75).into(),
+        highlights.find_bar_found.into(),
+        highlights.find_bar_current.into(),
     )
 }
 
 /// The query field's text.
 pub fn query_style() -> EditorStyle {
-    let palette = crate::theme::Palette::dark();
+    let palette = crate::theme::Palette::current();
     EditorStyle {
         text: color::text().into(),
         caret: color::accent().into(),

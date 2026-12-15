@@ -31,229 +31,247 @@ pub fn design_px(length: Rems) -> Pixels {
     length.to_pixels(REM)
 }
 
-/// Colours. The prototype's `:root` variables first, then the neutrals and
-/// overlays its class rules repeat.
+/// Colours backed by the active [`crate::scheme::ColorScheme`] on the UI
+/// thread. All reads are lock-free, allocation-free thread-local lookups.
 pub mod color {
+    use std::cell::Cell;
+
+    use chasm_config::ThemeId;
     use gpui::Rgba;
 
-    const fn rgb(hex: u32) -> Rgba {
-        rgba((hex << 8) | 0xff)
+    use crate::scheme::{self, ColorScheme};
+
+    pub use crate::scheme::{alpha, mix};
+
+    thread_local! {
+        static ACTIVE: Cell<&'static ColorScheme> = const { Cell::new(&scheme::DEFAULT) };
+        static PUBLISHED: Cell<&'static ColorScheme> = const { Cell::new(&scheme::DEFAULT) };
+        static OVERRIDE_DEPTH: Cell<usize> = const { Cell::new(0) };
     }
 
-    const fn rgba(hex: u32) -> Rgba {
-        Rgba {
-            r: ((hex >> 24) & 0xff) as f32 / 255.,
-            g: ((hex >> 16) & 0xff) as f32 / 255.,
-            b: ((hex >> 8) & 0xff) as f32 / 255.,
-            a: (hex & 0xff) as f32 / 255.,
+    /// The [`ColorScheme`] currently active on this thread.
+    #[inline]
+    pub fn current() -> &'static ColorScheme {
+        ACTIVE.get()
+    }
+
+    pub(crate) fn set_current(scheme: &'static ColorScheme) {
+        PUBLISHED.set(scheme);
+        if OVERRIDE_DEPTH.get() == 0 {
+            ACTIVE.set(scheme);
         }
     }
 
-    /// `color` at `alpha` (0 to 1).
-    pub const fn alpha(color: Rgba, alpha: f32) -> Rgba {
-        Rgba { a: alpha, ..color }
-    }
+    /// Runs `f` with `id`'s colour scheme active on the current thread,
+    /// restoring the previous scheme (or any theme published while inside `f`
+    /// once the outermost scope exits) even if `f` unwinds.
+    ///
+    /// Intended for tests and isolated rendering; application theme changes
+    /// go through [`crate::theme::set_theme_config`].
+    pub fn with_scheme<R>(id: ThemeId, f: impl FnOnce() -> R) -> R {
+        struct Restore(&'static ColorScheme);
 
-    /// `a` mixed into `b` at `weight` (0 to 1), as CSS's
-    /// `color-mix(in srgb, a weight, b)`: the channels are weighted by
-    /// their alpha, so a transparent side adds no colour.
-    pub const fn mix(a: Rgba, weight: f32, b: Rgba) -> Rgba {
-        let wa = a.a * weight;
-        let wb = b.a * (1. - weight);
-        let alpha = wa + wb;
-        if alpha == 0. {
-            return Rgba {
-                r: 0.,
-                g: 0.,
-                b: 0.,
-                a: 0.,
-            };
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let remaining = OVERRIDE_DEPTH.get().saturating_sub(1);
+                OVERRIDE_DEPTH.set(remaining);
+                if remaining == 0 {
+                    ACTIVE.set(PUBLISHED.get());
+                } else {
+                    ACTIVE.set(self.0);
+                }
+            }
         }
-        Rgba {
-            r: (a.r * wa + b.r * wb) / alpha,
-            g: (a.g * wa + b.g * wb) / alpha,
-            b: (a.b * wa + b.b * wb) / alpha,
-            a: alpha,
-        }
+
+        OVERRIDE_DEPTH.set(OVERRIDE_DEPTH.get() + 1);
+        let _restore = Restore(ACTIVE.replace(scheme::get(id)));
+        f()
     }
 
-    /// The window and chat background (`--bg`).
-    pub const fn bg() -> Rgba {
-        rgb(0x131417)
-    }
-    /// The sidebar and raised panels (`--panel`).
-    pub const fn panel() -> Rgba {
-        rgb(0x191a1e)
-    }
-    /// A picker's footer and header bands, between `bg` and `panel`
-    /// (`color-mix(in srgb, var(--bg) 45%, var(--panel))`).
-    pub const fn panel_low() -> Rgba {
-        rgb(0x16171b)
-    }
-    /// Menus, popovers and cards (`--panel2`).
-    pub const fn panel2() -> Rgba {
-        rgb(0x202227)
-    }
-    pub const fn hover() -> Rgba {
-        rgb(0x25272d)
-    }
-    /// A selected row (`--sel`).
-    pub const fn sel() -> Rgba {
-        rgb(0x2b2e36)
-    }
-    /// Hairlines between regions (`--border`).
-    pub const fn border() -> Rgba {
-        rgb(0x2b2d33)
-    }
-    /// The edge of a floating surface or a bordered control (`--edge`).
-    pub const fn edge() -> Rgba {
-        rgb(0x3a3d46)
-    }
-    /// A bordered button's edge under the pointer.
-    pub const fn edge_hover() -> Rgba {
-        rgb(0x484c57)
-    }
-    /// The glow around a focused field or control (`--ring`).
-    pub const fn ring() -> Rgba {
-        alpha(accent(), 0.22)
-    }
-    /// Quiet stripes, such as a turn's left rule (`--stripe`).
-    pub const fn stripe() -> Rgba {
-        rgb(0x3a3d45)
-    }
-    pub const fn text() -> Rgba {
-        rgb(0xd9dbe0)
-    }
-    /// Secondary text, such as an agent's reply (`--text2`).
-    pub const fn text2() -> Rgba {
-        rgb(0xb4b7bf)
-    }
-    /// Light backing for transparent diagrams.
-    pub const fn image_canvas() -> Rgba {
-        rgb(0xffffff)
-    }
-    /// Emphasised text, brighter than `text` (`--strong`).
-    pub const fn strong() -> Rgba {
-        rgb(0xeceef2)
-    }
-    /// Text inside a well, such as a tool's output (`--soft`).
-    pub const fn soft() -> Rgba {
-        rgb(0xb6bac3)
-    }
-    pub const fn muted() -> Rgba {
-        rgb(0x8d919b)
-    }
-    /// The quietest text: placeholders, row numbers, separators. About
-    /// 4.3:1 on `bg`, a step below `muted`.
-    pub const fn faint() -> Rgba {
-        rgb(0x767a84)
-    }
-    /// Running, passing, added.
-    pub const fn run() -> Rgba {
-        rgb(0x6fcf97)
-    }
-    /// Waiting on the user.
-    pub const fn wait() -> Rgba {
-        rgb(0xf2b155)
-    }
-    /// Failed, removed.
-    pub const fn fail() -> Rgba {
-        rgb(0xef6b73)
-    }
-    /// A process running away with CPU or memory: kept apart from the
-    /// amber of what waits on the user.
-    pub const fn hot() -> Rgba {
-        rgb(0xff8a5c)
-    }
-    /// A merged pull request.
-    pub const fn merged() -> Rgba {
-        rgb(0xb48ef0)
-    }
-    /// A draft pull request.
-    pub const fn draft() -> Rgba {
-        muted()
-    }
-    /// Finished work.
-    pub const fn done() -> Rgba {
-        rgb(0xb5d86b)
-    }
-    pub const fn accent() -> Rgba {
-        rgb(0x7aa2f7)
-    }
-    /// Text on an accent fill, such as a primary button's.
-    pub const fn on_accent() -> Rgba {
-        rgb(0x0e1014)
-    }
-    /// What waits on the user's answer to a question (`--ask`).
-    pub const fn ask() -> Rgba {
-        rgb(0xa3adff)
-    }
-    /// Behind tool output, code inside a card, and terminals (`--well`).
-    pub const fn well() -> Rgba {
-        rgb(0x0f1013)
-    }
-    /// Claude's mark.
-    pub const fn claude() -> Rgba {
-        rgb(0xd97757)
-    }
-    /// The text of an added line in a diff.
-    pub const fn diff_added() -> Rgba {
-        rgb(0xa8e0bf)
-    }
-    /// The text of a removed line in a diff.
-    pub const fn diff_removed() -> Rgba {
-        rgb(0xf0a3a8)
-    }
-    /// A light wash behind key caps and meters on a dark surface.
-    pub const fn wash() -> Rgba {
-        rgba(0xffffff12)
-    }
-    /// A dark wash behind a key cap on an accent fill.
-    pub const fn wash_dark() -> Rgba {
-        rgba(0x00000021)
-    }
-    /// Dims the window behind a popup.
-    pub const fn popup_scrim() -> Rgba {
-        rgba(0x00000052)
-    }
-    /// Dims the window behind a modal sheet or picker.
-    pub const fn modal_scrim() -> Rgba {
-        rgba(0x05060894)
-    }
-    /// Dims the window behind an image shown at full size, enough that the
-    /// image's own detail is all that reads.
-    pub const fn lightbox_scrim() -> Rgba {
-        rgba(0x050608d9)
-    }
-    /// The dark ring and drop shadow around a floating surface.
-    pub const fn shadow() -> Rgba {
-        rgba(0x00000080)
-    }
-    /// The soft shadow along a scrolled viewport's edge, where more
-    /// content lies past it; it fades out away from the edge.
-    pub const fn scroll_edge() -> Rgba {
-        rgba(0x00000066)
+    macro_rules! color_tokens {
+        ($($(#[$attr:meta])* $name:ident),* $(,)?) => {
+            $(
+                $(#[$attr])*
+                #[inline]
+                pub fn $name() -> Rgba {
+                    current().$name
+                }
+            )*
+        };
     }
 
-    /// Highlighted code (the prototype's `.tk-*` classes).
-    pub mod syntax {
-        use super::rgb;
+    color_tokens! {
+        /// The window and chat background (`--bg`).
+        bg,
+        /// The sidebar and raised panels (`--panel`).
+        panel,
+        /// A picker's footer and header bands, between `bg` and `panel`.
+        panel_low,
+        /// Menus, popovers and cards (`--panel2`).
+        panel2,
+        hover,
+        /// A selected row (`--sel`).
+        sel,
+        /// Hairlines between regions (`--border`).
+        border,
+        /// The edge of a floating surface or a bordered control (`--edge`).
+        edge,
+        /// A bordered button's edge under the pointer.
+        edge_hover,
+        /// The glow around a focused field or control (`--ring`).
+        ring,
+        /// Quiet stripes, such as a turn's left rule (`--stripe`).
+        stripe,
+        text,
+        /// Secondary text, such as an agent's reply (`--text2`).
+        text2,
+        /// Light backing for transparent diagrams.
+        image_canvas,
+        /// Emphasised text, brighter than `text` (`--strong`).
+        strong,
+        /// Text inside a well, such as a tool's output (`--soft`).
+        soft,
+        muted,
+        /// The quietest text: placeholders, row numbers, separators.
+        faint,
+        /// Running, passing, added.
+        run,
+        /// Waiting on the user.
+        wait,
+        /// Failed, removed.
+        fail,
+        /// A process running away with CPU or memory: kept apart from the
+        /// amber of what waits on the user.
+        hot,
+        /// A merged pull request.
+        merged,
+        /// A draft pull request.
+        draft,
+        /// Finished work.
+        done,
+        accent,
+        /// Text on an accent fill, such as a primary button's.
+        on_accent,
+        /// What waits on the user's answer to a question (`--ask`).
+        ask,
+        /// Behind tool output, code inside a card, and terminals (`--well`).
+        well,
+        /// Claude's mark.
+        claude,
+        /// The text of an added line in a diff.
+        diff_added,
+        /// The text of a removed line in a diff.
+        diff_removed,
+        /// A subtle wash behind key caps and meters on a surface.
+        wash,
+        /// A dark wash behind a key cap on an accent fill.
+        wash_dark,
+        /// Dims the window behind a popup.
+        popup_scrim,
+        /// Dims the window behind a modal sheet or picker.
+        modal_scrim,
+        /// Dims the window behind an image shown at full size, enough that the
+        /// image's own detail is all that reads.
+        lightbox_scrim,
+        /// The ring and drop shadow around a floating surface.
+        shadow,
+        /// The soft shadow along a scrolled viewport's edge, where more
+        /// content lies past it; it fades out away from the edge.
+        scroll_edge,
+        /// Base opaque colour combined with caller alpha when dimming a page
+        /// during browser annotation.
+        annotate_veil,
+    }
+
+    /// Ring and drop-shadow colours for elevated surfaces.
+    pub mod shadows {
         use gpui::Rgba;
 
-        pub const fn keyword() -> Rgba {
-            rgb(0xc3a1f2)
+        #[inline]
+        pub fn modal_ring() -> Rgba {
+            super::current().modal_ring
         }
-        pub const fn string() -> Rgba {
-            rgb(0xa8d48e)
+        #[inline]
+        pub fn modal_shadow() -> Rgba {
+            super::current().modal_shadow
         }
-        pub const fn number() -> Rgba {
-            rgb(0xf0a774)
+        #[inline]
+        pub fn popup_ring() -> Rgba {
+            super::current().popup_ring
         }
-        pub const fn ty() -> Rgba {
-            rgb(0x7fcdd8)
+        #[inline]
+        pub fn popup_shadow() -> Rgba {
+            super::current().popup_shadow
         }
-        pub const fn function() -> Rgba {
-            rgb(0x8fb1f9)
+        #[inline]
+        pub fn float_shadow() -> Rgba {
+            super::current().float_shadow
+        }
+        #[inline]
+        pub fn quote_shadow() -> Rgba {
+            super::current().quote_shadow
+        }
+    }
+
+    /// Highlighted code tokens.
+    pub mod syntax {
+        use gpui::Rgba;
+
+        macro_rules! syntax_tokens {
+            ($($name:ident),* $(,)?) => {
+                $(
+                    #[inline]
+                    pub fn $name() -> Rgba {
+                        super::current().syntax.$name
+                    }
+                )*
+            };
+        }
+
+        syntax_tokens! {
+            keyword,
+            string,
+            number,
+            ty,
+            function,
+            comment,
+            variable,
+            tag,
+            heading,
+            list_marker,
+            inserted,
+            deleted,
+            changed,
+            diff_range,
+            invalid,
+        }
+    }
+
+    /// Markdown task checkbox and alert accent colours.
+    pub mod markup {
+        use gpui::Rgba;
+
+        macro_rules! markup_tokens {
+            ($($name:ident),* $(,)?) => {
+                $(
+                    #[inline]
+                    pub fn $name() -> Rgba {
+                        super::current().markup.$name
+                    }
+                )*
+            };
+        }
+
+        markup_tokens! {
+            checkbox_checked,
+            checkbox_check,
+            checkbox_unchecked_bg,
+            checkbox_unchecked_border,
+            alert_note,
+            alert_tip,
+            alert_important,
+            alert_warning,
+            alert_caution,
         }
     }
 }

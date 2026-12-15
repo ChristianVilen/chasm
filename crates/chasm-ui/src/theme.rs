@@ -1,23 +1,39 @@
-//! The app's dark theme for shared widgets, and the system state around it:
-//! the light or dark appearance (for content that follows it, such as the
-//! markdown demo), Reduce Motion, and the text zoom.
+//! The app's active theme, colour scheme resolution, and system state:
+//! OS light/dark appearance, Reduce Motion, text zoom, and terminal font.
 //!
 //! [`Theme`] is a gpui global read at render time, so any window can use it
-//! with [`get`] or [`palette`]. Appearance changes call [`sync_window`], which
-//! refreshes every window; editors made with [`editor`] restyle themselves.
-//! The same goes for the text zoom set with [`set_zoom`].
+//! with [`get`], [`palette`], or [`scheme`]. Colour scheme transitions publish
+//! the resolved [`ColorScheme`] into [`crate::tokens::color`] and increment
+//! [`Theme::color_revision`], letting cached views invalidate only when colours
+//! actually change.
 
 use std::rc::Rc;
 
 use crate::menu::{MenuItem, menu_panel};
+use crate::scheme::{self, ColorScheme};
 use crate::system;
 use editor::{ContextMenuItem, Editor, EditorStyle};
+use chasm_config::{ThemeId, ThemeSetting};
 use gpui::{AnyElement, App, Context, Global, Hsla, IntoElement, Window};
 
 pub struct Theme {
-    /// Whether the system appearance is dark. The palette is dark either
-    /// way.
+    /// Whether the OS appearance is dark.
+    pub system_dark: bool,
+    /// Legacy alias for [`Self::system_dark`].
     pub dark: bool,
+    /// Configured theme mode (`default`, `system`, or a fixed built-in theme).
+    pub setting: ThemeSetting,
+    /// Theme chosen when [`Self::setting`] is [`ThemeSetting::System`] and the
+    /// OS is in light mode.
+    pub light_theme: ThemeId,
+    /// Theme chosen when [`Self::setting`] is [`ThemeSetting::System`] and the
+    /// OS is in dark mode.
+    pub dark_theme: ThemeId,
+    /// The active built-in theme resolved from `setting`, `system_dark`,
+    /// `light_theme`, and `dark_theme`.
+    pub resolved: ThemeId,
+    /// Monotonically incremented only when [`Self::resolved`] changes.
+    pub color_revision: u64,
     pub palette: Palette,
     /// The size of the UI's text relative to the design's: windows set
     /// their rem from it ([`rem`]), and editors made or styled here, and
@@ -31,18 +47,57 @@ pub struct Theme {
     /// family is also content's mono family
     /// ([`crate::tokens::font::code_mono`]).
     pub terminal_font: chasm_config::TerminalFont,
-    /// Keeps the accessibility display options observer registered.
+    /// Keeps the accessibility and appearance observers registered.
     _observer: system::AppearanceObserver,
 }
 
 impl Global for Theme {}
 
+impl Drop for Theme {
+    fn drop(&mut self) {
+        crate::tokens::color::set_current(&scheme::DEFAULT);
+    }
+}
+
 pub fn get(cx: &App) -> &Theme {
     cx.global::<Theme>()
 }
 
+/// Whether the OS appearance is dark; `false` before [`init`].
+pub fn system_dark(cx: &App) -> bool {
+    cx.try_global::<Theme>().is_some_and(|t| t.system_dark)
+}
+
 pub fn palette(cx: &App) -> &Palette {
     &get(cx).palette
+}
+
+/// The active resolved [`ThemeId`]; [`ThemeId::Default`] before [`init`].
+pub fn resolved(cx: &App) -> ThemeId {
+    cx.try_global::<Theme>()
+        .map_or(ThemeId::Default, |t| t.resolved)
+}
+
+/// The active [`ColorScheme`]; [`scheme::DEFAULT`] before [`init`].
+pub fn scheme(cx: &App) -> &'static ColorScheme {
+    scheme::get(resolved(cx))
+}
+
+/// Whether the active resolved theme is dark.
+pub fn is_dark(cx: &App) -> bool {
+    resolved(cx).is_dark()
+}
+
+/// Monotonic counter incremented only when the active colour scheme changes;
+/// 0 before [`init`].
+pub fn color_revision(cx: &App) -> u64 {
+    cx.try_global::<Theme>().map_or(0, |t| t.color_revision)
+}
+
+/// Whether the configured theme follows the OS light/dark appearance.
+pub fn follows_system(cx: &App) -> bool {
+    cx.try_global::<Theme>()
+        .is_some_and(|t| matches!(t.setting, ThemeSetting::System))
 }
 
 /// Whether motion is reduced: as the system asks, or while a demo holds
@@ -58,42 +113,124 @@ fn apply_reduce_motion(cx: &mut App) {
     crate::fade::set_reduced(reduced);
 }
 
-/// Reads the system appearance and accessibility settings and picks the
-/// mono font before opening windows, and starts following accessibility
-/// display option changes.
+/// Reads the system appearance and accessibility settings, resets the thread's
+/// active colour scheme, picks the mono font before opening windows, and starts
+/// following system appearance and accessibility changes.
 pub fn init(cx: &mut App) {
     apply_reduce_motion(cx);
     crate::tokens::font::init(cx);
     crate::tokens::font::set_code_mono(None);
     let observer = system::observe_appearance(cx);
+    let system_dark = system::system_dark(cx);
+    let setting = ThemeSetting::default();
+    let light_theme = chasm_config::Ui::DEFAULT_LIGHT_THEME;
+    let dark_theme = chasm_config::Ui::DEFAULT_DARK_THEME;
+    let resolved = setting.resolve(system_dark, light_theme, dark_theme);
+    let active = scheme::get(resolved);
     cx.set_global(Theme {
-        dark: system::system_dark(cx),
-        palette: Palette::dark(),
+        system_dark,
+        dark: system_dark,
+        setting,
+        light_theme,
+        dark_theme,
+        resolved,
+        color_revision: 0,
+        palette: Palette::from_scheme(active),
         zoom: 1.,
         terminal_offset: 0.,
         terminal_font: chasm_config::TerminalFont::default(),
         _observer: observer,
     });
+    // Set after `set_global` so replacing an existing `Theme` global cannot
+    // reset TLS back to `DEFAULT` during its `Drop`.
+    crate::tokens::color::set_current(active);
+}
+
+/// Installs the user's theme configuration and updates the active colour
+/// scheme if resolution changes; no-op before [`init`].
+pub fn set_theme_config(theme: ThemeSetting, light: ThemeId, dark: ThemeId, cx: &mut App) {
+    if !cx.has_global::<Theme>() {
+        return;
+    }
+    let system_dark = get(cx).system_dark;
+    apply_resolved(theme, light, dark, system_dark, cx);
 }
 
 /// Re-reads the system appearance and accessibility display options,
 /// refreshing windows if they changed.
-#[cfg(target_os = "macos")]
 pub fn sync(cx: &mut App) {
-    update(system::system_dark(cx), cx);
+    update_system_dark(system::system_dark(cx), cx);
 }
 
 pub fn sync_window(window: &gpui::Window, cx: &mut App) {
-    update(system::window_dark(window, cx), cx);
+    update_system_dark(system::window_dark(window, cx), cx);
 }
 
-fn update(dark: bool, cx: &mut App) {
+fn update_system_dark(system_dark: bool, cx: &mut App) {
     apply_reduce_motion(cx);
-    if get(cx).dark == dark {
+    if !cx.has_global::<Theme>() {
         return;
     }
-    cx.global_mut::<Theme>().dark = dark;
-    cx.refresh_windows();
+    let old = get(cx);
+    apply_resolved(
+        old.setting,
+        old.light_theme,
+        old.dark_theme,
+        system_dark,
+        cx,
+    );
+}
+
+fn apply_resolved(
+    setting: ThemeSetting,
+    light_theme: ThemeId,
+    dark_theme: ThemeId,
+    system_dark: bool,
+    cx: &mut App,
+) {
+    let old = get(cx);
+    if old.setting == setting
+        && old.light_theme == light_theme
+        && old.dark_theme == dark_theme
+        && old.system_dark == system_dark
+    {
+        return;
+    }
+
+    let next_resolved = setting.resolve(system_dark, light_theme, dark_theme);
+    let colors_changed = old.resolved != next_resolved;
+    let appearance_changed = old.system_dark != system_dark;
+    let next_colors = colors_changed.then(|| {
+        let next_scheme = scheme::get(next_resolved);
+        let next_palette = Palette::from_scheme(next_scheme);
+        let next_revision = old
+            .color_revision
+            .checked_add(1)
+            .expect("theme color revision overflow");
+        (next_scheme, next_palette, next_revision)
+    });
+
+    if let Some((next_scheme, _, _)) = next_colors {
+        crate::tokens::color::set_current(next_scheme);
+    }
+
+    {
+        let theme = cx.global_mut::<Theme>();
+        theme.setting = setting;
+        theme.light_theme = light_theme;
+        theme.dark_theme = dark_theme;
+        theme.system_dark = system_dark;
+        theme.dark = system_dark;
+        if let Some((_, next_palette, next_revision)) = next_colors {
+            theme.resolved = next_resolved;
+            theme.palette = next_palette;
+            theme.color_revision = next_revision;
+        }
+    }
+
+    if colors_changed || appearance_changed {
+        cx.refresh_windows();
+    }
 }
 
 /// Sets the text zoom and redraws every window at it; nothing before
@@ -172,9 +309,14 @@ pub fn editor(
     cx: &mut Context<Editor>,
 ) -> Editor {
     let mut editor = Editor::new(text, cx);
-    editor.set_style(zoom_editor(style(cx), zoom(cx)), cx);
+    let mut last = (color_revision(cx), zoom(cx));
+    editor.set_style(zoom_editor(style(cx), last.1), cx);
     cx.observe_global::<Theme>(move |editor: &mut Editor, cx| {
-        editor.set_style(zoom_editor(style(cx), zoom(cx)), cx);
+        let next = (color_revision(cx), zoom(cx));
+        if next != last {
+            last = next;
+            editor.set_style(zoom_editor(style(cx), next.1), cx);
+        }
     })
     .detach();
     editor.set_context_menu(Rc::new(context_menu));
@@ -224,18 +366,27 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// The app's one theme, dark.
-    pub fn dark() -> Self {
-        use crate::tokens::color::*;
+    /// Builds a shared widget palette directly from `scheme`.
+    pub fn from_scheme(scheme: &ColorScheme) -> Self {
         Self {
-            faint: faint().into(),
-            accent: accent().into(),
-            editor_text: text().into(),
-            selection: alpha(accent(), 0.35).into(),
-            inactive_selection: sel().into(),
-            found: alpha(wait(), 0.25).into(),
-            found_current: alpha(wait(), 0.6).into(),
+            faint: scheme.faint.into(),
+            accent: scheme.accent.into(),
+            editor_text: scheme.text.into(),
+            selection: scheme.highlights.selection.into(),
+            inactive_selection: scheme.highlights.inactive_selection.into(),
+            found: scheme.highlights.found.into(),
+            found_current: scheme.highlights.found_current.into(),
         }
+    }
+
+    /// The palette of the colour scheme currently active on this thread.
+    pub fn current() -> Self {
+        Self::from_scheme(crate::tokens::color::current())
+    }
+
+    /// The built-in default dark palette.
+    pub fn dark() -> Self {
+        Self::from_scheme(&scheme::DEFAULT)
     }
 
     /// The draft editor's style: [`EditorStyle::default`]'s metrics with
@@ -325,5 +476,239 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("menu-panel").is_none(), "the menu stayed");
         assert!(focused(cx), "focus didn't come back");
+    }
+
+    #[gpui::test]
+    fn theme_config_updates_resolved_palette_tokens_and_revision(cx: &mut gpui::TestAppContext) {
+        // Leave a stale TLS scheme before init to prove init resets it.
+        crate::tokens::color::set_current(scheme::get(ThemeId::CatppuccinMocha));
+        cx.update(init);
+
+        cx.update(|cx| {
+            assert_eq!(resolved(cx), ThemeId::Default);
+            assert!(is_dark(cx));
+            assert!(!follows_system(cx));
+            assert_eq!(color_revision(cx), 0);
+            assert_eq!(crate::tokens::color::bg(), scheme::DEFAULT.bg);
+            assert_eq!(palette(cx).editor_text, Hsla::from(scheme::DEFAULT.text));
+
+            // Fixed theme transition bumps revision, TLS, and palette.
+            set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+            assert_eq!(resolved(cx), ThemeId::CatppuccinLatte);
+            assert!(!is_dark(cx));
+            assert_eq!(color_revision(cx), 1);
+            assert_eq!(crate::tokens::color::bg(), scheme::LATTE.bg);
+            assert_eq!(palette(cx).editor_text, Hsla::from(scheme::LATTE.text));
+
+            // Repeating the exact same config is a no-op.
+            set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
+                ThemeId::CatppuccinLatte,
+                ThemeId::Default,
+                cx,
+            );
+            assert_eq!(color_revision(cx), 1);
+
+            // Zoom, terminal offset, and terminal font never bump color_revision.
+            set_zoom(1.25, cx);
+            set_terminal_offset(2., cx);
+            set_terminal_font(
+                chasm_config::TerminalFont {
+                    size: 15.,
+                    ..chasm_config::TerminalFont::default()
+                },
+                cx,
+            );
+            assert_eq!(color_revision(cx), 1);
+
+            // OS appearance changes under a fixed theme update system_dark/dark
+            // without changing resolved, TLS, or color_revision.
+            let before_sys = get(cx).system_dark;
+            update_system_dark(!before_sys, cx);
+            assert_eq!(get(cx).system_dark, !before_sys);
+            assert_eq!(get(cx).dark, !before_sys);
+            assert_eq!(resolved(cx), ThemeId::CatppuccinLatte);
+            assert_eq!(color_revision(cx), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn system_mode_tracks_os_appearance_and_restyles_editors(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+            editor::init(cx);
+            crate::menu::init(cx);
+            update_system_dark(false, cx);
+        });
+
+        let notifications = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let seen_colors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let editor_styles = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let notifications_c = notifications.clone();
+        let seen_colors_c = seen_colors.clone();
+        let editor_styles_c = editor_styles.clone();
+
+        let (field, cx) = cx.add_window_view(|_, cx| {
+            cx.observe_global::<Theme>(move |_, cx| {
+                notifications_c.set(notifications_c.get() + 1);
+                // TLS and Theme global must agree inside observer callbacks.
+                assert_eq!(crate::tokens::color::bg(), scheme(cx).bg);
+                seen_colors_c
+                    .borrow_mut()
+                    .push((resolved(cx), color_revision(cx)));
+            })
+            .detach();
+            Field(cx.new(|cx| {
+                super::editor(
+                    "hello",
+                    move |cx| {
+                        let style = palette(cx).editor_style();
+                        editor_styles_c.borrow_mut().push((
+                            style.text,
+                            style.caret,
+                            style.selection,
+                        ));
+                        style
+                    },
+                    cx,
+                )
+            }))
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            editor_styles.borrow().last().copied(),
+            Some((
+                Hsla::from(scheme::DEFAULT.text),
+                Hsla::from(scheme::DEFAULT.accent),
+                Hsla::from(scheme::DEFAULT.highlights.selection),
+            ))
+        );
+
+        // Enter System mode while system_dark == false -> resolves to Latte.
+        cx.update(|_, cx| {
+            set_theme_config(
+                ThemeSetting::System,
+                ThemeId::CatppuccinLatte,
+                ThemeId::CatppuccinMocha,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            assert!(follows_system(cx));
+            assert_eq!(resolved(cx), ThemeId::CatppuccinLatte);
+            assert_eq!(color_revision(cx), 1);
+            assert_eq!(crate::tokens::color::bg(), scheme::LATTE.bg);
+        });
+        assert_eq!(
+            editor_styles.borrow().last().copied(),
+            Some((
+                Hsla::from(scheme::LATTE.text),
+                Hsla::from(scheme::LATTE.accent),
+                Hsla::from(scheme::LATTE.highlights.selection),
+            ))
+        );
+
+        // Repeating the identical config must not notify observers or restyle.
+        let count_before = notifications.get();
+        let styles_before = editor_styles.borrow().len();
+        cx.update(|_, cx| {
+            set_theme_config(
+                ThemeSetting::System,
+                ThemeId::CatppuccinLatte,
+                ThemeId::CatppuccinMocha,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(notifications.get(), count_before);
+        assert_eq!(editor_styles.borrow().len(), styles_before);
+
+        // Unrelated Theme changes (terminal offset) must not restyle editors.
+        cx.update(|_, cx| set_terminal_offset(2., cx));
+        cx.run_until_parked();
+        assert_eq!(editor_styles.borrow().len(), styles_before);
+
+        // Flip OS appearance to dark -> resolves to Mocha, bumps revision, and restyles editor.
+        cx.update(|_, cx| update_system_dark(true, cx));
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            assert_eq!(resolved(cx), ThemeId::CatppuccinMocha);
+            assert!(is_dark(cx));
+            assert_eq!(color_revision(cx), 2);
+            assert_eq!(crate::tokens::color::bg(), scheme::MOCHA.bg);
+        });
+        assert_eq!(
+            editor_styles.borrow().last().copied(),
+            Some((
+                Hsla::from(scheme::MOCHA.text),
+                Hsla::from(scheme::MOCHA.accent),
+                Hsla::from(scheme::MOCHA.highlights.selection),
+            ))
+        );
+
+        // Switching to Fixed(Mocha) while already resolved to Mocha keeps revision and skips editor restyle.
+        let styles_before_fixed = editor_styles.borrow().len();
+        cx.update(|_, cx| {
+            set_theme_config(
+                ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
+                ThemeId::CatppuccinLatte,
+                ThemeId::CatppuccinMocha,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            assert!(!follows_system(cx));
+            assert_eq!(resolved(cx), ThemeId::CatppuccinMocha);
+            assert_eq!(color_revision(cx), 2);
+        });
+        assert_eq!(editor_styles.borrow().len(), styles_before_fixed);
+
+        // Editor preserved its text across theme transitions.
+        field.read_with(cx, |f, cx| {
+            assert_eq!(f.0.read(cx).text(), "hello");
+        });
+        assert!(
+            seen_colors
+                .borrow()
+                .contains(&(ThemeId::CatppuccinLatte, 1))
+        );
+        assert!(
+            seen_colors
+                .borrow()
+                .contains(&(ThemeId::CatppuccinMocha, 2))
+        );
+    }
+
+    #[gpui::test]
+    fn set_theme_config_inside_with_scheme_survives_scope_exit(cx: &mut gpui::TestAppContext) {
+        cx.update(init);
+
+        cx.update(|cx| {
+            crate::tokens::color::with_scheme(ThemeId::CatppuccinLatte, || {
+                assert_eq!(crate::tokens::color::current().id, ThemeId::CatppuccinLatte);
+                set_theme_config(
+                    ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
+                    ThemeId::CatppuccinLatte,
+                    ThemeId::Default,
+                    cx,
+                );
+                // While still inside the scoped override, the override wins.
+                assert_eq!(crate::tokens::color::current().id, ThemeId::CatppuccinLatte);
+            });
+            // Once the scoped override exits, the newly published scheme is active.
+            assert_eq!(resolved(cx), ThemeId::CatppuccinMocha);
+            assert_eq!(crate::tokens::color::current().id, ThemeId::CatppuccinMocha);
+            assert_eq!(crate::tokens::color::bg(), scheme::MOCHA.bg);
+        });
     }
 }

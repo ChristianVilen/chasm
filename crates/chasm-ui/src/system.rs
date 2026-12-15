@@ -1,34 +1,60 @@
 //! The system appearance and accessibility display options the theme
-//! follows: light or dark, Reduce Transparency and Reduce Motion.
+//! follows: light or dark, and Reduce Motion.
 
 use std::ptr::NonNull;
 
 use block2::RcBlock;
-use gpui::App;
+use gpui::{App, Task};
+use objc2::msg_send;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2::{MainThreadMarker, msg_send};
-use objc2_app_kit::{NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSWorkspace};
-use objc2_foundation::{NSArray, NSNotification, NSObjectProtocol, NSOperationQueue, NSString};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{
+    NSDistributedNotificationCenter, NSNotification, NSObjectProtocol, NSOperationQueue, NSString,
+    NSUserDefaults, ns_string,
+};
 
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {
     static NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification: &'static NSString;
 }
 
-pub type AppearanceObserver = Retained<ProtocolObject<dyn NSObjectProtocol>>;
+/// Holds OS notification registrations and the task that forwards them to
+/// [`crate::theme::sync`], unregistering both observers on drop.
+pub struct AppearanceObserver {
+    workspace: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    distributed: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    _task: Task<()>,
+}
 
-/// Calls [`crate::theme::sync`] whenever the accessibility display options
-/// change, for as long as the returned observer is kept.
+impl Drop for AppearanceObserver {
+    fn drop(&mut self) {
+        let workspace: &AnyObject = (*self.workspace).as_ref();
+        let distributed: &AnyObject = (*self.distributed).as_ref();
+        // SAFETY: each token was returned by the matching notification center's
+        // `addObserverForName:object:queue:usingBlock:` and remains retained
+        // through the removal call.
+        unsafe {
+            NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .removeObserver(workspace);
+            NSDistributedNotificationCenter::defaultCenter().removeObserver(distributed);
+        }
+    }
+}
+
+/// Calls [`crate::theme::sync`] whenever the OS light/dark appearance or
+/// accessibility display options change, for as long as the returned observer
+/// is kept.
 pub fn observe_appearance(cx: &mut App) -> AppearanceObserver {
     let (tx, rx) = async_channel::bounded::<()>(1);
     let block = RcBlock::new(move |_: NonNull<NSNotification>| {
         tx.try_send(()).ok();
     });
-    // SAFETY: the notification name is an AppKit constant, the main queue
-    // runs the block on the thread that registered it, and the block only
-    // sends on a channel.
-    let observer = unsafe {
+    // SAFETY: notification names are valid AppKit/macOS constants, the main
+    // queue runs the block on the UI thread, and the block only sends on a
+    // bounded channel.
+    let workspace = unsafe {
         NSWorkspace::sharedWorkspace()
             .notificationCenter()
             .addObserverForName_object_queue_usingBlock(
@@ -38,32 +64,37 @@ pub fn observe_appearance(cx: &mut App) -> AppearanceObserver {
                 &block,
             )
     };
-    cx.spawn(async move |cx| {
+    let distributed = unsafe {
+        NSDistributedNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(ns_string!("AppleInterfaceThemeChangedNotification")),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &block,
+        )
+    };
+    let task = cx.spawn(async move |cx| {
         while rx.recv().await.is_ok() {
             cx.update(crate::theme::sync);
         }
-    })
-    .detach();
-    observer
+    });
+    AppearanceObserver {
+        workspace,
+        distributed,
+        _task: task,
+    }
 }
 
-/// Whether the app's effective appearance is dark. Matches against Aqua and
-/// Dark Aqua so the Increase Contrast variants count too; gpui's
-/// `WindowAppearance` reports those as light.
+/// Whether the OS appearance is dark. Reads `AppleInterfaceStyle` from
+/// `NSUserDefaults` rather than `NSApplication.effectiveAppearance`, so an
+/// application-level appearance override cannot mask OS light/dark changes.
 pub fn window_dark(_: &gpui::Window, cx: &App) -> bool {
     system_dark(cx)
 }
 
 pub fn system_dark(_cx: &App) -> bool {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return false;
-    };
-    // SAFETY: the names are AppKit constants.
-    let (aqua, dark_aqua) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
-    let best = NSApplication::sharedApplication(mtm)
-        .effectiveAppearance()
-        .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[aqua, dark_aqua]));
-    best.is_some_and(|name| &*name == dark_aqua)
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(ns_string!("AppleInterfaceStyle"))
+        .is_some_and(|style| style.isEqualToString(ns_string!("Dark")))
 }
 
 pub fn reduce_motion() -> bool {

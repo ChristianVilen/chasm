@@ -831,7 +831,7 @@ impl RenderOnce for SelectableText {
         .selectable(Some(Select {
             state: state.clone(),
             key: (0, 0),
-            color: crate::theme::Palette::dark().selection,
+            color: crate::theme::Palette::current().selection,
             registry: None,
         }));
         area(&state, cx).min_w_0().child(text)
