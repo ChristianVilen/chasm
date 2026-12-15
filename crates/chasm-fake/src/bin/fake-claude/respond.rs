@@ -116,6 +116,9 @@
 //! the settings' `modelSettings`, else `medium`; as claude does, it
 //! starts on the `model` of the settings in `CLAUDE_CONFIG_DIR`, else on
 //! Haiku;
+//! an `apply_flag_settings` one is answered after the milliseconds
+//! `settings-delay` in `FAKE_CLAUDE_DIR` names, if it does, as claude
+//! takes a while to;
 //! other control requests are acknowledged. A prompt during an open turn,
 //! a steer, is replayed into it.
 
@@ -362,6 +365,19 @@ pub fn start_model() -> String {
 pub fn resolve(alias: &str) -> String {
     let version = if alias == "fable" { "5-2" } else { "5-5" };
     format!("claude-{alias}-{version}")
+}
+
+/// Waits the milliseconds `settings-delay` in `FAKE_CLAUDE_DIR` names, if
+/// it does, before an `apply_flag_settings` is answered.
+fn settings_delay() {
+    let ms = std::env::var_os("FAKE_CLAUDE_DIR")
+        .and_then(|dir| {
+            std::fs::read_to_string(std::path::Path::new(&dir).join("settings-delay")).ok()
+        })
+        .and_then(|ms| ms.trim().parse().ok());
+    if let Some(ms) = ms {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
 }
 
 /// A `get_settings` answer for a process on `model` that
@@ -1181,6 +1197,7 @@ impl<W: Write> Agent<'_, W> {
             }
             Some("get_settings") => settings_answer(&self.model, self.effort.as_deref()),
             Some("apply_flag_settings") => {
+                settings_delay();
                 if let Some(fast) = request["settings"]["fastMode"].as_bool() {
                     self.fast = fast;
                 }

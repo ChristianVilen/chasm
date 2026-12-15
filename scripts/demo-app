@@ -31,7 +31,7 @@ Usage:
   scripts/demo-app paste --state DIR [--as-text] FILE
   scripts/demo-app drop --state DIR X Y FILE...
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
-  scripts/demo-app frames --state DIR OUTDIR N KEY...
+  scripts/demo-app frames --state DIR [--every MS] OUTDIR N KEY...
   scripts/demo-app back --state DIR
   scripts/demo-app down --state DIR [--dry-run]
   scripts/demo-app reap [--dry-run] [--leaving DIR]
@@ -131,6 +131,10 @@ A new worktree's branch, left unnamed, is named the same
 way from DIR/fake/name, after DIR/fake/name-hold is gone; without a name
 the worktree takes a temporary one, and its branch is named from the
 prompt's first words.
+
+A lab Claude agent answers a change of effort or speed after the
+milliseconds DIR/fake/settings-delay names, if it does, as claude takes
+a while to.
 
 History lists past sessions written into the fixture: Claude's, Pi's and
 Codex's, over six weeks in acme, beacon and a scratch directory outside
@@ -309,8 +313,11 @@ permission:
                lights and the window's shadow aren't drawn.
   frames       Press the KEYs, then draw the next N frames offscreen and
                save each to OUTDIR/NN.png, the first the keys changed in
-               00.png, to see how what they open appears. Local demos
-               only.
+               00.png, to see how what they open appears. The frames are
+               drawn back to back, so nothing from chasmd arrives between
+               them; with --every MS, MS milliseconds apart, which lets
+               its updates in, as a frame at 60 Hz does with 16. Local
+               demos only.
   back         Hide the window that front --visible showed.
 
 Without --state, closing the app (or Ctrl-C) does the same as `down` for
@@ -358,6 +365,7 @@ case "${1:-}" in
     ;;
 esac
 headless=false build=true control=false state="" size="" scale="" dry_run=false visible=false
+every=0
 as_text=false remote=false detach=false
 scenario=lab clock="" paused=false hold=false scenes="" leaving="" story=""
 args=()
@@ -374,7 +382,7 @@ while (($#)); do
     --remote) remote=true ;;
     # A routed up's own, on the worker (see detach_up).
     --detach) detach=true ;;
-    --size | --scale | --scenario | --clock | --scenes | --leaving | --story)
+    --size | --scale | --scenario | --clock | --scenes | --leaving | --story | --every)
       [[ $# -ge 2 ]] || {
         usage >&2
         exit 2
@@ -1203,10 +1211,11 @@ case "$command" in
       back) control back >/dev/null ;;
       frames)
         [[ ${args[1]} =~ ^[1-9][0-9]?$ ]] || die "frames: N from 1 to 99"
+        [[ $every =~ ^[0-9]{1,4}$ ]] || die "frames: --every MS from 0 to 9999"
         mkdir -p "${args[0]}"
         [[ "${args[0]}" != *[[:space:]]* ]] || die "${args[0]}: a path with spaces can't be sent"
         out="$(cd "${args[0]}" && pwd)"
-        control "capture-keys $out ${args[1]} ${args[*]:2}" >/dev/null
+        control "capture-keys $out ${args[1]} $every ${args[*]:2}" >/dev/null
         printf '%s\n' "$out"/[0-9][0-9].png
         ;;
       shot)

@@ -67,10 +67,12 @@
 //!   the window and saves the frame to PATH as a PNG at the backing scale,
 //!   shown or not, without the title bar's traffic lights or the shadow,
 //!   and answers `width=<pixels> height=<pixels>`.
-//! - `capture-keys DIR N KEY...`, in a build with the `demo-capture`
-//!   feature, presses the keys, draws the next N frames back to back and
-//!   saves each to DIR/NN.png as `capture` does, then releases the keys:
-//!   how what they open appears, from the first frame in 00.png.
+//! - `capture-keys DIR N MS KEY...`, in a build with the `demo-capture`
+//!   feature, presses the keys, draws the next N frames, back to back if
+//!   MS is 0, else MS milliseconds apart, letting what arrives meanwhile
+//!   in, and saves each to DIR/NN.png as `capture` does, then releases
+//!   the keys: how what they open appears, from the first frame in
+//!   00.png.
 //! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
 //!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
 //! - `update ARGS...` reads or drives the updater (`crate::updates::control`):
@@ -330,8 +332,9 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             bail!("capture-keys needs chasm-app built with --features demo-capture")
         }
         #[cfg(feature = "demo-capture")]
-        (Some("capture-keys"), [dir, count, keys @ ..]) if !keys.is_empty() => {
+        (Some("capture-keys"), [dir, count, every, keys @ ..]) if !keys.is_empty() => {
             let count: usize = count.parse().context("frame count")?;
+            let every = Duration::from_millis(every.parse().context("frame interval")?);
             let keys = parse_keys(keys)?;
             drawn(window, cx).await?;
             // No await between the presses and the frames, so no frame is
@@ -344,6 +347,9 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                 }
             })?;
             for i in 0..count {
+                if i > 0 && !every.is_zero() {
+                    cx.background_executor().timer(every).await;
+                }
                 capture(window, &format!("{dir}/{i:02}.png"), cx)?;
             }
             window.update(cx, |_, window, cx| {
