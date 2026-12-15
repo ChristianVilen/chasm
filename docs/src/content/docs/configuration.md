@@ -157,8 +157,8 @@ See [Harnesses and modes](/agents/#harnesses-and-modes), [Presets](/agents/#pres
 | `agents.direnv` | Boolean | `true` | Load `direnv export json` (3-second timeout) in the run's directory when `direnv` is on `PATH` for agents, `chasm terminal create --command`, popups, and personal scripts. Respects `direnv allow`; missing, blocked, failing, or slow direnv is skipped. Profile settings, harness variables, `CHASM_*`, and Chasm's `PATH` prefix always override direnv. |
 | `agents.default_harness` | `claude` \| `agy` \| `pi` \| `codex` | `claude` | Fallback harness for `chasm agent new` when `--harness`, `--agent`, and the calling session do not specify one. |
 | `titles.generate` | Boolean | `true` | Generate short session titles using `titles.harness` (in the session's profile, with no tools or session persistence, kept out of history). Runs at turn start for Codex and after the first turn for other harnesses. |
-| `titles.harness` | `claude` \| `codex` | `claude` | Agent that generates session titles and branch names for worktrees created from a prompt: `claude -p`, or a read-only `codex exec` that reads only your Codex login. |
-| `titles.model` | Model name (no whitespace, cannot start with `-`) | `haiku` for `claude`; Codex's default for `codex` | Model alias or full name passed to the `titles.harness` agent's `--model` for titles and branch names. |
+| `titles.harness` | `claude` \| `codex` \| `pi` | The first of `claude`, `codex` and `pi` installed | Agent that generates session titles and branch names for worktrees created from a prompt: `claude -p`, a read-only `codex exec` that reads only your Codex login, or `pi -p` with no tools, extensions or saved session. |
+| `titles.model` | Model name (no whitespace, cannot start with `-`) | `haiku` for `claude`; the agent's default for `codex` and `pi` | Model alias or full name passed to the `titles.harness` agent's `--model` for titles and branch names. |
 
 Pi (`pi`) has no permission modes, so there is no `agents.default_mode.pi` key.
 

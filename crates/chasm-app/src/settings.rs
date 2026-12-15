@@ -147,9 +147,15 @@ const AGENTS: &[Row] = &[
         SWITCH,
     ),
     row(
+        "titles.harness",
+        "Agent for titles",
+        "The agent that writes titles and names branches. Unset, the first of Claude Code, Codex and Pi installed.",
+        Control::Segments(&[("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi")]),
+    ),
+    row(
         "titles.model",
         "Model for titles",
-        "What claude --model is given to write a title.",
+        "What the agent for titles is given as --model. Unset, haiku for Claude Code and the agent's default model for Codex and Pi.",
         Control::Select(&[("haiku", "haiku"), ("sonnet", "sonnet"), ("opus", "opus")]),
     ),
 ];

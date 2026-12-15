@@ -1153,3 +1153,40 @@ fn an_unloaded_session_is_listed_with_the_name_pi_gave_it() {
     assert!(!claimed, "a title was generated");
     assert!(!live.fake.path().join("title.calls").exists());
 }
+
+/// With `titles.harness: pi`, the title comes from a one-shot `pi -p`
+/// after the first turn, with no session kept, no tools and no
+/// extensions, and the first prompt after `--`.
+#[test]
+fn pi_titles_a_session_with_a_one_shot_print() {
+    let mut live = Live::pi_with_vars(&scripts("simple-turn"), &[]);
+    live.kill9();
+    let bin = live.fake.path().join("title");
+    support::live::link_script(
+        &bin,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\necho 'Greet the user'\n",
+    );
+    live.os_vars
+        .push((chasm_daemon::titles::TITLE_BIN_ENV, bin.into_os_string()));
+    live.env.write_config("titles: { harness: pi }\n");
+    live.start();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    send(&mut app, session, "Say hello.");
+    app.wait("the generated title", |app| {
+        app.summary(index, session).and_then(|s| s.title).as_deref() == Some("Greet the user")
+    });
+    let calls = fs::read_to_string(live.fake.path().join("title.calls")).unwrap();
+    let args: Vec<&str> = calls.lines().take(4).collect();
+    assert_eq!(
+        args,
+        ["-p", "--no-session", "--no-tools", "--no-extensions"]
+    );
+    assert!(
+        calls.contains("--\n<message>\nSay hello.\n</message>"),
+        "{calls}"
+    );
+    assert!(!calls.contains("--model"), "{calls}");
+    assert!(calls.contains("Write a title for a coding agent session"));
+}

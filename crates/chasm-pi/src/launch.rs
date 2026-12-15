@@ -1,4 +1,4 @@
-//! How chasm starts `pi --mode rpc`.
+//! How chasm starts `pi --mode rpc`, and `pi -p` for a one-shot answer.
 
 /// Overrides the `pi` binary chasm runs, as `CHASM_CLAUDE_BIN` does
 /// Claude's.
@@ -40,6 +40,40 @@ pub fn args(resume: Option<Resume<'_>>, skills: &[String]) -> Vec<String> {
         args.push("--skill".to_owned());
         args.push(skill.clone());
     }
+    args
+}
+
+/// The arguments after the binary for a one-shot `pi -p` that answers
+/// `message` under `system_prompt` in plain text and exits: no session
+/// saved, no tools, extensions, MCP servers, skills, prompt templates,
+/// themes or context files, and no thinking where the model can skip it.
+/// Pi still reads its settings, logins and model catalog. `model`
+/// unset, Pi uses its own default model. The message comes after `--`,
+/// so it is never taken for a flag; it must not start with `@`, which
+/// Pi reads as a file to attach.
+pub fn print_args(model: Option<&str>, system_prompt: &str, message: &str) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--no-session",
+        "--no-tools",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-approve",
+        "--thinking",
+        "off",
+        "--system-prompt",
+        system_prompt,
+    ]
+    .map(str::to_owned)
+    .into();
+    if let Some(model) = model {
+        args.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    args.extend(["--".to_owned(), message.to_owned()]);
     args
 }
 
@@ -85,5 +119,21 @@ mod tests {
             ["--mode", "rpc", "--fork", "/s/1_S.jsonl"]
         );
         assert_eq!(args(None, &[]), ["--mode", "rpc"]);
+    }
+
+    #[test]
+    fn a_one_shot_print_keeps_nothing_and_ends_its_flags() {
+        let args = print_args(None, "be brief", "<m>hi</m>");
+        assert_eq!(args[..3], ["-p", "--no-session", "--no-tools"]);
+        assert!(!args.contains(&"--model".to_owned()));
+        assert_eq!(
+            args[args.len() - 4..],
+            ["--system-prompt", "be brief", "--", "<m>hi</m>"]
+        );
+        let args = print_args(Some("anthropic/claude-haiku-5-5"), "s", "m");
+        assert_eq!(
+            args[args.len() - 4..],
+            ["--model", "anthropic/claude-haiku-5-5", "--", "m"]
+        );
     }
 }

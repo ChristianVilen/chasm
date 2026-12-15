@@ -6,13 +6,15 @@
 //! is offered when next loaded. A single worker claims sessions in
 //! `chasm.sqlite` (`sessions.title_claimed`). It skips sessions already
 //! named by the user or a model, forks, handovers, imports and side chats.
-//! It then asks `titles.harness` once about the session's first prompt
+//! It then asks `titles.harness` ([`asker`]) once about the session's first prompt
 //! with the session profile's environment, in [`DIR`] under the channel's
 //! data directory, with no tools, hooks or MCP servers and no session
 //! kept, so the call leaves no transcript for History or search to find:
 //! `claude -p` loads Claude's user settings, as they hold the login of an
 //! account signed in through an `apiKeyHelper` or a gateway's `env`;
-//! `codex exec` reads only its login ([`chasm_codex::launch::exec_args`]).
+//! `codex exec` reads only its login ([`chasm_codex::launch::exec_args`]);
+//! `pi -p` reads its settings and logins but loads no extensions
+//! ([`chasm_pi::launch::print_args`]).
 //! The answer, cleaned
 //! up ([`clean`]), is stored as `generated_title` and the session
 //! republished. A call that fails or times out is logged as a warning and
@@ -39,7 +41,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::Shared;
 use crate::harness::HarnessDriver;
 
-/// The program run instead of `claude` or `codex` on `PATH`; empty, none
+/// The program run instead of `claude`, `codex` or `pi` on `PATH`; empty, none
 /// is run.
 pub const TITLE_BIN_ENV: &str = "CHASM_TITLE_BIN";
 
@@ -125,37 +127,42 @@ fn generate(shared: &Arc<Shared>, session: &str) -> Result<Option<String>, Strin
     }
     // The session's own account writes its title, if its profile can run
     // the harness.
-    let harness = config.titles.harness;
+    let titles = &config.titles;
     let Ok(profile) = crate::profile::of_session(&shared.db(), &config, session).inspect_err(|e| {
         eprintln!("chasmd: warning: session {session}: no profile to title it with: {e}")
     }) else {
         return Ok(None);
     };
-    if profile.unavailable(harness).is_some() {
+    if let Some(harness) = titles.harness
+        && profile.unavailable(harness).is_some()
+    {
         return Ok(None);
     }
     let Some(prompt) = claim(&shared.db(), session).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
-    let driver = crate::harness::driver(harness);
-    let env = crate::launch::agent_env(&profile, driver, None)?;
+    let asker = asker(
+        titles,
+        &profile,
+        |_| bin.clone(),
+        |h| crate::launch::agent_env(&profile, crate::harness::driver(h), None),
+    )?;
     let message = format!("<message>\n{}\n</message>", excerpt(&prompt));
-    let model = config.titles.model();
-    let (name, args) = match harness {
-        Harness::Codex => (
-            "codex",
-            chasm_codex::launch::exec_args(model, &format!("{INSTRUCTIONS}\n\n{message}")),
-        ),
+    let model = titles.model(asker.harness);
+    let args = match asker.harness {
+        Harness::Codex => {
+            chasm_codex::launch::exec_args(model, &format!("{INSTRUCTIONS}\n\n{message}"))
+        }
+        Harness::Pi => chasm_pi::launch::print_args(model, INSTRUCTIONS, &message),
         _ => {
             let mut args = argv(model.unwrap_or(chasm_config::Titles::CLAUDE_MODEL));
             args.push(message);
-            ("claude", args)
+            args
         }
     };
-    let program = crate::harness::find_bin(name, bin.as_deref(), &env)?;
     let dir = shared.paths.data_dir.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let out = call(&program, &args, &env, &dir)?;
+    let out = call(&asker.program, &args, &asker.env, &dir)?;
     let Some(title) = clean(&out) else {
         let shown: String = out.trim().chars().take(MAX_TITLE).collect();
         return Err(format!("unusable answer {shown:?}"));
@@ -172,6 +179,46 @@ fn generate(shared: &Arc<Shared>, session: &str) -> Result<Option<String>, Strin
     }
     shared.engine().control_changed(session);
     Ok(Some(title))
+}
+
+/// The agent a title or a branch name is asked of, ready to run.
+pub(crate) struct Asker {
+    pub harness: Harness,
+    pub program: String,
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+/// The agent `titles.harness` names, else the first of
+/// [`chasm_config::Titles::HARNESSES`] that `profile` can run and that is
+/// installed: its program is `bin(harness)` if set, else the first on the
+/// `PATH` of its environment, `env(harness)`. The error gives each agent's
+/// reason.
+pub(crate) fn asker(
+    titles: &chasm_config::Titles,
+    profile: &crate::profile::Profile,
+    bin: impl Fn(Harness) -> Option<std::ffi::OsString>,
+    env: impl Fn(Harness) -> Result<std::collections::BTreeMap<String, String>, String>,
+) -> Result<Asker, String> {
+    let mut reasons = Vec::new();
+    for harness in titles.candidates() {
+        let found = match profile.unavailable(harness) {
+            Some(reason) => Err(reason),
+            None => env(harness).and_then(|env| {
+                let program =
+                    crate::harness::find_bin(harness.as_str(), bin(harness).as_deref(), &env)?;
+                Ok(Asker {
+                    harness,
+                    program,
+                    env,
+                })
+            }),
+        };
+        match found {
+            Ok(asker) => return Ok(asker),
+            Err(reason) => reasons.push(reason),
+        }
+    }
+    Err(reasons.join("; "))
 }
 
 /// Claims `session` for a generation, unless it isn't to have one: the

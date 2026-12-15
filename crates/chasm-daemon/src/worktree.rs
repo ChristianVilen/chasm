@@ -2574,55 +2574,60 @@ fn namer(shared: &Shared, op: &Op) -> Option<Namer> {
         .ok()
 }
 
-/// Asks the harness of `titles` (`claude` or `codex`), or what
+/// Asks the agent of `titles` ([`crate::titles::asker`]), or what
 /// [`NAMING_BIN_ENV`] names, for a branch name for `prompt`, in the empty
 /// directory `dir`, with the account of the project's `profile`: a prompt
-/// stays with the account its project is in.
+/// stays with the account its project is in. An error names the model or
+/// agent asked.
 fn ask_name(
     profile: Profile,
     titles: &chasm_config::Titles,
     prompt: &str,
     dir: &Path,
 ) -> Result<String, String> {
-    let harness = titles.harness;
-    if let Some(reason) = profile.unavailable(harness) {
-        return Err(reason);
-    }
     let tools = profile_tools(&profile)?;
     let env: std::collections::BTreeMap<String, String> = tools
         .env
         .iter()
         .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
         .collect();
-    let model = titles.model();
-    let (name, bin_env, args) = match harness {
+    let bin = |harness| {
+        let own = match harness {
+            Harness::Codex => chasm_codex::launch::BIN_ENV,
+            Harness::Pi => chasm_pi::launch::BIN_ENV,
+            _ => crate::harness::claude::CLAUDE_BIN_ENV,
+        };
+        std::env::var_os(NAMING_BIN_ENV).or_else(|| std::env::var_os(own))
+    };
+    let asker = crate::titles::asker(titles, &profile, bin, |_| Ok(env.clone()))
+        .map_err(|e| format!("naming: {e}"))?;
+    let model = titles.model(asker.harness);
+    let instructions = chasm_worktree::naming::INSTRUCTIONS;
+    let task = chasm_worktree::naming::task(prompt);
+    let args = match asker.harness {
         Harness::Codex => {
-            let task = chasm_worktree::naming::task(prompt);
-            let instructions = chasm_worktree::naming::INSTRUCTIONS;
-            (
-                "codex",
-                chasm_codex::launch::BIN_ENV,
-                chasm_codex::launch::exec_args(model, &format!("{instructions}\n\n{task}")),
-            )
+            chasm_codex::launch::exec_args(model, &format!("{instructions}\n\n{task}"))
         }
-        _ => (
-            "claude",
-            crate::harness::claude::CLAUDE_BIN_ENV,
-            chasm_worktree::naming::claude_args(
-                model.unwrap_or(chasm_config::Titles::CLAUDE_MODEL),
-                prompt,
-            ),
+        Harness::Pi => chasm_pi::launch::print_args(model, instructions, &task),
+        _ => chasm_worktree::naming::claude_args(
+            model.unwrap_or(chasm_config::Titles::CLAUDE_MODEL),
+            prompt,
         ),
     };
-    let program = crate::harness::find_bin(
-        name,
-        std::env::var_os(NAMING_BIN_ENV)
-            .or_else(|| std::env::var_os(bin_env))
-            .as_deref(),
-        &env,
-    )?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    chasm_worktree::naming::ask(Path::new(&program), dir, &tools.env, &args, NAMING_TIMEOUT)
+    chasm_worktree::naming::ask(
+        Path::new(&asker.program),
+        dir,
+        &tools.env,
+        &args,
+        NAMING_TIMEOUT,
+    )
+    .map_err(|e| {
+        format!(
+            "naming with {}: {e}",
+            model.unwrap_or(asker.harness.as_str())
+        )
+    })
 }
 
 /// The naming step: renames the temporary branch to what `namer` found,
@@ -2675,11 +2680,7 @@ fn name_branch(
     let wanted = match asked {
         Ok(name) => Some(name),
         Err(e) => {
-            let titles = &shared.settings.config().titles;
-            progress.line(&format!(
-                "naming with {}: {e}",
-                titles.model().unwrap_or(titles.harness.as_str())
-            ));
+            progress.line(&e);
             chasm_worktree::naming::fallback(prompt)
         }
     };

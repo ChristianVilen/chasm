@@ -621,12 +621,13 @@ pub struct Titles {
     /// as the title. Default `true`.
     pub generate: bool,
     /// `titles.harness`: the agent asked for titles and for the names of
-    /// branches made for a prompt, `claude` (`claude -p`) or `codex`
-    /// (`codex exec`). Default `claude`.
-    pub harness: Harness,
+    /// branches made for a prompt, one of [`Titles::HARNESSES`]: `claude`
+    /// (`claude -p`), `codex` (`codex exec`) or `pi` (`pi -p`). Unset, the
+    /// first of them the profile can run and finds installed.
+    pub harness: Option<Harness>,
     /// `titles.model`: the model the harness is given for it, an alias
     /// like `haiku` or a full model name. Default: `haiku` for Claude Code,
-    /// Codex's own default model for Codex.
+    /// the agent's own default model for Codex and Pi.
     pub model: Option<String>,
 }
 
@@ -634,14 +635,24 @@ impl Titles {
     /// The model `claude` is given without `titles.model`.
     pub const CLAUDE_MODEL: &str = "haiku";
 
-    /// The model [`Titles::harness`] is given: `titles.model`, else
-    /// Claude Code's [`Titles::CLAUDE_MODEL`]; `None` for Codex's own.
-    pub fn model(&self) -> Option<&str> {
-        match (&self.model, self.harness) {
+    /// The agents that can be asked, in the order an unset
+    /// `titles.harness` tries them.
+    pub const HARNESSES: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Pi];
+
+    /// The model `harness` is given: `titles.model`, else Claude Code's
+    /// [`Titles::CLAUDE_MODEL`]; `None` for Codex's and Pi's own.
+    pub fn model(&self, harness: Harness) -> Option<&str> {
+        match (&self.model, harness) {
             (Some(model), _) => Some(model),
             (None, Harness::Claude) => Some(Self::CLAUDE_MODEL),
             (None, _) => None,
         }
+    }
+
+    /// The agents to try, in order: `titles.harness`, else
+    /// [`Titles::HARNESSES`].
+    pub fn candidates(&self) -> Vec<Harness> {
+        self.harness.map_or(Self::HARNESSES.to_vec(), |h| vec![h])
     }
 }
 
@@ -649,7 +660,7 @@ impl Default for Titles {
     fn default() -> Self {
         Self {
             generate: true,
-            harness: Harness::Claude,
+            harness: None,
             model: None,
         }
     }
@@ -1430,20 +1441,20 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| c.titles.model.clone(),
-        default: "haiku for claude, Codex's default model for codex",
+        default: "haiku for claude, the agent's default model for codex and pi",
     },
     Key {
         path: "titles.harness",
         set: |c, n, _| {
-            let text = scalar(n, "claude or codex")?;
+            let text = scalar(n, "claude, codex or pi")?;
             c.titles.harness = match text.trim().parse::<Harness>() {
-                Ok(harness @ (Harness::Claude | Harness::Codex)) => harness,
-                _ => return Err(format!("expected claude or codex, not {text:?}")),
+                Ok(harness) if Titles::HARNESSES.contains(&harness) => Some(harness),
+                _ => return Err(format!("expected claude, codex or pi, not {text:?}")),
             };
             Ok(())
         },
-        get: |c| Some(c.titles.harness.as_str().to_owned()),
-        default: "",
+        get: |c| c.titles.harness.map(|h| h.as_str().to_owned()),
+        default: "the first of claude, codex and pi installed",
     },
     Key {
         path: "sidebar.outside_processes",
