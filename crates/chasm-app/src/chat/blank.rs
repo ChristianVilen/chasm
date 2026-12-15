@@ -3,7 +3,7 @@
 //! why, over its transcript.
 
 use chasm_model::{Harness, ItemBody, Notice, ScopeId};
-use chasm_protocol::Action;
+use chasm_protocol::{Action, Availability};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
 use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, App, Context, Div, SharedString, anchored, deferred, div, prelude::*, px};
@@ -331,6 +331,14 @@ impl ChatView {
                     ),
             )
         });
+        // The PATH chasmd looked in, for when the agent is installed
+        // somewhere it doesn't cover.
+        let searched = FALLBACKS
+            .into_iter()
+            .find_map(|h| match facts.availability(h) {
+                Availability::Missing { path } if !path.is_empty() => Some(path),
+                _ => None,
+            });
         let rechecking = self.rechecking;
         Some(
             div()
@@ -371,7 +379,13 @@ impl ChatView {
                             }),
                         ),
                 )
-                .children(rows),
+                .children(rows)
+                .children(searched.map(|path| {
+                    div()
+                        .min_w_0()
+                        .text_color(style::faint())
+                        .child(format!("Searched PATH: {path}"))
+                })),
         )
     }
 

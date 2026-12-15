@@ -784,8 +784,12 @@ impl Preset {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Availability {
     Ready {},
-    /// Its command isn't installed.
-    Missing {},
+    /// Its command isn't installed: not on `path`, the `PATH` chasmd
+    /// looked in, when set.
+    Missing {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        path: String,
+    },
     /// The profile can't run it: it's turned off there, or a directory
     /// the profile names for it is missing.
     Unavailable {

@@ -24,8 +24,8 @@ const DEMO_IDLE_ENV: &str = "CHASM_DEMO_IDLE_SECS";
 
 fn main() -> ExitCode {
     chasm_core::startup("chasmd", chasm_build::BUILD_ID);
-    // A desktop session's PATH often lacks what the user's shell adds.
-    #[cfg(target_os = "linux")]
+    // A desktop session's or launchd's PATH often lacks what the user's
+    // shell adds.
     if chasm_daemon::shell_env::wanted() {
         // SAFETY: no other thread has started yet.
         unsafe { chasm_daemon::shell_env::adopt() };

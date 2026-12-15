@@ -578,8 +578,30 @@ pub(crate) fn availability(harness: Harness, profile: &Profile) -> Availability 
     }
     match startable(harness, profile) {
         Ok(_) => Availability::Ready {},
-        Err(_) => Availability::Missing {},
+        Err(_) => Availability::Missing {
+            path: searched_path(harness, profile),
+        },
     }
+}
+
+/// The `PATH` chasmd looks for `harness`'s command in, in `profile`;
+/// empty if a variable names the command instead, or its environment
+/// can't be made.
+fn searched_path(harness: Harness, profile: &Profile) -> String {
+    let bin_env = match harness {
+        Harness::Claude => claude::CLAUDE_BIN_ENV,
+        Harness::Codex => chasm_codex::launch::BIN_ENV,
+        Harness::Pi => chasm_pi::launch::BIN_ENV,
+        Harness::Agy => chasm_agy::launch::BIN_ENV,
+    };
+    if std::env::var_os(bin_env).is_some() {
+        return String::new();
+    }
+    let driver = driver(harness);
+    crate::launch::child_env(profile, None, std::env::vars_os(), |k| driver.inherits(k))
+        .ok()
+        .and_then(|mut env| env.remove("PATH"))
+        .unwrap_or_default()
 }
 
 /// The driver of the harness `session` runs, if chasmd can start its

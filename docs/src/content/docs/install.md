@@ -42,7 +42,7 @@ ln -s ~/Applications/Chasm.app/Contents/MacOS/chasm ~/.local/bin/chasm
 open ~/Applications/Chasm.app
 ```
 
-The app starts `chasmd` when it needs it. To have `launchd` start `chasmd` at login and restart it after a crash, run `chasm ctl launch-agent install` from a shell whose `PATH` finds your agent CLIs (see [macOS LaunchAgent](/overview/#macos-launchagent)).
+The app starts `chasmd` when it needs it, and `chasmd` finds your agent CLIs on your login shell's `PATH`, even when the app was opened from Finder (see [Agent CLIs](/overview/#agent-clis)). To have `launchd` start `chasmd` at login and restart it after a crash, run `chasm ctl launch-agent install` (see [macOS LaunchAgent](/overview/#macos-launchagent)).
 
 ## Linux
 

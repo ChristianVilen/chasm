@@ -4662,7 +4662,11 @@ fn a_harness_that_cannot_start_gets_no_session() {
                 return false;
             };
             d.harnesses.iter().any(|h| {
-                h.harness == harness && h.availability == chasm_protocol::Availability::Missing {}
+                h.harness == harness
+                    && h.availability
+                        == chasm_protocol::Availability::Missing {
+                            path: String::new(),
+                        }
             })
         });
     }

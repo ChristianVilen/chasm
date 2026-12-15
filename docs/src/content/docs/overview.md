@@ -68,13 +68,15 @@ chasm ctl launch-agent status     # show label, plist path, whether launchd has 
 chasm ctl launch-agent uninstall  # unload the job, remove its plist and stop a chasmd it started (shims stay alive)
 ```
 
-`install` records the installing shell's `PATH`, `XDG_CONFIG_HOME` and `CHASM_CONFIG` in the plist so `chasmd` finds your agent CLIs and config file at login. While the LaunchAgent is loaded, the app and `chasm ctl start` launch `chasmd` through `launchctl kickstart`. A clean stop via `chasm ctl stop` leaves `chasmd` stopped until a client starts it again.
+`install` records the installing shell's `XDG_CONFIG_HOME` and `CHASM_CONFIG` in the plist so `chasmd` finds your config file at login, and its `PATH`, which `chasmd` adds after your login shell's (see [Agent CLIs](#agent-clis)). While the LaunchAgent is loaded, the app and `chasm ctl start` launch `chasmd` through `launchctl kickstart`. A clean stop via `chasm ctl stop` leaves `chasmd` stopped until a client starts it again.
 
-### Agent CLIs on Linux
+### Agent CLIs
 
-An app started from a desktop entry has the desktop session's `PATH`, which often lacks directories your shell startup files add, such as `~/.local/bin`, where Claude Code's installer puts `claude`. So at startup an installed `chasmd` runs your login shell (`$SHELL -l -i`) once and takes its `PATH`, adding any directories of its own `PATH` the shell lacks, then `~/.local/bin` and `~/.cargo/bin`. It also takes variables it would pass to agents and terminals, such as proxy settings or `ANTHROPIC_API_KEY`, that it doesn't have yet. Agents, terminals and scripts it starts get the same `PATH`.
+`chasmd` looks for agent CLIs on its own `PATH` and passes that `PATH` to every agent, terminal and script it starts. An app started from a Linux desktop entry has the desktop session's `PATH`, and one opened from Finder or the Dock on macOS has launchd's, `/usr/bin:/bin:/usr/sbin:/sbin`. Either often lacks directories your shell startup files add, such as `~/.local/bin`, where Claude Code's installer puts `claude`. So at startup an installed `chasmd`, whatever started it, runs your login shell (`$SHELL -l -i`) once and takes its `PATH`, adding any directories of its own `PATH` the shell lacks, then `~/.local/bin` and `~/.cargo/bin`, and on macOS `/opt/homebrew/bin` and `/usr/local/bin`. It also takes variables it would pass to agents and terminals, such as proxy settings or `ANTHROPIC_API_KEY`, that it doesn't have yet.
 
-The shell gets 5 seconds and runs with `CHASM_RESOLVING_SHELL_ENV=1`, which startup files can check to skip slow or interactive steps. If it times out, fails or prints no environment, `chasmd` keeps its own `PATH` plus `~/.local/bin` and `~/.cargo/bin`; `chasmd.log` records which happened.
+The shell gets 5 seconds and runs with `CHASM_RESOLVING_SHELL_ENV=1`, which startup files can check to skip slow or interactive steps. If it times out, fails or prints no environment, `chasmd` keeps its own `PATH` plus those directories; `chasmd.log` records which happened.
+
+When no agent can run, a new session lists why and the `PATH` `chasmd` searched. If an agent you installed isn't on it, have your shell startup files add its directory, then run `chasm ctl restart`.
 
 ### Crash reports
 

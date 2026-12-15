@@ -65,7 +65,9 @@ pub fn availability(rows: &[HarnessRow], harness: Harness) -> Availability {
         if harness == Harness::Claude {
             Availability::Ready {}
         } else {
-            Availability::Missing {}
+            Availability::Missing {
+                path: String::new(),
+            }
         },
         |h| h.availability.clone(),
     )
@@ -117,7 +119,12 @@ pub fn unavailable(harness: Harness, availability: &Availability) -> Option<(Str
     };
     Some(match availability {
         Availability::Ready {} => return None,
-        Availability::Missing {} => (format!("{name} isn't installed"), install.to_owned()),
+        Availability::Missing { path } if path.is_empty() => {
+            (format!("{name} isn't installed"), install.to_owned())
+        }
+        Availability::Missing { .. } => {
+            (format!("{name} isn't on chasmd's PATH"), install.to_owned())
+        }
         Availability::Unavailable { reason } => (reason.clone(), String::new()),
     })
 }
@@ -134,7 +141,9 @@ mod tests {
                     harness,
                     availability: match ready.contains(&harness) {
                         true => Availability::Ready {},
-                        false => Availability::Missing {},
+                        false => Availability::Missing {
+                            path: String::new(),
+                        },
                     },
                 })
                 .collect()

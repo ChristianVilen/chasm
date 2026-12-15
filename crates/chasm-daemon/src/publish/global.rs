@@ -2277,7 +2277,9 @@ fn harness_rows(profile: Result<crate::profile::Profile, String>) -> Vec<Harness
             harness,
             availability: match &profile {
                 Ok(profile) => crate::harness::availability(harness, profile),
-                Err(_) => chasm_protocol::Availability::Missing {},
+                Err(_) => chasm_protocol::Availability::Missing {
+                    path: String::new(),
+                },
             },
         })
         .collect()

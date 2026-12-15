@@ -1,8 +1,10 @@
 //! The user's login shell environment, for a chasmd started outside it.
 //!
-//! An app launched from a desktop entry has the session's environment,
-//! whose `PATH` often lacks what the user's shell startup files add, such
-//! as `~/.local/bin`, where Claude Code's installer puts `claude`. chasmd
+//! An app launched from a Linux desktop entry has the session's
+//! environment, and one opened from Finder or the Dock on macOS has
+//! launchd's, whose `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin`. Either
+//! often lacks what the user's shell startup files add, such as
+//! `~/.local/bin`, where Claude Code's installer puts `claude`. chasmd
 //! finds harnesses on its own `PATH` and passes it to every terminal and
 //! agent it starts, so it takes `PATH`, and variables its children would
 //! inherit that it lacks, from the user's login and interactive shell once,
@@ -22,7 +24,7 @@ use std::time::{Duration, Instant};
 
 /// `1` has chasmd take its login shell's environment, `0` stops it. Unset,
 /// it does when it is an installed app's chasmd: one with the installed
-/// tree's `.chasm-channel` beside it.
+/// Linux tree's `.chasm-channel` beside it, or in a macOS `.app` bundle.
 pub const SHELL_ENV: &str = "CHASM_SHELL_ENV";
 /// Set in the environment of the shell chasmd reads, so the user's startup
 /// files can tell and skip what shouldn't run there.
@@ -32,9 +34,16 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 /// Brackets the environment the shell prints, apart from anything its
 /// startup files print.
 const MARK: &str = "__CHASM_SHELL_ENV_5f1c9e__";
-/// Directories user tools are often installed to, added when the shell
-/// can't be read and after the shell's own `PATH`.
+/// Directories under the home directory user tools are often installed
+/// to, added when the shell can't be read and after the shell's own
+/// `PATH`.
 const USER_BIN_DIRS: [&str; 2] = [".local/bin", ".cargo/bin"];
+/// Homebrew's directories, added after [`USER_BIN_DIRS`] on macOS.
+const SYSTEM_BIN_DIRS: &[&str] = if cfg!(target_os = "macos") {
+    &["/opt/homebrew/bin", "/usr/local/bin"]
+} else {
+    &[]
+};
 
 /// Whether this chasmd takes its login shell's environment: see
 /// [`SHELL_ENV`].
@@ -42,7 +51,10 @@ pub fn wanted() -> bool {
     match std::env::var_os(SHELL_ENV) {
         Some(v) if v == "1" => true,
         Some(v) if v == "0" => false,
-        _ => chasm_core::executable().is_ok_and(|exe| exe.with_file_name(".chasm-channel").is_file()),
+        _ => chasm_core::executable().is_ok_and(|exe| {
+            exe.with_file_name(".chasm-channel").is_file()
+                || chasm_core::channel::bundle_info_plist(&exe).is_some()
+        }),
     }
 }
 
@@ -186,14 +198,16 @@ fn parse(out: &[u8]) -> Option<Vec<(OsString, OsString)>> {
 
 /// The `PATH` chasmd runs with: the shell's, if read, then the directories
 /// of `inherited` it lacks, then the user's usual install directories
-/// under `home`. Only absolute directories, each once.
+/// under `home`, then [`SYSTEM_BIN_DIRS`]. Only absolute directories,
+/// each once.
 fn merged_path(shell: Option<&OsStr>, inherited: Option<&OsStr>, home: Option<&Path>) -> OsString {
     let inherited = inherited
         .filter(|p| !p.is_empty())
         .unwrap_or(OsStr::new("/usr/local/bin:/usr/bin:/bin"));
     let user = home
         .into_iter()
-        .flat_map(|home| USER_BIN_DIRS.map(|dir| home.join(dir)));
+        .flat_map(|home| USER_BIN_DIRS.map(|dir| home.join(dir)))
+        .chain(SYSTEM_BIN_DIRS.iter().map(PathBuf::from));
     let mut dirs: Vec<PathBuf> = Vec::new();
     let all = shell
         .into_iter()
@@ -235,19 +249,21 @@ mod tests {
     #[test]
     fn the_shells_path_leads_and_nothing_inherited_is_lost() {
         let home = Path::new("/home/u");
+        let system: String = SYSTEM_BIN_DIRS.iter().map(|d| format!(":{d}")).collect();
         let path = merged_path(
             Some(OsStr::new("/home/u/.local/bin:/usr/bin:relative")),
             Some(OsStr::new("/usr/bin:/opt/app")),
             Some(home),
         );
         assert_eq!(
-            path,
-            "/home/u/.local/bin:/usr/bin:/opt/app:/home/u/.cargo/bin"
+            path.to_str().unwrap(),
+            format!("/home/u/.local/bin:/usr/bin:/opt/app:/home/u/.cargo/bin{system}")
         );
         let path = merged_path(None, None, Some(home));
+        let system = system.replace(":/usr/local/bin", "");
         assert_eq!(
-            path,
-            "/usr/local/bin:/usr/bin:/bin:/home/u/.local/bin:/home/u/.cargo/bin"
+            path.to_str().unwrap(),
+            format!("/usr/local/bin:/usr/bin:/bin:/home/u/.local/bin:/home/u/.cargo/bin{system}")
         );
     }
 

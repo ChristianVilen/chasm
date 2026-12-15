@@ -6,6 +6,7 @@
 - New: `chasm terminal read <id> [--lines N]` prints a running or exited terminal's visible screen and recent scrollback as plain text (or `--json`) without resizing or disturbing the app's view.
 - Fix: The window chooser (⌘P) opens already scrolled to the current window instead of showing the top of the list for a frame and then jumping.
 - Fix: The main area's "Open project…" button shows the same shortcut as the sidebar's, the direct key (⇧⌘I on macOS) before the prefix chord.
+- Fix: On macOS, chasmd finds agent CLIs your login shell's `PATH` adds, such as `~/.local/bin`, when the app was opened from Finder, and the first-run screen shows the `PATH` it searched when an agent isn't on it.
 
 ## v0.1.0 (2026-12-15)
 
