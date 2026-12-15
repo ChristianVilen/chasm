@@ -135,6 +135,10 @@ impl ChatView {
             // Drawn in its prompt's row.
             RowKey::Skill(..) => div().into_any_element(),
             RowKey::Status => match self.status {
+                // The question's card says it waits on the user.
+                Some(super::model::Status::Waiting) if !self.asked_rows(cx).is_empty() => {
+                    return div().into_any_element();
+                }
                 Some(status) => div()
                     .debug_selector(|| "status-row".to_owned())
                     .child(self.foot(&row, status, &me, cx))
@@ -235,6 +239,14 @@ impl ChatView {
                 let calls = items.iter().filter(|m| is_call(m)).count();
                 match (&row.key, items.as_slice()) {
                     (_, []) => div().into_any_element(),
+                    // The question's card asks what the call does.
+                    (RowKey::Live(..) | RowKey::Run(..), _)
+                        if calls > 0
+                            && items.iter().all(|m| !is_call(m) || asks(&m.item.body))
+                            && !self.asked_rows(cx).is_empty() =>
+                    {
+                        return div().into_any_element();
+                    }
                     (RowKey::Live(scope, _), [call, thought @ ..]) => {
                         self.live(scope, call, thought.first(), ix, cx)
                     }
@@ -371,6 +383,16 @@ impl ChatView {
                 resolution: Some(Resolution::Refused {}),
                 ..
             } => refused_row(req, self.harness()).into_any_element(),
+            // An open question is answered where it was asked.
+            ItemBody::Request {
+                id,
+                req: Request::Question { .. },
+                resolution: None,
+            } if matches!(key, RowKey::Item(ScopeId::Main {}, _))
+                && let Some(card) = self.asked_card(id, window, cx) =>
+            {
+                card
+            }
             ItemBody::Request {
                 req, resolution, ..
             } => {
@@ -2997,7 +3019,11 @@ fn frame(row: &Row, content: AnyElement) -> AnyElement {
     } else {
         inner.pt(gap).child(content)
     };
-    centered(inner).id(row_id(&row.key)).into_any_element()
+    let calls = matches!(row.key, RowKey::Run(..) | RowKey::Live(..));
+    centered(inner)
+        .id(row_id(&row.key))
+        .when(calls, |d| d.debug_selector(|| "calls-row".to_owned()))
+        .into_any_element()
 }
 
 /// The readable column a transcript's rows share: as wide as its pane
@@ -3321,6 +3347,15 @@ struct ToolQuestion {
 /// "options", …}]}`, its options labels or `{"label"}`s (agy's
 /// `ask_question`, Claude's `AskUserQuestion`); `None` for other input,
 /// including input with more than its questions.
+/// Whether `body` is a call asking the user questions, still waiting
+/// on the answer.
+fn asks(body: &ItemBody) -> bool {
+    matches!(
+        body,
+        ItemBody::ToolCall { input, result: None, .. } if tool_questions(input).is_some()
+    )
+}
+
 fn tool_questions(input: &serde_json::Value) -> Option<Vec<ToolQuestion>> {
     let input = input.as_object().filter(|o| o.len() == 1)?;
     let questions = input.get("questions")?.as_array()?;

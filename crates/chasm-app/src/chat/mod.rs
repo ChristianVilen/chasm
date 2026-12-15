@@ -2130,6 +2130,7 @@ impl Render for ChatView {
                         .top_only()
                         .bounced(&self.bounce),
                 )
+                .children(self.asked_below(cx))
                 .children(quote_button)
                 .children(quote_menu)
                 // The rewind dock's timeline stands for it meanwhile.
@@ -4196,8 +4197,9 @@ pub(crate) mod tests {
         assert!(picks(&chat, cx).is_empty());
         assert_eq!(text(&chat, cx), "1");
         // Esc leaves the composer, its text kept, rather than stopping
-        // the turn; a digit past the options picks nothing.
-        cx.simulate_keystrokes("escape 4");
+        // the turn; a digit past the options and the own answer picks
+        // nothing.
+        cx.simulate_keystrokes("escape 5");
         assert!(picks(&chat, cx).is_empty());
         assert_eq!(text(&chat, cx), "1");
         cx.simulate_keystrokes("2");
@@ -6118,6 +6120,57 @@ pub(crate) mod tests {
         });
         assert_eq!(sent(cx), 0);
         assert_eq!(follow_up(cx), "follow-up");
+    }
+
+    /// A card's question takes the user's own words too: the number after
+    /// its options has the composer write them, the follow-up set aside,
+    /// and ↵ sends them as the answer.
+    #[gpui::test]
+    fn a_card_question_is_answered_in_the_users_own_words(cx: &mut TestAppContext) {
+        let mut asking = asking(&[(2, false)]);
+        asking.draft.text = "follow-up".into();
+        let (chat, cx) = asked(cx, asking);
+        assert_eq!(text(&chat, cx), "follow-up");
+        chat.read_with(cx, |chat, _| assert!(chat.answering.is_none()));
+        cx.simulate_keystrokes("escape 3");
+        chat.read_with(cx, |chat, _| {
+            assert_eq!(chat.answering, Some((ask_id(), 0)))
+        });
+        assert_eq!(text(&chat, cx), "");
+        cx.simulate_input("Redis");
+        assert_eq!(follow_up(cx), "follow-up");
+        cx.simulate_keystrokes("enter");
+        assert!(answering(cx));
+        cx.update(|_, cx| {
+            let hub = SyncHub::global(cx);
+            let answers: Vec<_> = (hub.read(cx).acted().iter())
+                .filter_map(|(_, action)| match action {
+                    chasm_protocol::Action::Answer { answers, .. } => Some(answers),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(answers.len(), 1);
+            assert!(answers[0][0].labels.is_empty());
+            assert_eq!(answers[0][0].text.as_deref(), Some("Redis"));
+        });
+        assert_eq!(sent(cx), 0);
+        assert_eq!(follow_up(cx), "follow-up");
+    }
+
+    /// Picking an option instead gives the follow-up back.
+    #[gpui::test]
+    fn a_pick_over_an_own_answer_gives_the_follow_up_back(cx: &mut TestAppContext) {
+        let mut asking = asking(&[(2, false), (2, false)]);
+        asking.draft.text = "follow-up".into();
+        let (chat, cx) = asked(cx, asking);
+        cx.simulate_keystrokes("escape 3");
+        cx.simulate_input("mine");
+        assert_eq!(own(&chat, 0, cx), "mine");
+        cx.simulate_keystrokes("escape 1");
+        assert_eq!(picks(&chat, cx)[0], ["o0"]);
+        assert_eq!(own(&chat, 0, cx), "");
+        assert_eq!(text(&chat, cx), "follow-up");
+        chat.read_with(cx, |chat, _| assert!(chat.answering.is_none()));
     }
 
     #[gpui::test]

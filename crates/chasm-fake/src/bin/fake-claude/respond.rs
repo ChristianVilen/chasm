@@ -716,6 +716,31 @@ impl<W: Write> Agent<'_, W> {
                 let tool = self.tool_use("AskUserQuestion", input.clone());
                 self.request(tool, "AskUserQuestion", input);
             }
+            "long-question" => {
+                let input = json!({"questions": [
+                    {
+                        "question": "With the default search root removed, existing users who relied on it stop seeing repositories there that they haven't opened yet. Repositories they've already opened stay listed. How should we handle that?\n\nThe picker is the only place that explains discovery today, and the setting can otherwise only be edited in YAML. Whatever we pick here decides what the changelog says and whether the daemon writes to the user's config on upgrade.",
+                        "header": "Old default",
+                        "options": [
+                            {"label": "Changelog and suggestion (Recommended)", "description": "No migration. The changelog says to add the root back. The empty picker offers it as a one-click suggested root when it holds repositories."},
+                            {"label": "One-time write", "description": "On upgrade, if the setting is unset and the old root has repositories, the daemon writes it once. Existing users notice nothing, but this adds a migration path to maintain."},
+                            {"label": "Just changelog", "description": "Note it under breaking changes and nothing else."},
+                        ],
+                        "multiSelect": false,
+                    },
+                    {
+                        "question": "Step 1 of 9 (the diagnosis) is settled: the colleague saw only Home because discovery was invisible, opening by path wasn't discoverable, and roots could only be edited in YAML. Continue the walkthrough?",
+                        "header": "Walkthrough",
+                        "options": [
+                            {"label": "Continue to step 2", "description": "The picker becomes the place that explains discovery, and why not a main-area setup screen or wizard."},
+                            {"label": "Skip to design copy", "description": "Jump to the picker states and their exact copy (step 4)."},
+                        ],
+                        "multiSelect": false,
+                    },
+                ]});
+                let tool = self.tool_use("AskUserQuestion", input.clone());
+                self.request(tool, "AskUserQuestion", input);
+            }
             "form" => {
                 let input = json!({"questions": [
                     {

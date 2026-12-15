@@ -537,6 +537,7 @@ impl ChatModel {
                         | ItemBody::SubagentReport { .. }
                         | ItemBody::Plan { .. }
                 )
+                && !is_answered_question(item)
             {
                 if !joins {
                     self.flush_run(scope, depth, &mut run, false, out);
@@ -860,6 +861,19 @@ pub fn is_blank(row: &TimelineRow) -> bool {
         ItemBody::TurnDiff { .. } => true,
         _ => false,
     }
+}
+
+/// Whether `row` is a question the user answered: part of the
+/// conversation, it stays out of its turn's fold.
+fn is_answered_question(row: &TimelineRow) -> bool {
+    matches!(
+        &row.item.body,
+        ItemBody::Request {
+            req: chasm_model::Request::Question { .. },
+            resolution: Some(Resolution::Answered { .. }),
+            ..
+        }
+    )
 }
 
 /// Whether `row` is a request the user allowed once: the call it let run
@@ -2480,6 +2494,47 @@ mod tests {
             keys(&open)[2..],
             [key("i1"), key("i2"), key("i3"), key("i4"), key("i5")]
         );
+    }
+
+    /// A question the user answered is part of the conversation and stays
+    /// out of the fold; one left unanswered folds with the work.
+    #[test]
+    fn an_answered_question_stays_outside_the_work_fold() {
+        let ask = |resolution| {
+            item(
+                3,
+                ItemBody::Request {
+                    id: chasm_model::RequestId {
+                        run: chasm_model::RunSeq(1),
+                        provider: "ask".into(),
+                    },
+                    req: chasm_model::Request::Question {
+                        questions: Vec::new(),
+                    },
+                    resolution: Some(resolution),
+                },
+            )
+        };
+        let rows = |resolution| {
+            [prompt(0), tool(1), tool(2), ask(resolution), text(4)]
+                .into_iter()
+                .map(|r| in_turn(1, r))
+                .collect()
+        };
+        let key = |n: &str| RowKey::Item(ScopeId::Main {}, ItemId::user(n));
+        let fold = RowKey::Run(ScopeId::Main {}, ItemId::user("i1"));
+        let mut model = ChatModel::default();
+        let answered = Resolution::Answered {
+            action: None,
+            answers: Vec::new(),
+        };
+        let shown = Feed::new(rows(answered), 5, None).project(&mut model);
+        assert_eq!(
+            keys(&shown),
+            [key("i0"), fold.clone(), key("i3"), key("i4")]
+        );
+        let shown = Feed::new(rows(Resolution::Expired {}), 5, None).project(&mut model);
+        assert_eq!(keys(&shown), [key("i0"), fold, key("i4")]);
     }
 
     /// The latest turn's fold says how long it worked; the status row

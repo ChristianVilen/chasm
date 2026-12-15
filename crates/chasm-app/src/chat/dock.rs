@@ -229,6 +229,127 @@ impl ChatView {
         )
     }
 
+    /// The open questions the transcript draws where they were asked, by
+    /// the row of their request and newest last. A question without a row
+    /// of its own in the main transcript keeps its card in the dock.
+    pub(super) fn asked_rows(&self, cx: &App) -> Vec<(usize, RequestId)> {
+        let Some(live) = self.live_ref(cx) else {
+            return Vec::new();
+        };
+        let open: Vec<&RequestId> = (live.state.open_requests.iter())
+            .filter(|r| matches!(r.req, Request::Question { .. }))
+            .map(|r| &r.id)
+            .collect();
+        if open.is_empty() {
+            return Vec::new();
+        }
+        let Some(view) = self.view(self.hub.read(cx), &ScopeId::Main {}) else {
+            return Vec::new();
+        };
+        // Open requests are the transcript's latest items.
+        let mut asked = Vec::new();
+        for (ix, row) in self.rows.iter().enumerate().rev() {
+            if asked.len() == open.len() {
+                break;
+            }
+            if let RowKey::Item(ScopeId::Main {}, item) = &row.key
+                && let Some(ItemBody::Request {
+                    id,
+                    resolution: None,
+                    ..
+                }) = view.get(item).map(|r| &r.item.body)
+                && open.contains(&id)
+            {
+                asked.push((ix, id.clone()));
+            }
+        }
+        asked.reverse();
+        asked
+    }
+
+    /// The card of open question `id`, as its row in the transcript draws
+    /// it.
+    pub(super) fn asked_card(
+        &self,
+        id: &RequestId,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let state = &self.live_ref(cx)?.state;
+        let open = (state.open_requests.iter())
+            .find(|r| r.id == *id && matches!(r.req, Request::Question { .. }))?;
+        let unsupported =
+            (state.open_requests.iter()).any(|r| matches!(r.req, Request::Unsupported { .. }));
+        Some(self.request_card(
+            open,
+            self.hub.read(cx).state().can_act(),
+            unsupported,
+            matches!(state.turn, chasm_model::TurnState::Running { .. }),
+            typing(window),
+            self.actions.read(cx),
+            cx,
+        ))
+    }
+
+    /// Over the transcript's foot while the user reads above an open
+    /// question the transcript draws: it says one waits and goes to it.
+    pub(super) fn asked_below(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.list.is_following_tail() {
+            return None;
+        }
+        let (ix, _) = self.asked_rows(cx).pop()?;
+        // Unmeasured rows lie past what the list laid out, below it.
+        if self.list.item_is_below_viewport(ix) == Some(false) {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(style::space::S12)
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("question-waiting")
+                        .debug_selector(|| "question-waiting".into())
+                        .occlude()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S6)
+                        .h(style::height::H26)
+                        .pl(style::space::S8)
+                        .pr(style::space::S10)
+                        .rounded(style::radius::R6)
+                        .bg(style::panel2())
+                        .border_1()
+                        .border_color(style::mix(style::ask(), 0.34, style::edge()))
+                        .shadow(vec![chasm_ui::shadow(
+                            gpui::black().opacity(0.45),
+                            6.,
+                            18.,
+                            0.,
+                        )])
+                        .ty(style::ty::LABEL)
+                        .text_color(style::text())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::hover()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.list.set_follow_mode(gpui::FollowMode::Tail);
+                            cx.notify();
+                        }))
+                        .children(crate::dev_control::maybe_target(|| "question-waiting"))
+                        .child(icon(Icon::StatusAsk, style::icon::I12).text_color(style::ask()))
+                        .child("Question waiting")
+                        .child(div().text_color(style::faint()).child("·"))
+                        .child(div().text_color(style::ask()).child("Jump")),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn dock(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let live = self.live_ref(cx)?;
         let can_act = self.hub.read(cx).state().can_act();
@@ -240,9 +361,11 @@ impl ChatView {
             .any(|r| matches!(r.req, Request::Unsupported { .. }));
         let running = matches!(state.turn, chasm_model::TurnState::Running { .. });
         let typing = typing(window);
+        let asked: Vec<RequestId> = self.asked_rows(cx).into_iter().map(|(_, id)| id).collect();
         let cards: Vec<AnyElement> = state
             .open_requests
             .iter()
+            .filter(|open| !asked.contains(&open.id))
             .map(|open| self.request_card(open, can_act, unsupported, running, typing, actions, cx))
             .chain(self.secret_card(can_act, cx))
             .collect();
@@ -680,8 +803,7 @@ impl ChatView {
             Request::Question { questions } => {
                 let picks = self.picks.get(&open.id);
                 let single = questions.len() == 1 && !questions[0].multi_select;
-                let complete = picks
-                    .is_some_and(|p| p.len() == questions.len() && p.iter().all(|q| !q.is_empty()));
+                let complete = (0..questions.len()).all(|qi| self.answered(&open.id, qi));
                 let submit_enabled = enabled && complete && !unsupported;
                 let request = open.id.clone();
                 let qs = questions.clone();
@@ -711,7 +833,8 @@ impl ChatView {
                 .child(
                     ui::card_foot(true)
                         .children(submit)
-                        .children(keys.then(|| key_hint(options, typing)))
+                        // The number after the options is the own answer's.
+                        .children(keys.then(|| key_hint((options + 1).min(9), typing)))
                         .child(div().flex_1())
                         .child(deny),
                 )
@@ -862,7 +985,7 @@ impl ChatView {
         .child(
             ui::card_foot(true)
                 .child(submit)
-                .children(keys.then(|| form_keys(options, typing)))
+                .children(keys.then(|| form_keys((options + 1).min(9), typing)))
                 .child(div().flex_1())
                 .child(deny),
         )
@@ -884,12 +1007,6 @@ impl ChatView {
     ) -> AnyElement {
         let q = &questions[qi];
         let picked = self.picks.get(&open.id).and_then(|p| p.get(qi));
-        let own = self
-            .forms
-            .get(&open.id)
-            .and_then(|f| f.own.get(qi))
-            .filter(|o| !o.is_blank())
-            .map(OwnAnswer::first_line);
         let options = q.options.iter().enumerate().map(|(oi, o)| {
             let on = picked.is_some_and(|p| p.contains(&o.label));
             let request = open.id.clone();
@@ -913,9 +1030,70 @@ impl ChatView {
             })
             .into_any_element()
         });
+        let something_else = self.something_else(open, qi, q, enabled, busy, cx);
+        div()
+            .flex()
+            .flex_col()
+            .when(numbered, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(style::space::S9)
+                        .px(style::space::S10)
+                        .pt(style::r(5.))
+                        .pb(style::space::S4)
+                        .ty(style::ty::UI)
+                        .child(
+                            number_col(qi)
+                                .text_color(style::ask())
+                                .h(style::height::H20),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(style::strong())
+                                .child(SharedString::from(q.question.clone())),
+                        )
+                        .when(q.multi_select, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .ty(style::ty::LABEL)
+                                    .text_color(style::muted())
+                                    .child("Pick any"),
+                            )
+                        }),
+                )
+            })
+            .children(options)
+            .child(something_else)
+            .into_any_element()
+    }
+
+    /// The last row of question `qi`'s options: its answer in the user's
+    /// own words, written in the composer, which the number after the
+    /// options or a click starts.
+    fn something_else(
+        &self,
+        open: &OpenRequest,
+        qi: usize,
+        q: &Question,
+        enabled: bool,
+        busy: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let own = self
+            .forms
+            .get(&open.id)
+            .and_then(|f| f.own.get(qi))
+            .filter(|o| !o.is_blank())
+            .map(OwnAnswer::first_line);
+        let request = open.id.clone();
         let typed = own.is_some();
         let group = SharedString::from(format!("form-{}-{qi}-own-group", open.id.provider));
-        let something_else = ui::option_row(
+        ui::option_row(
             format!("form-{}-{qi}-own", open.id.provider),
             &group,
             enabled,
@@ -964,51 +1142,11 @@ impl ChatView {
                 ),
         )
         .when(enabled, |d| {
-            d.on_click(cx.listener(|this, _, window, cx| {
-                let focus = this.editor.read(cx).focus_handle(cx);
-                window.focus(&focus, cx);
-            }))
+            d.on_click(
+                cx.listener(move |this, _, window, cx| this.write_own(&request, qi, window, cx)),
+            )
         })
-        .into_any_element();
-        div()
-            .flex()
-            .flex_col()
-            .when(numbered, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(style::space::S9)
-                        .px(style::space::S10)
-                        .pt(style::r(5.))
-                        .pb(style::space::S4)
-                        .ty(style::ty::UI)
-                        .child(
-                            number_col(qi)
-                                .text_color(style::ask())
-                                .h(style::height::H20),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(style::strong())
-                                .child(SharedString::from(q.question.clone())),
-                        )
-                        .when(q.multi_select, |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .ty(style::ty::LABEL)
-                                    .text_color(style::muted())
-                                    .child("Pick any"),
-                            )
-                        }),
-                )
-            })
-            .children(options)
-            .child(something_else)
-            .into_any_element()
+        .into_any_element()
     }
 
     /// A form question that isn't open: its answer, or that it has none
@@ -1115,7 +1253,8 @@ impl ChatView {
         };
         let asked = Asked::of(&q.question);
         // What the question is about, under its heading: arguments as an
-        // approval lists them, or its text, scrolled where it is long.
+        // approval lists them, or its text, all of it, as the transcript
+        // scrolls the card.
         let detail = asked.detail.map(|detail| {
             let body = match &detail {
                 Detail::Fields(input) => Review::new(input, None).map(|review| {
@@ -1131,19 +1270,12 @@ impl ChatView {
                     Some(well(&(&open.id, qi), false, text.clone()).into_any_element())
                 }
             };
-            chasm_ui::scroll_edges::shaded(
-                div()
-                    .id(ElementId::Name(
-                        format!("asked-detail-{:?}-{qi}", open.id).into(),
-                    ))
-                    .debug_selector(|| "question-detail".into())
-                    .flex_none()
-                    .max_h(style::r(220.))
-                    .overflow_y_scroll()
-                    .px(style::space::S14)
-                    .pb(style::space::S10)
-                    .children(body),
-            )
+            div()
+                .debug_selector(|| "question-detail".into())
+                .flex_none()
+                .px(style::space::S14)
+                .pb(style::space::S10)
+                .children(body)
         });
         div()
             .flex()
@@ -1185,8 +1317,8 @@ impl ChatView {
             )
             .children(detail)
             .child(
-                ui::card_options(style::ask()).children(q.options.iter().enumerate().map(
-                    |(oi, o)| {
+                ui::card_options(style::ask())
+                    .children(q.options.iter().enumerate().map(|(oi, o)| {
                         let on = picked.is_some_and(|p| p.contains(&o.label));
                         let request = open.id.clone();
                         let label = o.label.clone();
@@ -1207,10 +1339,24 @@ impl ChatView {
                                 this.pick(&request, &questions, qi, label.clone(), false, cx);
                             }))
                         })
-                    },
-                )),
+                    }))
+                    .child(self.something_else(open, qi, q, enabled, busy, cx)),
             )
             .into_any_element()
+    }
+
+    /// Has the composer write the own answer to question `qi`.
+    fn write_own(
+        &mut self,
+        request: &RequestId,
+        qi: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.forms.entry(request.clone()).or_default().open = Some(qi);
+        let focus = self.editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
     }
 
     /// Picks option `label` of question `qi`. The only option of a lone
@@ -1257,6 +1403,17 @@ impl ChatView {
                 if let Some(own) = form.own.get_mut(qi) {
                     *own = OwnAnswer::default();
                 }
+                form.open = None;
+            }
+        } else if !questions[qi].multi_select
+            && let Some(form) = self.forms.get_mut(request)
+        {
+            // On a card, a pick replaces the question's own answer, and
+            // the composer goes back to the follow-up.
+            if let Some(own) = form.own.get_mut(qi) {
+                *own = OwnAnswer::default();
+            }
+            if form.open == Some(qi) {
                 form.open = None;
             }
         }
@@ -1325,13 +1482,11 @@ impl ChatView {
             self.picks.get(&request),
             self.forms.get(&request),
         );
-        // Past a form's options, its own answer: written in the composer.
-        if self.is_form(&questions) && questions.get(qi).is_some_and(|q| n == q.options.len() + 1) {
+        // Past the options, its own answer: written in the composer.
+        if questions.get(qi).is_some_and(|q| n == q.options.len() + 1) {
             cx.stop_propagation();
             if !event.is_held {
-                let focus = self.editor.read(cx).focus_handle(cx);
-                window.focus(&focus, cx);
-                cx.notify();
+                self.write_own(&request, qi, window, cx);
             }
             return;
         }
@@ -1711,16 +1866,18 @@ impl ChatView {
             .is_some_and(|l| key_target(&l.state.open_requests).is_some())
     }
 
-    /// The form question the composer answers: that of the first open
-    /// question request, if it is a form, whether or not it can be
-    /// answered this moment.
+    /// The question the composer answers: that of the first open
+    /// question request, whether or not it can be answered this moment.
+    /// A form's open question always; on a card, the one the user chose
+    /// to answer in their own words.
     pub(super) fn answer_target(&self, cx: &App) -> Option<(RequestId, usize)> {
         let open = key_target(&self.live_ref(cx)?.state.open_requests)?;
         let Request::Question { questions } = &open.req else {
             return None;
         };
         if !self.is_form(questions) {
-            return None;
+            let qi = self.forms.get(&open.id)?.open?;
+            return (qi < questions.len()).then(|| (open.id.clone(), qi));
         }
         let qi = pick_target(
             questions,
@@ -1875,6 +2032,14 @@ impl ChatView {
         let n = questions.len();
         if (0..n).all(|qi| self.answered(request, qi)) {
             self.submit(request, questions, cx);
+            return;
+        }
+        if !self.is_form(questions) {
+            // A card shows its other questions: their keys pick there.
+            if let Some(form) = self.forms.get_mut(request) {
+                form.open = None;
+            }
+            cx.notify();
             return;
         }
         let current = pick_target(questions, self.picks.get(request), self.forms.get(request));
@@ -2796,5 +2961,201 @@ mod task_tests {
             ),
             "100%\nlink ok\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod asked_tests {
+    use super::*;
+    use crate::chat::find::tests::frames;
+    use crate::chat::tests::{
+        ask_id, asking, live, mount_split, picks, reply, serve_live, serve_timeline,
+    };
+    use chasm_model::ItemStatus;
+    use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
+
+    /// Forty replies, then the request `live` asks.
+    fn transcript(live: &LiveSnapshot) -> Vec<chasm_protocol::TimelineRow> {
+        let mut request = reply(41, "", ItemStatus::Complete);
+        request.item.body = ItemBody::Request {
+            id: ask_id(),
+            req: live.state.open_requests[0].req.clone(),
+            resolution: None,
+        };
+        (1..=40)
+            .map(|n| reply(n, "a reply that takes a line", ItemStatus::Complete))
+            .chain([request])
+            .collect()
+    }
+
+    /// The first chat, active with its composer focused, showing `live`
+    /// over `rows`.
+    fn shown(
+        cx: &mut TestAppContext,
+        live: LiveSnapshot,
+        rows: Vec<chasm_protocol::TimelineRow>,
+    ) -> (gpui::Entity<ChatView>, &mut VisualTestContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(
+            cx,
+            vec![(1, live), (2, self::live(1, "")), (3, self::live(1, ""))],
+            0,
+        );
+        serve_timeline(cx, 1, rows);
+        for n in 2..=3 {
+            serve_timeline(cx, n, Vec::new());
+        }
+        let chat = chats[0].clone();
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        frames(cx);
+        (chat, cx)
+    }
+
+    fn docked(chat: &gpui::Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
+        chat.update_in(cx, |chat, window, cx| chat.dock(window, cx).is_some())
+    }
+
+    fn scroll(chat: &gpui::Entity<ChatView>, cx: &mut VisualTestContext, dy: f32) {
+        let over = chat.read_with(cx, |chat, _| chat.list.viewport_bounds().center());
+        cx.simulate_event(ScrollEvent {
+            position: over,
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        frames(cx);
+    }
+
+    /// An open question is answered in its own row at the transcript's
+    /// end: the dock leaves it, and digits pick its options as before.
+    #[gpui::test]
+    fn an_open_question_is_answered_in_the_transcript(cx: &mut TestAppContext) {
+        let live = asking(&[(3, false)]);
+        let (chat, cx) = shown(cx, live.clone(), transcript(&live));
+        let asked_at = chat.read_with(cx, |chat, cx| chat.asked_rows(cx));
+        let key = RowKey::Item(ScopeId::Main {}, chasm_model::ItemId::user("i41"));
+        let row = chat.read_with(cx, |chat, _| chat.rows.iter().position(|r| r.key == key));
+        assert_eq!(asked_at, vec![(row.unwrap(), ask_id())]);
+        assert!(!docked(&chat, cx), "the question stayed in the dock");
+        assert!(chat.read_with(cx, |chat, _| chat.list.is_following_tail()));
+        cx.simulate_keystrokes("escape 2");
+        assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
+    }
+
+    /// A turn paused on `live`'s question: the call asking it, then the
+    /// question's row if `asked_row`, or the other way round if
+    /// `call_last`.
+    fn paused(asked_row: bool, call_last: bool) -> (LiveSnapshot, Vec<chasm_protocol::TimelineRow>) {
+        let turn = chasm_model::TurnId {
+            run: chasm_model::RunSeq(1),
+            n: 1,
+        };
+        let mut live = asking(&[(2, false)]);
+        live.state.turn = chasm_model::TurnState::Running {
+            turn,
+            cause: chasm_model::TurnCause::Prompt {
+                action: None,
+                message: None,
+            },
+            since_ms: 0,
+            work: chasm_model::WorkClock::Paused { worked_ms: 2000 },
+        };
+        live.state.last_turn = Some(turn);
+        let mut rows = transcript(&live);
+        let mut request = rows.pop().unwrap();
+        let mut call = reply(if call_last { 42 } else { 40 }, "", ItemStatus::Streaming);
+        call.item.body = ItemBody::ToolCall {
+            tool: chasm_model::ToolKind::Other,
+            name: "AskUserQuestion".into(),
+            input: serde_json::json!({"questions": [{"question": "q0", "options": []}]}),
+            result: None,
+            ended_ms: None,
+            live_tail: None,
+        };
+        for row in [&mut request, &mut call] {
+            row.item.turn = Some(turn);
+        }
+        if call_last {
+            rows.extend(asked_row.then_some(request));
+            rows.push(call);
+        } else {
+            *rows.last_mut().unwrap() = call;
+            rows.extend(asked_row.then_some(request));
+        }
+        (live, rows)
+    }
+
+    /// Under a question's card, the turn waits on the user; the card says
+    /// so, and what the call asks, without a line for either. A docked
+    /// card is apart from the transcript, which keeps both.
+    #[gpui::test]
+    fn a_card_drawn_leaves_out_the_lines_that_repeat_it(cx: &mut TestAppContext) {
+        for call_last in [false, true] {
+            let (live, rows) = paused(true, call_last);
+            let (_chat, cx) = shown(cx, live, rows);
+            assert!(cx.debug_bounds("calls-row").is_none(), "{call_last}");
+            assert!(cx.debug_bounds("status-row").is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn a_docked_card_leaves_the_lines_in(cx: &mut TestAppContext) {
+        for call_last in [false, true] {
+            let (live, rows) = paused(false, call_last);
+            let (chat, cx) = shown(cx, live, rows);
+            assert!(docked(&chat, cx));
+            assert!(cx.debug_bounds("calls-row").is_some(), "{call_last}");
+            assert!(cx.debug_bounds("status-row").is_some());
+        }
+    }
+
+    /// A question without a row of its own in the transcript keeps its
+    /// card in the dock.
+    #[gpui::test]
+    fn a_question_without_its_row_stays_in_the_dock(cx: &mut TestAppContext) {
+        let live = asking(&[(3, false)]);
+        let mut rows = transcript(&live);
+        rows.pop();
+        let (chat, cx) = shown(cx, live, rows);
+        assert!(
+            chat.read_with(cx, |chat, cx| chat.asked_rows(cx))
+                .is_empty()
+        );
+        assert!(docked(&chat, cx));
+    }
+
+    /// Read from above, the question is one click away; the click goes
+    /// back to the transcript's end, where it waits.
+    #[gpui::test]
+    fn a_question_below_the_reader_is_one_click_away(cx: &mut TestAppContext) {
+        let live = asking(&[(2, false)]);
+        let (chat, cx) = shown(cx, live.clone(), transcript(&live));
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        frames(cx);
+        assert!(cx.debug_bounds("question-waiting").is_none());
+        scroll(&chat, cx, 4000.);
+        assert!(!chat.read_with(cx, |chat, _| chat.list.is_following_tail()));
+        let jump = cx
+            .debug_bounds("question-waiting")
+            .expect("no sign of the question below");
+        cx.simulate_click(jump.center(), gpui::Modifiers::none());
+        frames(cx);
+        assert!(chat.read_with(cx, |chat, _| chat.list.is_following_tail()));
+        assert!(cx.debug_bounds("question-waiting").is_none());
+        // Answered, it is a line of the transcript and leaves nothing to
+        // jump to.
+        scroll(&chat, cx, 4000.);
+        let mut answered = live.clone();
+        answered.state.open_requests.clear();
+        serve_live(cx, vec![(1, answered)], 1);
+        frames(cx);
+        assert!(
+            chat.read_with(cx, |chat, cx| chat.asked_rows(cx))
+                .is_empty()
+        );
+        assert!(cx.debug_bounds("question-waiting").is_none());
+        assert!(!docked(&chat, cx));
     }
 }

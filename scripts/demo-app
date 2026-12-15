@@ -175,7 +175,8 @@ under --control.
 `say TEXT` completes with TEXT as its reply, Markdown and all, so
 a reply can show an image file in the worktree.
 `form` asks a form of three questions, the second taking any number of
-answers. `context P` completes with the context P percent full; every
+answers. `long-question` asks two questions with long text, the first
+with a paragraph of detail. `context P` completes with the context P percent full; every
 reply fills it a little more. `subagent S [W]` runs a subagent for S
 seconds (10 if not given), then completes; with W, its call's input
 first streams in for W seconds. `/grill IDEA` starts the
