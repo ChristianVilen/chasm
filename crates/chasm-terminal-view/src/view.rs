@@ -2,10 +2,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chasm_client::terminal::{Damage, FindMatch, HistoryPage, Status, Updates, Viewer};
-use chasm_shim_protocol::{DefaultColors, Frame, InputEvent, OutOfSync, Rgb, Row, RowShift, Screen};
+use chasm_shim_protocol::{
+    DefaultColors, Frame, InputEvent, OutOfSync, Rgb, Row, RowShift, Screen,
+};
 use gpui::{
     App, Bounds, ClipboardItem, Context, Edges, EventEmitter, FocusHandle, Focusable, Font,
     FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -16,6 +19,7 @@ use gpui::{
 use crate::element::{TerminalElement, font_metrics};
 use crate::geometry::CellGeometry;
 use crate::grid::{Grid, ShapeKey};
+use crate::links::Target;
 use crate::pointer::Pointer;
 use crate::selection::{CopyText, Selection};
 use crate::theme::TerminalTheme;
@@ -35,12 +39,19 @@ pub enum ViewRequest {
     /// The view moved or wants history rows: call
     /// [`TerminalView::request_history`].
     History,
-    /// ⌘-click on a link: open `uri` in the user's own application.
-    OpenLink(String),
+    /// ⌘-click (Ctrl-click off macOS) on a link the view's
+    /// [`LinkRouter`] opens; `inverted` when Shift was held too, which
+    /// asks for the other place it opens.
+    OpenLink { target: Target, inverted: bool },
     /// Right click on a link: offer to open or copy `uri`, at `at` in the
     /// window.
     LinkMenu { uri: String, at: Point<Pixels> },
 }
+
+/// Says where a ⌘-click on a link goes, for its hint, given whether
+/// Shift inverts it: `None` for a link that doesn't open. Without one, a
+/// view opens web and file URLs only.
+pub type LinkRouter = Rc<dyn Fn(&Target, bool, &App) -> Option<SharedString>>;
 
 /// The font a terminal paints with.
 #[derive(Clone, Debug, PartialEq)]
@@ -140,7 +151,7 @@ pub struct TerminalView {
     pub(crate) grid: Grid<Shaped>,
     /// The font `grid`'s shapes were made with.
     shaped_with: Option<TerminalFont>,
-    geometry: Option<CellGeometry>,
+    pub(crate) geometry: Option<CellGeometry>,
     pub(crate) scroll: Scrollback,
     pub(crate) selection: Option<Selection>,
     pub(crate) pointer: Pointer,
@@ -155,6 +166,7 @@ pub struct TerminalView {
     pub(crate) takes_input: bool,
     /// The find bar's matches, highlighted.
     pub(crate) hits: Option<Hits>,
+    pub(crate) link_router: Option<LinkRouter>,
 }
 
 /// A find's matches, as the shim numbered their lines, and the one the
@@ -194,6 +206,7 @@ impl TerminalView {
             scroll: Scrollback::default(),
             selection: None,
             pointer: Pointer::default(),
+            link_router: None,
             copy: None,
             prepared: None,
             shaped: 0,
@@ -525,6 +538,13 @@ impl TerminalView {
         theme.background = colors.bg.unwrap_or(theme.background);
         theme.cursor = colors.cursor.unwrap_or(theme.cursor);
         theme
+    }
+
+    /// Has `router` say which links open and where.
+    pub fn set_link_router(&mut self, router: LinkRouter, cx: &mut Context<Self>) {
+        self.link_router = Some(router);
+        self.pointer.hover = None;
+        cx.notify();
     }
 
     pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {

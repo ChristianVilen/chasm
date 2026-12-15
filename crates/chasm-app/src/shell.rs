@@ -40,6 +40,7 @@ mod sidebar_view;
 mod split;
 #[cfg(test)]
 mod subagent_tests;
+mod terminal_links;
 mod toasts;
 #[cfg(test)]
 mod view_file_tests;
@@ -3042,40 +3043,48 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let paths = self.paths.clone();
+        let router = Self::link_router(id, cx);
         let pane = cx.new(|cx| {
             let mut pane = TerminalPane::open(paths, id, run, window, cx);
             pane.set_padding(terminal_padding(), cx);
+            pane.set_link_router(router, cx);
             // A split pane's own line says it ended, and how to go on.
             if !popup {
                 pane.hide_exit_notice();
             }
             pane
         });
-        let events = cx.subscribe(&pane, move |this, _, event, cx| match event {
-            // The shim keeps a hidden view the owner until another takes
-            // over, so only the shell on screen may set the clipboard.
-            TerminalPaneEvent::Clipboard(text) => {
-                if this.shown_terminal() == Some(id) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        let events = cx.subscribe_in(
+            &pane,
+            window,
+            move |this, _, event, window, cx| match event {
+                // The shim keeps a hidden view the owner until another takes
+                // over, so only the shell on screen may set the clipboard.
+                TerminalPaneEvent::Clipboard(text) => {
+                    if this.shown_terminal() == Some(id) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    }
                 }
-            }
-            // The `Index` row's counters mark the shell, whether or not
-            // a view hears the bell.
-            TerminalPaneEvent::Bell | TerminalPaneEvent::Notify { .. } => {}
-            TerminalPaneEvent::OpenLink(uri) => crate::dev_control::open_url(uri, cx),
-            TerminalPaneEvent::LinkMenu { uri, at } => {
-                this.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
-                this.menus_opened += 1;
-                this.menu = Some(OpenMenu {
-                    target: MenuTarget::Link(uri.clone()),
-                    at: *at,
-                    opened: sidebar::local_now(),
-                    key: this.menus_opened,
-                    picks: None,
-                });
-                cx.notify();
-            }
-        });
+                // The `Index` row's counters mark the shell, whether or not
+                // a view hears the bell.
+                TerminalPaneEvent::Bell | TerminalPaneEvent::Notify { .. } => {}
+                TerminalPaneEvent::OpenLink { target, inverted } => {
+                    this.open_terminal_link(id, target, *inverted, window, cx);
+                }
+                TerminalPaneEvent::LinkMenu { uri, at } => {
+                    this.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
+                    this.menus_opened += 1;
+                    this.menu = Some(OpenMenu {
+                        target: MenuTarget::Link(uri.clone()),
+                        at: *at,
+                        opened: sidebar::local_now(),
+                        key: this.menus_opened,
+                        picks: None,
+                    });
+                    cx.notify();
+                }
+            },
+        );
         let observe = popup.then(|| {
             cx.observe(&pane, move |this, pane, cx| {
                 let shown = this.popup.as_ref().and_then(|p| p.shown) == Some((id, run));

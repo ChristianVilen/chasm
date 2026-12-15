@@ -72,9 +72,13 @@ pub enum TerminalPaneEvent {
         title: String,
         body: String,
     },
-    /// ⌘-click on a link: the host opens it in the user's own
-    /// application.
-    OpenLink(String),
+    /// ⌘-click (Ctrl-click off macOS) on a link the pane's
+    /// [`LinkRouter`](crate::view::LinkRouter) opens: the host opens it
+    /// where the router said, or the other place when `inverted`.
+    OpenLink {
+        target: crate::links::Target,
+        inverted: bool,
+    },
     /// Right click on a link: the host offers to open or copy it, at `at`
     /// in the window.
     LinkMenu {
@@ -407,7 +411,10 @@ impl TerminalPane {
                 let viewer = &self.viewer;
                 view.update(cx, |view, _| view.request_history(viewer));
             }
-            ViewRequest::OpenLink(uri) => cx.emit(TerminalPaneEvent::OpenLink(uri.clone())),
+            ViewRequest::OpenLink { target, inverted } => cx.emit(TerminalPaneEvent::OpenLink {
+                target: target.clone(),
+                inverted: *inverted,
+            }),
             ViewRequest::LinkMenu { uri, at } => cx.emit(TerminalPaneEvent::LinkMenu {
                 uri: uri.clone(),
                 at: *at,
@@ -561,6 +568,12 @@ impl TerminalPane {
         if self.shown && self.view.read(cx).reporting().is_some() {
             cx.notify();
         }
+    }
+
+    /// Has `router` say which links open and where.
+    pub fn set_link_router(&mut self, router: crate::view::LinkRouter, cx: &mut Context<Self>) {
+        self.view
+            .update(cx, |view, cx| view.set_link_router(router, cx));
     }
 
     /// Sets the least space round the grid, which the pane paints.

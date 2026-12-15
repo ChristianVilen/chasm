@@ -3,12 +3,15 @@
 //!
 //! A button press picks who gets the whole gesture, through its release:
 //!
-//! 1. ⌘ on a link, an OSC 8 one or a plain URL in the text (see
-//!    [`crate::links`]), with an `http`, `https` or `file` URI opens it on
-//!    release over the same link, even when the program asked for mouse
-//!    reports. Holding ⌘ underlines the whole link and shows a pointing
-//!    hand. A right click on a link asks for its menu (open, copy) unless
-//!    the program has the mouse and ⌘, Shift and Option are up.
+//! 1. ⌘ (Ctrl off macOS) on a link, an OSC 8 one, a plain URL or a file
+//!    reference in the text (see [`crate::links`]), opens it on release
+//!    over the same link, even when the program asked for mouse reports.
+//!    The view's [`LinkRouter`](crate::view::LinkRouter) says which links open and where, and
+//!    Shift held too inverts where; without one, `http`, `https` and
+//!    `file` URLs open. Holding ⌘ underlines the whole link, shows a
+//!    pointing hand and a hint of where it goes. A right click on a URL
+//!    asks for its menu (open, copy) unless the program has the mouse and
+//!    ⌘, Shift and Option are up.
 //! 2. When the program asked for mouse reports and the view shows the live
 //!    screen, the program gets presses, releases and motion as cells, for
 //!    the shim to encode. Shift or Option keeps the gesture local.
@@ -40,7 +43,7 @@ use gpui::{
 
 use crate::geometry::CellGeometry;
 use crate::keyboard::{KEY_CONTEXT, mods};
-use crate::links::{self, Link};
+use crate::links::{self, Link, Target};
 use crate::pane::TerminalSettings;
 use crate::selection::{Mode, Point as SelectionPoint, Selection};
 use crate::view::{TerminalView, ViewRequest};
@@ -70,8 +73,11 @@ enum Gesture {
         cell: (u16, u16),
     },
     Select,
-    /// ⌘ pressed on this link.
-    Link(Link),
+    /// ⌘ pressed on this link, with Shift if `inverted`.
+    Link {
+        link: Link,
+        inverted: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +100,7 @@ pub struct Pointer {
     /// The last cell buttonless motion was reported in.
     motion_cell: Option<(u16, u16)>,
     /// The link under the pointer while ⌘ is held.
-    pub hover: Option<Link>,
+    pub hover: Option<Hover>,
     /// Lines to scroll per tick while dragging past an edge, towards
     /// history when positive.
     autoscroll_lines: i64,
@@ -111,6 +117,30 @@ impl Pointer {
         self.motion_cell = None;
         self.scrolled = Point::default();
     }
+}
+
+/// A link under the pointer that opens, and where it goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hover {
+    pub link: Link,
+    /// Shift was held, inverting where it goes.
+    pub inverted: bool,
+    /// Where it goes, as the [`LinkRouter`](crate::view::LinkRouter) says.
+    pub hint: SharedString,
+}
+
+/// Where a link goes without a [`LinkRouter`](crate::view::LinkRouter): web and file URLs open in
+/// the system's browser.
+fn default_route(target: &Target) -> Option<SharedString> {
+    match target {
+        Target::Url(uri) if links::openable(uri) => Some("Open in the browser".into()),
+        _ => None,
+    }
+}
+
+/// Whether `m` holds the key that opens links: ⌘ on macOS, Ctrl elsewhere.
+pub(crate) fn link_key(m: Modifiers, cx: &App) -> bool {
+    m.secondary(cx)
 }
 
 /// Cells of a displayed row: the row and the columns.
@@ -174,10 +204,12 @@ pub fn pane_listeners(div: Div, view: &Entity<TerminalView>) -> Div {
         })
 }
 
-/// The URL of the link under the pointer while ⌘ is held, to draw in a
-/// corner of the pane, as a browser shows where a link goes.
+/// Where the link under the pointer goes while ⌘ is held, and what it
+/// is, to draw in a corner of the pane, as a browser shows where a link
+/// goes.
 pub fn link_hint(view: &Entity<TerminalView>, cx: &App) -> Option<Div> {
-    let link = view.read(cx).pointer.hover.as_ref()?;
+    let hover = view.read(cx).pointer.hover.as_ref()?;
+    let text = format!("{} · {}", hover.hint, hover.link.target.shown());
     Some(
         div()
             .absolute()
@@ -195,7 +227,7 @@ pub fn link_hint(view: &Entity<TerminalView>, cx: &App) -> Option<Div> {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .child(SharedString::from(link.uri.clone())),
+            .child(SharedString::from(text)),
     )
 }
 
@@ -289,25 +321,50 @@ impl TerminalView {
         })
     }
 
-    /// The openable link on the displayed cell at `position`, which must
-    /// be inside the grid: a press, release or hover beside an edge link
-    /// isn't on it. An OSC 8 link wins over a URL in the text.
-    fn link_at(&self, g: &CellGeometry, position: Point<Pixels>) -> Option<Link> {
+    /// The link that opens on the displayed cell at `position`, which
+    /// must be inside the grid: a press, release or hover beside an edge
+    /// link isn't on it. An OSC 8 link wins over one in the text, and of
+    /// those the first the router opens. `inverted` asks where with Shift.
+    fn link_at(
+        &self,
+        g: &CellGeometry,
+        position: Point<Pixels>,
+        inverted: bool,
+        cx: &App,
+    ) -> Option<Hover> {
         let screen = self.screen()?;
         let (col, r) = g.cell_at(position)?;
         if col >= usize::from(screen.size.0) || r >= screen.rows.len() {
             return None;
         }
         let (line, row, rowlinks) = self.display_row(r)?;
-        let link = match row.cells.get(col)?.link {
-            Some(id) => self.hyperlink(rowlinks.get(&id)?, screen.rows.len()),
+        let found = match row.cells.get(col)?.link {
+            Some(id) => vec![self.hyperlink(rowlinks.get(&id)?, screen.rows.len())],
             None => {
                 let rows = |l| self.scroll.row(screen, l).map(|(row, _)| row);
                 let (joined, hit) = links::wrapped_rows(line, rows)?;
-                links::url_at(&joined, hit, col)?
+                links::links_at(&joined, hit, col)
             }
         };
-        links::openable(&link.uri).then_some(link)
+        // The link hovered still is where it was: no need to ask again.
+        if let Some(hover) = &self.pointer.hover
+            && hover.inverted == inverted
+            && found.contains(&hover.link)
+        {
+            return Some(hover.clone());
+        }
+        let route = |target: &Target| match &self.link_router {
+            Some(router) => router(target, inverted, cx),
+            None => default_route(target),
+        };
+        found.into_iter().find_map(|link| {
+            let hint = route(&link.target)?;
+            Some(Hover {
+                link,
+                inverted,
+                hint,
+            })
+        })
     }
 
     /// The cells of an OSC 8 link, `uri`, on the first `rows` displayed
@@ -336,7 +393,7 @@ impl TerminalView {
             }
         }
         Link {
-            uri: uri.to_owned(),
+            target: Target::Url(uri.to_owned()),
             spans,
         }
     }
@@ -389,7 +446,7 @@ impl TerminalView {
         let started_by = match &self.pointer.gesture {
             Gesture::None => None,
             Gesture::Report { button: b, .. } => Some(*b),
-            Gesture::Select | Gesture::Link(_) => Some(Button::Left),
+            Gesture::Select | Gesture::Link { .. } => Some(Button::Left),
         };
         match started_by {
             None => {}
@@ -397,19 +454,30 @@ impl TerminalView {
             Some(_) => return false,
         }
         self.pointer.last_position = event.position;
-        if m.platform
+        let link_key = link_key(m, cx);
+        if link_key
             && event.button == MouseButton::Left
-            && let Some(link) = self.link_at(g, event.position)
+            && let Some(hover) = self.link_at(g, event.position, m.shift, cx)
         {
-            self.pointer.gesture = Gesture::Link(link);
+            self.pointer.gesture = Gesture::Link {
+                link: hover.link,
+                inverted: hover.inverted,
+            };
             return true;
         }
         if event.button == MouseButton::Right
-            && (self.reporting().is_none() || m.platform || local_override(m))
-            && let Some(link) = self.link_at(g, event.position)
+            && (self.reporting().is_none() || link_key || local_override(m))
+            && let Some(Hover {
+                link:
+                    Link {
+                        target: Target::Url(uri),
+                        ..
+                    },
+                ..
+            }) = self.link_at(g, event.position, false, cx)
         {
             cx.emit(ViewRequest::LinkMenu {
-                uri: link.uri,
+                uri,
                 at: event.position,
             });
             return true;
@@ -507,7 +575,7 @@ impl TerminalView {
                 self.set_autoscroll(lines, cx);
                 cx.notify();
             }
-            Gesture::Link(_) => {}
+            Gesture::Link { .. } => {}
             Gesture::None => {
                 self.update_hover(event.position, event.modifiers, cx);
                 if !hovered || local_override(event.modifiers) || event.pressed_button.is_some() {
@@ -531,7 +599,7 @@ impl TerminalView {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, g: &CellGeometry, cx: &mut Context<Self>) {
         // Only the button that started a local gesture ends it.
-        if matches!(self.pointer.gesture, Gesture::Select | Gesture::Link(_))
+        if matches!(self.pointer.gesture, Gesture::Select | Gesture::Link { .. })
             && event.button != MouseButton::Left
         {
             return;
@@ -557,9 +625,13 @@ impl TerminalView {
                 }
                 cx.notify();
             }
-            Gesture::Link(link) => {
-                if self.link_at(g, event.position).as_ref() == Some(&link) {
-                    cx.emit(ViewRequest::OpenLink(link.uri));
+            Gesture::Link { link, inverted } => {
+                let over = self.link_at(g, event.position, inverted, cx);
+                if over.is_some_and(|h| h.link == link) {
+                    cx.emit(ViewRequest::OpenLink {
+                        target: link.target,
+                        inverted,
+                    });
                 }
             }
         }
@@ -706,7 +778,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let hover = match self.geometry() {
-            Some(g) if m.platform => self.link_at(&g, position),
+            Some(g) if link_key(m, cx) => self.link_at(&g, position, m.shift, cx),
             _ => None,
         };
         if hover != self.pointer.hover {
@@ -733,7 +805,7 @@ impl TerminalView {
                 selected.push((r, cells));
             }
             if let Some(hover) = &self.pointer.hover {
-                let on = hover.spans.iter().filter(|(l, _)| *l == line);
+                let on = hover.link.spans.iter().filter(|(l, _)| *l == line);
                 linked.extend(on.map(|(_, cols)| (r, cols.clone())));
             }
         }
@@ -846,10 +918,7 @@ mod tests {
             cx,
         );
         let mut requests = cx.events(&view);
-        let cmd = Modifiers {
-            platform: true,
-            ..Modifiers::default()
-        };
+        let cmd = cx.update(|cx| Modifiers::secondary_key(cx));
         let mut click = |col, row, modifiers| {
             let position = at(&g, col, row);
             view.update(cx, |v, cx| {
@@ -865,7 +934,59 @@ mod tests {
             click(col, row, cmd);
             assert_eq!(
                 requests.try_recv().unwrap(),
-                ViewRequest::OpenLink("http://127.0.0.1:1111".into())
+                ViewRequest::OpenLink {
+                    target: Target::Url("http://127.0.0.1:1111".into()),
+                    inverted: false,
+                }
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_router_says_which_links_open_and_shift_inverts_them(cx: &mut TestAppContext) {
+        // 20 columns: the reference wraps onto the second row.
+        let (view, g) = view_of(b"error at src/main.rs:12:5 here", cx);
+        // As painted: hover reads where the cells landed.
+        view.update(cx, |v, _| v.geometry = Some(g));
+        let mut requests = cx.events(&view);
+        let link = cx.update(|cx| Modifiers::secondary_key(cx));
+        let shifted = Modifiers {
+            shift: true,
+            ..link
+        };
+        let hover = |col, m: Modifiers, cx: &mut TestAppContext| {
+            view.update(cx, |v, cx| {
+                v.update_hover(at(&g, col, 0), m, cx);
+                v.pointer.hover.as_ref().map(|h| h.hint.clone())
+            })
+        };
+        // Without a router, a file reference isn't a link.
+        assert_eq!(hover(12, link, cx), None);
+        let router: crate::view::LinkRouter = std::rc::Rc::new(|target, inverted, _| {
+            matches!(target, Target::Path { .. })
+                .then(|| if inverted { "editor" } else { "viewer" }.into())
+        });
+        view.update(cx, |v, cx| v.set_link_router(router, cx));
+        assert_eq!(hover(12, link, cx).as_deref(), Some("viewer"));
+        assert_eq!(hover(12, shifted, cx).as_deref(), Some("editor"));
+        assert_eq!(hover(3, link, cx), None);
+        assert_eq!(hover(12, Modifiers::default(), cx), None);
+        let target = Target::Path {
+            path: "src/main.rs".into(),
+            line: Some(12),
+            col: Some(5),
+        };
+        for (m, inverted) in [(link, false), (shifted, true)] {
+            view.update(cx, |v, cx| {
+                v.mouse_down(&down(at(&g, 12, 0), 1, m), &g, cx);
+                v.mouse_up(&up(at(&g, 2, 1), 1, m), &g, cx);
+            });
+            assert_eq!(
+                requests.try_recv().unwrap(),
+                ViewRequest::OpenLink {
+                    target: target.clone(),
+                    inverted
+                }
             );
         }
     }

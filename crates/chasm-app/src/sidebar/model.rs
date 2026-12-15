@@ -833,6 +833,14 @@ impl SidebarModel {
         self.shells().find(|s| s.id == id)
     }
 
+    /// Terminal `id`'s row, whether a listed shell or a popup's.
+    pub fn any_shell(&self, id: TerminalId) -> Option<&ShellRow> {
+        (self.shell(id))
+            .or_else(|| self.popups.iter().find(|p| p.id == id))
+            .or_else(|| self.command_popup(id))
+            .or_else(|| self.global_popups.values().find(|p| p.id == id))
+    }
+
     /// The terminal that runs a configured popup's command.
     pub fn command_popup(&self, id: TerminalId) -> Option<&ShellRow> {
         self.command_popups.iter().find(|p| p.id == id)

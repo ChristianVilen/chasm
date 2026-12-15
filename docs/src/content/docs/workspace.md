@@ -140,10 +140,14 @@ Key settings under `terminal` in `config.yaml` (see [Terminal](/configuration/#t
 
 ### Terminal links
 
-Terminals recognize both OSC 8 hyperlinks and plain `http`, `https` and `file` URLs, including URLs that wrap across multiple rows:
+Terminals recognize OSC 8 hyperlinks, plain `http`, `https` and `file` URLs, and file references as compilers, test runners and stack traces print them, including links that wrap across multiple rows. Hold `⌘` on macOS (`Ctrl` on Linux) over a link to underline it and see in the corner of the pane where a click goes; click while holding it to go there, even if the running program captures mouse input. Add `Shift` to go to the other place:
 
-- Hold `⌘` on macOS (or Super on Linux) over a URL to underline the full link and preview its destination in the corner of the pane. Click while holding that modifier to open it, even if the running program captures mouse input.
-- Right-click a link for **Open Link** and **Copy Link**. If the running program captures mouse input, hold `⌘` (or Shift/Option) while right-clicking to open the link menu.
+- **File references** such as `src/main.rs:12:5`, `app.ts(12,5)`, `at fn (lib/x.js:12:5)`, `File "x.py", line 12`, `main.go:12` or a quoted path with spaces open in the changes panel's file viewer at that line, or in your editor with `Shift`. A relative path resolves against the terminal's current directory, then its worktree's root. Only files that exist become links.
+- **Local web pages** (`localhost` or a loopback address) open in Chasm's browser beside an agent in the terminal's tab, else beside an agent of its worktree, or in your system browser with `Shift` or when the worktree has no agent. Other web URLs always open in the system browser.
+- **Another worktree's path**, as `git worktree list` prints it, switches to that worktree.
+- **`file` URLs** naming a file open like file references; others open in the default app.
+
+Right-click a URL for **Open Link** and **Copy Link**. If the running program captures mouse input, hold `⌘` (`Ctrl` on Linux) or Shift/Option while right-clicking to open the link menu.
 
 ### Running persistent commands with `chasm terminal`
 

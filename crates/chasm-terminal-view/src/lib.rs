@@ -25,15 +25,16 @@ mod trace;
 mod view;
 mod viewport;
 
+pub use chasm_shim_protocol::Rgb;
 pub use element::{TerminalElement, font_metrics};
 pub use find::{
     CloseFind, FIND_CONTEXT, Find, FindKeys, FindNewer, FindOlder, ToggleCase, ToggleRegex,
 };
-pub use chasm_shim_protocol::Rgb;
 pub use geometry::{CellGeometry, FontMetrics};
 pub use keyboard::{KEY_CONTEXT, PASTE_KEY, Paste, bind_keys, key_events};
+pub use links::{Target as LinkTarget, openable, split_citation};
 pub use pane::{START_GRACE, TerminalPane, TerminalPaneEvent, TerminalSettings};
 pub use pointer::Copy;
 pub use theme::TerminalTheme;
 pub use trace::ENV as TRACE_ENV;
-pub use view::{TerminalFont, TerminalView, ViewRequest};
+pub use view::{LinkRouter, TerminalFont, TerminalView, ViewRequest};

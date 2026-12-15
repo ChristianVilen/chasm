@@ -18,7 +18,7 @@
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
 use chasm_terminal_view::{
-    TerminalFont, TerminalPane, TerminalPaneEvent, TerminalSettings, bind_keys,
+    LinkTarget, TerminalFont, TerminalPane, TerminalPaneEvent, TerminalSettings, bind_keys,
 };
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, Focusable, IntoElement, ParentElement,
@@ -76,7 +76,11 @@ impl Live {
             }
             TerminalPaneEvent::Bell => eprintln!("live: bell"),
             TerminalPaneEvent::Notify { title, body } => eprintln!("live: {title}: {body}"),
-            TerminalPaneEvent::OpenLink(uri) => cx.open_url(uri),
+            TerminalPaneEvent::OpenLink {
+                target: LinkTarget::Url(uri),
+                ..
+            } => cx.open_url(uri),
+            TerminalPaneEvent::OpenLink { .. } => {}
             TerminalPaneEvent::LinkMenu { .. } => {}
         })
         .detach();
