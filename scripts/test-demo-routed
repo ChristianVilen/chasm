@@ -30,7 +30,8 @@ chmod +x "$work/bin/cargo"
 export PATH="$work/bin:$PATH"
 unset CHASM_CHANNEL CHASM_SESSION
 
-RROUTE=1 "$demo" up --remote --control --state "$state" >"$work/up.log" 2>&1 ||
+# Default routing: `up --control --state DIR` routes without `--remote`.
+"$demo" up --control --state "$state" >"$work/up.log" 2>&1 ||
   fail "up failed: $(tail -20 "$work/up.log")"
 grep -q 'chasm-app: ready' "$work/up.log" || fail "the app never got ready"
 fixture="$(sed -n 's/^fixture=//p' "$state/routed.env")"

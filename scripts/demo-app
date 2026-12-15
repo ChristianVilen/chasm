@@ -7,7 +7,8 @@ usage() {
 Usage:
   scripts/demo-app [up] [--scenario lab|showcase|agents] [--story S]
                    [--clock frozen|live] [--headless] [--state DIR]
-                   [--no-build] [--control] [--paused] [--remote]
+                   [--no-build] [--control] [--paused]
+                   [--remote|--local] [--foreground]
   scripts/demo-app shoot [--size WxH] [--scale N] [--scenes S,...]
                    [--no-build] OUTDIR
   scripts/demo-app pause|play --state DIR
@@ -44,18 +45,20 @@ HOME. Linux reaps interrupted setups and abandoned controlled runs
 belonging to this checkout only. A finished headless --state fixture
 stays until down. Vision checks need macOS.
 
-Routed demos: on macOS, `up --remote` (or RROUTE=1) with --control or
---headless and --state DIR runs the demo on the Linux worker that checks
-route to (see dev/routed-checks.md), which builds the binaries. DIR on
+Routed demos: on macOS, `up --control --state DIR` and `up --headless
+--state DIR` route to the Linux worker by default (see dev/routed-checks.md),
+which builds the binaries. Pass --local (or RROUTE=0) to run on this Mac
+instead, or --remote (or RROUTE=1) to ask for routing explicitly. DIR on
 this Mac is only a handle: every command given --state DIR runs on the
 worker, `shot` writes its PNG here, `paste` and `drop` copy their files
 there, and `scan` scans the fixture there and SHOTS_DIR here. `up`
-returns once the app is ready; the demo keeps running there until
-`down --state DIR`, which also removes DIR. Without a worker that
-answers, --remote runs the demo here (RROUTE=1 fails instead, RROUTE=0
-never routes). `reap` also reaps this checkout's routed demos, and those
-of checkouts that are gone. Keys follow Linux's bindings there: ctrl
-where macOS has cmd, ctrl-shift-space for the ctrl-f prefix.
+returns once the app is ready (both routed and local with --control --state
+DIR); the demo keeps running until `down --state DIR`, which also removes
+DIR. Without a worker that answers, default routing and --remote fall back
+to this Mac (RROUTE=1 fails instead, --local and RROUTE=0 never route).
+`reap` also reaps this checkout's routed demos, and those of checkouts that
+are gone. Keys follow Linux's bindings on the worker: ctrl where macOS has
+cmd, ctrl-shift-space for the ctrl-f prefix.
 
 Every demo runs isolated from the user: chasmd, the app, agents and
 terminals get only an environment of the fixture's own (HOME in DIR/home,
@@ -184,7 +187,11 @@ Options:
   --story      The agents scenario's story (one by default).
   --clock      frozen or live, for the showcase (frozen by default).
   --paused     Start the showcase without playing its streaming reply.
-  --remote     Run the demo on the Linux worker (see routed demos above).
+  --remote     Run the demo on the Linux worker (default on macOS with
+               --state and --control or --headless; see routed demos above).
+  --local      Run the demo on this machine instead of routing to Linux.
+  --foreground Keep a local --control --state DIR demo in the foreground
+               instead of detaching once the app is ready.
   --headless   Don't build or run chasm-app. Without --state, waits until
                interrupted, then cleans up as the app run does.
   --state DIR  Keep the fixture, channel and agents in DIR (created if
@@ -366,7 +373,7 @@ case "${1:-}" in
 esac
 headless=false build=true control=false state="" size="" scale="" dry_run=false visible=false
 every=0
-as_text=false remote=false detach=false
+as_text=false remote=false local_run=false foreground=false detach=false
 scenario=lab clock="" paused=false hold=false scenes="" leaving="" story=""
 args=()
 while (($#)); do
@@ -380,6 +387,8 @@ while (($#)); do
     --paused) paused=true ;;
     --hold) hold=true ;;
     --remote) remote=true ;;
+    --local) local_run=true ;;
+    --foreground) foreground=true ;;
     # A routed up's own, on the worker (see detach_up).
     --detach) detach=true ;;
     --size | --scale | --scenario | --clock | --scenes | --leaving | --story | --every)
@@ -420,7 +429,8 @@ done
 [[ (-z "$size" || "$command" =~ ^(front|shot|shoot)$) &&
   ($visible == false || "$command" == front) && (-z "$leaving" || "$command" == reap) &&
   ($dry_run == false || "$command" == down || "$command" == reap) &&
-  (($remote == false && $detach == false) || "$command" == run) &&
+  (($remote == false && $local_run == false && $foreground == false && $detach == false) || "$command" == run) &&
+  ($remote == false || ($local_run == false && $foreground == false)) &&
   (-z "$scale" || ("$command" =~ ^(shot|shoot)$ && "$scale" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$)) &&
   "$scenario" =~ ^(lab|showcase|agents)$ && (-z "$clock" || "$clock" =~ ^(frozen|live)$) &&
   (-z "$story" || ("$scenario" == agents && "$story" =~ ^[a-z]+$)) ]] || {
@@ -1089,9 +1099,14 @@ routed_reap() {
 }
 
 if ! $linux && [[ -z ${RROUTE_SIDE-} ]]; then
+  if [[ "$command" == run ]] && $local_run && [[ -n "$state" && -f "$state/$routed_file" ]]; then
+    die "$state is a routed demo; omit --local"
+  fi
   if [[ "$command" == run ]] && { $control || $headless; } &&
     { [[ -n "$state" && -f "$state/$routed_file" ]] ||
-      { [[ ${RROUTE-} != 0 ]] && { $remote || [[ ${RROUTE-} == 1 ]]; }; }; }; then
+      { [[ ${RROUTE-} != 0 ]] && ! $local_run && ! $foreground &&
+        { $remote || [[ ${RROUTE-} == 1 ]] ||
+          { [[ -n "$state" && ! -f "$state/demo.env" ]]; }; }; }; }; then
     routed_up
   elif [[ "$command" != run && -n "$state" && -f "$state/$routed_file" ]]; then
     load_routed
@@ -1694,7 +1709,7 @@ shoot_group() {
   else
     extra=(--story "$group_story")
   fi
-  "$0" up --no-build --scenario "$scenario" "${extra[@]}" --control --state "$state" \
+  "$0" up --local --foreground --no-build --scenario "$scenario" "${extra[@]}" --control --state "$state" \
     >"$log" 2>&1 &
   up=$!
   # A failed setup tears itself down and exits.
@@ -1829,52 +1844,95 @@ case "$command" in
     ;;
 esac
 
-# Whether pid $1 runs and isn't a zombie.
-running() {
-  local stat
-  { stat="$(<"/proc/$1/stat")"; } 2>/dev/null || return 1
-  stat=${stat##*) }
-  [[ ${stat%% *} != Z ]]
-}
-
-# A routed up, on the worker: starts the rest of this up in a session of
-# its own, which outlives the rroute job and frees its command slot, then
-# prints its output once the app is ready (with --headless, once it is set
-# up) and returns.
+# Starts the rest of this up in a session of its own so it outlives the
+# caller (and on the worker, frees the rroute command slot), then prints
+# its output once the app is ready (with --headless, once it is set up)
+# and returns.
 detach_up() {
-  local base log pid status=0 arg relaunch=() end=$((SECONDS + 180))
-  base="$(dirname "$state")"
-  [[ "$base" =~ ^/tmp/chasm-routed-[0-9a-f]{16}$ && "$(basename "$state")" == fixture ]] ||
-    die "--detach needs --state /tmp/chasm-routed-ID/fixture"
-  (umask 077 && mkdir -p "$base")
-  [[ -O "$base" && ! -L "$base" && "$(stat -c %a "$base")" == 700 ]] ||
-    die "$base is not a private directory"
-  log="$base/up.log"
+  local base log="" arg relaunch=() mode=headless
+  $control && mode=control
+  if $detach; then
+    base="$(dirname "$state")"
+    [[ "$base" =~ ^/tmp/chasm-routed-[0-9a-f]{16}$ && "$(basename "$state")" == fixture ]] ||
+      die "--detach needs --state /tmp/chasm-routed-ID/fixture"
+    (umask 077 && mkdir -p "$base")
+    [[ -O "$base" && ! -L "$base" && "$(stat -c %a "$base")" == 700 ]] ||
+      die "$base is not a private directory"
+    log="$base/up.log"
+  fi
   for arg in "${orig_args[@]}"; do
-    [[ "$arg" == --detach ]] || relaunch+=("$arg")
+    case "$arg" in
+      --detach | --remote | --local | --foreground | --no-build) continue ;;
+      *) relaunch+=("$arg") ;;
+    esac
   done
-  # setsid runs in place: a background job of a script leads no group.
-  setsid "$0" "${relaunch[@]}" --no-build </dev/null >"$log" 2>&1 &
-  pid=$!
-  while :; do
-    if ! running "$pid"; then
-      wait "$pid" || status=$?
-      # A controlled app runs until down.
-      ! $control || ((status)) || status=1
-      break
-    fi
-    if $control && grep -q 'chasm-app: ready' "$log"; then
-      break
-    fi
-    if ((SECONDS > end)); then
-      say "the demo didn't start within 180s"
-      status=1
-      break
-    fi
-    sleep 0.2
-  done
-  cat "$log"
-  exit "$status"
+  /usr/bin/python3 -I - "$mode" "$log" "$0" "${relaunch[@]}" --local --foreground --no-build <<'PY'
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+mode, log_path, *cmd = sys.argv[1:]
+unlink_log = not log_path
+if unlink_log:
+    fd, log_path = tempfile.mkstemp(prefix="chasm-demo-up-")
+    log_file = os.fdopen(fd, "wb")
+else:
+    log_file = open(log_path, "wb")
+
+status = 0
+proc = None
+try:
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        close_fds=True,
+    )
+    log_file.close()
+    deadline = time.monotonic() + 180
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            status = rc
+            # A controlled app runs until down.
+            if mode == "control" and status == 0:
+                status = 1
+            break
+        if mode == "control":
+            with open(log_path, "rb") as f:
+                if b"chasm-app: ready" in f.read():
+                    break
+        if time.monotonic() > deadline:
+            sys.stderr.write("demo-app: the demo didn't start within 180s\n")
+            status = 1
+            break
+        time.sleep(0.2)
+    with open(log_path, "rb") as f:
+        sys.stdout.buffer.write(f.read())
+        sys.stdout.buffer.flush()
+except KeyboardInterrupt:
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+    status = 130
+finally:
+    if not log_file.closed:
+        log_file.close()
+    if unlink_log:
+        try:
+            os.unlink(log_path)
+        except OSError:
+            pass
+sys.exit(status)
+PY
+  exit "$?"
 }
 
 if [[ "$command" == run ]]; then
@@ -1899,7 +1957,9 @@ if [[ "$command" == run ]]; then
     ! $control || features=(--features demo-capture)
     $headless || cargo build --manifest-path "$root/Cargo.toml" -p chasm-app "${features[@]}"
   fi
-  ! $detach || detach_up
+  if $detach || { ! $foreground && $control && [[ -n "$state" ]]; }; then
+    detach_up
+  fi
 
   # Agents' records hold their environment.
   umask 077

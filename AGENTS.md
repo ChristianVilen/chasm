@@ -31,11 +31,11 @@ A user-visible change adds one bullet under `## Unreleased` in
 - Checks may run on a Linux machine. A failure there is real: gate macOS-only
   code with `cfg(target_os = "macos")`, and press editor keys in tests through
   `chasm_editor::secondary!`.
-- Check app behaviour in a routed demo, which builds and runs on the Linux
-  worker: `scripts/demo-app up --remote --control --state DIR`, then drive it
-  with the same `--state DIR`. Use a local demo on the Mac only for macOS-only
-  features (the memory breakdown, Quick Look posters, AppKit), `shoot`, and
-  pixel-level design the user will judge. See [routed
+- Check app behaviour with `scripts/demo-app up --control --state DIR`, which
+  routes to the Linux worker by default and returns once ready, then drive it
+  with the same `--state DIR`. Pass `--local` only for macOS-only features
+  (the memory breakdown, Quick Look posters, AppKit), `shoot`, and pixel-level
+  design the user will judge. See [routed
   demos](dev/routed-checks.md#routed-demos).
 
 # Safety

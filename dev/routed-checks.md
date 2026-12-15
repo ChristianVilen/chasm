@@ -116,7 +116,7 @@ and stories as a local demo, such as the default lab or `--scenario agents
 
 ```sh
 state=$(mktemp -d)/demo
-scripts/demo-app up --remote --control --state "$state"
+scripts/demo-app up --control --state "$state"
 scripts/demo-app front --state "$state" --size 1360x860
 scripts/demo-app click-id --state "$state" history
 scripts/demo-app keys --state "$state" escape
@@ -125,16 +125,18 @@ scripts/demo-app shot --state "$state" "$state.png"
 scripts/demo-app down --state "$state"
 ```
 
-`--remote` (or `RROUTE=1`) with `--control` or `--headless` routes the
-demo. On the Mac, `DIR` holds only `routed.env`, a handle naming the
-worker and the fixture there, `/tmp/chasm-routed-<id>/fixture`. Every
-command given the same `--state DIR` runs on the worker. `shot` writes its
-PNG on the Mac, and `paste` and `drop` copy their files to the worker.
-`scan` looks for the worker user's strings in the fixture there, and
-reads `SHOTS_DIR` with Vision on the Mac, looking for the Mac user's.
-`up` builds on the worker and returns once the app is ready. The demo
-keeps running until `down --state DIR`, which removes the fixture and
-its processes on the worker and then `DIR`.
+On macOS, `up --control --state DIR` and `up --headless --state DIR` route to
+the Linux worker by default (as do `--remote` and `RROUTE=1`). Pass `--local`
+(or `RROUTE=0`) to run on the Mac instead. On the Mac, `DIR` holds only
+`routed.env`, a handle naming the worker and the fixture there,
+`/tmp/chasm-routed-<id>/fixture`. Every command given the same `--state DIR`
+runs on the worker. `shot` writes its PNG on the Mac, and `paste` and `drop`
+copy their files to the worker. `scan` looks for the worker user's strings in
+the fixture there, and reads `SHOTS_DIR` with Vision on the Mac, looking for
+the Mac user's. `up` builds on the worker and returns once the app is ready
+(local `up --control --state DIR` also detaches and returns once ready). The
+demo keeps running until `down --state DIR`, which removes the fixture and its
+processes on the worker and then `DIR`.
 
 Each command holds an rroute slot only while it runs, so an idle demo
 doesn't block other checks. A demo still uses worker memory, so bring it
@@ -143,15 +145,15 @@ checkout's routed demos. On the worker, `reap` from any checkout removes
 routed demos whose checkout mirror rroute has deleted.
 
 Routing follows the merge gate's choice: when no worker answers,
-`--remote` runs the demo on the Mac and says so. `RROUTE=1` fails instead,
-and `RROUTE=0` never routes.
+default routing and `--remote` fall back to the Mac and say so.
+`RROUTE=1` fails instead, and `--local` or `RROUTE=0` never routes.
 
 Linux key bindings differ: press `ctrl` where macOS has `cmd`, and
 `ctrl-shift-space` for the `ctrl-f` prefix. `front --visible` is refused
 on Linux. Names of files you paste or drop must be distinct and free of
 spaces.
 
-Use a local Mac demo instead for:
+Use a local Mac demo (`--local`) instead for:
 
 - macOS-only features, such as the memory breakdown, Quick Look posters
   and AppKit windows, menus and focus.

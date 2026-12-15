@@ -234,7 +234,7 @@ def exercise(ui, module):
         try:
             with ui.step("up"):
                 launcher = subprocess.Popen(
-                    [DEMO, "up", "--state", ui.state, "--control", "--no-build",
+                    [DEMO, "up", "--state", ui.state, "--control", "--foreground", "--no-build",
                      "--scenario", "showcase", "--clock", "frozen", "--paused"],
                     start_new_session=True, stdout=log, stderr=subprocess.STDOUT)
                 deadline = time.monotonic() + 60
