@@ -2199,7 +2199,7 @@ impl ChatView {
     /// Before Live arrives, the Index can already name the starting model
     /// and show its effort scale. The picker always uses Live's full list.
     pub(super) fn display_models<'a>(&'a self, cx: &'a App) -> &'a [chasm_model::ModelOption] {
-        match self.live_ref(cx) {
+        match self.live_ref(cx).filter(|_| !self.harness_pending()) {
             Some(live) => live.models(),
             None => self
                 .facts

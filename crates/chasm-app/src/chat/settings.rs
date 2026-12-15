@@ -557,7 +557,10 @@ impl ChatView {
         }
     }
 
-    pub(super) fn app_config<'a>(&self, cx: &'a gpui::App) -> Option<&'a chasm_protocol::AppConfig> {
+    pub(super) fn app_config<'a>(
+        &self,
+        cx: &'a gpui::App,
+    ) -> Option<&'a chasm_protocol::AppConfig> {
         match self.hub.read(cx).view(&self.workspace.lease)? {
             (chasm_client::View::Workspace(view), _) => view.config.as_ref(),
             _ => None,
@@ -1313,6 +1316,12 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Whether a harness chosen for the session waits on chasmd, so its
+    /// `Live` may still be the previous harness's.
+    pub(super) fn harness_pending(&self) -> bool {
+        (self.unanswered.iter()).any(|(_, c)| matches!(c, Choice::Harness { .. }))
+    }
+
     /// `facts`, as the `Index` says them, with the choices chasmd hasn't
     /// answered over them.
     pub(super) fn unanswered_over(&self, facts: &mut super::facts::Facts) {
@@ -1325,8 +1334,13 @@ impl ChatView {
     /// facts become `next`: chasmd gave them to the agent, which reports
     /// them in `Live` only once it has taken them.
     pub(super) fn hand_over(&mut self, next: Option<&super::facts::Facts>, cx: &gpui::App) {
-        let live = self.live_ref(cx).map(|l| &l.state);
         let before = self.facts.as_ref();
+        // Another harness's choices mean nothing to it.
+        if before.map(|f| f.harness) != next.map(|f| f.harness) {
+            self.handed = Handed::default();
+            return;
+        }
+        let live = self.live_ref(cx).map(|l| &l.state);
         let mode = |f: &super::facts::Facts| f.mode.map(|m| m.as_str().to_owned());
         self.handed.effort = handed(
             before.and_then(|f| f.effort.clone()),
@@ -1351,6 +1365,7 @@ impl ChatView {
         let (_, choice) = self.unanswered.remove(at);
         if let chasm_protocol::ActResult::Rejected { reason } = &acked.result {
             let what = match choice {
+                Choice::Harness { .. } => "the agent",
                 Choice::Effort(_) => "the effort",
                 Choice::Mode { .. } => "the mode",
             };
@@ -1411,9 +1426,17 @@ fn handed(
     }
 }
 
-/// An effort or mode chosen for the agent's next turns.
+/// The harness a never-run session starts, or an effort or mode chosen
+/// for the agent's next turns.
 #[derive(Clone, Debug)]
 pub(super) enum Choice {
+    /// `defaults`: what the harness starts with, as last known; `mode`:
+    /// the one `agents.default_mode` starts it in, if any.
+    Harness {
+        harness: chasm_model::Harness,
+        defaults: StartDefaults,
+        mode: Option<AgentMode>,
+    },
     Effort(String),
     /// `running`: whether the agent ran when it was chosen.
     Mode {
@@ -1426,6 +1449,31 @@ impl Choice {
     /// Makes `facts` say what they will once chasmd takes the choice.
     fn apply(&self, facts: &mut super::facts::Facts) {
         match self {
+            // chasmd drops another harness's choices, and puts it in its
+            // default mode.
+            Self::Harness {
+                harness,
+                defaults,
+                mode,
+            } => {
+                if facts.harness == *harness {
+                    return;
+                }
+                facts.harness = *harness;
+                facts.model = None;
+                facts.mode = None;
+                facts.effort = None;
+                facts.approvals = ApprovalMode::Skip;
+                facts.run_approvals = None;
+                facts.defaults = defaults.clone();
+                if let Some(mode) = mode {
+                    Self::Mode {
+                        mode: *mode,
+                        running: false,
+                    }
+                    .apply(facts);
+                }
+            }
             Self::Effort(effort) => facts.effort = Some(effort.clone()),
             Self::Mode { mode, running } => {
                 facts.mode = Some(*mode);
@@ -1676,8 +1724,19 @@ mod tests {
         row: chasm_protocol::SessionSummary,
         acks: Vec<(chasm_model::ActionId, chasm_protocol::ActResult)>,
     ) {
+        serve_rows(cx, seq, vec![chasm_protocol::Row::Session(row)], acks);
+    }
+
+    /// chasmd's batch of `rows` at `Index` delta `seq`, then the results
+    /// `acks`.
+    fn serve_rows(
+        cx: &mut VisualTestContext,
+        seq: u64,
+        rows: Vec<chasm_protocol::Row>,
+        acks: Vec<(chasm_model::ActionId, chasm_protocol::ActResult)>,
+    ) {
         use chasm_client::Event;
-        use chasm_protocol::{Op, Row, ServerMsg, SubId, Topic};
+        use chasm_protocol::{Op, ServerMsg, SubId, Topic};
         let hub = cx.update(|_, cx| crate::sync::SyncHub::global(cx));
         let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
         let mut events = vec![Event::Topic {
@@ -1685,13 +1744,118 @@ mod tests {
             msg: ServerMsg::Delta {
                 sub: SubId(99),
                 seq,
-                ops: vec![Op::Upsert(Box::new(Row::Session(row)))],
+                ops: rows.into_iter().map(|r| Op::Upsert(Box::new(r))).collect(),
             },
         }];
         events
             .extend((acks.into_iter()).map(|(action_id, result)| Event::Ack { action_id, result }));
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn shift_tab_steps_through_agents_before_chasmd_answers(cx: &mut TestAppContext) {
+        use chasm_protocol::{
+            ActResult, Availability, DaemonPhase, DaemonRow, HarnessRow, Row, SessionStatus,
+        };
+        let (chat, cx) = asked(cx, live(1, ""));
+        let blank = |harness: Harness| {
+            let mut row = indexed("high", "a");
+            row.harness = harness;
+            row.status = SessionStatus::New {};
+            // Each harness starts with what its own settings say.
+            row.defaults = Some(StartDefaults {
+                effort: Some(Preset::Fallback {
+                    value: harness.as_str().into(),
+                }),
+                ..StartDefaults::default()
+            });
+            Row::Session(row)
+        };
+        let daemon = Row::Daemon(DaemonRow {
+            phase: DaemonPhase::Ready {},
+            harnesses: [Harness::Claude, Harness::Agy, Harness::Codex]
+                .map(|harness| HarnessRow {
+                    harness,
+                    availability: Availability::Ready {},
+                })
+                .to_vec(),
+            usage: Vec::new(),
+            plugin_problem: None,
+            profiles: Vec::new(),
+        });
+        serve_rows(cx, 1, vec![daemon, blank(Harness::Claude)], Vec::new());
+        let shown = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| {
+                let facts = chat.facts.as_ref().unwrap();
+                (
+                    facts.harness,
+                    facts.effort.clone(),
+                    facts.defaults.effort.clone(),
+                )
+            })
+        };
+        assert_eq!(shown(cx).0, Harness::Claude);
+        let sent = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let hub = crate::sync::SyncHub::global(cx).read(cx);
+                (hub.acted().iter())
+                    .filter_map(|(id, a)| match a {
+                        Action::SetHarness { harness, .. } => Some((*id, *harness)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        // Each press steps on from the one before, shown at once.
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(shown(cx), (Harness::Agy, None, None));
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        let fallback = |h: Harness| {
+            Some(Preset::Fallback {
+                value: h.as_str().into(),
+            })
+        };
+        // Claude's defaults are known from before; Codex's aren't yet.
+        assert_eq!(
+            shown(cx),
+            (Harness::Claude, None, fallback(Harness::Claude))
+        );
+        let sent = sent(cx);
+        let harnesses: Vec<_> = sent.iter().map(|(_, h)| *h).collect();
+        assert_eq!(harnesses, [Harness::Agy, Harness::Codex, Harness::Claude]);
+
+        // Updates from before chasmd took the last leave it shown.
+        serve_rows(cx, 2, vec![blank(Harness::Claude)], Vec::new());
+        assert_eq!(shown(cx).0, Harness::Claude);
+        let done = || ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        serve_rows(cx, 3, vec![blank(Harness::Agy)], vec![(sent[0].0, done())]);
+        assert_eq!(shown(cx).0, Harness::Claude);
+        serve_rows(
+            cx,
+            4,
+            vec![blank(Harness::Codex)],
+            vec![(sent[1].0, done())],
+        );
+        assert_eq!(
+            shown(cx),
+            (Harness::Claude, None, fallback(Harness::Claude))
+        );
+        serve_rows(
+            cx,
+            5,
+            vec![blank(Harness::Claude)],
+            vec![(sent[2].0, done())],
+        );
+        assert_eq!(shown(cx).0, Harness::Claude);
+        assert!(chat.read_with(cx, |chat, _| chat.unanswered.is_empty()));
+        // Codex's defaults, seen on the way, show from the next press on.
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        assert_eq!(shown(cx), (Harness::Codex, None, fallback(Harness::Codex)));
     }
 
     #[gpui::test]

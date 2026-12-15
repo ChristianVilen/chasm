@@ -484,13 +484,25 @@ impl ChatView {
         }
     }
 
-    /// Makes the never-run session start `harness` instead.
+    /// Makes the never-run session start `harness` instead, shown, and
+    /// stepped on from by ⇧⇥, until chasmd answers.
     fn set_harness(&mut self, harness: Harness, cx: &mut Context<Self>) {
         let action = Action::SetHarness {
             session: self.session,
             harness,
         };
-        self.hub.update(cx, |hub, _| hub.act(action));
+        let choice = super::settings::Choice::Harness {
+            harness,
+            defaults: self
+                .start_defaults
+                .get(&harness)
+                .cloned()
+                .unwrap_or_default(),
+            mode: (self.app_config(cx)).and_then(|c| c.default_modes.get(&harness).copied()),
+        };
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.unanswered.push((id, choice));
+        self.index_changed(cx);
     }
 
     /// The next harness a never-run session can start, after its own, for

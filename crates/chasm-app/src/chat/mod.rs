@@ -224,9 +224,12 @@ pub struct ChatView {
     workspace: Held,
     /// The mode menu's ask to make a mode the default, until answered.
     default_asked: Option<chasm_model::ActionId>,
-    /// Effort and mode choices chasmd hasn't answered, in the order made:
-    /// shown over what the `Index` says until it answers.
+    /// Harness, effort and mode choices chasmd hasn't answered, in the
+    /// order made: shown over what the `Index` says until it answers.
     unanswered: Vec<(chasm_model::ActionId, settings::Choice)>,
+    /// What each harness the never-run session was set to starts with,
+    /// as the `Index` last said, for a choice of it to show at once.
+    start_defaults: HashMap<chasm_model::Harness, chasm_protocol::StartDefaults>,
     /// The effort and mode the `Index` stopped naming once chasmd gave
     /// them to the agent, shown until the agent reports another.
     handed: settings::Handed,
@@ -667,6 +670,7 @@ impl ChatView {
             workspace,
             default_asked: None,
             unanswered: Vec::new(),
+            start_defaults: HashMap::new(),
             handed: settings::Handed::default(),
             rechecking: false,
             facts: None,
@@ -746,6 +750,9 @@ impl ChatView {
             _ => None,
         };
         let facts = facts.map(|mut f| {
+            if f.blank {
+                self.start_defaults.insert(f.harness, f.defaults.clone());
+            }
             self.unanswered_over(&mut f);
             f
         });
