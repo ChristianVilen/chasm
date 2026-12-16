@@ -2,22 +2,51 @@
 
 ## Unreleased
 
-- Fix: Scrolling a chat over a reply's local images no longer jumps the transcript by an image's height as each one loads: an image keeps the space it will fill while it is read.
-- New: Antigravity (`agy`) sessions support side chats (`/btw` and `/side`). A side chat of an idle session forks its whole conversation; one started while a turn runs gets the conversation and a summary of the turn so far in its first prompt, since agy's fork would include the unfinished turn.
-- Breaking: `project_roots` has no default. Chasm no longer scans `~/code` when the config doesn't set it, so a setup that relied on that adds `project_roots: [~/code]` to its config, or adds the folder from Settings → Projects and worktrees.
-- New: The project picker explains itself while it lists only Home: it offers "Open folder…" through the system folder dialog, "Add project root…" with a preview of the repositories a folder holds, and suggests repositories your agent sessions ran in and common folders such as `~/code` that hold some.
-- New: Settings → Projects and worktrees lists the project roots with how many repositories each holds, or why it couldn't be scanned, and adds and removes them. The `add-project-root` command opens it there with a folder to add asked for.
-- Fix: With profiles configured, the project picker lists the repositories in the active profile's `roots`, not only those in `project_roots`.
-- Perf: The rewind dock takes ↑ then ↵ straight away: ↵ rewinds as soon as it is pressed instead of being dropped while the dock is still looking at what changed since that prompt, ⇧↵ waits for that check, and the latest prompt's details are ready before the first ↑.
-- New: ⌘-click (Ctrl-click off macOS) a session in the sidebar to mention it in the chat you're typing in. The mention, `@session:<id>`, shows as a chip with the session's title and worktree in the composer, sent prompts and History, and the receiving agent can read that session with `chasm agent read`. A session titled by a prompt with a mention names the mentioned session by its title in its tab, header, sidebar line and History.
-- UX: A Pi slash command's output, such as `/mcp`'s server list, shows as Pi's reply with its line breaks instead of a centred divider note, and a command Pi answers without the model no longer ends with "Worked for 0s".
-- UX: `rename-session` has default keys: `$` after the prefix, as in tmux, and ⌃⌘R on macOS, beside ⇧⌘R for renaming a window.
-- New: `titles.harness: pi` has Pi (`pi -p`) write session titles and branch names, and an unset `titles.harness` uses the first of Claude Code, Codex and Pi installed, so a Pi-only setup gets titles without configuration.
-- New: `chasm terminal read <id> [--lines N]` prints a running or exited terminal's visible screen and recent scrollback as plain text (or `--json`) without resizing or disturbing the app's view.
-- Fix: Changing a running agent's effort no longer flashes the previous effort in its pill for a few frames while the agent takes the new one.
-- Fix: The window chooser (⌘P) opens already scrolled to the current window instead of showing the top of the list for a frame and then jumping.
-- Fix: The main area's "Open project…" button shows the same shortcut as the sidebar's, the direct key (⇧⌘I on macOS) before the prefix chord.
-- Fix: On macOS, chasmd finds agent CLIs your login shell's `PATH` adds, such as `~/.local/bin`, when the app was opened from Finder, and the first-run screen shows the `PATH` it searched when an agent isn't on it.
+- New: Choose from 21 built-in dark and light themes and switch between them live.
+- New: Mark up images before sending them with arrows, boxes, highlights and numbered text callouts.
+- New: Collect browser annotations in a notes tray, edit them and send up to 20 together in one prompt.
+- New: ⌘-click (Ctrl-click on Linux) a sidebar session to mention it in a prompt. The receiving agent can read the referenced conversation.
+- New: `/worktree` starts tasks in separate worktrees with their own agents. `/coordinator` puts the current agent in charge of coordinating workers.
+- New: Drag worktrees and tabs in the sidebar to reorder them. Chasm remembers worktree order across restarts.
+- New: Antigravity sessions support side chats with `/btw` and `/side`.
+- New: Answer agent questions directly in the transcript, including typed answers. Answered questions show your response.
+- Changed: Sending a follow-up while an agent waits for a question answers it when possible. Sending one during an approval denies the request.
+- New: Hover over a pull request badge to see checks, reviews and conflicts. Click a check to open its details.
+- New: ⌘-click (Ctrl-click on Linux) terminal file references to open them at the indicated line, localhost URLs to open them in Chasm's browser, and worktree paths to switch worktrees.
+- New: `terminal.theme: ghostty` follows your Ghostty theme, colors, font, cursor blink and split dimming as you edit its configuration.
+- New: `chasm terminal read` reads a terminal's visible screen and scrollback, including after it exits.
+- New: Pi can generate session titles and branch names with `titles.harness: pi`. Pi-only installations use it automatically.
+- New: The project picker suggests repositories and project roots and offers a folder picker when getting started.
+- New: Manage project roots in Settings, including repository counts and explanations for folders that couldn't be scanned.
+- Breaking: `project_roots` no longer defaults to `~/code`. Add `project_roots: [~/code]` to your configuration or add the folder in Settings → Projects and worktrees.
+- Changed: `chasm agent send` automatically reports results back only from workers the sender started. Use `--report` for other agents.
+- UX: A Jump to bottom button appears when you scroll up in a conversation.
+- UX: Worktree setup explains why prompts are waiting and calls for attention when setup stops short.
+- Fix: Remove a worktree after failed or interrupted setup without sending its queued prompts. Chasm saves them as drafts.
+- UX: Removing a clean worktree skips the confirmation sheet when nothing needs review.
+- UX: Refused worktree merges and rebases identify the busy agent and its checkout.
+- UX: Subagents show their reasoning effort alongside their model when available.
+- UX: Image links in replies open in the full-window image viewer. Small images fit the window and actual size respects image density.
+- UX: Backspace at the start of the composer selects an attachment. Press it again to remove the attachment, or undo to restore it.
+- UX: Resize the changes panel's file tree by dragging its divider. Double-click to restore automatic sizing.
+- UX: The changes panel remembers its view, wrapping, whitespace and file-filter choices across restarts.
+- UX: Rename sessions with prefix then `$`, or ⌃⌘R on macOS.
+- UX: Pi slash command output appears as a formatted reply without an unnecessary work timer.
+- Perf: Rewind accepts ↑ followed immediately by ↵ without waiting for the change preview.
+- Fix: Rewinding Codex sessions reliably finds the original prompt's turn.
+- Fix: Finished Antigravity subagents stay finished after a rewind.
+- Fix: Local images no longer shift the transcript as they load.
+- Fix: Streamed reply text no longer fades in again after appearing.
+- Fix: Dragging a text selection across the minimap no longer opens previews.
+- Fix: Shift-Tab switches agents immediately in the new-session composer without dropping rapid presses.
+- Fix: Changing reasoning effort no longer briefly shows the previous setting.
+- Fix: The project picker includes repositories from the active profile's roots.
+- Fix: Picking or pasting pull requests works on GitHub Enterprise hosts.
+- Fix: The window chooser opens scrolled to the current window.
+- Fix: Hiding the sidebar no longer leaves spinners drawn over the window.
+- Fix: Question and approval cards have consistent rounded corners and focus rings.
+- Fix: Open project shows the direct keyboard shortcut consistently.
+- Fix: On macOS, Chasm finds agent CLIs on your login shell's PATH when launched from Finder and shows the searched PATH when an agent is missing.
 
 ## v0.1.0 (2026-12-15)
 
