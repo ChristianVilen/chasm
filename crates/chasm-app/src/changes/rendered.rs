@@ -21,6 +21,7 @@ use gpui::{WeakEntity, img};
 use markup::Block;
 
 use super::*;
+use crate::chat::quote::{QuoteUi, is_quote_key};
 
 /// A Markdown file's rendered view.
 pub(super) struct Rendered {
@@ -50,6 +51,7 @@ impl Rendered {
     pub fn new(absolute: &Path, cx: &mut Context<ChangesView>) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         let selection = code_selection(&list, cx);
+        QuoteUi::watch(&selection, |view| &mut view.quote, cx);
         Self {
             blocks: Vec::new(),
             texts: Vec::new(),
@@ -114,6 +116,28 @@ impl Rendered {
                 offset_in_item: if same { top.offset_in_item } else { px(0.) },
             });
         }
+    }
+
+    /// Use the same paragraphs as find, including blocks scrolled through
+    /// too quickly for the virtual list to paint.
+    fn selected<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl DoubleEndedIterator<Item = (selectable::Key, &'a str)> {
+        let selection = self.selection.read(cx);
+        let blocks = selection.range().map_or(0..0, |(start, end)| {
+            start.key.0..end.key.0.saturating_add(1).min(self.texts.len())
+        });
+        blocks.flat_map(move |i| {
+            self.texts[i]
+                .iter()
+                .enumerate()
+                .filter_map(move |(n, text)| {
+                    let key = (i, n + 1);
+                    let range = selection.range_in(key, text.len())?;
+                    Some((key, text.get(range)?))
+                })
+        })
     }
 
     /// Each match of `query`: its item, its paragraph counted from 1, and
@@ -383,13 +407,67 @@ impl ChangesView {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn rendered_selection(&self) -> Entity<TextSelection> {
+        self.rendered().unwrap().selection.clone()
+    }
+
+    pub(crate) fn set_quote_target(&mut self, target: Option<SessionId>, cx: &mut Context<Self>) {
+        if self.quote_target != target {
+            self.quote_target = target;
+            if let Some(rendered) = self.viewing.as_ref().and_then(|v| v.rendered.as_ref()) {
+                rendered.selection.update(cx, |s, cx| s.clear(cx));
+            }
+            cx.notify();
+        }
+    }
+
+    fn quote_rendered(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (Some(target), Some(rendered)) = (self.quote_target, self.rendered()) else {
+            return false;
+        };
+        let text = rendered
+            .selected(cx)
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.trim().is_empty() {
+            return false;
+        }
+        rendered.selection.update(cx, |s, cx| s.clear(cx));
+        cx.emit(ChangesEvent::Quote(
+            target,
+            markup::quote::blockquote(&text),
+        ));
+        true
+    }
+
     /// The rendered file, as wide as the chat's column at most.
     pub(super) fn rendered_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(rendered) = self.rendered() else {
             return div().into_any_element();
         };
+        let ends = if self.quote.ready() && self.quote_target.is_some() {
+            let mut keys = rendered.selected(cx).map(|(key, _)| key);
+            keys.next()
+                .map(|first| (first, keys.next_back().unwrap_or(first)))
+        } else {
+            None
+        };
+        let (canvas, button) = self.quote.overlay(
+            &rendered.selection,
+            &rendered.list,
+            ends,
+            Self::quote_rendered,
+            cx,
+        );
         div()
             .id("changes-rendered")
+            .capture_key_down(cx.listener(|this, event, window, cx| {
+                if is_quote_key(event) && this.quote_rendered(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .relative()
             .flex_1()
             .min_h_0()
@@ -402,7 +480,9 @@ impl ChangesView {
                     .size_full(),
                 ),
             )
+            .child(canvas)
             .child(chasm_ui::scroll_edges::scroll_edges(&rendered.list))
+            .children(button)
             .into_any_element()
     }
 

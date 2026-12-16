@@ -37,7 +37,7 @@ const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(500);
 const GAP: f32 = 6.;
 
 #[derive(Default)]
-pub(super) struct QuoteUi {
+pub(crate) struct QuoteUi {
     /// Whether the button may show: the selection is made, and a
     /// double-click's wait is over.
     ready: bool,
@@ -89,40 +89,59 @@ fn quote_shadow() -> Vec<gpui::BoxShadow> {
     )]
 }
 
-impl ChatView {
+impl QuoteUi {
     /// Shows the button once a selection is made, after a double-click's
     /// wait, and hides it while a new one is made or none is left.
-    pub(super) fn watch_quotes(selection: &Entity<TextSelection>, cx: &mut Context<Self>) {
-        cx.subscribe(selection, |this, _, _: &SelectionStarted, _| {
-            this.quote.close();
+    pub(crate) fn watch<V: 'static>(
+        selection: &Entity<TextSelection>,
+        ui: fn(&mut V) -> &mut Self,
+        cx: &mut Context<V>,
+    ) {
+        cx.subscribe(selection, move |this, _, _: &SelectionStarted, _| {
+            ui(this).close();
         })
         .detach();
-        cx.subscribe(selection, |this, _, done: &SelectionFinished, cx| {
-            this.quote.hide();
+        cx.subscribe(selection, move |this, _, done: &SelectionFinished, cx| {
+            ui(this).hide();
             if done.clicks != 2 {
-                this.quote.ready = true;
+                ui(this).ready = true;
                 cx.notify();
                 return;
             }
-            this.quote.wait = Some(cx.spawn(async move |this, cx| {
+            ui(this).wait = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DOUBLE_CLICK_WAIT).await;
                 this.update(cx, |this, cx| {
-                    this.quote.ready = true;
+                    ui(this).ready = true;
                     cx.notify();
                 })
                 .ok();
             }));
         })
         .detach();
-        cx.subscribe(selection, |this, selection, _: &SelectionChanged, cx| {
-            if selection.read(cx).range().is_none() {
-                this.quote.close();
-                cx.notify();
-            }
-        })
+        cx.subscribe(
+            selection,
+            move |this, selection, _: &SelectionChanged, cx| {
+                if selection.read(cx).range().is_none() {
+                    ui(this).close();
+                    cx.notify();
+                }
+            },
+        )
         .detach();
     }
 
+    pub(crate) fn ready(&self) -> bool {
+        self.ready && self.menu.is_none()
+    }
+}
+
+pub(crate) fn is_quote_key(event: &KeyDownEvent) -> bool {
+    let key = &event.keystroke;
+    let m = key.modifiers;
+    key.key_char.as_deref() == Some(">") && !m.platform && !m.control && !m.alt
+}
+
+impl ChatView {
     /// The selection as a quote, if it starts in an assistant reply of the
     /// main conversation of a chat being typed into.
     pub(super) fn quoted(&mut self, cx: &mut Context<Self>) -> Option<Quoted> {
@@ -205,7 +224,7 @@ impl ChatView {
 
     /// Adds `quote` to the end of the draft as one edit, and gives the
     /// composer focus with the caret after it.
-    pub(super) fn append_quote(
+    pub(crate) fn append_quote(
         &mut self,
         quote: &str,
         window: &mut Window,
@@ -228,9 +247,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = &event.keystroke;
-        let m = key.modifiers;
-        if key.key_char.as_deref() != Some(">") || m.platform || m.control || m.alt {
+        if !is_quote_key(event) {
             return;
         }
         if !self.selection.focus_handle(cx).is_focused(window) {
@@ -273,15 +290,29 @@ impl ChatView {
         &mut self,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
-        let quoted = if self.quote.ready && self.quote.menu.is_none() {
+        let quoted = if self.quote.ready() {
             self.quoted(cx)
         } else {
             None
         };
         let ends = quoted.as_ref().map(|q| (q.first, q.last));
-        let selection = self.selection.clone();
-        let list = self.list.clone();
-        let at = self.quote.at.clone();
+        self.quote
+            .overlay(&self.selection, &self.list, ends, Self::quote_selection, cx)
+    }
+}
+
+impl QuoteUi {
+    pub(crate) fn overlay<V: 'static>(
+        &self,
+        selection: &Entity<TextSelection>,
+        list: &gpui::ListState,
+        ends: Option<(Key, Key)>,
+        quote: fn(&mut V, &mut Window, &mut Context<V>) -> bool,
+        cx: &mut Context<V>,
+    ) -> (AnyElement, Option<AnyElement>) {
+        let selection = selection.clone();
+        let list = list.clone();
+        let at = self.at.clone();
         let view = cx.entity_id();
         let canvas = gpui::canvas(
             |_, _, _| {},
@@ -306,15 +337,18 @@ impl ChatView {
         .size_0()
         .into_any_element();
         let button = self
-            .quote
             .at
             .get()
-            .filter(|_| quoted.is_some())
-            .map(|at| self.quote_button(at, cx).into_any_element());
+            .filter(|_| ends.is_some())
+            .map(|at| Self::quote_button(at, quote, cx).into_any_element());
         (canvas, button)
     }
 
-    fn quote_button(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn quote_button<V: 'static>(
+        at: Point<Pixels>,
+        quote: fn(&mut V, &mut Window, &mut Context<V>) -> bool,
+        cx: &mut Context<V>,
+    ) -> impl IntoElement {
         let button = div()
             .id("quote")
             .occlude()
@@ -338,9 +372,9 @@ impl ChatView {
             // selection it quotes.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.quote_selection(window, cx);
+                    quote(this, window, cx);
                 }),
             )
             .child(icon(Icon::Quote, style::icon::I12).text_color(style::text()))
@@ -354,7 +388,9 @@ impl ChatView {
             );
         anchored_menu(button).position(at)
     }
+}
 
+impl ChatView {
     /// The selection's menu, while open.
     pub(super) fn render_quote_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.quote.menu.as_ref()?;

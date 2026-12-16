@@ -893,6 +893,23 @@ impl Shell {
         let changes = self.changes.get_or_insert_with(|| {
             let view = cx.new(|cx| ChangesView::new(Actions::global(cx), cx));
             let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                ChangesEvent::Quote(session, text) => {
+                    let Some(chat) = this.selected_chat().cloned() else {
+                        return;
+                    };
+                    if this.shown_changes().is_none()
+                        || chat.read(cx).session() != *session
+                        || chat.read(cx).mode() != crate::chat::Mode::Active
+                        || chat.read(cx).rewinding()
+                    {
+                        return;
+                    }
+                    if this.changes_maximised() {
+                        this.maximise_changes(Some(false), window, cx);
+                    }
+                    this.focus_selected = false;
+                    chat.update(cx, |chat, cx| chat.append_quote(text, window, cx));
+                }
                 ChangesEvent::Close => this.close_changes(cx),
                 ChangesEvent::Maximise(max) => this.maximise_changes(Some(*max), window, cx),
                 ChangesEvent::SetUpGit(project) => this.set_up_git(project, cx),
@@ -1090,7 +1107,15 @@ impl Shell {
                 home: project.kind == chasm_protocol::ProjectKind::Home,
             })
         });
-        view.update(cx, |view, cx| view.set_folder(folder.clone(), cx));
+        let target = self
+            .selected_chat()
+            .map(|chat| chat.read(cx))
+            .filter(|chat| self.selected_worktree() == worktree && !chat.rewinding())
+            .map(|chat| chat.session());
+        view.update(cx, |view, cx| {
+            view.set_quote_target(target, cx);
+            view.set_folder(folder.clone(), cx);
+        });
         // A folder's changes aren't asked for.
         let worktree = worktree.filter(|_| folder.is_none());
         let selected = self.selected().and_then(Selection::agent);

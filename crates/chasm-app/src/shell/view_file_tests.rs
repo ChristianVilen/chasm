@@ -36,6 +36,63 @@ fn a_viewed_file_keeps_the_keys_after_the_click_and_esc_closes_it(cx: &mut TestA
     assert!(shell.read_with(cx, |shell, _| shell.shown_changes().is_none()));
 }
 
+#[gpui::test]
+fn quote_rendered_markdown_into_the_selected_chat(cx: &mut TestAppContext) {
+    use crate::changes::ChangesEvent;
+    use chasm_ui::selectable::Pos;
+
+    cx.update(crate::changes::init);
+    let (shell, cx) = super::subagent_tests::shown(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("guide.md");
+    std::fs::write(&path, "Before **café**\n\nAfter this.\n").unwrap();
+    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
+    let editor = chat.read_with(cx, |chat, _| chat.composer_editor().clone());
+    editor.update(cx, |editor, cx| editor.set_text("Draft", cx));
+    chat.update(cx, |_, cx| {
+        cx.emit(crate::chat::ViewFile {
+            worktree: None,
+            path,
+            line: None,
+        })
+    });
+    cx.run_until_parked();
+    shell.update_in(cx, |shell, window, cx| {
+        shell.maximise_changes(Some(true), window, cx)
+    });
+    cx.run_until_parked();
+    let panel = shell.read_with(cx, |shell, _| shell.shown_changes().cloned().unwrap());
+    // An event from a different agent in this worktree can't edit this draft.
+    panel.update(cx, |_, cx| {
+        cx.emit(ChangesEvent::Quote(super::tests::id(1), "> wrong".into()))
+    });
+    assert!(shell.read_with(cx, |shell, _| shell.changes_maximised()));
+    let selection = panel.read_with(cx, |view, _| view.rendered_selection());
+    selection.update_in(cx, |s, window, cx| {
+        window.focus(&s.focus_handle(cx), cx);
+        s.select(
+            Pos {
+                key: (0, 1),
+                offset: 7,
+            },
+            Pos {
+                key: (1, 1),
+                offset: 5,
+            },
+            cx,
+        );
+    });
+    cx.simulate_keystrokes(">");
+    cx.run_until_parked();
+    assert!(!shell.read_with(cx, |shell, _| shell.changes_maximised()));
+    assert!(selection.read_with(cx, |s, _| s.range().is_none()));
+    cx.simulate_input("reply>");
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.text().to_owned()),
+        "Draft\n\n> café\n> After\n\nreply>"
+    );
+}
+
 /// ⌘O and the viewer's Edit button open the viewed file at its marked
 /// line, and ⌘-click on a chat's link opens the file it names.
 #[gpui::test]

@@ -139,6 +139,8 @@ pub fn init(cx: &mut App) {
 
 /// What the panel asks of the shell.
 pub enum ChangesEvent {
+    /// Append the rendered selection to this chat's draft.
+    Quote(SessionId, String),
     Close,
     /// Cover the tabs, or go back beside them.
     Maximise(bool),
@@ -346,6 +348,9 @@ pub struct ChangesView {
     /// folder.
     folder: Option<NoGit>,
     recipient: Option<Recipient>,
+    /// Only the selected chat, never the fallback recipient for comments.
+    quote_target: Option<SessionId>,
+    quote: crate::chat::quote::QuoteUi,
     scope: ChangeScope,
     /// The scope is the default for the worktree, not one picked: it
     /// falls back to the branch's changes when nothing is uncommitted.
@@ -518,6 +523,8 @@ impl ChangesView {
             worktree: None,
             folder: None,
             recipient: None,
+            quote_target: None,
+            quote: Default::default(),
             scope: ChangeScope::Uncommitted {},
             scope_default: true,
             listing: Listing::Loading,
@@ -3575,6 +3582,32 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert!(view.read_with(cx, |view, _| view.find.is_none()));
         assert_eq!(shown(&view, cx), Some(("b.txt".into(), Some(44))));
+    }
+
+    #[gpui::test]
+    fn rendered_quotes_require_a_selected_chat_and_a_fresh_selection(cx: &mut TestAppContext) {
+        use selectable::Pos;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("guide.md"), "A paragraph").unwrap();
+        let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+        view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
+        cx.run_until_parked();
+        let selection = view.read_with(cx, |view, _| view.rendered_selection());
+        selection.update_in(cx, |s, window, cx| {
+            window.focus(&s.focus_handle(cx), cx);
+            let at = |offset| Pos {
+                key: (0, 1),
+                offset,
+            };
+            s.select(at(2), at(11), cx);
+        });
+        // The panel has a comment recipient, but no chat is selected.
+        cx.simulate_keystrokes(">");
+        assert!(selection.read_with(cx, |s, _| s.range().is_some()));
+        view.update(cx, |view, cx| {
+            view.set_quote_target(Some(recipient(false).id), cx)
+        });
+        assert!(selection.read_with(cx, |s, _| s.range().is_none()));
     }
 
     /// A Markdown file shows rendered, others as their lines. Switched to

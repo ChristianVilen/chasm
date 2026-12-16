@@ -217,6 +217,8 @@ A `.md` or `.markdown` file opens rendered, as the chat renders a reply: heading
 
 In a narrow panel the switch shrinks to one button naming the view that shows; click it for the next. **Find** and **Edit** move into the **⋯** menu.
 
+With a chat selected, select text in the rendered file and click **Quote** or press `>`. Chasm appends the passage as a Markdown blockquote to that chat's draft and puts the caret below it. If the panel is maximised, the chat comes back into view.
+
 Links in a rendered file open from the file's folder. Another Markdown or text file opens in the panel, `#heading` scrolls to that heading, an HTML file opens in the browser, and a web address opens in your browser. Markdown links in a chat also open rendered in the panel. Find and go to line work on the rendered file too.
 
 ### Images

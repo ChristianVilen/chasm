@@ -49,7 +49,7 @@ pub mod minimap;
 pub mod model;
 mod output;
 mod patch;
-mod quote;
+pub(crate) mod quote;
 mod recall;
 mod reveal;
 pub mod rewind;
@@ -615,7 +615,7 @@ impl ChatView {
         });
         cx.observe(&draft_pasted_selection, |_, _, cx| cx.notify())
             .detach();
-        Self::watch_quotes(&selection, cx);
+        quote::QuoteUi::watch(&selection, |chat| &mut chat.quote, cx);
         // What find found (`mark.fm`), and the match it is at (`.cur`).
         selection.update(cx, |s, _| {
             let (found, current) = chasm_ui::find_bar::found_colors();
