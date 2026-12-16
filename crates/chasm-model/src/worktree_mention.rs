@@ -18,7 +18,11 @@ impl WorktreeMention {
 
     pub fn name(&self) -> String {
         self.branch.clone().unwrap_or_else(|| {
-            let dir = self.path.rsplit('/').next().unwrap_or_default();
+            let dir = self
+                .path
+                .rsplit(std::path::is_separator)
+                .next()
+                .unwrap_or_default();
             format!("{dir} (detached)")
         })
     }
