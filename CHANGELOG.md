@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.1 (2026-12-16)
+
 - New: Choose from 21 built-in dark and light themes and switch between them live.
 - New: Mark up images before sending them with arrows, boxes, highlights and numbered text callouts.
 - New: Collect browser annotations in a notes tray, edit them and send up to 20 together in one prompt.
