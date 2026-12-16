@@ -455,7 +455,7 @@ jobs:
             fi
           }
           gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "Chasm $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+            --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
           # An older release published after a newer one doesn't take
           # latest from it.
           latest="$(latest_tag)"
