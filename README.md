@@ -1,5 +1,7 @@
 # Chasm
 
+> Cross-harness agent session manager
+
 A native desktop app for orchestrating coding agents (no, it's not Electron).
 
 Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux). Workmux runs CLI agents in git worktrees inside tmux. Chasm keeps that worktree workflow and moves it into a native GPUI app backed by a local daemon, giving agents a proper GUI with rendered markdown alongside your shells and diffs. At the same time, it aims to be a drop-in replacement for tmux users, with prefix-based shortcuts, splits, overlay popups, and sessions that stay alive when you close the window. I quit my tmux server on December 11, 2026 and have been using Chasm as my daily driver since.
