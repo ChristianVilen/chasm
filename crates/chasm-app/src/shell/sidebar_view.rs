@@ -1906,27 +1906,22 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn spinner_ticks_draw_neither_the_sidebar_nor_the_pane(cx: &mut TestAppContext) {
-        let (_, cx, _) = mount_listing(cx, rows(4, 3));
-        // Start measuring steady-state ticks after the initial window frame.
-        let tick = |cx: &mut VisualTestContext| {
-            cx.executor().advance_clock(chasm_ui::spin::SPIN_FRAME);
-            cx.run_until_parked();
-        };
-        tick(cx);
+    fn spinner_repaints_draw_neither_the_sidebar_nor_the_pane(cx: &mut TestAppContext) {
+        let (shell, cx, _) = mount_listing(cx, rows(4, 3));
+        let layer = shell.read_with(cx, |shell, _| shell.sidebar.as_ref().unwrap().1.clone());
         let painted = crate::icons::tests::layer_paints();
         assert!(painted > 0, "the layer drew no spinner");
         let spinners = cx.update(|_, cx| crate::icons::visible_spinners(cx));
         assert_eq!(spinners, 3, "the sidebar shows {spinners} spinners");
         let (sidebar, rows, panes) = (renders(), rows_built(), super::super::tests::panes());
 
-        for frame in 1..=5 {
-            tick(cx);
-            assert!(
-                crate::icons::tests::layer_paints() >= painted + frame,
-                "no spinner repaint by frame {frame}, started at {painted}, now {}",
-                crate::icons::tests::layer_paints()
-            );
+        // Drive the same notification as SpinClock. The icon tests exercise
+        // its timer, while this test checks which views each repaint touches.
+        for _ in 0..5 {
+            let before = crate::icons::tests::layer_paints();
+            layer.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert!(crate::icons::tests::layer_paints() > before);
         }
         assert_eq!(renders(), sidebar, "a tick rendered the sidebar");
         assert_eq!(rows_built(), rows, "a tick built the sidebar's rows");
