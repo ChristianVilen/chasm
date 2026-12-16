@@ -177,7 +177,9 @@ impl Attachment {
 
 /// The last component of `path`, or all of it.
 pub fn file_name(path: &str) -> &str {
-    path.rsplit('/').find(|s| !s.is_empty()).unwrap_or(path)
+    path.rsplit(std::path::is_separator)
+        .find(|s| !s.is_empty())
+        .unwrap_or(path)
 }
 
 /// The line that goes to the agent before an attachment stored at `path`,
@@ -199,12 +201,12 @@ pub fn is_source_line(line: &str) -> bool {
     else {
         return false;
     };
-    let Some((dir, file)) = path.rsplit_once('/') else {
+    let Some((dir, file)) = path.rsplit_once(std::path::is_separator) else {
         return false;
     };
-    path.starts_with('/')
+    (path.starts_with('/') || std::path::Path::new(path).is_absolute())
         && !path.contains(|c: char| c.is_control() || c == '[' || c == ']')
-        && (dir == "/attachments" || dir.ends_with("/attachments"))
+        && dir.rsplit(std::path::is_separator).next() == Some("attachments")
         && file.parse::<BlobId>().is_ok()
 }
 
@@ -273,6 +275,12 @@ mod tests {
         let paste = format!("[Pasted text: source: /home/u/.local/share/chasm/attachments/{hex}]");
         assert!(is_source_line(&image));
         assert!(is_source_line(&paste));
+        #[cfg(windows)]
+        {
+            let path = std::path::Path::new(r"C:\data\attachments").join(&hex);
+            assert!(is_source_line(&source_line(true, &path)));
+            assert_eq!(file_name(r"C:\clips\demo.mp4"), "demo.mp4");
+        }
         assert_eq!(
             source_line(
                 true,

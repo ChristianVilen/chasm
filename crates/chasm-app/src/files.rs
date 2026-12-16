@@ -325,6 +325,9 @@ fn walk(root: &Path) -> Vec<String> {
             if kind.is_dir() {
                 stack.push(path);
             } else if let Some(p) = path.to_str() {
+                #[cfg(windows)]
+                out.push(p.replace('\\', "/"));
+                #[cfg(not(windows))]
                 out.push(p.to_owned());
                 if out.len() >= CAP {
                     out.sort();
