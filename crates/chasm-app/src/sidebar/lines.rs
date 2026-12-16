@@ -21,6 +21,7 @@ pub(super) fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
         .cursor_pointer()
         .when(selected, |d| d.bg(style::sel()))
         .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+        .active(|s| s.bg(style::sel()))
 }
 
 /// A card's lines, two pixels apart so adjacent highlights stay distinct,
@@ -864,6 +865,7 @@ pub(super) fn row_button(id: SharedString, glyph: Icon, tip: &'static str) -> St
         .border_color(gpui::transparent_black())
         .cursor_pointer()
         .hover(|s| s.bg(style::sel()).border_color(style::edge()))
+        .active(|s| s.bg(style::press()).border_color(style::edge()))
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
         .child(
             icon(glyph, style::icon::I12)

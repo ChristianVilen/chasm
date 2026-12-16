@@ -2096,6 +2096,7 @@ fn button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
         .text_color(style::text())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
+        .active(|s| s.bg(style::press()))
         .child(label)
 }
 

@@ -129,6 +129,7 @@ pub(super) fn button(id: impl Into<ElementId>, label: &'static str) -> gpui::Sta
         .text_color(style::text2())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .active(|s| s.bg(style::press()).text_color(style::text()))
         .child(label)
 }
 

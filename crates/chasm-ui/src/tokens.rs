@@ -198,6 +198,18 @@ pub mod color {
         annotate_veil,
     }
 
+    /// A control's tint while the pointer button is held on it: one step
+    /// past `hover`, the way `strong` lies from it.
+    pub fn press() -> Rgba {
+        crate::scheme::mix(strong(), 0.045, hover())
+    }
+
+    /// A filled control's tint while pressed: a step off `fill` toward
+    /// `on_accent`, the opposite way from the hover lift toward `strong`.
+    pub fn press_fill(fill: Rgba) -> Rgba {
+        crate::scheme::mix(on_accent(), 0.14, fill)
+    }
+
     /// The terminal canvas background in force ([`terminal`]).
     #[inline]
     pub fn terminal_bg() -> Rgba {

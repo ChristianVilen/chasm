@@ -84,6 +84,7 @@ impl Controls {
                 .justify_center()
                 .rounded(style::radius::R6)
                 .hover(|s| s.bg(style::hover()))
+                .active(|s| s.bg(style::press()))
                 .tooltip(move |_, cx| tooltip::text(label, cx))
                 .child(icon(glyph, style::icon::I14).text_color(style::text()))
         };
@@ -147,6 +148,7 @@ pub fn sidebar_button(
         .rounded(style::radius::R6)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
+        .active(|s| s.bg(style::press()))
         .tooltip_beside(move |_, cx| crate::tooltip::command(tip, Cmd::ToggleSidebar, cx))
         // A press here isn't the start of a move of the window.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

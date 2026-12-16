@@ -254,6 +254,7 @@ pub(crate) fn button(
     button_face(id, label, look)
         .cursor_pointer()
         .hover(|s| s.opacity(0.88))
+        .active(|s| s.opacity(0.76))
 }
 
 /// A [`button`] that can't be pressed now: dimmed, and inert under the

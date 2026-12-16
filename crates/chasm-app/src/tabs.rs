@@ -299,12 +299,13 @@ fn tab_element(
         // Disabled, it still isn't a click on the tab.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(can_act, |d| {
-            d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
-                move |_: &ClickEvent, window, cx| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(style::hover()))
+                .active(|s| s.bg(style::press()))
+                .on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     on_close(TabEvent::Close(id, shown.clone()), window, cx)
-                },
-            )
+                })
         })
         .child(
             icon(Icon::X, style::icon::I12)
@@ -335,7 +336,10 @@ fn tab_element(
         .text_color(fg)
         .when(tab.active, |d| d.bg(style::bg()))
         .when(attention, |d| d.bg(style::alpha(style::wait(), 0.08)))
-        .when(!tab.active, |d| d.hover(|s| s.text_color(style::text())))
+        .when(!tab.active, |d| {
+            d.hover(|s| s.text_color(style::text()))
+                .active(|s| s.bg(style::bg()).text_color(style::strong()))
+        })
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, window, cx| {

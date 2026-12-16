@@ -94,6 +94,10 @@ pub fn button(
                     s.bg(style::mix(style::strong(), 0.08, style::accent()))
                         .border_color(style::mix(style::strong(), 0.08, style::accent()))
                 })
+                .active(|s| {
+                    s.bg(style::press_fill(style::accent()))
+                        .border_color(style::press_fill(style::accent()))
+                })
             }),
         Tone::Secondary => b
             .border_color(style::edge())
@@ -101,6 +105,7 @@ pub fn button(
             .text_color(style::text())
             .when(enabled, |b| {
                 b.hover(|s| s.bg(style::hover()).border_color(style::edge_hover()))
+                    .active(|s| s.bg(style::press()).border_color(style::edge_hover()))
             }),
     };
     b.when(enabled, |b| b.cursor_pointer())
@@ -125,6 +130,7 @@ pub fn text_button(
         .when(enabled, |b| {
             b.cursor_pointer()
                 .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                .active(|s| s.bg(style::press()).text_color(style::text()))
         })
         .child(label.into())
 }

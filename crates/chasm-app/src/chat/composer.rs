@@ -2771,12 +2771,19 @@ fn send_button(
                     .border_color(fill)
                     .text_color(style::on_accent())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .when(live, |b| b.hover(|s| s.bg(lit).border_color(lit)))
+                    .when(live, |b| {
+                        let dark = style::press_fill(fill);
+                        b.hover(|s| s.bg(lit).border_color(lit))
+                            .active(|s| s.bg(dark).border_color(dark))
+                    })
             } else {
                 b.bg(style::panel2())
                     .border_color(style::edge())
                     .text_color(style::text())
-                    .when(live, |b| b.hover(|s| s.bg(style::hover())))
+                    .when(live, |b| {
+                        b.hover(|s| s.bg(style::hover()))
+                            .active(|s| s.bg(style::press()))
+                    })
             }
         })
         .when(matches!(press, Press::Dimmed | Press::Pending), |b| {

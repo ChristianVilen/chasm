@@ -125,6 +125,7 @@ fn square(id: &'static str) -> Stateful<Div> {
         .rounded(radius::R5)
         .cursor_pointer()
         .hover(|s| s.bg(color::hover()))
+        .active(|s| s.bg(color::press()))
 }
 
 /// The tints of what a search found (`mark.fm`) and of the match it is at

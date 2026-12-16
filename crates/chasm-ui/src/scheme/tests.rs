@@ -5,7 +5,7 @@ use super::catppuccin::{
     CatppuccinPalette, FRAPPE_PALETTE, LATTE_PALETTE, MACCHIATO_PALETTE, MOCHA_PALETTE,
 };
 use super::contrast::{self, SRGB_LUT};
-use super::{ColorScheme, DEFAULT, FRAPPE, LATTE, MACCHIATO, MOCHA, get, rgba_to_bytes};
+use super::{ColorScheme, DEFAULT, FRAPPE, LATTE, MACCHIATO, MOCHA, get, mix, rgba_to_bytes};
 use crate::tokens::color;
 
 fn bits(c: Rgba) -> [u32; 4] {
@@ -807,6 +807,18 @@ fn all_schemes_have_distinct_surfaces_borders_and_text_roles() {
         assert_distinct(id, "well vs border", s.well, s.border);
         assert_distinct(id, "panel2 vs border", s.panel2, s.border);
         assert_distinct(id, "hover vs sel", s.hover, s.sel);
+        assert_distinct(
+            id,
+            "hover vs pressed",
+            s.hover,
+            mix(s.strong, 0.045, s.hover),
+        );
+        assert_distinct(
+            id,
+            "accent vs pressed accent",
+            s.accent,
+            mix(s.on_accent, 0.14, s.accent),
+        );
         assert_distinct(id, "border vs edge", s.border, s.edge);
         assert_distinct(id, "edge vs edge_hover", s.edge, s.edge_hover);
         assert_distinct(id, "text vs text2", s.text, s.text2);

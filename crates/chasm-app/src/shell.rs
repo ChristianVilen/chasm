@@ -3954,6 +3954,7 @@ fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::Stateful<Di
         .text_color(style::text())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
+        .active(|s| s.bg(style::press()))
         .child(label.into())
 }
 

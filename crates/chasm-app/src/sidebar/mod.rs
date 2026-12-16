@@ -842,6 +842,7 @@ fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
         .text_color(style::muted())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .active(|s| s.bg(style::press()).text_color(style::text()))
         .tooltip_beside(|_, cx| {
             let label = match crate::keymap::shortcut(Cmd::Search, cx) {
                 Some(key) => format!("Past sessions of every agent; {key} searches them"),
@@ -867,6 +868,7 @@ fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
         .text_color(style::muted())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .active(|s| s.bg(style::press()).text_color(style::text()))
         .tooltip_beside(|_, cx| crate::tooltip::command("Settings", Cmd::ShowSettings, cx))
         .on_click(move |_: &ClickEvent, window, cx| on_settings(SidebarEvent::Settings, window, cx))
         .child(
@@ -1067,7 +1069,10 @@ fn focus_button(focused: bool, on_event: &OnEvent) -> Stateful<Div> {
         .rounded(style::radius::R6)
         .cursor_pointer()
         .when(focused, |d| d.bg(style::alpha(style::accent(), 0.14)))
-        .when(!focused, |d| d.hover(|s| s.bg(style::hover())))
+        .when(!focused, |d| {
+            d.hover(|s| s.bg(style::hover()))
+                .active(|s| s.bg(style::press()))
+        })
         .tooltip_beside(move |_, cx| crate::tooltip::command(tip, Cmd::ToggleFocus, cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(SidebarEvent::ToggleFocus, window, cx)
@@ -1099,9 +1104,12 @@ fn new_agent_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
         .rounded(style::radius::R6)
         .tooltip_beside(|_, cx| crate::tooltip::command("New agent", Cmd::NewAgentTab, cx))
         .when(can_act, |d| {
-            d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
-                move |_: &ClickEvent, window, cx| on_new(SidebarEvent::NewAgent, window, cx),
-            )
+            d.cursor_pointer()
+                .hover(|s| s.bg(style::hover()))
+                .active(|s| s.bg(style::press()))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    on_new(SidebarEvent::NewAgent, window, cx)
+                })
         })
         .child(
             icon(Icon::Plus, style::icon::I14)
@@ -1159,11 +1167,12 @@ fn empty_state(can_act: bool, open_key: Option<&str>, on_event: &OnEvent) -> Div
                 .ty(style::ty::LABEL)
                 .text_color(style::text())
                 .when(can_act, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
-                        move |_: &ClickEvent, window, cx| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(style::hover()))
+                        .active(|s| s.bg(style::press()))
+                        .on_click(move |_: &ClickEvent, window, cx| {
                             on_open(SidebarEvent::OpenProject, window, cx)
-                        },
-                    )
+                        })
                 })
                 .child(icon(Icon::Repo, style::icon::I13).text_color(style::muted()))
                 .child("Open project…")
@@ -1203,6 +1212,7 @@ fn archived_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .text_color(style::muted())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .active(|s| s.bg(style::press()).text_color(style::text()))
         .tooltip_beside(|_, cx| {
             crate::tooltip::command("Archived sessions, to restore one", Cmd::RestoreSession, cx)
         })
