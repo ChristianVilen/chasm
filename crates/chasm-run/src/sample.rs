@@ -28,6 +28,9 @@ pub struct Proc {
 
 /// Every process on the system the kernel describes to this user.
 pub fn processes() -> io::Result<Vec<Proc>> {
+    #[cfg(windows)]
+    return os::snapshot(None);
+    #[cfg(unix)]
     Ok(os::all_pids()?
         .into_iter()
         .filter(|&pid| pid > 1)
