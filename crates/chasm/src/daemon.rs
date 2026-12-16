@@ -641,8 +641,7 @@ mod tests {
         paths.runtime_dir = home.path().join("run");
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::create_dir_all(&paths.runtime_dir).unwrap();
-        // A chasmd that is exiting: it drops the connection, unlinks its
-        // socket, and lets go of the lock last.
+        // A chasmd that is exiting drops its listener before the lock.
         let mut lock = Some(DaemonLock::try_acquire(&paths.data_dir).unwrap().unwrap());
         let socket = paths.socket_path(daemon::SOCKET).unwrap();
         let listener = IpcListener::bind(&socket).unwrap();
@@ -653,6 +652,7 @@ mod tests {
             assert!(lock.is_some(), "stop polled on after the lock was free");
             if let Some(exiting) = exiting.take() {
                 exiting.join().unwrap();
+                #[cfg(unix)]
                 std::fs::remove_file(&socket).unwrap();
             }
             // Released only after stop has seen it held twice.

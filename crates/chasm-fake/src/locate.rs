@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub fn channel_command(binary: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(binary);
     #[cfg(windows)]
-    command.env_remove("LOCALAPPDATA");
+    command
+        .env_remove("CHASM_LOCALAPPDATA")
+        .env_remove("LOCALAPPDATA");
     command
         .env_remove("CHASM_CHANNEL_DATA_DIR")
         .env_remove("CHASM_CHANNEL_RUNTIME_DIR")

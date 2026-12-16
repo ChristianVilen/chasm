@@ -75,9 +75,8 @@ fn panics_leave_a_report_with_source_lines() {
         }
         let (_, backtrace) = text.split_once("\nbacktrace:\n").unwrap();
         assert!(
-            backtrace
-                .lines()
-                .any(|l| l.trim_start().starts_with("at ") && l.contains("src/crash.rs:")),
+            backtrace.lines().any(|l| l.trim_start().starts_with("at ")
+                && l.replace('\\', "/").contains("src/crash.rs:")),
             "no file:line frame for {binary}: {backtrace}"
         );
     }

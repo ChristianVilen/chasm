@@ -331,12 +331,17 @@ mod tests {
             Path::new("/Users/u/Library/LaunchAgents/fi.zendit.chasm.chasmd.pkg-1.plist")
         );
         assert_eq!(agent.target(), "gui/501/fi.zendit.chasm.chasmd.pkg-1");
+        let xdg = if cfg!(windows) {
+            "C:/Users/u/.xdg"
+        } else {
+            "/Users/u/.xdg"
+        };
         let plist = render(
             &paths,
             &agent.label,
             Path::new("/Apps/a&b <1>.app/Contents/MacOS/chasmd"),
             "/usr/bin:/bin",
-            Some("/Users/u/.xdg"),
+            Some(xdg),
             Some(Path::new("/Users/u/chasm.yaml")),
         );
         assert!(
@@ -344,7 +349,9 @@ mod tests {
         );
         assert!(plist.contains("<key>CHASM_CHANNEL</key>\n    <string>pkg-1</string>"));
         assert!(plist.contains("<key>CHASM_LAUNCH_AGENT</key>\n    <string>1</string>"));
-        assert!(plist.contains("<key>XDG_CONFIG_HOME</key>\n    <string>/Users/u/.xdg</string>"));
+        assert!(plist.contains(&format!(
+            "<key>XDG_CONFIG_HOME</key>\n    <string>{xdg}</string>"
+        )));
         assert!(
             plist.contains("<key>CHASM_CONFIG</key>\n    <string>/Users/u/chasm.yaml</string>")
         );
@@ -360,19 +367,21 @@ mod tests {
         assert!(!plist.contains("XDG_CONFIG_HOME"));
         assert!(!plist.contains("CHASM_CONFIG"));
         assert!(plist.contains(&format!(
-            "<string>{}/chasmd.log</string>",
-            paths.data_dir.display()
+            "<string>{}</string>",
+            paths.data_dir.join("chasmd.log").display()
         )));
     }
 
     #[test]
     fn the_config_file_is_taken_absolute_and_only_when_set() {
+        let config = if cfg!(windows) {
+            "C:/etc/chasm.yaml"
+        } else {
+            "/etc/chasm.yaml"
+        };
         let cwd = || Ok(PathBuf::from("/Users/u/src"));
         let file = |v: &str| config_file(Some(v.into()), cwd).unwrap();
-        assert_eq!(
-            file("/etc/chasm.yaml").unwrap(),
-            Path::new("/etc/chasm.yaml")
-        );
+        assert_eq!(file(config).unwrap(), Path::new(config));
         assert_eq!(
             file("conf/chasm.yaml").unwrap(),
             Path::new("/Users/u/src/conf/chasm.yaml")
@@ -381,8 +390,8 @@ mod tests {
         assert_eq!(config_file(None, cwd).unwrap(), None);
         // The current directory is read only for a relative one.
         let gone = || Err(std::io::ErrorKind::NotFound.into());
-        let absolute = config_file(Some("/etc/g.yaml".into()), gone).unwrap();
-        assert_eq!(absolute.unwrap(), Path::new("/etc/g.yaml"));
+        let absolute = config_file(Some(config.into()), gone).unwrap();
+        assert_eq!(absolute.unwrap(), Path::new(config));
         assert!(config_file(Some("g.yaml".into()), gone).is_err());
     }
 }
