@@ -39,7 +39,7 @@ pub const NODE_MODULES_CLEANUP_SCRIPT: &str = include_str!("cleanup_node_modules
 /// Finish deletion before the hook's kill-on-close job goes away.
 #[cfg(windows)]
 pub const NODE_MODULES_CLEANUP_SCRIPT: &str =
-    "find . -name node_modules -type d -prune -exec rm -rf -- {} +";
+    "/usr/bin/find . -name node_modules -type d -prune -exec /usr/bin/rm -rf -- {} +";
 const NODE_LOCKFILES: [&str; 3] = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock"];
 
 /// One config file as written. Every field is optional so an absent key

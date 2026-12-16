@@ -67,7 +67,14 @@ pub fn run(
     let (program, args) = shell
         .split_first()
         .ok_or_else(|| StepError::failed("hook_shell is empty"))?;
-    let mut cmd = ctx.tools.command(Path::new(program));
+    let program = Path::new(program);
+    #[cfg(windows)]
+    let bash = (program == Path::new("bash"))
+        .then(|| git_bash(ctx.tools))
+        .flatten();
+    #[cfg(windows)]
+    let program = bash.as_deref().unwrap_or(program);
+    let mut cmd = ctx.tools.command(program);
     cmd.args(args)
         .arg(command)
         .current_dir(cwd)
@@ -76,6 +83,20 @@ pub fn run(
         cmd.env(key, value);
     }
     watch(cmd, label(command), ctx)
+}
+
+/// Git for Windows typically puts only its cmd directory on PATH.
+/// Resolve its Bash sibling without adding Unix tools to other commands.
+#[cfg(windows)]
+fn git_bash(tools: &Tools) -> Option<std::path::PathBuf> {
+    let (_, path) = tools
+        .env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))?;
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute() && dir.ends_with("cmd") && dir.join("git.exe").is_file())
+        .filter_map(|dir| Some(dir.parent()?.join("bin/bash.exe")))
+        .find(|shell| shell.is_file())
 }
 
 /// The first non-blank line of `command`, trimmed, or `command` itself if
@@ -125,4 +146,38 @@ pub fn watch(
             exit_code: None,
         }),
     }
+}
+#[cfg(all(test, windows))]
+#[test]
+fn node_cleanup_with_only_git_cmd_and_system32() {
+    use std::{env, fs};
+    let mut tools = Tools::inherit();
+    let git_cmd = env::split_paths(&env::var_os("PATH").unwrap())
+        .find(|dir| dir.join("git.exe").is_file() && dir.ends_with("cmd"))
+        .expect("Git for Windows cmd directory");
+    let system = std::path::PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32");
+    tools.env.retain(|(k, _)| !k.eq_ignore_ascii_case("PATH"));
+    tools
+        .env
+        .push(("PATH".into(), env::join_paths([system, git_cmd]).unwrap()));
+    let dir = tempfile::tempdir().unwrap();
+    let modules = dir.path().join("some project/node_modules");
+    fs::create_dir_all(&modules).unwrap();
+    fs::write(modules.join("file"), "test").unwrap();
+    let mut ctx = StepCtx {
+        tools: &tools,
+        timeout: Duration::from_secs(20),
+        stop: &AtomicBool::new(false),
+        on_line: &mut |line| eprintln!("{line}"),
+        on_spawn: &mut |_| {},
+    };
+    run(
+        &["bash".into(), "-c".into()],
+        crate::config::NODE_MODULES_CLEANUP_SCRIPT,
+        dir.path(),
+        &[],
+        &mut ctx,
+    )
+    .unwrap();
+    assert!(!modules.exists());
 }
