@@ -278,20 +278,27 @@ fn open_process(pid: i32, access: u32) -> Option<OwnedHandle> {
     }
 }
 
-pub fn signal_stray(p: &Proc, sig: i32) -> bool {
+fn matching_handle(p: &Proc, access: u32) -> Option<OwnedHandle> {
     if p.pid == std::process::id() as i32 || p.start_us == 0 {
-        return false;
+        return None;
     }
-    let Some(handle) = open_process(p.pid, if sig == 0 { 0 } else { PROCESS_TERMINATE }) else {
+    let handle = open_process(p.pid, access | PROCESS_SYNCHRONIZE)?;
+    (crate::os::handle_creation(&handle) == Some(p.start_us) && running(&handle)).then_some(handle)
+}
+
+fn running(handle: &OwnedHandle) -> bool {
+    // SAFETY: matching_handle requests synchronization rights.
+    unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+}
+
+pub fn signal_stray(p: &Proc, sig: i32) -> bool {
+    let Some(handle) = matching_handle(p, if sig == 0 { 0 } else { PROCESS_TERMINATE }) else {
         return false;
     };
-    // Keep the handle open across identity verification and termination.
-    if crate::os::creation(p.pid as u32) != Some(p.start_us) {
-        return false;
-    }
-    // SAFETY: the owned handle has termination rights when requested.
+    // SAFETY: the creation time was verified on this handle.
     sig == 0 || unsafe { TerminateProcess(handle.as_raw_handle(), 1) != 0 }
 }
+
 pub fn stop_trees(
     roots: &[Stop],
     spare: impl Fn(&Proc) -> bool,
@@ -303,32 +310,74 @@ pub fn stop_trees(
     let table = crate::sample::processes()?;
     let spare = |p: &Proc| p.pid == std::process::id() as i32 || spare(p);
     let mut found = vec![];
-    let mut members = std::collections::BTreeMap::new();
+    let mut held = std::collections::BTreeMap::new();
     for root in roots {
         if let Some(p) = table
             .iter()
             .find(|p| p.pid == root.pid && p.start_us == root.start_us)
             && !spare(p)
-            && signal_stray(p, 0)
+            && let Some(handle) = matching_handle(p, 0)
         {
             found.push(p.pid);
-            for q in tree(&table, p, &spare) {
-                if members.insert(q.pid, q.start_us).is_none() {
-                    signal_stray(&q, 1);
-                }
-            }
+            held.insert(p.pid, (p.clone(), handle));
         }
+    }
+    if held.is_empty() {
+        return Ok((found, vec![]));
     }
     let start = std::time::Instant::now();
     loop {
-        members.retain(|pid, time| crate::os::creation(*pid as u32) == Some(*time));
-        if members.is_empty() || start.elapsed() >= grace {
+        // Keep parent IDs pinned even after termination. Verify each new
+        // child's parent in a fresh snapshot with its ID pinned too:
+        // Toolhelp and GetProcessTimes are separate observations.
+        let table = crate::sample::processes()?;
+        let mut candidates = std::collections::BTreeMap::new();
+        for (root, _) in held.values() {
+            for p in tree(&table, root, &spare).into_iter().skip(1) {
+                if !held.contains_key(&p.pid)
+                    && let Some(handle) = matching_handle(&p, 0)
+                {
+                    candidates.insert(p.pid, (p, handle));
+                }
+            }
+        }
+        if !candidates.is_empty() {
+            let verified: Vec<_> = crate::sample::processes()?
+                .into_iter()
+                .filter(|p| candidates.get(&p.pid).is_some_and(|(q, _)| q == p))
+                .collect();
+            let parents: Vec<_> = held.values().map(|(p, _)| p.clone()).collect();
+            for parent in parents {
+                for p in tree(&verified, &parent, &spare) {
+                    if let Some(pair) = candidates.remove(&p.pid) {
+                        held.insert(p.pid, pair);
+                    }
+                }
+            }
+        }
+        let live: Vec<_> = held
+            .values()
+            .filter(|(_, h)| running(h))
+            .map(|(p, _)| p)
+            .collect();
+        if live.is_empty() {
+            break;
+        }
+        for p in live {
+            signal_stray(p, 1);
+        }
+        if start.elapsed() >= grace {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    Ok((found, members.into_keys().collect()))
+    let left = held
+        .into_iter()
+        .filter_map(|(pid, (_, h))| running(&h).then_some(pid))
+        .collect();
+    Ok((found, left))
 }
+
 pub fn of_channel(_: &ChannelPaths, _: i32) -> bool {
     false
 }

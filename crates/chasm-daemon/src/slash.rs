@@ -105,7 +105,6 @@ pub(crate) struct Started {
 }
 
 /// What a probe makes of a line.
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) enum Read {
     /// Nothing yet.
     More,
@@ -545,7 +544,24 @@ pub(crate) fn run(
         .map_err(|e| format!("cannot start {program}: {e}"))?;
     #[cfg(unix)]
     let pid = child.id() as libc::pid_t;
+    #[cfg(unix)]
     let mut stdin = child.stdin.take();
+    #[cfg(windows)]
+    let mut stdin = {
+        // Keep the deadline thread responsive even if the child never reads.
+        let mut pipe = child.stdin.take().expect("piped");
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
+        thread::Builder::new()
+            .spawn(move || {
+                for bytes in rx {
+                    if pipe.write_all(&bytes).and_then(|()| pipe.flush()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("cannot write to {program}: {e}"))?;
+        Some(tx)
+    };
     let stdout = child.stdout.take().expect("piped");
     let mut stderr = child.stderr.take().expect("piped");
     // Bounded, so an agent printing faster than it is read waits.
@@ -581,6 +597,15 @@ pub(crate) fn run(
         let _ = said_tx.send(String::from_utf8_lossy(&kept).trim().to_owned());
     });
     // A write that fails ends the writing.
+    #[cfg(windows)]
+    let write = |stdin: &mut Option<mpsc::SyncSender<Vec<u8>>>, bytes: &[u8]| {
+        if let Some(tx) = stdin
+            && tx.try_send(bytes.to_vec()).is_err()
+        {
+            *stdin = None;
+        }
+    };
+    #[cfg(unix)]
     let write = |stdin: &mut Option<std::process::ChildStdin>, bytes: &[u8]| {
         if let Some(pipe) = stdin
             && pipe.write_all(bytes).and_then(|()| pipe.flush()).is_err()
@@ -872,4 +897,24 @@ mod tests {
         std::fs::write(&skill, "three").unwrap();
         assert_ne!(one, stamp(&sources));
     }
+}
+#[cfg(all(test, windows))]
+#[test]
+fn probe_deadline_includes_blocked_input() {
+    let start = Instant::now();
+    let result = run(
+        &[
+            "cmd.exe".into(),
+            "/d".into(),
+            "/c".into(),
+            "ping -n 5 127.0.0.1".into(),
+        ],
+        &std::env::vars().collect(),
+        &std::env::current_dir().unwrap(),
+        &vec![b'a'; 1 << 20],
+        Box::new(|_| Read::More),
+        Duration::from_millis(250),
+    );
+    assert!(result.is_err());
+    assert!(start.elapsed() < Duration::from_secs(3));
 }

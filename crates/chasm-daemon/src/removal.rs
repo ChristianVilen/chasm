@@ -888,7 +888,11 @@ fn stop(shared: &Shared, action: &Action) -> Result<(), chasm_protocol::Rejectio
         return Err(Rejection::NotFound {});
     }
     // Only what an inspection would list: working inside it, not chasm's.
-    let (inside, _) = chasm_worktree::procs::working_in(&dir);
+    let (inside, _complete) = chasm_worktree::procs::working_in(&dir);
+    #[cfg(windows)]
+    if !_complete && inside.is_empty() && !processes.is_empty() {
+        return Err(Rejection::Unsupported {});
+    }
     let mut roots = Vec::new();
     for target in processes {
         if !inside

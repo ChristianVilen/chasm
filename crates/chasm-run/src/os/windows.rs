@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     System::{Diagnostics::ToolHelp::*, Threading::*},
 };
 
-pub(crate) fn creation(pid: u32) -> Option<u64> {
+fn creation(pid: u32) -> Option<u64> {
     // SAFETY: the owned process handle stays open for the query and all
     // four output pointers refer to separate writable FILETIMEs.
     unsafe {
@@ -23,6 +23,13 @@ pub(crate) fn creation(pid: u32) -> Option<u64> {
             return None;
         }
         let process = OwnedHandle::from_raw_handle(raw);
+        handle_creation(&process)
+    }
+}
+
+pub(crate) fn handle_creation(process: &OwnedHandle) -> Option<u64> {
+    // SAFETY: all four output buffers are writable for the call.
+    unsafe {
         let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
         if GetProcessTimes(
             process.as_raw_handle(),
@@ -32,9 +39,6 @@ pub(crate) fn creation(pid: u32) -> Option<u64> {
             &mut user,
         ) == 0
         {
-            return None;
-        }
-        if end.dwLowDateTime != 0 || end.dwHighDateTime != 0 {
             return None;
         }
         let ticks = (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime);

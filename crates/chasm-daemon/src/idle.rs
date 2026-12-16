@@ -130,8 +130,18 @@ fn real_agent_running(shared: &Shared) -> bool {
         // An agent whose executable can't be read counts as real.
         let exe = (pid > 1).then(|| chasm_run::procs::exe_path(pid)).flatten();
         !exe.is_some_and(|exe| {
-            exe.file_name()
-                .is_some_and(|name| FAKE_AGENTS.iter().any(|fake| name == *fake))
+            exe.file_name().is_some_and(|name| {
+                FAKE_AGENTS.iter().any(|fake| {
+                    #[cfg(windows)]
+                    {
+                        name.eq_ignore_ascii_case(std::ffi::OsStr::new(&format!("{fake}.exe")))
+                    }
+                    #[cfg(unix)]
+                    {
+                        name == *fake
+                    }
+                })
+            })
         })
     })
 }

@@ -226,7 +226,11 @@ pub(crate) fn run(shared: &Shared, call: &Launch) -> Result<(), String> {
     // Directory setup can run user code and take time. Recheck before spawning.
     context(shared, call)?;
     let mut cmd = Command::new(shell);
-    cmd.arg("-c")
+    let cmd_shell = cfg!(windows)
+        && Path::new(cmd.get_program())
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("cmd.exe"));
+    cmd.arg(if cmd_shell { "/c" } else { "-c" })
         .arg(script.command)
         .current_dir(cwd)
         .env_clear()
@@ -311,4 +315,17 @@ mod tests {
                 .contains("timed out")
         );
     }
+}
+#[cfg(all(test, windows))]
+#[test]
+fn shortcut_reports_stderr_and_status() {
+    let mut cmd = Command::new("cmd.exe");
+    use std::os::windows::process::CommandExt;
+    cmd.raw_arg("/d /c echo detail 1>&2 & exit /b 7");
+    assert_eq!(
+        Running::default()
+            .execute(&mut cmd, Duration::from_secs(10))
+            .unwrap_err(),
+        "exited with status 7 — detail"
+    );
 }

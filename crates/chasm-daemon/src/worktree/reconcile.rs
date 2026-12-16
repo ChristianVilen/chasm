@@ -223,7 +223,7 @@ pub(super) fn stop_orphans(group: Option<(i32, u64)>, _: Option<&str>, _: i64) {
     // case termination is still in progress.
     if let Some((pid, start_us)) = group {
         use chasm_run::procs::{STOP_GRACE, Stop, stop_trees};
-        if let Err(e) = stop_trees(
+        match stop_trees(
             &[Stop {
                 pid,
                 start_us,
@@ -232,7 +232,11 @@ pub(super) fn stop_orphans(group: Option<(i32, u64)>, _: Option<&str>, _: i64) {
             |_| false,
             STOP_GRACE,
         ) {
-            eprintln!("chasmd: cannot stop orphan hook {pid}: {e}");
+            Err(e) => eprintln!("chasmd: cannot stop orphan hook {pid}: {e}"),
+            Ok((_, left)) if !left.is_empty() => {
+                eprintln!("chasmd: orphan hook processes still running: {left:?}")
+            }
+            _ => {}
         }
     }
 }
