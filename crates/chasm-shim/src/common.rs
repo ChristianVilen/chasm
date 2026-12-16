@@ -1,9 +1,8 @@
 //! Startup, socket and connection handling shared by both shim modes.
 //!
 //! Each mode supplies a [`Service`]: how it admits a connection, handles a
-//! request and streams events back. Everything else about a connection,
-//! the `Hello` checks and controller fencing ([`Roles`]) included, lives
-//! here so the two modes can't drift apart.
+//! request and streams events back. Both use [`crate::handshake`] for
+//! `Hello` checks and controller fencing.
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -20,9 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chasm_core::channel::{Channel, ChannelPaths};
-use chasm_shim_protocol::{
-    Event, Features, Gated, PROTOCOL, Refusal, Request, Role, ShimKind, read_msg, write_msg,
-};
+use chasm_shim_protocol::{Event, Features, Refusal, Request, Role, ShimKind, read_msg, write_msg};
 
 use chasm_run::procs;
 use chasm_run::sample;
@@ -39,6 +36,7 @@ macro_rules! log {
     }};
 }
 
+pub(crate) use crate::handshake::{Hello, Roles, check_hello, fenced, refused};
 pub(crate) use chasm_build::BUILD_ID;
 /// How long, after the child exits, to wait for output it may still have
 /// in flight, which a leftover descendant may hold open.
@@ -488,14 +486,6 @@ pub(crate) fn end_leftovers(info: &ChildInfo, session: i32, strays: &[sample::Pr
     }
 }
 
-pub(crate) fn refused(reason: Refusal, req_id: Option<u128>, detail: impl Into<String>) -> Event {
-    Event::Refused {
-        reason,
-        req_id,
-        detail: detail.into(),
-    }
-}
-
 pub(crate) fn now_us() -> u64 {
     if chasm_core::clock::frozen() {
         return chasm_core::clock::now_ms().max(0) as u64 * 1000;
@@ -503,125 +493,6 @@ pub(crate) fn now_us() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as u64)
-}
-
-/// A `Hello` that passed the checks every shim makes.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Hello {
-    pub epoch: u64,
-    pub role: Role,
-    pub frames: bool,
-    /// The features the connection uses: those the client offered that
-    /// the shim supports.
-    pub features: Features,
-}
-
-/// Checks a connection's first message against the run: protocol, channel
-/// and, when given, session and run IDs. A mismatch is refused here, before
-/// [`Roles::admit`], so a client meant for another run never fences this
-/// run's controller.
-fn check_hello(
-    intent: &Intent,
-    first: Result<Option<Request>, chasm_shim_protocol::Error>,
-) -> Result<Hello, Event> {
-    let Ok(Some(Request::Hello {
-        protocol,
-        channel,
-        epoch,
-        role,
-        frames,
-        session_id,
-        run_id,
-        features,
-    })) = first
-    else {
-        return Err(refused(Refusal::BadRequest, None, "expected Hello"));
-    };
-    if !chasm_shim_protocol::speaks(protocol) {
-        return Err(refused(
-            Refusal::UnsupportedProtocol,
-            None,
-            format!("shim speaks protocol {PROTOCOL}"),
-        ));
-    }
-    if channel != intent.channel {
-        return Err(refused(
-            Refusal::WrongChannel,
-            None,
-            format!("shim channel is {}", intent.channel),
-        ));
-    }
-    if session_id.is_some_and(|s| s != intent.session_id) {
-        return Err(refused(
-            Refusal::WrongSession,
-            None,
-            format!("shim session is {}", intent.session_id),
-        ));
-    }
-    // `WrongSession` covers the run too: a new refusal variant would not
-    // decode on older clients.
-    if run_id.is_some_and(|r| r != intent.run_id) {
-        return Err(refused(
-            Refusal::WrongSession,
-            None,
-            format!(
-                "shim run is {} of session {}",
-                intent.run_id, intent.session_id
-            ),
-        ));
-    }
-    Ok(Hello {
-        epoch,
-        role,
-        frames,
-        features,
-    })
-}
-
-/// Connection IDs and the controller fencing rule.
-#[derive(Default)]
-pub(crate) struct Roles {
-    /// Highest controller epoch accepted.
-    pub epoch: u64,
-    pub controller: Option<u64>,
-    next_conn: u64,
-}
-
-impl Roles {
-    /// Assigns an ID to a new connection. A controller with an epoch at
-    /// least the highest seen takes over; the ID of the controller it fences
-    /// is returned with the new ID, and the caller sends it `Fenced` and
-    /// closes it. An equal epoch is accepted so the same chasmd can
-    /// reconnect; chasmd raises its epoch on every start. A shim serves one
-    /// run and refuses a `Hello` for another, so an equal epoch can't come
-    /// from chasmd attaching to a different run.
-    pub fn admit(&mut self, role: Role, epoch: u64) -> Result<(u64, Option<u64>), Event> {
-        let mut fenced = None;
-        if role == Role::Controller {
-            if epoch < self.epoch {
-                return Err(refused(
-                    Refusal::StaleEpoch,
-                    None,
-                    format!("epoch {epoch} is below {}", self.epoch),
-                ));
-            }
-            fenced = self.controller.take();
-            self.epoch = epoch;
-        }
-        self.next_conn += 1;
-        let id = self.next_conn;
-        if role == Role::Controller {
-            self.controller = Some(id);
-        }
-        Ok((id, fenced))
-    }
-
-    /// Forgets `id` as the controller, if it is.
-    pub fn release(&mut self, id: u64) {
-        if self.controller == Some(id) {
-            self.controller = None;
-        }
-    }
 }
 
 /// Cuts off a connection that has [`MAX_EVENTS`] waiting and has stopped
@@ -667,11 +538,6 @@ pub(crate) fn signal_group(
     Some(refused(reason, None, format!("signal {sig} not sent")))
 }
 
-/// `Fenced`, for a controller another one took over from.
-pub(crate) fn fenced(epoch: u64) -> Event {
-    refused(Refusal::Fenced, None, format!("epoch {epoch} took over"))
-}
-
 /// One shim mode's side of its connections.
 pub(crate) trait Service: Send + Sync + 'static {
     /// The features this shim supports for a connection with `hello`; it
@@ -715,10 +581,8 @@ fn serve<S: Service>(service: Arc<S>, stream: UnixStream) {
     let mut reader = BufReader::new(stream);
     let first = read_msg(&mut reader);
     let _ = reader.get_ref().set_read_timeout(None);
-    let admitted = check_hello(service.intent(), first).and_then(|mut hello| {
-        hello.features = hello.features.intersection(service.features(&hello));
-        Ok((service.admit(hello)?, hello.role, hello.features))
-    });
+    let admitted = check_hello(service.intent(), first, |hello| service.features(hello))
+        .and_then(|hello| Ok((service.admit(hello)?, hello.role, hello.features)));
     let (id, role, features) = match admitted {
         Ok(admitted) => admitted,
         Err(refusal) => {
@@ -743,12 +607,8 @@ fn serve<S: Service>(service: Arc<S>, stream: UnixStream) {
             }
             Err(_) => break,
         };
-        let required = request.required_features();
-        if let Request::Hello { .. } = request {
-            service.reply(id, refused(Refusal::BadRequest, None, "already said Hello"));
-        } else if !features.contains(required) {
-            let detail = format!("needs features {:#x}, not negotiated", required.0);
-            service.reply(id, refused(Refusal::Unsupported, None, detail));
+        if let Err(refusal) = crate::handshake::check_request(&request, features) {
+            service.reply(id, refusal);
         } else {
             service.handle(id, role, request);
         }

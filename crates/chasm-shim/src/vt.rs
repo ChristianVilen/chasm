@@ -571,6 +571,7 @@ fn is_local_host(host: &str) -> bool {
 }
 
 /// This host's name, as `gethostname` reports it.
+#[cfg(unix)]
 fn host_name() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
@@ -582,6 +583,11 @@ fn host_name() -> Option<String> {
     String::from_utf8(buf[..end].to_vec())
         .ok()
         .filter(|n| !n.is_empty())
+}
+
+#[cfg(windows)]
+fn host_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok().filter(|n| !n.is_empty())
 }
 
 #[cfg(test)]

@@ -53,7 +53,7 @@ const FLOOD_RATE: f64 = 4000.0;
 const REDRAW_HZ: f64 = 120.0;
 const CAT_BYTES: usize = 100 << 20;
 
-fn main() {
+pub fn main() {
     if let Ok(spec) = std::env::var(CHILD_ENV) {
         child(&spec);
         return;

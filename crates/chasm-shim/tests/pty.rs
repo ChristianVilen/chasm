@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! Runs `chasm-shim --pty` over a real shell, and over this test binary as a
 //! scripted terminal program, and talks to it as the UI and chasmd would.
 

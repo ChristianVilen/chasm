@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! Runs `chasm-shim --agent` over `fake-claude` and talks to it through its
 //! socket as chasmd and the UI would.
 
