@@ -287,8 +287,13 @@ impl ChatView {
             SendMode::Queue
         };
         let what = Busy::AsyncAnswer(self.session, q.id.clone());
-        self.actions
-            .update(cx, |a, cx| a.send_prompt(what, text, Vec::new(), mode, cx));
+        if self
+            .actions
+            .update(cx, |a, cx| a.send_prompt(what, text, Vec::new(), mode, cx))
+            .is_some()
+        {
+            self.dismiss_new();
+        }
     }
 
     pub(super) fn async_question(

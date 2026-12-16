@@ -1521,9 +1521,15 @@ impl ChatView {
             request: request.clone(),
             answers,
         };
-        self.actions.update(cx, |a, cx| {
-            a.act(Busy::Request(session, request.clone()), action, cx)
-        });
+        if self
+            .actions
+            .update(cx, |a, cx| {
+                a.act(Busy::Request(session, request.clone()), action, cx)
+            })
+            .is_some()
+        {
+            self.dismiss_new();
+        }
     }
 
     /// Prompts not in the transcript: uncertain writes to resend or

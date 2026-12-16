@@ -345,6 +345,7 @@ pub struct Shell {
     renaming: Option<Renaming>,
     /// The conversation of an agent outside every worktree.
     loose_chat: Option<Entity<ChatView>>,
+    departures: HashMap<SessionId, chat::Departure>,
     recovery: Option<former::Confirmation>,
     returning: Option<(Selection, WorktreeRef)>,
     /// Each terminal's one view, of its current run.
@@ -812,6 +813,7 @@ impl Shell {
             ops: LayoutOps::default(),
             renaming: None,
             loose_chat: None,
+            departures: HashMap::new(),
             recovery: None,
             returning: None,
             terminals: HashMap::new(),

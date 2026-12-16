@@ -17,6 +17,8 @@ mod activation;
 #[cfg(test)]
 mod anchoring;
 mod approval;
+mod away;
+pub(crate) use away::Departure;
 mod asked;
 mod async_questions;
 pub mod attachments;
@@ -343,6 +345,7 @@ pub struct ChatView {
     minimap: minimap::Minimap,
     /// The pill back to the transcript's end.
     follow: follow::Follow,
+    away: away::Away,
     /// The scroll to the current match last done, by its request's
     /// serial, and how many frames the one after it has waited for its
     /// row to be laid out.
@@ -569,10 +572,12 @@ impl ChatView {
         })
         .detach();
         // Marked seen when the window becomes active, or shows, again.
-        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+        cx.observe_window_activation(window, |this, window, cx| this.window_changed(window, cx))
             .detach();
-        cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
-            .detach();
+        cx.observe_window_visibility(window, |this, _, window, cx| {
+            this.window_changed(window, cx)
+        })
+        .detach();
         cx.observe_keystrokes(Self::keystroke_seen).detach();
         let lease = hub.update(cx, |hub, cx| hub.acquire(Topic::Live { session }, cx));
         let live = Held {
@@ -732,6 +737,7 @@ impl ChatView {
             output_view: None,
             minimap: minimap::Minimap::default(),
             follow: follow::Follow::default(),
+            away: Default::default(),
             reveal: Rc::default(),
             reveal_well: Rc::default(),
             shown: Rc::default(),
@@ -929,6 +935,8 @@ impl ChatView {
         }
         // Only the chat that takes input chooses where to rewind to.
         if mode == Mode::ReadOnly {
+            self.leave_transcript(cx);
+            self.dismiss_new();
             self.end_rewind(false, cx);
         }
         if self.mode == Mode::ReadOnly {
@@ -1887,6 +1895,7 @@ impl ChatView {
 /// The transcript's rows in view, from where the list painted them.
 #[derive(Default)]
 struct Shown {
+    new_above: Cell<bool>,
     /// The first and last rows in view.
     rows: Cell<Option<(usize, usize)>>,
     /// The rows painted so far this frame, and where.
@@ -1896,15 +1905,26 @@ struct Shown {
 impl Shown {
     /// Takes this frame's painted rows as those in view of `viewport`.
     /// Whether they changed.
-    fn settle(&self, viewport: gpui::Bounds<gpui::Pixels>) -> bool {
+    fn settle(
+        &self,
+        viewport: gpui::Bounds<gpui::Pixels>,
+        new: Option<usize>,
+        height: gpui::Pixels,
+    ) -> bool {
         let mut painted = self.painted.borrow_mut();
+        let above = new.is_some_and(|ix| {
+            painted
+                .iter()
+                .any(|(i, b)| *i == ix && b.top() + height <= viewport.top())
+        });
         let rows = painted
             .drain(..)
             .filter(|(_, b)| b.bottom() > viewport.top() && b.top() < viewport.bottom())
             .fold(None, |acc: Option<(usize, usize)>, (ix, _)| {
                 Some(acc.map_or((ix, ix), |(a, b)| (a.min(ix), b.max(ix))))
             });
-        self.rows.replace(rows) != rows
+        let above = above || new.zip(rows).is_some_and(|(ix, (first, _))| ix < first);
+        (self.rows.replace(rows) != rows) | (self.new_above.replace(above) != above)
     }
 }
 
@@ -1945,10 +1965,15 @@ impl ChatView {
         let reveal_well = self.reveal_well.clone();
         let shown = self.shown.clone();
         let view = cx.entity_id();
+        let new = self.away.row;
         gpui::canvas(
             move |_, window, cx| {
                 // The minimap lights the turns in view.
-                if shown.settle(list.viewport_bounds()) {
+                if shown.settle(
+                    list.viewport_bounds(),
+                    new,
+                    style::height::H24.to_pixels(window.rem_size()),
+                ) {
                     window.on_next_frame(move |_, cx| cx.notify(view));
                 }
                 let Some((serial, pos, rect)) = selection.read(cx).found_reveal() else {
@@ -2083,6 +2108,7 @@ impl Render for ChatView {
         if self.reveals.force_full && !candidates.is_empty() {
             self.dirty = true;
         }
+        let changed = self.dirty || !candidates.is_empty();
         if !self.dirty {
             self.advance_replies(candidates, cx);
         }
@@ -2093,6 +2119,7 @@ impl Render for ChatView {
             self.sync_subagent_pane(cx);
             self.sync_live_tails(cx);
         }
+        self.update_new(window, changed, cx);
         // Sync can wake a stalled reply or remove the last animation.
         if self.reveals.needs_frame(now) {
             window.request_animation_frame();
@@ -2180,6 +2207,7 @@ impl Render for ChatView {
                         .bounced(&self.bounce),
                 )
                 .children(self.jump_pill(cx))
+                .children(self.new_pill(cx))
                 .children(quote_button)
                 .children(quote_menu)
                 // The rewind dock's timeline stands for it meanwhile.

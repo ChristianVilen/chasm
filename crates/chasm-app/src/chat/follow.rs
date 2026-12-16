@@ -83,7 +83,34 @@ impl ChatView {
         } else {
             "jump-to-bottom"
         };
-        let pill = div()
+        let pill = Self::pill(id).on_click(cx.listener(|this, _, _, cx| this.jump_to_bottom(cx)));
+        let pill = match asked {
+            true => pill
+                .border_color(style::mix(style::ask(), 0.34, style::edge()))
+                .child(icon(Icon::StatusAsk, style::icon::I12).text_color(style::ask()))
+                .child("Question waiting")
+                .child(div().text_color(style::faint()).child("·"))
+                .child(div().text_color(style::ask()).child("Jump")),
+            false => pill
+                .border_color(style::edge())
+                .child(icon(Icon::ChevronDown, style::icon::I12).text_color(style::muted()))
+                .child("Jump to bottom"),
+        };
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(style::space::S12)
+                .flex()
+                .justify_center()
+                .child(pill)
+                .into_any_element(),
+        )
+    }
+
+    fn pill(id: &'static str) -> gpui::Stateful<gpui::Div> {
+        div()
             .id(id)
             .debug_selector(move || id.into())
             .occlude()
@@ -107,26 +134,37 @@ impl ChatView {
             .text_color(style::text())
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()))
-            .on_click(cx.listener(|this, _, _, cx| this.jump_to_bottom(cx)))
-            .children(crate::dev_control::maybe_target(move || id));
-        let pill = match asked {
-            true => pill
-                .border_color(style::mix(style::ask(), 0.34, style::edge()))
-                .child(icon(Icon::StatusAsk, style::icon::I12).text_color(style::ask()))
-                .child("Question waiting")
-                .child(div().text_color(style::faint()).child("·"))
-                .child(div().text_color(style::ask()).child("Jump")),
-            false => pill
-                .border_color(style::edge())
-                .child(icon(Icon::ChevronDown, style::icon::I12).text_color(style::muted()))
-                .child("Jump to bottom"),
-        };
+            .children(crate::dev_control::maybe_target(move || id))
+    }
+
+    pub(super) fn new_pill(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.away.row.is_none()
+            || !self.shown.new_above.get()
+            || self.rewinding()
+            || self.find.is_some()
+        {
+            return None;
+        }
+        let pill = Self::pill("new-messages")
+            .border_color(style::mix(style::accent(), 0.34, style::edge()))
+            .child(icon(Icon::ChevronUp, style::icon::I12).text_color(style::accent()))
+            .child("New messages")
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(item_ix) = this.away.row {
+                    this.cancel_jump();
+                    this.list.scroll_to(gpui::ListOffset {
+                        item_ix,
+                        offset_in_item: px(0.),
+                    });
+                    cx.notify();
+                }
+            }));
         Some(
             div()
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(style::space::S12)
+                .top(style::space::S12)
                 .flex()
                 .justify_center()
                 .child(pill)

@@ -1673,6 +1673,7 @@ impl ChatView {
     /// Following, the list lands on the sent row once it is laid out, not
     /// on the end as it was before the row went in.
     fn follow_sent(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_new();
         self.cancel_jump();
         self.list.set_follow_mode(FollowMode::Tail);
         cx.notify();

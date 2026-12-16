@@ -65,6 +65,12 @@ Run `next-attention` (`⇧⌘A` on macOS, `Ctrl+Shift+A` on Linux, or prefix `Sp
 - Agents waiting on you (such as tool approvals or unanswered questions) come first, longest-waiting first, followed by agents with unread completed turns, newest first.
 - An unanswered inline question shows a `?` badge in the sidebar even while the agent continues working. Opening the chat keeps the badge until you answer the question or send a follow-up prompt.
 
+### Catching up in a chat
+
+When you return to Chasm or open a notification, a **New** divider marks where the agent's updates began while you were away. If the divider is above the visible part of the chat, click **↑ New messages** to jump to it. Otherwise you can keep reading where you were or follow the latest output at the bottom.
+
+The divider stays until you send a message or switch sessions. If more arrives during another absence, the divider moves to the start of those updates.
+
 ### Missing and removed worktrees
 
 If a worktree disappears while tabs or shells are still open, Chasm keeps them grouped under a struck-through heading. A branch icon marks the last known branch and a folder icon marks a directory name; hover over the heading to see its path.

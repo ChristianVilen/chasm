@@ -3,13 +3,132 @@
 
 use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use chasm_protocol::TimelineRow;
-use gpui::{Entity, ListOffset, Pixels, TestAppContext, VisualTestContext, px};
+use gpui::{Entity, Focusable as _, ListOffset, Pixels, TestAppContext, VisualTestContext, px};
 
 use super::find::tests::{frames, prompt, serve};
 use super::model::RowKey;
 use super::tests::{live, mount_split, reply, running_live, serve_live, session};
 use super::{ChatView, timeline};
 use crate::sync::SyncHub;
+
+fn activate(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.activate_window());
+    frames(cx);
+}
+
+#[gpui::test]
+fn opening_an_unread_turn_waits_for_the_timeline_and_marks_only_the_reply(cx: &mut TestAppContext) {
+    let (chats, cx) = mount_split(cx);
+    let chat = &chats[0];
+    chat.update(cx, |c, _| c.resume_transcript(None, true));
+    let turn = chasm_model::TurnId {
+        run: chasm_model::RunSeq(1),
+        n: 2,
+    };
+    let mut snapshot = live(1, "");
+    snapshot.state.last_turn = Some(turn);
+    serve_live(cx, vec![(1, snapshot)], 0);
+    activate(cx);
+    let mut rows = turns(0, 2);
+    for row in &mut rows[2..] {
+        row.item.turn = Some(turn);
+    }
+    serve(cx, rows, None);
+    frames(cx);
+    chat.read_with(cx, |c, _| {
+        assert_eq!(
+            c.rows[c.away.row.unwrap()].key,
+            RowKey::Item(ScopeId::Main {}, ItemId::user("i3"))
+        );
+    });
+}
+
+#[gpui::test]
+fn returning_to_a_long_reply_keeps_following_until_jump(cx: &mut TestAppContext) {
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+    for n in 2..=3 {
+        super::tests::serve_timeline(cx, n, Vec::new());
+    }
+    serve(cx, turns(0, 3), None);
+    let chat = &chats[0];
+    activate(cx);
+    let boundary = |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.away.row);
+    cx.deactivate_window();
+    frames(cx);
+    activate(cx);
+    assert_eq!(boundary(cx), None);
+    upsert(cx, turns(3, 4), 8, 1);
+    assert_eq!(boundary(cx), None);
+    cx.deactivate_window();
+    frames(cx);
+    upsert(
+        cx,
+        vec![reply(8, &rich(4, "").repeat(40), ItemStatus::Complete)],
+        9,
+        2,
+    );
+    assert_eq!(boundary(cx), None);
+    activate(cx);
+    let ix = boundary(cx).unwrap();
+    assert!(chat.read_with(cx, |c, _| c.list.is_following_tail()));
+    let pill = cx.debug_bounds("new-messages").unwrap();
+    cx.simulate_click(pill.center(), gpui::Modifiers::none());
+    frames(cx);
+    assert!(cx.debug_bounds("new-divider").is_some());
+    assert!(cx.debug_bounds("new-messages").is_none());
+    assert_eq!(
+        chat.read_with(cx, |c, _| c.list.logical_scroll_top().item_ix),
+        ix
+    );
+    cx.deactivate_window();
+    frames(cx);
+    activate(cx);
+    assert_eq!(boundary(cx), Some(ix));
+    cx.update(|window, cx| {
+        let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    frames(cx);
+    cx.simulate_input("hello");
+    cx.simulate_keystrokes("enter");
+    frames(cx);
+    assert_eq!(super::tests::sent(cx), 1);
+    assert_eq!(boundary(cx), None);
+}
+
+#[gpui::test]
+fn returning_mid_stream_marks_the_changed_part_and_keeps_the_reader_in_place(
+    cx: &mut TestAppContext,
+) {
+    let (chat, cx) = scrolled_up(cx);
+    activate(cx);
+    let before = top(&chat, cx);
+    let stream = |n, text: &str| {
+        let mut row = reply(60, text, ItemStatus::Streaming);
+        row.rev.n = n;
+        vec![row]
+    };
+    upsert(cx, stream(1, "one\n\ntwo"), 61, 1);
+    cx.deactivate_window();
+    frames(cx);
+    upsert(cx, stream(2, "one\n\ntwo more\n\nthree"), 61, 2);
+    activate(cx);
+    let part = |cx: &mut VisualTestContext| {
+        chat.read_with(cx, |c, _| c.away.row.map(|ix| c.rows[ix].key.clone()))
+    };
+    assert!(matches!(part(cx), Some(RowKey::Part(_, _, 1))));
+    assert_eq!(top(&chat, cx), before);
+    cx.deactivate_window();
+    frames(cx);
+    upsert(cx, stream(3, "one\n\ntwo more\n\nthree\n\nfour"), 61, 3);
+    activate(cx);
+    assert!(matches!(part(cx), Some(RowKey::Part(_, _, 3))));
+    chat.update(cx, |c, cx| c.set_mode(super::Mode::ReadOnly, cx));
+    chat.update(cx, |c, cx| c.set_mode(super::Mode::Active, cx));
+    frames(cx);
+    assert_eq!(part(cx), None);
+}
 
 /// A reply of a paragraph opening with `lead`, a list and a code block.
 fn rich(t: u64, lead: &str) -> String {

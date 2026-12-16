@@ -194,7 +194,7 @@ impl Shell {
             .collect();
         for pane in gone {
             if let Some(chat) = self.slots.remove(&pane).and_then(|s| s.chat) {
-                chat.update(cx, |chat, cx| chat.set_mode(chat::Mode::ReadOnly, cx));
+                self.unmount_chat(chat, cx);
             }
         }
         for (pane, slot) in &self.slots {
@@ -211,9 +211,16 @@ impl Shell {
             .is_some_and(|c| Some(c.read(cx).session()) != loose_agent)
             && let Some(old) = self.loose_chat.take()
         {
-            old.update(cx, |chat, cx| chat.set_mode(chat::Mode::ReadOnly, cx));
+            self.unmount_chat(old, cx);
         }
         let mode = chat::Mode::of(true, self.overlays_panes());
+        let mut mount = |session, mode, cx: &mut Context<Self>| {
+            let departure = self.departures.remove(&session);
+            let unread = self.all.agent(session).is_some_and(|a| {
+                (a.unseen && (a.completed || a.last_turn_failed)) || a.open_request.is_some()
+            });
+            Self::new_chat(session, mode, departure, unread, window, cx)
+        };
         for (pane, binding) in &leaves {
             let slot = self.slots.entry(*pane).or_insert_with(|| Slot {
                 binding: binding.clone(),
@@ -233,7 +240,7 @@ impl Shell {
                 None if shown => {
                     let mode = if selected { mode } else { chat::Mode::ReadOnly };
                     let session = *session;
-                    slot.chat = Some(Self::new_chat(session, mode, window, cx));
+                    slot.chat = Some(mount(session, mode, cx));
                 }
                 None => {}
             }
@@ -241,7 +248,7 @@ impl Shell {
         match (&self.loose_chat, loose_agent) {
             (Some(chat), Some(_)) => chat.update(cx, |chat, cx| chat.set_mode(mode, cx)),
             (None, Some(session)) => {
-                self.loose_chat = Some(Self::new_chat(session, mode, window, cx));
+                self.loose_chat = Some(mount(session, mode, cx));
             }
             _ => {}
         }
@@ -254,15 +261,30 @@ impl Shell {
         }
     }
 
+    fn unmount_chat(&mut self, chat: Entity<ChatView>, cx: &mut Context<Self>) {
+        chat.update(cx, |chat, cx| {
+            chat.set_mode(chat::Mode::ReadOnly, cx);
+            if let Some(at) = chat.take_departure() {
+                self.departures.insert(chat.session(), at);
+            }
+        });
+    }
+
     /// A chat of `session`, whose requests for a terminal open one in a
     /// new tab.
     fn new_chat(
         session: chasm_model::SessionId,
         mode: chat::Mode,
+        departure: Option<chat::Departure>,
+        unread: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ChatView> {
-        let chat = cx.new(|cx| ChatView::new(session, mode, window, cx));
+        let chat = cx.new(|cx| {
+            let mut chat = ChatView::new(session, mode, window, cx);
+            chat.resume_transcript(departure, unread);
+            chat
+        });
         // Its pane's header names the model.
         cx.subscribe(&chat, |_, _, _: &chat::ModelChanged, cx| cx.notify())
             .detach();

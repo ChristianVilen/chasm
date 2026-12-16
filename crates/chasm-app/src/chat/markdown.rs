@@ -148,6 +148,15 @@ impl Parsed {
     }
 
     fn ver(&self, part: &TextPart) -> u64 {
+        self.version(part, part.tail)
+    }
+
+    /// Stable when the streaming block settles without changing its text.
+    pub(super) fn content_version(&self, index: usize) -> Option<u64> {
+        self.parts.get(index).map(|part| self.version(part, false))
+    }
+
+    fn version(&self, part: &TextPart, tail: bool) -> u64 {
         let is_text = |b: &Block| {
             matches!(
                 b,
@@ -155,7 +164,7 @@ impl Parsed {
             )
         };
         let mut h = DefaultHasher::new();
-        part.tail.hash(&mut h);
+        tail.hash(&mut h);
         match (part.part, self.block(part)) {
             (Part::Item(ix), Block::List(list)) => {
                 (ix, list.tight, list.start, &list.items[ix]).hash(&mut h);

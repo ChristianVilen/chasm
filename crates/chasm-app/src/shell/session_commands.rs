@@ -311,14 +311,8 @@ mod tests {
     use super::*;
     use crate::sync::SyncHub;
 
-    /// The shown chat, its session's transcript a prompt Chasm sent and
-    /// its reply.
-    fn shown_chat(
-        cx: &mut TestAppContext,
-    ) -> (Entity<Shell>, Entity<ChatView>, &mut VisualTestContext) {
-        let (shell, cx) = shown(cx, SessionStatus::Idle {}, false, 1);
-        let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
-        let row = |pos: u64, body: ItemBody| TimelineRow {
+    fn row(pos: u64, body: ItemBody) -> TimelineRow {
+        TimelineRow {
             pos: TimelinePos(pos),
             rev: ItemRev { epoch: 1, n: 1 },
             item: Item {
@@ -331,7 +325,16 @@ mod tests {
                 body,
             },
             text_total: None,
-        };
+        }
+    }
+
+    /// The shown chat, its session's transcript a prompt Chasm sent and
+    /// its reply.
+    fn shown_chat(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Shell>, Entity<ChatView>, &mut VisualTestContext) {
+        let (shell, cx) = shown(cx, SessionStatus::Idle {}, false, 1);
+        let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
         let rows = vec![
             row(
                 0,
@@ -372,6 +375,49 @@ mod tests {
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
         cx.run_until_parked();
         (shell, chat, cx)
+    }
+
+    #[gpui::test]
+    fn opening_the_selected_agents_banner_marks_the_reply(cx: &mut TestAppContext) {
+        let (shell, chat, cx) = shown_chat(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.deactivate_window();
+        cx.run_until_parked();
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let reply = row(
+            2,
+            ItemBody::AssistantText {
+                text: "Two.".into(),
+                resume_at: None,
+            },
+        );
+        hub.update(cx, |hub, cx| {
+            let topic = crate::chat::timeline(id(PARENT), ScopeId::Main {});
+            let event = chasm_client::Event::Topic {
+                handle: hub.handle(&topic).unwrap(),
+                msg: ServerMsg::Delta {
+                    sub: SubId(400),
+                    seq: 1,
+                    ops: vec![
+                        chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item(reply))),
+                        chasm_protocol::Op::Len { len: 3 },
+                    ],
+                },
+            };
+            hub.apply_events(vec![event], cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("new-divider").is_none());
+        cx.update(|window, cx| {
+            window.activate_window();
+            shell.update(cx, |s, cx| {
+                s.open_from_banner(Selection::Agent(id(PARENT)), window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.selected_chat() == Some(&chat)));
+        assert!(cx.debug_bounds("new-divider").is_some());
     }
 
     fn rewinding(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {

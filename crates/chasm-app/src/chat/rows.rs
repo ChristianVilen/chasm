@@ -103,7 +103,32 @@ impl ChatView {
         let Some(row) = self.rows.get(ix).cloned() else {
             return div().into_any_element();
         };
-        self.render_row_of(row, ix, window, cx)
+        let content = self.render_row_of(row, ix, window, cx);
+        if self.away.row != Some(ix) {
+            return content;
+        }
+        let rule = || {
+            div()
+                .flex_1()
+                .h(px(1.))
+                .bg(style::alpha(style::accent(), 0.45))
+        };
+        let divider = column()
+            .debug_selector(|| "new-divider".into())
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .h(style::height::H24)
+            .ty(style::ty::CAPTION)
+            .text_color(style::accent())
+            .child(rule())
+            .child("New")
+            .child(rule());
+        div()
+            .w_full()
+            .child(centered(divider))
+            .child(content)
+            .into_any_element()
     }
 
     /// `row`, drawn as item `ix` of the list it is in: the transcript's,
