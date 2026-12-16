@@ -1,0 +1,3 @@
+# The docs compiler parses front matter and embeds byte offsets into Markdown.
+/CHANGELOG.md text eol=lf
+/docs/src/content/docs/*.md text eol=lf

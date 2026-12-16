@@ -726,7 +726,6 @@ pub(crate) fn signal_foreground(shared: &Shared, key: &RunKey, sig: i32, pgid: i
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
@@ -785,16 +784,14 @@ mod tests {
     #[test]
     fn timer_survives_batch_panic_and_shuts_down_promptly() {
         let timer = Arc::new(RetryTimer::default());
-        let panicked = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        let p = panicked.clone();
         timer
             .start_with(move |batch| {
-                if !p.swap(true, Ordering::SeqCst) {
-                    panic!("simulated dispatch panic");
-                }
                 for (req_id, _) in batch {
                     let _ = tx.send(req_id);
+                    if req_id == 1 {
+                        panic!("simulated dispatch panic");
+                    }
                 }
                 true
             })
@@ -802,7 +799,10 @@ mod tests {
 
         let t1 = Instant::now() + Duration::from_millis(10);
         timer.schedule(("s1".into(), "1".into()), 1, 1, t1, t1);
-        let t2 = Instant::now() + Duration::from_millis(30);
+        // A delayed timer may batch all due entries. Only schedule the
+        // second request once the first batch is in the callback.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        let t2 = Instant::now();
         timer.schedule(("s2".into(), "1".into()), 2, 1, t2, t2);
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
 
