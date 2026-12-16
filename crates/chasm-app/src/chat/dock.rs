@@ -12,7 +12,8 @@ use chasm_protocol::{
     Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode, WorktreeOpState,
 };
 use chasm_ui::tip::Beside as _;
-use std::time::Duration;
+use chasm_ui::tokens::motion;
+use std::time::{Duration, Instant};
 
 use chasm_model::{ItemBody, ScopeId};
 use gpui::{
@@ -305,11 +306,27 @@ impl ChatView {
         let running = matches!(state.turn, chasm_model::TurnState::Running { .. });
         let typing = typing(window);
         let asked: Vec<RequestId> = self.asked_rows(cx).into_iter().map(|(_, id)| id).collect();
-        let cards: Vec<AnyElement> = state
-            .open_requests
-            .iter()
-            .filter(|open| !asked.contains(&open.id))
-            .map(|open| self.request_card(open, can_act, unsupported, running, typing, actions, cx))
+        // The card that was just answered stays as it was, answer shown,
+        // until it has faded out; a request that came in since shows too.
+        let leaving = self.leaving.as_ref().filter(|l| {
+            l.opacity(Instant::now()).is_some()
+                && !state.open_requests.iter().any(|r| r.id == l.open.id)
+        });
+        if leaving.is_some() {
+            window.request_animation_frame();
+        }
+        let cards: Vec<AnyElement> = leaving
+            .into_iter()
+            .map(|l| self.request_card(&l.open, false, unsupported, running, typing, actions, cx))
+            .chain(
+                state
+                    .open_requests
+                    .iter()
+                    .filter(|open| !asked.contains(&open.id))
+                    .map(|open| {
+                        self.request_card(open, can_act, unsupported, running, typing, actions, cx)
+                    }),
+            )
             .chain(self.secret_card(can_act, cx))
             .collect();
         let tasks = self.running_tasks(state, can_act && !unsupported, actions, cx);
@@ -547,7 +564,17 @@ impl ChatView {
             Request::Question { .. } => style::ask(),
             _ => style::wait(),
         };
-        let card = ui::card(tone)
+        // An answered approval on its way out: how it was answered, and
+        // how much of it is left.
+        let left = (self.leaving.as_ref())
+            .filter(|l| l.open.id == open.id)
+            .map(|l| (l.outcome, l.opacity(Instant::now()).unwrap_or(0.)));
+        let border = match left {
+            Some((Outcome::Allowed, _)) => style::run(),
+            _ => tone,
+        };
+        let card = ui::card(border)
+            .when_some(left, |c, (_, opacity)| c.opacity(opacity))
             .flex_none()
             .w_full()
             .max_w(style::column::MAX_WIDTH);
@@ -611,9 +638,12 @@ impl ChatView {
                                 session,
                                 request: request.clone(),
                             };
-                            this.actions.update(cx, |a, cx| {
+                            let sent = this.actions.update(cx, |a, cx| {
                                 a.act(Busy::Request(session, request.clone()), action, cx)
                             });
+                            if sent.is_some() {
+                                this.note_answer(&request, Outcome::Allowed, cx);
+                            }
                         }))
                     })
                 });
@@ -646,9 +676,12 @@ impl ChatView {
                                     request: request.clone(),
                                     mode,
                                 };
-                                this.actions.update(cx, |a, cx| {
+                                let sent = this.actions.update(cx, |a, cx| {
                                     a.act(Busy::Request(session, request.clone()), action, cx)
                                 });
+                                if sent.is_some() {
+                                    this.note_answer(&request, Outcome::Allowed, cx);
+                                }
                             }))
                         })
                 };
@@ -712,7 +745,13 @@ impl ChatView {
                 );
                 let foot = ui::card_foot(true)
                     .debug_selector(|| format!("approval-buttons-{}", open.id.provider));
-                let foot = if self.is_claude()
+                let foot = if let Some((outcome, _)) = left {
+                    return card
+                        .max_h(relative(1.))
+                        .child(review)
+                        .child(answer_foot(outcome))
+                        .into_any_element();
+                } else if self.is_claude()
                     && let Some(editor) = self.denial_feedback.get(&open.id)
                 {
                     if busy {
@@ -1812,6 +1851,28 @@ impl ChatView {
         )
     }
 
+    /// Remembers that approval `request` was answered, so its card can
+    /// leave gracefully once it closes. Nothing is kept when motion is
+    /// reduced.
+    pub(super) fn note_answer(
+        &mut self,
+        request: &RequestId,
+        outcome: Outcome,
+        cx: &mut Context<Self>,
+    ) {
+        if cx.reduce_motion() {
+            return;
+        }
+        let open = self.live_ref(cx).and_then(|l| {
+            (l.state.open_requests.iter())
+                .find(|r| r.id == *request && matches!(r.req, Request::Approval { .. }))
+                .cloned()
+        });
+        if let Some(open) = open {
+            self.answered.insert(request.clone(), (open, outcome));
+        }
+    }
+
     /// Forgets drafts and picks of requests no longer open.
     pub(super) fn prune_requests(
         &mut self,
@@ -1820,6 +1881,19 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.picks.retain(|id, _| open.iter().any(|r| r.id == *id));
+        let closed: Vec<RequestId> = (self.answered.keys())
+            .filter(|id| !open.iter().any(|r| r.id == **id))
+            .cloned()
+            .collect();
+        for id in closed {
+            if let Some((open, outcome)) = self.answered.remove(&id) {
+                self.leaving = Some(Leaving {
+                    open,
+                    outcome,
+                    since: Instant::now(),
+                });
+            }
+        }
         self.forms.retain(|id, _| open.iter().any(|r| r.id == *id));
         self.denial_feedback.retain(|id, editor| {
             let keep = open.iter().any(|r| r.id == *id);
@@ -2297,6 +2371,52 @@ fn strip() -> Div {
         .bg(style::panel())
         .overflow_hidden()
         .ty(style::ty::LABEL)
+}
+
+/// How an approval was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Allowed,
+    Denied,
+}
+
+/// An answered approval's card, kept while it leaves: its answer shows for
+/// [`motion::LEAVE_HOLD`], then it fades out over [`motion::LEAVE_FADE`].
+pub(super) struct Leaving {
+    pub(super) open: OpenRequest,
+    pub(super) outcome: Outcome,
+    pub(super) since: Instant,
+}
+
+impl Leaving {
+    /// The card's opacity at `now`; `None` once it is gone.
+    pub(super) fn opacity(&self, now: Instant) -> Option<f32> {
+        leave_opacity(now.saturating_duration_since(self.since))
+    }
+}
+
+/// The opacity of a card that has been leaving for `elapsed`, `None` once
+/// gone.
+fn leave_opacity(elapsed: Duration) -> Option<f32> {
+    let Some(fade) = elapsed.checked_sub(motion::LEAVE_HOLD) else {
+        return Some(1.);
+    };
+    let gone = fade.as_secs_f32() / motion::LEAVE_FADE.as_secs_f32();
+    (gone < 1.).then_some(1. - gone)
+}
+
+/// The foot of a leaving approval card: how it was answered.
+fn answer_foot(outcome: Outcome) -> Div {
+    let foot = ui::card_foot(true)
+        .ty(style::ty::LABEL)
+        .font_weight(FontWeight::SEMIBOLD);
+    match outcome {
+        Outcome::Allowed => foot
+            .text_color(style::run())
+            .child(icon(Icon::Check, style::icon::I13).text_color(style::run()))
+            .child("Allowed"),
+        Outcome::Denied => foot.text_color(style::muted()).child("Denied"),
+    }
 }
 
 /// The tool an approval names, in its title.
@@ -2792,6 +2912,16 @@ fn approval_buttons_name_the_provider_option_or_the_rules_once() {
         Some(("Always allow", Some("git, Read".into())))
     );
     assert_eq!(always_label(&AlwaysOffer::Rules { rules: vec![] }), None);
+}
+
+#[test]
+fn an_answered_card_holds_then_fades_out_and_goes() {
+    let at = |ms| leave_opacity(Duration::from_millis(ms));
+    assert_eq!(at(0), Some(1.));
+    assert_eq!(at(399), Some(1.));
+    let mid = at(450).unwrap();
+    assert!((mid - 0.5).abs() < 0.01, "{mid}");
+    assert_eq!(at(500), None);
 }
 
 #[cfg(test)]

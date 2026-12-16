@@ -138,6 +138,10 @@ pub struct ChatView {
     picks: HashMap<RequestId, dock::Picks>,
     /// Optional feedback for each open Claude approval, separate from the composer.
     denial_feedback: HashMap<RequestId, Entity<Editor>>,
+    /// Approvals whose answer was sent, until their requests close.
+    answered: HashMap<RequestId, (chasm_model::OpenRequest, dock::Outcome)>,
+    /// The approval card that has just closed and is on its way out.
+    leaving: Option<dock::Leaving>,
     interactions: HashMap<RequestId, interaction::Card>,
     secret: Option<secret::Card>,
     /// Inline answers leave the follow-up composer available while a turn runs.
@@ -636,6 +640,8 @@ impl ChatView {
             editor,
             picks: HashMap::new(),
             denial_feedback: HashMap::new(),
+            answered: HashMap::new(),
+            leaving: None,
             interactions: HashMap::new(),
             secret: None,
             async_answers: HashMap::new(),

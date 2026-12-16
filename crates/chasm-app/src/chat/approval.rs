@@ -71,11 +71,16 @@ impl ChatView {
             request: request.clone(),
             message,
         };
-        self.actions
+        let sent = self
+            .actions
             .update(cx, |a, cx| {
                 a.act(Busy::Request(session, request.clone()), action, cx)
             })
-            .is_some()
+            .is_some();
+        if sent {
+            self.note_answer(request, super::dock::Outcome::Denied, cx);
+        }
+        sent
     }
 
     /// Whether a denial's feedback field has focus.

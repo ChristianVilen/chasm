@@ -716,6 +716,13 @@ pub mod motion {
     /// Hover and opacity fades (`opacity .12s ease-out`).
     pub const FADE: Duration = Duration::from_millis(120);
 
+    /// How long an answered approval card stays, showing its answer.
+    pub const LEAVE_HOLD: Duration = Duration::from_millis(400);
+
+    /// How long an answered approval card takes to fade out after
+    /// [`LEAVE_HOLD`].
+    pub const LEAVE_FADE: Duration = Duration::from_millis(100);
+
     /// A spring that eases out over about [`FADE`], for a fade that may
     /// turn back halfway: critically damped, within 0.3% of its target
     /// after `FADE`.
