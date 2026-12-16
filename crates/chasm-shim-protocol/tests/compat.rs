@@ -347,6 +347,13 @@ fn each_gated_message_needs_its_own_feature() {
         ),
         (Request::Private(PrivateLine(vec![])), Features::PRIVATE_RPC),
         (Request::Frames { on: true }, Features::PAUSE_FRAMES),
+        (
+            Request::SendSignal {
+                signal: chasm_core::os::Signal::Kill,
+                foreground: None,
+            },
+            Features::SIGNALS,
+        ),
         (Request::Find(FindQuery::default()), Features::FIND),
         (
             Request::SignalForeground { sig: 2, pgid: 2 },

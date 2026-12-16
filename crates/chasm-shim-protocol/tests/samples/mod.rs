@@ -152,6 +152,14 @@ pub fn requests() -> Vec<Request> {
             count: 100,
         },
         Request::Signal { sig: -9 },
+        Request::SendSignal {
+            signal: chasm_core::os::Signal::Terminate,
+            foreground: None,
+        },
+        Request::SendSignal {
+            signal: chasm_core::os::Signal::Interrupt,
+            foreground: Some(4321),
+        },
         Request::Private(PrivateLine(vec![1])),
         Request::SignalForeground { sig: 2, pgid: 4321 },
         Request::Ack { out_offset: 99 },
