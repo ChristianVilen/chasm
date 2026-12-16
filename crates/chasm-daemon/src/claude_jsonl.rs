@@ -634,7 +634,7 @@ fn stage(mut src: File, to: &Path) -> io::Result<(tempfile::NamedTempFile, u64, 
 /// Syncs the directory holding `path`, so a rename into it lasts.
 fn sync_parent(path: &Path) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("no parent"))?;
-    File::open(dir)?.sync_all()
+    chasm_core::os::sync_dir(dir)
 }
 
 #[cfg(test)]

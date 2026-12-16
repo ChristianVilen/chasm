@@ -405,7 +405,7 @@ pub(crate) fn create_dir_synced(dir: &Path) -> io::Result<()> {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
         _ => {}
     }
-    fs::File::open(parent)?.sync_all()
+    chasm_core::os::sync_dir(parent)
 }
 
 /// `chasm ctl session new`: starts a session with one agent run in `cwd`.

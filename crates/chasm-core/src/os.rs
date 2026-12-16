@@ -134,3 +134,15 @@ mod windows;
 pub use std::os::unix::fs::{FileExt, MetadataExt};
 #[cfg(windows)]
 pub use windows::{FileExt, MetadataExt};
+
+/// Flush directory entries on systems that permit syncing a directory.
+/// Windows callers flush file contents before renaming.
+pub fn sync_dir(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return fs::File::open(path)?.sync_all();
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Ok(())
+    }
+}

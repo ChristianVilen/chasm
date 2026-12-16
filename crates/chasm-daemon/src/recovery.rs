@@ -940,7 +940,7 @@ fn refused_write(reason: Refusal) -> Option<outbox::Status> {
 fn abandon(dir: &Path) -> Result<(), String> {
     fs::File::create(dir.join(ABANDONED))
         .and_then(|f| f.sync_all())
-        .and_then(|()| fs::File::open(dir)?.sync_all())
+        .and_then(|()| chasm_core::os::sync_dir(dir))
         .map_err(|e| format!("cannot write {ABANDONED}: {e}"))
 }
 
