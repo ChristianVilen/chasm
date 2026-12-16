@@ -453,8 +453,11 @@ mod tests {
         );
         // The same but for a few pixels of the glyphs' edges, whose
         // outlines round a little differently once moved.
-        let off: Vec<u8> = (kept.data().iter().zip(in_place.data()))
-            .map(|(a, b)| a.abs_diff(*b))
+        let off: Vec<u8> = kept
+            .data()
+            .chunks_exact(4)
+            .zip(in_place.data().chunks_exact(4))
+            .map(|(a, b)| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap())
             .filter(|d| *d > 2)
             .collect();
         assert!(off.len() <= 12 && off.iter().all(|d| *d <= 32), "{off:?}");
