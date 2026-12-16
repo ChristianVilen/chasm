@@ -650,7 +650,8 @@ fn project_close_rejects_changed_or_busy_work_and_commits_the_retry() {
     use chasm_protocol::layout::{Binding, LayoutAction, LayoutTarget};
     use chasm_protocol::{Disposition, ProjectClosePlan, ProjectCloseTab, WorktreeRef};
 
-    let live = Live::with_config(&["### respond\n"], &[], "terminal:\n  shell: /bin/sh\n");
+    // Any of the three agents can claim the first script at startup.
+    let live = Live::with_config(&["### respond\n"; 3], &[], "terminal:\n  shell: /bin/sh\n");
     let (mut app, index) = app_with_index(&live);
     let mut other = App::with_kind(&live, chasm_protocol::ClientKind::Ctl);
     let workspace = app.subscribe(Topic::Workspace {});

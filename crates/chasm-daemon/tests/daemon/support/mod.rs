@@ -110,7 +110,10 @@ impl Env {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
         );
-        let home = tempfile::tempdir().unwrap();
+        // Suggested project roots are canonical paths. Give HOME the same
+        // spelling even when the temporary directory is a symlink.
+        let parent = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let home = tempfile::tempdir_in(parent).unwrap();
         let paths = ChannelPaths::new(Channel::parse(&channel).unwrap(), home.path(), uid());
         Self {
             _end: ChannelGuard::new(paths.clone()),
