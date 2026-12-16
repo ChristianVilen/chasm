@@ -36,7 +36,7 @@ pub(crate) fn made_by_updater(dir: &Path) -> bool {
 }
 
 /// Marks `dir`, a directory the updater just made, as its own.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn mark(dir: &Path) -> std::io::Result<()> {
     std::fs::write(dir.join(OWNER_MARKER), OWNER_TEXT)
 }

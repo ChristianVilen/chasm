@@ -33,6 +33,19 @@ function Install-Chasm {
     }
     $files = @('chasm.exe','chasmd.exe','chasm-shim.exe','chasm-app.exe','LICENSE','THIRD_PARTY_LICENSES','.chasm-windows')
     if ($installed) {
+        # A previous update may have left mapped binaries until their processes exited.
+        foreach ($stage in (Get-ChildItem -LiteralPath $dir -Directory -Force -Filter '.chasm-stage-*')) {
+            if ($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $owner = Join-Path $stage.FullName '.chasm-update-owner'
+            if (!(Test-Path -LiteralPath $owner -PathType Leaf) -or
+                (Get-Content -Raw -LiteralPath $owner).Trim() -ne "made by chasm's updater; safe to delete") { continue }
+            foreach ($name in $files) {
+                $oldFile = Join-Path $stage.FullName $name
+                if (Test-Path -LiteralPath $oldFile -PathType Leaf) { Remove-Item -LiteralPath $oldFile -Force }
+            }
+            Remove-Item -LiteralPath $owner -Force
+            if (!(Get-ChildItem -LiteralPath $stage.FullName -Force)) { [IO.Directory]::Delete($stage.FullName) }
+        }
         $extra = Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -notin ($files + '.chasm-install.lock') }
         if ($extra -and !$Uninstall) { throw "Unexpected files in $dir. Use chasm update instead." }
         foreach ($name in $files) {

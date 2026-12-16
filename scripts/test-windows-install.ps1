@@ -12,7 +12,12 @@ if ($null -ne $old) { $kind = $key.GetValueKind('Path') }
 try {
     $script = Get-Content -Raw -LiteralPath '.\install.ps1'
     Invoke-Expression $script
+    $retired = Join-Path $dir '.chasm-stage-test'
+    [void][IO.Directory]::CreateDirectory($retired)
+    Set-Content -LiteralPath (Join-Path $retired '.chasm-update-owner') -Value "made by chasm's updater; safe to delete"
+    Set-Content -LiteralPath (Join-Path $retired 'chasm.exe') -Value 'old'
     & .\install.ps1
+    if (Test-Path -LiteralPath $retired) { throw 'Stale update backup.' }
     $corrupt = Join-Path $env:TEMP "Chasm invalid $([guid]::NewGuid())"
     [void][IO.Directory]::CreateDirectory($corrupt)
     try {

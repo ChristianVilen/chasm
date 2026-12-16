@@ -7,6 +7,24 @@ import sys
 import tarfile
 import tempfile
 import shutil
+import uuid
+
+
+def verify_handover(cli):
+    """A detached daemon must not hold its parent CLI's pipes open."""
+    with tempfile.TemporaryDirectory() as data:
+        env = dict(os.environ, LOCALAPPDATA=data, CHASM_CHANNEL="check-" + uuid.uuid4().hex)
+        for key in ("CHASMD_BIN", "CHASM_SESSION", "CHASM_SHIM_BIN", "CHASM_CLI_BIN"):
+            env.pop(key, None)
+        with subprocess.Popen([cli, "ctl", "upgrade", "--start"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                stdout, stderr = proc.communicate(timeout=30)
+                if proc.returncode:
+                    sys.exit(f"upgrade failed: {stdout!r} {stderr!r}")
+                subprocess.run([cli, "ctl", "status"], env=env, check=True, timeout=30)
+            finally:
+                subprocess.run([cli, "ctl", "stop"], env=env, timeout=30)
 
 
 def run(*args):
@@ -43,6 +61,7 @@ def main():
             tar.add(tree, arcname=tree.name)
     run(binaries / "chasm-release.exe", "verify-archive", archive,
         "--version", version, "--build-seq", seq)
+    verify_handover(binaries / "chasm.exe")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     Path(f"{archive}.sha256").write_bytes(f"{digest}  {archive.name}\n".encode())
 

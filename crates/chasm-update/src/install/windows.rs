@@ -12,6 +12,7 @@ use crate::manifest::Manifest;
 use crate::{archive, verify};
 
 pub const ARCHIVE_ROOT: &str = "chasm-windows";
+const STAGE: &str = ".chasm-stage-";
 const FILES: [&str; 7] = [
     "LICENSE",
     "THIRD_PARTY_LICENSES",
@@ -42,7 +43,34 @@ pub fn target(exe: &Path) -> Result<Target, NotUpdatable> {
             });
         }
     }
+    cleanup(tree);
     Ok(Target::WindowsTree { tree: tree.into() })
+}
+
+/// A mapped binary may outlive the update and the next app launch.
+/// Only a completed swap marks its backup as disposable. Never touch a
+/// staging directory needed for rollback, or files outside the release.
+fn cleanup(tree: &Path) {
+    let Ok(entries) = fs::read_dir(tree) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !entry.file_name().to_string_lossy().starts_with(STAGE) || !super::made_by_updater(&dir)
+        {
+            continue;
+        }
+        let mut busy = false;
+        for file in FILES {
+            if let Err(e) = fs::remove_file(dir.join(file)) {
+                busy |= e.kind() != std::io::ErrorKind::NotFound;
+            }
+        }
+        if !busy {
+            let _ = fs::remove_file(dir.join(super::OWNER_MARKER));
+            let _ = fs::remove_dir(dir);
+        }
+    }
 }
 
 pub(super) fn verify_tree(tree: &Path, expected: &Version) -> Result<()> {
@@ -88,7 +116,7 @@ pub(crate) fn install(
         });
     }
     let stage = tempfile::Builder::new()
-        .prefix(".chasm-stage-")
+        .prefix(STAGE)
         .tempdir_in(tree)
         .map_err(Error::at("stage update in", tree))?;
     let root = archive::extract_from(file, stage.path(), ARCHIVE_ROOT, cancel)?;
@@ -101,6 +129,11 @@ pub(crate) fn install(
             let _ = stage.keep();
         }
         return Err(e);
+    }
+    let backup = stage.keep();
+    let _ = fs::remove_dir(root);
+    if super::mark(&backup).is_ok() {
+        cleanup(tree);
     }
     Ok(Installed {
         target,
@@ -143,6 +176,21 @@ fn replace(tree: &Path, root: &Path, backup: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_preserves_unfinished_rollbacks_and_unknown_files() {
+        let tree = tempfile::tempdir().unwrap();
+        let backup = tree.path().join(".chasm-stage-test");
+        fs::create_dir(&backup).unwrap();
+        fs::write(backup.join("chasm.exe"), "old").unwrap();
+        fs::write(backup.join("other"), "keep").unwrap();
+        cleanup(tree.path());
+        assert!(backup.join("chasm.exe").exists());
+        super::super::mark(&backup).unwrap();
+        cleanup(tree.path());
+        assert!(!backup.join("chasm.exe").exists());
+        assert!(backup.join("other").exists());
+    }
 
     #[test]
     fn failed_replacement_restores_all_files() {
