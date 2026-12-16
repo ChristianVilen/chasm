@@ -19,6 +19,7 @@ It aims to be a drop-in replacement for tmux users, with prefix-based shortcuts,
 - Designed for keyboard users even though it's a GUI, with tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and a command palette so you use the app without mouse.
 - Reads your existing `.workmux.yaml` setup and handles PR checkouts, serialized rebases, merges, and cleanup.
 - Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel.
+- Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, and sidebar.
 - Gives agents a `chasm` CLI to start workers in new worktrees, message each other, hand off across harnesses, and open terminals or browser previews.
 
 ## Install
