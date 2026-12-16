@@ -1715,7 +1715,7 @@ fn executable(node: &Node, home: &Path) -> Result<PathBuf, String> {
         Ok(meta)
             if meta.is_file()
                 && path.extension().is_some_and(|ext| {
-                    ["exe", "com", "bat", "cmd"]
+                    ["exe", "com"]
                         .iter()
                         .any(|e| ext.eq_ignore_ascii_case(std::ffi::OsStr::new(e)))
                 }) =>

@@ -166,6 +166,9 @@ fn create(intent: &Intent, handle: HPCON) -> io::Result<(Process, OwnedHandle, i
         .transpose()?;
     // cmd parses the entire tail after /s /c itself, including embedded quotes.
     let line = if let [_, flag, script] = intent.argv.as_slice()
+        && Path::new(program)
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("cmd.exe"))
         && flag == "/c"
     {
         format!("{} /d /s /c \"{}\"", quote(program), script)
@@ -279,17 +282,21 @@ pub(super) fn foreground(root: i32) -> Option<(i32, String)> {
 
 impl Shim {
     pub(super) fn windows_signal(&self, id: u64, role: Role, sig: i32, target: Option<i32>) {
+        let signal = Signal::from_raw(sig);
+        let unavailable = target.is_some_and(|pid| {
+            !matches!(signal, Some(Signal::Interrupt))
+                || pid == self.info.pid
+                || foreground(self.info.pid).is_none_or(|(fg, _)| fg != pid)
+        });
         let st = self.state();
         let refusal = if role != Role::Controller || st.roles.controller != Some(id) {
             Some(Refusal::NotController)
         } else if st.child_exited {
             Some(Refusal::ChildExited)
-        } else if target.is_some_and(|pid| {
-            pid == self.info.pid || foreground(self.info.pid).is_none_or(|(fg, _)| fg != pid)
-        }) {
+        } else if unavailable {
             Some(Refusal::Unavailable)
         } else {
-            match Signal::from_raw(sig) {
+            match signal {
                 Some(Signal::Interrupt) => self
                     .writes
                     .push(vec![3], Class::Reply)

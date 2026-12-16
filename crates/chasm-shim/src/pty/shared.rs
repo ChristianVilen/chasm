@@ -210,7 +210,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         shim.master.close();
-        read_done.recv().map_err(|e| e.to_string())?;
+        let _ = read_done.recv_timeout(common::DRAIN_GRACE);
     }
     #[cfg(unix)]
     let status = {

@@ -178,6 +178,24 @@ pub(crate) fn child_env(
                 | "APPDATA"
                 | "LOCALAPPDATA"
                 | "SYSTEMROOT"
+                | "SYSTEMDRIVE"
+                | "OS"
+                | "PUBLIC"
+                | "ALLUSERSPROFILE"
+                | "PROGRAMFILES(X86)"
+                | "PROGRAMW6432"
+                | "COMMONPROGRAMFILES"
+                | "COMMONPROGRAMFILES(X86)"
+                | "COMMONPROGRAMW6432"
+                | "PSMODULEPATH"
+                | "PROCESSOR_ARCHITECTURE"
+                | "PROCESSOR_ARCHITEW6432"
+                | "PROCESSOR_IDENTIFIER"
+                | "PROCESSOR_LEVEL"
+                | "PROCESSOR_REVISION"
+                | "NUMBER_OF_PROCESSORS"
+                | "USERDOMAIN"
+                | "COMPUTERNAME"
                 | "COMSPEC"
                 | "PATHEXT"
                 | "TEMP"
@@ -311,15 +329,6 @@ pub(crate) fn managed_env(
     );
     // The shim and nested CLI calls must use chasmd's roots even when
     // a profile or direnv supplies a different environment.
-    #[cfg(windows)]
-    if let Some(base) = paths
-        .data_dir
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::to_str)
-    {
-        env.insert("LOCALAPPDATA".into(), base.into());
-    }
     #[cfg(target_os = "linux")]
     for (key, root) in paths.channel_env() {
         env.insert(key.to_owned(), root.to_owned());

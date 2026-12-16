@@ -713,15 +713,17 @@ pub(crate) fn signal_foreground(shared: &Shared, key: &RunKey, sig: i32, pgid: i
             _ => return false,
         }
     };
-    if link.features.contains(Features::SIGNALS)
-        && let Some(signal) = chasm_core::os::Signal::from_raw(sig)
+    if link.features.contains(Features(
+        Features::SIGNALS.0 | Features::SIGNAL_FOREGROUND.0,
+    )) && let Some(signal) = chasm_core::os::Signal::from_raw(sig)
     {
         return link.writer().send(&Request::SendSignal {
             signal,
             foreground: Some(pgid),
         });
     }
-    link.writer().send(&Request::SignalForeground { sig, pgid })
+    link.features.contains(Features::SIGNAL_FOREGROUND)
+        && link.writer().send(&Request::SignalForeground { sig, pgid })
 }
 
 #[cfg(all(test, unix))]

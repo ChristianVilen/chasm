@@ -525,6 +525,13 @@ pub(crate) struct BoundSocket {
 }
 
 #[cfg(windows)]
+impl Drop for BoundSocket {
+    fn drop(&mut self) {
+        self.listener.close();
+    }
+}
+
+#[cfg(windows)]
 fn bind(_: &ChannelPaths, path: &Path) -> Result<BoundSocket, String> {
     IpcListener::bind(path)
         .map(|listener| BoundSocket { listener })
