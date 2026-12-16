@@ -1,21 +1,88 @@
 #![cfg(windows)]
 
 #[test]
-fn unsupported_terminals_leave_the_session_untouched() {
-    let mode = "--pty";
-    let dir = tempfile::tempdir().unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_chasm-shim"))
-        .arg(mode)
-        .arg(dir.path())
-        .output()
+fn conpty_records_before_execution_and_drains_on_exit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let channel = format!("test-pty-{}", std::process::id());
+    let session = "01JF0TESTSESSION000000000A";
+    // The test timeout is shorter than ping's duration. Only an interrupt
+    // that leaves the shell alive can reach the final echo in time.
+    let script = "if exist child.json (ping.exe -n 30 127.0.0.1 & echo pty-tail & exit /b 0) \
+                  else (exit /b 2)";
+    let intent = serde_json::json!({
+        "session_id": session, "run_id": "1", "kind": "Pty",
+        "channel": channel, "run_token": session_dir::new_run_token().unwrap(),
+        "argv": [std::env::var("COMSPEC").unwrap(), "/c", script],
+        "cwd": dir
+    });
+    session_dir::write_json_atomic(dir, INTENT, &intent).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_chasm-shim"));
+    chasm_core::os::detach(&mut command);
+    let mut shim = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .arg("--pty")
+        .arg(dir)
+        .spawn()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(&format!("{mode} is not supported on Windows yet")),
-        "{stderr}"
-    );
-    assert!(dir.path().read_dir().unwrap().next().is_none());
+    use chasm_core::{
+        channel::{Channel, ChannelPaths},
+        ipc::IpcStream,
+        os::Signal,
+    };
+    use chasm_shim_protocol::{
+        Event, Features, Meta, PROTOCOL, Request, Role, read_msg, write_msg,
+    };
+    let paths = ChannelPaths::for_channel(Channel::parse(&channel).unwrap()).unwrap();
+    let socket = paths.shim_socket_path(session, "1").unwrap();
+    until(|| dir.join(CHILD).exists() || shim.try_wait().unwrap().is_some());
+    let mut pipe = IpcStream::connect(&socket).unwrap();
+    pipe.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write_msg(
+        &mut pipe,
+        &Request::Hello {
+            protocol: PROTOCOL,
+            channel,
+            epoch: 1,
+            role: Role::Controller,
+            frames: false,
+            session_id: Some(session.into()),
+            run_id: None,
+            features: Features::ALL,
+        },
+    )
+    .unwrap();
+    until(|| {
+        let event = read_msg::<Event>(&mut pipe).unwrap().unwrap();
+        matches!(event, Event::Meta(Meta::Fg { name }) if name.eq_ignore_ascii_case("ping.exe"))
+    });
+    write_msg(
+        &mut pipe,
+        &Request::SendSignal {
+            signal: Signal::Interrupt,
+            foreground: None,
+        },
+    )
+    .unwrap();
+    until(|| shim.try_wait().unwrap().is_some());
+    assert!(shim.wait().unwrap().success());
+    let exit: session_dir::ExitInfo = session_dir::read_json(dir, session_dir::EXIT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(exit.status, Some(0));
+    assert!(exit.final_offset > 0);
+    let frame = fs::read(dir.join(session_dir::LAST_FRAME)).unwrap();
+    let frame: chasm_shim_protocol::Frame = chasm_shim_protocol::read_msg(&mut frame.as_slice())
+        .unwrap()
+        .unwrap();
+    assert!(frame.rows.iter().any(|(_, row)| {
+        row.cells
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect::<String>()
+            .contains("pty-tail")
+    }));
 }
 
 use chasm_run::{

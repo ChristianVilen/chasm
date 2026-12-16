@@ -207,7 +207,6 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let ran = spawned.elapsed();
     shim.state().child_exited = true;
     shim.writes.close();
-    // The unreaped child keeps its session ID from being reused.
     #[cfg(windows)]
     {
         shim.master.close();
@@ -215,6 +214,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     }
     #[cfg(unix)]
     let status = {
+        // The unreaped child keeps its session ID from being reused.
         common::terminate_leftovers(&shim.info, child_pid);
         let status = child
             .wait()
@@ -974,7 +974,7 @@ impl Shim {
             }));
         }
         #[cfg(windows)]
-        let name = windows::foreground(self.info.pid);
+        let name = windows::foreground(self.info.pid).map(|(_, name)| name);
         // SAFETY: the master is open.
         #[cfg(unix)]
         let pgid = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
@@ -1651,8 +1651,10 @@ impl Service for Shim {
             }
             Request::SendSignal { .. } => unreachable!("normalized by serve"),
             #[cfg(windows)]
-            Request::Signal { sig } | Request::SignalForeground { sig, .. } => {
-                self.windows_signal(id, role, sig)
+            Request::Signal { sig } => self.windows_signal(id, role, sig, None),
+            #[cfg(windows)]
+            Request::SignalForeground { sig, pgid } => {
+                self.windows_signal(id, role, sig, Some(pgid))
             }
             #[cfg(unix)]
             Request::Signal { sig } => {

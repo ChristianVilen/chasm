@@ -99,19 +99,14 @@ pub(super) fn spawn(
     };
     let (child, thread, pid) =
         create(intent, handle).map_err(|e| format!("cannot start terminal: {e}"))?;
-    let result = master
-        .job
-        .assign(&child.0)
-        .map_err(err)
-        .and_then(|()| common::record(dir, pid, intent, boot))
-        .and_then(|info| {
-            // SAFETY: the primary thread was created suspended and is still owned.
-            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-                Err(err(io::Error::last_os_error()))
-            } else {
-                Ok(info)
-            }
-        });
+    let result = common::resume_recorded(dir, intent, boot, &master.job, &child.0, pid, || {
+        // SAFETY: the primary thread was created suspended and is still owned.
+        match unsafe { ResumeThread(thread.as_raw_handle()) } {
+            1 => Ok(()),
+            u32::MAX => Err(io::Error::last_os_error()),
+            _ => Err(io::Error::other("unexpected primary thread suspend count")),
+        }
+    });
     match result {
         Ok(info) => Ok((master, reader, writer, child, info)),
         Err(e) => {
@@ -160,7 +155,14 @@ fn create(intent: &Intent, handle: HPCON) -> io::Result<(Process, OwnedHandle, i
     let cwd = intent
         .cwd
         .as_ref()
-        .map(|p| wide(p.as_os_str()))
+        .map(|p| {
+            // cmd treats even local verbatim drive paths as UNC paths.
+            let path = p
+                .to_str()
+                .and_then(|s| s.strip_prefix(r"\\?\"))
+                .filter(|s| s.as_bytes().get(1) == Some(&b':'));
+            wide(path.map_or(p.as_os_str(), std::ffi::OsStr::new))
+        })
         .transpose()?;
     // cmd parses the entire tail after /s /c itself, including embedded quotes.
     let line = if let [_, flag, script] = intent.argv.as_slice()
@@ -192,6 +194,12 @@ fn create(intent: &Intent, handle: HPCON) -> io::Result<(Process, OwnedHandle, i
     }
     let mut env: Vec<u16> = vars.into_values().flatten().collect();
     env.push(0);
+    // The detached shim starts a process group with Ctrl-C disabled.
+    // Console children inherit that setting unless the parent clears it.
+    // SAFETY: a null handler changes only this process's ignore flag.
+    if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
     let mut bytes = 0;
     // SAFETY: the first call measures the list. Word-aligned storage backs it
     // until deletion. All strings and the environment are NUL terminated.
@@ -204,6 +212,9 @@ fn create(intent: &Intent, handle: HPCON) -> io::Result<(Process, OwnedHandle, i
         }
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        // Null standard handles let ConPTY supply all three streams instead
+        // of copying the detached shim's NUL input and log file.
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.lpAttributeList = list;
         let mut pi = PROCESS_INFORMATION::default();
         let ok = UpdateProcThreadAttribute(
@@ -240,7 +251,9 @@ fn create(intent: &Intent, handle: HPCON) -> io::Result<(Process, OwnedHandle, i
     }
 }
 
-pub(super) fn foreground(root: i32) -> Option<String> {
+// ConPTY has no foreground group. Approximate it with the newest process
+// at the deepest level of the shell's live process tree.
+pub(super) fn foreground(root: i32) -> Option<(i32, String)> {
     let rows = chasm_run::sample::processes().ok()?;
     let mut current = vec![rows.iter().find(|p| p.pid == root)?];
     let mut seen = std::collections::HashSet::from([root]);
@@ -258,19 +271,23 @@ pub(super) fn foreground(root: i32) -> Option<String> {
             return current
                 .iter()
                 .max_by_key(|p| p.start_us)
-                .map(|p| p.name.clone());
+                .map(|p| (p.pid, p.name.clone()));
         }
         current = next;
     }
 }
 
 impl Shim {
-    pub(super) fn windows_signal(&self, id: u64, role: Role, sig: i32) {
+    pub(super) fn windows_signal(&self, id: u64, role: Role, sig: i32, target: Option<i32>) {
         let st = self.state();
         let refusal = if role != Role::Controller || st.roles.controller != Some(id) {
             Some(Refusal::NotController)
         } else if st.child_exited {
             Some(Refusal::ChildExited)
+        } else if target.is_some_and(|pid| {
+            pid == self.info.pid || foreground(self.info.pid).is_none_or(|(fg, _)| fg != pid)
+        }) {
+            Some(Refusal::Unavailable)
         } else {
             match Signal::from_raw(sig) {
                 Some(Signal::Interrupt) => self
@@ -339,7 +356,9 @@ impl Shim {
             {
                 term.core.stop_sync(&mut out);
             }
-            self.publish(Some(&term), read as u64, out);
+            if read > 0 || !out.is_empty() || ended {
+                self.publish(Some(&term), read as u64, out);
+            }
             drop(term);
             if ended {
                 break;

@@ -217,12 +217,7 @@ fn hold_for_test(pid: i32) {
 }
 
 /// Writes `child.json` for the held child `pid`.
-pub(crate) fn record(
-    dir: &Path,
-    pid: i32,
-    intent: &Intent,
-    boot_uuid: String,
-) -> Result<ChildInfo, String> {
+fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<ChildInfo, String> {
     let proc = sample::proc(pid).ok_or_else(|| format!("cannot inspect the child {pid}"))?;
     let info = ChildInfo {
         pid,
@@ -552,17 +547,15 @@ pub(crate) fn spawn_recorded(
         .creation_flags(CREATE_SUSPENDED | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let mut child = chasm_core::spawn::spawn(&mut command)
         .map_err(|e| format!("cannot start {:?}: {e}", command.get_program()))?;
-    #[cfg(debug_assertions)]
-    hold_for_test(child.id() as i32);
-    let result = job
-        .assign(&child)
-        .map_err(|e| format!("cannot assign child to job: {e}"))
-        .and_then(|()| record(dir, child.id() as i32, intent, boot_uuid))
-        .and_then(|info| {
-            procs::resume(&child)
-                .map(|()| info)
-                .map_err(|e| format!("cannot resume child: {e}"))
-        });
+    let result = resume_recorded(
+        dir,
+        intent,
+        boot_uuid,
+        job,
+        &child,
+        child.id() as i32,
+        || procs::resume(&child),
+    );
     match result {
         Ok(info) => Ok((child, info)),
         Err(error) => {
@@ -572,6 +565,25 @@ pub(crate) fn spawn_recorded(
             Err(error)
         }
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn resume_recorded(
+    dir: &Path,
+    intent: &Intent,
+    boot: String,
+    job: &procs::Job,
+    child: &impl std::os::windows::io::AsRawHandle,
+    pid: i32,
+    resume: impl FnOnce() -> io::Result<()>,
+) -> Result<ChildInfo, String> {
+    #[cfg(debug_assertions)]
+    hold_for_test(pid);
+    job.assign(child)
+        .map_err(|e| format!("cannot assign child to job: {e}"))?;
+    let info = record(dir, pid, intent, boot)?;
+    resume().map_err(|e| format!("cannot resume child: {e}"))?;
+    Ok(info)
 }
 
 pub(crate) fn now_us() -> u64 {

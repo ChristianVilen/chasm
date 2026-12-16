@@ -547,6 +547,14 @@ fn file_url_path(url: &[u8]) -> Option<String> {
     if decoded.contains(&0) {
         return None;
     }
+    // A drive in a file URL has a leading slash that makes the decoded
+    // path relative to the current drive on Windows.
+    #[cfg(windows)]
+    if let [b'/', drive, b':', b'/', ..] = decoded.as_slice()
+        && drive.is_ascii_alphabetic()
+    {
+        decoded.remove(0);
+    }
     String::from_utf8(decoded).ok()
 }
 
@@ -1245,6 +1253,8 @@ mod tests {
         let short = host.split('.').next().unwrap().to_uppercase();
         for (url, want) in [
             ("file:///a%20b/c", Some("/a b/c")),
+            #[cfg(windows)]
+            ("file:///C:/Test", Some("C:/Test")),
             ("file://localhost/a", Some("/a")),
             (&format!("file://{host}/a"), Some("/a")),
             (&format!("file://{short}/a"), Some("/a")),
