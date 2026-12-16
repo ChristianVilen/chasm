@@ -470,7 +470,7 @@ fn no_new_problems(before: &Parsed, after: &Parsed) -> bool {
 pub(crate) fn roots_unwritable(text: &str, root: Option<&Node>, home: &Path) -> bool {
     // The first of `/x`, `/x/x`, … the list doesn't hold, so the probe
     // edits.
-    let mut probe = PathBuf::from("/");
+    let mut probe = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
     loop {
         probe.push("x");
         match edit_roots(text, root, home, &probe, true) {
@@ -1194,25 +1194,24 @@ mod tests {
     }
 
     fn add(text: &str, path: &str) -> Result<String, String> {
-        with_project_root(text, "stable", Path::new("/home/u"), Path::new(path), true)
+        let home = Path::new(crate::tests::HOME);
+        with_project_root(text, "stable", home, &crate::expand_home(path, home), true)
     }
 
     fn remove(text: &str, path: &str) -> Result<String, String> {
-        with_project_root(text, "stable", Path::new("/home/u"), Path::new(path), false)
+        let home = Path::new(crate::tests::HOME);
+        with_project_root(text, "stable", home, &crate::expand_home(path, home), false)
     }
 
     #[test]
     fn a_root_starts_a_block_list_at_the_end_of_the_file() {
+        assert_eq!(add("", "~/work").unwrap(), "project_roots:\n  - ~/work\n");
         assert_eq!(
-            add("", "/home/u/work").unwrap(),
-            "project_roots:\n  - ~/work\n"
-        );
-        assert_eq!(
-            add("# mine\nui:\n  text_size: 14", "/home/u/work").unwrap(),
+            add("# mine\nui:\n  text_size: 14", "~/work").unwrap(),
             "# mine\nui:\n  text_size: 14\nproject_roots:\n  - ~/work\n"
         );
         assert_eq!(
-            add("---\nui:\n  text_size: 14\n...\n", "/home/u/work").unwrap(),
+            add("---\nui:\n  text_size: 14\n...\n", "~/work").unwrap(),
             "---\nui:\n  text_size: 14\nproject_roots:\n  - ~/work\n...\n"
         );
         // A key with no value is filled, keeping its comment.
@@ -1224,11 +1223,11 @@ mod tests {
                 "project_roots: # later\n  - ~/work\nui:\n  text_size: 14\n",
             ),
         ] {
-            assert_eq!(add(text, "/home/u/work").unwrap(), written, "{text:?}");
+            assert_eq!(add(text, "~/work").unwrap(), written, "{text:?}");
         }
         // An empty flow list stays one.
         assert_eq!(
-            add("project_roots: [] # none yet\n", "/home/u/work").unwrap(),
+            add("project_roots: [] # none yet\n", "~/work").unwrap(),
             "project_roots: [~/work] # none yet\n"
         );
     }
@@ -1237,42 +1236,43 @@ mod tests {
     fn a_root_goes_after_the_last_item_of_a_block_list() {
         let text = "project_roots:\n  - ~/code\n  # - ~/old\n\nui:\n  text_size: 14\n";
         assert_eq!(
-            add(text, "/srv/work").unwrap(),
-            "project_roots:\n  - ~/code\n  - /srv/work\n  # - ~/old\n\nui:\n  text_size: 14\n"
+            add(text, "~/srv/work").unwrap(),
+            "project_roots:\n  - ~/code\n  - ~/srv/work\n  # - ~/old\n\nui:\n  text_size: 14\n"
         );
         // Items at the key's own indent, and a list that ends the file.
         assert_eq!(
-            add("project_roots:\n- ~/code # main\n- /a\n", "/home/u/work").unwrap(),
-            "project_roots:\n- ~/code # main\n- /a\n- ~/work\n"
+            add("project_roots:\n- ~/code # main\n- ~/a\n", "~/work").unwrap(),
+            "project_roots:\n- ~/code # main\n- ~/a\n- ~/work\n"
         );
         assert_eq!(
-            add("project_roots:\n    - \"/a\"", "/b").unwrap(),
-            "project_roots:\n    - \"/a\"\n    - /b\n"
+            add("project_roots:\n    - \"~/a\"", "~/b").unwrap(),
+            "project_roots:\n    - \"~/a\"\n    - ~/b\n"
         );
     }
 
     #[test]
     fn a_root_goes_at_the_end_of_a_flow_list() {
         assert_eq!(
-            add("project_roots: [~/code, /a]  # mine\n", "/home/u/work").unwrap(),
-            "project_roots: [~/code, /a, ~/work]  # mine\n"
+            add("project_roots: [~/code, ~/a]  # mine\n", "~/work").unwrap(),
+            "project_roots: [~/code, ~/a, ~/work]  # mine\n"
         );
         assert_eq!(
-            add("project_roots: [ \"/a, b\" ]\n", "/c").unwrap(),
-            "project_roots: [ \"/a, b\", /c ]\n"
+            add("project_roots: [ \"~/a, b\" ]\n", "~/c").unwrap(),
+            "project_roots: [ \"~/a, b\", ~/c ]\n"
         );
     }
 
     #[test]
     fn a_root_the_list_holds_is_not_added_again() {
+        let absolute = format!("project_roots: [{}/work/]\n", crate::tests::HOME);
         for text in [
             "project_roots: [~/work]\n",
-            "project_roots: [/home/u/work/]\n",
+            &absolute,
             "project_roots:\n  - '~/work'\n",
-            "project_roots:\n  - \"/home/u/work\"\n",
+            "project_roots:\n  - \"~/work\"\n",
         ] {
-            assert_eq!(add(text, "/home/u/work").unwrap(), text, "{text:?}");
-            assert_eq!(add(text, "/home/u/work/").unwrap(), text, "{text:?}");
+            assert_eq!(add(text, "~/work").unwrap(), text, "{text:?}");
+            assert_eq!(add(text, "~/work/").unwrap(), text, "{text:?}");
         }
         // As is one not there taken out.
         for text in [
@@ -1281,24 +1281,22 @@ mod tests {
             "project_roots: []\n",
             "project_roots:\n",
         ] {
-            assert_eq!(remove(text, "/home/u/work").unwrap(), text, "{text:?}");
+            assert_eq!(remove(text, "~/work").unwrap(), text, "{text:?}");
         }
         assert_eq!(
-            remove("project_roots: [/a]\n", "/home/u/work").unwrap(),
-            "project_roots: [/a]\n"
+            remove("project_roots: [~/a]\n", "~/work").unwrap(),
+            "project_roots: [~/a]\n"
         );
     }
 
     #[test]
     fn roots_under_home_are_written_with_a_tilde() {
-        assert_eq!(add("", "/home/u").unwrap(), "project_roots:\n  - \"~\"\n");
+        assert_eq!(add("", "~").unwrap(), "project_roots:\n  - \"~\"\n");
+        assert_eq!(add("", "~/a/b").unwrap(), "project_roots:\n  - ~/a/b\n");
+        let adjacent = format!("{}ser", crate::tests::HOME);
         assert_eq!(
-            add("", "/home/u/a/b").unwrap(),
-            "project_roots:\n  - ~/a/b\n"
-        );
-        assert_eq!(
-            add("", "/home/user").unwrap(),
-            "project_roots:\n  - /home/user\n"
+            add("", &adjacent).unwrap(),
+            format!("project_roots:\n  - {adjacent}\n")
         );
         assert_eq!(
             add("", "relative").unwrap_err(),
@@ -1308,28 +1306,31 @@ mod tests {
 
     #[test]
     fn a_root_yaml_would_misread_is_quoted_and_reads_back() {
-        let home = Path::new("/home/u");
+        let home = Path::new(crate::tests::HOME);
         for (path, written) in [
-            ("/home/u/my work", "\"~/my work\""),
-            ("/home/u/a #b", "\"~/a #b\""),
-            ("/srv/a#b", "\"/srv/a#b\""),
-            ("/srv/a: b", "\"/srv/a: b\""),
-            ("/srv/a,b", "\"/srv/a,b\""),
-            ("/srv/[x]", "\"/srv/[x]\""),
+            ("~/my work", "\"~/my work\""),
+            ("~/a #b", "\"~/a #b\""),
+            ("~/srv/a#b", "\"~/srv/a#b\""),
+            ("~/srv/a: b", "\"~/srv/a: b\""),
+            ("~/srv/a,b", "\"~/srv/a,b\""),
+            ("~/srv/[x]", "\"~/srv/[x]\""),
             // Plain where quotes and backslashes read as themselves.
-            ("/srv/\"q\"\\", "/srv/\"q\"\\"),
-            ("/srv/\"q\" #\\", "\"/srv/\\\"q\\\" #\\\\\""),
-            ("/srv/tab\there", "\"/srv/tab\\there\""),
-            ("/srv/x ", "\"/srv/x \""),
+            ("~/srv/\"q\"\\end", "~/srv/\"q\"\\end"),
+            ("~/srv/\"q\" #\\end", "\"~/srv/\\\"q\\\" #\\\\end\""),
+            ("~/srv/tab\there", "\"~/srv/tab\\there\""),
+            ("~/srv/x ", "\"~/srv/x \""),
         ] {
-            for text in ["", "project_roots: [/a]\n", "project_roots:\n  - /a\n"] {
+            for text in ["", "project_roots: [~/a]\n", "project_roots:\n  - ~/a\n"] {
                 let added = add(text, path).unwrap();
                 assert!(added.contains(written), "{added:?} lacks {written:?}");
                 let roots = crate::parse(&added, "stable", home)
                     .config
                     .unwrap()
                     .project_roots;
-                assert!(roots.unwrap().contains(&PathBuf::from(path)), "{added:?}");
+                assert!(
+                    roots.unwrap().contains(&crate::expand_home(path, home)),
+                    "{added:?}"
+                );
                 // And it can be found again to take out.
                 assert_eq!(remove(&added, path).unwrap(), text, "{added:?}");
             }
@@ -1338,93 +1339,91 @@ mod tests {
 
     #[test]
     fn a_root_is_taken_out_of_its_list() {
-        let text = "project_roots:\n  - /a\n  - ~/work # main\n  - \"/b\"\nui:\n  text_size: 14\n";
+        let text =
+            "project_roots:\n  - ~/a\n  - ~/work # main\n  - \"~/b\"\nui:\n  text_size: 14\n";
         assert_eq!(
-            remove(text, "/home/u/work").unwrap(),
-            "project_roots:\n  - /a\n  - \"/b\"\nui:\n  text_size: 14\n"
+            remove(text, "~/work").unwrap(),
+            "project_roots:\n  - ~/a\n  - \"~/b\"\nui:\n  text_size: 14\n"
         );
         assert_eq!(
-            remove(text, "/b").unwrap(),
-            "project_roots:\n  - /a\n  - ~/work # main\nui:\n  text_size: 14\n"
+            remove(text, "~/b").unwrap(),
+            "project_roots:\n  - ~/a\n  - ~/work # main\nui:\n  text_size: 14\n"
         );
-        let flow = "project_roots: [/a, ~/work, '/b']  # mine\n";
+        let flow = "project_roots: [~/a, ~/work, '~/b']  # mine\n";
         assert_eq!(
-            remove(flow, "/a").unwrap(),
-            "project_roots: [~/work, '/b']  # mine\n"
-        );
-        assert_eq!(
-            remove(flow, "/home/u/work/").unwrap(),
-            "project_roots: [/a, '/b']  # mine\n"
+            remove(flow, "~/a").unwrap(),
+            "project_roots: [~/work, '~/b']  # mine\n"
         );
         assert_eq!(
-            remove(flow, "/b").unwrap(),
-            "project_roots: [/a, ~/work]  # mine\n"
+            remove(flow, "~/work/").unwrap(),
+            "project_roots: [~/a, '~/b']  # mine\n"
+        );
+        assert_eq!(
+            remove(flow, "~/b").unwrap(),
+            "project_roots: [~/a, ~/work]  # mine\n"
         );
     }
 
     #[test]
     fn taking_out_the_last_root_takes_out_the_key() {
+        assert_eq!(remove("project_roots: [~/work]\n", "~/work").unwrap(), "");
         assert_eq!(
-            remove("project_roots: [~/work]\n", "/home/u/work").unwrap(),
-            ""
-        );
-        assert_eq!(
-            remove("ui:\n  text_size: 14\nproject_roots: [/a] # one\n", "/a").unwrap(),
+            remove("ui:\n  text_size: 14\nproject_roots: [~/a] # one\n", "~/a").unwrap(),
             "ui:\n  text_size: 14\n"
         );
         assert_eq!(
             remove(
-                "project_roots: # mine\n  # the one\n  - /a\n\n# after\nui:\n  text_size: 14\n",
-                "/a"
+                "project_roots: # mine\n  # the one\n  - ~/a\n\n# after\nui:\n  text_size: 14\n",
+                "~/a"
             )
             .unwrap(),
             "\n# after\nui:\n  text_size: 14\n"
         );
-        assert_eq!(remove("project_roots:\n- /a\n", "/a").unwrap(), "");
+        assert_eq!(remove("project_roots:\n- ~/a\n", "~/a").unwrap(), "");
         // Which reads as no roots.
-        let parsed = crate::parse("", "stable", Path::new("/home/u"));
+        let parsed = crate::parse("", "stable", Path::new(crate::tests::HOME));
         assert_eq!(parsed.config.unwrap().project_roots, None);
     }
 
     #[test]
     fn roots_keep_crlf_line_endings() {
         assert_eq!(
-            add("ui:\r\n  text_size: 14", "/a").unwrap(),
-            "ui:\r\n  text_size: 14\r\nproject_roots:\r\n  - /a\r\n"
+            add("ui:\r\n  text_size: 14", "~/a").unwrap(),
+            "ui:\r\n  text_size: 14\r\nproject_roots:\r\n  - ~/a\r\n"
         );
         assert_eq!(
             add(
-                "project_roots:\r\n  - /a\r\nui:\r\n  text_size: 14\r\n",
-                "/b"
+                "project_roots:\r\n  - ~/a\r\nui:\r\n  text_size: 14\r\n",
+                "~/b"
             )
             .unwrap(),
-            "project_roots:\r\n  - /a\r\n  - /b\r\nui:\r\n  text_size: 14\r\n"
+            "project_roots:\r\n  - ~/a\r\n  - ~/b\r\nui:\r\n  text_size: 14\r\n"
         );
         assert_eq!(
-            add("project_roots: [/a] # x\r\n", "/b").unwrap(),
-            "project_roots: [/a, /b] # x\r\n"
+            add("project_roots: [~/a] # x\r\n", "~/b").unwrap(),
+            "project_roots: [~/a, ~/b] # x\r\n"
         );
         assert_eq!(
-            add("project_roots: ~\r\n", "/b").unwrap(),
-            "project_roots:\r\n  - /b\r\n"
+            add("project_roots: ~\r\n", "~/b").unwrap(),
+            "project_roots:\r\n  - ~/b\r\n"
         );
         assert_eq!(
-            remove("project_roots:\r\n  - /a\r\n  - /b\r\n", "/a").unwrap(),
-            "project_roots:\r\n  - /b\r\n"
+            remove("project_roots:\r\n  - ~/a\r\n  - ~/b\r\n", "~/a").unwrap(),
+            "project_roots:\r\n  - ~/b\r\n"
         );
     }
 
     #[test]
     fn roots_the_channel_sets_are_refused() {
-        let text = "project_roots: [/a]\nchannels:\n  stable:\n    project_roots: [/b]\n";
+        let text = "project_roots: [~/a]\nchannels:\n  stable:\n    project_roots: [~/b]\n";
         let channel = "project_roots is set elsewhere in the file, under channels.stable";
-        assert_eq!(add(text, "/c").unwrap_err(), channel);
-        assert_eq!(remove(text, "/a").unwrap_err(), channel);
+        assert_eq!(add(text, "~/c").unwrap_err(), channel);
+        assert_eq!(remove(text, "~/a").unwrap_err(), channel);
         // Another channel's entry doesn't apply.
-        let other = "project_roots: [/a]\nchannels:\n  dev:\n    project_roots: [/b]\n";
+        let other = "project_roots: [~/a]\nchannels:\n  dev:\n    project_roots: [~/b]\n";
         assert_eq!(
-            add(other, "/c").unwrap(),
-            "project_roots: [/a, /c]\nchannels:\n  dev:\n    project_roots: [/b]\n"
+            add(other, "~/c").unwrap(),
+            "project_roots: [~/a, ~/c]\nchannels:\n  dev:\n    project_roots: [~/b]\n"
         );
     }
 
@@ -1433,42 +1432,42 @@ mod tests {
         let form = "project_roots is written in a form chasm doesn't edit";
         for text in [
             // A flow list over lines, and one with a comment inside.
-            "project_roots: [/a,\n  /b]\n",
-            "project_roots: [\n  /a\n]\n",
+            "project_roots: [~/a,\n  ~/b]\n",
+            "project_roots: [\n  ~/a\n]\n",
             // Anchors, aliases and tags.
-            "project_roots: &r [/a]\n",
-            "base: &r /a\nproject_roots: [*r]\n",
-            "base: &r /a\nproject_roots:\n  - *r\n",
-            "project_roots:\n  - &r /a\n",
-            "project_roots: !!seq [/a]\n",
-            "project_roots:\n  - !!str /a\n",
+            "project_roots: &r [~/a]\n",
+            "base: &r ~/a\nproject_roots: [*r]\n",
+            "base: &r ~/a\nproject_roots:\n  - *r\n",
+            "project_roots:\n  - &r ~/a\n",
+            "project_roots: !!seq [~/a]\n",
+            "project_roots:\n  - !!str ~/a\n",
             // An item over two lines, and one on the line after its dash.
-            "project_roots:\n  - /a\n    b\n",
-            "project_roots:\n  -\n    /a\n",
+            "project_roots:\n  - ~/a\n    b\n",
+            "project_roots:\n  -\n    ~/a\n",
             // Items at two indents.
-            "project_roots:\n  - /a\n   - /b\n",
+            "project_roots:\n  - ~/a\n   - ~/b\n",
             // The key twice, spelled another way, and a later document.
-            "project_roots: [/a]\nproject_roots: [/b]\n",
-            "\"project_roots\": [/a]\n",
-            "project_roots : [/a]\n",
-            "project_roots: [/a]\n---\nui:\n  text_size: 14\n",
+            "project_roots: [~/a]\nproject_roots: [~/b]\n",
+            "\"project_roots\": [~/a]\n",
+            "project_roots : [~/a]\n",
+            "project_roots: [~/a]\n---\nui:\n  text_size: 14\n",
             // A mapping where the list goes.
-            "project_roots:\n  a: /a\n",
+            "project_roots:\n  a: ~/a\n",
         ] {
-            assert_eq!(add(text, "/c").unwrap_err(), form, "{text:?}");
+            assert_eq!(add(text, "~/c").unwrap_err(), form, "{text:?}");
         }
         // A flow list over lines can't lose an item either.
         assert_eq!(
-            remove("project_roots: [/a,\n  /b]\n", "/a").unwrap_err(),
+            remove("project_roots: [~/a,\n  ~/b]\n", "~/a").unwrap_err(),
             form
         );
         // A list that doesn't read as directories, and a file that doesn't
         // read.
-        assert!(add("project_roots: ~/code\n", "/c").is_err());
-        assert!(add("project_roots: [code]\n", "/c").is_err());
-        assert!(add("project_roots: |\n  /a\n", "/c").is_err());
+        assert!(add("project_roots: ~/code\n", "~/c").is_err());
+        assert!(add("project_roots: [code]\n", "~/c").is_err());
+        assert!(add("project_roots: |\n  ~/a\n", "~/c").is_err());
         assert_eq!(
-            add("ui: [\n", "/c").unwrap_err(),
+            add("ui: [\n", "~/c").unwrap_err(),
             "project_roots can't be written: the file doesn't read"
         );
     }
@@ -1476,7 +1475,7 @@ mod tests {
     #[test]
     fn the_roots_setting_is_locked_as_the_list_editor_would_refuse_it() {
         use crate::Lock;
-        let home = Path::new("/home/u");
+        let home = Path::new(crate::tests::HOME);
         let lock = |text: &str| {
             let parsed = crate::parse(text, "stable", home);
             let rows = crate::settings(parsed.config.as_ref().unwrap(), &parsed);
@@ -1485,22 +1484,22 @@ mod tests {
         };
         assert_eq!(lock(""), (None, "none".to_owned()));
         assert_eq!(lock("project_roots: []\n").0, None);
-        assert_eq!(lock("project_roots:\n  - /x\n  - /x/x\n").0, None);
-        assert_eq!(lock("project_roots: [/a]  # mine\n").0, None);
-        assert_eq!(lock("project_roots: [/a,\n  /b]\n").0, Some(Lock::Form));
+        assert_eq!(lock("project_roots:\n  - ~/x\n  - ~/x/x\n").0, None);
+        assert_eq!(lock("project_roots: [~/a]  # mine\n").0, None);
+        assert_eq!(lock("project_roots: [~/a,\n  ~/b]\n").0, Some(Lock::Form));
         assert_eq!(
-            lock("project_roots: [/a]\n---\nui: {}\n").0,
+            lock("project_roots: [~/a]\n---\nui: {}\n").0,
             Some(Lock::Form)
         );
         assert_eq!(
-            lock("channels:\n  stable:\n    project_roots: [/b]\n").0,
+            lock("channels:\n  stable:\n    project_roots: [~/b]\n").0,
             Some(Lock::Channel)
         );
     }
 
     #[test]
     fn a_font_the_machine_lacks_can_be_written_and_reset() {
-        let home = Path::new("/home/u");
+        let home = Path::new(crate::tests::HOME);
         let key = "terminal.font_family";
         let set = with_setting("", "stable", home, key, Some("Nope Mono")).unwrap();
         assert_eq!(set, "terminal:\n  font_family: Nope Mono\n");

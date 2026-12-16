@@ -40,7 +40,7 @@ const SETTLE: Duration = Duration::from_millis(50);
 
 /// The config in force and the file's problems as last read.
 pub struct Settings {
-    /// `None` without a `HOME`: there is no file, only defaults.
+    /// `None` without a home directory: there is no file, only defaults.
     path: Option<PathBuf>,
     home: PathBuf,
     channel: String,
@@ -109,7 +109,7 @@ impl Settings {
     /// Reads the file `chasm_config::path_from_process` names, for
     /// `channel`.
     pub fn load(channel: &str) -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = chasm_core::os::home_dir();
         let settings = Self {
             path: chasm_config::path_from_process(),
             home: home.unwrap_or_default(),

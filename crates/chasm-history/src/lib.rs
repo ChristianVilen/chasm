@@ -267,11 +267,7 @@ pub fn canonical_dir(dir: &str) -> String {
 }
 
 /// The user's home directory.
-pub fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-}
+pub use chasm_core::os::home_dir as home;
 
 #[cfg(test)]
 mod tests {

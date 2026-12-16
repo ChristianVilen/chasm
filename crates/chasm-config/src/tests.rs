@@ -4,7 +4,11 @@ use std::time::Duration;
 
 use super::*;
 
-const HOME: &str = "/home/u";
+pub(super) const HOME: &str = if cfg!(windows) {
+    "C:/home/u"
+} else {
+    "/home/u"
+};
 
 fn parse(text: &str) -> Parsed {
     super::parse(text, "dev-x", Path::new(HOME))
@@ -139,19 +143,21 @@ fn notification_sounds_merge_and_validate_per_kind() {
 
 #[test]
 fn every_key_is_read() {
-    let c = config(
+    let shell = std::env::current_exe().unwrap();
+    let c = config(&format!(
         "editor: zed --new-window\n\
-         project_roots: [/a]\n\
+         project_roots: [~/a]\n\
          retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
-         terminal:\n  shell: /bin/sh\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  padding_color: extend-always\n  remain_on_exit: true\n  copy_on_select: false\n\
+         terminal:\n  shell: {}\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  padding_color: extend-always\n  remain_on_exit: true\n  copy_on_select: false\n\
          worktree:\n  hook_timeout: 2m\n  cleanup:\n    idle_after: 3d\n    disposable: [target, .cache]\n\
          ui:\n  text_size: 17\n  usage_meters: stacked\n  inactive_pane_opacity: 0.8\n",
-    );
+        serde_json::to_string(&shell).unwrap()
+    ));
     assert_eq!(c.editor.command.as_deref(), Some("zed --new-window"));
-    assert_eq!(c.project_roots, Some(vec![PathBuf::from("/a")]));
+    assert_eq!(c.project_roots, Some(vec![Path::new(HOME).join("a")]));
     assert_eq!(c.retention.keep, Duration::from_secs(5400));
     assert_eq!(c.retention.prune_every, Duration::from_secs(45));
-    assert_eq!(c.terminal.shell.as_deref(), Some(Path::new("/bin/sh")));
+    assert_eq!(c.terminal.shell.as_deref(), Some(shell.as_path()));
     assert_eq!(c.terminal.scrollback, Some(500));
     assert!(c.terminal.cursor_blink);
     assert!(c.terminal.option_as_meta);
@@ -251,10 +257,12 @@ fn wrong_values_of_each_kind_are_errors() {
             "terminal: { shell: sh }",
             "terminal.shell: expected an absolute path, not \"sh\"",
         ),
+        #[cfg(unix)]
         (
             "terminal: { shell: /nonexistent/sh }",
             "terminal.shell: /nonexistent/sh: No such file or directory (os error 2)",
         ),
+        #[cfg(unix)]
         (
             "terminal: { shell: /etc }",
             "terminal.shell: /etc is not an executable file",
@@ -308,13 +316,13 @@ fn wrong_values_of_each_kind_are_errors() {
 
 #[test]
 fn project_roots_are_absolute_directories() {
-    let c = config("project_roots: [~/code, /work, /not/there]\n");
+    let c = config("project_roots: [~/code, ~/work, ~/not/there]\n");
     assert_eq!(
         c.project_roots,
         Some(vec![
-            PathBuf::from("/home/u/code"),
-            PathBuf::from("/work"),
-            PathBuf::from("/not/there"),
+            Path::new(HOME).join("code"),
+            Path::new(HOME).join("work"),
+            Path::new(HOME).join("not/there"),
         ])
     );
     assert_eq!(config("project_roots: []\n").project_roots, Some(vec![]));
@@ -470,19 +478,19 @@ fn the_path_follows_chasm_config_then_xdg_then_home() {
     };
     assert_eq!(
         path(vars(&[]), home),
-        Path::new("/home/u/.config/chasm/config.yaml")
+        home.join(".config/chasm/config.yaml")
     );
     assert_eq!(
-        path(vars(&[("XDG_CONFIG_HOME", "/xdg")]), home),
-        Path::new("/xdg/chasm/config.yaml")
+        path(vars(&[("XDG_CONFIG_HOME", HOME)]), home),
+        home.join("chasm/config.yaml")
     );
     assert_eq!(
         path(vars(&[("XDG_CONFIG_HOME", "rel")]), home),
-        Path::new("/home/u/.config/chasm/config.yaml")
+        home.join(".config/chasm/config.yaml")
     );
     assert_eq!(
         path(
-            vars(&[("XDG_CONFIG_HOME", "/xdg"), (CONFIG_ENV, "/c.yaml")]),
+            vars(&[("XDG_CONFIG_HOME", HOME), (CONFIG_ENV, "/c.yaml")]),
             home
         ),
         Path::new("/c.yaml")
@@ -1097,7 +1105,7 @@ fn from_home(home: &Path) -> Parsed {
 fn terminal_defaults_follow_ghostty_in_file_order_then_alacritty() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    let ghostty = home.join("xdg/ghostty");
+    let ghostty = home.join("xdg").join("ghostty");
     fs::create_dir_all(&ghostty).unwrap();
     fs::write(
         home.join("xdg/alacritty.toml"),
@@ -1151,7 +1159,7 @@ fn ghostty_app_support_can_reset_the_xdg_list() {
     let home = dir.path();
     let support = home.join("Library/Application Support/com.mitchellh.ghostty");
     fs::create_dir_all(&support).unwrap();
-    fs::create_dir_all(home.join("xdg/ghostty")).unwrap();
+    fs::create_dir_all(home.join("xdg").join("ghostty")).unwrap();
     fs::write(home.join("xdg/ghostty/config"), "font-family=Menlo").unwrap();
     fs::write(
         support.join("config.ghostty"),
@@ -1537,42 +1545,42 @@ fn hidden_sources_default_to_consult_llm_and_read_both_harness_forms() {
     let defaults = Config::default().history.hidden_sources(none, home);
     assert_eq!(
         defaults[0].path,
-        PathBuf::from("/home/u/.local/state/consult-llm/sessions/history.jsonl")
+        Path::new(HOME).join(".local/state/consult-llm/sessions/history.jsonl")
     );
     assert!(!defaults[0].dir);
     assert_eq!(
         defaults[1].path,
-        PathBuf::from("/home/u/.local/state/consult-llm/sessions/active")
+        Path::new(HOME).join(".local/state/consult-llm/sessions/active")
     );
     assert!(defaults[1].dir);
-    let state = |v: &str| (v == "XDG_STATE_HOME").then(|| OsString::from("/state"));
+    let state = |v: &str| (v == "XDG_STATE_HOME").then(|| OsString::from(HOME));
     let moved = Config::default().history.hidden_sources(state, home);
     assert_eq!(
         moved[0].path,
-        PathBuf::from("/state/consult-llm/sessions/history.jsonl")
+        home.join("consult-llm/sessions/history.jsonl")
     );
-    assert_eq!(
-        moved[1].path,
-        PathBuf::from("/state/consult-llm/sessions/active")
-    );
+    assert_eq!(moved[1].path, home.join("consult-llm/sessions/active"));
 
     let c = config(
         "history:\n  hidden_sources:\n\
          \x20   - path: ~/a.jsonl\n      id_field: sid\n      harness: claude\n\
-         \x20   - path: /b.jsonl\n      id_field: tid\n      harness_field: kind\n\
+         \x20   - path: ~/b.jsonl\n      id_field: tid\n      harness_field: kind\n\
          \x20     harness_values: { cx: codex }\n\
-         \x20   - path: /c.jsonl\n      id_field: tid\n      harness_field: h\n\
+         \x20   - path: ~/c.jsonl\n      id_field: tid\n      harness_field: h\n\
          \x20   - dir: ~/runs\n      id_field: sid\n      harness: agy\n",
     );
     let sources = c.history.hidden_sources(none, home);
     assert_eq!(sources.len(), 4);
-    assert_eq!(sources[0].path, PathBuf::from("/home/u/a.jsonl"));
+    assert_eq!(sources[0].path, Path::new(HOME).join("a.jsonl"));
     assert!(!sources[0].dir);
-    assert_eq!(sources[3].path, PathBuf::from("/home/u/runs"));
+    assert_eq!(sources[3].path, Path::new(HOME).join("runs"));
     assert!(sources[3].dir);
     assert_eq!(
         sources[3].render(),
-        "{dir: /home/u/runs, id_field: sid, harness: agy}"
+        format!(
+            "{{dir: {}, id_field: sid, harness: agy}}",
+            home.join("runs").display()
+        )
     );
     let line = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
     assert_eq!(
@@ -1615,23 +1623,26 @@ fn a_bad_hidden_source_is_an_error_that_keeps_the_default() {
             "- {path: rel.jsonl, id_field: x, harness: claude}",
             "absolute path",
         ),
-        ("- {path: /a, harness: claude}", "id_field is missing"),
+        ("- {path: ~/a, harness: claude}", "id_field is missing"),
         ("- {id_field: x, harness: claude}", "path or dir is missing"),
         (
-            "- {path: /a, dir: /b, id_field: x, harness: claude}",
+            "- {path: ~/a, dir: ~/b, id_field: x, harness: claude}",
             "expected one path or dir",
         ),
         (
-            "- {path: /a, id_field: x}",
+            "- {path: ~/a, id_field: x}",
             "expected harness or harness_field",
         ),
-        ("- {path: /a, id_field: x, harness: gpt}", "expected one of"),
         (
-            "- {path: /a, id_field: x, harness: pi, harness_field: y}",
+            "- {path: ~/a, id_field: x, harness: gpt}",
+            "expected one of",
+        ),
+        (
+            "- {path: ~/a, id_field: x, harness: pi, harness_field: y}",
             "can't be set",
         ),
         (
-            "- {path: /a, id_field: x, harness: pi, extra: 1}",
+            "- {path: ~/a, id_field: x, harness: pi, extra: 1}",
             "unknown key",
         ),
     ] {
@@ -1659,7 +1670,7 @@ fn ids(c: &Config) -> Vec<&str> {
 #[test]
 fn profiles_are_read_with_defaults_and_home_expanded() {
     let parsed = parse(
-        "profiles:\n  personal:\n    roots: [~/code]\n  work:\n    label: Acme Corp\n    color: '#AABBCC'\n    roots: [~/work, /w]\n    claude_dir: ~/.claude-work\n    pi_dir: ~/.pi-work/agent\n    codex_dir: ~/.codex-work\n    gh_config_dir: ~/.gh-work\n    env: { GEMINI_API_KEY: k, EMPTY: }\n    agy: false\n    codex: false\n    default: true\n",
+        "profiles:\n  personal:\n    roots: [~/code]\n  work:\n    label: Acme Corp\n    color: '#AABBCC'\n    roots: [~/work, ~/w]\n    claude_dir: ~/.claude-work\n    pi_dir: ~/.pi-work/agent\n    codex_dir: ~/.codex-work\n    gh_config_dir: ~/.gh-work\n    env: { GEMINI_API_KEY: k, EMPTY: }\n    agy: false\n    codex: false\n    default: true\n",
     );
     let c = parsed.config.clone().unwrap();
     let [personal, work] = profiles(&c) else {
@@ -1667,10 +1678,10 @@ fn profiles_are_read_with_defaults_and_home_expanded() {
     };
     assert_eq!(personal.id, "personal");
     assert_eq!(personal.label, "Personal");
-    assert_eq!(personal.roots, [PathBuf::from("/home/u/code")]);
-    assert_eq!(personal.claude_dir, PathBuf::from("/home/u/.claude"));
-    assert_eq!(personal.pi_dir, PathBuf::from("/home/u/.pi/agent"));
-    assert_eq!(personal.codex_dir, PathBuf::from("/home/u/.codex"));
+    assert_eq!(personal.roots, [Path::new(HOME).join("code")]);
+    assert_eq!(personal.claude_dir, Path::new(HOME).join(".claude"));
+    assert_eq!(personal.pi_dir, Path::new(HOME).join(".pi/agent"));
+    assert_eq!(personal.codex_dir, Path::new(HOME).join(".codex"));
     assert_eq!(personal.gh_config_dir, None);
     assert!(personal.agy && !personal.default);
     assert_eq!(work.label, "Acme Corp");
@@ -1678,10 +1689,10 @@ fn profiles_are_read_with_defaults_and_home_expanded() {
     assert_ne!(personal.color, work.color);
     assert_eq!(
         work.roots,
-        [PathBuf::from("/home/u/work"), PathBuf::from("/w")]
+        [Path::new(HOME).join("work"), Path::new(HOME).join("w")]
     );
-    assert_eq!(work.claude_dir, PathBuf::from("/home/u/.claude-work"));
-    assert_eq!(work.gh_config_dir, Some(PathBuf::from("/home/u/.gh-work")));
+    assert_eq!(work.claude_dir, Path::new(HOME).join(".claude-work"));
+    assert_eq!(work.gh_config_dir, Some(Path::new(HOME).join(".gh-work")));
     assert_eq!(work.env["GEMINI_API_KEY"], "k");
     assert_eq!(work.env["EMPTY"], "");
     assert!(!work.agy && !work.codex && work.default);
@@ -1692,7 +1703,7 @@ fn profiles_are_read_with_defaults_and_home_expanded() {
     // ones are a harness not used.
     let shown = rendered(&parsed);
     assert!(
-        shown.contains(&"config.yaml:8: warning: profiles.work.claude_dir: /home/u/.claude-work doesn't exist; sign in there once, chasm doesn't create it".to_owned()),
+        shown.contains(&format!("config.yaml:8: warning: profiles.work.claude_dir: {} doesn't exist; sign in there once, chasm doesn't create it", work.claude_dir.display())),
         "{shown:?}"
     );
     assert!(
@@ -1765,21 +1776,26 @@ fn profiles_all_in_error_are_none_not_the_implicit_one() {
 #[test]
 fn a_directory_two_profiles_share_warns() {
     let parsed = parse(
-        "profiles:\n  a: { default: true, gh_config_dir: /g }\n  b: { claude_dir: /c, gh_config_dir: /g }\n",
+        "profiles:\n  a: { default: true, gh_config_dir: ~/g }\n  b: { claude_dir: ~/c, gh_config_dir: ~/g }\n",
     );
     let shown = rendered(&parsed);
     assert!(
-        shown
+        shown.iter().any(|d| d.contains(&format!(
+            "profiles.b.pi_dir: {} is a's too",
+            Path::new(HOME).join(".pi/agent").display()
+        ))),
+        "{shown:?}"
+    );
+    assert!(
+        !shown
             .iter()
-            .any(|d| d.contains("profiles.b.pi_dir: /home/u/.pi/agent is a's too")),
+            .any(|d| d.contains("claude_dir:") && d.contains("is a's too")),
         "{shown:?}"
     );
     assert!(
-        !shown.iter().any(|d| d.contains("claude_dir: /home")),
-        "{shown:?}"
-    );
-    assert!(
-        !shown.iter().any(|d| d.contains("gh_config_dir: /g is")),
+        !shown
+            .iter()
+            .any(|d| d.contains("gh_config_dir:") && d.contains("is a's too")),
         "{shown:?}"
     );
 }
@@ -1787,7 +1803,7 @@ fn a_directory_two_profiles_share_warns() {
 #[test]
 fn a_channel_s_profiles_replace_the_top_level_ones() {
     let parsed = parse(
-        "profiles:\n  a: { claude_dir: /nope }\n  b: { default: true }\nchannels:\n  dev-x:\n    profiles:\n      c: {}\n",
+        "profiles:\n  a: { claude_dir: ~/nope }\n  b: { default: true }\nchannels:\n  dev-x:\n    profiles:\n      c: {}\n",
     );
     let c = parsed.config.clone().unwrap();
     assert_eq!(ids(&c), ["c"]);
@@ -2392,7 +2408,7 @@ fn theme_keys_show_settings_and_with_setting_round_trip() {
 
 /// A Ghostty config under `home/xdg/ghostty` with a theme of its own.
 fn ghostty_fixture(home: &Path) -> PathBuf {
-    let dir = home.join("xdg/ghostty");
+    let dir = home.join("xdg").join("ghostty");
     fs::create_dir_all(dir.join("themes")).unwrap();
     fs::write(
         dir.join("themes/Fixture"),
@@ -2536,7 +2552,7 @@ fn ghostty_problems_are_warnings_on_terminal_theme() {
     assert_eq!(config.terminal.font.size, TerminalFont::DEFAULT_SIZE);
     assert!(parsed.watch.contains(&home.join("xdg/ghostty/config")));
 
-    let ghostty = home.join("xdg/ghostty");
+    let ghostty = home.join("xdg").join("ghostty");
     fs::create_dir_all(&ghostty).unwrap();
     fs::write(
         ghostty.join("config"),

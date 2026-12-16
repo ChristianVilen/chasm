@@ -681,7 +681,9 @@ pub fn path(var: impl Fn(&str) -> Option<OsString>, home: &Path) -> PathBuf {
     if let Some(path) = var(CONFIG_ENV).filter(|p| !p.is_empty()) {
         return PathBuf::from(path);
     }
-    config_home(var("XDG_CONFIG_HOME"), home).join("chasm/config.yaml")
+    config_home(var("XDG_CONFIG_HOME"), home)
+        .join("chasm")
+        .join("config.yaml")
 }
 
 fn config_home(xdg: Option<OsString>, home: &Path) -> PathBuf {
