@@ -40,10 +40,11 @@ show these notes.
   `chasm_editor::secondary!`.
 - Check app behaviour with `scripts/demo-app up --control --state DIR`, which
   routes to the Linux worker by default and returns once ready, then drive it
-  with the same `--state DIR`. Pass `--local` only for macOS-only features
-  (the memory breakdown, Quick Look posters, AppKit), `shoot`, and pixel-level
-  design the user will judge. See [routed
-  demos](dev/routed-checks.md#routed-demos).
+  with the same `--state DIR`. Use `--local` for macOS-only features, `shoot`
+  and pixel-level review. See [routed demos](dev/routed-checks.md#routed-demos).
+- For screenshots shared with the user, use offscreen macOS (`up --local`)
+  and `shot` without `--scale`. Verify `front` reports `scale=2` and the PNG
+  is native 2× (1100×720 pt → 2200×1440 px). Never upscale 1×.
 
 # Safety
 

@@ -159,8 +159,8 @@ Use a local Mac demo (`--local`) instead for:
   and AppKit windows, menus and focus.
 - `shoot`, which captures and scans the showcase's scenes in one run on
   the Mac.
-- Pixel-level design review the user will judge. Linux renders with
-  Cosmic Text and other fonts, so spacing and glyphs differ.
+- Pixel-level review and screenshots shared with the user (native 2×,
+  omit `--scale`). Linux fonts and spacing differ.
 
 ## Temporary checkouts
 
