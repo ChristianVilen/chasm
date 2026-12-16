@@ -6,13 +6,34 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import shutil
 import uuid
+from contextlib import contextmanager
+
+
+@contextmanager
+def handover_directory():
+    data = tempfile.mkdtemp()
+    try:
+        yield data
+    finally:
+        # The channel lock can be free before Windows closes the exiting
+        # daemon's last SQLite handle. Retry only sharing violations.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                shutil.rmtree(data)
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
 
 
 def verify_handover(cli):
     """A detached daemon must not hold its parent CLI's pipes open."""
-    with tempfile.TemporaryDirectory() as data:
+    with handover_directory() as data:
         env = dict(os.environ, LOCALAPPDATA=data, CHASM_CHANNEL="check-" + uuid.uuid4().hex)
         for key in ("CHASMD_BIN", "CHASM_SESSION", "CHASM_SHIM_BIN", "CHASM_CLI_BIN"):
             env.pop(key, None)
