@@ -100,13 +100,15 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(row) = self.rows.get(ix).cloned() else {
+        let Some(mut row) = self.rows.get(ix).cloned() else {
             return div().into_any_element();
         };
-        let content = self.render_row_of(row, ix, window, cx);
         if self.away.row != Some(ix) {
-            return content;
+            return self.render_row_of(row, ix, window, cx);
         }
+        // The divider supplies both gaps, including between parts of a reply.
+        row.gap = Gap::None;
+        let content = self.render_row_of(row, ix, window, cx);
         let rule = || {
             div()
                 .flex_1()
@@ -126,7 +128,7 @@ impl ChatView {
             .child(rule());
         div()
             .w_full()
-            .child(centered(divider))
+            .child(centered(divider).py(style::space::S14))
             .child(content)
             .into_any_element()
     }
@@ -1867,7 +1869,11 @@ impl ChatView {
             };
             body = body.child(chasm_markup_view::render_part(
                 parsed.block(part),
-                parsed.prev(part),
+                if !self.agent_pane_drawing() && self.away.row == Some(ix) {
+                    None
+                } else {
+                    parsed.prev(part)
+                },
                 part.part,
                 style,
                 ElementId::Name("md".into()),
