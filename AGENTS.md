@@ -22,7 +22,8 @@ isn't obvious from the diff (a new config key, changed default behaviour),
 add a `Changelog:` trailer describing it.
 
 Entries are one bullet per change, one source line, starting with `New:`,
-`UX:`, `Perf:`, `Fix:`, `Changed:` or `Breaking:`. A release turns
+`UX:`, `Perf:`, `Fix:`, `Changed:` or `Breaking:`. The first release has
+just `- Initial release.` without a prefix. A release turns
 `Unreleased` into `## vX.Y.Z (YYYY-MM-DD)`; the app and `chasm changelog`
 show these notes.
 

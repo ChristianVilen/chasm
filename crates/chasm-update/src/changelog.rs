@@ -201,7 +201,8 @@ pub fn text(markdown: &str, after: Option<&Version>) -> String {
 /// Checks the rules the release tooling and the app rely on: a `#` title,
 /// `Unreleased` at most once and first, every other heading a dated
 /// `vX.Y.Z (YYYY-MM-DD)` without build metadata, in descending order;
-/// every entry one `- ` line with a known prefix, no wrapped lines or HTML.
+/// one `- ` line per entry, no wrapped lines or HTML. Only a standalone
+/// initial release note in the oldest release may omit the prefix.
 pub fn check(markdown: &str) -> Result<(), String> {
     if !markdown.starts_with("# ") {
         return Err("the changelog doesn't start with a `# ` title".into());
@@ -228,6 +229,9 @@ pub fn check(markdown: &str) -> Result<(), String> {
                 previous = Some(version);
             }
         }
+        let initial = section.release.is_some()
+            && i + 1 == sections.len()
+            && section.entries().eq(["Initial release."]);
         for line in &section.lines[1..] {
             if line.trim().is_empty() {
                 continue;
@@ -241,7 +245,7 @@ pub fn check(markdown: &str) -> Result<(), String> {
             let known = entry
                 .split_once(": ")
                 .is_some_and(|(prefix, _)| Kind::of_prefix(prefix).is_some());
-            if !known {
+            if !known && !initial {
                 return Err(format!(
                     "entry without a New/UX/Perf/Fix/Changed/Breaking prefix: {line:?}"
                 ));
@@ -318,6 +322,20 @@ mod tests {
             "## v0.2.0 (2026-12-10)\n\n- New: First.\n"
         );
         assert_eq!(text(empty_unreleased, Some(&v("0.2.0"))), "");
+    }
+
+    #[test]
+    fn only_the_first_release_can_use_a_standalone_initial_note() {
+        let first = "## v0.1.0 (2026-12-15)\n\n- Initial release.\n";
+        assert!(check(&format!("# Changelog\n\n{first}")).is_ok());
+        assert!(check(&format!("# Changelog\n\n{first}- New: Extra.\n")).is_err());
+        assert!(
+            check(&format!(
+                "# Changelog\n\n{first}\n## v0.0.1 (2026-12-14)\n- New: Earlier.\n"
+            ))
+            .is_err()
+        );
+        assert!(check("# Changelog\n\n## Unreleased\n\n- Initial release.\n").is_err());
     }
 
     #[test]
