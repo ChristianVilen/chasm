@@ -47,7 +47,7 @@ Measured on an Apple M2 Max (120 Hz) with 8 projects, 60 worktrees, 151 sessions
 
 ## How it compares to Orca and T3 Code
 
-Despite the early `0.1` version number, Chasm already covers most of the day-to-day feature set of [Orca](https://github.com/stablyai/orca) and [T3 Code](https://github.com/pingdotgg/t3code) for local work. The difference is mostly trade-offs: native GPUI performance and tmux-style keyboard workflows vs. cross-platform Electron, mobile apps, and remote hosts.
+Despite the early `0.1` version number, Chasm already covers most of the day-to-day feature set of [Orca](https://github.com/stablyai/orca) and [T3 Code](https://github.com/pingdotgg/t3code) for local work.
 
 | | Chasm | Orca | T3 Code |
 | --- | --- | --- | --- |
