@@ -25,6 +25,7 @@ use gpui::{
 };
 
 use self::marks::{Mark, Marks, Metrics, P, Rect, Shape, Tool};
+use self::raster::Preview;
 use super::ChatView;
 use super::ui::{self, Cap, Tone};
 use super::viewer::{ActualImageSize, FitImage, ZoomImageIn, ZoomImageOut};
@@ -171,16 +172,52 @@ pub struct Markup {
     zoom: Zoom,
     space: bool,
     /// The marks drawn as the picture's overlay, and each callout's area.
-    layer: Option<Arc<RenderImage>>,
+    layer: Option<(Preview, Arc<RenderImage>)>,
     boxes: Vec<Option<Rect>>,
     /// Layers replaced, to drop from the GPU's atlas.
     stale: Vec<Arc<RenderImage>>,
-    /// The layer being drawn, and whether the marks changed since it
-    /// started.
+    /// One raster job at a time. Editing invalidates its requested crop.
     drawing: Option<Task<()>>,
-    redraw: bool,
+    requested: Option<Preview>,
     focus: FocusHandle,
     _blur: Subscription,
+}
+
+impl Preview {
+    fn visible(
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+        natural: (u32, u32),
+        scale: f32,
+    ) -> Self {
+        let axis = |origin: Pixels, length: Pixels, limit: Pixels| {
+            let start = (-f32::from(origin) * scale).round().max(0.);
+            let end = (f32::from(length.min(limit - origin)) * scale).round();
+            (start, (end - start).max(1.) as u32)
+        };
+        let (x, width) = axis(bounds.origin.x, bounds.size.width, viewport.width);
+        let (y, height) = axis(bounds.origin.y, bounds.size.height, viewport.height);
+        Self {
+            natural,
+            scale: f32::from(bounds.size.width) / natural.0 as f32 * scale,
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Keep the previous crop anchored to the picture during a redraw.
+    fn placed(self, bounds: Bounds<Pixels>, per: f32) -> Bounds<Pixels> {
+        let ratio = per / self.scale;
+        Bounds::new(
+            bounds.origin + point(px(self.x * ratio), px(self.y * ratio)),
+            size(
+                px(self.width as f32 * ratio),
+                px(self.height as f32 * ratio),
+            ),
+        )
+    }
 }
 
 impl EventEmitter<MarkupEvent> for Markup {}
@@ -216,7 +253,7 @@ impl Markup {
             this.space = false;
             cx.notify();
         });
-        let mut markup = Markup {
+        Markup {
             image,
             density,
             full: None,
@@ -234,12 +271,10 @@ impl Markup {
             boxes: Vec::new(),
             stale: Vec::new(),
             drawing: None,
-            redraw: false,
+            requested: None,
             focus,
             _blur: blur,
-        };
-        markup.draw_layer(cx);
-        markup
+        }
     }
 
     fn natural(&self) -> (u32, u32) {
@@ -310,31 +345,34 @@ impl Markup {
         list
     }
 
-    /// Draws the marks' layer again off the main thread, once the one
-    /// being drawn is done.
-    fn draw_layer(&mut self, cx: &mut Context<Self>) {
-        if self.drawing.is_some() {
-            self.redraw = true;
+    fn draw_layer(&mut self, view: Preview, cx: &mut Context<Self>) {
+        if self.drawing.is_some() || self.requested == Some(view) {
             return;
         }
-        let (w, h) = self.natural();
+        self.requested = Some(view);
         let list = self.shown();
+        if list.is_empty() {
+            if let Some((_, image)) = self.layer.take() {
+                self.stale.push(image);
+            }
+            self.boxes.clear();
+            return;
+        }
         let skip = self.typing.as_ref().and_then(|t| t.ix);
-        let task = cx.background_spawn(async move { raster::layer(w, h, &list, skip) });
+        let task = cx.background_spawn(async move { raster::layer(view, &list, skip) });
         self.drawing = Some(cx.spawn(async move |this, cx| {
             let layer = task.await;
             this.update(cx, |this, cx| {
                 this.drawing = None;
                 if let Some(layer) = layer
                     && let Some(pixels) =
-                        image::RgbaImage::from_raw(layer.width, layer.height, layer.bgra)
+                        image::RgbaImage::from_raw(view.width, view.height, layer.bgra)
                 {
                     let image = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
-                    this.stale.extend(this.layer.replace(image));
+                    if let Some((_, old)) = this.layer.replace((view, image)) {
+                        this.stale.push(old);
+                    }
                     this.boxes = layer.boxes;
-                }
-                if std::mem::take(&mut this.redraw) {
-                    this.draw_layer(cx);
                 }
                 cx.notify();
             })
@@ -345,7 +383,7 @@ impl Markup {
     /// Gives up its bitmaps, for the GPU's atlas to drop.
     fn bitmaps(&mut self) -> Vec<Arc<RenderImage>> {
         (self.stale.drain(..))
-            .chain(self.layer.take())
+            .chain(self.layer.take().map(|(_, image)| image))
             .chain(self.full.take())
             .collect()
     }
@@ -468,7 +506,7 @@ impl Markup {
         }
         if let Some(ix) = self.selected.filter(|&ix| ix < self.marks.list.len()) {
             self.marks.edit(|l| l[ix].ink = ink);
-            self.draw_layer(cx);
+            self.requested = None;
         }
         cx.notify();
     }
@@ -487,7 +525,7 @@ impl Markup {
                 l.remove(ix);
             });
         }
-        self.draw_layer(cx);
+        self.requested = None;
         cx.notify();
     }
 
@@ -500,7 +538,7 @@ impl Markup {
         };
         if stepped {
             self.selected = None;
-            self.draw_layer(cx);
+            self.requested = None;
             cx.notify();
         }
     }
@@ -513,7 +551,7 @@ impl Markup {
         if let Some(ix) = self.selected.filter(|&ix| ix < self.marks.list.len()) {
             self.marks
                 .edit(|l| l[ix].shape = marks::moved(&l[ix].shape, point(dx, dy)));
-            self.draw_layer(cx);
+            self.requested = None;
             cx.notify();
         }
     }
@@ -596,7 +634,7 @@ impl Markup {
             editor,
             size: 0.,
         });
-        self.draw_layer(cx);
+        self.requested = None;
         cx.notify();
     }
 
@@ -618,14 +656,14 @@ impl Markup {
             (None, None) => {}
         }
         window.focus(&self.focus, cx);
-        self.draw_layer(cx);
+        self.requested = None;
         cx.notify();
     }
 
     fn cancel_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.typing.take().is_some() {
             window.focus(&self.focus, cx);
-            self.draw_layer(cx);
+            self.requested = None;
             cx.notify();
         }
     }
@@ -653,7 +691,7 @@ impl Markup {
             Some(Gesture::Move { before, .. }) => self.marks.list = before,
             _ => {}
         }
-        self.draw_layer(cx);
+        self.requested = None;
         cx.notify();
     }
 
@@ -730,7 +768,7 @@ impl Markup {
                     },
                     straight: false,
                 });
-                self.draw_layer(cx);
+                self.requested = None;
             }
             Tool::Arrow | Tool::Box | Tool::Highlight => {}
         }
@@ -788,7 +826,7 @@ impl Markup {
             }
             None => {}
         }
-        self.draw_layer(cx);
+        self.requested = None;
         cx.notify();
     }
 
@@ -924,9 +962,6 @@ fn field_style(ink: usize, size: f32) -> chasm_editor::EditorStyle {
 
 impl gpui::Render for Markup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        for image in self.stale.drain(..) {
-            cx.drop_image(image, Some(window));
-        }
         let stage = self.stage(window);
         let mut zoom = self.zoom;
         stage.settle(&mut zoom);
@@ -934,6 +969,10 @@ impl gpui::Render for Markup {
         let (bounds, per) = self.placed(window);
         let viewport = window.viewport_size();
         let (w, h) = self.natural();
+        self.draw_layer(Preview::visible(bounds, viewport, (w, h), stage.scale), cx);
+        for image in self.stale.drain(..) {
+            cx.drop_image(image, Some(window));
+        }
         let name = match &self.image {
             Attachment::Image { name: Some(n), .. } => n.clone(),
             _ => "Image".to_owned(),
@@ -968,10 +1007,10 @@ impl gpui::Render for Markup {
         let edge = placed(bounds.dilate(px(1.)))
             .border_1()
             .border_color(style::border());
-        let layer = self
-            .layer
-            .clone()
-            .map(|layer| placed(bounds).child(img(layer).size_full().object_fit(ObjectFit::Fill)));
+        let layer = self.layer.clone().map(|(view, layer)| {
+            placed(view.placed(bounds, per))
+                .child(img(layer).size_full().object_fit(ObjectFit::Fill))
+        });
         let m = self.metrics();
         let selection = self
             .selected

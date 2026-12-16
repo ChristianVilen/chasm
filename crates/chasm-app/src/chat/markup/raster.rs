@@ -89,16 +89,42 @@ fn measure(text: &str, m: &Metrics, options: &usvg::Options) -> f32 {
         .fold(0., f32::max)
 }
 
-/// Draws `list`'s marks but `skip` onto `pixmap`, which is the image's
-/// size, in order. Each callout's area, where it is one. Errs when the
-/// marks' SVG does not parse.
+/// A crop in physical pixels of the scaled image. Geometry and text
+/// layout stay in source pixels, including for marks outside the crop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preview {
+    pub natural: (u32, u32),
+    pub scale: f32,
+    pub x: f32,
+    pub y: f32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Preview {
+    fn original(width: u32, height: u32) -> Self {
+        Self {
+            natural: (width, height),
+            scale: 1.,
+            x: 0.,
+            y: 0.,
+            width,
+            height,
+        }
+    }
+}
+
+/// Draws all but the skipped mark and returns each callout's area.
 fn draw(
     pixmap: &mut tiny_skia::Pixmap,
     list: &[Mark],
     skip: Option<usize>,
-    m: &Metrics,
+    view: Preview,
 ) -> Result<Vec<Option<Rect>>, String> {
-    let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
+    let (w, h) = (view.natural.0 as f32, view.natural.1 as f32);
+    let m = &Metrics::of(w, h);
+    let transform =
+        tiny_skia::Transform::from_row(view.scale, 0., 0., view.scale, -view.x, -view.y);
     // Marks without text between callouts, drawn as one.
     let mut run = String::new();
     let flush = |run: &mut String, pixmap: &mut tiny_skia::Pixmap| {
@@ -109,11 +135,7 @@ fn draw(
         run.clear();
         let tree =
             usvg::Tree::from_str(&svg, &usvg::Options::default()).map_err(|e| e.to_string())?;
-        resvg::render(
-            &tree,
-            tiny_skia::Transform::identity(),
-            &mut pixmap.as_mut(),
-        );
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
         Ok::<_, String>(())
     };
     let mut boxes = Vec::with_capacity(list.len());
@@ -135,7 +157,7 @@ fn draw(
             flush(&mut run, pixmap)?;
             resvg::render(
                 &c.tree,
-                tiny_skia::Transform::from_translate(at.x, at.y),
+                transform.pre_translate(at.x, at.y),
                 &mut pixmap.as_mut(),
             );
         }
@@ -146,20 +168,16 @@ fn draw(
 
 /// The marks as a layer the overlay draws over the picture.
 pub struct Layer {
-    /// `width` by `height` pixels in GPUI's BGRA order, straight alpha.
+    /// The crop's pixels in GPUI's BGRA order, straight alpha.
     pub bgra: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
     /// Each callout's area.
     pub boxes: Vec<Option<Rect>>,
 }
 
-/// `list`'s marks but `skip` on a clear layer of `width` by `height`.
-pub fn layer(width: u32, height: u32, list: &[Mark], skip: Option<usize>) -> Option<Layer> {
-    let mut pixmap = tiny_skia::Pixmap::new(width.max(1), height.max(1))?;
-    let m = Metrics::of(width as f32, height as f32);
-    let boxes = draw(&mut pixmap, list, skip, &m).ok()?;
-    let (width, height) = (pixmap.width(), pixmap.height());
+/// The visible marks on a clear layer.
+pub fn layer(view: Preview, list: &[Mark], skip: Option<usize>) -> Option<Layer> {
+    let mut pixmap = tiny_skia::Pixmap::new(view.width, view.height)?;
+    let boxes = draw(&mut pixmap, list, skip, view).ok()?;
     let mut bgra = pixmap.take();
     // Mostly clear, and the marks' strokes mostly opaque.
     for px in bgra.as_chunks_mut::<4>().0 {
@@ -174,12 +192,7 @@ pub fn layer(width: u32, height: u32, list: &[Mark], skip: Option<usize>) -> Opt
             }
         }
     }
-    Some(Layer {
-        bgra,
-        width,
-        height,
-        boxes,
-    })
+    Some(Layer { bgra, boxes })
 }
 
 /// The image of file bytes `original`, `width` by `height` as its
@@ -219,8 +232,7 @@ pub fn flatten(
     } else {
         list.iter().map(|mark| scaled(mark, sx, sy)).collect()
     };
-    let m = Metrics::of(w as f32, h as f32);
-    draw(&mut pixmap, &list, None, &m)?;
+    draw(&mut pixmap, &list, None, Preview::original(w, h))?;
     // An opaque picture stays opaque under the marks, so RGB is lossless.
     let opaque = pixmap.pixels().iter().all(|px| px.alpha() == 255);
     let mut pixels = Vec::with_capacity(pixmap.data().len());
@@ -301,6 +313,49 @@ mod tests {
             .to_rgba8()
             .get_pixel(x, y)
             .0
+    }
+
+    #[test]
+    fn zoomed_preview_keeps_image_coordinates_and_limits_the_bitmap_to_the_window() {
+        use gpui::{Bounds, px, size};
+        let viewport = size(px(300.), px(160.));
+        let bounds = Bounds::new(point(px(-40.), px(-20.)), size(px(640.), px(360.)));
+        let view = Preview::visible(bounds, viewport, (320, 180), 2.);
+        assert_eq!(view.scale, 4.);
+        assert_eq!((view.width, view.height), (600, 320));
+        assert_eq!(
+            view.placed(bounds, 2.),
+            Bounds::new(point(px(0.), px(0.)), viewport)
+        );
+        let list = [
+            Mark {
+                shape: Shape::Callout {
+                    at: point(30., 20.),
+                    text: "Hello world".into(),
+                },
+                ink: 0,
+            },
+            Mark {
+                shape: Shape::Box {
+                    from: point(40., 70.),
+                    to: point(90., 85.),
+                },
+                ink: 1,
+            },
+        ];
+        let preview = layer(view, &list, None).unwrap();
+        let original = layer(Preview::original(320, 180), &list, None).unwrap();
+        assert_eq!(preview.boxes, original.boxes);
+        assert_eq!(preview.bgra.len(), 600 * 320 * 4);
+        let alpha = |x: usize, y: usize| preview.bgra[(y * 600 + x) * 4 + 3];
+        // The callout begins at (40, 40) after scaling and cropping.
+        assert_eq!(alpha(20, 80), 0);
+        assert_eq!(alpha(60, 80), 255);
+        assert_eq!(alpha(180, 240), 255);
+        let out = flatten(&png(320, 180), 320, 180, &list, 1.).unwrap();
+        let exported = image::load_from_memory(&out).unwrap().to_rgba8();
+        assert_eq!(exported.dimensions(), (320, 180));
+        assert_ne!(exported.get_pixel(35, 30).0, [10, 20, 30, 255]);
     }
 
     #[test]
@@ -390,7 +445,7 @@ mod tests {
         for (w, h) in [(1568, 1000), (3024, 1964)] {
             for (name, list) in &scenes {
                 let start = Instant::now();
-                layer(w, h, list, None).unwrap();
+                layer(Preview::original(w, h), list, None).unwrap();
                 let first = start.elapsed().as_secs_f64() * 1e3;
                 // As a drag redraws it, an arrow moving each time.
                 let (mut draw_ms, mut total) = (vec![], vec![]);
@@ -399,10 +454,10 @@ mod tests {
                     list.push(arrow(i as f32 * 3., 50.));
                     let start = Instant::now();
                     let mut pixmap = tiny_skia::Pixmap::new(w, h).unwrap();
-                    draw(&mut pixmap, &list, None, &Metrics::of(w as f32, h as f32)).unwrap();
+                    draw(&mut pixmap, &list, None, Preview::original(w, h)).unwrap();
                     draw_ms.push(start.elapsed());
                     let start = Instant::now();
-                    std::hint::black_box(layer(w, h, &list, None));
+                    std::hint::black_box(layer(Preview::original(w, h), &list, None));
                     total.push(start.elapsed());
                 }
                 println!(
@@ -434,7 +489,7 @@ mod tests {
         };
         let list = [arrow.clone(), callout.clone()];
         let mut kept = tiny_skia::Pixmap::new(w, h).unwrap();
-        let boxes = draw(&mut kept, &list, None, &m).unwrap();
+        let boxes = draw(&mut kept, &list, None, Preview::original(w, h)).unwrap();
         let options = usvg::Options {
             fontdb: fonts(),
             ..usvg::Options::default()
@@ -476,7 +531,7 @@ mod tests {
             },
             ink: 3,
         }];
-        let layer = layer(50, 20, &list, None).unwrap();
+        let layer = layer(Preview::original(50, 20), &list, None).unwrap();
         let px = |x: usize, y: usize| {
             let i = (y * 50 + x) * 4;
             [
