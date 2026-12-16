@@ -866,6 +866,7 @@ impl ChatView {
             Some(parent),
             self.select_at(ix, 0),
             None,
+            false,
         );
         // With no finished reply there is no conversation to continue,
         // but the agent still got a digest of what the parent had done.
@@ -5105,7 +5106,11 @@ fn notice_with_rules(
         notice_glyph(notice),
         action,
         select,
-        kept_rules_tip(rules),
+        match notice {
+            Notice::Goal { objective, .. } => Some(objective.clone().into()),
+            _ => kept_rules_tip(rules),
+        },
+        matches!(notice, Notice::Goal { .. }),
     )
 }
 
@@ -5127,7 +5132,7 @@ pub(crate) fn context_row(
     };
     let when = super::heartbeats::clock(at_ms, crate::sidebar::now_ms());
     let tip = (!when.is_empty()).then(|| SharedString::from(when));
-    divider(text, color, glyph, None, select, tip)
+    divider(text, color, glyph, None, select, tip, false)
 }
 
 /// What a [`context_row`] says, and in what color: a compaction no
@@ -5277,6 +5282,7 @@ fn divider(
     action: Option<AnyElement>,
     select: Select,
     tip: Option<SharedString>,
+    single_line: bool,
 ) -> AnyElement {
     div()
         .flex()
@@ -5296,7 +5302,13 @@ fn divider(
                 .id("notice-text")
                 .flex_none()
                 .max_w(relative(0.8))
-                .child(plain(text).selectable(Some(select)))
+                .map(|d| {
+                    if single_line {
+                        d.truncate().child(text)
+                    } else {
+                        d.child(plain(text).selectable(Some(select)))
+                    }
+                })
                 .when_some(tip, |d, tip| {
                     d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 }),

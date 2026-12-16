@@ -149,15 +149,26 @@ pub(super) fn tint(status: GoalStatus) -> Rgba {
     }
 }
 
+/// The first nonempty line, with an ellipsis if any content is hidden.
+fn preview(objective: &str) -> String {
+    const SHOWN: usize = 80;
+    let objective = objective.trim();
+    let first = objective
+        .split(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .next()
+        .unwrap_or_default();
+    let shown: String = first.chars().take(SHOWN).collect();
+    if shown.len() < objective.len() {
+        format!("{}…", shown.trim_end())
+    } else {
+        shown
+    }
+}
+
 /// What the transcript's divider says of a goal now at `status`, or
 /// cleared, and in what color.
 pub(super) fn notice_text(objective: &str, status: Option<GoalStatus>) -> (String, Rgba) {
-    const SHOWN: usize = 80;
-    let shown: String = objective.chars().take(SHOWN).collect();
-    let objective = match objective.chars().nth(SHOWN) {
-        Some(_) => format!("{}…", shown.trim_end()),
-        None => shown,
-    };
+    let objective = preview(objective);
     match status {
         Some(status) => (
             format!("{} · {objective}", label(status, false)),
@@ -327,7 +338,7 @@ impl ChatView {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_color(style::muted())
-                    .child(objective),
+                    .child(preview(&objective)),
             )
             .children(spent(goal).map(|spent| {
                 div()
@@ -374,6 +385,18 @@ mod tests {
             token_budget: None,
             time_used_secs: 0,
         }
+    }
+
+    #[test]
+    fn goal_preview_keeps_one_line_and_marks_omitted_content() {
+        assert_eq!(
+            preview(" \r\n  Verify the build  \r\n\r\n- Test\n- Report"),
+            "Verify the build…"
+        );
+        assert_eq!(preview("  Verify the build \n  "), "Verify the build");
+        assert_eq!(preview("a\u{2028}b"), "a…");
+        assert_eq!(preview(&"界".repeat(80)), "界".repeat(80));
+        assert_eq!(preview(&"界".repeat(81)), format!("{}…", "界".repeat(80)));
     }
 
     #[test]
