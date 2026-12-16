@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.2 (2026-12-17)
+
 - New: Install the Windows x64 preview with PowerShell. Run agents and terminals, keep sessions alive across restarts and get signed updates. The preview lacks the embedded browser, native notifications and `chasm pane replace`.
 - New: Use `/goal` to start a new Codex chat or resume a stopped session with an objective.
 - New: ⌘-click a branch or worktree in the sidebar (Ctrl-click on Linux and Windows) to mention it in your draft. Click a sent mention to open the checkout.
