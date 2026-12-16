@@ -182,7 +182,7 @@ impl HarnessDriver for Codex {
                 let skills = run
                     .plugins
                     .arg(&crate::plugin::CODEX)
-                    .map(|dir| Path::new(dir).join("skills").display().to_string());
+                    .map(|dir| PathBuf::from(dir).join("skills").display().to_string());
                 let payload = wire::configure(&rpc_id(&intent), skills.as_deref(), run.cwd);
                 Next::Write { intent, payload }
             }
@@ -253,7 +253,7 @@ impl HarnessDriver for Codex {
         let cwd = cwd.to_str()?.to_owned();
         let skills = plugins
             .arg(&crate::plugin::CODEX)
-            .map(|dir| Path::new(dir).join("skills").display().to_string());
+            .map(|dir| PathBuf::from(dir).join("skills").display().to_string());
         let listed = prompts.clone();
         let mut commands = None;
         let mut models = None;
