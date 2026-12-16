@@ -28,7 +28,7 @@ use gpui::{
 
 use crate::bounce::Bounce;
 use crate::fade::{eased, reduced};
-use crate::tokens::{color, r};
+use crate::tokens::{color, motion, r};
 
 /// How far a shadow reaches into the viewport, at the design's text size.
 const DEPTH: f32 = 12.;
@@ -104,6 +104,31 @@ const EDGES: [Edge; 4] = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
 #[derive(Default)]
 struct Shown([Option<Instant>; 4]);
 
+impl Shown {
+    fn update(
+        previous: Option<Self>,
+        showing: [bool; 4],
+        fade_on_mount: bool,
+        now: Instant,
+    ) -> ([f32; 4], Self) {
+        let start = if previous.is_none() && !fade_on_mount {
+            now - motion::FADE
+        } else {
+            now
+        };
+        let mut state = previous.unwrap_or_default();
+        let shown = std::array::from_fn(|i| {
+            let since = &mut state.0[i];
+            if !showing[i] {
+                *since = None;
+                return 0.;
+            }
+            eased(*since.get_or_insert(start), now)
+        });
+        (shown, state)
+    }
+}
+
 /// Shadows over the edges of `scrolled`'s viewport; see the module. Add it
 /// after the scroll area. Every edge is shaded by default.
 pub fn scroll_edges(scrolled: impl Into<Scrolled>) -> ScrollEdges {
@@ -112,6 +137,7 @@ pub fn scroll_edges(scrolled: impl Into<Scrolled>) -> ScrollEdges {
         edges: [true; 4],
         radius: Pixels::ZERO,
         bounce: None,
+        fade_on_mount: true,
     }
 }
 
@@ -120,6 +146,7 @@ pub struct ScrollEdges {
     edges: [bool; 4],
     radius: Pixels,
     bounce: Option<Rc<RefCell<Bounce>>>,
+    fade_on_mount: bool,
 }
 
 /// What an edge is painted with: a shadow, or the surface's own colour,
@@ -131,6 +158,13 @@ enum Ink {
 }
 
 impl ScrollEdges {
+    /// Paints the initial scroll position at rest. Edges revealed by
+    /// subsequent scrolling still fade in.
+    pub fn skip_initial_fade(mut self) -> Self {
+        self.fade_on_mount = false;
+        self
+    }
+
     /// Shades only the top edge, for a view whose bottom is its resting
     /// place, such as a chat.
     pub fn top_only(mut self) -> Self {
@@ -224,16 +258,7 @@ impl Element for ScrollEdges {
         window: &mut Window,
         _: &mut App,
     ) {
-        let viewport = self.bounce.as_ref().map(|b| b.borrow().bounds());
-        paint(
-            &self.scrolled,
-            viewport,
-            self.edges,
-            self.radius,
-            Ink::Shadow,
-            id,
-            window,
-        );
+        paint(self, Ink::Shadow, id, window);
     }
 }
 
@@ -343,51 +368,30 @@ impl Element for Shaded {
         cx: &mut App,
     ) {
         area.paint(window, cx);
-        paint(
-            &Scrolled::Div(handle.clone()),
-            None,
-            self.edges,
-            self.radius,
-            self.ink,
-            id,
-            window,
-        );
+        let mut edges = scroll_edges(&*handle).rounded(self.radius);
+        edges.edges = self.edges;
+        paint(&edges, self.ink, id, window);
     }
 }
 
-/// Paints the shadows of `edges` over `scrolled`'s viewport, or `viewport`
-/// where given, keeping when each appeared under `id`.
-fn paint(
-    scrolled: &Scrolled,
-    viewport: Option<Bounds<Pixels>>,
-    edges: [bool; 4],
-    radius: Pixels,
-    ink: Ink,
-    id: Option<&GlobalElementId>,
-    window: &mut Window,
-) {
-    let (reported, scrolled, max) = scrolled.read();
-    let viewport = viewport.unwrap_or(reported);
+/// Paints the shadows over the viewport, keeping when each appeared under `id`.
+fn paint(area: &ScrollEdges, ink: Ink, id: Option<&GlobalElementId>, window: &mut Window) {
+    let (reported, scrolled, max) = area.scrolled.read();
+    let viewport = area
+        .bounce
+        .as_ref()
+        .map_or(reported, |b| b.borrow().bounds());
     let depth = r(DEPTH).to_pixels(window.rem_size());
-    let shadows = shadows(viewport, scrolled, max, edges, depth, radius);
+    let shadows = shadows(viewport, scrolled, max, area.edges, depth, area.radius);
     let showing = shadows.map(|s| s.is_some());
     let now = Instant::now();
     let shown: [f32; 4] = match id {
-        Some(id) if !reduced() => window.with_element_state(id, |state: Option<Shown>, _| {
-            let mut state = state.unwrap_or_default();
-            let shown = std::array::from_fn(|i| {
-                let since = &mut state.0[i];
-                if !showing[i] {
-                    *since = None;
-                    return 0.;
-                }
-                eased(*since.get_or_insert(now), now)
-            });
-            (shown, state)
+        Some(id) if !reduced() => window.with_element_state(id, |state, _| {
+            Shown::update(state, showing, area.fade_on_mount, now)
         }),
         _ => showing.map(|on| if on { 1. } else { 0. }),
     };
-    if shown.iter().any(|s| *s > 0. && *s < 1.) {
+    if showing.into_iter().zip(shown).any(|(on, s)| on && s < 1.) {
         window.request_animation_frame();
     }
 
@@ -519,6 +523,32 @@ mod tests {
             px(12.),
             px(0.),
         )
+    }
+
+    #[test]
+    fn remounted_transcripts_start_at_rest_and_scroll_reveals_still_fade() {
+        let now = Instant::now();
+        let frame = |previous, y, at| {
+            let top = vertical(y)[0];
+            let (shown, state) =
+                Shown::update(previous, [top.is_some(), false, false, false], false, at);
+            (shown[0] * top.map_or(0., |s| s.opacity), Some(state))
+        };
+        for y in [500., 0., 500., 500., 0., 6.] {
+            let expected = vertical(y)[0].map_or(0., |s| s.opacity);
+            let (first, state) = frame(None, y, now);
+            assert_eq!(first, expected);
+            assert_eq!(frame(state, y, now + motion::FADE / 2).0, expected);
+        }
+        let (_, state) = frame(None, 500., now);
+        let (top, state) = frame(state, 0., now);
+        assert_eq!(top, 0.);
+        let (start, state) = frame(state, 30., now);
+        assert_eq!(start, 0.);
+        let (mid, state) = frame(state, 30., now + motion::FADE / 2);
+        assert!(mid > 0. && mid < 1.);
+        assert_eq!(frame(state, 30., now + motion::FADE).0, 1.);
+        assert_eq!(Shown::update(None, [true; 4], true, now).0, [0.; 4]);
     }
 
     /// Scrolled past either end, as a list reports while its rubber band

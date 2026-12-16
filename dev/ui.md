@@ -172,7 +172,7 @@ An agent's status glyph, in the sidebar and on its tab, crossfades into the next
 
 A prompt the user sends in a chat fades in while rising `motion::LAND_RISE` over `motion::LAND`, and the composer's Send and Stop crossfade over `motion::SWAP`. Only what this view saw go out animates (`ChatView::landing`); prompts loaded or scrolled to draw at rest, and the transcript's own jump and row heights stay instant.
 
-A scroll area with a clipped viewport shows soft shadows at the edges past which it has more content (`chasm_ui::scroll_edges`): add `scroll_edges(&handle)` after an area whose view keeps a `ScrollHandle`, `ListState` or `UniformListScrollHandle`, or wrap a handle-less `Stateful<Div>` in `shaded(…)`. They fade in like hover reveals, and only then ask for frames.
+A scroll area with a clipped viewport shows soft shadows at the edges past which it has more content (`chasm_ui::scroll_edges`): add `scroll_edges(&handle)` after an area whose view keeps a `ScrollHandle`, `ListState` or `UniformListScrollHandle`, or wrap a handle-less `Stateful<Div>` in `shaded(…)`. They fade in like hover reveals, and only then ask for frames. The chat transcript uses `skip_initial_fade()` when its timeline loads so switching chats shows the shadow at its current strength immediately.
 
 ## Toasts and banners
 

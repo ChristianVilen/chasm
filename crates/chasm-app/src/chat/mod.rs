@@ -2238,12 +2238,14 @@ impl Render for ChatView {
                     .fade_bottom(FADE, fade_background),
                 )
                 .child(fade)
-                // The bottom fades into the composer already.
-                .child(
+                // Mount the shadow with the loaded list so a pending row
+                // can't consume its first paint. The composer shades the bottom.
+                .children(timeline_view(self.hub.read(cx), &self.main).map(|_| {
                     chasm_ui::scroll_edges::scroll_edges(&self.list)
                         .top_only()
-                        .bounced(&self.bounce),
-                )
+                        .bounced(&self.bounce)
+                        .skip_initial_fade()
+                }))
                 .children(self.jump_pill(cx))
                 .children(self.new_pill(cx))
                 .children(quote_button)
