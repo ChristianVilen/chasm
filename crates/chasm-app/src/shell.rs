@@ -2007,6 +2007,7 @@ impl Shell {
             | SidebarEvent::OpenChanges(..)
             | SidebarEvent::HideSidebar
             | SidebarEvent::Mention(_)
+            | SidebarEvent::MentionWorktree(_)
             | SidebarEvent::ToggleProfileSwitcher => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             // The render that opens a pending Remove sheet shows the one
@@ -3225,9 +3226,9 @@ impl Shell {
         }
     }
 
-    /// Mentions `session` in the composer typed into, else the shown
+    /// Inserts a mention in the composer typed into, else the shown
     /// chat's, if it shows one.
-    fn mention_session(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+    fn insert_mention(&mut self, mention: String, window: &mut Window, cx: &mut Context<Self>) {
         let typing = |chat: &&Entity<ChatView>| {
             (chat.read(cx).composer_focus(cx)).is_some_and(|f| f.contains_focused(window, cx))
         };
@@ -3238,7 +3239,7 @@ impl Shell {
             .filter(|c| c.read(cx).composer_focus(cx).is_some())
             .cloned();
         if let Some(chat) = chat {
-            chat.update(cx, |chat, cx| chat.mention_session(session, window, cx));
+            chat.update(cx, |chat, cx| chat.insert_mention(mention, window, cx));
         }
     }
 
@@ -4197,6 +4198,24 @@ impl Shell {
             .on_action(
                 cx.listener(|this, show: &crate::chat::ShowMentionedSession, _, cx| {
                     this.show(Selection::Agent(show.0), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, show: &crate::chat::ShowMentionedWorktree, _, cx| {
+                    let target = this.model.projects.iter().find(|p| {
+                        !p.kind.is_folder() && p.worktrees.iter().any(|w| w.path == show.0)
+                    });
+                    if let Some(project) = target {
+                        this.select_worktree(
+                            WorktreeRef {
+                                project: project.id.clone(),
+                                path: show.0.clone(),
+                            },
+                            cx,
+                        );
+                    } else {
+                        this.toast("Worktree no longer listed", None, cx);
+                    }
                 }),
             )
             // A divider is let go wherever the mouse is, over what lets

@@ -1675,6 +1675,7 @@ impl ChatView {
                     };
                     segments
                 }
+                Token::Worktree(w) => super::worktree_mention::segments(w, self.zoom),
                 Token::Session(id) => super::session_mention::segments(*id, self.zoom, cx),
                 _ => continue,
             };

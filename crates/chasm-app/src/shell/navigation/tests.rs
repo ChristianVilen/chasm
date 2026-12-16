@@ -174,6 +174,40 @@ const BACK: &str = chasm_editor::by_platform!("cmd-[", "ctrl-pageup");
 const FORWARD: &str = chasm_editor::by_platform!("cmd-]", "ctrl-pagedown");
 
 #[gpui::test]
+fn secondary_click_mentions_main_and_linked_checkouts_in_the_current_chat(cx: &mut TestAppContext) {
+    let (shell, cx) = start(cx);
+    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
+    cx.simulate_input("compare!");
+    cx.simulate_keystrokes("left");
+    let secondary = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
+    for row in ["worktree-/p", "worktree-/branch"] {
+        let at = cx.debug_bounds(row).unwrap().center();
+        cx.simulate_click(at, secondary);
+        cx.run_until_parked();
+    }
+    cx.simulate_input("here");
+    assert!(
+        last_acted(cx, |a| matches!(
+            a,
+            Action::Layout(LayoutAction::SelectWorktree { .. })
+        ))
+        .is_none()
+    );
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(shell.selected_chat(), Some(&chat));
+        let editor = chat.read(cx).composer_editor().read(cx);
+        assert_eq!(editor.chips().len(), 2);
+        assert_eq!(
+            editor.text(),
+            concat!(
+                r#"compare @worktree:{"project":"One","branch":"main","path":"/p"} "#,
+                r#"@worktree:{"project":"One","branch":"branch","path":"/branch"} here!"#,
+            )
+        );
+    });
+}
+
+#[gpui::test]
 fn navigation_keys_retrace_chats_and_terminals_across_projects(cx: &mut TestAppContext) {
     let (shell, cx) = start(cx);
     shell.update_in(cx, |shell, window, cx| {

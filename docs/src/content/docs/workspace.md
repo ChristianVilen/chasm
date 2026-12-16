@@ -45,6 +45,12 @@ Once a project has an agent or shell, it stays in the sidebar until you close it
 - Reorder a project's worktrees by dragging a worktree's row among the others. The main worktree stays first, worktrees with sessions or tabs stay above quiet ones, and a new worktree goes after the ones you arranged. Chasm remembers the order across restarts.
 - Reorder a worktree's tabs by dragging an agent or terminal row within its worktree. The tab strip and the row numbers follow.
 
+### Mentioning a worktree or session
+
+⌘-click a branch in the sidebar (Ctrl-click on Linux) to mention its worktree at the cursor in your current chat. This works across projects and includes the main checkout. The chip shows the branch and project. Hover to see the full path, or click the chip in a sent prompt to open that checkout.
+
+The agent receives the project name, branch and absolute path. A detached worktree shows its directory name and sends `null` for the branch. To refer to a conversation instead, use the same shortcut on a session row.
+
 ### Hiding the sidebar
 
 Hide the sidebar to give its width to your tabs and a browser preview, and show it again, with `toggle-sidebar`: `⌃⌘S` or **View › Toggle Sidebar** on macOS, `Ctrl+Shift+X` on Linux, prefix `⌃S`, the command palette, or the sidebar button at the top left, beside the window controls. While the sidebar is hidden, the tab strip moves to the window's left edge and the button stays at its start to show the sidebar again. Chasm remembers whether the sidebar is hidden across restarts.

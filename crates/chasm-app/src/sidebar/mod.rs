@@ -101,6 +101,7 @@ pub enum SidebarEvent {
     /// A ⌘-click on a session's line: a mention of it in the composer
     /// typed into, else the shown chat's.
     Mention(SessionId),
+    MentionWorktree(WorktreeRef),
     /// A session's subagent: the session, with the subagent open in its
     /// chat's agent pane.
     OpenSubagent(crate::subagents::OpenSubagent),
@@ -1459,6 +1460,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let on_more = cx.on_event.clone();
     let on_menu = cx.on_event.clone();
     let select = worktree.clone();
+    let git = !group.folder;
     let more_target = menu::MenuTarget::Worktree(worktree.clone());
     let menu_target = more_target.clone();
     let launch = |id: &str, glyph, tip, event: SidebarEvent| {
@@ -1530,8 +1532,13 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .hover(|s| s.pr(style::r(strip_room)))
         .rounded(style::radius::R6)
         .cursor_pointer()
-        .on_click(move |_: &ClickEvent, window, cx| {
-            on_select(SidebarEvent::SelectWorktree(select.clone()), window, cx)
+        .on_click(move |event: &ClickEvent, window, cx| {
+            let action = if git && event.modifiers().secondary(cx) {
+                SidebarEvent::MentionWorktree(select.clone())
+            } else {
+                SidebarEvent::SelectWorktree(select.clone())
+            };
+            on_select(action, window, cx)
         })
         .on_mouse_down(
             MouseButton::Right,

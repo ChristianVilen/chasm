@@ -82,6 +82,7 @@ mod session_mention;
 mod spool;
 mod time;
 mod title;
+mod worktree_mention;
 
 pub use attachment::*;
 pub use backend::*;
@@ -99,3 +100,4 @@ pub use session_mention::*;
 pub use spool::*;
 pub use time::*;
 pub use title::*;
+pub use worktree_mention::*;

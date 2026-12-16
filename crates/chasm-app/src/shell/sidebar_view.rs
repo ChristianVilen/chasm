@@ -627,7 +627,17 @@ impl Render for SidebarView {
                 sidebar::SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
                 sidebar::SidebarEvent::HideSidebar => this.set_sidebar_hidden(true, window, cx),
                 sidebar::SidebarEvent::Mention(session) => {
-                    this.mention_session(session, window, cx)
+                    this.insert_mention(chasm_model::session_mention(session), window, cx)
+                }
+                sidebar::SidebarEvent::MentionWorktree(worktree) => {
+                    if let Some((project, group)) = this.model.worktree(&worktree) {
+                        let mention = chasm_model::WorktreeMention {
+                            project: project.name.clone(),
+                            branch: (!group.detached).then(|| group.label.clone()),
+                            path: worktree.path,
+                        };
+                        this.insert_mention(mention.text(), window, cx);
+                    }
                 }
                 event => this.sidebar_event(event, cx),
             });

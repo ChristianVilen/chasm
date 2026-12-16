@@ -64,14 +64,14 @@ pub fn prompt_title_with(text: &str, attachments: &[crate::Attachment]) -> Optio
 
 /// [`prompt_title`] of the text a chat shows of a prompt.
 fn shown_title(text: &str) -> Option<String> {
-    let (typed, first_file) = without_file_mentions(text);
+    let (typed, first_file) = title_mentions(text);
     title_of(&typed).or_else(|| first_file.map(|name| shorten(&name, PROMPT_TITLE)))
 }
 
-/// `text` with its file mentions removed, and the name of the first
+/// `text` with worktrees named, file mentions removed, and the name of the first
 /// file mentioned. A quoted mention is any `@"…"` on one line; an unquoted
 /// one is `@` and a word that is a path: absolute, `~/`, `./` or `../`.
-fn without_file_mentions(text: &str) -> (String, Option<String>) {
+fn title_mentions(text: &str) -> (String, Option<String>) {
     if !text.contains('@') {
         return (text.to_owned(), None);
     }
@@ -83,6 +83,12 @@ fn without_file_mentions(text: &str) -> (String, Option<String>) {
         if c.is_whitespace() {
             at_word = true;
         } else if at_word && c == '@' {
+            if let Some((worktree, used)) = crate::WorktreeMention::parse(rest) {
+                out.push_str(&worktree.name());
+                rest = &rest[used..];
+                at_word = false;
+                continue;
+            }
             if let Some((path, used)) = mention_at(rest) {
                 if first.is_none() {
                     let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
@@ -418,6 +424,21 @@ mod tests {
         // A comment that is all an old note's text is still the title.
         let quoted = prompt_title_with(&old, &[crop(Some(layout))]).unwrap();
         assert!(quoted.starts_with("Browser crop (image 1)"), "{quoted}");
+    }
+
+    #[test]
+    fn titles_name_worktrees_before_shortening_the_prompt() {
+        let mut checkout = crate::WorktreeMention {
+            project: "acme".into(),
+            branch: Some("feature/login".into()),
+            path: "/my repos/acme-login".into(),
+        };
+        let branch = checkout.text();
+        checkout.branch = None;
+        assert_eq!(
+            prompt_title(&format!("Compare {branch} with {}", checkout.text())).as_deref(),
+            Some("Compare feature/login with acme-login (detached)")
+        );
     }
 
     #[test]

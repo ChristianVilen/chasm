@@ -74,6 +74,7 @@ mod tasks;
 mod to_composer;
 pub mod ui;
 pub mod viewer;
+mod worktree_mention;
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
@@ -394,6 +395,7 @@ pub use launch::{WorktreeChosen, WorktreeStarted};
 pub use session_mention::ShowMentionedSession;
 pub use side_chat::SideChatRequested;
 pub use subagent_pane::PaneWidth;
+pub use worktree_mention::ShowMentionedWorktree;
 
 /// The chat asks its host to open a terminal in `worktree` running
 /// `command` in `cwd`, or a shell without one.
@@ -871,19 +873,18 @@ impl ChatView {
         window.focus(&focus, cx);
     }
 
-    /// Mentions `session` at the composer's cursor, as
+    /// Inserts a mention at the composer's cursor, as
     /// [`ChatView::insert_text`] inserts, a space on either side where
     /// the text would otherwise run into it.
-    pub fn mention_session(
+    pub fn insert_mention(
         &mut self,
-        session: chasm_model::SessionId,
+        mut mention: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let editor = self.editor.read(cx);
         let at = editor.selected_range();
         let text = editor.text();
-        let mut mention = mentions::session_mention(session);
         if (text[..at.start].chars().next_back()).is_some_and(|c| !c.is_whitespace()) {
             mention.insert(0, ' ');
         }
@@ -6047,7 +6048,7 @@ pub(crate) mod tests {
         let mention = format!("@session:{other}");
         cx.simulate_input("ask");
         chat.update_in(cx, |chat, window, cx| {
-            chat.mention_session(other, window, cx)
+            chat.insert_mention(chasm_model::session_mention(other), window, cx)
         });
         cx.run_until_parked();
         assert_eq!(text(&chat, cx), format!("ask {mention} "));
@@ -6058,7 +6059,7 @@ pub(crate) mod tests {
         chat.update_in(cx, |chat, window, cx| {
             chat.editor
                 .update(cx, |e, cx| e.paste_text("x", window, cx));
-            chat.mention_session(other, window, cx);
+            chat.insert_mention(chasm_model::session_mention(other), window, cx);
         });
         cx.run_until_parked();
         assert_eq!(at, 4..4);

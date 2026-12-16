@@ -659,7 +659,7 @@ impl ChatView {
         };
     }
 
-    /// The draft's mentions of files, folders and sessions as chips, but
+    /// The draft's file, folder, worktree and session mentions as chips, but
     /// for the one being typed, and its command and agents, if the agent
     /// has them, as pills behind them.
     pub(super) fn paint_mentions(&mut self, cx: &mut Context<Self>) {
@@ -690,6 +690,12 @@ impl ChatView {
                     };
                     let kind = file_mention::kind(&m.path, cx);
                     chips.push(file_mention::editor_chip(token.range, &m.look(kind)));
+                }
+                mentions::Token::Worktree(w) => {
+                    chips.push(file_mention::editor_chip(
+                        token.range,
+                        &super::worktree_mention::look(w),
+                    ));
                 }
                 mentions::Token::Session(id) => {
                     let look = super::session_mention::look_in_app(*id, cx);
@@ -3216,7 +3222,9 @@ fn known_command(
                 || super::side_chat::is_command(typed, harness, side_chat)
         }
         mentions::Token::Agent(name) => mentions::has_agent(commands, name),
-        mentions::Token::Path(_) | mentions::Token::Session(_) => false,
+        mentions::Token::Path(_) | mentions::Token::Session(_) | mentions::Token::Worktree(_) => {
+            false
+        }
     }
 }
 

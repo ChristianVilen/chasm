@@ -301,10 +301,8 @@ pub fn segments(look: &Look, zoom: f32, open: inline_text::OpenLink) -> Vec<Segm
     out
 }
 
-/// How the runs of plain text in prompt `doc` that mention paths or
-/// sessions show, for an agent working in `cwd` if known, by the address
-/// of their text in `doc`: each mention a chip that opens it, a path in
-/// the editor or Finder, a session in its chat.
+/// Chips for paths, sessions and worktrees in prompt `doc`, keyed by the
+/// address of each plain text run. Paths resolve from `cwd` if known.
 pub fn prompt_chips(
     doc: &markup::Document,
     cwd: Option<&Path>,
@@ -335,6 +333,7 @@ pub fn prompt_chips(
                     });
                     self::segments(&m.look(kind), zoom, open)
                 }
+                Token::Worktree(w) => super::worktree_mention::segments(w, zoom),
                 Token::Session(id) => super::session_mention::segments(*id, zoom, cx),
                 _ => continue,
             };

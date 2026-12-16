@@ -1,13 +1,13 @@
 //! What a prompt names, without GPUI: its command, `/name` as its first
-//! word, and its mentions, `@path`, `@"a path"`, `@agent-name` or
-//! `@session:<id>` starting a word. The composer draws the ones that exist
-//! as pills, and the transcript draws them in a sent prompt.
+//! word, and its mentions, `@path`, `@"a path"`, `@agent-name`,
+//! `@session:<id>` or `@worktree:{…}` starting a word. The composer and
+//! transcript draw these as chips or pills.
 
 use std::ops::Range;
 
+pub use chasm_model::SESSION_PREFIX;
 use chasm_model::mentioned_session as session_id;
-use chasm_model::{AgentCommand, CommandKind, Harness, SessionId};
-pub use chasm_model::{SESSION_PREFIX, session_mention};
+use chasm_model::{AgentCommand, CommandKind, Harness, SessionId, WorktreeMention};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Token {
@@ -19,6 +19,7 @@ pub enum Token {
     Path(String),
     /// `@session:<id>`, another Chasm session, by its whole ID.
     Session(SessionId),
+    Worktree(WorktreeMention),
 }
 
 /// A token and where it is in the text, in UTF-8 bytes, its `/` or `@`
@@ -59,6 +60,16 @@ pub fn tokens(text: &str) -> Vec<Found> {
             continue;
         }
         if c != '@' {
+            continue;
+        }
+        if let Some((mention, len)) = WorktreeMention::parse(rest) {
+            out.push(Found {
+                range: i..i + len,
+                kind: Token::Worktree(mention),
+            });
+            while words.peek().is_some_and(|(j, _)| *j < i + len) {
+                words.next();
+            }
             continue;
         }
         if let Some(quoted) = rest.strip_prefix("@\"") {
@@ -155,6 +166,29 @@ mod tests {
     }
 
     #[test]
+    fn worktree_mentions_keep_quoted_paths_and_detached_checkouts_whole() {
+        for branch in [Some("feature/é@2".to_owned()), None] {
+            let mention = WorktreeMention {
+                project: "Other project".into(),
+                branch,
+                path: "/my repos/@other/\"copy\"".into(),
+            };
+            let text = mention.text();
+            assert_eq!(
+                found(&format!("see {text}, @file")),
+                [
+                    (text.as_str(), Token::Worktree(mention)),
+                    ("@file", Token::Path("file".into())),
+                ]
+            );
+        }
+        assert_eq!(
+            found("@worktree:notes"),
+            [("@worktree:notes", Token::Path("worktree:notes".into()))]
+        );
+    }
+
+    #[test]
     fn a_prompt_names_its_command_and_mentions() {
         assert_eq!(
             found("/review @src/main.rs, and @agent-Explore"),
@@ -195,7 +229,7 @@ mod tests {
     fn a_session_is_mentioned_by_its_whole_id() {
         const ID: &str = "01JQ5N2Z8X6Y7W3V4T5S6R7Q8P";
         let id: SessionId = ID.parse().unwrap();
-        assert_eq!(session_mention(id), format!("@session:{ID}"));
+        assert_eq!(chasm_model::session_mention(id), format!("@session:{ID}"));
         assert_eq!(
             found(&format!("ask @session:{ID}, then @session:{ID}.")),
             [
