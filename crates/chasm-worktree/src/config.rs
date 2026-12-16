@@ -34,7 +34,12 @@ const PROJECT_FILES: [&str; 2] = [".workmux.yaml", ".workmux.yml"];
 const GLOBAL_PLACEHOLDER: &str = "<global>";
 const CLEANUP_NODE_MODULES_PLACEHOLDER: &str = "<cleanup-node-modules>";
 /// workmux's `pre_remove` default for Node projects, verbatim.
+#[cfg(unix)]
 pub const NODE_MODULES_CLEANUP_SCRIPT: &str = include_str!("cleanup_node_modules.sh");
+/// Finish deletion before the hook's kill-on-close job goes away.
+#[cfg(windows)]
+pub const NODE_MODULES_CLEANUP_SCRIPT: &str =
+    "find . -name node_modules -type d -prune -exec rm -rf -- {} +";
 const NODE_LOCKFILES: [&str; 3] = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock"];
 
 /// One config file as written. Every field is optional so an absent key
