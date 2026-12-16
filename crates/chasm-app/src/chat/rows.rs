@@ -1279,6 +1279,8 @@ impl ChatView {
         let sender = from.map(|from| match from {
             Sender::Agent(session) => div()
                 .id("from")
+                .max_w_full()
+                .truncate()
                 .ty(style::ty::LABEL)
                 .text_color(style::accent())
                 .cursor_pointer()
@@ -1315,11 +1317,16 @@ impl ChatView {
                     },
                     chasm_model::ChasmSource::Report { session } => (
                         Icon::Agent,
-                        format!("Report on {}", self.sender_name(session, cx)).into_any_element(),
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("Report on {}", self.sender_name(session, cx)))
+                            .into_any_element(),
                     ),
                 };
                 div()
                     .id("from")
+                    .max_w_full()
                     .flex()
                     .items_center()
                     .gap(style::space::S5)
@@ -1740,26 +1747,12 @@ impl ChatView {
         dirs
     }
 
-    /// How a prompt names the agent that sent it: its worktree's directory
-    /// name, else its title.
     fn sender_name(&self, session: chasm_model::SessionId, cx: &App) -> String {
-        let Some((super::View::Index(rows), _)) = self.hub.read(cx).view(&self.index.lease) else {
-            return "another agent".to_owned();
+        let name = match self.hub.read(cx).view(&self.index.lease) {
+            Some((super::View::Index(rows), _)) => super::facts::sender_name(rows, session),
+            _ => None,
         };
-        let worktree = super::facts::Facts::of(rows, session).and_then(|f| f.worktree);
-        let dir = worktree.and_then(|(w, _)| {
-            std::path::Path::new(&w.path)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-        });
-        let title = || {
-            rows.values().find_map(|r| match r {
-                chasm_protocol::Row::Session(s) if s.id == session => s.title.clone(),
-                _ => None,
-            })
-        };
-        dir.or_else(title)
-            .unwrap_or_else(|| "another agent".to_owned())
+        name.unwrap_or_else(|| "another agent".to_owned())
     }
 
     /// Body `part` of row `ix` of the transcript's selection, numbered so

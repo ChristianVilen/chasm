@@ -80,6 +80,27 @@ pub(super) struct Facts {
     pub setup: Option<Box<WorktreeOpRow>>,
 }
 
+pub(super) fn sender_name(rows: &HashMap<Key, Row>, id: SessionId) -> Option<String> {
+    let Row::Session(session) = rows.get(&Key::Session { id })? else {
+        return None;
+    };
+    if let Some(title) = session
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(title.to_owned());
+    }
+    let (worktree, _) = Facts::of(rows, id)?.worktree?;
+    Some(
+        Path::new(&worktree.path)
+            .file_name()?
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
 impl Facts {
     pub fn of(rows: &HashMap<Key, Row>, session: SessionId) -> Option<Self> {
         let s = rows.values().find_map(|r| match r {
@@ -218,6 +239,27 @@ mod tests {
 
     use super::*;
     use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
+
+    #[test]
+    fn sender_names_distinguish_sessions_in_one_worktree() {
+        let tree = worktree("p", "/acme", Some("main"), true);
+        let mut rows = HashMap::from([(tree.key(), tree)]);
+        for (n, title, expected) in [
+            (1, Some("Review tests"), "Review tests"),
+            (2, Some(" Fix login "), "Fix login"),
+            (3, Some("  "), "acme"),
+            (4, None, "acme"),
+        ] {
+            let Row::Session(mut s) = session(n, "/acme", Some("p"), SessionStatus::Idle {}) else {
+                unreachable!()
+            };
+            let id = s.id;
+            assert_eq!(sender_name(&rows, id), None);
+            s.title = title.map(str::to_owned);
+            rows.insert(Key::Session { id }, Row::Session(s));
+            assert_eq!(sender_name(&rows, id).as_deref(), Some(expected));
+        }
+    }
 
     fn facts(rows: Vec<Row>, profiles: Vec<chasm_protocol::ProfileRow>) -> Facts {
         let mut rows: HashMap<Key, Row> = rows.into_iter().map(|r| (r.key(), r)).collect();
