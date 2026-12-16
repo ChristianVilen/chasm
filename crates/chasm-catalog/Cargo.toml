@@ -16,7 +16,7 @@ unicode-segmentation.workspace = true
 
 # Linux counts an unreaped zombie as a member of its process group; its
 # process table tells live members apart.
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 chasm-run = { path = "../chasm-run" }
 
 [target.'cfg(unix)'.dependencies]

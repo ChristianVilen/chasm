@@ -36,9 +36,26 @@ impl Running {
     }
 
     #[cfg(windows)]
-    #[allow(unused_variables)]
     fn execute(&self, command: &mut Command, limit: Duration) -> Result<(), String> {
-        Err("script process groups are unsupported on Windows".into())
+        let _running = self.active.read().unwrap();
+        if self.closing.load(Ordering::Acquire) {
+            return Err("chasmd is stopping".into());
+        }
+        let mut run =
+            chasm_catalog::proc::Run::spawn(command.stdin(std::process::Stdio::null()), 0)
+                .map_err(|e| e.to_string())?;
+        let reason = match run
+            .wait_until(limit, &self.closing)
+            .map_err(|e| e.to_string())?
+        {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => format!("exited with status {}", status.code().unwrap()),
+            None if self.closing.load(Ordering::Acquire) => "chasmd is stopping".into(),
+            None => format!("timed out after {}s", limit.as_secs()),
+        };
+        let log = run.log();
+        let bytes = log.text.as_bytes();
+        script_error(reason, &bytes[bytes.len().saturating_sub(8192)..])
     }
     #[cfg(unix)]
     fn execute(&self, command: &mut Command, limit: Duration) -> Result<(), String> {
@@ -97,14 +114,17 @@ impl Running {
             }
         };
         drain(&mut pipe, &mut bytes);
-        let excerpt: String = String::from_utf8_lossy(&bytes)
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        match excerpt.trim() {
-            "" => Err(reason),
-            detail => Err(format!("{reason} — {detail}")),
-        }
+        script_error(reason, &bytes)
+    }
+}
+fn script_error(reason: String, bytes: &[u8]) -> Result<(), String> {
+    let excerpt: String = String::from_utf8_lossy(bytes)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    match excerpt.trim() {
+        "" => Err(reason),
+        detail => Err(format!("{reason} — {detail}")),
     }
 }
 

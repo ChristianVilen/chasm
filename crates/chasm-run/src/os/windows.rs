@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     System::{Diagnostics::ToolHelp::*, Threading::*},
 };
 
-fn creation(pid: u32) -> Option<u64> {
+pub(crate) fn creation(pid: u32) -> Option<u64> {
     // SAFETY: the owned process handle stays open for the query and all
     // four output pointers refer to separate writable FILETIMEs.
     unsafe {
@@ -32,6 +32,9 @@ fn creation(pid: u32) -> Option<u64> {
             &mut user,
         ) == 0
         {
+            return None;
+        }
+        if end.dwLowDateTime != 0 || end.dwHighDateTime != 0 {
             return None;
         }
         let ticks = (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime);

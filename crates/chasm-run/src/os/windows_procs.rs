@@ -37,6 +37,20 @@ impl Job {
         Ok(())
     }
 
+    /// Assign before any child code can spawn outside the job.
+    pub fn spawn(cmd: &mut std::process::Command) -> io::Result<(Self, std::process::Child)> {
+        use std::os::windows::process::CommandExt;
+        let job = Self::new(None)?;
+        let mut child =
+            chasm_core::spawn::spawn(cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW))?;
+        if let Err(e) = job.assign(&child).and_then(|_| resume(&child)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+        Ok((job, child))
+    }
+
     pub fn create(token: &str) -> io::Result<Self> {
         Self::new(Some(name(token)))
     }
@@ -223,27 +237,111 @@ pub fn boot_time_us() -> Option<u64> {
 pub fn earliest_start_us(wall_us: u64) -> u64 {
     wall_us.saturating_sub(1_000_000)
 }
-pub fn descendants(_: i32) -> io::Result<Vec<Proc>> {
-    unsupported()
+fn tree(table: &[Proc], root: &Proc, spare: &impl Fn(&Proc) -> bool) -> Vec<Proc> {
+    let mut found = vec![root.clone()];
+    let mut i = 0;
+    while i < found.len() {
+        for p in table {
+            // Parent IDs survive their owner and can be reused.
+            if p.ppid == found[i].pid
+                && p.start_us >= found[i].start_us
+                && !found.iter().any(|q| q.pid == p.pid)
+                && !spare(p)
+            {
+                found.push(p.clone());
+            }
+        }
+        i += 1;
+    }
+    found
 }
-pub fn signal_stray(_: &Proc, _: i32) -> bool {
-    false
+
+pub fn descendants(root: i32) -> io::Result<Vec<Proc>> {
+    if root <= 1 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let table = crate::sample::processes()?;
+    let Some(p) = table.iter().find(|p| p.pid == root) else {
+        return Ok(vec![]);
+    };
+    Ok(tree(&table, p, &|_| false).into_iter().skip(1).collect())
+}
+
+fn open_process(pid: i32, access: u32) -> Option<OwnedHandle> {
+    if pid <= 1 {
+        return None;
+    }
+    // SAFETY: OpenProcess transfers a non-null handle to the caller.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | access, 0, pid as u32);
+        (!handle.is_null()).then(|| OwnedHandle::from_raw_handle(handle))
+    }
+}
+
+pub fn signal_stray(p: &Proc, sig: i32) -> bool {
+    if p.pid == std::process::id() as i32 || p.start_us == 0 {
+        return false;
+    }
+    let Some(handle) = open_process(p.pid, if sig == 0 { 0 } else { PROCESS_TERMINATE }) else {
+        return false;
+    };
+    // Keep the handle open across identity verification and termination.
+    if crate::os::creation(p.pid as u32) != Some(p.start_us) {
+        return false;
+    }
+    // SAFETY: the owned handle has termination rights when requested.
+    sig == 0 || unsafe { TerminateProcess(handle.as_raw_handle(), 1) != 0 }
 }
 pub fn stop_trees(
-    _: &[Stop],
-    _: impl Fn(&Proc) -> bool,
-    _: Duration,
+    roots: &[Stop],
+    spare: impl Fn(&Proc) -> bool,
+    grace: Duration,
 ) -> io::Result<(Vec<i32>, Vec<i32>)> {
-    unsupported()
+    if roots.is_empty() {
+        return Ok((vec![], vec![]));
+    }
+    let table = crate::sample::processes()?;
+    let spare = |p: &Proc| p.pid == std::process::id() as i32 || spare(p);
+    let mut found = vec![];
+    let mut members = std::collections::BTreeMap::new();
+    for root in roots {
+        if let Some(p) = table
+            .iter()
+            .find(|p| p.pid == root.pid && p.start_us == root.start_us)
+            && !spare(p)
+            && signal_stray(p, 0)
+        {
+            found.push(p.pid);
+            for q in tree(&table, p, &spare) {
+                if members.insert(q.pid, q.start_us).is_none() {
+                    signal_stray(&q, 1);
+                }
+            }
+        }
+    }
+    let start = std::time::Instant::now();
+    loop {
+        members.retain(|pid, time| crate::os::creation(*pid as u32) == Some(*time));
+        if members.is_empty() || start.elapsed() >= grace {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok((found, members.into_keys().collect()))
 }
 pub fn of_channel(_: &ChannelPaths, _: i32) -> bool {
     false
 }
-pub fn env_var(_: i32, _: &str) -> Option<String> {
-    None
-}
-pub fn exe_path(_: i32) -> Option<std::path::PathBuf> {
-    None
+pub fn exe_path(pid: i32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let process = open_process(pid, 0)?;
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    // SAFETY: len is the writable buffer capacity in wide characters.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len)
+    };
+    (ok != 0).then(|| std::ffi::OsString::from_wide(&buf[..len as usize]).into())
 }
 pub fn terminate_leftovers(
     token: &str,
@@ -298,4 +396,49 @@ pub fn channel_processes(_: &ChannelPaths, _: u64) -> io::Result<Vec<Proc>> {
 }
 pub fn end_channel(_: &ChannelPaths, _: u64, _: Duration) -> io::Result<()> {
     unsupported()
+}
+#[test]
+fn stops_only_matching_children() {
+    let mut cmd = std::process::Command::new("cmd.exe");
+    cmd.args(["/d", "/c", "ping -n 30 127.0.0.1"])
+        .stdout(std::process::Stdio::null());
+    let (_job, mut child) = Job::spawn(&mut cmd).unwrap();
+    let pid = child.id() as i32;
+    assert!(exe_path(pid).unwrap().ends_with("cmd.exe"));
+    let start_us = crate::sample::start_us(pid).unwrap();
+    let stop = Stop {
+        pid,
+        start_us,
+        ask: 1,
+    };
+    assert!(
+        descendants(std::process::id() as i32)
+            .unwrap()
+            .iter()
+            .any(|p| p.pid == pid)
+    );
+    assert!(
+        stop_trees(
+            &[Stop {
+                start_us: start_us + 1,
+                ..stop
+            }],
+            |_| false,
+            STOP_GRACE
+        )
+        .unwrap()
+        .0
+        .is_empty()
+    );
+    assert!(
+        stop_trees(&[stop], |_| true, STOP_GRACE)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    assert_eq!(
+        stop_trees(&[stop], |_| false, STOP_GRACE).unwrap(),
+        (vec![pid], vec![])
+    );
+    assert!(!child.wait().unwrap().success());
 }

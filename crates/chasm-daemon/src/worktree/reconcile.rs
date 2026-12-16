@@ -218,9 +218,23 @@ pub(super) fn hook_token(attempt: ActionId) -> String {
 /// every process carrying `token`, which finds descendants of hooks that
 /// have exited, but not those whose environment macOS withholds.
 #[cfg(windows)]
-#[allow(unused_variables)]
-pub(super) fn stop_orphans(group: Option<(i32, u64)>, token: Option<&str>, started_ms: i64) {
-    eprintln!("orphan process cleanup is unsupported on Windows");
+pub(super) fn stop_orphans(group: Option<(i32, u64)>, _: Option<&str>, _: i64) {
+    // The unnamed job dies with chasmd. Check the recorded identity in
+    // case termination is still in progress.
+    if let Some((pid, start_us)) = group {
+        use chasm_run::procs::{STOP_GRACE, Stop, stop_trees};
+        if let Err(e) = stop_trees(
+            &[Stop {
+                pid,
+                start_us,
+                ask: chasm_core::os::Signal::Terminate.raw(),
+            }],
+            |_| false,
+            STOP_GRACE,
+        ) {
+            eprintln!("chasmd: cannot stop orphan hook {pid}: {e}");
+        }
+    }
 }
 #[cfg(unix)]
 pub(super) fn stop_orphans(group: Option<(i32, u64)>, token: Option<&str>, started_ms: i64) {

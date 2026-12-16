@@ -18,14 +18,11 @@ use crate::profile::Profile;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read as _, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::process::{Command, Stdio};
-#[cfg(unix)]
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, Weak};
@@ -51,12 +48,10 @@ const RECHECK: Duration = Duration::from_secs(2);
 /// How long a probe has to answer.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a probe that answered has to exit before it is killed.
-#[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(2);
 /// Probes run at once.
 const WORKERS: usize = 2;
 /// The most of a probe's stderr kept, to say why it failed.
-#[cfg(unix)]
 const STDERR_KEPT: usize = 2048;
 /// Set to `1` in a probe's environment: the agent was started only to
 /// list its commands.
@@ -515,26 +510,12 @@ fn list(
 }
 
 /// The longest line read of a probe's output.
-#[cfg(unix)]
 const MAX_LINE: u64 = 8 << 20;
 
 /// Runs `argv` in `cwd` with only `env`, writes `input` to it and gives
 /// each JSON line it prints to `read` until `read` is done or `timeout`
 /// passes. An agent that answered is then left [`GRACE`] to exit on the
 /// end of its input; its process group is killed in any case.
-#[cfg(windows)]
-#[allow(unused_variables)]
-pub(crate) fn run(
-    argv: &[String],
-    env: &BTreeMap<String, String>,
-    cwd: &Path,
-    input: &[u8],
-    read: Box<dyn FnMut(&Value) -> Read + Send>,
-    timeout: Duration,
-) -> Result<Listing, String> {
-    Err("command probes are unsupported on Windows".into())
-}
-#[cfg(unix)]
 pub(crate) fn run(
     argv: &[String],
     env: &BTreeMap<String, String>,
@@ -552,11 +533,17 @@ pub(crate) fn run(
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
     chasm_core::spawn::reset_signal_mask(&mut command);
+    #[cfg(windows)]
+    let (job, mut child) = chasm_run::procs::Job::spawn(&mut command)
+        .map_err(|e| format!("cannot start {program}: {e}"))?;
+    #[cfg(unix)]
     let mut child = chasm_core::spawn::spawn(&mut command)
         .map_err(|e| format!("cannot start {program}: {e}"))?;
+    #[cfg(unix)]
     let pid = child.id() as libc::pid_t;
     let mut stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("piped");
@@ -646,12 +633,23 @@ pub(crate) fn run(
         } else {
             Duration::ZERO
         };
+    #[cfg(windows)]
+    {
+        while Instant::now() < grace && matches!(child.try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(job);
+    }
+    #[cfg(unix)]
     while !exited(pid) && Instant::now() < grace {
         thread::sleep(Duration::from_millis(20));
     }
     // SAFETY: the group is the agent's own, led by the child, which isn't
     // reaped yet, so its ID is no one else's.
-    unsafe { libc::killpg(pid, libc::SIGKILL) };
+    #[cfg(unix)]
+    unsafe {
+        libc::killpg(pid, libc::SIGKILL)
+    };
     let status = child.wait().ok();
     // A process that left the group may hold stderr open.
     let said = said
