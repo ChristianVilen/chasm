@@ -672,6 +672,12 @@ const SPECS: &[Spec] = &[
         "account work personal accounts",
     ),
     spec(
+        "last-profile",
+        "Last profile",
+        Group::App,
+        "account previous recent toggle back",
+    ),
+    spec(
         "show-settings",
         "Settings…",
         Group::App,

@@ -171,6 +171,8 @@ pub enum Cmd {
     CommandPalette,
     /// Opens the profile switcher.
     SwitchProfile,
+    /// Returns to the previous profile without opening the switcher.
+    LastProfile,
     /// Picks a project to go back to where the user was in it.
     SwitchProject,
     /// Goes back to the project visited before this one.
@@ -526,6 +528,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
                 "move project up / down",
             ),
             row(&["switch-profile"], &["⌥⌘P"], "switch profile"),
+            row(&["last-profile"], &["⌘J"], "last profile"),
         ],
     ),
     (

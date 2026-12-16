@@ -18,6 +18,13 @@ use crate::switcher::{self, ButtonState, Switcher, SwitcherEvent};
 use crate::sync::Acked;
 use crate::workspace::{AgentIntent, Selection};
 
+/// A switch in flight. Its origin may itself still be on the way.
+pub(super) struct Switch {
+    pub id: ActionId,
+    pub from: Option<String>,
+    pub to: String,
+}
+
 /// The profile switcher, open over the window.
 pub(super) struct OpenSwitcher {
     pub view: Entity<Switcher>,
@@ -96,9 +103,34 @@ impl Shell {
     /// The profile the window shows, or is on its way to.
     fn target_profile(&self) -> Option<&str> {
         match &self.switching {
-            Some((_, profile)) => Some(profile),
+            Some(switch) => Some(&switch.to),
             None => self.profile.as_deref(),
         }
+    }
+
+    pub(super) fn last_profile(&self) -> Option<&str> {
+        let active = self.target_profile()?;
+        let profiles = &self.all.profiles;
+        let index = profiles.iter().position(|p| p.id == active)?;
+        if !self.all.multi() {
+            return None;
+        }
+        // Repeated presses reverse the latest request even before its
+        // Workspace arrives. Only confirmed visits survive a rejection.
+        let previous = match &self.switching {
+            Some(switch) => switch.from.as_deref(),
+            None => self.previous_profile.as_deref(),
+        };
+        previous
+            .filter(|&id| id != active && self.all.profile(id).is_some())
+            .or_else(|| Some(&profiles[(index + 1) % profiles.len()].id))
+    }
+
+    pub(super) fn choose_profile(&mut self, profile: &str, cx: &mut Context<Self>) {
+        self.pending_jump = None;
+        self.navigation.cancel();
+        self.switch_profile(profile, cx);
+        self.focus_selected = true;
     }
 
     /// Whether a switch is on its way: the profile shown takes no new
@@ -172,10 +204,7 @@ impl Shell {
                     (SwitcherEvent::Chose(profile, _), None)
                         if this.target_profile() != Some(profile.as_str()) =>
                     {
-                        this.pending_jump = None;
-                        this.navigation.cancel();
-                        this.switch_profile(profile, cx);
-                        this.focus_selected = true;
+                        this.choose_profile(profile, cx);
                     }
                     (SwitcherEvent::Chose(..) | SwitcherEvent::Dismissed(_), None) => {
                         this.restore_after_switcher(open.restore)
@@ -225,14 +254,18 @@ impl Shell {
             profile: profile.to_owned(),
         };
         let id = self.act_then(action, cx, Self::switched);
-        self.switching = Some((id, profile.to_owned()));
+        self.switching = Some(Switch {
+            id,
+            from: self.target_profile().map(str::to_owned),
+            to: profile.to_owned(),
+        });
         true
     }
 
     /// chasmd answered the `SetActiveProfile` `id`; nothing happens if it
     /// isn't the one on its way.
     fn switched(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
-        if self.switching.as_ref().is_none_or(|(s, _)| *s != id) {
+        if self.switching.as_ref().is_none_or(|s| s.id != id) {
             return;
         }
         self.switching = None;

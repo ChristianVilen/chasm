@@ -581,6 +581,7 @@ impl Cmd {
             "add-project-root" => AddProjectRoot,
             "command-palette" => CommandPalette,
             "switch-profile" => SwitchProfile,
+            "last-profile" => LastProfile,
             "switch-project" => SwitchProject,
             "last-project" => LastProject,
             "move-project-up" => StepProject { down: false },
@@ -1351,6 +1352,23 @@ mod tests {
             chasm_config::DEFAULT_DIRECT.len(),
             "every direct key names a command the app has"
         );
+    }
+
+    #[test]
+    fn last_profile_and_the_picker_bind_independently() {
+        let map = Keymap::default();
+        assert_eq!(
+            map.shortcut(Cmd::LastProfile).as_deref(),
+            by_platform!(Some("⌘J"), None)
+        );
+        let map = configured(
+            "keys:\n  prefix:\n    shift-p: switch-profile\n    shift-j: last-profile\n",
+        );
+        assert_eq!(
+            map.step(None, &ks("shift-p")),
+            Step::Run(Cmd::SwitchProfile)
+        );
+        assert_eq!(map.step(None, &ks("shift-j")), Step::Run(Cmd::LastProfile));
     }
 
     #[test]

@@ -199,7 +199,11 @@ fn ask_profile(
         path: "/repo".into(),
     };
     ack(cx, action, ActResult::Rejected { reason });
-    shell.read_with(cx, |shell, _| assert!(shell.switcher.is_some()));
+    shell.update_in(cx, |shell, window, cx| {
+        shell.run(prefix::Cmd::LastProfile, window, cx);
+        assert!(shell.switcher.is_some());
+        assert!(shell.switching.is_none());
+    });
     cx.simulate_keystrokes(key);
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| assert!(shell.switcher.is_none()));
@@ -909,7 +913,11 @@ fn script_shortcuts_and_palette_capture_the_same_placed_chat(cx: &mut TestAppCon
             panic!("{item:?}")
         };
         assert_eq!(**call, shell.capture_script(0, cx).unwrap());
-        shell.switching = Some((chasm_client::new_action_id(), "other".into()));
+        shell.switching = Some(profiles::Switch {
+            id: chasm_client::new_action_id(),
+            from: shell.profile.clone(),
+            to: "other".into(),
+        });
         assert!(shell.capture_script(0, cx).is_err());
         crate::keymap::apply(&shell.keymap, cx);
         call.clone()

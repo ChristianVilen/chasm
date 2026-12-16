@@ -120,6 +120,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::AddProjectRoot
         | Cmd::CommandPalette
         | Cmd::SwitchProfile
+        | Cmd::LastProfile
         | Cmd::SwitchProject
         | Cmd::LastProject
         | Cmd::StepProject { .. }
@@ -385,6 +386,13 @@ impl Shell {
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),
             Cmd::SwitchProject => self.open_chooser(chooser::Mode::Switch, window, cx),
             Cmd::Navigate { forward } => self.navigate(forward, cx),
+            Cmd::LastProfile => {
+                if self.switcher.is_none()
+                    && let Some(profile) = self.last_profile().map(str::to_owned)
+                {
+                    self.choose_profile(&profile, cx);
+                }
+            }
             Cmd::LastProject => {
                 if let Some(project) = self.last_project(cx) {
                     self.switch_project(project, cx);
@@ -1434,6 +1442,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn last_profile_reverses_pending_switches_and_tracks_workspace_visits(cx: &mut TestAppContext) {
+        let (shell, cx) = attention_queue(cx, vec![]);
+        shell.update(cx, |s, _| {
+            std::rc::Rc::make_mut(&mut s.all)
+                .profiles
+                .push(profile_row("third", "Third"));
+            assert_eq!(s.last_profile(), Some("work"));
+        });
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = workspace_events_for_profile(cx, 1, vec![], Some("work".into()));
+        hub.update(cx, |hub, cx| hub.apply_events(workspace, cx));
+        cx.run_until_parked();
+        shell.update_in(cx, |s, window, cx| {
+            for target in ["home", "work", "home"] {
+                s.run(Cmd::LastProfile, window, cx);
+                assert_eq!(s.switching.as_ref().unwrap().to, target);
+                assert!(s.switcher.is_none());
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn last_profile_skips_removed_profiles_and_needs_two(cx: &mut TestAppContext) {
+        let (shell, cx) = attention_queue(cx, vec![]);
+        shell.update(cx, |s, cx| {
+            s.previous_profile = Some("gone".into());
+            assert_eq!(s.last_profile(), Some("work"));
+            std::rc::Rc::make_mut(&mut s.all).profiles.pop();
+            assert!(s.last_profile().is_none());
+            assert!(s.blocked(Cmd::LastProfile, cx).is_some());
+        });
+    }
+
+    #[gpui::test]
     fn next_attention_wraps_in_the_active_profile_and_restarts_on_switch(cx: &mut TestAppContext) {
         use AttentionRank::{FinishedUnread, NeedsYou};
         let (shell, cx) = attention_queue(
@@ -1480,7 +1522,7 @@ mod tests {
         shell.update(cx, |s, cx| assert!(s.switch_profile("work", cx)));
         cx.simulate_keystrokes(PREFIX_SPACE);
         shell.read_with(cx, |s, _| {
-            assert_eq!(s.switching.as_ref().unwrap().1, "work");
+            assert_eq!(s.switching.as_ref().unwrap().to, "work");
             assert!(s.pending_jump.is_none());
             assert_eq!(s.selected(), None);
         });

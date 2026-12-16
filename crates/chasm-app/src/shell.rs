@@ -296,10 +296,12 @@ pub struct Shell {
     all: Rc<SidebarModel>,
     /// The profile shown, as of the latest `Workspace`.
     profile: Option<String>,
+    /// The last profile this window left, independent of chat navigation.
+    previous_profile: Option<String>,
     /// The profile switcher, while open.
     switcher: Option<profiles::OpenSwitcher>,
     /// A `SetActiveProfile` on its way, and its profile.
-    switching: Option<(ActionId, String)>,
+    switching: Option<profiles::Switch>,
     /// What to show once the window shows its profile.
     pending_jump: Option<profiles::PendingJump>,
     /// The `MoveProjectProfile`s on their way, with what to say of each:
@@ -792,6 +794,7 @@ impl Shell {
             all: Rc::default(),
             profile: None,
             switcher: None,
+            previous_profile: None,
             switching: None,
             pending_jump: None,
             moving: HashMap::new(),
@@ -1257,7 +1260,7 @@ impl Shell {
         let reprofiled = self.profile.is_some() && view.profile != self.profile;
         let rescoped = view.profile != self.profile;
         if rescoped {
-            self.profile = view.profile.clone();
+            self.previous_profile = std::mem::replace(&mut self.profile, view.profile.clone());
             self.model = self.scoped();
         }
         let mut worktree = workspace::selected_worktree(view).cloned();

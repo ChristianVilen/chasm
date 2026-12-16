@@ -42,6 +42,10 @@ impl Shell {
             | Cmd::CheckForUpdates
             | Cmd::WhatsNew
             | Cmd::ShowKeys => return None,
+            Cmd::LastProfile if !self.all.multi() => return why("There is only one profile."),
+            Cmd::LastProfile if self.last_profile().is_none() => {
+                return why("Waiting for the active profile.");
+            }
             Cmd::SwitchProfile => {
                 return (!self.all.multi()).then(|| "There is only one profile.".into());
             }
@@ -428,7 +432,7 @@ impl Shell {
         }));
         // Profiles aren't named until there are two.
         if !self.all.multi() {
-            items.retain(|i| i.run != Chosen::Cmd(crate::prefix::Cmd::SwitchProfile));
+            items.retain(|i| !matches!(i.run, Chosen::Cmd(Cmd::SwitchProfile | Cmd::LastProfile)));
         }
         items
     }

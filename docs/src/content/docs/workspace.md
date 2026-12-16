@@ -49,7 +49,7 @@ Once a project has an agent or shell, it stays in the sidebar until you close it
 
 Hide the sidebar to give its width to your tabs and a browser preview, and show it again, with `toggle-sidebar`: `⌃⌘S` or **View › Toggle Sidebar** on macOS, `Ctrl+Shift+X` on Linux, prefix `⌃S`, the command palette, or the sidebar button at the top left, beside the window controls. While the sidebar is hidden, the tab strip moves to the window's left edge and the button stays at its start to show the sidebar again. Chasm remembers whether the sidebar is hidden across restarts.
 
-With the sidebar hidden, switch profiles with `switch-profile` and start an agent with `new-agent-tab` or the palette. Sidebar navigation (`next-line`, `prev-line`, `line-1`–`line-9`, `next-attention`) and search (`search`) still work and show their result in the main area. `toggle-focus` and `move-project-up` / `move-project-down` show the sidebar again, since they change what it lists.
+With the sidebar hidden, switch profiles with `switch-profile` or `last-profile` and start an agent with `new-agent-tab` or the palette. Sidebar navigation (`next-line`, `prev-line`, `line-1`–`line-9`, `next-attention`) and search (`search`) still work and show their result in the main area. `toggle-focus` and `move-project-up` / `move-project-down` show the sidebar again, since they change what it lists.
 
 ### Lead and worker grouping
 
