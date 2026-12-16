@@ -254,7 +254,7 @@ fn tab_element(
                 .tooltip_beside(move |_, cx| crate::tooltip::text(h.display_name(), cx))
                 .child(crate::harness::mark(
                     h,
-                    style::icon::I11,
+                    style::icon::I14,
                     if tab.active {
                         style::muted()
                     } else {
