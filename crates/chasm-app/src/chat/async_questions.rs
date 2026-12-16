@@ -788,6 +788,7 @@ mod tests {
     fn the_picker_collapses_with_the_answer_bubble_before_the_echo(cx: &mut TestAppContext) {
         let q = question("q");
         let (chat, cx) = mount_question(&q, cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
         let at = cx.debug_bounds("async-option").unwrap().center();
         cx.simulate_click(at, Modifiers::none());
         cx.run_until_parked();

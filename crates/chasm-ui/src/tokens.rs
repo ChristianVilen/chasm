@@ -766,4 +766,11 @@ pub mod motion {
     /// A sidebar row's tint, in the colour of the status a working agent
     /// just reached, decaying to nothing (`beat .6s ease-out`).
     pub const TINT: Duration = Duration::from_millis(600);
+    /// A prompt the user just sent rising into the transcript
+    /// (`arrive 150ms ease-out`), and how far it rises, in points.
+    pub const LAND: Duration = Duration::from_millis(150);
+    pub const LAND_RISE: f32 = 6.;
+    /// Send and Stop crossfading in the composer's button slot
+    /// (`opacity .12s ease-out`).
+    pub const SWAP: Duration = FADE;
 }

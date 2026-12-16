@@ -1375,8 +1375,19 @@ impl ChatView {
             layout.push(self.callouts_line(key, *image, numbered, list, select, cx));
         }
         let prompt_group = group_name("prompt", key);
-        div()
+        let landing = match key {
+            RowKey::Item(_, id) => self.landing_progress(id, cx),
+            _ => None,
+        };
+        let land = landing.map(|t| (t, ElementId::Name(format!("land-{key:?}").into())));
+        let body = div()
             .group(prompt_group.clone())
+            .when_some(landing, |d, t| {
+                // Offset, not margin: the row's height never animates.
+                d.relative()
+                    .top(px(style::motion::LAND_RISE * (1. - t)))
+                    .opacity(t)
+            })
             .child(Hover::probe(prompt_group))
             .flex()
             .flex_col()
@@ -1398,7 +1409,28 @@ impl ChatView {
             .children(bubble)
             .children(skill)
             .children(layout)
-            .into_any_element()
+            .into_any_element();
+        // The animation only asks for frames; each draws the rise as far
+        // along as the clock is.
+        match land {
+            Some((_, id)) => body
+                .with_animation(id, gpui::Animation::new(style::motion::LAND), |el, _| el)
+                .into_any_element(),
+            None => body,
+        }
+    }
+
+    /// How far into landing prompt `id` is, from 0 to 1 eased out, while
+    /// it still moves: only a prompt this view saw go out, and not with
+    /// reduced motion.
+    pub(super) fn landing_progress(&self, id: &chasm_model::ItemId, cx: &App) -> Option<f32> {
+        let at = self.landing.get(id)?;
+        if cx.reduce_motion() || at.elapsed() >= style::motion::LAND {
+            return None;
+        }
+        Some(ui::ease_out(
+            at.elapsed().as_secs_f32() / style::motion::LAND.as_secs_f32(),
+        ))
     }
 
     /// The skill line under prompt `text` on row `key`, if it starts a

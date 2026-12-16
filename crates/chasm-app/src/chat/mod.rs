@@ -116,6 +116,10 @@ pub(crate) use rows::{
 /// scrolls up to them.
 const TAIL: u32 = 150;
 
+/// How recently a prompt went out for this view to land it with motion
+/// rather than draw it at rest.
+const LANDING_FRESH_MS: i64 = 1000;
+
 pub struct ChatView {
     session: SessionId,
     mode: Mode,
@@ -284,6 +288,14 @@ pub struct ChatView {
     /// Per item whose status glyph this view saw while the item ran:
     /// whether it still runs, and when that last changed.
     glyphs: HashMap<chasm_model::ItemId, (bool, std::time::Instant)>,
+    /// Per prompt this view saw go out, when it did. Prompts the view
+    /// loads or opens on are never in it, so they draw at rest.
+    landing: HashMap<chasm_model::ItemId, std::time::Instant>,
+    /// Whether the composer's button slot showed Stop when last drawn, and
+    /// since when.
+    /// When this view was made.
+    opened: std::time::Instant,
+    swapped: std::cell::Cell<Option<(bool, std::time::Instant)>>,
     setup_acted: Option<setup::SetupActed>,
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
@@ -704,6 +716,9 @@ impl ChatView {
             prompt_docs: markdown::PromptDocs::default(),
             diffs: diff::DiffCache::default(),
             glyphs: HashMap::new(),
+            landing: HashMap::new(),
+            opened: std::time::Instant::now(),
+            swapped: std::cell::Cell::new(None),
             setup_acted: None,
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
@@ -1819,6 +1834,20 @@ impl ChatView {
                 (ItemId::for_action(p.id), h.finish())
             })
             .collect();
+        // A prompt that went out a moment ago, not one already on its way
+        // when the view opened.
+        let now_ms = crate::sidebar::now_ms();
+        for p in &sent {
+            if now_ms.saturating_sub(p.sent_ms) < LANDING_FRESH_MS {
+                self.landing
+                    .entry(ItemId::for_action(p.id))
+                    .or_insert_with(std::time::Instant::now);
+            }
+        }
+        // Entries outlive the freshness window, or a prompt still on its
+        // way would land again.
+        self.landing
+            .retain(|_, at| at.elapsed().as_millis() < 2 * LANDING_FRESH_MS as u128);
         self.sent = sent;
         self.status = status;
         Tail { prompts, status }
@@ -3214,6 +3243,7 @@ pub(crate) mod tests {
         use chasm_protocol::{ItemRev, Key, Op};
         use std::time::Duration;
         let (chats, cx) = mount_split(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let chat = &chats[0];
         let frame =
@@ -5291,9 +5321,54 @@ pub(crate) mod tests {
     /// through chasmd's queue, the write, the turn's start and the echo,
     /// with the status row under it and nothing in the dock.
     #[gpui::test]
+    fn a_prompt_sent_in_this_view_lands_and_the_button_swaps(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        // The view has been open a while.
+        chat.update(cx, |c, _| {
+            c.opened = std::time::Instant::now() - std::time::Duration::from_secs(5)
+        });
+        // Nothing was sent: nothing lands, and the button has settled.
+        chat.read_with(cx, |c, _| assert!(c.landing.is_empty()));
+        cx.simulate_input("hello");
+        cx.simulate_keystrokes("enter");
+        let id = cx.update(|_, cx| {
+            let a = Actions::global(cx).read(cx);
+            a.prompts.all(session(1)).next().unwrap().id
+        });
+        cx.run_until_parked();
+        let item = ItemId::for_action(id);
+        chat.read_with(cx, |c, _| assert!(c.landing.contains_key(&item)));
+        let (t, swap) = cx.update(|_, cx| {
+            chat.read_with(cx, |c, cx| {
+                (c.landing_progress(&item, cx), c.action_swap(true, cx))
+            })
+        });
+        assert!(t.is_some_and(|t| t < 1.), "{t:?}");
+        assert!(swap.is_some_and(|t| t < 1.), "{swap:?}");
+        // With reduced motion both are at their end at once.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        let (t, swap) = cx.update(|_, cx| {
+            chat.read_with(cx, |c, cx| {
+                (c.landing_progress(&item, cx), c.action_swap(true, cx))
+            })
+        });
+        assert_eq!((t, swap), (None, None));
+        // A prompt this view never saw go out, such as one it loaded, is
+        // at rest.
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let other = ItemId::user("loaded");
+        assert_eq!(
+            cx.update(|_, cx| chat.read_with(cx, |c, cx| c.landing_progress(&other, cx))),
+            None
+        );
+    }
+
+    #[gpui::test]
     fn a_prompt_sent_to_an_idle_session_keeps_its_row(cx: &mut TestAppContext) {
         use chasm_protocol::{OutboxRow, OutboxStatus, QueuedPrompt, SendMode};
         let (chat, cx) = asked(cx, live(1, ""));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
         assert!(chat.read_with(cx, |c, _| c.rows.iter().all(|r| r.key != RowKey::Status)));
         cx.simulate_input("hello");
         let slot = cx.debug_bounds("composer-action").unwrap();

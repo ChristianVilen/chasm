@@ -1870,7 +1870,8 @@ impl ChatView {
         let foot_action = if answering.is_some() || self.launching() || own.is_some() {
             foot_action
         } else {
-            action_slot(foot_action, follow_up && empty, cx)
+            let swap = self.action_swap(follow_up && empty, cx);
+            action_slot(foot_action, follow_up && empty, swap, cx)
                 .debug_selector(|| "composer-action".to_owned())
                 .into_any_element()
         };
@@ -2238,7 +2239,7 @@ impl ChatView {
                         self.speed_pill(false, squeeze, cx),
                     ],
                     status,
-                    action_slot(action.into_any_element(), follow_up, cx).into_any_element(),
+                    action_slot(action.into_any_element(), follow_up, None, cx).into_any_element(),
                     self.foot_room.track(cx.entity_id()),
                 ),
             ))
@@ -2632,8 +2633,10 @@ fn foot(
 }
 
 /// Size one grid cell to the wider of Send and Stop, including the
-/// configured shortcuts. Only the visible button receives clicks.
-fn action_slot(action: AnyElement, showing_stop: bool, cx: &App) -> Div {
+/// configured shortcuts. Only the visible button receives clicks. While
+/// `swap` (how far along the change between them is, from 0 to 1) runs, the
+/// one that went fades out under the one that came.
+fn action_slot(action: AnyElement, showing_stop: bool, swap: Option<f32>, cx: &App) -> Div {
     let other = if showing_stop {
         send_button(
             "measure-send",
@@ -2652,19 +2655,69 @@ fn action_slot(action: AnyElement, showing_stop: bool, cx: &App) -> Div {
         )
         .child(stop_square())
     };
+    let other = match swap {
+        Some(t) => other.col_start(1).row_start(1).opacity(1. - t),
+        None => other.col_start(1).row_start(1).invisible(),
+    };
+    let current = div()
+        .col_start(1)
+        .row_start(1)
+        .flex()
+        .justify_end()
+        .when_some(swap, |d, t| d.opacity(t))
+        .child(action);
     div()
         .flex_none()
         .grid()
         .grid_cols_max_content(1)
-        .child(other.col_start(1).row_start(1).invisible())
-        .child(
-            div()
-                .col_start(1)
-                .row_start(1)
-                .flex()
-                .justify_end()
-                .child(action),
-        )
+        .child(other)
+        .child(match swap {
+            // The animation only asks for frames; each draws the fade as
+            // far along as the clock is.
+            Some(_) => current
+                .id(("action-swap", usize::from(showing_stop)))
+                .with_animation(
+                    ("action-swap-frames", usize::from(showing_stop)),
+                    gpui::Animation::new(style::motion::SWAP),
+                    |el, _| el,
+                )
+                .into_any_element(),
+            None => current.into_any_element(),
+        })
+}
+
+/// How long after a chat opens its button slot follows the session's state
+/// without animating.
+const SETTLING: std::time::Duration = std::time::Duration::from_millis(600);
+
+impl ChatView {
+    /// How far along the change between Send and Stop in the composer's
+    /// button slot is, from 0 to 1 eased out, while it runs. The first draw
+    /// and reduced motion show the button at once.
+    pub(super) fn action_swap(&self, showing_stop: bool, cx: &App) -> Option<f32> {
+        let now = std::time::Instant::now();
+        let at = match self.swapped.get() {
+            Some((was, at)) if was == showing_stop => at,
+            // Settling into what the session already was doing, as it
+            // loads, is not a change the user made.
+            Some(_) if self.opened.elapsed() < SETTLING => {
+                self.swapped
+                    .set(Some((showing_stop, now - style::motion::SWAP)));
+                return None;
+            }
+            Some(_) => {
+                self.swapped.set(Some((showing_stop, now)));
+                now
+            }
+            None => {
+                self.swapped
+                    .set(Some((showing_stop, now - style::motion::SWAP)));
+                return None;
+            }
+        };
+        let t = at.elapsed().as_secs_f32() / style::motion::SWAP.as_secs_f32();
+        (!cx.reduce_motion() && t < 1.).then(|| super::ui::ease_out(t))
+    }
 }
 
 fn stop_button(key: Option<String>, stoppable: bool, press: Press) -> gpui::Stateful<Div> {
