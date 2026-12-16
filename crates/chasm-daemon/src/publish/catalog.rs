@@ -478,19 +478,18 @@ impl Snapshot {
         // A linked checkout's Changes panel may have cached a patch
         // using a config outside its watch. Wake it before sampling stamps.
         let config_changed = previous.is_some_and(|old| old.configs != configs);
-        let stamps = catalog
-            .worktrees
-            .iter()
-            .map(|w| {
+        let stamps = watches.diff_stamps(
+            tools,
+            catalog.worktrees.iter().map(|w| {
                 if w.bare || w.prunable.is_some() {
                     return None;
                 }
                 if config_changed {
                     watches.changed(&w.path);
                 }
-                watches.diff_stamp(tools, &w.path).ok()
-            })
-            .collect();
+                Some(w.path.as_path())
+            }),
+        );
         Self { stamps, configs }
     }
 }
