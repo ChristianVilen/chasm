@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- New: Install the Windows x64 preview with PowerShell. Run agents and terminals, keep sessions alive across restarts and get signed updates. The preview lacks the embedded browser, native notifications and `chasm pane replace`.
+- New: Use `/goal` to start a new Codex chat or resume a stopped session with an objective.
+- New: ⌘-click a branch or worktree in the sidebar (Ctrl-click on Linux and Windows) to mention it in your draft. Click a sent mention to open the checkout.
+- New: Read a past conversation even when its worktree is gone. Restore a matching Chasm or Gasm snapshot from History, or continue a Codex thread in another checkout.
+- New: Jump to the **New** divider to pick up where you left off in a chat.
+- New: Select text in a rendered Markdown file and press `>` or click Quote to add it to the current draft.
+- New: Mark up a local image directly from the chat gallery. Chasm attaches an editable copy and leaves the original alone.
+- New: Switch back to the last profile in the current window from the command palette or with ⌘J on macOS.
+- UX: Search results show prompt counts and clearer paths. The History preview also counts replies and tool calls.
+- UX: Messages and reports from other agents show the sending session’s title, so you can tell agents in the same checkout apart.
+- UX: Screenshots open at actual size when they fit. Annotations stay sharp on high-density displays and as you zoom in.
+- UX: Sent prompts fade in and rise into place. The Send button fades into Stop.
+- UX: Sidebar and tab icons ease between states, and a session briefly lights up when it finishes.
+- UX: Answered approval cards show Allowed or Denied before fading out.
+- UX: Buttons, tabs and rows respond as you press them. Copy buttons fade into a check mark.
+- UX: Search, the command palette and dialogs fade in. Search and Changes show loading placeholders only on slower requests.
+- Perf: Faster startup on macOS, especially with many fonts installed.
+- Perf: Terminal redraws use less CPU.
+- Perf: Linked worktrees share a Git directory watcher, reducing CPU use during bursts of Git activity.
+- Fix: Restarting after an update now waits for the old daemon to finish shutting down.
+- Fix: Steering a running turn keeps all its changed files together in one summary after the final reply.
+- Fix: Viewing a failed turn clears its attention badge while keeping the error visible.
+- Fix: The transcript scroll shadow appears immediately when switching between long chats.
+
 ## v0.1.1 (2026-12-16)
 
 - New: Choose from 21 built-in dark and light themes and switch between them live.
