@@ -333,9 +333,8 @@ fn write_replacing(dir: &Path, name: &str, bytes: &[u8], durable: bool) -> io::R
         #[cfg(windows)]
         drop(file);
         fs::rename(&tmp, dir.join(name))?;
-        #[cfg(unix)]
         if durable {
-            File::open(dir)?.sync_all()?;
+            chasm_core::os::sync_dir(dir)?;
         }
         Ok(())
     })();

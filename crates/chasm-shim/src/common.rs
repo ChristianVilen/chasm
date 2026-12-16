@@ -4,8 +4,7 @@
 //! request and streams events back. Both use [`crate::handshake`] for
 //! `Hello` checks and controller fencing.
 
-#[cfg(windows)]
-use chasm_core::ipc::{IpcListener as UnixListener, IpcStream as UnixStream};
+use chasm_core::ipc::{IpcListener, IpcStream};
 #[cfg(unix)]
 use chasm_run::session_dir::SHIM_LOG;
 use std::collections::VecDeque;
@@ -16,8 +15,6 @@ use std::net::Shutdown;
 use std::os::fd::{AsRawFd, RawFd};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-#[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -246,10 +243,8 @@ fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<Ch
 /// lock, so any `child.json` is its own.
 fn unrecord(dir: &Path) {
     match fs::remove_file(dir.join(CHILD)) {
-        Ok(()) =>
-        {
-            #[cfg(unix)]
-            if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
+        Ok(()) => {
+            if let Err(e) = chasm_core::os::sync_dir(dir) {
                 log!("cannot sync the removal of {CHILD}: {e}");
             }
         }
@@ -297,7 +292,7 @@ fn hold_before_exec([ready_rx, ready_tx, gate_rx, gate_tx]: [RawFd; 4]) -> io::R
 /// this shim bound.
 #[cfg(unix)]
 pub(crate) struct BoundSocket {
-    pub listener: UnixListener,
+    pub listener: IpcListener,
     path: PathBuf,
     /// The socket file's identity, so a path taken over by another shim is
     /// left alone.
@@ -425,7 +420,7 @@ fn bind(paths: &ChannelPaths, path: &Path) -> Result<BoundSocket, String> {
     paths
         .ensure_shim_socket_dir()
         .map_err(|e| format!("cannot create the socket directory: {e}"))?;
-    if UnixStream::connect(path).is_ok() {
+    if IpcStream::connect(path).is_ok() {
         return Err(format!("another shim is serving {}", path.display()));
     }
     match fs::remove_file(path) {
@@ -434,7 +429,7 @@ fn bind(paths: &ChannelPaths, path: &Path) -> Result<BoundSocket, String> {
         Err(e) => return Err(format!("cannot remove stale {}: {e}", path.display())),
     }
     let listener =
-        UnixListener::bind(path).map_err(|e| format!("cannot bind {}: {e}", path.display()))?;
+        IpcListener::bind(path).map_err(|e| format!("cannot bind {}: {e}", path.display()))?;
     Ok(BoundSocket {
         listener,
         path: path.to_owned(),
@@ -526,12 +521,12 @@ pub(crate) fn end_leftovers(info: &ChildInfo, session: i32, strays: &[sample::Pr
 
 #[cfg(windows)]
 pub(crate) struct BoundSocket {
-    pub listener: UnixListener,
+    pub listener: IpcListener,
 }
 
 #[cfg(windows)]
 fn bind(_: &ChannelPaths, path: &Path) -> Result<BoundSocket, String> {
-    UnixListener::bind(path)
+    IpcListener::bind(path)
         .map(|listener| BoundSocket { listener })
         .map_err(|e| format!("cannot bind {}: {e}", path.display()))
 }
@@ -591,7 +586,7 @@ pub(crate) fn close_behind(
     id: u64,
     closing: &mut bool,
     events: &mut VecDeque<Event>,
-    socket: Option<&UnixStream>,
+    socket: Option<&IpcStream>,
 ) {
     log!("connection {id} fell behind; closing it");
     *closing = true;
@@ -640,13 +635,13 @@ pub(crate) trait Service: Send + Sync + 'static {
     /// Queues `event` for connection `id`.
     fn reply(&self, id: u64, event: Event);
     /// Sends connection `id`'s events until it closes, then forgets it.
-    fn send_events(self: Arc<Self>, id: u64, stream: UnixStream);
+    fn send_events(self: Arc<Self>, id: u64, stream: IpcStream);
     /// The client stopped sending: let the writer finish and close.
     fn reader_closed(&self, id: u64);
 }
 
 /// Accepts connections forever, serving each on its own threads.
-pub(crate) fn accept<S: Service>(service: Arc<S>, listener: UnixListener) {
+pub(crate) fn accept<S: Service>(service: Arc<S>, listener: IpcListener) {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
@@ -662,7 +657,7 @@ pub(crate) fn accept<S: Service>(service: Arc<S>, listener: UnixListener) {
 }
 
 /// Reads one connection's requests until it closes or is fenced.
-fn serve<S: Service>(service: Arc<S>, stream: UnixStream) {
+fn serve<S: Service>(service: Arc<S>, stream: IpcStream) {
     let Ok(write_half) = stream.try_clone() else {
         return;
     };

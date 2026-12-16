@@ -354,14 +354,31 @@ pub(crate) fn cli_dir() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(crate) fn is_executable(path: &Path) -> bool {
+pub(crate) fn executable_extensions(value: Option<&str>) -> impl Iterator<Item = &str> {
+    value
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or(".COM;.EXE;.BAT;.CMD")
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| {
+            matches!(
+                ext.to_ascii_uppercase().as_str(),
+                ".COM" | ".EXE" | ".BAT" | ".CMD"
+            )
+        })
+}
+
+#[cfg(windows)]
+pub(crate) fn executable_on(path: &Path, extensions: Option<&str>) -> bool {
     path.is_file()
         && path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
-            std::env::var("PATHEXT")
-                .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
-                .split(';')
-                .any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(ext))
+            executable_extensions(extensions).any(|e| e[1..].eq_ignore_ascii_case(ext))
         })
+}
+
+#[cfg(windows)]
+pub(crate) fn is_executable(path: &Path) -> bool {
+    executable_on(path, std::env::var("PATHEXT").ok().as_deref())
 }
 #[cfg(unix)]
 pub(crate) fn is_executable(path: &Path) -> bool {
@@ -1061,6 +1078,9 @@ fn executable_extensions_ignore_case() {
             .any(|ext| ext.eq_ignore_ascii_case(".exe")))
     );
     assert!(!is_executable(dir.path()));
+    let script = dir.path().join("unsupported.js");
+    std::fs::write(&script, b"").unwrap();
+    assert!(crate::harness::find_bin("codex", Some(script.as_os_str()), &BTreeMap::new()).is_err());
 }
 
 #[cfg(windows)]

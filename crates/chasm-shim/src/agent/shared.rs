@@ -27,7 +27,7 @@
 //! child's exit: once a new controller has its `HelloAck`, or `exit.json` is
 //! being written, no earlier `Write` can still be on its way into `in.log`.
 
-use chasm_core::ipc::IpcStream as UnixStream;
+use chasm_core::ipc::IpcStream;
 use chasm_core::os::FileExt;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
@@ -524,7 +524,7 @@ struct Conn {
     exit_sent: bool,
     /// The connection's socket, to cut off a client that falls behind
     /// while its writer is blocked sending to it.
-    socket: Option<UnixStream>,
+    socket: Option<IpcStream>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1242,7 +1242,7 @@ impl Shim {
     /// that has attached and been sent every byte up to the final offset,
     /// so `Data` always precedes it. A connection that never attaches is
     /// held by `finish` for [`CLIENT_GRACE`] at most.
-    fn stream_events(&self, id: u64, mut stream: UnixStream) {
+    fn stream_events(&self, id: u64, mut stream: IpcStream) {
         enum Next {
             Event(Event),
             Exited(Event),
@@ -1515,7 +1515,7 @@ impl Service for Shim {
         Shim::reply(self, id, event);
     }
 
-    fn send_events(self: Arc<Self>, id: u64, stream: UnixStream) {
+    fn send_events(self: Arc<Self>, id: u64, stream: IpcStream) {
         self.stream_events(id, stream);
     }
 
