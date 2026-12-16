@@ -25,7 +25,9 @@ const DEMO_IDLE_ENV: &str = "CHASM_DEMO_IDLE_SECS";
 
 fn main() -> ExitCode {
     #[cfg(windows)]
-    if let Some(home) = std::env::var_os("USERPROFILE") {
+    if std::env::var_os("HOME").is_none()
+        && let Some(home) = std::env::var_os("USERPROFILE")
+    {
         // SAFETY: startup is single-threaded.
         unsafe { std::env::set_var("HOME", home) };
     }
@@ -86,11 +88,27 @@ fn main() -> ExitCode {
     );
     let (stop_tx, stop_rx) = mpsc::channel();
     #[cfg(windows)]
+    static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    #[cfg(windows)]
     {
-        use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+        use windows_sys::Win32::System::Console::{
+            CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+        };
         static STOP: std::sync::OnceLock<mpsc::Sender<()>> = std::sync::OnceLock::new();
-        unsafe extern "system" fn stop(_: u32) -> i32 {
-            STOP.get().is_some_and(|tx| tx.send(()).is_ok()).into()
+        unsafe extern "system" fn stop(event: u32) -> i32 {
+            if !STOP.get().is_some_and(|tx| tx.send(()).is_ok()) {
+                return 0;
+            }
+            // On close, Windows tears down the process when this handler returns.
+            if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+                let deadline = std::time::Instant::now() + Duration::from_secs(4);
+                while !STOPPED.load(std::sync::atomic::Ordering::Acquire)
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            1
         }
         let _ = STOP.set(stop_tx.clone());
         // SAFETY: the handler and sender live for the process lifetime.
@@ -128,6 +146,8 @@ fn main() -> ExitCode {
     let _ = stop_rx.recv();
     eprintln!("chasmd: shutting down");
     drop(daemon);
+    #[cfg(windows)]
+    STOPPED.store(true, std::sync::atomic::Ordering::Release);
     ExitCode::SUCCESS
 }
 

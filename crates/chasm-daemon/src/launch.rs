@@ -170,11 +170,7 @@ pub(crate) fn child_env(
         #[cfg(windows)]
         let upper = key.to_ascii_uppercase();
         #[cfg(windows)]
-        let key = if INHERITED.contains(&key) {
-            key
-        } else {
-            upper.as_str()
-        };
+        let key = upper.as_str();
         #[cfg(windows)]
         let platform = matches!(
             key,
@@ -315,6 +311,15 @@ pub(crate) fn managed_env(
     );
     // The shim and nested CLI calls must use chasmd's roots even when
     // a profile or direnv supplies a different environment.
+    #[cfg(windows)]
+    if let Some(base) = paths
+        .data_dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::to_str)
+    {
+        env.insert("LOCALAPPDATA".into(), base.into());
+    }
     #[cfg(target_os = "linux")]
     for (key, root) in paths.channel_env() {
         env.insert(key.to_owned(), root.to_owned());
@@ -1016,6 +1021,10 @@ mod tests {
         ] {
             let env = child_env(&Profile::implicit(), None, parent.clone(), provider).unwrap();
             for key in keys {
+                #[cfg(windows)]
+                let normalized = key.to_ascii_uppercase();
+                #[cfg(windows)]
+                let key = normalized.as_str();
                 assert_eq!(env[key], "v", "{key}");
             }
         }
@@ -1052,4 +1061,40 @@ fn executable_extensions_ignore_case() {
             .any(|ext| ext.eq_ignore_ascii_case(".exe")))
     );
     assert!(!is_executable(dir.path()));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_profile_paths_and_environment_are_case_insensitive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut profile = crate::profile::tests::profile("work", dir.path(), true);
+    profile
+        .env
+        .insert("Path".into(), dir.path().display().to_string());
+    profile.env.insert("Pathext".into(), ".CMD;.EXE".into());
+    profile
+        .env
+        .insert("claude_config_dir".into(), "wrong".into());
+    let expected = profile.claude_dir.clone();
+    let profile = Profile::configured(profile);
+    let env = child_env(
+        &profile,
+        None,
+        [("PATH".into(), "old".into())],
+        shell_inherits,
+    )
+    .unwrap();
+    assert_eq!(env["PATH"], dir.path().display().to_string());
+    assert!(profile.sets("PATH"));
+    assert_eq!(Path::new(&env["CLAUDE_CONFIG_DIR"]), expected);
+    assert!(!env.contains_key("claude_config_dir"));
+    for file in ["codex.exe", "codex.cmd"] {
+        fs::write(dir.path().join(file), "").unwrap();
+    }
+    assert!(
+        crate::harness::find_bin("codex", None, &env)
+            .unwrap()
+            .to_lowercase()
+            .ends_with("codex.cmd")
+    );
 }

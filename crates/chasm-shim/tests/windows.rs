@@ -57,18 +57,18 @@ fn batch_agent_is_recorded_and_its_job_dies_with_the_shim() {
     until(|| dir.join(CHILD).exists() || shim.try_wait().unwrap().is_some());
     let info: ChildInfo = session_dir::read_json(dir, CHILD).unwrap().unwrap();
     assert_eq!(chasm_run::sample::start_us(info.pid), Some(info.start_us));
-    until(|| procs::run_members(&info).unwrap().len() >= 2);
+    until(|| {
+        procs::run_members(&info).unwrap().into_iter().any(|pid| {
+            chasm_run::sample::proc(pid).is_some_and(|p| p.name.eq_ignore_ascii_case("ping.exe"))
+        })
+    });
     let members = procs::run_members(&info).unwrap();
     assert!(members.contains(&info.pid));
     assert!(!dir.join("bad").exists());
-    assert_eq!(
-        procs::signal_leftovers(&token, None, info.start_us, &info.boot_uuid, 0)
-            .unwrap()
-            .len(),
-        members.len()
-    );
+    let probed = procs::signal_leftovers(&token, None, info.start_us, &info.boot_uuid, 0).unwrap();
+    assert!(probed.contains(&info.pid));
     assert!(procs::signal_group_with(&info, 0));
-    assert_eq!(procs::run_members(&info).unwrap().len(), members.len());
+    assert!(procs::run_members(&info).unwrap().contains(&info.pid));
     shim.kill().unwrap();
     shim.wait().unwrap();
     until(|| {

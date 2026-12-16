@@ -40,8 +40,30 @@ impl Profile {
     }
 
     /// The configured profile `profile`.
-    #[cfg(test)]
     pub fn configured(profile: chasm_config::Profile) -> Self {
+        #[cfg(windows)]
+        let profile = {
+            let mut profile = profile;
+            profile.env = profile
+                .env
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    let key = key.to_ascii_uppercase();
+                    if key.starts_with("CHASM_")
+                        || matches!(
+                            key.as_str(),
+                            Harness::CLAUDE_CONFIG_ENV
+                                | Harness::PI_CONFIG_ENV
+                                | Harness::CODEX_CONFIG_ENV
+                        )
+                    {
+                        return None;
+                    }
+                    Some((key, value))
+                })
+                .collect();
+            profile
+        };
         Self {
             id: profile.id.clone(),
             configured: Some(profile),
@@ -58,10 +80,8 @@ impl Profile {
             Some(profiles) => profiles
                 .iter()
                 .find(|p| p.id == id)
-                .map(|p| Self {
-                    id: p.id.clone(),
-                    configured: Some(p.clone()),
-                })
+                .cloned()
+                .map(Self::configured)
                 .ok_or_else(|| format!("profile {id:?} isn't in config.yaml's profiles")),
         }
     }
@@ -71,10 +91,8 @@ impl Profile {
         match &config.profiles {
             None => Ok(Self::implicit()),
             Some(profiles) => chasm_config::default_profile(profiles)
-                .map(|p| Self {
-                    id: p.id.clone(),
-                    configured: Some(p.clone()),
-                })
+                .cloned()
+                .map(Self::configured)
                 .ok_or_else(|| {
                     "no profile in config.yaml can be used; `chasm config check` says why"
                         .to_owned()
@@ -635,10 +653,7 @@ pub(crate) fn common_git_dir(dir: &Path) -> Option<PathBuf> {
 /// which chasmd's own configuration may not know.
 pub(crate) fn learn_hosts(hosts: &chasm_catalog::github::Hosts, config: &Config) {
     for p in config.profiles.iter().flatten() {
-        let profile = Profile {
-            id: p.id.clone(),
-            configured: Some(p.clone()),
-        };
+        let profile = Profile::configured(p.clone());
         if let Some(dir) = profile.gh_dir() {
             hosts.learn_config(&dir);
         }
