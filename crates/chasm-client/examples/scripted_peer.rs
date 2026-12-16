@@ -23,8 +23,8 @@
 //! `cargo run -p chasm-client --example scripted_peer`; exits non-zero if
 //! the client misbehaves.
 
+use chasm_core::ipc::{IpcListener, IpcStream};
 use std::io::BufReader;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -179,13 +179,13 @@ fn final_index() -> Vec<Row> {
 
 /// One side of a scripted connection.
 struct Peer {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
+    reader: BufReader<IpcStream>,
+    writer: IpcStream,
     epoch: u64,
 }
 
 impl Peer {
-    fn accept(listener: &UnixListener, epoch: u64) -> Result<Self> {
+    fn accept(listener: &IpcListener, epoch: u64) -> Result<Self> {
         let (stream, _) = listener.accept().map_err(|e| e.to_string())?;
         stream
             .set_read_timeout(Some(TIMEOUT))
@@ -290,7 +290,7 @@ impl Peer {
 }
 
 /// chasmd's side of the script.
-fn script(listener: &UnixListener) -> Result<()> {
+fn script(listener: &IpcListener) -> Result<()> {
     // 1: recovering; the action waits for DaemonReady and is never acked.
     let mut peer = Peer::accept(listener, 1)?;
     peer.welcome(DaemonPhase::Recovering { done: 0, total: 1 })?;
@@ -415,7 +415,7 @@ fn fresh_index(rows: Vec<Row>) -> View {
 pub fn run(verbose: bool) -> Result<()> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = dir.path().join("chasmd.sock");
-    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    let listener = IpcListener::bind(&path).map_err(|e| e.to_string())?;
     let peer = thread::spawn(move || script(&listener));
 
     let config = Config {
@@ -426,7 +426,7 @@ pub fn run(verbose: bool) -> Result<()> {
     };
     let (client, events) = Client::with_backoff(
         config,
-        move || UnixStream::connect(&path),
+        move || IpcStream::connect(&path),
         Duration::from_millis(10),
         Duration::from_millis(100),
     );
@@ -716,7 +716,7 @@ mod workspace {
 }
 
 /// chasmd's side of the Workspace script.
-fn workspace_script(listener: &UnixListener) -> Result<()> {
+fn workspace_script(listener: &IpcListener) -> Result<()> {
     let mut peer = Peer::accept(listener, 1)?;
     peer.welcome(DaemonPhase::Ready {})?;
     let sub = match peer.recv()? {
@@ -788,7 +788,7 @@ fn fresh_workspace(rows: Vec<Row>) -> View {
 fn run_workspace(verbose: bool) -> Result<()> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = dir.path().join("chasmd.sock");
-    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    let listener = IpcListener::bind(&path).map_err(|e| e.to_string())?;
     let peer = thread::spawn(move || workspace_script(&listener));
     let config = Config {
         channel: "scripted".into(),
@@ -798,7 +798,7 @@ fn run_workspace(verbose: bool) -> Result<()> {
     };
     let (client, events) = Client::with_backoff(
         config,
-        move || UnixStream::connect(&path),
+        move || IpcStream::connect(&path),
         Duration::from_millis(10),
         Duration::from_millis(100),
     );

@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! `chasm worktree` against a live chasmd and a real repository.
 
 use std::ffi::OsString;

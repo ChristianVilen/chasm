@@ -155,6 +155,9 @@ fn remove(path: &Path) -> io::Result<()> {
 
 /// Gives `dir` and the directories in it, not through links, every
 /// permission for their owner.
+#[cfg(windows)]
+fn writable(_: &Path) {}
+#[cfg(unix)]
 fn writable(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(meta) = fs::symlink_metadata(dir) else {
@@ -245,7 +248,7 @@ fn throttle_disk() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

@@ -511,7 +511,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use chasm_model::{Item, ItemBody, ItemId, ItemStatus, ScopeId};
 
@@ -564,8 +564,8 @@ mod tests {
     /// never starve `Status`, `ShutdownEpoch` validation, or `Shutdown`.
     #[test]
     fn lifecycle_and_shutdown_progress_under_fetch_and_ctl_saturation() {
+        use chasm_core::ipc::IpcStream;
         use std::io::BufReader;
-        use std::os::unix::net::UnixStream;
         use std::sync::{Barrier, mpsc};
 
         use chasm_core::channel::{Channel, ChannelPaths};
@@ -621,7 +621,7 @@ mod tests {
             Err(crate::pool::SubmitError::Full)
         );
 
-        let (stream, peer) = UnixStream::pair().unwrap();
+        let (stream, peer) = IpcStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut peer = BufReader::new(peer);
         let conn = Arc::new(Conn::new(stream, Limits::default()));
@@ -776,7 +776,7 @@ mod tests {
     /// has already closed before a worker picks it up.
     #[test]
     fn queued_mutating_ctl_skips_when_caller_disconnects_before_start() {
-        use std::os::unix::net::UnixStream;
+        use chasm_core::ipc::IpcStream;
         use std::sync::{Barrier, mpsc};
 
         use chasm_core::channel::{Channel, ChannelPaths};
@@ -808,7 +808,7 @@ mod tests {
         }
         entered.wait();
 
-        let (stream, _peer) = UnixStream::pair().unwrap();
+        let (stream, _peer) = IpcStream::pair().unwrap();
         let conn = Arc::new(Conn::new(stream, Limits::default()));
         let (shutdown_tx, _shutdown_rx) = mpsc::channel();
         let project_dir = tmp.path().join("should-not-be-created");

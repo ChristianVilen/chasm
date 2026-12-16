@@ -25,8 +25,8 @@
 //! worktrees then go to the [`pr`](super::pr) thread for their pull
 //! requests.
 
+use chasm_core::os::MetadataExt;
 use std::collections::HashMap;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -1002,7 +1002,7 @@ fn project_where(db: &Connection, filter: &str, value: &str) -> Result<Option<Pr
     .map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::fs;
 

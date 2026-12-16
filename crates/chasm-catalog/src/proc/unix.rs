@@ -1,5 +1,4 @@
-//! Child processes with a deadline and bounded output capture.
-
+use super::{Ended, Log, MAX_LINE};
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt as _;
@@ -10,29 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
-
-/// The tail of a child's stderr, or of both its streams when they are
-/// read as lines.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Log {
-    pub text: String,
-    /// The start was dropped to stay within the size cap.
-    pub truncated: bool,
-}
-
-/// How a run read as lines ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ended {
-    Exited(ExitStatus),
-    /// The timeout passed; the process group was stopped.
-    TimedOut,
-    /// The stop flag was set; the process group was stopped.
-    Stopped,
-}
-
-/// The longest line passed on whole; a longer one is cut into pieces of
-/// this many bytes, so a child printing no newline can't grow a buffer.
-pub const MAX_LINE: usize = 4096;
 
 /// stderr kept per run; the tail is kept because that is where the error
 /// is.
@@ -537,10 +513,10 @@ mod tests {
         let mut cmd = Command::new("sh");
         // Cleans up on SIGTERM and then waits to be killed.
         cmd.args([
-            "-c",
-            r#"trap ': > "$1"; trap - TERM; while :; do sleep 1; done' TERM; : > "$0"; while :; do sleep 1; done"#,
-        ])
-        .args([&ready, &cleaned]);
+        "-c",
+        r#"trap ': > "$1"; trap - TERM; while :; do sleep 1; done' TERM; : > "$0"; while :; do sleep 1; done"#,
+    ])
+    .args([&ready, &cleaned]);
         let mut run = Run::spawn(&mut cmd, 1024).unwrap();
         wait_until("the fixture to be ready", || ready.exists());
 
@@ -564,10 +540,10 @@ mod tests {
         // `exited` FIFO, which the hook reads to its end. The hook is ready
         // once it has the FIFO and its trap.
         cmd.args([
-            "-c",
-            r#"mkfifo "$2"; exec 3<>"$2"; sh -c 'exec 4<"$2"; trap "cat <&4 >/dev/null; : > \"$1\"; exit" TERM; : > "$0"; while :; do sleep 0.05; done' "$0" "$1" "$2" 3>&- & wait"#,
-        ])
-        .args([&ready, &cleaned, &exited]);
+        "-c",
+        r#"mkfifo "$2"; exec 3<>"$2"; sh -c 'exec 4<"$2"; trap "cat <&4 >/dev/null; : > \"$1\"; exit" TERM; : > "$0"; while :; do sleep 0.05; done' "$0" "$1" "$2" 3>&- & wait"#,
+    ])
+    .args([&ready, &cleaned, &exited]);
         let mut run = Run::spawn(&mut cmd, 1024).unwrap();
         wait_until("the fixture to be ready", || ready.exists());
 
@@ -596,9 +572,9 @@ mod tests {
     fn lines_of_both_streams_arrive_in_order_and_a_stop_ends_the_group() {
         let mut cmd = Command::new("sh");
         cmd.args([
-            "-c",
-            r#"echo one; sleep 0.1; echo two >&2; sleep 0.1; printf 'three'; sleep 0.2; printf 'x%.0s' $(seq 5000); echo; exec sleep 120"#,
-        ]);
+        "-c",
+        r#"echo one; sleep 0.1; echo two >&2; sleep 0.1; printf 'three'; sleep 0.2; printf 'x%.0s' $(seq 5000); echo; exec sleep 120"#,
+    ]);
         let mut run = Run::spawn_lines(&mut cmd).unwrap();
         let stop = AtomicBool::new(false);
         let mut lines = Vec::new();

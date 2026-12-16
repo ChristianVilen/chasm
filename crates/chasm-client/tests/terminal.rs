@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Runs [`Viewer`] against a real `chasm-shim --pty` running `/bin/sh`,
 //! directly and through a proxy that can drop a frame, hold input and cut
 //! the connection.

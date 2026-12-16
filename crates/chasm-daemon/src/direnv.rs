@@ -131,7 +131,7 @@ fn export_within(
 /// The executable `direnv` in `path`'s directories.
 fn find(path: Option<&str>) -> Option<PathBuf> {
     std::env::split_paths(path?)
-        .map(|dir| dir.join("direnv"))
+        .map(|dir| dir.join(chasm_core::os::binary("direnv")))
         .find(|bin| crate::launch::is_executable(bin))
 }
 
@@ -180,7 +180,7 @@ pub(crate) fn log_skipped(what: &str, dir: &Path, skipped: &Skipped) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

@@ -83,11 +83,13 @@ pub mod seal;
 mod secrets;
 pub mod session;
 mod session_info;
+#[cfg(unix)]
 pub mod shell_env;
 pub(crate) mod side_chat;
 pub(crate) mod sidebar;
 pub mod singleton;
 pub mod sink;
+
 pub use chasm_core::skill;
 pub mod report;
 mod script;
@@ -841,6 +843,13 @@ impl Shared {
 /// Ends chasmd at once, as `kill -9` would, at the point `name` when
 /// `CHASM_TEST_KILL_AT` names it: a test's stand-in for a crash there.
 /// Debug builds only.
+#[cfg(windows)]
+fn kill_point(name: &str) {
+    if cfg!(debug_assertions) && std::env::var_os("CHASM_TEST_KILL_AT").is_some_and(|v| v == name) {
+        std::process::exit(1)
+    }
+}
+#[cfg(unix)]
 fn kill_point(name: &str) {
     if cfg!(debug_assertions) && std::env::var_os("CHASM_TEST_KILL_AT").is_some_and(|v| v == name) {
         eprintln!("chasmd: killed at {name}");

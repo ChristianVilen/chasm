@@ -282,6 +282,11 @@ fn ps(pid: u32) -> Option<(f64, u64)> {
     Some((secs, rss))
 }
 
+#[cfg(windows)]
+fn self_cpu() -> f64 {
+    f64::NAN
+}
+#[cfg(unix)]
 fn self_cpu() -> f64 {
     // SAFETY: getrusage fills the struct it's given.
     let usage = unsafe {

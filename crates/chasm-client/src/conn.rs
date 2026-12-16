@@ -15,10 +15,10 @@
 //! counts: past either, the connection closes, and the next one resends
 //! the pending actions and subscribes again.
 
+use chasm_core::ipc::IpcStream;
 use std::collections::VecDeque;
 use std::io::{self, BufReader};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::process::Child;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -55,7 +55,7 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 pub trait Connector: Send + 'static {
     /// A [`io::ErrorKind::WouldBlock`] error means the daemon is starting:
     /// the attempt is retried without reporting [`Event::ConnectFailed`].
-    fn connect(&mut self) -> io::Result<UnixStream>;
+    fn connect(&mut self) -> io::Result<IpcStream>;
 
     /// The user asked to try again ([`Client::retry`]): forget past
     /// failures.
@@ -201,8 +201,8 @@ fn hello_build_seq(hello: &ClientMsg) -> io::Result<u64> {
 fn say_hello(
     paths: &ChannelPaths,
     hello: &ClientMsg,
-) -> io::Result<(BufReader<UnixStream>, UnixStream)> {
-    let stream = UnixStream::connect(
+) -> io::Result<(BufReader<IpcStream>, IpcStream)> {
+    let stream = IpcStream::connect(
         paths
             .connection_paths()?
             .socket_path(daemon::SOCKET)
@@ -216,7 +216,7 @@ fn say_hello(
 }
 
 /// chasmd's answer to a `Hello`: a `Welcome` or a `Refused`.
-fn answer(reader: &mut BufReader<UnixStream>) -> io::Result<ServerMsg> {
+fn answer(reader: &mut BufReader<IpcStream>) -> io::Result<ServerMsg> {
     loop {
         match wire::read::<ServerMsg>(reader).map_err(wire::io_error)? {
             Some(msg @ (ServerMsg::Welcome { .. } | ServerMsg::Refused { .. })) => return Ok(msg),
@@ -229,8 +229,8 @@ fn answer(reader: &mut BufReader<UnixStream>) -> io::Result<ServerMsg> {
 /// Sends `ShutdownForUpgrade` for `build_seq` and waits until chasmd closes
 /// the connection as it starts to stop (`None`), or refuses.
 fn ask_to_exit(
-    reader: &mut BufReader<UnixStream>,
-    writer: &mut UnixStream,
+    reader: &mut BufReader<IpcStream>,
+    writer: &mut IpcStream,
     build_seq: u64,
 ) -> io::Result<Option<Refusal>> {
     wire::write(writer, &ClientMsg::ShutdownForUpgrade { build_seq }).map_err(wire::io_error)?;
@@ -249,8 +249,8 @@ fn ask_to_exit(
     }
 }
 
-impl<F: FnMut() -> io::Result<UnixStream> + Send + 'static> Connector for F {
-    fn connect(&mut self) -> io::Result<UnixStream> {
+impl<F: FnMut() -> io::Result<IpcStream> + Send + 'static> Connector for F {
+    fn connect(&mut self) -> io::Result<IpcStream> {
         self()
     }
 }
@@ -397,7 +397,7 @@ fn wait_child(mut child: Child, started: &Mutex<Started>) {
 }
 
 impl Connector for ChannelConnector {
-    fn connect(&mut self) -> io::Result<UnixStream> {
+    fn connect(&mut self) -> io::Result<IpcStream> {
         let paths = self.paths.connection_paths()?;
         // Without the runtime directory no chasmd listens, and one that
         // won't start chasmd has no reason to make it.
@@ -411,7 +411,7 @@ impl Connector for ChannelConnector {
         let path = paths
             .socket_path(daemon::SOCKET)
             .map_err(io::Error::other)?;
-        match UnixStream::connect(&path) {
+        match IpcStream::connect(&path) {
             Err(e)
                 if self.spawn
                     && matches!(
@@ -520,7 +520,7 @@ struct Shared {
     core: ClientCore,
     events: VecDeque<Event>,
     writer: Option<Outgoing>,
-    stream: Option<UnixStream>,
+    stream: Option<IpcStream>,
     /// The client or the consumer is gone, or the connection thread ended.
     stopped: bool,
     /// [`Client::retry`] was called while waiting to connect.
@@ -978,7 +978,7 @@ enum Served {
 
 /// Runs one connection until it ends. Returns `None` once the client
 /// stopped.
-fn serve(inner: &Inner, stream: UnixStream) -> Option<Served> {
+fn serve(inner: &Inner, stream: IpcStream) -> Option<Served> {
     let (Ok(write_half), Ok(control)) = (stream.try_clone(), stream.try_clone()) else {
         return Some(Served::NotWelcomed);
     };
@@ -1111,7 +1111,7 @@ impl Outgoing {
     }
 }
 
-fn write_loop(mut stream: UnixStream, rx: &Receiver<Vec<u8>>, queued: &Queued, timeout: Duration) {
+fn write_loop(mut stream: IpcStream, rx: &Receiver<Vec<u8>>, queued: &Queued, timeout: Duration) {
     if stream.set_write_timeout(Some(timeout)).is_err() {
         let _ = stream.shutdown(Shutdown::Both);
         return;
@@ -1126,7 +1126,7 @@ fn write_loop(mut stream: UnixStream, rx: &Receiver<Vec<u8>>, queued: &Queued, t
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -1154,7 +1154,7 @@ mod tests {
 
     #[test]
     fn a_write_the_peer_never_reads_times_out_and_closes() {
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, theirs) = IpcStream::pair().unwrap();
         let (tx, rx) = mpsc::channel();
         let queued = Arc::new(Queued::default());
         let writer = thread::spawn({
@@ -1226,7 +1226,7 @@ mod tests {
             detail: String,
         }
         impl Connector for TrippedConnector {
-            fn connect(&mut self) -> io::Result<UnixStream> {
+            fn connect(&mut self) -> io::Result<IpcStream> {
                 if self.tripped {
                     Err(io::Error::other(self.detail.clone()))
                 } else {
@@ -1409,9 +1409,9 @@ mod tests {
     /// user retries.
     #[test]
     fn an_unreadable_handshake_is_a_failure() {
-        let (held_tx, held) = mpsc::channel::<UnixStream>();
+        let (held_tx, held) = mpsc::channel::<IpcStream>();
         let connector = move || {
-            let (ours, theirs) = UnixStream::pair()?;
+            let (ours, theirs) = IpcStream::pair()?;
             let held_tx = held_tx.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(theirs.try_clone().unwrap());
@@ -1493,7 +1493,7 @@ mod tests {
         }
 
         impl Connector for CrashLoopConnector {
-            fn connect(&mut self) -> io::Result<UnixStream> {
+            fn connect(&mut self) -> io::Result<IpcStream> {
                 self.attempts += 1;
                 let _ = self.entered.send(self.attempts);
                 let _ = self.go.recv();

@@ -373,7 +373,7 @@ fn resume_from(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use chasm_core::channel::{Channel, ChannelPaths};
 

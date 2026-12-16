@@ -1,6 +1,5 @@
-use std::ffi::OsStr;
+use crate::git_path;
 use std::fmt;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Instant;
@@ -101,7 +100,7 @@ impl Catalog {
             }
             Err(error) => return Err(error),
         };
-        let git_dir = canonicalize(Path::new(OsStr::from_bytes(trim_newline(&common))))?;
+        let git_dir = canonicalize(Path::new(&git_path(trim_newline(&common))))?;
         let worktrees = list(tools, &dir, &git_dir, deadline)?;
         let main = worktrees.first().ok_or_else(|| {
             CatalogError::Parse("git worktree list printed no worktrees".to_string())
@@ -153,7 +152,7 @@ fn list(
             &["--git-dir=.", "rev-parse", "--show-toplevel"],
             deadline,
         )?;
-        main.path = canonicalize(Path::new(OsStr::from_bytes(trim_newline(&top))))?;
+        main.path = canonicalize(Path::new(&git_path(trim_newline(&top))))?;
     }
     Ok(worktrees)
 }
@@ -191,7 +190,7 @@ pub fn parse_worktree_list(bytes: &[u8]) -> Result<Vec<Worktree>, CatalogError> 
                 )));
             };
             current = Some(Worktree {
-                path: PathBuf::from(OsStr::from_bytes(path)),
+                path: PathBuf::from(git_path(path).into_owned()),
                 head: None,
                 branch: None,
                 detached: false,
@@ -359,11 +358,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn parses_bare_record_and_keeps_non_utf8_paths() {
         let worktrees = parse(b"worktree /r/x.git\0bare\0\0worktree /r/\xff\0HEAD 1\0detached\0\0");
         assert!(worktrees[0].bare);
         assert_eq!(worktrees[0].head, None);
-        assert_eq!(worktrees[1].path.as_os_str().as_bytes(), b"/r/\xff");
+        assert_eq!(worktrees[1].path.as_os_str().as_encoded_bytes(), b"/r/\xff");
     }
 
     #[test]

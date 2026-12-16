@@ -20,9 +20,9 @@
 //! doesn't allow; those requests are chasm's approval cards. Its other
 //! requests of a client are refused.
 
+use chasm_core::os::{FileExt, MetadataExt};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata};
-use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -1056,6 +1056,7 @@ mod tests {
         assert_eq!(Codex.handshake(&ctx, &live), Next::Failed);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_launch_sets_the_approvals() {
         let tmp = tempfile::tempdir().unwrap();

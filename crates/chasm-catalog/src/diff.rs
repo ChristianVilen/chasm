@@ -15,9 +15,9 @@
 //! index is empty or missing, never checked out, has no stat: every file
 //! of its HEAD would count as deleted.
 
+use crate::git_path;
+use chasm_core::os::MetadataExt;
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -202,7 +202,7 @@ fn diff_stat(
     // before interpreting HEAD, even when both repositories share a commit.
     let Some(output) = output
         .strip_prefix(b"\n")
-        .and_then(|s| s.strip_prefix(git_dir.as_os_str().as_bytes()))
+        .and_then(|s| s.strip_prefix(git_dir.as_os_str().as_encoded_bytes()))
         .and_then(|s| s.strip_prefix(b"\n"))
     else {
         return Ok(DiffRead::WrongCheckout);
@@ -395,7 +395,7 @@ impl Live {
             scratch,
             unpopulated: false,
         };
-        copy_index(Path::new(OsStr::from_bytes(index)), &live.index)?;
+        copy_index(Path::new(&git_path(index)), &live.index)?;
         live.unpopulated = index_entries(&live.index) == Some(0);
         // `git diff` and `git add` take the index lock, `git diff` to refresh
         // stat-only changes even with optional locks off. On a private copy, a

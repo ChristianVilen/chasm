@@ -16,9 +16,9 @@
 //! - If stderr ever reports an interactive sign-in prompt, polling holds until
 //!   the profile changes or an agy turn completes.
 
+use chasm_core::os::MetadataExt;
 use std::collections::BTreeMap;
-use std::os::unix::fs::MetadataExt;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
@@ -144,7 +144,7 @@ impl BinaryFingerprint {
             program: program.to_owned(),
             dev: meta.dev(),
             ino: meta.ino(),
-            size: meta.size(),
+            size: meta.len(),
             mtime: meta.mtime(),
             mtime_nsec: meta.mtime_nsec(),
         })
@@ -636,7 +636,7 @@ pub fn parse_cli_version(text: &str) -> Option<(u64, u64, u64)> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

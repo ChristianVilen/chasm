@@ -1135,6 +1135,11 @@ pub(crate) fn shell(configured: Option<&Path>) -> Result<String, String> {
 }
 
 /// The login shell of the user chasmd runs as, if the user has one.
+#[cfg(windows)]
+fn login_shell() -> Option<PathBuf> {
+    std::env::var_os("COMSPEC").map(PathBuf::from)
+}
+#[cfg(unix)]
 fn login_shell() -> Option<PathBuf> {
     use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;
@@ -1163,13 +1168,13 @@ fn login_shell() -> Option<PathBuf> {
 /// still runs after [`CLOSE_GRACE`]. A run chasmd isn't attached to is hung
 /// up once it is.
 fn close(shared: &Arc<Shared>, terminal: &str, run: &str) {
-    if !signal(shared, terminal, run, libc::SIGHUP) {
+    if !signal(shared, terminal, run, chasm_core::os::Signal::Hangup.raw()) {
         return;
     }
     let (shared, terminal, run) = (shared.clone(), terminal.to_owned(), run.to_owned());
     thread::spawn(move || {
         thread::sleep(CLOSE_GRACE);
-        signal(&shared, &terminal, &run, libc::SIGKILL);
+        signal(&shared, &terminal, &run, chasm_core::os::Signal::Kill.raw());
     });
 }
 
@@ -1263,7 +1268,7 @@ mod tests {
         assert!(!closes_on(exited(2), false, Some(&quick)));
         let killed = seal::End::Exited {
             status: None,
-            signal: Some(libc::SIGKILL),
+            signal: Some(chasm_core::os::Signal::Kill.raw()),
         };
         assert!(!closes_on(killed, false, Some(&quick)));
         assert!(closes_on(killed, false, Some(&long)));
@@ -1275,6 +1280,7 @@ mod tests {
         assert!(!closes_on(lost, true, Some(&long)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_run_starts_through_a_link_into_a_worktree_being_removed() {
         let dir = tempfile::tempdir().unwrap();

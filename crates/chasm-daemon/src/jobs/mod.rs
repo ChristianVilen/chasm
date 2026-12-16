@@ -250,6 +250,11 @@ pub fn spawn(
 }
 
 /// This user's processes.
+#[cfg(windows)]
+fn read_table() -> Option<Table> {
+    None
+}
+#[cfg(unix)]
 fn read_table() -> Option<Table> {
     match sample::processes() {
         Ok(procs) => {

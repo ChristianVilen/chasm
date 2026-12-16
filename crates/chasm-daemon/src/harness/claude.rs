@@ -826,6 +826,7 @@ fn check(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::fs;
 
     use super::*;
@@ -982,6 +983,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn claude_argv_streams_json_with_stdio_permission_prompts() {
         let tmp = tempfile::tempdir().unwrap();

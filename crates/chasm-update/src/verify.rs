@@ -5,8 +5,10 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -153,11 +155,13 @@ pub(crate) fn file_matches(path: &Path, asset: &Asset) -> bool {
 }
 
 /// How long a staged executable may take to print its version.
+#[cfg(unix)]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Fails unless `exe --version` prints `<name> <version>`, as every chasm
 /// binary does before it starts anything. Runs on a throwaway channel with
 /// a minimal environment.
+#[cfg(unix)]
 pub(crate) fn probe_version(exe: &Path, name: &str, version: &str) -> Result<()> {
     let mut command = Command::new(exe);
     command
@@ -343,6 +347,7 @@ mod tests {
         assert_eq!(Trust::for_process(), Trust::release());
     }
 
+    #[cfg(unix)]
     #[test]
     fn probes_check_the_printed_version() {
         let dir = tempfile::tempdir().unwrap();

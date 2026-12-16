@@ -20,10 +20,10 @@
 //!   does. Reports how long `try_recv` calls took: the time the consumer
 //!   waited on the connection thread's lock.
 
+use chasm_core::ipc::IpcStream;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
 use std::io::BufReader;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -250,7 +250,7 @@ fn store_bench(recordings: &[Recording], reps: usize) {
 }
 
 /// Serves `recordings` to one client connection, each `reps` times.
-fn serve(stream: UnixStream, recordings: &[Recording], reps: usize) {
+fn serve(stream: IpcStream, recordings: &[Recording], reps: usize) {
     let mut writer = stream.try_clone().unwrap();
     let mut reader = BufReader::new(stream);
     let Some(ClientMsg::Hello { .. }) = wire::read::<ClientMsg>(&mut reader).unwrap() else {
@@ -273,7 +273,7 @@ fn serve(stream: UnixStream, recordings: &[Recording], reps: usize) {
 }
 
 fn socket_bench(recordings: &[Recording], reps: usize) {
-    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (ours, theirs) = IpcStream::pair().unwrap();
     let total: usize = recordings.iter().map(|r| r.msgs.len() * reps).sum();
     std::thread::scope(|s| {
         s.spawn(|| serve(theirs, recordings, reps));

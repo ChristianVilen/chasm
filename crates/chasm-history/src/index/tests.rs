@@ -806,6 +806,7 @@ fn a_browse_filters_by_harness_time_and_place() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_session_run_through_a_symlink_belongs_to_the_worktree_it_points_at() {
     let mut f = Fixture::new();
     let real = fs::canonicalize(f.tmp.path()).unwrap().join("code/acme");

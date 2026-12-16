@@ -107,3 +107,23 @@ pub(crate) fn channel_dirs(
     let runtime = data.join("runtime");
     (data, runtime)
 }
+
+#[cfg(windows)]
+impl Signal {
+    /// POSIX signal numbers carried by the shim protocol, never Win32 process IDs.
+    pub fn raw(self) -> i32 {
+        match self {
+            Self::Hangup => 1,
+            Self::Interrupt => 2,
+            Self::Kill => 9,
+            Self::Terminate => 15,
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+pub use std::os::unix::fs::{FileExt, MetadataExt};
+#[cfg(windows)]
+pub use windows::{FileExt, MetadataExt};

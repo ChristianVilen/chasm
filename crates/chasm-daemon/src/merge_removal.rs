@@ -10,8 +10,8 @@
 //! removal's fence. A pull request for a branch arms once: a worktree
 //! restored after its removal stays.
 
+use chasm_core::os::MetadataExt;
 use std::collections::HashMap;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};

@@ -582,7 +582,7 @@ fn blockers(status: Option<&ctl::Status>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::net::UnixListener;
+    use chasm_core::ipc::IpcListener;
 
     use chasm_core::channel::Channel;
     use chasm_core::daemon::DaemonLock;
@@ -625,7 +625,7 @@ mod tests {
         // socket, and lets go of the lock last.
         let mut lock = Some(DaemonLock::try_acquire(&paths.data_dir).unwrap().unwrap());
         let socket = paths.socket_path(daemon::SOCKET).unwrap();
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = IpcListener::bind(&socket).unwrap();
         let mut exiting = Some(std::thread::spawn(move || drop(listener.accept())));
         let mut polls = 0;
         let stopped = stop_with(&paths, || {

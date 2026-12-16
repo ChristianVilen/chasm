@@ -8,9 +8,9 @@
 //! torn tail; any other damage, or an intact record that doesn't decode, is
 //! an `InvalidData` error.
 
+use chasm_core::os::FileExt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use chasm_run::session_dir::SessionLock;

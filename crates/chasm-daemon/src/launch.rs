@@ -85,6 +85,7 @@ const INHERITED: &[&str] = &[
 
 /// Whether a child chasmd starts takes `key` from chasmd's environment:
 /// one of [`INHERITED`], a `LC_*` one, or one [`shell_inherits`] admits.
+#[cfg(unix)]
 pub(crate) fn inherits(key: &str) -> bool {
     INHERITED.contains(&key) || key.starts_with("LC_") || shell_inherits(key)
 }
@@ -306,16 +307,28 @@ pub(crate) fn managed_env(
 /// The directory of the `chasm` matching this chasmd: [`CLI_BIN_ENV`], or the
 /// `chasm` next to chasmd's executable, if it is an executable named `chasm`.
 pub(crate) fn cli_dir() -> Option<PathBuf> {
+    let name = chasm_core::os::binary("chasm");
     let bin = match std::env::var_os(CLI_BIN_ENV).filter(|b| !b.is_empty()) {
         Some(bin) => std::path::absolute(bin).ok()?,
-        None => chasm_core::executable().ok()?.with_file_name("chasm"),
+        None => chasm_core::executable().ok()?.with_file_name(&name),
     };
-    if bin.file_name() != Some(OsStr::new("chasm")) || !is_executable(&bin) {
+    if bin.file_name() != Some(OsStr::new(&name)) || !is_executable(&bin) {
         return None;
     }
     bin.parent().map(Path::to_owned)
 }
 
+#[cfg(windows)]
+pub(crate) fn is_executable(path: &Path) -> bool {
+    path.is_file()
+        && path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+            std::env::var("PATHEXT")
+                .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+                .split(';')
+                .any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(ext))
+        })
+}
+#[cfg(unix)]
 pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -326,7 +339,7 @@ pub(crate) fn shim_bin() -> Result<PathBuf, String> {
         Some(bin) => PathBuf::from(bin),
         None => chasm_core::executable()
             .map_err(|e| format!("cannot find chasmd's executable: {e}"))?
-            .with_file_name("chasm-shim"),
+            .with_file_name(chasm_core::os::binary("chasm-shim")),
     };
     if !is_executable(&bin) {
         return Err(format!("{} is not an executable", bin.display()));
@@ -904,6 +917,7 @@ mod tests {
         assert!(!implicit.contains_key("CHASM_PROFILE"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn child_env_is_built_from_an_allowlist() {
         let parent = [
@@ -989,4 +1003,19 @@ mod tests {
             assert!(!is_secret(key), "{key}");
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn executable_extensions_ignore_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("tool.ExE");
+    std::fs::write(&file, b"").unwrap();
+    assert_eq!(
+        is_executable(&file),
+        std::env::var("PATHEXT").map_or(true, |v| v
+            .split(';')
+            .any(|ext| ext.eq_ignore_ascii_case(".exe")))
+    );
+    assert!(!is_executable(dir.path()));
 }

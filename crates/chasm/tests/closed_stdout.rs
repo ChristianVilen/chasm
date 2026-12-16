@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! A closed stdout, as `chasm … | head` leaves it, ends chasm as SIGPIPE
 //! ends other CLIs: no message and no crash report.
 

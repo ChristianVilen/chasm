@@ -178,7 +178,7 @@ impl Watches {
         waiter: bool,
         mut register: impl FnMut() -> Result<notify::RecommendedWatcher, String>,
     ) -> Result<Stamp, String> {
-        use std::os::unix::fs::MetadataExt;
+        use chasm_core::os::MetadataExt;
         let identity = || {
             let id = |m: std::fs::Metadata| (m.dev(), m.ino());
             top.metadata()
@@ -414,7 +414,8 @@ impl Ignored {
 
     /// The paths of `paths` git ignores.
     fn ask(&self, paths: &[PathBuf]) -> Option<HashSet<PathBuf>> {
-        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        #[cfg(unix)]
+        use std::os::unix::ffi::OsStringExt;
         let mut cmd = self.tools.command(&self.tools.git);
         cmd.arg("-C")
             .arg(&self.top)
@@ -425,7 +426,7 @@ impl Ignored {
         let mut child = chasm_core::spawn::spawn(&mut cmd).ok()?;
         let written = child.stdin.take().is_some_and(|mut stdin| {
             (paths.iter()).all(|path| {
-                stdin.write_all(path.as_os_str().as_bytes()).is_ok()
+                stdin.write_all(path.as_os_str().as_encoded_bytes()).is_ok()
                     && stdin.write_all(b"\0").is_ok()
             })
         });
@@ -438,7 +439,16 @@ impl Ignored {
         Some(
             (out.stdout.split(|b| *b == 0))
                 .filter(|p| !p.is_empty())
-                .map(|p| PathBuf::from(std::ffi::OsString::from_vec(p.to_vec())))
+                .map(|p| {
+                    #[cfg(unix)]
+                    {
+                        PathBuf::from(std::ffi::OsString::from_vec(p.to_vec()))
+                    }
+                    #[cfg(windows)]
+                    {
+                        PathBuf::from(String::from_utf8_lossy(p).as_ref())
+                    }
+                })
                 .collect(),
         )
     }

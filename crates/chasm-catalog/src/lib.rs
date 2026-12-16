@@ -83,3 +83,15 @@ impl Tools {
         cmd
     }
 }
+
+fn git_path(bytes: &[u8]) -> std::borrow::Cow<'_, std::ffi::OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(bytes).into()
+    }
+    #[cfg(windows)]
+    {
+        std::ffi::OsString::from(String::from_utf8_lossy(bytes).into_owned()).into()
+    }
+}

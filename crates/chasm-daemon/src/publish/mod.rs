@@ -29,11 +29,10 @@ mod prompts;
 pub mod session;
 mod trees;
 
+use chasm_core::ipc::{IpcListener, IpcStream};
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Weak};
@@ -727,7 +726,7 @@ impl Inboxes {
 /// stops chasmd.
 pub fn serve(
     shared: &Arc<Shared>,
-    listener: UnixListener,
+    listener: IpcListener,
     shutdown: Sender<()>,
 ) -> std::io::Result<()> {
     let shared = Arc::downgrade(shared);
@@ -741,7 +740,7 @@ pub fn serve(
 /// thread while fewer than [`MAX_CONNS`] are open. A connection past the
 /// bound is closed unanswered. Accept errors, such as running out of file
 /// descriptors, back off up to [`ACCEPT_BACKOFF_MAX`] instead of spinning.
-fn accept(listener: &UnixListener, shared: &Weak<Shared>, shutdown: &Sender<()>) {
+fn accept(listener: &IpcListener, shared: &Weak<Shared>, shutdown: &Sender<()>) {
     let open = Arc::new(AtomicUsize::new(0));
     let mut backoff = Duration::ZERO;
     let mut refused_logged = false;
@@ -816,12 +815,7 @@ enum Route {
     Gone,
 }
 
-fn serve_conn(
-    shared: &Arc<Shared>,
-    stream: UnixStream,
-    slot: Arc<ConnSlot>,
-    shutdown: &Sender<()>,
-) {
+fn serve_conn(shared: &Arc<Shared>, stream: IpcStream, slot: Arc<ConnSlot>, shutdown: &Sender<()>) {
     let conn = Arc::new(Conn::new(stream, limits()));
     let writer = conn.clone();
     let spawned = thread::Builder::new()
@@ -1524,12 +1518,11 @@ fn hello(shared: &Arc<Shared>, conn: &Arc<Conn>, reader: &mut impl Read) -> Hell
 
 /// Takes the channel's UI lock without waiting; `None` if an app holds it.
 fn ui_lock(shared: &Shared) -> Option<File> {
-    let file = OpenOptions::new()
+    let file = chasm_core::os::private_file()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
         .open(shared.paths.data_dir.join(UI_LOCK))
         .inspect_err(|e| eprintln!("chasmd: cannot open {UI_LOCK}: {e}"))
         .ok()?;
@@ -2368,8 +2361,9 @@ mod tests {
         assert_eq!(plain.causes, busy.causes);
     }
 
-    fn conn_pair() -> (Arc<Conn>, std::io::BufReader<UnixStream>) {
-        let (stream, peer) = UnixStream::pair().unwrap();
+    #[cfg(unix)]
+    fn conn_pair() -> (Arc<Conn>, std::io::BufReader<IpcStream>) {
+        let (stream, peer) = IpcStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let conn = Arc::new(Conn::new(stream, Limits::default()));
         let writer = conn.clone();
@@ -2378,6 +2372,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn submit_fetch_handles_overload_closed_conn_panic_and_shutdown() {
         use std::sync::Barrier;
         use std::sync::atomic::AtomicBool;

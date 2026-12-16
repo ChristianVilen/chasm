@@ -2,8 +2,8 @@
 //! ([`chasm_history::index::Index::watched`]), so the indexer reads a
 //! transcript when it changes rather than listing every one to find it.
 
+use chasm_core::os::MetadataExt;
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use notify::event::ModifyKind;

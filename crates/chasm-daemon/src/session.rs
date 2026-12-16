@@ -2349,8 +2349,10 @@ pub(crate) fn outcome(
 ) -> RunOutcome {
     match end {
         End::Exited { signal, .. }
-            if signal.is_none_or(|s| s == libc::SIGTERM || s == libc::SIGKILL)
-                && let Some(why) = by_chasm =>
+            if signal.is_none_or(|s| {
+                s == chasm_core::os::Signal::Terminate.raw()
+                    || s == chasm_core::os::Signal::Kill.raw()
+            }) && let Some(why) = by_chasm =>
         {
             match why {
                 seal::ChasmStop::Restart => RunOutcome::Restarted {},
@@ -3057,12 +3059,13 @@ mod tests {
 
     /// A run chasm stopped to restart reads as restarted, unless a signal
     /// the stop doesn't send ended it, or chasm never meant to restart it.
+    #[cfg(unix)]
     #[test]
     fn a_restarted_run_reads_as_restarted_unless_something_else_killed_it() {
         let exited = |status, signal| End::Exited { status, signal };
         for end in [
-            exited(None, Some(libc::SIGTERM)),
-            exited(None, Some(libc::SIGKILL)),
+            exited(None, Some(chasm_core::os::Signal::Terminate.raw())),
+            exited(None, Some(chasm_core::os::Signal::Kill.raw())),
             exited(Some(0), None),
         ] {
             assert_eq!(
@@ -3088,10 +3091,14 @@ mod tests {
             }
         );
         assert_eq!(
-            outcome(exited(None, Some(libc::SIGTERM)), None, None),
+            outcome(
+                exited(None, Some(chasm_core::os::Signal::Terminate.raw())),
+                None,
+                None
+            ),
             RunOutcome::Exited {
                 status: None,
-                signal: Some(libc::SIGTERM)
+                signal: Some(chasm_core::os::Signal::Terminate.raw())
             }
         );
     }

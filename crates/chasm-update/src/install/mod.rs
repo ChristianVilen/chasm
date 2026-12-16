@@ -45,6 +45,18 @@ pub(crate) fn mark(dir: &Path) -> std::io::Result<()> {
 /// `build_seq`. On macOS that includes the code signature against
 /// `trust`'s requirement. The release workflow runs it on the archives it
 /// publishes.
+#[cfg(windows)]
+pub fn verify_archive(
+    _: &Path,
+    _: &semver::Version,
+    _: u64,
+    _: &crate::verify::Trust,
+) -> Result<()> {
+    Err(Error::Install(
+        "self-update unsupported on this platform".into(),
+    ))
+}
+#[cfg(unix)]
 pub fn verify_archive(
     archive: &Path,
     version: &semver::Version,
@@ -104,7 +116,7 @@ impl Target {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         Err(NotUpdatable::UnknownLayout {
             path: exe.to_owned(),
-            reason: "chasm publishes no release for this platform".into(),
+            reason: "self-update unsupported on this platform".into(),
         })
     }
 

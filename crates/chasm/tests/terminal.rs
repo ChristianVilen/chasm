@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! `chasm terminal create` against a live chasmd.
 
 mod support;

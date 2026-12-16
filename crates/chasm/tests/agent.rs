@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! `chasm agent` against a live chasmd whose agents are fake-claude.
 
 #[path = "agent/secret.rs"]

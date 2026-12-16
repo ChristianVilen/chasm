@@ -7,9 +7,9 @@
 //! A queue overflow, a write error or a closed peer closes the connection:
 //! the socket is shut down both ways, which also ends its reader.
 
+use chasm_core::ipc::IpcStream;
 use std::io::BufReader;
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -32,7 +32,7 @@ pub struct Conn {
     limits: Limits,
     state: Mutex<OutState>,
     wake: Condvar,
-    stream: UnixStream,
+    stream: IpcStream,
     /// Whether the app is at the other end, not a `Ctl` client.
     app: AtomicBool,
 }
@@ -46,7 +46,7 @@ struct OutState {
 
 impl Conn {
     /// The reader, writer and [`Conn::close`] share one socket descriptor.
-    pub fn new(stream: UnixStream, limits: Limits) -> Self {
+    pub fn new(stream: IpcStream, limits: Limits) -> Self {
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             limits,
@@ -61,7 +61,7 @@ impl Conn {
         }
     }
 
-    pub(super) fn reader(&self) -> BufReader<&UnixStream> {
+    pub(super) fn reader(&self) -> BufReader<&IpcStream> {
         BufReader::new(&self.stream)
     }
 

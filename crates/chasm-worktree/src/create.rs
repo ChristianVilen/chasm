@@ -923,6 +923,7 @@ impl CreatePlan {
     /// rest are as the snapshot left them, deleted ones included.
     fn files(&self, ctx: &mut StepCtx<'_>) -> Result<(), String> {
         let restoring = matches!(self.source, Source::Snapshot { .. });
+        #[cfg(unix)]
         let kept = |source: &Path, dest: &Path| -> Result<bool, String> {
             if !restoring {
                 return Ok(false);
@@ -935,7 +936,10 @@ impl CreatePlan {
         let src_root = &self.config_dir;
         let dest_root = self.working_dir();
         let fence = fs::canonicalize(&self.path).map_err(|e| e.to_string())?;
-        for pattern in &self.files.copy {
+        let copies = self.files.copy.iter();
+        #[cfg(windows)]
+        let copies = copies.chain(&self.files.symlink);
+        for pattern in copies {
             for source in matches(src_root, pattern)? {
                 let rel = source.strip_prefix(src_root).map_err(|e| e.to_string())?;
                 let dest = dest_root.join(rel);
@@ -957,6 +961,7 @@ impl CreatePlan {
                 (ctx.on_line)(&format!("copied {}", rel.display()));
             }
         }
+        #[cfg(unix)]
         for pattern in &self.files.symlink {
             for source in matches(src_root, pattern)? {
                 let rel = source.strip_prefix(src_root).map_err(|e| e.to_string())?;
@@ -985,7 +990,10 @@ impl CreatePlan {
         {
             prepare(&dest, &fence)?;
             link(&claude, &dest)?;
+            #[cfg(unix)]
             (ctx.on_line)("linked CLAUDE.local.md");
+            #[cfg(windows)]
+            (ctx.on_line)("copied CLAUDE.local.md");
         }
         Ok(())
     }
@@ -1161,7 +1169,7 @@ fn prepare(dest: &Path, fence: &Path) -> Result<(), String> {
 
 /// Copies a file, or a directory's contents into `dest`, as workmux does:
 /// the source itself is followed if it is a symlink when `follow`, and a
-/// symlink inside a directory stays a symlink. A file or link copied
+/// symlink inside a directory stays a symlink on Unix. Windows copies linked files and rejects nested directory links. A file or link copied
 /// replaces whatever is at `dest`, never writing through it; a directory
 /// merges into a directory there and replaces anything else. Sockets,
 /// FIFOs and devices are skipped.
@@ -1174,8 +1182,22 @@ fn copy(source: &Path, dest: &Path, follow: bool) -> io::Result<()> {
     let existing = dest.symlink_metadata().ok();
     let kind = meta.file_type();
     if kind.is_symlink() {
+        #[cfg(windows)]
+        if source.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "cannot follow nested directory links while copying",
+            ));
+        }
         remove_any(dest)?;
-        std::os::unix::fs::symlink(fs::read_link(source)?, dest)
+        #[cfg(windows)]
+        {
+            fs::copy(source, dest).map(drop)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(fs::read_link(source)?, dest)
+        }
     } else if kind.is_dir() {
         if existing.is_some_and(|m| !m.is_dir()) {
             remove_any(dest)?;
@@ -1207,13 +1229,18 @@ fn remove_any(path: &Path) -> io::Result<()> {
 
 /// Links `dest` to `source` by a relative path.
 fn link(source: &Path, dest: &Path) -> Result<(), String> {
-    let parent = dest.parent().ok_or("no parent")?;
-    let target = relative(source, parent);
-    std::os::unix::fs::symlink(&target, dest)
-        .map_err(|e| format!("cannot link {}: {e}", dest.display()))
+    #[cfg(unix)]
+    let result = {
+        let parent = dest.parent().ok_or("no parent")?;
+        std::os::unix::fs::symlink(relative(source, parent), dest)
+    };
+    #[cfg(windows)]
+    let result = fs::copy(source, dest).map(drop);
+    result.map_err(|e| format!("cannot link {}: {e}", dest.display()))
 }
 
 /// `to` relative to the directory `from`, both absolute.
+#[cfg(any(test, unix))]
 fn relative(to: &Path, from: &Path) -> PathBuf {
     let to: Vec<_> = to.components().collect();
     let from: Vec<_> = from.components().collect();
@@ -1256,6 +1283,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn copying_follows_the_source_and_replaces_what_is_in_the_way() {
         let dir = tempfile::tempdir().unwrap();

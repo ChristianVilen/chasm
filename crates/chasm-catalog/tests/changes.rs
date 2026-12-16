@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! A worktree's changes and patches against disposable repositories.
 
 #![allow(clippy::disallowed_methods)]

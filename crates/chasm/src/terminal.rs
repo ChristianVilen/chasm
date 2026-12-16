@@ -9,7 +9,6 @@
 //! before anything is created, and an unknown or ambiguous one is an error.
 
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -377,7 +376,7 @@ impl Scratch {
             .map_or(0, |d| d.subsec_nanos());
         let dir =
             std::env::temp_dir().join(format!("chasm-wait-{}-{nanos}-{n}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        chasm_core::os::private_dir().create(&dir)?;
         Ok(Self(dir))
     }
 }
@@ -689,7 +688,7 @@ fn printable(s: &str) -> String {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

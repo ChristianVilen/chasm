@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! A chasmd that keeps sending a timeline snapshot the store rejects (one
 //! item ID at two positions): the client resubscribes less and less
 //! often, while the peer says nothing in between.

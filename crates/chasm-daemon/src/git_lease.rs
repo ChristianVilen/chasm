@@ -5,8 +5,7 @@
 //! the lock outlives a killed chasmd until its last git exits, and a chasmd
 //! starting takes it exclusively first.
 
-use std::fs::{File, OpenOptions, TryLockError};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,12 +33,11 @@ pub(crate) fn take(data_dir: &Path) -> Option<Arc<File>> {
 /// `wait` ran out.
 fn acquire(data_dir: &Path, wait: Duration) -> Result<File, String> {
     let path = data_dir.join(FILE);
-    let file = OpenOptions::new()
+    let file = chasm_core::os::private_file()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
         .open(&path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let deadline = Instant::now() + wait;

@@ -33,6 +33,7 @@ pub fn check(error: &anyhow::Error) {
 
 /// Whether nothing reads stdout any more: a pipe or socket whose other
 /// end is closed.
+#[cfg(unix)]
 fn closed() -> bool {
     let mut fd = libc::pollfd {
         fd: libc::STDOUT_FILENO,
@@ -44,6 +45,7 @@ fn closed() -> bool {
     n == 1 && fd.revents & (libc::POLLHUP | libc::POLLERR) != 0
 }
 
+#[cfg(unix)]
 fn die() -> ! {
     // SAFETY: restoring the default action and raising the signal touch
     // no Rust state; the process ends at the raise.
@@ -52,4 +54,12 @@ fn die() -> ! {
         libc::raise(libc::SIGPIPE);
     }
     std::process::exit(128 + libc::SIGPIPE)
+}
+#[cfg(windows)]
+fn closed() -> bool {
+    false
+}
+#[cfg(windows)]
+fn die() -> ! {
+    std::process::exit(1)
 }

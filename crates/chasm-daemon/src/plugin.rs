@@ -186,7 +186,7 @@ pub fn ensure(bundle: &Bundle, data_dir: &Path) -> io::Result<PathBuf> {
     Ok(root)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

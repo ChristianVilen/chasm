@@ -763,6 +763,7 @@ mod tests {
         assert!(resume(Some("S"), Some(ForkAt::Reply("x")), file).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_launch_carries_the_chasm_skill_and_names_a_resumed_session() {
         let tmp = tempfile::tempdir().unwrap();

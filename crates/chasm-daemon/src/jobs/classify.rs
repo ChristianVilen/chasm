@@ -30,6 +30,7 @@ pub(crate) struct Table {
 impl Table {
     /// `procs` of this user, zombies included: a live process may hang
     /// below one its parent hasn't reaped.
+    #[cfg(any(unix, test))]
     pub fn new(procs: Vec<Proc>) -> Self {
         let by_pid = procs.iter().enumerate().map(|(i, p)| (p.pid, i)).collect();
         let mut children: HashMap<i32, Vec<usize>> = HashMap::new();

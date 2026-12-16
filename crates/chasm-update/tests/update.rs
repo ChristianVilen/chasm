@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! The updater against a feed served over loopback HTTP: releases signed
 //! with a throwaway minisign key, real tar.gz archives of stub executables,
 //! and installs into temporary directories (an ad hoc signed bundle on

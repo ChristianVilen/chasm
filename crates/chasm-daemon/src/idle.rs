@@ -149,8 +149,8 @@ fn end_runs(shared: &Shared) {
         .collect();
     for (key, kind) in &runs {
         let sig = match kind {
-            ShimKind::Pty => libc::SIGHUP,
-            ShimKind::Agent => libc::SIGTERM,
+            ShimKind::Pty => chasm_core::os::Signal::Hangup.raw(),
+            ShimKind::Agent => chasm_core::os::Signal::Terminate.raw(),
         };
         crate::live::signal(shared, key, *kind, sig);
     }
@@ -159,7 +159,7 @@ fn end_runs(shared: &Shared) {
         thread::sleep(Duration::from_millis(100));
     }
     for (key, kind) in &runs {
-        crate::live::signal(shared, key, *kind, libc::SIGKILL);
+        crate::live::signal(shared, key, *kind, chasm_core::os::Signal::Kill.raw());
     }
     let deadline = Instant::now() + GRACE;
     while Instant::now() < deadline && attached(shared) {
@@ -175,7 +175,7 @@ fn attached(shared: &Shared) -> bool {
         .any(|r| matches!(r.state, RunState::Attached { .. }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use chasm_core::channel::{Channel, ChannelPaths};
 

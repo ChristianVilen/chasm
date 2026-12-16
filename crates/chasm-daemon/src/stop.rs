@@ -505,7 +505,12 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
         },
         Ok(None) => match row.term_ms {
             None => {
-                if live::signal(shared, &row.key, ShimKind::Agent, libc::SIGTERM) {
+                if live::signal(
+                    shared,
+                    &row.key,
+                    ShimKind::Agent,
+                    chasm_core::os::Signal::Terminate.raw(),
+                ) {
                     record_term(shared, &row.key, now);
                     schedule
                         .grace
@@ -522,7 +527,12 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
                     schedule.at(&row.key, left);
                     running(shared, &row.key, "SIGTERM")
                 } else {
-                    live::signal(shared, &row.key, ShimKind::Agent, libc::SIGKILL);
+                    live::signal(
+                        shared,
+                        &row.key,
+                        ShimKind::Agent,
+                        chasm_core::os::Signal::Kill.raw(),
+                    );
                     schedule.backoff(&row.key);
                     running(shared, &row.key, "SIGKILL")
                 }
@@ -568,7 +578,7 @@ fn running(shared: &Shared, key: &RunKey, sent: &str) -> String {
 /// process group while its leader lives, and processes carrying its run
 /// token. Whether nothing was.
 pub(crate) fn leftovers(shared: &Shared, session: &str, run: &str) -> Result<bool, String> {
-    left_after(shared, session, run, libc::SIGKILL)
+    left_after(shared, session, run, chasm_core::os::Signal::Kill.raw())
 }
 
 /// [`leftovers`] with signal `sig`; signal 0 signals nothing and tells
@@ -746,7 +756,7 @@ mod tests {
             "2",
             seal::End::Exited {
                 status: None,
-                signal: Some(libc::SIGTERM),
+                signal: Some(chasm_core::os::Signal::Terminate.raw()),
             },
             None,
             30,

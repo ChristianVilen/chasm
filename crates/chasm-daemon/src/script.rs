@@ -1,16 +1,23 @@
 //! Personal shortcuts run on the control connection's worker. Scripts can
 //! call chasmd while it waits, including to reserve independent PTY runs.
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::sync::{
     RwLock,
     atomic::{AtomicBool, Ordering},
 };
+#[cfg(unix)]
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use crate::{Shared, launch, layout, profile, terminal};
 use chasm_protocol::{layout::Binding, pane::Launch};
@@ -28,6 +35,12 @@ impl Running {
         drop(self.active.write().unwrap());
     }
 
+    #[cfg(windows)]
+    #[allow(unused_variables)]
+    fn execute(&self, command: &mut Command, limit: Duration) -> Result<(), String> {
+        Err("script process groups are unsupported on Windows".into())
+    }
+    #[cfg(unix)]
     fn execute(&self, command: &mut Command, limit: Duration) -> Result<(), String> {
         let _running = self.active.read().unwrap();
         if self.closing.load(Ordering::Acquire) {
@@ -97,6 +110,7 @@ impl Running {
 
 // A descendant may keep stderr open after the script exits. Read available
 // bytes without waiting for EOF, yielding periodically to check the deadline.
+#[cfg(unix)]
 fn drain(pipe: &mut std::io::PipeReader, kept: &mut Vec<u8>) -> bool {
     let mut buf = [0; 8192];
     for _ in 0..64 {
@@ -237,6 +251,7 @@ mod tests {
         assert_eq!(env.keys().collect::<Vec<_>>(), ["PATH"]);
     }
     #[test]
+    #[cfg(unix)]
     fn script_errors_survive_a_child_inheriting_stderr() {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "sleep 1 & echo failed-to-start >&2; exit 9"]);
@@ -255,6 +270,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn drains_noisy_stderr_and_stops_a_stubborn_process_group() {
         let running = Running::default();
         let mut cmd = Command::new("/bin/sh");

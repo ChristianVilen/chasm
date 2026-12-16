@@ -15,9 +15,9 @@
 //!
 //! A compressed file is read whole whenever it changes.
 
+use chasm_core::os::MetadataExt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ impl Stat {
         Ok(Self {
             dev: m.dev(),
             ino: m.ino(),
-            size: m.size(),
+            size: m.len(),
             mtime_ns: mtime_ns(&m),
         })
     }
@@ -271,7 +271,7 @@ pub fn read_lines(
         true => {
             let whole = hash_range(&mut file, 0, offset)?;
             let now = file.metadata()?;
-            if (now.size(), mtime_ns(&now)) != (stat.size, stat.mtime_ns) {
+            if (now.len(), mtime_ns(&now)) != (stat.size, stat.mtime_ns) {
                 return Err(changed());
             }
             Some(whole)
@@ -292,7 +292,16 @@ pub fn read_lines(
 }
 
 fn mtime_ns(m: &std::fs::Metadata) -> i64 {
-    m.mtime() * 1_000_000_000 + m.mtime_nsec()
+    #[cfg(unix)]
+    {
+        m.mtime() * 1_000_000_000 + m.mtime_nsec()
+    }
+    #[cfg(windows)]
+    {
+        m.mtime()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(m.mtime_nsec())
+    }
 }
 
 /// Whether the open `file` is the one `stat` describes.

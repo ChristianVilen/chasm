@@ -18,8 +18,8 @@
 //! (`Parsed::watch`): Ghostty's config and theme with
 //! `terminal.theme: ghostty`.
 
+use chasm_core::os::MetadataExt;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
@@ -219,6 +219,7 @@ impl Settings {
         edit: &dyn Fn(&str, &str, &Path) -> Result<String, String>,
     ) -> Result<bool, String> {
         use std::io::Write;
+        #[cfg(unix)]
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let path = self
             .path
@@ -248,11 +249,12 @@ impl Settings {
         // A new file is its owner's alone: profiles' `env` can hold
         // credentials.
         let create = || {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(perms.as_ref().map_or(0o600, |p| p.mode() & 0o7777))
-                .open(&temp)
+            let mut options = chasm_core::os::private_file();
+            #[cfg(unix)]
+            if let Some(p) = &perms {
+                options.mode(p.mode() & 0o7777);
+            }
+            options.write(true).create_new(true).open(&temp)
         };
         // One left by a chasmd that had this pid and stopped mid-write.
         let file = create().or_else(|e| match e.kind() {

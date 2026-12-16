@@ -6,23 +6,27 @@
 //! restarted chasmd replaces a stale one, and it is unlinked on exit only if
 //! it is still the socket this chasmd bound.
 
+use chasm_core::ipc::IpcListener;
+#[cfg(unix)]
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
 use chasm_core::channel::ChannelPaths;
 pub use chasm_core::daemon::{DaemonLock, LOCK_FILE, SOCKET};
 
+#[cfg(unix)]
 use chasm_core::daemon::{TMP_PREFIX, TMP_SUFFIX, temporary_socket};
 
 /// The published `chasmd.sock`. Dropping it unlinks the path if it still
 /// names the socket bound here.
 #[derive(Debug)]
 pub struct SocketGuard {
-    pub listener: UnixListener,
+    pub listener: IpcListener,
     path: PathBuf,
+    #[cfg(unix)]
     id: (u64, u64),
 }
 
@@ -30,6 +34,15 @@ impl SocketGuard {
     /// Binds a temporary socket in the runtime directory and renames it to
     /// `chasmd.sock`, replacing whatever is there. Only the holder of the
     /// [`DaemonLock`] may call this.
+    #[cfg(windows)]
+    pub fn publish(paths: &ChannelPaths, _lock: &DaemonLock) -> io::Result<Self> {
+        let path = paths.socket_path(SOCKET).map_err(io::Error::other)?;
+        Ok(Self {
+            listener: IpcListener::bind(&path)?,
+            path,
+        })
+    }
+    #[cfg(unix)]
     pub fn publish(paths: &ChannelPaths, _lock: &DaemonLock) -> io::Result<Self> {
         let dir = paths.ensure_runtime_dir()?.to_owned();
         let path = paths.socket_path(SOCKET).map_err(io::Error::other)?;
@@ -44,7 +57,7 @@ impl SocketGuard {
         let tmp = paths
             .socket_path(&temporary_socket(std::process::id()))
             .map_err(io::Error::other)?;
-        let listener = UnixListener::bind(&tmp)?;
+        let listener = IpcListener::bind(&tmp)?;
         let meta = fs::symlink_metadata(&tmp)?;
         let id = (meta.dev(), meta.ino());
         if let Err(e) = fs::rename(&tmp, &path) {
@@ -59,6 +72,7 @@ impl SocketGuard {
     }
 }
 
+#[cfg(unix)]
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         if fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.id) {
@@ -67,7 +81,7 @@ impl Drop for SocketGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use chasm_core::channel::Channel;
 
@@ -119,10 +133,10 @@ mod tests {
         // As after kill -9: the file stays, nothing listens.
         paths.ensure_runtime_dir().unwrap();
         let path = paths.socket_path(SOCKET).unwrap();
-        drop(UnixListener::bind(&path).unwrap());
-        assert!(std::os::unix::net::UnixStream::connect(&path).is_err());
+        drop(IpcListener::bind(&path).unwrap());
+        assert!(chasm_core::ipc::IpcStream::connect(&path).is_err());
         let guard = SocketGuard::publish(&paths, &lock).unwrap();
-        assert!(std::os::unix::net::UnixStream::connect(guard.path()).is_ok());
+        assert!(chasm_core::ipc::IpcStream::connect(guard.path()).is_ok());
         drop(guard);
     }
 }

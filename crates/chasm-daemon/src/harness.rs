@@ -715,7 +715,7 @@ pub(crate) fn find_bin(
             let path = env.get("PATH").map_or("", String::as_str);
             std::env::split_paths(path)
                 .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join(name))
+                .map(|dir| dir.join(chasm_core::os::binary(name)))
                 .find(|bin| is_executable(bin))
                 .ok_or_else(|| format!("no {name} on PATH {path:?}"))?
         }

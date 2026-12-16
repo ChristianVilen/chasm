@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! `chasm config` reads the file named by `CHASM_CONFIG` for its channel.
 
 use std::fs;

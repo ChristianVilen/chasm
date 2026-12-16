@@ -52,11 +52,11 @@ mod state;
 pub use read::{ReadError, Snapshot, read, read_with, rows_to_text};
 pub use state::input_bytes;
 
+use chasm_core::ipc::IpcStream;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, BufReader};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -110,7 +110,7 @@ impl Target {
 
 /// Opens a connection to a target's shim.
 pub trait ShimConnector: Send + 'static {
-    fn connect(&mut self, target: &Target) -> io::Result<UnixStream>;
+    fn connect(&mut self, target: &Target) -> io::Result<IpcStream>;
 
     /// How the target's child exited, `(status, signal)`, if its shim
     /// recorded that: the shim may be gone before a viewer hears it.
@@ -125,8 +125,8 @@ pub trait ShimConnector: Send + 'static {
     }
 }
 
-impl<F: FnMut(&Target) -> io::Result<UnixStream> + Send + 'static> ShimConnector for F {
-    fn connect(&mut self, target: &Target) -> io::Result<UnixStream> {
+impl<F: FnMut(&Target) -> io::Result<IpcStream> + Send + 'static> ShimConnector for F {
+    fn connect(&mut self, target: &Target) -> io::Result<IpcStream> {
         self(target)
     }
 }
@@ -136,13 +136,13 @@ impl<F: FnMut(&Target) -> io::Result<UnixStream> + Send + 'static> ShimConnector
 pub struct ShimSocket(pub ChannelPaths);
 
 impl ShimConnector for ShimSocket {
-    fn connect(&mut self, target: &Target) -> io::Result<UnixStream> {
+    fn connect(&mut self, target: &Target) -> io::Result<IpcStream> {
         let paths = self.0.connection_paths()?;
         paths.ensure_shim_socket_dir()?;
         let path = paths
             .shim_socket_path(&target.session_id, &target.run_id)
             .map_err(io::Error::other)?;
-        UnixStream::connect(path)
+        IpcStream::connect(path)
     }
 
     fn exited(&self, target: &Target) -> Option<(Option<i32>, Option<i32>)> {
@@ -345,7 +345,7 @@ struct Shared {
     wake: Box<dyn Fn() + Send + Sync>,
     /// The current socket, shut down to stop the reader when the viewer
     /// closes.
-    socket: Mutex<Option<UnixStream>>,
+    socket: Mutex<Option<IpcStream>>,
 }
 
 impl Viewer {
@@ -551,7 +551,7 @@ enum Served {
 /// shut down and unregistered when the connection ends.
 struct Registered<'a> {
     shared: &'a Shared,
-    stream: UnixStream,
+    stream: IpcStream,
 }
 
 impl Drop for Registered<'_> {
@@ -649,7 +649,7 @@ impl Shared {
     }
 
     /// Runs one connection: the handshake, then reading until it ends.
-    fn serve(&self, target: &Target, stream: UnixStream) -> Served {
+    fn serve(&self, target: &Target, stream: IpcStream) -> Served {
         let dropped = |synced, error: String| Served::Dropped { synced, error };
         let setup = (|| {
             stream.set_read_timeout(Some(IO_TIMEOUT))?;
@@ -739,7 +739,7 @@ impl Shared {
     }
 
     /// Writes connection `conn`'s requests until it ends.
-    fn write(&self, conn: u64, mut stream: UnixStream, features: Features) {
+    fn write(&self, conn: u64, mut stream: IpcStream, features: Features) {
         loop {
             let request = {
                 let mut st = self.lock();

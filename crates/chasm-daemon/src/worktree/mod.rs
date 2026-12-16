@@ -117,6 +117,7 @@ const PUBLISH_INTERVAL: Duration = Duration::from_millis(250);
 const LOG_LINES: usize = 200;
 const LOG_BYTES: usize = 32 * 1024;
 /// How long a hook left by a previous chasmd has to stop after `TERM`.
+#[cfg(unix)]
 const ORPHAN_GRACE: Duration = Duration::from_secs(3);
 /// Runs in place of `claude` to name a branch, with `claude`'s arguments.
 /// Without it, the `claude` agents run as names branches.

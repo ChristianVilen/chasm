@@ -1657,10 +1657,11 @@ mod tests {
 
     /// A reply far over the frame cap is published as a preview that
     /// carries its length, and the snapshot encodes into one frame.
+    #[cfg(unix)]
     #[test]
     fn an_oversized_reply_is_published_as_a_preview() {
+        use chasm_core::ipc::IpcStream;
         use std::io::BufReader;
-        use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
         use chasm_protocol::queue::Limits;
@@ -1680,7 +1681,7 @@ mod tests {
             newer: vec![(ItemSeq(0), &big)],
             observed: None,
         };
-        let (stream, peer) = UnixStream::pair().unwrap();
+        let (stream, peer) = IpcStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut peer = BufReader::new(peer);
         let conn = Arc::new(Conn::new(stream, Limits::default()));
@@ -1732,10 +1733,11 @@ mod tests {
 
     /// Streaming text is appended until it outgrows its preview; the row
     /// is then sent again, cut, and later appends aren't sent.
+    #[cfg(unix)]
     #[test]
     fn a_reply_streaming_past_its_preview_is_sent_cut_once() {
+        use chasm_core::ipc::IpcStream;
         use std::io::BufReader;
-        use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
         use chasm_model::ItemStatus;
@@ -1755,7 +1757,7 @@ mod tests {
             newer: vec![(ItemSeq(0), &start)],
             observed: None,
         };
-        let (stream, peer) = UnixStream::pair().unwrap();
+        let (stream, peer) = IpcStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut peer = BufReader::new(peer);
         let conn = Arc::new(Conn::new(stream, Limits::default()));
@@ -1792,7 +1794,7 @@ mod tests {
             };
             publish.changes(&[append], &items);
         };
-        let ops = |peer: &mut BufReader<UnixStream>| match wire::read::<ServerMsg>(peer).unwrap() {
+        let ops = |peer: &mut BufReader<IpcStream>| match wire::read::<ServerMsg>(peer).unwrap() {
             Some(ServerMsg::Delta { ops, .. }) => ops,
             other => panic!("{other:?}"),
         };
@@ -1953,10 +1955,11 @@ mod tests {
 
     /// A live subscription opened in the same actor turn as a state change
     /// doesn't keep the change from subscriptions already open.
+    #[cfg(unix)]
     #[test]
     fn a_new_live_subscription_does_not_swallow_a_change() {
+        use chasm_core::ipc::IpcStream;
         use std::io::BufReader;
-        use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
         use chasm_model::{RunSeq, RunState};
@@ -1975,14 +1978,14 @@ mod tests {
             newer: Vec::new(),
             observed: None,
         };
-        let conn = |stream: UnixStream| {
+        let conn = |stream: IpcStream| {
             let conn = Arc::new(Conn::new(stream, Limits::default()));
             let writer = conn.clone();
             std::thread::spawn(move || writer.run_writer());
             conn
         };
-        let (a, a_peer) = UnixStream::pair().unwrap();
-        let (b, _b_peer) = UnixStream::pair().unwrap();
+        let (a, a_peer) = IpcStream::pair().unwrap();
+        let (b, _b_peer) = IpcStream::pair().unwrap();
         a_peer
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -2021,10 +2024,11 @@ mod tests {
 
     /// A subscription dropped while its subscribe waited for the actor
     /// gets nothing more.
+    #[cfg(unix)]
     #[test]
     fn an_unsubscribe_behind_its_subscribe_drops_it_from_the_connection() {
+        use chasm_core::ipc::IpcStream;
         use std::io::BufReader;
-        use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
         use chasm_protocol::queue::Limits;
@@ -2042,7 +2046,7 @@ mod tests {
             newer: Vec::new(),
             observed: None,
         };
-        let (stream, peer) = UnixStream::pair().unwrap();
+        let (stream, peer) = IpcStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut peer = BufReader::new(peer);
         let conn = Arc::new(Conn::new(stream, Limits::default()));
@@ -2094,9 +2098,10 @@ mod tests {
 
     /// A failed read of the durable state keeps the last one, and the
     /// next use reads it again; with none read yet, nothing is published.
+    #[cfg(unix)]
     #[test]
     fn a_failed_control_read_publishes_nothing_empty() {
-        use std::os::unix::net::UnixStream;
+        use chasm_core::ipc::IpcStream;
 
         use chasm_protocol::queue::Limits;
 
@@ -2117,7 +2122,7 @@ mod tests {
         // Never read: no facts, and a live subscription is refused.
         let broken = Connection::open_in_memory().unwrap();
         assert!(publish.facts(&live, 0, &broken, Instant::now()).is_none());
-        let (stream, _peer) = UnixStream::pair().unwrap();
+        let (stream, _peer) = IpcStream::pair().unwrap();
         let conn = Arc::new(Conn::new(stream, Limits::default()));
         let topic = Topic::Live { session };
         publish.subscribe(conn.clone(), SubId(0), topic, &items, &live, &broken);
@@ -2153,7 +2158,7 @@ mod tests {
 
         // A read that changes only what the live snapshot alone carries
         // still reaches its subscribers.
-        let (stream, _peer) = UnixStream::pair().unwrap();
+        let (stream, _peer) = IpcStream::pair().unwrap();
         let conn = Arc::new(Conn::new(stream, Limits::default()));
         let topic = Topic::Live { session };
         publish.subscribe(conn, SubId(1), topic, &items, &live, &db);

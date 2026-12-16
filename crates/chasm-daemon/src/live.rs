@@ -18,10 +18,10 @@
 //! order. Once accepted, a write is logged and queued for the child in
 //! order, and the next row goes out.
 
+use chasm_core::ipc::IpcStream;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
@@ -49,13 +49,13 @@ pub(crate) struct Link {
     /// What the shim's `HelloAck` agreed to.
     pub(crate) features: Features,
     /// Reads and shutdown must still work while a write is blocked.
-    stream: UnixStream,
+    stream: IpcStream,
     write_lock: Mutex<()>,
     pub mcp: crate::mcp::Controls,
 }
 
 impl Link {
-    pub fn new(kind: ShimKind, features: Features, stream: UnixStream) -> Self {
+    pub fn new(kind: ShimKind, features: Features, stream: IpcStream) -> Self {
         Self {
             kind,
             features,
@@ -65,7 +65,7 @@ impl Link {
         }
     }
 
-    pub fn reader(&self) -> io::BufReader<&UnixStream> {
+    pub fn reader(&self) -> io::BufReader<&IpcStream> {
         io::BufReader::new(&self.stream)
     }
 
@@ -708,7 +708,7 @@ pub(crate) fn signal_foreground(shared: &Shared, key: &RunKey, sig: i32, pgid: i
     link.writer().send(&Request::SignalForeground { sig, pgid })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};

@@ -9,6 +9,7 @@
 
 use std::process::ExitCode;
 use std::sync::mpsc;
+#[cfg(unix)]
 use std::thread;
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
     chasm_core::startup("chasmd", chasm_build::BUILD_ID);
     // A desktop session's or launchd's PATH often lacks what the user's
     // shell adds.
+    #[cfg(unix)]
     if chasm_daemon::shell_env::wanted() {
         // SAFETY: no other thread has started yet.
         unsafe { chasm_daemon::shell_env::adopt() };
@@ -33,6 +35,7 @@ fn main() -> ExitCode {
     // Block the stop signals in every thread, so the waiter below is the
     // only one to receive them and shutdown runs `Daemon`'s cleanup.
     // SAFETY: `set` is initialized by sigemptyset before use.
+    #[cfg(unix)]
     let set = unsafe {
         let mut set = std::mem::zeroed::<libc::sigset_t>();
         libc::sigemptyset(&mut set);
@@ -77,6 +80,7 @@ fn main() -> ExitCode {
         daemon.epoch()
     );
     let (stop_tx, stop_rx) = mpsc::channel();
+    #[cfg(unix)]
     thread::spawn({
         let stop_tx = stop_tx.clone();
         move || {

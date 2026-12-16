@@ -8,7 +8,9 @@ use chasm_protocol::layout::{
     Axis, Beside, Binding, Direction, LayoutAction, LayoutTarget, PaneEdit, PlaceResource,
     Placement, Ratio, Side, WorktreeLayout,
 };
-use chasm_protocol::pane::{Row, Snapshot, Token};
+#[cfg(unix)]
+use chasm_protocol::pane::Token;
+use chasm_protocol::pane::{Row, Snapshot};
 use chasm_protocol::{ActResult, Action, Created, TerminalLifecycle as Life};
 use clap::{Args, Subcommand};
 use serde_json::json;
@@ -433,6 +435,11 @@ pub fn run(paths: &ChannelPaths, args: Pane) -> Result<ExitCode> {
     submit(paths, action, false)
 }
 
+#[cfg(windows)]
+fn replace(_: &ChannelPaths, _: Option<Harness>, _: bool) -> Result<ExitCode> {
+    anyhow::bail!("pane replace is unsupported on Windows")
+}
+#[cfg(unix)]
 fn replace(paths: &ChannelPaths, harness: Option<Harness>, json: bool) -> Result<ExitCode> {
     use std::os::fd::AsRawFd;
     // Scripts can redirect stdin while retaining their controlling terminal.

@@ -12,6 +12,7 @@ license.workspace = true
 chasm-agy = { path = "../chasm-agy" }
 chasm-claude = { path = "../chasm-claude" }
 chasm-config = { path = "../chasm-config" }
+chasm-core = { path = "../chasm-core" }
 chasm-model = { path = "../chasm-model" }
 chasm-pi = { path = "../chasm-pi" }
 rusqlite = { workspace = true, features = ["bundled", "fallible_uint"] }

@@ -18,11 +18,16 @@ use crate::profile::Profile;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read as _, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+#[cfg(unix)]
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -46,10 +51,12 @@ const RECHECK: Duration = Duration::from_secs(2);
 /// How long a probe has to answer.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a probe that answered has to exit before it is killed.
+#[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(2);
 /// Probes run at once.
 const WORKERS: usize = 2;
 /// The most of a probe's stderr kept, to say why it failed.
+#[cfg(unix)]
 const STDERR_KEPT: usize = 2048;
 /// Set to `1` in a probe's environment: the agent was started only to
 /// list its commands.
@@ -103,6 +110,7 @@ pub(crate) struct Started {
 }
 
 /// What a probe makes of a line.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) enum Read {
     /// Nothing yet.
     More,
@@ -507,12 +515,26 @@ fn list(
 }
 
 /// The longest line read of a probe's output.
+#[cfg(unix)]
 const MAX_LINE: u64 = 8 << 20;
 
 /// Runs `argv` in `cwd` with only `env`, writes `input` to it and gives
 /// each JSON line it prints to `read` until `read` is done or `timeout`
 /// passes. An agent that answered is then left [`GRACE`] to exit on the
 /// end of its input; its process group is killed in any case.
+#[cfg(windows)]
+#[allow(unused_variables)]
+pub(crate) fn run(
+    argv: &[String],
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    input: &[u8],
+    read: Box<dyn FnMut(&Value) -> Read + Send>,
+    timeout: Duration,
+) -> Result<Listing, String> {
+    Err("command probes are unsupported on Windows".into())
+}
+#[cfg(unix)]
 pub(crate) fn run(
     argv: &[String],
     env: &BTreeMap<String, String>,
@@ -648,6 +670,7 @@ pub(crate) fn run(
 }
 
 /// Whether child `pid` has exited, leaving it to be reaped.
+#[cfg(unix)]
 fn exited(pid: libc::pid_t) -> bool {
     // SAFETY: waitid writes only `info`; WNOWAIT leaves the child to wait.
     unsafe {
@@ -696,7 +719,7 @@ fn stamp(paths: &[PathBuf]) -> u64 {
     hash.finish()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

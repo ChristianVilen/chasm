@@ -1186,6 +1186,7 @@ dependencies = [
  "chasm-agy",
  "chasm-claude",
  "chasm-config",
+ "chasm-core",
  "chasm-model",
  "chasm-pi",
  "rusqlite",

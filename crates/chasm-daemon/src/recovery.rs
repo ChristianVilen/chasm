@@ -24,10 +24,10 @@
 //! shim lives on, chasmd attaches again; if another controller fences it,
 //! chasmd leaves the run blocked.
 
+use chasm_core::ipc::IpcStream;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -376,7 +376,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         .shim_socket_path(session, run)
         .map_err(|e| Fatal(e.to_string()))?;
     let mut stream =
-        UnixStream::connect(&socket).map_err(|e| Retry(format!("cannot connect: {e}")))?;
+        IpcStream::connect(&socket).map_err(|e| Retry(format!("cannot connect: {e}")))?;
     let io_err = |e: io::Error| Retry(e.to_string());
     stream
         .set_read_timeout(Some(HELLO_TIMEOUT))
@@ -798,7 +798,7 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
                 match (child, &exit) {
                     (None, _) => {
                         abandon(dir)?;
-                        signaled = signal_unrecorded(dir, libc::SIGTERM);
+                        signaled = signal_unrecorded(dir, chasm_core::os::Signal::Terminate.raw());
                         End::SpawnFailed
                     }
                     (Some(child), None) => {

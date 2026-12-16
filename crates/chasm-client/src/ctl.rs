@@ -2,9 +2,9 @@
 //! re-exported here, sent one at a time on a [`ClientKind::Ctl`]
 //! connection, each waiting for its answer.
 
+use chasm_core::ipc::IpcStream;
 use std::io::{self, BufReader};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use chasm_core::channel::ChannelPaths;
@@ -54,8 +54,8 @@ pub fn request(paths: &ChannelPaths, request: &Request) -> io::Result<Response> 
 /// A connection to the channel's chasmd for requests sent one after
 /// another, such as the pages of a listing. Its errors are [`request`]'s.
 pub struct Session {
-    writer: UnixStream,
-    reader: BufReader<UnixStream>,
+    writer: IpcStream,
+    reader: BufReader<IpcStream>,
     last: FetchId,
     frame: Vec<u8>,
 }
@@ -68,7 +68,7 @@ impl Session {
             .connection_paths()?
             .socket_path(SOCKET)
             .map_err(io::Error::other)?;
-        let stream = UnixStream::connect(path)?;
+        let stream = IpcStream::connect(path)?;
         // macOS refuses socket options once the peer has closed the connection.
         let closed = |e: io::Error| match e.kind() {
             io::ErrorKind::InvalidInput => io::Error::new(io::ErrorKind::ConnectionReset, e),
@@ -141,7 +141,7 @@ impl Session {
     ) -> io::Result<chasm_protocol::secret::Reply> {
         use chasm_protocol::{FetchBody, secret::Reply};
         // A notification or a partial frame must not restart the wait.
-        struct Wait<'a>(&'a mut BufReader<UnixStream>, std::time::Instant);
+        struct Wait<'a>(&'a mut BufReader<IpcStream>, std::time::Instant);
         impl io::Read for Wait<'_> {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
                 let left = self.1.saturating_duration_since(std::time::Instant::now());
@@ -212,12 +212,12 @@ impl Session {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]
     fn unrelated_messages_do_not_extend_the_secret_wait() {
-        let (client, mut peer) = UnixStream::pair().unwrap();
+        let (client, mut peer) = IpcStream::pair().unwrap();
         let mut session = Session {
             writer: client.try_clone().unwrap(),
             reader: BufReader::new(client),

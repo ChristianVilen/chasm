@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! chasm's worktree lifecycle against workmux's, differentially.
 //!
 //! Each case builds two identical throwaway repositories. One gets

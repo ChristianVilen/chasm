@@ -320,13 +320,17 @@ pub(crate) fn expand_codex_prompt(home: &Path, text: &str) -> Option<String> {
 /// The text of regular file `path`, if it is no longer than [`MAX_FILE`].
 fn read(path: &Path) -> Option<String> {
     use std::io::Read as _;
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     // Not blocking on a FIFO, and checked as opened.
+    #[cfg(unix)]
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .ok()?;
+    #[cfg(windows)]
+    let file = fs::File::open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }

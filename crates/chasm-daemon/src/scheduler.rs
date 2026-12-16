@@ -168,7 +168,7 @@ impl Busy {
         self.map().is_empty()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn contains(&self, session: &str) -> bool {
         self.map().contains_key(session)
     }
@@ -2011,7 +2011,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::collections::HashMap;
 

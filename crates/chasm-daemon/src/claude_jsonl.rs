@@ -607,16 +607,14 @@ pub fn restore(copy: &Recorded) -> io::Result<Restore> {
 /// directory, which is made if missing; with the length and SHA-256 of
 /// the bytes copied. The file goes when dropped unless persisted.
 fn stage(mut src: File, to: &Path) -> io::Result<(tempfile::NamedTempFile, u64, Vec<u8>)> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     let dir = to.parent().ok_or_else(|| io::Error::other("no parent"))?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    let mut tmp = tempfile::Builder::new()
-        .suffix(".tmp")
-        .permissions(fs::Permissions::from_mode(0o600))
-        .tempfile_in(dir)?;
+    chasm_core::os::private_dir().recursive(true).create(dir)?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o600));
+    let mut tmp = builder.suffix(".tmp").tempfile_in(dir)?;
     let mut hash = Sha256::new();
     let mut len = 0;
     let mut buf = vec![0; 64 * 1024];
@@ -939,6 +937,7 @@ mod tests {
         assert_eq!(len, 8);
         assert_eq!(digest(&to).unwrap(), Some((len, sha)));
         assert_eq!(digest(&tmp.path().join("none")).unwrap(), None);
+        #[cfg(unix)]
         assert_eq!(mode(&to), 0o600);
         // Over a file there, the copy replaces it.
         fs::write(&found, b"{}\n").unwrap();
@@ -947,6 +946,7 @@ mod tests {
         assert_eq!(names(&to), ["sid.jsonl"]);
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -981,6 +981,7 @@ mod tests {
 
         assert_eq!(restore(&copy).unwrap(), Restore::Restored);
         assert_eq!(fs::read(live).unwrap(), b"{\"a\":1}\n");
+        #[cfg(unix)]
         assert_eq!(mode(live), 0o600);
 
         // Claude wrote it again: it stays as Claude left it.

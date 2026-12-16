@@ -1,8 +1,10 @@
 //! The session actor orders requests and write completions with provider
 //! events. The channel registry also serializes interrupt and shutdown with
 //! the final enqueue to the originating connection.
+#[cfg_attr(windows, path = "store_windows.rs")]
 mod store;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 use crate::publish::out::Conn;

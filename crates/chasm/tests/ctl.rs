@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use std::process::{Command, Output};
 
 fn ctl_channel(channel: Option<&str>) -> Output {

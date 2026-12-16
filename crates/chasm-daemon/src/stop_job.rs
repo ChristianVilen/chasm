@@ -139,8 +139,14 @@ fn interrupt(
     key: Option<crate::sink::RunKey>,
     t: &Target,
 ) -> Result<(), Rejection> {
-    let sent =
-        key.is_some_and(|key| crate::live::signal_foreground(shared, &key, libc::SIGINT, t.pgid));
+    let sent = key.is_some_and(|key| {
+        crate::live::signal_foreground(
+            shared,
+            &key,
+            chasm_core::os::Signal::Interrupt.raw(),
+            t.pgid,
+        )
+    });
     let left = match sent {
         true => survivors(t, INTERRUPT_GRACE),
         false => t.members.clone(),
@@ -172,7 +178,7 @@ fn terminate(shared: &Shared, t: &Target, members: &[(i32, u64)]) -> Result<(), 
         .map(|&(pid, start_us)| procs::Stop {
             pid,
             start_us,
-            ask: libc::SIGTERM,
+            ask: chasm_core::os::Signal::Terminate.raw(),
         })
         .collect();
     let stray = t.owner == (JobOwner::Stray {});

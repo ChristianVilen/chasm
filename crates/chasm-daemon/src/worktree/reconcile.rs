@@ -217,6 +217,12 @@ pub(super) fn hook_token(attempt: ActionId) -> String {
 /// `group`'s pid still names the process that started at its time, and
 /// every process carrying `token`, which finds descendants of hooks that
 /// have exited, but not those whose environment macOS withholds.
+#[cfg(windows)]
+#[allow(unused_variables)]
+pub(super) fn stop_orphans(group: Option<(i32, u64)>, token: Option<&str>, started_ms: i64) {
+    eprintln!("orphan process cleanup is unsupported on Windows");
+}
+#[cfg(unix)]
 pub(super) fn stop_orphans(group: Option<(i32, u64)>, token: Option<&str>, started_ms: i64) {
     let mut group = group
         .filter(|&(pid, start_us)| chasm_worktree::procs::start_us(pid) == Some(start_us))

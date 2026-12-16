@@ -8,9 +8,8 @@
 //! - `downloads/`: verified archives and changelogs, named by their
 //!   SHA-256; a partial download ends in `.part`.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write as _;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -107,9 +106,8 @@ impl StateDir {
 
     pub(crate) fn ensure(&self) -> Result<()> {
         for dir in [self.dir.clone(), self.downloads()] {
-            fs::DirBuilder::new()
+            chasm_core::os::private_dir()
                 .recursive(true)
-                .mode(0o700)
                 .create(&dir)
                 .map_err(Error::at("create", &dir))?;
         }
@@ -157,12 +155,11 @@ impl StateDir {
 }
 
 fn open_lock(path: &Path) -> Result<File> {
-    OpenOptions::new()
+    chasm_core::os::private_file()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
         .open(path)
         .map_err(Error::at("open", path))
 }
@@ -192,6 +189,7 @@ mod tests {
         assert!(state.check_due(1000 + 360 * MIN));
     }
 
+    #[cfg(unix)]
     #[test]
     fn state_survives_a_round_trip_and_bad_files_read_as_default() {
         let data = tempfile::tempdir().unwrap();
