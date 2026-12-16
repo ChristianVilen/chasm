@@ -450,6 +450,7 @@ mod tests {
             attachments,
             action: None,
             source: None,
+            steers: None,
         };
         serve_timeline(cx, 1, vec![note]);
         for n in 2..=3 {

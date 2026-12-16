@@ -389,6 +389,7 @@ mod tests {
                     attachments: Vec::new(),
                     action: Some(action),
                     source: None,
+                    steers: None,
                 };
                 let answer = vec!["A line of the reply."; lines].join("\n\n");
                 [prompt, reply(2 * n, &answer, ItemStatus::Complete)]

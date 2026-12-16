@@ -288,6 +288,7 @@ fn prompt() -> TimelineRow {
                 action: None,
                 attachments: Vec::new(),
                 source: None,
+                steers: None,
             },
         ),
     )

@@ -608,6 +608,7 @@ mod tests {
                 action: Some(action(n)),
                 attachments: Vec::new(),
                 source,
+                steers: None,
             },
         }
     }

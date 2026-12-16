@@ -446,6 +446,24 @@ fn pending_steers_clear_independently_on_pickup_refusal_and_turn_end() {
 }
 
 #[test]
+fn steering_prompts_link_to_the_turn_they_replaced_across_replay() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    for n in 2..=3 {
+        f.ev(turn_started(1, n, TurnCause::Steer { action: None }));
+        f.state = serde_json::from_str(&serde_json::to_string(&f.state).unwrap()).unwrap();
+        let id = ItemId::user(&n.to_string());
+        f.ev(completed(&id, main(), None, user("continue")));
+        assert_eq!(f.view.get(&id).turn, Some(turn(1, n)));
+        assert!(matches!(
+            f.view.get(&id).body,
+            ItemBody::UserMessage { steers: Some(previous), .. } if previous == turn(1, n - 1)
+        ));
+    }
+}
+
+#[test]
 fn steer_supersedes_the_running_turn() {
     let mut f = Fold::new();
     f.ev(run_started(1));
@@ -2146,6 +2164,7 @@ fn user(text: &str) -> ItemBody {
         text: text.into(),
         action: None,
         source: None,
+        steers: None,
     }
 }
 

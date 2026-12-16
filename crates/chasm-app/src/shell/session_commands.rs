@@ -343,6 +343,7 @@ mod tests {
                     action: Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()),
                     attachments: Vec::new(),
                     source: None,
+                    steers: None,
                 },
             ),
             row(

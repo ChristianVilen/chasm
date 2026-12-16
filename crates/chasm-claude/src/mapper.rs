@@ -775,6 +775,7 @@ impl Mapper {
             text,
             action: None,
             source: None,
+            steers: None,
         };
         let item = self.item(id, ScopeId::Main {}, None, body, ItemStatus::Complete, at);
         out.push(CanonicalEvent::ItemCompleted { item });

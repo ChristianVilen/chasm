@@ -105,6 +105,7 @@ impl CodexMapper {
                 action: None,
                 attachments: Vec::new(),
                 source: None,
+                steers: None,
             },
             _ => {
                 if let Some(call) = tools::call(item) {

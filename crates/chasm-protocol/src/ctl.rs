@@ -285,6 +285,7 @@ pub fn item_text(seq: u64, item: &Item) -> String {
             action,
             attachments,
             source,
+            ..
         } => {
             let who = match source {
                 Some(PromptSource::Agent { session, .. }) => format!("from {session}"),

@@ -349,6 +349,7 @@ impl<D: Dialect> AcpMapper<D> {
                     text: wire::prompt_text(params),
                     action,
                     source: None,
+                    steers: None,
                 },
             },
         });

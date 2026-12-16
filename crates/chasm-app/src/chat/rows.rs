@@ -343,6 +343,7 @@ impl ChatView {
                 attachments,
                 source,
                 action,
+                ..
             } => self.render_user_message(
                 key,
                 item,

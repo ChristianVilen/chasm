@@ -360,6 +360,7 @@ pub(in crate::publish) mod tests {
             text: text.into(),
             action: None,
             source: None,
+            steers: None,
         };
         item(
             ItemId::user(&format!("u{n}")),

@@ -5124,6 +5124,7 @@ pub(crate) mod tests {
             attachments: Vec::new(),
             action: Some(action),
             source: None,
+            steers: None,
         };
         let mut answer = reply(3, "", ItemStatus::Complete);
         answer.item.body = ItemBody::AssistantText {
@@ -5185,6 +5186,7 @@ pub(crate) mod tests {
             attachments: Vec::new(),
             action: None,
             source: None,
+            steers: None,
         };
         let mut answer = reply(2, "", ItemStatus::Complete);
         answer.item.body = ItemBody::AssistantText {
@@ -5244,6 +5246,7 @@ pub(crate) mod tests {
             attachments: vec![],
             action: Some(action),
             source: None,
+            steers: None,
         };
         serve_timeline(cx, 1, vec![row]);
         let layout = |cx: &mut VisualTestContext, ms| {
@@ -5475,6 +5478,7 @@ pub(crate) mod tests {
                     attachments: Vec::new(),
                     action: Some(id),
                     source: None,
+                    steers: None,
                 },
             },
             text_total: None,

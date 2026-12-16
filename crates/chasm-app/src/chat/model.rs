@@ -430,23 +430,36 @@ impl ChatModel {
         // run never changes the run's key or members.
         let seams = self.seams(scope, view.low()).clone();
         let mut run: Vec<&TimelineRow> = Vec::new();
-        // The main transcript's turn so far and the edits it made; a turn
-        // that may have begun on a page not loaded yet lists no files.
+        // A steer starts a new prompt and fold, but its files belong to
+        // the work already in progress. A refused steer can also return
+        // to an earlier turn. Place the card after the group's last row.
         let main = *scope == ScopeId::Main {};
+        let mut roots = HashMap::new();
+        let mut last = HashMap::new();
+        if main {
+            for (at, row) in view.rows.values().enumerate() {
+                if let Some(id) = row.item.turn {
+                    if let ItemBody::UserMessage {
+                        steers: Some(previous),
+                        ..
+                    } = row.item.body
+                    {
+                        roots.insert(id, *roots.get(&previous).unwrap_or(&previous));
+                    }
+                    last.insert(*roots.get(&id).unwrap_or(&id), at);
+                }
+            }
+        }
+        let root = |id| *roots.get(&id).unwrap_or(&id);
+        let running = self.running.map(root);
+        // A turn that may have begun on an unloaded page lists no files.
         let cut = view
             .older
             .as_ref()
-            .and_then(|_| view.rows.values().next()?.item.turn);
-        let mut turn: (Option<TurnId>, Vec<&TimelineRow>) = (None, Vec::new());
-        // A turn a refused steer interrupted comes back after the steer's:
-        // its edits make one files row, after its last rows.
-        let last: HashMap<Option<TurnId>, usize> = view
-            .rows
-            .values()
-            .enumerate()
-            .map(|(at, item)| (item.item.turn, at))
-            .collect();
-        let mut resting: HashMap<TurnId, Vec<&TimelineRow>> = HashMap::new();
+            .and_then(|_| view.rows.values().next()?.item.turn)
+            .map(root);
+        let mut turn = None;
+        let mut edits: HashMap<TurnId, Vec<&TimelineRow>> = HashMap::new();
         if main {
             self.ended = ended(view, self.running);
         }
@@ -463,19 +476,22 @@ impl ChatModel {
                 self.streaming_calls
                     .insert(item.item.id.clone(), scope.clone());
             }
-            if main && item.item.turn != turn.0 {
+            if main && item.item.turn != turn {
                 self.flush_run(scope, depth, &mut run, false, out);
-                match turn.0 {
-                    Some(t) if last[&turn.0] > at => {
-                        resting.insert(t, std::mem::take(&mut turn.1));
-                    }
-                    _ => self.files(&turn, cut, out),
+                if let Some(id) = turn.map(root)
+                    && last[&id] < at
+                    && let Some(rows) = edits.remove(&id)
+                {
+                    self.files(id, &rows, out);
                 }
-                let back = item.item.turn.and_then(|t| resting.remove(&t));
-                turn = (item.item.turn, back.unwrap_or_default());
+                turn = item.item.turn;
             }
-            if main && (is_edit(item) || matches!(item.item.body, ItemBody::TurnDiff { .. })) {
-                turn.1.push(item);
+            if let Some(id) = turn.map(root)
+                && Some(id) != running
+                && Some(id) != cut
+                && (is_edit(item) || matches!(item.item.body, ItemBody::TurnDiff { .. }))
+            {
+                edits.entry(id).or_default().push(item);
             }
             // An item with nothing to show, such as a thought with only a
             // signature, takes no row, and the tool calls around it share
@@ -607,8 +623,10 @@ impl ChatModel {
                 .last()
                 .is_some_and(|r| !main || r.item.turn == self.running);
         self.flush_run(scope, depth, &mut run, live, out);
-        if main {
-            self.files(&turn, cut, out);
+        if let Some(id) = turn.map(root)
+            && let Some(rows) = edits.get(&id)
+        {
+            self.files(id, rows, out);
         }
     }
 
@@ -629,14 +647,8 @@ impl ChatModel {
     }
 
     /// The files row of `turn`, once it is over, if it edited any file.
-    fn files(
-        &self,
-        (turn, edits): &(Option<TurnId>, Vec<&TimelineRow>),
-        cut: Option<TurnId>,
-        out: &mut Vec<(Row, Kind)>,
-    ) {
-        let Some(turn) = *turn else { return };
-        if !edits.iter().any(|e| is_edit(e)) || Some(turn) == self.running || Some(turn) == cut {
+    fn files(&self, turn: TurnId, edits: &[&TimelineRow], out: &mut Vec<(Row, Kind)>) {
+        if !edits.iter().any(|e| is_edit(e)) {
             return;
         }
         let mut h = DefaultHasher::new();
@@ -1822,6 +1834,7 @@ mod tests {
                     attachments: Vec::new(),
                     action: None,
                     source: None,
+                    steers: None,
                 },
             )
         };
@@ -2346,6 +2359,7 @@ mod tests {
                 attachments: Vec::new(),
                 action: None,
                 source: None,
+                steers: None,
             },
         )
     }
@@ -2647,6 +2661,59 @@ mod tests {
     }
 
     #[test]
+    fn steers_share_one_files_card_only_after_the_work_ends() {
+        let steer = |n, pos| {
+            let mut row = in_turn(n, prompt(pos));
+            let ItemBody::UserMessage { steers, .. } = &mut row.item.body else {
+                unreachable!()
+            };
+            *steers = Some(turn(n - 1));
+            row
+        };
+        let ok = Some(ToolOutcome::Success);
+        let before = in_turn(1, edit(2, "a", ok));
+        let after = in_turn(2, edit(4, "b", ok));
+        let mut feed = Feed::new(vec![in_turn(1, prompt(1)), before.clone()], 2, None);
+        let mut model = ChatModel::default();
+        let cards = |rows: Vec<Row>| {
+            rows.into_iter()
+                .filter(|r| matches!(r.key, RowKey::Files(_)))
+                .collect::<Vec<_>>()
+        };
+        model.set_running(Some(turn(1)));
+        assert!(cards(feed.project(&mut model)).is_empty());
+        feed.delta(vec![upsert(steer(2, 3)), upsert(after.clone())]);
+        model.set_running(Some(turn(2)));
+        assert!(cards(feed.project(&mut model)).is_empty());
+        feed.delta(vec![upsert(steer(3, 5)), upsert(in_turn(3, text(6)))]);
+        model.set_running(Some(turn(3)));
+        assert!(cards(feed.project(&mut model)).is_empty());
+
+        model.set_running(None);
+        let partial = Feed::new(
+            vec![after.clone(), steer(3, 5), in_turn(3, text(6))],
+            6,
+            Some(4),
+        );
+        assert!(cards(partial.project(&mut ChatModel::default())).is_empty());
+        let rows = feed.project(&mut model);
+        assert_eq!(rows.last().unwrap().key, RowKey::Files(turn(1)));
+        let files = cards(rows);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].members, [before.item.id, after.item.id]);
+
+        // A fresh view has only the timeline to reconstruct the groups.
+        feed.delta(vec![
+            upsert(in_turn(4, prompt(7))),
+            upsert(in_turn(4, edit(8, "c", ok))),
+        ]);
+        let restored = cards(feed.project(&mut ChatModel::default()));
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].members, files[0].members);
+        assert_eq!(restored[1].key, RowKey::Files(turn(4)));
+    }
+
+    #[test]
     fn a_turn_a_refused_steer_split_lists_its_files_once() {
         let ok = Some(ToolOutcome::Success);
         let rows = vec![
@@ -2803,6 +2870,7 @@ mod tests {
                 attachments: Vec::new(),
                 action: Some(action),
                 source: None,
+                steers: None,
             },
         );
         echo.item.id = id.clone();

@@ -888,6 +888,7 @@ mod tests {
             attachments: vec![],
             action: None,
             source: None,
+            steers: None,
         };
         r
     }

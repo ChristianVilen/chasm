@@ -407,6 +407,9 @@ pub enum ItemBody {
         /// Who sent it, when not the user.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<PromptSource>,
+        /// The running turn this prompt steers, before it takes over.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steers: Option<TurnId>,
     },
     AssistantText {
         text: String,

@@ -194,6 +194,7 @@ impl Child {
                             action: None,
                             attachments: Vec::new(),
                             source: None,
+                            steers: None,
                         },
                     );
                 }

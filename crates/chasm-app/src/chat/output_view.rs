@@ -1274,6 +1274,7 @@ mod tests {
                 attachments: Vec::new(),
                 action: Some(action),
                 source: None,
+                steers: None,
             };
             row
         };

@@ -1048,6 +1048,7 @@ pub(super) mod tests {
                     action: None,
                     attachments: Vec::new(),
                     source: None,
+                    steers: None,
                 },
             },
             text_total: None,

@@ -299,6 +299,7 @@ impl PiMapper {
                     text: msg["message"].as_str().unwrap_or_default().to_owned(),
                     action,
                     source: None,
+                    steers: None,
                 },
             },
         });

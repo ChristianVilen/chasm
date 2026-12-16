@@ -661,6 +661,7 @@ mod tests {
                 action: None,
                 attachments: Vec::new(),
                 source,
+                steers: None,
             },
         )
     }

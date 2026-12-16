@@ -471,6 +471,7 @@ impl CodexMapper {
                     text,
                     action,
                     source: None,
+                    steers: None,
                 },
             },
         });

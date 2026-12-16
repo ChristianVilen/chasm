@@ -2390,6 +2390,7 @@ fn attribute(
             action: Some(action),
             attachments,
             source,
+            ..
         } = &mut item.body
         && attachments.is_empty()
         && source.is_none()

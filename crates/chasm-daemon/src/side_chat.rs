@@ -921,6 +921,7 @@ mod tests {
             action: None,
             attachments: Vec::new(),
             source: None,
+            steers: None,
         };
         item(n, t, ItemStatus::Complete, body)
     }
@@ -1192,6 +1193,7 @@ mod tests {
                     lines: 1,
                 }],
                 source: None,
+                steers: None,
             },
         );
         let launch = |n: u32, status: ItemStatus, background: bool| {

@@ -1314,6 +1314,13 @@ impl State {
             }
             None => {
                 item.turn = explicit_turn.or_else(|| self.current_turn());
+                if item.scope == (ScopeId::Main {})
+                    && item.turn == self.current_turn()
+                    && let ItemBody::UserMessage { steers, .. } = &mut item.body
+                    && let Some((TurnState::Running { turn, .. }, _)) = self.replaced.last()
+                {
+                    *steers = Some(*turn);
+                }
                 if let ItemBody::ToolCall {
                     live_tail,
                     ended_ms,
@@ -1615,6 +1622,7 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
             action: None,
             attachments: Vec::new(),
             source: None,
+            steers: None,
         },
         ItemKind::AssistantText {} => ItemBody::AssistantText {
             text: String::new(),
