@@ -51,8 +51,8 @@ Compared against official Linux x86-64 release builds of Orca and T3 Code on the
 | --- | ---: | ---: | ---: |
 | **Installed size (extracted)** | 135 MiB | 771 MiB | 689 MiB |
 | **Cold startup (1 repo, median of 5)** | 651 ms | 1,249 ms | 1,275 ms |
-| **Idle RAM — 40 worktrees (PSS / anon)** | 206 / 64 MiB | 391 / 318 MiB | 722 / 469 MiB |
-| **Idle CPU — 40 worktrees (20s avg)** | 0.35% | 0.97% | 2.89% |
+| **Idle RAM (40 worktrees, PSS / anon)** | 206 / 64 MiB | 391 / 318 MiB | 722 / 469 MiB |
+| **Idle CPU (40 worktrees, 20s avg)** | 0.35% | 0.97% | 2.89% |
 | **12 idle terminals (PSS / anon)** | 234 / 88 MiB | 546 / 473 MiB | 577 / 406 MiB |
 | **4× terminal flood (10k lines/s, CPU)** | 15.5% | 49.2% | 34.2% |
 | **Terminal throughput (`cat` / `colour`)** | 156 / 254 MB/s | 11.1 / 2.7 MB/s | 70.1 / 26.7 MB/s |
@@ -64,21 +64,21 @@ Compared against official Linux x86-64 release builds of Orca and T3 Code on the
 
 | Metric | Chasm `0.1.1` | Orca `1.4.311` | T3 Code `0.1.16` |
 | --- | ---: | ---: | ---: |
-| Startup CPU — first 8s (1 repo) | 0.37 s | 1.95 s | 3.48 s |
-| Idle RAM — 1 repo @ 15s (PSS / anon) | 198 / 59 MiB | 428 / 365 MiB | 886 / 628 MiB |
-| Idle RAM — 1 repo @ 35s (PSS / anon) | 202 / 60 MiB | 375 / 307 MiB | 723 / 470 MiB |
-| Idle CPU — 1 repo (20s avg) | 0.25% | 1.31% | 3.22% |
-| Startup — 8 repos / 40 worktrees (median of 3) | 651 ms | 1,264 ms | 1,359 ms |
-| Idle RAM — 40 worktrees @ 15s (PSS / anon) | 203 / 64 MiB | 453 / 383 MiB | 880 / 622 MiB |
-| Idle RAM — 40 worktrees @ 35s (PSS / anon) | 206 / 64 MiB | 391 / 318 MiB | 722 / 469 MiB |
+| Startup CPU (first 8s, 1 repo) | 0.37 s | 1.95 s | 3.48 s |
+| Idle RAM (1 repo @ 15s, PSS / anon) | 198 / 59 MiB | 428 / 365 MiB | 886 / 628 MiB |
+| Idle RAM (1 repo @ 35s, PSS / anon) | 202 / 60 MiB | 375 / 307 MiB | 723 / 470 MiB |
+| Idle CPU (1 repo, 20s avg) | 0.25% | 1.31% | 3.22% |
+| Startup (8 repos / 40 worktrees, median of 3) | 651 ms | 1,264 ms | 1,359 ms |
+| Idle RAM (40 worktrees @ 15s, PSS / anon) | 203 / 64 MiB | 453 / 383 MiB | 880 / 622 MiB |
+| Idle RAM (40 worktrees @ 35s, PSS / anon) | 206 / 64 MiB | 391 / 318 MiB | 722 / 469 MiB |
 
 **Terminal stress & throughput** (`scripts/term_driver.py`, 10 MB per workload):
 
 | Metric | Chasm `0.1.1` | Orca `1.4.311` | T3 Code `0.1.16` |
 | --- | ---: | ---: | ---: |
-| 12 idle terminals — idle CPU (15s avg) | 0.36% | 1.20% | 8.06% |
-| 4× flood (10k lines/s, 15s) — peak RAM (PSS / anon) | 346 / 191 MiB | 813 / 730 MiB | 423 / 353 MiB |
-| Hidden-tab flood (10k lines/s, 15s) — CPU | 2.73% | 8.53% | 9.87% |
+| 12 idle terminals, idle CPU (15s avg) | 0.36% | 1.20% | 8.06% |
+| 4× flood (10k lines/s, 15s), peak RAM (PSS / anon) | 346 / 191 MiB | 813 / 730 MiB | 423 / 353 MiB |
+| Hidden-tab flood (10k lines/s, 15s), CPU | 2.73% | 8.53% | 9.87% |
 | `cat` (10 MB plain ASCII) | 155.6 MB/s | 11.1 MB/s | 70.1 MB/s |
 | `colour` (10 MB truecolor per cell) | 253.7 MB/s | 2.7 MB/s | 26.7 MB/s |
 | `unicode` (10 MB CJK/emoji/combining) | 92.2 MB/s | 9.1 MB/s | 61.1 MB/s |
@@ -98,7 +98,10 @@ Compared against official Linux x86-64 release builds of Orca and T3 Code on the
 
 ## How it compares to Orca and T3 Code
 
-Despite the early `0.1` version number, Chasm already covers most of the day-to-day feature set of [Orca](https://github.com/stablyai/orca) and [T3 Code](https://github.com/pingdotgg/t3code) for local work.
+Despite the early `0.1` version number, Chasm already covers most of the day-to-day local workflow of [Orca](https://github.com/stablyai/orca) and [T3 Code](https://github.com/pingdotgg/t3code), including git worktrees, diffs with inline comments, rewind/fork/side chats, browser previews with annotations, multi-agent orchestration, searchable history, and multi-account usage tracking.
+
+<details>
+<summary>Full feature comparison</summary>
 
 | | Chasm | Orca | T3 Code |
 | --- | --- | --- | --- |
@@ -115,6 +118,8 @@ Despite the early `0.1` version number, Chasm already covers most of the day-to-
 | **Orchestration** | `chasm` CLI, `/coordinator`, worker auto-reports, heartbeats | `orca` CLI, workers, automations, Slack/GitHub/Linear bots | Subagents, `t3` CLI, schedules, workflows |
 | **History & accounts** | SQLite search (incl. external CLIs), isolated profiles, usage meters | Cross-agent history (incl. external CLIs), account switching, usage tracking | Cross-host search, multi-account, usage tracking |
 | **Remote & mobile** | Local only | SSH, remote server, cloud VMs, web, mobile | LAN/Tailscale, SSH, T3 Connect, web, mobile |
+
+</details>
 
 ## Bro, why leave tmux??? (my tmux pain points)
 
