@@ -4,7 +4,9 @@
 
 A native desktop app for orchestrating coding agents (no, it's not Electron).
 
-Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux). Workmux runs CLI agents in git worktrees inside tmux. Chasm keeps that worktree workflow and moves it into a native GPUI app backed by a local daemon, giving agents a proper GUI with rendered markdown alongside your shells and diffs. At the same time, it aims to be a drop-in replacement for tmux users, with prefix-based shortcuts, splits, overlay popups, and sessions that stay alive when you close the window. I quit my tmux server on December 11, 2026 and have been using Chasm as my daily driver since.
+Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux). Workmux runs CLI agents in git worktrees inside tmux. Chasm keeps that worktree workflow and moves it into a native GPUI app backed by a local daemon, trading agent TUIs for a consistent chat UI alongside your terminals and diffs.
+
+It aims to be a drop-in replacement for tmux users, with prefix-based shortcuts, splits, overlay popups, and sessions that stay alive when you close the window. I quit my tmux server on December 11, 2026 and have been using Chasm as my daily driver since.
 
 ![Chasm screenshot](assets/screenshot.webp)
 
@@ -15,7 +17,7 @@ Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux).
 - Keeps every agent and terminal running inside per-process shims under `chasmd`, so closing the window or restarting the daemon never interrupts active work.
 - Lets you arrange agent chats and terminals freely in tabs and splits, with each worktree keeping its own layout.
 - Designed for keyboard users even though it's a GUI, with tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and a command palette so you use the app without mouse.
-- Reads your existing `.workmux.yaml` setup (file copies, symlinks, and hooks) and handles PR checkouts, serialized rebases, merges, and cleanup.
+- Reads your existing `.workmux.yaml` setup and handles PR checkouts, serialized rebases, merges, and cleanup.
 - Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel.
 - Gives agents a `chasm` CLI to start workers in new worktrees, message each other, hand off across harnesses, and open terminals or browser previews.
 
@@ -28,6 +30,10 @@ curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 ```
 
 This installs the latest release, `Chasm.app` in `~/Applications` on macOS or `~/.local/lib/chasm` on Linux, and links the `chasm` CLI into `~/.local/bin`. Chasm updates itself from then on. See [Install](docs/src/content/docs/install.md) for the packages Linux needs and the manual steps.
+
+## Docs
+
+For now, Chasm ships its full documentation inside the CLI. To look up features, shortcuts, or config options, ask your agent to check `chasm docs`
 
 ## Performance
 
