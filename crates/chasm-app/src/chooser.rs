@@ -3700,7 +3700,7 @@ mod offer_tests {
         );
         assert_eq!(offered(&roots, Some("me"), "~acme"), Vec::<String>::new());
         // A typed path: inside a repository, or with no parent.
-        let inside = code.join("api/sub");
+        let inside = code.join("api").join("sub");
         assert_eq!(
             offered(&roots, None, &inside.to_string_lossy()),
             [format!(
@@ -3709,7 +3709,7 @@ mod offer_tests {
                 at(&code.join("api"))
             )]
         );
-        let orphan = base.join("gone/x");
+        let orphan = base.join("gone").join("x");
         assert_eq!(
             offered(&roots, None, &orphan.to_string_lossy()),
             [format!(
