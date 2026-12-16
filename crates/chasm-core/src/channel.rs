@@ -32,6 +32,11 @@ use std::path::{Component, Path, PathBuf};
 /// Environment variable that overrides the build's default channel.
 pub const CHANNEL_ENV: &str = "CHASM_CHANNEL";
 
+/// Keep shims and nested clients on the daemon's channel roots even when
+/// a child profile changes LOCALAPPDATA.
+#[cfg(windows)]
+pub const LOCAL_APP_DATA_ENV: &str = "CHASM_LOCALAPPDATA";
+
 /// The `Info.plist` key naming a bundle's channel.
 pub const BUNDLE_CHANNEL_KEY: &str = "ChasmChannel";
 
@@ -314,7 +319,10 @@ impl ChannelPaths {
     /// Resolve process paths for an explicit channel, e.g. a shim's intent.
     pub fn for_channel(channel: Channel) -> Result<Self, ChannelError> {
         #[cfg(windows)]
-        if let Some(base) = std::env::var_os("LOCALAPPDATA").filter(|p| Path::new(p).is_absolute())
+        if let Some(base) = [LOCAL_APP_DATA_ENV, "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .find(|p| Path::new(p).is_absolute())
         {
             let (data_dir, runtime_dir) =
                 crate::os::channel_dirs(Path::new(&base), channel.as_str());

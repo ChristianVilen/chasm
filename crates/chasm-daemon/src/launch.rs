@@ -329,6 +329,15 @@ pub(crate) fn managed_env(
     );
     // The shim and nested CLI calls must use chasmd's roots even when
     // a profile or direnv supplies a different environment.
+    #[cfg(windows)]
+    if let Some(base) = paths
+        .data_dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::to_str)
+    {
+        env.insert(chasm_core::channel::LOCAL_APP_DATA_ENV.into(), base.into());
+    }
     #[cfg(target_os = "linux")]
     for (key, root) in paths.channel_env() {
         env.insert(key.to_owned(), root.to_owned());

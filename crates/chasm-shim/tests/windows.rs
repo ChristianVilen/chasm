@@ -19,6 +19,13 @@ fn conpty_records_before_execution_and_drains_on_exit() {
     session_dir::write_json_atomic(dir, INTENT, &intent).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_chasm-shim"));
     chasm_core::os::detach(&mut command);
+    let paths = ChannelPaths::for_channel(Channel::parse(&channel).unwrap()).unwrap();
+    command
+        .env(
+            chasm_core::channel::LOCAL_APP_DATA_ENV,
+            paths.data_dir.parent().unwrap().parent().unwrap(),
+        )
+        .env("LOCALAPPDATA", dir);
     let mut shim = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -34,7 +41,6 @@ fn conpty_records_before_execution_and_drains_on_exit() {
     use chasm_shim_protocol::{
         Event, Features, Meta, PROTOCOL, Request, Role, read_msg, write_msg,
     };
-    let paths = ChannelPaths::for_channel(Channel::parse(&channel).unwrap()).unwrap();
     let socket = paths.shim_socket_path(session, "1").unwrap();
     until(|| dir.join(CHILD).exists() || shim.try_wait().unwrap().is_some());
     let mut pipe = IpcStream::connect(&socket).unwrap();
