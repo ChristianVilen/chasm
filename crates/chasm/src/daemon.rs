@@ -154,8 +154,17 @@ enum Probe {
 }
 
 fn probe(paths: &ChannelPaths) -> Result<Probe> {
-    match ctl::request(paths, &ctl::Request::Status) {
+    probe_result(ctl::request(paths, &ctl::Request::Status))
+}
+
+fn probe_result(result: io::Result<Response>) -> Result<Probe> {
+    match result {
         Ok(Response::Status(status)) => Ok(Probe::Running(status)),
+        // The socket can still accept a status request after the worker
+        // pool has closed. Start and stop still wait for the channel lock.
+        Ok(Response::Error(message)) if message == "chasmd is shutting down" => {
+            Ok(Probe::NotRunning)
+        }
         Ok(other) => bail!(crate::unexpected("response", other)),
         Err(e) if gone(&e) => Ok(Probe::NotRunning),
         Err(e) if matches!(ctl::Refused::of(&e), Some(Refusal::Protocol { .. })) => {
@@ -588,6 +597,17 @@ mod tests {
     use chasm_core::daemon::DaemonLock;
 
     use super::*;
+
+    #[test]
+    fn a_closed_status_pool_is_like_a_closed_socket() {
+        let error = |message: &str| probe_result(Ok(Response::Error(message.into())));
+        assert!(matches!(
+            error("chasmd is shutting down"),
+            Ok(Probe::NotRunning)
+        ));
+        assert!(error("chasmd is busy; try again").is_err());
+        assert!(error("chasmd cannot start a worker").is_err());
+    }
 
     #[test]
     fn a_blocked_run_doesnt_hold_up_start() {
