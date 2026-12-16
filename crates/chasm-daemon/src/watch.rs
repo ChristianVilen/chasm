@@ -178,13 +178,12 @@ impl Watches {
         waiter: bool,
         mut register: impl FnMut() -> Result<notify::RecommendedWatcher, String>,
     ) -> Result<Stamp, String> {
-        use chasm_core::os::MetadataExt;
+        use chasm_core::os::file_identity;
         let identity = || {
-            let id = |m: std::fs::Metadata| (m.dev(), m.ino());
-            top.metadata()
-                .map(|m| Directory {
-                    top: id(m),
-                    git: top.join(".git").metadata().ok().map(id),
+            file_identity(top)
+                .map(|top_id| Directory {
+                    top: top_id,
+                    git: file_identity(&top.join(".git")).ok(),
                 })
                 .map_err(|e| format!("cannot watch {}: {e}", top.display()))
         };
@@ -293,33 +292,59 @@ impl Watches {
         let common = linked.as_ref().map(|l| l.common.clone());
         let (weak, at): (Weak<Self>, _) = (Arc::downgrade(self), top.to_owned());
         let mut ignored = Ignored::new(tools, top);
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let change = match event {
-                    Err(_) => Change::Shared,
-                    Ok(event) if event.need_rescan() => Change::Shared,
-                    Ok(event) if matches!(event.kind, EventKind::Access(_)) => Change::None,
-                    Ok(event) if event.paths.is_empty() => Change::Shared,
-                    Ok(event) => event
-                        .paths
-                        .iter()
-                        .map(|p| match classify(p, &at, linked.as_ref()) {
-                            Change::Local if ignored.is(p) => Change::None,
-                            change => change,
-                        })
-                        .max()
-                        .unwrap_or(Change::Shared),
-                };
-                if change >= Change::Index {
-                    // A force-added path may no longer be ignored.
-                    ignored.known.clear();
-                }
-                if change != Change::None
-                    && let Some(watches) = weak.upgrade()
+        let process = move |event: notify::Result<notify::Event>| {
+            let change = match event {
+                Err(_) => Change::Shared,
+                Ok(event) if event.need_rescan() => Change::Shared,
+                Ok(event) if matches!(event.kind, EventKind::Access(_)) => Change::None,
+                Ok(event) if event.paths.is_empty() => Change::Shared,
+                #[cfg(windows)]
+                Ok(event)
+                    if matches!(
+                        event.kind,
+                        EventKind::Modify(notify::event::ModifyKind::Any)
+                    ) && event.paths.iter().all(|p| p.is_dir()) =>
                 {
-                    watches.record(&at, change);
+                    Change::None
                 }
-            })
+                Ok(event) => event
+                    .paths
+                    .iter()
+                    .map(|p| match classify(p, &at, linked.as_ref()) {
+                        Change::Local if ignored.is(p) => Change::None,
+                        change => change,
+                    })
+                    .max()
+                    .unwrap_or(Change::Shared),
+            };
+            if change >= Change::Index {
+                // A force-added path may no longer be ignored.
+                ignored.known.clear();
+            }
+            if change != Change::None
+                && let Some(watches) = weak.upgrade()
+            {
+                watches.record(&at, change);
+            }
+        };
+        #[cfg(unix)]
+        let handler = process;
+        // Windows delivers changes in an I/O completion callback. Running
+        // git there can block further completions, including pipe reads.
+        #[cfg(windows)]
+        let handler = {
+            let mut process = process;
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for event in receive {
+                    process(event);
+                }
+            });
+            move |event| {
+                let _ = send.send(event);
+            }
+        };
+        let mut watcher = notify::recommended_watcher(handler)
             .map_err(|e| format!("cannot watch {}: {e}", top.display()))?;
         watcher
             .watch(top, RecursiveMode::Recursive)
@@ -417,9 +442,11 @@ impl Ignored {
         #[cfg(unix)]
         use std::os::unix::ffi::OsStringExt;
         let mut cmd = self.tools.command(&self.tools.git);
-        cmd.arg("-C")
-            .arg(&self.top)
-            .args(["check-ignore", "-z", "--stdin"])
+        #[cfg(windows)]
+        cmd.current_dir(&self.top);
+        #[cfg(unix)]
+        cmd.arg("-C").arg(&self.top);
+        cmd.args(["check-ignore", "-z", "--stdin"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
@@ -802,10 +829,7 @@ mod tests {
     /// `*.log` itself, whatever the user's global ignores.
     fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
         let top = tmp.path().canonicalize().unwrap();
-        #[cfg(windows)]
-        let top = tmp.path().to_owned();
         let init = std::process::Command::new("git")
             .args(["init", "-q"])
             .current_dir(&top)

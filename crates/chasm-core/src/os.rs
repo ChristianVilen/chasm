@@ -133,7 +133,12 @@ mod windows;
 #[cfg(unix)]
 pub use std::os::unix::fs::{FileExt, MetadataExt};
 #[cfg(windows)]
-pub use windows::{FileExt, MetadataExt};
+pub use windows::{FileExt, MetadataExt, file_identity};
+
+#[cfg(unix)]
+pub fn file_identity(path: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    path.metadata().map(|m| (m.dev(), m.ino()))
+}
 
 /// Flush directory entries on systems that permit syncing a directory.
 /// Windows callers flush file contents before renaming.

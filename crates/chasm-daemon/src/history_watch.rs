@@ -45,6 +45,14 @@ impl Dirs {
                     EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_))
                 )
             };
+            // ReadDirectoryChangesW also reports a parent directory's
+            // timestamp when a child changes. The child has its own event.
+            #[cfg(windows)]
+            if matches!(&e, Ok(e) if matches!(e.kind, EventKind::Modify(ModifyKind::Any))
+                && !e.paths.is_empty() && e.paths.iter().all(|p| p.is_dir()))
+            {
+                return;
+            }
             if !matches!(&e, Ok(e) if ignored(e.kind)) {
                 event(e);
             }
