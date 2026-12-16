@@ -4,7 +4,6 @@
 use std::{
     fs::File,
     io::{Cursor, Read},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -179,18 +178,25 @@ fn previewed(format: ImageFormat) -> bool {
     )
 }
 
-/// The size the file at `path` reads as, from its header, under the limits
-/// [`read`] reads it under. SVGs have no cheap header and give none.
-pub(crate) fn probe(path: &Path) -> Option<Size> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .ok()?;
+fn open_image(path: &Path) -> Option<File> {
+    let mut options = File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = options.read(true).open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_FILE {
         return None;
     }
+    Some(file)
+}
+
+/// The size the file at `path` reads as, from its header, under the limits
+/// [`read`] reads it under. SVGs have no cheap header and give none.
+pub(crate) fn probe(path: &Path) -> Option<Size> {
+    let file = open_image(path)?;
     let reader = ImageReader::new(std::io::BufReader::new(file.take(MAX_FILE)))
         .with_guessed_format()
         .ok()?;
@@ -286,15 +292,7 @@ pub(crate) fn read(path: &Path, bounds: Option<Size>, svg: &gpui::SvgRenderer) -
     if !path.metadata().ok()?.is_file() {
         return None;
     }
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE {
-        return None;
-    }
+    let file = open_image(path)?;
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
     read_bytes(bytes, bounds, svg)

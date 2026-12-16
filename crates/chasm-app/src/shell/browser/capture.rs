@@ -22,6 +22,7 @@ fn image(bitmap: image::RgbaImage) -> Arc<RenderImage> {
 
 /// A page's tightly packed premultiplied BGRA pixels as GPUI draws them,
 /// which keeps them in that order whatever the buffer's type says.
+#[cfg(any(unix, test))]
 pub(super) fn page_image(w: u32, h: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
     image::RgbaImage::from_raw(w, h, bgra).map(image)
 }
@@ -35,6 +36,7 @@ pub(super) fn selection(start: Point<Pixels>, end: Point<Pixels>, size: Size<Pix
 }
 
 impl Frame {
+    #[cfg(any(unix, test))]
     pub fn new(w: u32, h: u32, bytes: Vec<u8>, json: &[u8]) -> Option<Self> {
         let layout: Value = serde_json::from_slice(json).ok()?;
         if layout["width"].as_f64()? <= 0. || layout["height"].as_f64()? <= 0. {

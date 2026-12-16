@@ -1,4 +1,4 @@
-use std::os::unix::net::UnixStream;
+use chasm_core::ipc::IpcStream;
 use std::sync::mpsc;
 
 use chasm_client::terminal::Target;
@@ -137,8 +137,8 @@ fn terminal_pane_reads_existing_terminal_settings_on_open(cx: &mut TestAppContex
     assert!(pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
 }
 
-pub(super) fn attach(target: Target) -> (Viewer, UnixStream) {
-    let (mut socket, peer) = UnixStream::pair().unwrap();
+pub(super) fn attach(target: Target) -> (Viewer, IpcStream) {
+    let (mut socket, peer) = IpcStream::pair().unwrap();
     let timeout = Duration::from_secs(3);
     socket.set_read_timeout(Some(timeout)).unwrap();
     let mut peer = Some(peer);
@@ -176,7 +176,7 @@ pub(super) fn attach(target: Target) -> (Viewer, UnixStream) {
     (viewer, socket)
 }
 
-fn next_theme_or_paste(socket: &mut UnixStream) -> InputEvent {
+fn next_theme_or_paste(socket: &mut IpcStream) -> InputEvent {
     loop {
         match read_msg(socket).unwrap().unwrap() {
             Request::Input(event @ (InputEvent::Theme { .. } | InputEvent::Paste(_))) => {

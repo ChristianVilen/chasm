@@ -11,6 +11,9 @@ mod host;
 #[cfg(target_os = "linux")]
 #[path = "offscreen.rs"]
 mod host;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod host;
 mod notes;
 #[cfg(test)]
 mod tests;
@@ -46,6 +49,7 @@ const NOT_LOCAL: &str = "Only local web pages can open here.";
 const LAYOUT: &str = concat!(include_str!("layout.js"), "\0");
 
 /// What the page's host tells the browser.
+#[cfg(any(unix, test))]
 enum Event {
     /// What the page is doing: [`LOADING`], trouble, or `None` once loaded.
     Status(Option<String>),
@@ -98,6 +102,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if cfg!(windows) {
+            return;
+        }
         let browser = self
             .browsers
             .get(&open.session)
@@ -113,6 +120,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if cfg!(windows) {
+            return;
+        }
         let replacing_changes = self.shown_changes().is_some();
         self.close_changes(cx);
         if let Some(browser) = self.browsers.get(&id) {
@@ -506,7 +516,10 @@ impl Browser {
         self.host.return_focus()
     }
 
+    #[cfg(any(unix, test))]
     fn hear(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        let _ = window;
         match event {
             Event::Status(message) => {
                 // A page that finished loading may have moved on from the

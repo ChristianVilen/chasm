@@ -442,7 +442,7 @@ async fn screenshot(
 /// directory.
 fn new_png(bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -450,10 +450,9 @@ fn new_png(bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
     let dir = std::env::temp_dir();
     for n in 0.. {
         let path = dir.join(format!("chasm-page-{stamp}-{n}.png"));
-        let file = std::fs::OpenOptions::new()
+        let file = chasm_core::os::private_file()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&path);
         match file {
             Ok(mut file) => {

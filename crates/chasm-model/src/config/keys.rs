@@ -73,18 +73,18 @@ pub struct Keys {
     pub composer_lines: BTreeMap<String, u32>,
 }
 
-pub const QUIT_KEY: &str = if cfg!(target_os = "linux") {
+pub const QUIT_KEY: &str = if cfg!(not(target_os = "macos")) {
     "ctrl-shift-q"
 } else {
     "cmd-q"
 };
-pub const RESTART_KEY: &str = if cfg!(target_os = "linux") {
+pub const RESTART_KEY: &str = if cfg!(not(target_os = "macos")) {
     "ctrl-shift-f5"
 } else {
     "cmd-r"
 };
 
-pub const DEFAULT_PREFIX_KEY: &str = if cfg!(target_os = "linux") {
+pub const DEFAULT_PREFIX_KEY: &str = if cfg!(not(target_os = "macos")) {
     "ctrl-shift-space"
 } else {
     "ctrl-f"
@@ -353,7 +353,7 @@ pub const DEFAULT_COMPOSER: &[(&str, &str)] = &[
     ("enter", "steer"),
     ("alt-enter", "send"),
     (
-        if cfg!(target_os = "linux") {
+        if cfg!(not(target_os = "macos")) {
             "ctrl-enter"
         } else {
             "cmd-enter"
@@ -361,7 +361,7 @@ pub const DEFAULT_COMPOSER: &[(&str, &str)] = &[
         "steer",
     ),
     (
-        if cfg!(target_os = "linux") {
+        if cfg!(not(target_os = "macos")) {
             "ctrl-s"
         } else {
             "cmd-s"
@@ -462,9 +462,9 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     (":", "command-palette"),
 ];
 
-/// Linux reserves these chords even in a terminal. Plain Ctrl letters,
+/// Linux and Windows reserve these chords even in a terminal. Plain Ctrl letters,
 /// Alt chords and function keys belong to the running program.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-shift-d", "split-right"),
     ("ctrl-shift-e", "split-down"),
@@ -505,7 +505,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
 pub fn terminal_direct(key: &str) -> bool {
     let key = canonical(key);
     parse_key(&key).is_ok_and(|k| k.cmd || !(k.ctrl || k.alt))
-        || (cfg!(target_os = "linux")
+        || (cfg!(not(target_os = "macos"))
             && (key == RESTART_KEY || DEFAULT_DIRECT.iter().any(|(k, _)| *k == key)))
 }
 
@@ -514,7 +514,7 @@ pub fn terminal_direct(key: &str) -> bool {
 /// macOS takes (⌘Space, ⌘⇥, ⌘`, ⌘H, ⌘M, ⌘Q, ⌥⌘D, ⌃⌘D, ⇧⌘/ and the
 /// screenshot keys) and the ⌃⌥ ones window managers take. Commands left out are bound by the user or run from the
 /// palette.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-d", "split-right"),
     ("shift-cmd-d", "split-down"),
@@ -622,7 +622,7 @@ pub const ANNOTATE_PAGE: &str = if cfg!(target_os = "macos") {
 
 /// Keys a terminal or the composer takes for itself; a direct binding
 /// of one hides it.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub const PANE_KEYS: &[&str] = &[
     "ctrl-v",
     "ctrl-shift-v",
@@ -635,7 +635,7 @@ pub const PANE_KEYS: &[&str] = &[
     "ctrl-y",
 ];
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub const PANE_KEYS: &[&str] = &[
     "cmd-v",
     "shift-cmd-v",
@@ -778,7 +778,7 @@ pub fn check_prefix_key(key: &str) -> Result<(), String> {
             "{key:?} would take a plain key as the prefix; use one with ctrl, alt or cmd"
         ));
     }
-    let reserved = if cfg!(target_os = "linux") {
+    let reserved = if cfg!(not(target_os = "macos")) {
         PANE_KEYS
     } else {
         UNUSABLE_PREFIX
@@ -909,32 +909,32 @@ pub fn display_key(key: &str) -> String {
     let mut out = String::new();
     let letter = parsed.key.chars().count() == 1;
     let bare_shift = parsed.shift && letter && !(parsed.ctrl || parsed.alt || parsed.cmd);
-    let linux = cfg!(target_os = "linux");
+    let text_labels = cfg!(not(target_os = "macos"));
     for (on, symbol) in [
-        (parsed.ctrl, if linux { "Ctrl+" } else { "⌃" }),
-        (parsed.alt, if linux { "Alt+" } else { "⌥" }),
+        (parsed.ctrl, if text_labels { "Ctrl+" } else { "⌃" }),
+        (parsed.alt, if text_labels { "Alt+" } else { "⌥" }),
         (
             parsed.shift && !bare_shift,
-            if linux { "Shift+" } else { "⇧" },
+            if text_labels { "Shift+" } else { "⇧" },
         ),
-        (parsed.cmd, if linux { "Super+" } else { "⌘" }),
+        (parsed.cmd, if text_labels { "Super+" } else { "⌘" }),
     ] {
         if on {
             out.push_str(symbol);
         }
     }
     out.push_str(&match parsed.key.as_str() {
-        name if linux
+        name if text_labels
             && name
                 .strip_prefix('f')
                 .is_some_and(|n| n.parse::<u8>().is_ok()) =>
         {
             name.to_ascii_uppercase()
         }
-        "pageup" if linux => "PageUp".to_owned(),
-        "pagedown" if linux => "PageDown".to_owned(),
-        "backspace" if linux => "Backspace".to_owned(),
-        "tab" if linux => "Tab".to_owned(),
+        "pageup" if text_labels => "PageUp".to_owned(),
+        "pagedown" if text_labels => "PageDown".to_owned(),
+        "backspace" if text_labels => "Backspace".to_owned(),
+        "tab" if text_labels => "Tab".to_owned(),
         "space" => "Space".to_owned(),
         "tab" => "⇥".to_owned(),
         "enter" => "↩".to_owned(),
@@ -997,7 +997,7 @@ mod tests {
         assert!(check_prefix_key("ctrl-space").is_ok());
         assert!(check_prefix_key("f").is_err());
         assert!(check_prefix_key("shift-f").is_err());
-        for key in if cfg!(target_os = "linux") {
+        for key in if cfg!(not(target_os = "macos")) {
             &["ctrl-v", "ctrl-c", "ctrl-shift-c", "ctrl-shift-v"][..]
         } else {
             &["cmd-v", "cmd-q"]
@@ -1044,7 +1044,7 @@ mod tests {
     fn keys_are_labelled_as_keycaps() {
         assert_eq!(
             display_key("ctrl-o"),
-            if cfg!(target_os = "linux") {
+            if cfg!(not(target_os = "macos")) {
                 "Ctrl+O"
             } else {
                 "⌃O"
@@ -1054,7 +1054,7 @@ mod tests {
         assert_eq!(display_key("space"), "Space");
         assert_eq!(
             display_key("tab"),
-            if cfg!(target_os = "linux") {
+            if cfg!(not(target_os = "macos")) {
                 "Tab"
             } else {
                 "⇥"
@@ -1062,7 +1062,7 @@ mod tests {
         );
         assert_eq!(
             display_key("cmd-shift-e"),
-            if cfg!(target_os = "linux") {
+            if cfg!(not(target_os = "macos")) {
                 "Shift+Super+E"
             } else {
                 "⇧⌘E"
@@ -1070,7 +1070,7 @@ mod tests {
         );
         assert_eq!(
             display_key("ctrl-space"),
-            if cfg!(target_os = "linux") {
+            if cfg!(not(target_os = "macos")) {
                 "Ctrl+Space"
             } else {
                 "⌃Space"
@@ -1135,7 +1135,7 @@ mod tests {
         assert_eq!(display_key("a c"), "a c");
         assert_eq!(
             display_key("ctrl-x shift-k"),
-            if cfg!(target_os = "linux") {
+            if cfg!(not(target_os = "macos")) {
                 "Ctrl+X K"
             } else {
                 "⌃X K"

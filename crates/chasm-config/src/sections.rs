@@ -148,7 +148,7 @@ impl Merge<'_> {
             Err(message) => return self.error(entry.value.line, &shown, message),
         };
         let canonical = keys::canonical(&entry.key);
-        if cfg!(target_os = "linux") && table != Table::Prefix && canonical == keys::QUIT_KEY {
+        if cfg!(not(target_os = "macos")) && table != Table::Prefix && canonical == keys::QUIT_KEY {
             return self.error(entry.line, &shown, "reserved for Quit".to_owned());
         }
         if table == Table::Composer
@@ -227,7 +227,7 @@ impl Merge<'_> {
     /// Warns of a direct key a terminal or the composer would lose.
     fn check_direct(&mut self, entry: &Entry, shown: &str, canonical: &str) {
         let line = entry.line;
-        if !cfg!(target_os = "linux") && keys::PANE_KEYS.contains(&canonical) {
+        if cfg!(target_os = "macos") && keys::PANE_KEYS.contains(&canonical) {
             self.warning(
                 line,
                 shown,
@@ -241,7 +241,7 @@ impl Merge<'_> {
         if keys::terminal_direct(canonical) {
             return;
         }
-        if cfg!(target_os = "linux") {
+        if cfg!(not(target_os = "macos")) {
             self.warning(
                 line,
                 shown,

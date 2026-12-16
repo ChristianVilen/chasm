@@ -853,7 +853,7 @@ mod tests {
         Keystroke::parse(s).unwrap()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn linux_bindings_respect_shell_and_editor_keys() {
         let map = Keymap::default();
@@ -940,7 +940,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     fn find_hint_names_a_binding_available_in_the_query_field(cx: &mut gpui::TestAppContext) {
         let parsed = chasm_config::parse(
@@ -1461,14 +1461,14 @@ mod tests {
             let focus = view.read(cx).focus.clone();
             window.focus(&focus, cx);
         });
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let keys = [
             ("ctrl-shift-h", Direction::Left),
             ("ctrl-shift-j", Direction::Down),
             ("ctrl-shift-k", Direction::Up),
             ("ctrl-shift-l", Direction::Right),
         ];
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         let keys = [
             ("ctrl-cmd-h", Direction::Left),
             ("ctrl-cmd-j", Direction::Down),

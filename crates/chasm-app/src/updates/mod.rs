@@ -915,6 +915,9 @@ impl Updates {
 
     /// Whether Restart to update can be pressed now.
     pub fn can_restart(&self) -> bool {
+        if cfg!(windows) {
+            return false;
+        }
         match &self.phase {
             Phase::Restarting => false,
             _ if self.newer_installed.is_some() => true,

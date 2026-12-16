@@ -81,7 +81,7 @@ impl Notifier {
     pub fn init(paths: &ChannelPaths, cx: &mut App) {
         let hub = SyncHub::global(cx);
         let enabled_file = paths.data_dir.join(ENABLED_FILE);
-        let enabled = enabled_file.exists();
+        let enabled = cfg!(unix) && enabled_file.exists();
         let channel = paths.channel.to_string();
         let notifier = cx.new(|cx| {
             let (index, workspace) = hub.update(cx, |hub, cx| {
@@ -121,12 +121,14 @@ impl Notifier {
         });
         cx.set_global(GlobalNotifier(notifier.clone()));
         notify::on_click(cx, Self::on_click);
-        cx.on_action(|_: &EnableBanners, cx| {
-            Self::global(cx).update(cx, |this, cx| this.ask_to_enable(cx))
-        });
-        cx.on_action(|_: &DisableBanners, cx| {
-            Self::global(cx).update(cx, |this, cx| this.set_enabled(false, cx))
-        });
+        if cfg!(unix) {
+            cx.on_action(|_: &EnableBanners, cx| {
+                Self::global(cx).update(cx, |this, cx| this.ask_to_enable(cx))
+            });
+            cx.on_action(|_: &DisableBanners, cx| {
+                Self::global(cx).update(cx, |this, cx| this.set_enabled(false, cx))
+            });
+        }
         notifier.update(cx, |this, cx| {
             this.set_menus(cx);
             this.index_changed(cx);
@@ -198,6 +200,7 @@ impl Notifier {
     }
 
     fn set_menus(&self, cx: &mut App) {
+        #[cfg(unix)]
         let toggle = if self.enabled {
             MenuItem::action("Turn Off Notification Banners", DisableBanners)
         } else {
@@ -210,7 +213,9 @@ impl Notifier {
                     MenuItem::action("Check for Updates…", crate::updates::CheckForUpdates),
                     MenuItem::action("What's New", crate::updates::WhatsNew),
                     MenuItem::separator(),
+                    #[cfg(unix)]
                     toggle,
+                    #[cfg(unix)]
                     MenuItem::separator(),
                     MenuItem::action("Quit", Quit),
                 ],

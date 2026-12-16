@@ -86,8 +86,7 @@ fn spellings(line: &str) -> Vec<String> {
 /// Whether `path` is an existing regular file, after links, that isn't
 /// marked executable.
 pub fn is_plain_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 == 0)
+    std::fs::metadata(path).is_ok_and(|m| crate::open_in::plain_file(path, &m))
 }
 
 /// Attaches the video at `path`, which must be an absolute path to a
@@ -486,9 +485,9 @@ mod tests {
         assert!(import(&paths, home.path()).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_paste_of_only_video_paths_names_the_videos() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("Movies/Back to Bug");
         std::fs::create_dir_all(&dir).unwrap();
@@ -499,6 +498,7 @@ mod tests {
         for f in [&clip, &other, &image, &script] {
             std::fs::write(f, b"x").unwrap();
         }
+        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let home_path = Some(home.path());
         let got = |text: &str| pasted_paths(text, home_path);

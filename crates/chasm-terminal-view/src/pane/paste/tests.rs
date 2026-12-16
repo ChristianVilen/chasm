@@ -1,4 +1,4 @@
-use std::os::unix::net::UnixStream;
+use chasm_core::ipc::IpcStream;
 
 use chasm_client::terminal::Target;
 use chasm_core::channel::{Channel, ChannelPaths};
@@ -26,11 +26,14 @@ fn private_pngs_are_unique_and_late_or_invalid_pastes_leave_no_files() {
     let (b, _) = save_image(dir, bitmap()).unwrap();
     assert_ne!(*a, *b);
     assert!(a.is_absolute());
-    assert_eq!(a.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(
-        a.parent().unwrap().metadata().unwrap().permissions().mode() & 0o777,
-        0o700
-    );
+    #[cfg(unix)]
+    {
+        assert_eq!(a.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            a.parent().unwrap().metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
     let bytes = fs::read(&a).unwrap();
     assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::Png);
     assert_eq!(image::image_dimensions(&a).unwrap(), (2, 3));
@@ -93,7 +96,7 @@ impl Render for Split {
     }
 }
 
-fn next_input(socket: &mut UnixStream) -> InputEvent {
+fn next_input(socket: &mut IpcStream) -> InputEvent {
     loop {
         match read_msg(socket).unwrap().unwrap() {
             Request::Input(InputEvent::Focus(_) | InputEvent::Theme { .. })
@@ -105,7 +108,7 @@ fn next_input(socket: &mut UnixStream) -> InputEvent {
     }
 }
 
-fn next_paste(socket: &mut UnixStream) -> String {
+fn next_paste(socket: &mut IpcStream) -> String {
     match next_input(socket) {
         InputEvent::Paste(text) => text,
         other => panic!("unexpected {other:?}"),

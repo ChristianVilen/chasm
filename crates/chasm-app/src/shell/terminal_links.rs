@@ -213,6 +213,9 @@ impl Shell {
         worktree: Option<&WorktreeRef>,
         cx: &App,
     ) -> Option<(SessionId, String)> {
+        if cfg!(windows) {
+            return None;
+        }
         let named = |session: SessionId| {
             let row = self.all.agent(session)?;
             Some((session, sidebar::model::agent_name(Some(row))))

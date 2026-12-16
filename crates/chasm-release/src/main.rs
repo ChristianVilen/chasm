@@ -4,7 +4,9 @@
 //! the updater would. See `dev/releasing.md`.
 
 use std::fs;
+#[cfg(unix)]
 use std::io::Write as _;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -267,6 +269,12 @@ fn release_date(notes: &str, version: &Version) -> Option<String> {
         .date
 }
 
+#[cfg(windows)]
+fn keygen(_: &Path) -> Result<(), String> {
+    Err("release key generation requires Unix file permissions".into())
+}
+
+#[cfg(unix)]
 fn keygen(dir: &Path) -> Result<(), String> {
     let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
         .map_err(|e| e.to_string())?;

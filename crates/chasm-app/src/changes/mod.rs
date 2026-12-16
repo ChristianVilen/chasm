@@ -1888,16 +1888,18 @@ struct Text {
 /// only ever reads the file.
 fn read_text(path: &std::path::Path) -> Result<Text, &'static str> {
     use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
+
     if !std::fs::metadata(path).map_err(|_| UNREADABLE)?.is_file() {
         return Err("It isn't a file.");
     }
     // Not blocking on a pipe put in the file's place since.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| UNREADABLE)?;
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.read(true).open(path).map_err(|_| UNREADABLE)?;
     let meta = file.metadata().map_err(|_| UNREADABLE)?;
     if !meta.is_file() {
         return Err("It isn't a file.");
@@ -3279,6 +3281,7 @@ mod tests {
     /// A file a chat cites shows whole in place of the changes, read-only,
     /// its line marked and in view, whatever scope the changes are on; one
     /// that leads out of the worktree doesn't show.
+    #[cfg(unix)]
     #[gpui::test]
     fn a_cited_file_shows_whole_at_its_line(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -3829,6 +3832,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_files_read_as_text_at_most_the_cap_and_never_binary() {
         let dir = tempfile::tempdir().unwrap();

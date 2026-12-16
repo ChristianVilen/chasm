@@ -22,7 +22,7 @@ fn rendered(parsed: &Parsed) -> Vec<String> {
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn linux_quit_is_reserved() {
     for yaml in [
@@ -41,7 +41,7 @@ fn linux_shifted_symbols_need_the_typed_symbol() {
     assert!(parsed.has_errors());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn linux_clipboard_overrides_explain_terminal_scope() {
     let parsed = parse("keys: {direct: {ctrl-shift-c: search}}");
@@ -675,7 +675,7 @@ fn show_lists_each_named_entry_with_its_source() {
         (DEFAULT_PREFIX_KEY, Source::Default)
     );
     assert_eq!(
-        line(if cfg!(target_os = "linux") {
+        line(if cfg!(not(target_os = "macos")) {
             "keys.direct.ctrl-shift-t"
         } else {
             "keys.direct.cmd-t"
@@ -820,12 +820,12 @@ fn a_channel_overrides_single_keys_and_popups() {
 #[test]
 fn bad_keys_and_popups_are_errors_that_leave_the_default() {
     for (text, message) in [
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         (
             "keys: { prefix_key: ctrl-v }",
             "keys.prefix_key: \"ctrl-v\" can't be the prefix: the app needs it",
         ),
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         (
             "keys: { prefix_key: cmd-v }",
             "keys.prefix_key: \"cmd-v\" can't be the prefix: the app needs it",
@@ -881,7 +881,7 @@ fn bad_keys_and_popups_are_errors_that_leave_the_default() {
 
 #[test]
 fn a_pane_key_warns_but_rebinding_a_built_in_is_quiet() {
-    let paste = if cfg!(target_os = "linux") {
+    let paste = if cfg!(not(target_os = "macos")) {
         "ctrl-v"
     } else {
         "cmd-v"
@@ -950,7 +950,7 @@ fn a_direct_ctrl_or_alt_key_without_cmd_warns() {
         "keys:\n  direct:\n    ctrl-l: split-right\n    alt-x: split-down\n    ctrl-cmd-x: split-down\n    alt-cmd-x: split-down\n    ctrl-y: none\n    ctrl-alt-l: split-down\n",
     );
     assert!(!parsed.has_errors());
-    if cfg!(target_os = "linux") {
+    if cfg!(not(target_os = "macos")) {
         assert_eq!(rendered(&parsed).len(), 3);
         assert!(
             rendered(&parsed)
@@ -1882,7 +1882,7 @@ fn composer_keys_are_read_and_checked() {
     assert!(has("cmd-enter", "send") && has("alt-cmd-enter", "steer"));
     assert!(
         has(
-            if cfg!(target_os = "linux") {
+            if cfg!(not(target_os = "macos")) {
                 "ctrl-s"
             } else {
                 "cmd-s"
@@ -1895,12 +1895,12 @@ fn composer_keys_are_read_and_checked() {
             "keys:\n  composer:\n    x: send\n",
             "config.yaml:3: keys.composer.x: \"x\" types in the text field; use one with ctrl, alt or cmd",
         ),
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         (
             "keys:\n  composer:\n    ctrl-v: send\n",
             "config.yaml:3: keys.composer.ctrl-v: \"ctrl-v\" can't be rebound: the text field needs it",
         ),
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         (
             "keys:\n  composer:\n    cmd-v: send\n",
             "config.yaml:3: keys.composer.cmd-v: \"cmd-v\" can't be rebound: the text field needs it",

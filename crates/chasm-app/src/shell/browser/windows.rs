@@ -1,0 +1,36 @@
+//! Windows has no embedded browser host.
+use super::*;
+
+pub(super) struct Host;
+
+pub(super) fn address(_: &str) -> Option<std::ffi::CString> {
+    None
+}
+
+impl Host {
+    pub fn new(_: &mut Window, _: &mut Context<Browser>) -> Rc<Self> {
+        Rc::new(Self)
+    }
+    pub fn load(&self, _: Option<&std::ffi::CStr>) {}
+    pub fn url(&self) -> Option<String> {
+        None
+    }
+    pub fn show(&self, _: Rect, _: &Window) {}
+    pub fn hide(&self, _: &mut App) {}
+    pub fn return_focus(&self) {}
+    pub fn has_focus(&self) -> bool {
+        false
+    }
+    pub fn hold_keys(&self, _: bool) {}
+    pub fn focus_when_shown(&self, _: &FocusHandle, _: &mut Window, _: &mut App) {}
+    pub fn run(&self, _: &str, _: bool) -> impl Future<Output = Result<String, String>> + use<> {
+        std::future::ready(Err("Browser unavailable on Windows".into()))
+    }
+    pub fn freeze(
+        &self,
+        _: &Window,
+        _: &'static str,
+    ) -> impl Future<Output = Option<Frame>> + use<> {
+        std::future::ready(None)
+    }
+}

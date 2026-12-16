@@ -278,6 +278,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_path_keeps_its_bytes() {
         use std::os::unix::ffi::OsStrExt;
         let path = OsStr::from_bytes(b"/t/\xff.txt");

@@ -120,6 +120,9 @@ const EXTRA_DIRS: &[&str] = &["~/.local/bin", "/usr/local/bin", "/usr/bin", "/sn
 #[cfg(target_os = "macos")]
 const EXTRA_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin"];
 
+#[cfg(windows)]
+const EXTRA_DIRS: &[&str] = &[];
+
 /// Where app bundles are installed.
 #[cfg(target_os = "macos")]
 const APP_DIRS: &[&str] = &["/Applications", "~/Applications"];
@@ -437,7 +440,7 @@ fn known_editor(command: &str, probe: &impl Probe) -> Option<Opener> {
     }
     #[cfg(target_os = "linux")]
     let known = GUI_EDITORS.contains(&name) || DEFAULTS.contains(&name) || name == "emacsclient";
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     let known = GUI_EDITORS.contains(&name);
     if !known {
         return None;
@@ -483,21 +486,41 @@ impl System {
     }
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn plain_file(path: &Path, meta: &std::fs::Metadata) -> bool {
+    meta.is_file() && !executable(path, meta)
+}
+#[cfg(windows)]
+fn executable(path: &Path, _: &std::fs::Metadata) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["exe", "com", "bat", "cmd", "ps1", "lnk"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    })
+}
+#[cfg(unix)]
+fn executable(_: &Path, meta: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+fn is_executable(path: &Path) -> bool {
     path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .is_ok_and(|m| m.is_file() && executable(path, &m))
 }
 
 impl Probe for System {
     fn executable(&self, name: &str) -> Option<PathBuf> {
-        if name.contains('/') {
+        if name.contains('/') || (cfg!(windows) && name.contains('\\')) {
             let path = expand_tilde(name, self.home.as_deref())?;
             return is_executable(&path).then_some(path);
         }
         self.path
             .iter()
             .map(|dir| dir.join(name))
+            .flat_map(|path| {
+                let exe = (cfg!(windows) && path.extension().is_none())
+                    .then(|| path.with_extension("exe"));
+                std::iter::once(path).chain(exe)
+            })
             .find(|p| is_executable(p))
     }
 
@@ -572,7 +595,7 @@ mod tests {
 
     impl Probe for Fake {
         fn executable(&self, name: &str) -> Option<PathBuf> {
-            if name.contains('/') {
+            if name.contains('/') || (cfg!(windows) && name.contains('\\')) {
                 return self
                     .commands
                     .values()
@@ -876,6 +899,7 @@ mod tests {
 
     /// Hostile file names, as a terminal's shell runs them: each reaches
     /// the program as one argument, unchanged, and nothing else runs.
+    #[cfg(unix)]
     #[test]
     fn a_terminal_gets_hostile_names_as_single_arguments() {
         use std::os::unix::fs::PermissionsExt;
@@ -943,6 +967,7 @@ mod tests {
         assert!(terminal_command(&bad).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn gui_line_arguments_preserve_path_bytes() {
         use std::os::unix::ffi::OsStrExt;

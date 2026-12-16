@@ -1,8 +1,9 @@
 //! File drops and clipboard images reach the PTY as one ordinary paste.
 
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io::{BufWriter, Cursor, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use chasm_client::terminal::{MAX_INPUT_BYTES, MAX_INPUT_EVENTS, Status, input_bytes};
@@ -208,13 +209,17 @@ fn save_image(
         return Err("terminal ended".into());
     }
     let pastes = dir.join(PASTES);
-    if let Err(e) = DirBuilder::new().mode(0o700).create(&pastes)
+    if let Err(e) = chasm_core::os::private_dir().create(&pastes)
         && e.kind() != std::io::ErrorKind::AlreadyExists
     {
         return Err(e.into());
     }
     let meta = fs::symlink_metadata(&pastes)?;
-    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+    #[cfg(unix)]
+    let private = meta.permissions().mode() & 0o077 == 0;
+    #[cfg(windows)]
+    let private = true;
+    if !meta.is_dir() || !private {
         return Err("insecure paste directory".into());
     }
     let mut file = tempfile::Builder::new()

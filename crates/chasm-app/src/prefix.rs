@@ -613,7 +613,7 @@ fn shown(commands: &[&str], labels: &[&str], also: &[&str], keymap: &Keymap) -> 
         .map(|(key, _)| key.as_str())
         .collect();
     // Single prefix keys have no grouping to preserve.
-    let labels = if cfg!(target_os = "linux") && defaults.len() == 1 {
+    let labels = if cfg!(not(target_os = "macos")) && defaults.len() == 1 {
         &[][..]
     } else {
         labels
@@ -1582,7 +1582,7 @@ fn line_view(line: Line) -> Div {
                 .flex_none()
                 .flex()
                 .when(
-                    cfg!(target_os = "linux") && line.keys.iter().any(|k| k.len() > 8),
+                    cfg!(not(target_os = "macos")) && line.keys.iter().any(|k| k.len() > 8),
                     |d| d.flex_col(),
                 )
                 .gap(style::r(3.))
@@ -1675,7 +1675,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn shortcut_card_lists_linux_direct_keys_and_replacements() {
         let map = Keymap::default();
         let direct = direct_groups(&map, &BTreeMap::new(), &SPLIT);

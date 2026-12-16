@@ -44,7 +44,6 @@ pub(super) enum Opens {
 
 /// How `path` opens from a link or a view of it.
 pub(super) fn opens(path: &Path) -> Opens {
-    use std::os::unix::fs::PermissionsExt;
     let Ok(meta) = std::fs::metadata(path) else {
         return Opens::Missing;
     };
@@ -56,7 +55,7 @@ pub(super) fn opens(path: &Path) -> Opens {
     };
     // A link into a bundle is the bundle's too.
     let bundle = in_bundle(path) || std::fs::canonicalize(path).is_ok_and(|p| in_bundle(&p));
-    match meta.is_file() && meta.permissions().mode() & 0o111 == 0 && !bundle {
+    match crate::open_in::plain_file(path, &meta) && !bundle {
         true => Opens::Edit,
         false => Opens::Reveal,
     }
@@ -65,6 +64,9 @@ pub(super) fn opens(path: &Path) -> Opens {
 /// The command that opens the file at `path` in the system's own editor
 /// for text.
 fn system_text_editor(path: &Path) -> Vec<std::ffi::OsString> {
+    #[cfg(windows)]
+    let opener: &[&str] = &["notepad.exe"];
+    #[cfg(unix)]
     let opener: &[&str] = chasm_editor::by_platform!(&["open", "-t"], &["xdg-open"]);
     (opener.iter().map(std::ffi::OsString::from))
         .chain([path.as_os_str().to_owned()])
@@ -276,19 +278,19 @@ impl Shell {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     #[test]
     fn only_plain_files_open_in_the_editor() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes; $(id).txt");
         std::fs::write(&file, "x").unwrap();
         assert_eq!(opens(&file), Opens::Edit);
         let script = dir.path().join("run.sh");
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(opens(&script), Opens::Reveal);
         assert_eq!(opens(dir.path()), Opens::Reveal);

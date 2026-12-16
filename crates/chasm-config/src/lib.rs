@@ -846,7 +846,9 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| editor::show(&c.editor),
-        default: if cfg!(target_os = "linux") {
+        default: if cfg!(windows) {
+            "$VISUAL or $EDITOR"
+        } else if cfg!(target_os = "linux") {
             "$VISUAL or $EDITOR, a terminal editor in a new tab, else an installed GUI editor on PATH"
         } else {
             "$VISUAL or $EDITOR, a terminal editor in a new tab, else Zed, Cursor, VS Code or Sublime Text"

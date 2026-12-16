@@ -12,7 +12,7 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt;
+
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -653,10 +653,9 @@ fn create_output() -> std::io::Result<PathBuf> {
             "chasm-popup-{}-{nanos}-{attempt}",
             std::process::id()
         ));
-        match fs::OpenOptions::new()
+        match chasm_core::os::private_file()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&path)
         {
             Ok(mut file) => {
@@ -673,6 +672,7 @@ fn create_output() -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -758,6 +758,7 @@ mod tests {
         assert_eq!(cells(1e9, 1.), u16::MAX);
     }
 
+    #[cfg(unix)]
     #[test]
     fn output_files_are_private_empty_and_distinct() {
         let a = create_output().unwrap();

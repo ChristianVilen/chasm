@@ -129,7 +129,7 @@ pub(crate) fn reveal(path: &std::path::Path, cx: &App) {
         REVEALED.with_borrow_mut(|revealed| revealed.push(path.to_owned()));
         return;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     cx.reveal_path(path);
     #[cfg(target_os = "linux")]
     desktop::reveal(path, cx);
@@ -3328,7 +3328,10 @@ impl Shell {
     /// the drafts allow ([`Actions::may_restart`]), and quits once the new
     /// process runs.
     fn restart(&mut self, cx: &mut Context<Self>) {
-        if self.restarting || !Actions::global(cx).update(cx, |a, cx| a.may_restart(cx)) {
+        if cfg!(windows)
+            || self.restarting
+            || !Actions::global(cx).update(cx, |a, cx| a.may_restart(cx))
+        {
             return;
         }
         self.restarting = true;

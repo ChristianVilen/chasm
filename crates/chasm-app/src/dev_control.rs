@@ -87,8 +87,8 @@
 //!   the main screen's top left, then the content's size; active is
 //!   whether the window has the keyboard, which the requests leave alone.
 
+use chasm_core::ipc::{IpcListener, IpcStream};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -163,7 +163,7 @@ pub fn open_url(url: &str, cx: &App) {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(url.to_owned());
     } else {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         cx.open_url(url);
         #[cfg(target_os = "linux")]
         crate::shell::open_url(url, cx);
@@ -211,7 +211,7 @@ pub fn start(paths: &ChannelPaths, window: AnyWindowHandle, cx: &mut App) -> Res
     // An app that restarted itself starts while the one it replaces may
     // still be quitting.
     let deadline = Instant::now() + QUIT_GRACE;
-    while UnixStream::connect(&path).is_ok() {
+    while IpcStream::connect(&path).is_ok() {
         if Instant::now() >= deadline {
             bail!("another app serves {}", path.display());
         }
@@ -219,7 +219,7 @@ pub fn start(paths: &ChannelPaths, window: AnyWindowHandle, cx: &mut App) -> Res
     }
     // One left by a run that ended.
     let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
+    let listener = IpcListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
     let (requests, incoming) =
         async_channel::unbounded::<(String, async_channel::Sender<String>)>();
     std::thread::spawn(move || {

@@ -62,7 +62,7 @@ impl Shell {
             notice.first_line,
             crash::MACOS_REPORTS_DIR
         );
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let detail = notice.first_line.clone();
         let strip = strip(
             style::fail(),

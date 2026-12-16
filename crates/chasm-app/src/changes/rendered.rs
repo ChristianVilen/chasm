@@ -288,8 +288,7 @@ fn link(target: &str, dir: &Path, panel: &WeakEntity<ChangesView>) -> Option<Lin
             let Ok(meta) = std::fs::metadata(&path) else {
                 return;
             };
-            use std::os::unix::fs::PermissionsExt as _;
-            let viewable = meta.is_file() && meta.permissions().mode() & 0o111 == 0;
+            let viewable = crate::open_in::plain_file(&path, &meta);
             let html = (path.extension())
                 .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
             if html && line.is_none() && viewable {

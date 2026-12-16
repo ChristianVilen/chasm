@@ -187,6 +187,12 @@ fn local_video(target: &str, workspace: Option<&(PathBuf, String)>) -> Option<Pa
 }
 
 /// Whether this process may read the file at `path`.
+#[cfg(windows)]
+fn readable(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok()
+}
+
+#[cfg(unix)]
 fn readable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
@@ -451,9 +457,8 @@ fn file_link(
 /// Whether the file at `path` may be read for the viewer, if it exists:
 /// a regular file that isn't executable.
 fn viewable(path: &Path) -> Option<bool> {
-    use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::metadata(path).ok()?;
-    Some(meta.is_file() && meta.permissions().mode() & 0o111 == 0)
+    Some(crate::open_in::plain_file(path, &meta))
 }
 
 /// What opens the file at `path` outside chasm, as a menu names it, if
@@ -664,6 +669,7 @@ mod tests {
         click_document_link("README.md", cx);
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     fn explicit_links_open_indexed_html_and_ignored_symlinked_documents(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -989,14 +995,15 @@ mod tests {
         assert!(crate::shell::REVEALED.take().is_empty());
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     fn explicit_links_open_text_files_and_reveal_the_rest(cx: &mut TestAppContext) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("run.log");
         std::fs::write(&log, "build\n".repeat(20)).unwrap();
         let script = dir.path().join("build.log");
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let bundle = dir.path().join("Tool.app");
         std::fs::create_dir(&bundle).unwrap();
@@ -1030,9 +1037,9 @@ mod tests {
     /// In a chat, a link to a file outside the worktree asks the chat's
     /// host to view it at its line, launching nothing; executables,
     /// bundles and directories are only revealed, and never run.
+    #[cfg(unix)]
     #[gpui::test]
     fn explicit_links_in_a_chat_view_files_and_run_nothing(cx: &mut TestAppContext) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("run.log");
         std::fs::write(&log, "build\n".repeat(20)).unwrap();
@@ -1041,6 +1048,7 @@ mod tests {
         let ran = dir.path().join("ran");
         let script = dir.path().join("build.log");
         std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let bundle = dir.path().join("Tool.app");
         std::fs::create_dir(&bundle).unwrap();
@@ -1095,14 +1103,15 @@ mod tests {
     /// An explicit link to a local video plays it in the system's default
     /// app, wherever the link is shown; a missing video stays plain text
     /// and an executable one is only revealed, as other files are.
+    #[cfg(unix)]
     #[gpui::test]
     fn explicit_video_links_play_the_video(cx: &mut TestAppContext) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let video = dir.path().join("walkthrough.MP4");
         std::fs::write(&video, b"video").unwrap();
         let script = dir.path().join("run.mp4");
         std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let data = dir.path().join("dump.bin");
         std::fs::write(&data, [0u8]).unwrap();

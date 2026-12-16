@@ -249,11 +249,11 @@ impl Drag {
             })
             .on_click(|event: &ClickEvent, window, _| {
                 if event.click_count() == 2 {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     if window.window_controls().maximize && !window.is_fullscreen() {
                         window.zoom_window();
                     }
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(target_os = "macos")]
                     window.titlebar_double_click();
                 }
             })
