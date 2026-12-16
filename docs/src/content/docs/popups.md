@@ -307,7 +307,7 @@ Shared flags for `new` and `split`:
 `--command`, `--new-agent`, `--agent` and `--terminal` are mutually exclusive.
 
 - `chasm pane replace --here --new-agent [--harness <claude|codex|agy|pi>] [--json]`
-  Run from an interactive foreground Chasm shell prompt. Opens a blank chat in the shell's current position and parks the shell in a new background tab with its jobs and scrollback intact. The chat starts its agent on first send. Cannot be combined with `--worktree`. With `--json`, the output also includes `shell_pane` and `shell_window` for the parked shell.
+  Run from an interactive foreground Chasm shell prompt on macOS or Linux. Opens a blank chat in the shell's current position and parks the shell in a new background tab with its jobs and scrollback intact. The chat starts its agent on first send. Cannot be combined with `--worktree`. With `--json`, the output also includes `shell_pane` and `shell_window` for the parked shell.
 
 ### Moving, resizing and closing panes
 

@@ -9,7 +9,7 @@ Install the CLI of each agent you use (`claude`, `codex`, `agy`, `pi`) as well; 
 
 ## Windows
 
-Install Git for Windows and the agent CLIs you use. In a regular x64 PowerShell window, run:
+Chasm requires x64 Windows 10 version 1809 or later. Install Git for Windows and the agent CLIs you use. In a regular x64 PowerShell window, run:
 
 ```powershell
 irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
@@ -17,7 +17,9 @@ irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
 
 The [installer](https://github.com/raine/chasm/blob/main/install.ps1) checks the archive's SHA-256 checksum and installs into `%LOCALAPPDATA%\Programs\Chasm` without administrator rights. Open Chasm from the Start menu or run `chasm` in a new terminal. Set `$env:CHASM_INSTALL_DIR` to choose another folder or `$env:CHASM_VERSION` to select a release.
 
-The Windows preview has no embedded browser or native notifications. Windows may warn about or block the executables because they have no Authenticode signature. The app and CLI verify updates against Chasm's signed manifest.
+Windows may warn about or block the executables because they have no Authenticode signature. The app and CLI verify updates against Chasm's signed manifest.
+
+Terminal panes default to PowerShell 7 (`pwsh.exe`) when available on PATH, then fall back to the system command shell (usually `cmd.exe`). The Windows preview lacks the embedded browser, native notifications and `chasm pane replace`. To start a chat in a new tab, use `chasm pane new --new-agent --focus`.
 
 To uninstall, finish running sessions, quit the app and run `chasm ctl stop`. Run the following in PowerShell, with the same `CHASM_INSTALL_DIR` if you set one. This keeps your settings and conversations.
 
