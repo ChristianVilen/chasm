@@ -1769,6 +1769,9 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
             AttentionReason::TurnCompleted {} => (Icon::StatusDone, GlyphTone::Done),
         };
     }
+    if row.last_turn_failed {
+        return (Icon::StatusFailed, GlyphTone::Fail);
+    }
     if row.subagents.iter().any(|s| s.needs_approval) {
         return (Icon::StatusApproval, GlyphTone::Wait);
     }
@@ -2137,6 +2140,7 @@ pub fn status_label(
     }
     let fixed = |label: &str, color| (label.to_owned(), color);
     let (label, color) = match cause {
+        None if row.last_turn_failed => fixed("Last turn failed", style::fail()),
         None => lifecycle(),
         Some(cause) => match &cause.reason {
             AttentionReason::Approval { .. } => fixed("Waiting for approval", style::wait()),
@@ -2293,6 +2297,24 @@ mod tests {
             super::HeadingSummary::Text(text, _) => text,
             super::HeadingSummary::NeedsYou(n) => panic!("unexpected attention count {n}"),
         }
+    }
+
+    #[test]
+    fn seen_turn_failure_keeps_its_status_without_attention() {
+        let mut agent = row(ended(RunOutcome::Exited {
+            status: Some(0),
+            signal: None,
+        }));
+        agent.last_turn_failed = true;
+        assert!(!agent.needs_attention());
+        assert_eq!(
+            agent_glyph(Some(&agent)),
+            (Icon::StatusFailed, style::fail())
+        );
+        assert_eq!(
+            status_label(Some(&agent), true, None).text,
+            "Last turn failed"
+        );
     }
 
     #[test]

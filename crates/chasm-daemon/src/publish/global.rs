@@ -1478,6 +1478,7 @@ impl Actor {
             effective_attention: entry.facts.effective_at(now).filter(|_| !quiet).cloned(),
             unseen: entry.facts.unseen,
             completed: entry.facts.completed,
+            last_turn_failed: entry.facts.last_turn_failed,
             disposition: entry.disposition.disposition(),
             stop: entry.stop.clone(),
             draft_preview: entry.facts.draft_preview.clone(),

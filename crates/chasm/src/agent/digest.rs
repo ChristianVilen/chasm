@@ -88,6 +88,7 @@ pub fn status(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> String {
             _ => "failed".to_owned(),
         },
         State::Idle if s.status == (SessionStatus::New {}) => "new".to_owned(),
+        State::Idle if s.last_turn_failed => "idle · last turn failed".to_owned(),
         State::Idle => "idle".to_owned(),
         State::Archived => "archived".to_owned(),
     }

@@ -528,6 +528,7 @@ impl Publisher {
             stop: None,
             unseen: n.is_multiple_of(2),
             completed: false,
+            last_turn_failed: false,
             draft_preview: None,
             queued: u32::from(n),
             background: None,

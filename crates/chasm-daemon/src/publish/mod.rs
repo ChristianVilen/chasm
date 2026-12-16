@@ -95,6 +95,7 @@ pub struct SessionFacts {
     pub unseen: bool,
     /// Its latest turn completed and no other has started ([`completed`]).
     pub completed: bool,
+    pub last_turn_failed: bool,
     pub draft_preview: Option<String>,
     pub queued: u32,
     /// What its first background command still running runs, while its
@@ -181,6 +182,10 @@ impl SessionFacts {
             last_activity_ms: at_ms,
             unseen: false,
             completed: completed(live),
+            last_turn_failed: live
+                .last_turn_end
+                .as_ref()
+                .is_some_and(|end| matches!(end.outcome, TurnOutcome::Error { .. })),
             draft_preview: None,
             queued: 0,
             background: background(live),
@@ -199,7 +204,7 @@ impl SessionFacts {
     }
 
     /// The facts with the session's durable state beside `live`: a
-    /// completed turn the user has seen draws no attention, nor does the
+    /// completion or turn error the user has seen draws no attention, nor does the
     /// end of a run the user asked to stop.
     pub fn with_control(self, session: &SessionId, live: &LiveState, control: &Control) -> Self {
         self.with_control_stopped(session, live, control, false)
@@ -307,8 +312,12 @@ impl SessionFacts {
         if let (Some(seen), Some(end)) = (control.seen, &live.last_turn_end)
             && end.turn <= seen
         {
-            self.causes
-                .retain(|c| c.attention.reason != (AttentionReason::TurnCompleted {}));
+            self.causes.retain(|c| {
+                !matches!(
+                    c.attention.reason,
+                    AttentionReason::TurnCompleted {} | AttentionReason::TurnFailed { .. }
+                )
+            });
         }
         let open = open_questions(live, control);
         if open.len() < live.pending_questions.len() {
@@ -367,6 +376,7 @@ impl SessionFacts {
             && self.open_request_ids == other.open_request_ids
             && self.unseen == other.unseen
             && self.completed == other.completed
+            && self.last_turn_failed == other.last_turn_failed
             && self.draft_preview == other.draft_preview
             && self.queued == other.queued
             && self.background == other.background
@@ -1767,8 +1777,10 @@ mod tests {
             asked_ms: 42,
         });
         let reason = |live: &LiveState| effective(live, Some(turn(1)), 101).unwrap().reason;
-        assert!(matches!(reason(&live), AttentionReason::TurnFailed { .. }));
-        live.last_turn_end = None;
+        assert!(matches!(
+            effective(&live, None, 101).unwrap().reason,
+            AttentionReason::TurnFailed { .. }
+        ));
         live.open_requests.push(request("ask", 50));
         assert!(matches!(reason(&live), AttentionReason::Approval { .. }));
         live.open_requests.clear();
@@ -1837,11 +1849,11 @@ mod tests {
         let live = ended(TurnOutcome::Interrupted {});
         assert_eq!(effective(&live, None, 0), None);
 
-        // A failure stays when seen.
+        // Seeing a failure clears attention but preserves the outcome.
         let live = ended(TurnOutcome::Error {
             message: "overloaded".into(),
         });
-        let failed = effective(&live, Some(turn(1)), 0).unwrap();
+        let failed = effective(&live, None, 0).unwrap();
         assert_eq!(failed.rank, AttentionRank::NeedsYou);
         assert_eq!(
             failed.reason,
@@ -1849,6 +1861,10 @@ mod tests {
                 message: "overloaded".into()
             }
         );
+        let seen =
+            SessionFacts::from_live(&s, &live, 0).with_control(&s, &live, &control(Some(turn(1))));
+        assert!(seen.last_turn_failed);
+        assert!(seen.effective_at(0).is_none());
     }
 
     #[test]

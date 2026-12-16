@@ -128,8 +128,9 @@
               "cause_id": "turn:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:2",
               "cause_ms": 1764850000004
             },
-            "unseen": false,
+            "unseen": true,
             "completed": false,
+            "last_turn_failed": true,
             "queued": 0,
             "created_ms": 1764840000000,
             "last_activity_ms": 1764850100000

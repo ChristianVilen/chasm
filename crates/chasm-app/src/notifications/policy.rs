@@ -234,6 +234,7 @@ mod tests {
             }),
             unseen: false,
             completed: false,
+            last_turn_failed: false,
             disposition: None,
             stop: None,
             draft_preview: None,

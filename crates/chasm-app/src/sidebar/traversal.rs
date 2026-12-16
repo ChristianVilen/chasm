@@ -144,6 +144,7 @@ mod tests {
             open_request_ids: Vec::new(),
             unseen: false,
             completed: false,
+            last_turn_failed: false,
             needs_you: rank == Some(AttentionRank::NeedsYou),
             effective: rank.map(|rank| EffectiveAttention {
                 rank,

@@ -990,6 +990,7 @@ pub(crate) mod tests {
             open_request_ids: Vec::new(),
             unseen: false,
             completed: false,
+            last_turn_failed: false,
             needs_you: false,
             effective: None,
             disposition: None,

@@ -223,7 +223,9 @@ An unnamed session displays its first prompt until a title is available. Precede
 - `titles.harness` (default: the first of `claude`, `codex` and `pi` that the profile can run and that is installed): the agent that writes titles and names branches for worktrees created from a prompt. `claude` runs `claude -p`. `codex` runs `codex exec` read-only with low reasoning effort, reading only your Codex login and not your `config.toml` or rules. `pi` runs `pi -p` with no tools, extensions, skills, context files or saved session and thinking off; it reads your Pi settings and logins. Prompts go to that agent's provider.
 - `titles.model` (default `haiku` for `claude`, the agent's own default model for `codex` and `pi`): model alias or full model name passed to the agent's `--model`. For `pi` this takes a `provider/id` pattern; without it Pi uses the default model from its settings, the one it codes with.
 
-### Archiving, restoring and snoozing
+### Attention, archiving, restoring and snoozing
+
+A failed turn counts toward **Needs you** until you view the chat in the active window. The red failure icon stays visible. Open questions and approval requests still need an answer.
 
 - **Archive** (`archive-session`, **Ctrl+Cmd+A** on macOS, prefix **Ctrl+A**, or `chasm agent archive <agent> [--force]`): stops the agent run and removes the session from the active list and attention queue without deleting its history. Bring it back with `restore-session` or `chasm agent restore <agent>`.
 - **Snooze** (`snooze-session`): hides a session from the attention queue until a chosen deadline, `wake-session`, or a new urgent event (such as a new approval request or failure) that was not open when you snoozed it.

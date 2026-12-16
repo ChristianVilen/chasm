@@ -141,6 +141,9 @@ pub struct SessionSummary {
     /// mark it unread ([`Action::MarkUnread`](crate::Action::MarkUnread)).
     #[serde(default)]
     pub completed: bool,
+    /// The latest turn ended in error, even if the user has seen it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_turn_failed: bool,
     /// What the user set aside the session as, if anything. A snoozed or
     /// archived session shows no attention:
     /// [`Self::effective_attention`] is `None` and it raises no edges.
@@ -274,7 +277,7 @@ pub enum SessionStatus {
 
 /// A session's most pressing outstanding cause. Within a session, the
 /// oldest open request comes first, then a rate limit, a lost or failed
-/// run, a failed turn, and last a completed turn the user hasn't seen.
+/// run, an unseen failure, inline questions and an unread completion.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectiveAttention {
     pub rank: AttentionRank,

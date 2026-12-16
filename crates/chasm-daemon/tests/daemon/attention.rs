@@ -405,6 +405,42 @@ fn one_turn(after: &[String]) -> String {
 }
 
 #[test]
+fn seeing_a_failed_turn_clears_attention_but_keeps_the_failure_across_restart() {
+    let failed = result(
+        r#""subtype":"success","is_error":true,"result":"API Error: overloaded","terminal_reason":"completed""#,
+    );
+    let mut live = Live::new(&[&one_turn(&[failed, "### exit 0".into()])]);
+    let (a, _) = live.new_session();
+    let session = a.parse().unwrap();
+    let (mut app, handle) = index(&live);
+    live.sent(&a, INIT);
+    live.sent(&a, &user(1, "one"));
+    row(&mut app, handle, session, "unseen turn failure", |s| {
+        matches!(s.status, SessionStatus::Ended { .. })
+            && matches!(reason(s), Some(AttentionReason::TurnFailed { .. }))
+            && s.unseen
+    });
+    app.act(Action::MarkSeen {
+        session,
+        turn: live.live_state(&a).last_turn,
+    });
+    let seen =
+        |s: &SessionSummary| s.last_turn_failed && !s.unseen && s.effective_attention.is_none();
+    row(&mut app, handle, session, "seen failure", seen);
+    drop(app);
+    live.kill9();
+    live.start();
+    let (mut app, handle) = index(&live);
+    row(
+        &mut app,
+        handle,
+        session,
+        "seen failure after restart",
+        seen,
+    );
+}
+
+#[test]
 fn each_parked_cause_is_the_same_after_restart_and_without_a_cache() {
     let success = result(
         r#""subtype":"success","is_error":false,"result":"done","terminal_reason":"completed""#,

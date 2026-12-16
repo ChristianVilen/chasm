@@ -264,6 +264,7 @@ pub struct AgentRow {
     pub unseen: bool,
     /// Its latest turn completed and no other has started.
     pub completed: bool,
+    pub last_turn_failed: bool,
     /// It can't go on without the user.
     pub needs_you: bool,
     /// What it needs from the user, if anything; `None` while snoozed.
@@ -342,6 +343,7 @@ impl AgentRow {
             open_request_ids: s.open_request_ids.clone(),
             unseen: s.unseen,
             completed: s.completed,
+            last_turn_failed: s.last_turn_failed,
             needs_you: s
                 .effective_attention
                 .as_ref()
@@ -1054,6 +1056,7 @@ pub(crate) mod tests {
             stop: None,
             unseen: false,
             completed: false,
+            last_turn_failed: false,
             draft_preview: None,
             queued: 0,
             background: None,

@@ -1486,6 +1486,7 @@ pub(super) mod tests {
                     disposition: None,
                     unseen: false,
                     completed: false,
+                    last_turn_failed: false,
                     draft_preview: None,
                     queued: 0,
                     background: None,
