@@ -1497,22 +1497,20 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let of = CopyOf::Prompt(item.id.clone());
-        let copied = self.copying(&of).is_some();
+        let (copied, since) = self.copy_glyph(&of);
         let attachments = match &item.body {
             ItemBody::UserMessage { attachments, .. } => attachments.as_slice(),
             _ => &[],
         };
         let source = chasm_model::async_questions::display(text)
             .unwrap_or_else(|| chasm_model::browser_note::shown_with(text, attachments).to_owned());
-        let copy = action_button(
-            "copy-prompt",
-            if copied { Icon::Check } else { Icon::Copy },
-            copied,
-        )
-        .tooltip_beside(move |_, cx| {
-            crate::tooltip::text(if copied { "Copied" } else { "Copy prompt" }, cx)
-        })
-        .on_click(cx.listener(move |this, _, _, cx| this.copied(of.clone(), source.clone(), cx)));
+        let copy = copy_action_button("copy-prompt", copied, since)
+            .tooltip_beside(move |_, cx| {
+                crate::tooltip::text(if copied { "Copied" } else { "Copy prompt" }, cx)
+            })
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.copied(of.clone(), source.clone(), cx)),
+            );
         let busy = matches!(
             self.status,
             Some(super::model::Status::Working { .. } | super::model::Status::Waiting)
@@ -2018,29 +2016,25 @@ impl ChatView {
             Some(_) => CopyOf::Output(item.id.clone()),
             None => CopyOf::Reply(item.id.clone()),
         };
-        let copied = self.copying(&of).is_some();
+        let (copied, since) = self.copy_glyph(&of);
         let (source, copier) = (text.clone(), me.clone());
-        let copy = action_button(
-            "copy-reply",
-            if copied { Icon::Check } else { Icon::Copy },
-            copied,
-        )
-        .debug_selector(|| "copy-reply".to_owned())
-        .tooltip_beside(move |_, cx| {
-            crate::tooltip::text(if copied { "Copied" } else { "Copy reply" }, cx)
-        })
-        .on_click(move |_, _, cx| {
-            let (of, source) = (of.clone(), source.clone());
-            copier
-                .update(cx, |this, cx| match (&of, total) {
-                    (CopyOf::Output(id), Some(total)) => {
-                        let whole = super::output::whole_text(total);
-                        this.copy_output(id.clone(), Some(whole), &source, cx)
-                    }
-                    _ => this.copied(of, source, cx),
-                })
-                .ok();
-        });
+        let copy = copy_action_button("copy-reply", copied, since)
+            .debug_selector(|| "copy-reply".to_owned())
+            .tooltip_beside(move |_, cx| {
+                crate::tooltip::text(if copied { "Copied" } else { "Copy reply" }, cx)
+            })
+            .on_click(move |_, _, cx| {
+                let (of, source) = (of.clone(), source.clone());
+                copier
+                    .update(cx, |this, cx| match (&of, total) {
+                        (CopyOf::Output(id), Some(total)) => {
+                            let whole = super::output::whole_text(total);
+                            this.copy_output(id.clone(), Some(whole), &source, cx)
+                        }
+                        _ => this.copied(of, source, cx),
+                    })
+                    .ok();
+            });
         let fork = (resume_at.is_some() && item.scope == (ScopeId::Main {})).then(|| {
             let (id, me) = (item.id.clone(), me.clone());
             action_button("fork", Icon::Fork, false)
@@ -4230,6 +4224,36 @@ pub(super) fn run_sentence(
 /// saying what it does; `done` once it did it, as a Copy that copied.
 fn action_button(id: &'static str, glyph: Icon, done: bool) -> Stateful<Div> {
     let color = if done { style::run() } else { style::faint() };
+    action_frame(
+        id,
+        icon(glyph, style::icon::I12)
+            .text_color(color)
+            .when(!done, |i| {
+                i.group_hover(id, |s| s.text_color(style::text()))
+            })
+            .into_any_element(),
+    )
+}
+
+/// A Copy action button `id`, whose Copy glyph crossfades into a check in
+/// the done colour while it `copied`, `since` that last changed.
+fn copy_action_button(
+    id: &'static str,
+    copied: bool,
+    since: Option<std::time::Instant>,
+) -> Stateful<Div> {
+    let idle = icon(Icon::Copy, style::icon::I12)
+        .text_color(style::faint())
+        .group_hover(id, |s| s.text_color(style::text()));
+    let done = icon(Icon::Check, style::icon::I12).text_color(style::run());
+    action_frame(
+        id,
+        chasm_ui::fade::crossfade(id, style::icon::I12, idle, done, copied, since),
+    )
+}
+
+/// The square button `id` around `glyph`.
+fn action_frame(id: &'static str, glyph: AnyElement) -> Stateful<Div> {
     div()
         .id(id)
         .group(id)
@@ -4241,13 +4265,7 @@ fn action_button(id: &'static str, glyph: Icon, done: bool) -> Stateful<Div> {
         .rounded(style::radius::R5)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
-        .child(
-            icon(glyph, style::icon::I12)
-                .text_color(color)
-                .when(!done, |i| {
-                    i.group_hover(id, |s| s.text_color(style::text()))
-                }),
-        )
+        .child(glyph)
 }
 
 /// When a reply or a prompt came, as the local time of day, after its

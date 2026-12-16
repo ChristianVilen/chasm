@@ -207,6 +207,8 @@ pub struct ChatView {
     /// The last copy a tool card's button made, while it says how it went.
     copy: Option<(output::CopyOf, output::Copying)>,
     copy_timer: Option<gpui::Task<()>>,
+    /// When the button of a copy last began or stopped saying it copied.
+    copy_edge: Option<(output::CopyOf, std::time::Instant)>,
     /// Answers a question once its key-picked option has shown.
     pick_timer: Option<gpui::Task<()>>,
     /// The task dock above the composer.
@@ -670,6 +672,7 @@ impl ChatView {
             live_tails: HashMap::new(),
             copy: None,
             copy_timer: None,
+            copy_edge: None,
             pick_timer: None,
             tasks: tasks::TaskDock::default(),
             live,
@@ -3596,10 +3599,25 @@ pub(crate) mod tests {
         cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
         find::tests::frames(cx);
         assert_eq!(
-            chat.read_with(cx, |chat, _| chat.copying(&CopyOf::Reply(id)).cloned()),
+            chat.read_with(cx, |chat, _| chat
+                .copying(&CopyOf::Reply(id.clone()))
+                .cloned()),
             Some(Copying::Copied)
         );
         assert!(cx.debug_bounds("copy-reply").is_some());
+
+        // The check goes back to the Copy glyph after about a second, and
+        // both changes are noted for the crossfade.
+        let glyph = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| chat.copy_glyph(&CopyOf::Reply(id.clone())))
+        };
+        let (copied, since) = glyph(cx);
+        assert!(copied && since.is_some());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1100));
+        find::tests::frames(cx);
+        let (copied, back) = glyph(cx);
+        assert!(!copied && back > since);
     }
 
     /// A reply the row carries only the start of offers to read the rest,

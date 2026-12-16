@@ -349,3 +349,77 @@ impl Hover {
         element.opacity(Self::shown(group))
     }
 }
+
+/// How far a swap that began at `since` has gone, from 0 to 1, eased out,
+/// over [`motion::GLYPH`]. Reduced motion is at the end at once.
+pub fn glyph_progress(since: Option<Instant>) -> f32 {
+    let Some(since) = since.filter(|_| !REDUCED.get()) else {
+        return 1.;
+    };
+    let t = since.elapsed().as_secs_f32() / motion::GLYPH.as_secs_f32();
+    let rest = 1. - t.clamp(0., 1.);
+    1. - rest * rest
+}
+
+/// A glyph slot of `size` that shows `idle`, or `done` while `shown`,
+/// crossfading over [`motion::GLYPH`] from `since`, when `shown` last
+/// changed. It asks for frames only while the fade runs.
+pub fn crossfade(
+    id: impl Into<SharedString>,
+    size: impl Into<gpui::Length> + Copy,
+    idle: impl IntoElement,
+    done: impl IntoElement,
+    shown: bool,
+    since: Option<Instant>,
+) -> gpui::AnyElement {
+    use gpui::{ParentElement as _, div};
+
+    let t = glyph_progress(since);
+    let (idle_opacity, done_opacity) = if shown { (1. - t, t) } else { (t, 1. - t) };
+    let layer = |glyph: gpui::AnyElement, opacity: f32| {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(opacity)
+            .child(glyph)
+    };
+    let slot = div().flex_none().relative().size(size);
+    if t >= 1. {
+        let glyph = if shown {
+            done.into_any_element()
+        } else {
+            idle.into_any_element()
+        };
+        return slot.child(layer(glyph, 1.)).into_any_element();
+    }
+    let id: SharedString = format!("{}-{shown}", id.into()).into();
+    gpui::AnimationExt::with_animation(
+        slot.child(layer(idle.into_any_element(), idle_opacity))
+            .child(layer(done.into_any_element(), done_opacity)),
+        ElementId::Name(id),
+        gpui::Animation::new(motion::GLYPH),
+        |el, _| el,
+    )
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_glyph_swap_runs_over_the_glyph_duration_and_is_instant_when_reduced() {
+        set_reduced(false);
+        assert_eq!(glyph_progress(None), 1.);
+        let just_now = glyph_progress(Some(Instant::now()));
+        assert!(just_now < 0.5, "starts at the beginning: {just_now}");
+        let old = Instant::now() - motion::GLYPH * 2;
+        assert_eq!(glyph_progress(Some(old)), 1.);
+        set_reduced(true);
+        assert_eq!(glyph_progress(Some(Instant::now())), 1.);
+        set_reduced(false);
+    }
+}

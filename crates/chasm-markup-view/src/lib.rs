@@ -1516,12 +1516,15 @@ impl RenderOnce for CodeBlock {
         let Some(look) = self.copy else {
             return self.frame.children(self.header).child(self.body);
         };
-        let copied = window.use_keyed_state(self.id, cx, |_, _| None::<Instant>);
+        let copied = window.use_keyed_state(self.id, cx, |_, _| CopyState::default());
         // Unique on screen, as hover groups must be.
         let group = SharedString::from(format!("code-copy-{}", copied.entity_id()));
-        let shown = copied.read(cx).is_some();
+        let (shown, since) = {
+            let state = copied.read(cx);
+            (state.at.is_some(), state.edge)
+        };
         let one_line = !self.text.trim_end().contains('\n');
-        let button = copy_button(&look, shown, copied, self.text, &group);
+        let button = copy_button(&look, shown, since, copied, self.text, &group);
         match self.header {
             Some(header) => self.frame.child(header.child(button)).child(self.body),
             None => {
@@ -1561,21 +1564,27 @@ impl RenderOnce for CodeBlock {
     }
 }
 
+/// Whether a code block just copied, and when that last changed.
+#[derive(Default)]
+struct CopyState {
+    /// When the latest copy was made, while the button says so.
+    at: Option<Instant>,
+    /// When the button began or stopped saying so, for its crossfade.
+    edge: Option<Instant>,
+}
+
 /// The Copy button of a code block of `text`, saying "Copied" while
 /// `shown`: `copied` holds when it last copied, for
 /// [`CodeCopy::copied_for`].
 fn copy_button(
     look: &CodeCopy,
     shown: bool,
-    copied: Entity<Option<Instant>>,
+    since: Option<Instant>,
+    copied: Entity<CopyState>,
     text: SharedString,
     group: &SharedString,
 ) -> gpui::Stateful<Div> {
-    let (icon, label, color) = if shown {
-        (look.copied_icon.clone(), "Copied", look.copied_color)
-    } else {
-        (look.icon.clone(), "Copy code", look.color)
-    };
+    let label = if shown { "Copied" } else { "Copy code" };
     let (hover_color, copied_for) = (look.hover_color, look.copied_for);
     div()
         .id("copy-code")
@@ -1589,23 +1598,33 @@ fn copy_button(
         .rounded(look.radius)
         .cursor_pointer()
         .when(!shown, |d| d.hover(|s| s.bg(look.hover_background)))
-        .child(
+        .child(chasm_ui::fade::crossfade(
+            format!("{group}-glyph"),
+            look.icon_size,
             svg()
-                .path(icon)
+                .path(look.icon.clone())
                 .size(look.icon_size)
                 .flex_none()
-                .text_color(color)
-                .when(!shown, |d| {
-                    d.group_hover(group.clone(), |s| s.text_color(hover_color))
-                }),
-        )
+                .text_color(look.color)
+                .group_hover(group.clone(), |s| s.text_color(hover_color)),
+            svg()
+                .path(look.copied_icon.clone())
+                .size(look.icon_size)
+                .flex_none()
+                .text_color(look.copied_color),
+            shown,
+            since,
+        ))
         .tooltip_beside(move |_, cx| chasm_ui::tip::labelled(label, None::<SharedString>, cx))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
             let at = Instant::now();
             copied.update(cx, |c, cx| {
-                *c = Some(at);
+                if c.at.is_none() {
+                    c.edge = Some(at);
+                }
+                c.at = Some(at);
                 cx.notify();
             });
             let copied = copied.clone();
@@ -1613,8 +1632,9 @@ fn copy_button(
                 cx.background_executor().timer(copied_for).await;
                 copied.update(cx, |c, cx| {
                     // A later copy keeps it for its own time.
-                    if *c == Some(at) {
-                        *c = None;
+                    if c.at == Some(at) {
+                        c.at = None;
+                        c.edge = Some(Instant::now());
                         cx.notify();
                     }
                 });

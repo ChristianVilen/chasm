@@ -64,7 +64,7 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
         hover_color: text().into(),
         hover_background: hover().into(),
         copied_color: run().into(),
-        copied_for: std::time::Duration::from_millis(1500),
+        copied_for: std::time::Duration::from_millis(1000),
     });
     s.mono_features = chasm_ui::tokens::font::code();
     s.inline_code.scale = 0.9;

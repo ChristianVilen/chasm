@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use chasm_model::{ItemId, RunSeq, SpoolFile, SpoolPos};
 use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{ClipboardItem, Context};
 
@@ -210,13 +210,25 @@ pub(super) enum Copying {
 }
 
 /// How long a copy button says how its copy went.
-const COPIED_SHOWN: Duration = Duration::from_millis(1500);
+const COPIED_SHOWN: Duration = Duration::from_millis(1000);
 const FAILED_SHOWN: Duration = Duration::from_secs(4);
 
 impl ChatView {
     /// How the last copy of `of` went, while its button says so.
     pub(super) fn copying(&self, of: &CopyOf) -> Option<&Copying> {
         self.copy.as_ref().filter(|(o, _)| o == of).map(|(_, c)| c)
+    }
+
+    /// Whether the button of `of` says it copied, and since when that last
+    /// changed, for a crossfade.
+    pub(super) fn copy_glyph(&self, of: &CopyOf) -> (bool, Option<Instant>) {
+        let copied = self.copying(of) == Some(&Copying::Copied);
+        let since = self
+            .copy_edge
+            .as_ref()
+            .filter(|(o, _)| o == of)
+            .map(|(_, at)| *at);
+        (copied, since)
     }
 
     /// Copies the whole output of `item`: its `preview` if that is all of
@@ -260,11 +272,17 @@ impl ChatView {
 
     /// Shows `state` on the button of `of` for `shown`.
     fn settle_copy(&mut self, of: CopyOf, state: Copying, shown: Duration, cx: &mut Context<Self>) {
+        if state == Copying::Copied && self.copying(&of) != Some(&Copying::Copied) {
+            self.copy_edge = Some((of.clone(), Instant::now()));
+        }
         self.copy = Some((of.clone(), state.clone()));
         self.copy_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(shown).await;
             this.update(cx, |this, cx| {
-                if this.copy.as_ref() == Some(&(of, state)) {
+                if this.copy.as_ref() == Some(&(of.clone(), state.clone())) {
+                    if state == Copying::Copied {
+                        this.copy_edge = Some((of, Instant::now()));
+                    }
                     this.copy = None;
                     cx.notify();
                 }
