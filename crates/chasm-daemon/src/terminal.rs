@@ -1072,6 +1072,17 @@ fn start(
         kind: ShimKind::Pty,
         run_token,
         channel: shared.paths.channel.to_string(),
+        #[cfg(windows)]
+        argv: match program {
+            Program::Shell => vec![shell],
+            Program::Command(command) => {
+                let cmd = Path::new(&shell)
+                    .file_name()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("cmd.exe"));
+                vec![shell, if cmd { "/c" } else { "-c" }.into(), command.clone()]
+            }
+        },
+        #[cfg(unix)]
         argv: match program {
             Program::Shell => vec![shell, "-l".to_owned()],
             Program::Command(command) => vec![shell, "-c".to_owned(), command.clone()],
@@ -1137,7 +1148,14 @@ pub(crate) fn shell(configured: Option<&Path>) -> Result<String, String> {
 /// The login shell of the user chasmd runs as, if the user has one.
 #[cfg(windows)]
 fn login_shell() -> Option<PathBuf> {
-    std::env::var_os("COMSPEC").map(PathBuf::from)
+    std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join("pwsh.exe"))
+                .find(|file| file.is_file())
+        })
+        .or_else(|| std::env::var_os("COMSPEC").map(PathBuf::from))
 }
 #[cfg(unix)]
 fn login_shell() -> Option<PathBuf> {

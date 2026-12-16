@@ -1,9 +1,2 @@
-#[cfg(unix)]
-mod unix;
-#[cfg(unix)]
-pub use unix::run;
-
-#[cfg(windows)]
-pub fn run(_: &std::path::Path) -> Result<(), String> {
-    Err("--pty is not supported on Windows yet".into())
-}
+mod shared;
+pub use shared::run;

@@ -217,7 +217,12 @@ fn hold_for_test(pid: i32) {
 }
 
 /// Writes `child.json` for the held child `pid`.
-fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<ChildInfo, String> {
+pub(crate) fn record(
+    dir: &Path,
+    pid: i32,
+    intent: &Intent,
+    boot_uuid: String,
+) -> Result<ChildInfo, String> {
     let proc = sample::proc(pid).ok_or_else(|| format!("cannot inspect the child {pid}"))?;
     let info = ChildInfo {
         pid,
@@ -241,7 +246,7 @@ fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<Ch
 
 /// Removes a `child.json` whose child never ran. The shim holds the session
 /// lock, so any `child.json` is its own.
-fn unrecord(dir: &Path) {
+pub(crate) fn unrecord(dir: &Path) {
     match fs::remove_file(dir.join(CHILD)) {
         Ok(()) => {
             if let Err(e) = chasm_core::os::sync_dir(dir) {

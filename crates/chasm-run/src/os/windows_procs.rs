@@ -86,7 +86,7 @@ impl Job {
         }
     }
 
-    pub fn assign(&self, child: &std::process::Child) -> io::Result<()> {
+    pub fn assign(&self, child: &impl AsRawHandle) -> io::Result<()> {
         // SAFETY: both handles are borrowed for this call.
         check(unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) })
     }

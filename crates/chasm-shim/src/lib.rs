@@ -14,7 +14,6 @@ pub mod frames;
 #[cfg_attr(windows, allow(dead_code))]
 mod handshake;
 pub mod pty;
-#[cfg(unix)]
 mod pty_writer;
 mod redact;
 pub mod vt;

@@ -1,6 +1,6 @@
 //! `chasm-shim --pty <session-dir>`: runs a program on a PTY, keeps its
 //! terminal in a headless emulator, and serves rendered frames and input
-//! over a Unix socket.
+//! over local IPC.
 //!
 //! The terminal lives in the shim, so a client that attaches later gets
 //! the screen as it is, and the program keeps running and gets answers to
@@ -40,16 +40,35 @@
 //!
 //! Locks are taken in the order `term`, `state`.
 
+use chasm_core::ipc::IpcStream;
 use std::collections::{HashMap, VecDeque};
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
+type Writer = File;
+#[cfg(windows)]
+type Writer = io::PipeWriter;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::Master;
+#[cfg(unix)]
+type Master = OwnedFd;
+#[cfg(unix)]
+use crate::common::{DRAIN_GRACE, signal_group, wait_exited};
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::process::ExitStatus;
+#[cfg(unix)]
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -62,17 +81,15 @@ use chasm_shim_protocol::{
 };
 
 use crate::common::{
-    self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT,
-    Service, Startup, close_behind, refused, signal_group, wait_exited,
+    self, BUILD_ID, CLIENT_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT, Service, Startup,
+    close_behind, refused,
 };
 use crate::encode::encode;
 use crate::find;
 use crate::frames::{ClientFrames, Snapshot, get_rows};
 use crate::pty_writer::{Class, Rejected, WriteQueue};
 use crate::vt::{Core, HISTORY, MAX_HISTORY, Output, Theme};
-use chasm_run::session_dir::{
-    self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, LAST_FRAME, RUN_TOKEN_ENV,
-};
+use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, Intent, LAST_FRAME, RUN_TOKEN_ENV};
 use chasm_shim_protocol::FindQuery;
 
 /// Shortest time between two frames to one client.
@@ -102,6 +119,7 @@ const REPLY_RESERVE: usize = 64 * 1024;
 const MAX_LOCKED_READ: usize = 64 * 1024;
 
 /// What a batch of reads from the PTY found.
+#[cfg(unix)]
 struct Batch {
     /// The PTY's other side closed, or reading it failed.
     ended: bool,
@@ -138,12 +156,21 @@ pub fn run(dir: &Path) -> Result<(), String> {
         cell_width: 0,
         cell_height: 0,
     };
-    let (master, slave) = open_pty(geometry).map_err(|e| format!("cannot open a PTY: {e}"))?;
-    let clone = |fd: &OwnedFd| fd.try_clone().map(File::from).map_err(|e| e.to_string());
-    let (reader, writer) = (clone(&master)?, clone(&master)?);
-    let (wake, stop) = UnixStream::pair().map_err(|e| format!("cannot create PTY wakeup: {e}"))?;
-    let (mut child, info) = spawn(dir, &startup.intent, startup.boot_uuid.clone(), slave)?;
+    #[cfg(windows)]
+    let (master, reader, writer, child, info) =
+        windows::spawn(dir, &startup.intent, startup.boot_uuid.clone(), geometry)?;
+    #[cfg(unix)]
+    let (master, reader, writer, mut child, info, wake, stop) = {
+        let (master, slave) = open_pty(geometry).map_err(|e| format!("cannot open a PTY: {e}"))?;
+        let clone = |fd: &OwnedFd| fd.try_clone().map(File::from).map_err(|e| e.to_string());
+        let (reader, writer) = (clone(&master)?, clone(&master)?);
+        let (wake, stop) =
+            IpcStream::pair().map_err(|e| format!("cannot create PTY wakeup: {e}"))?;
+        let (child, info) = spawn(dir, &startup.intent, startup.boot_uuid.clone(), slave)?;
+        (master, reader, writer, child, info, wake, stop)
+    };
     let spawned = Instant::now();
+    #[cfg(unix)]
     let child_pid = info.pid;
 
     let core = Core::with_history(cols, rows, history);
@@ -157,6 +184,9 @@ pub fn run(dir: &Path) -> Result<(), String> {
     thread::spawn({
         let shim = shim.clone();
         move || {
+            #[cfg(windows)]
+            shim.read_pipe(reader);
+            #[cfg(unix)]
             shim.read_pty(reader, wake);
             let _ = read_done_tx.send(());
         }
@@ -170,23 +200,36 @@ pub fn run(dir: &Path) -> Result<(), String> {
         move || common::accept(shim, listener)
     });
 
+    #[cfg(windows)]
+    let status = child.wait().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
     wait_exited(child_pid).map_err(|e| format!("cannot wait for the child: {e}"))?;
     let ran = spawned.elapsed();
     shim.state().child_exited = true;
     shim.writes.close();
     // The unreaped child keeps its session ID from being reused.
-    common::terminate_leftovers(&shim.info, child_pid);
-    let status = child
-        .wait()
-        .map_err(|e| format!("cannot reap the child: {e}"))?;
-    drain_reader(read_done, &shim.stop_reading, stop, DRAIN_GRACE);
+    #[cfg(windows)]
+    {
+        shim.master.close();
+        read_done.recv().map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)]
+    let status = {
+        common::terminate_leftovers(&shim.info, child_pid);
+        let status = child
+            .wait()
+            .map_err(|e| format!("cannot reap the child: {e}"))?;
+        drain_reader(read_done, &shim.stop_reading, stop, DRAIN_GRACE);
+        status
+    };
     shim.finish(status, ran)?;
     drop(startup.socket);
     drop(startup.lock);
     Ok(())
 }
 
-fn drain_reader(done: mpsc::Receiver<()>, stop: &AtomicBool, peer: UnixStream, grace: Duration) {
+#[cfg(unix)]
+fn drain_reader(done: mpsc::Receiver<()>, stop: &AtomicBool, peer: IpcStream, grace: Duration) {
     if done.recv_timeout(grace).is_err() {
         log!("the PTY is still open after the child exited; closing it");
         // A busy reader checks the flag between batches. Closing the peer
@@ -199,6 +242,7 @@ fn drain_reader(done: mpsc::Receiver<()>, stop: &AtomicBool, peer: UnixStream, g
 
 /// Opens a PTY pair of the given size. Neither end is inherited by
 /// children: the child gets the slave as its stdio explicitly.
+#[cfg(unix)]
 fn open_pty(geometry: Geometry) -> io::Result<(OwnedFd, OwnedFd)> {
     let (mut master, mut slave) = (-1, -1);
     let mut size = geometry.winsize();
@@ -242,6 +286,7 @@ fn open_pty(geometry: Geometry) -> io::Result<(OwnedFd, OwnedFd)> {
 /// the slave as its controlling terminal, and records it. The shim's copies
 /// of the slave are closed before this returns, so the PTY ends when the
 /// child's side does.
+#[cfg(unix)]
 fn spawn(
     dir: &Path,
     intent: &Intent,
@@ -251,7 +296,7 @@ fn spawn(
     let (program, args) = intent
         .argv
         .split_first()
-        .ok_or_else(|| format!("{INTENT} has an empty argv"))?;
+        .ok_or_else(|| format!("{} has an empty argv", session_dir::INTENT))?;
     let stdio = |fd: &OwnedFd| fd.try_clone().map(Stdio::from).map_err(|e| e.to_string());
     let mut command = Command::new(program);
     command
@@ -286,8 +331,11 @@ fn spawn(
 
 /// Writes query replies and input to the PTY in order, until the queue
 /// closes or the PTY stops taking them.
-fn write_pty(mut pty: File, queue: &WriteQueue) {
+fn write_pty(mut pty: Writer, queue: &WriteQueue) {
     while let Some(bytes) = queue.next() {
+        #[cfg(windows)]
+        let written = pty.write_all(&bytes);
+        #[cfg(unix)]
         let written = write_all(&mut pty, &bytes);
         queue.done(bytes.len());
         if let Err(e) = written {
@@ -299,6 +347,7 @@ fn write_pty(mut pty: File, queue: &WriteQueue) {
 }
 
 /// Writes all of `bytes` to the nonblocking PTY, waiting for room.
+#[cfg(unix)]
 fn write_all(pty: &mut File, mut bytes: &[u8]) -> io::Result<()> {
     while !bytes.is_empty() {
         match pty.write(bytes) {
@@ -316,6 +365,7 @@ fn write_all(pty: &mut File, mut bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn poll_fd(fd: &impl AsRawFd, events: libc::c_short) -> libc::pollfd {
     libc::pollfd {
         fd: fd.as_raw_fd(),
@@ -325,12 +375,14 @@ fn poll_fd(fd: &impl AsRawFd, events: libc::c_short) -> libc::pollfd {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(unix)]
 enum ReaderEvent {
     Output,
     Deadline,
     Stop,
 }
 
+#[cfg(unix)]
 fn wait_reader(
     stop: &AtomicBool,
     more: bool,
@@ -363,7 +415,8 @@ fn wait_reader(
     }
 }
 
-fn poll_reader(pty: &File, wake: &UnixStream, timeout: libc::c_int) -> io::Result<ReaderEvent> {
+#[cfg(unix)]
+fn poll_reader(pty: &File, wake: &IpcStream, timeout: libc::c_int) -> io::Result<ReaderEvent> {
     let mut fds = [poll_fd(pty, libc::POLLIN), poll_fd(wake, libc::POLLIN)];
     // SAFETY: fds contains two valid pollfds.
     match unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) } {
@@ -410,6 +463,7 @@ impl Geometry {
     }
 
     /// The PTY's size. Pixel sizes are those of the whole text area.
+    #[cfg(unix)]
     fn winsize(self) -> libc::winsize {
         libc::winsize {
             ws_row: self.rows,
@@ -424,7 +478,7 @@ struct Shim {
     dir: PathBuf,
     intent: Intent,
     info: ChildInfo,
-    master: OwnedFd,
+    master: Master,
     term: Mutex<Terminal>,
     state: Mutex<State>,
     search_ready: Condvar,
@@ -436,6 +490,7 @@ struct Shim {
     /// Query replies are being dropped because the program isn't reading.
     dropping_replies: AtomicBool,
     next_gen: AtomicU64,
+    #[cfg(unix)]
     stop_reading: AtomicBool,
     /// The terminal's modes as of the last output published, which input
     /// is encoded for without waiting for the terminal's lock.
@@ -506,7 +561,7 @@ struct Conn {
     /// sent. A viewer with `Features::OWNERSHIP` may own the terminal.
     features: Features,
     /// The connection's socket, to cut off a client that falls behind.
-    socket: Option<UnixStream>,
+    socket: Option<IpcStream>,
     /// The size and theme the client last asked for, applied while it owns
     /// the terminal.
     geometry: Option<Geometry>,
@@ -609,7 +664,7 @@ fn queue(st: &mut State, id: u64, event: Event) {
 /// Writes `event` to connection `id`, which negotiated `features`. An event
 /// needing more is a shim bug: it is logged, and the connection closes
 /// rather than skip the event.
-fn send(stream: &mut UnixStream, id: u64, features: Features, event: &Event) -> bool {
+fn send(stream: &mut IpcStream, id: u64, features: Features, event: &Event) -> bool {
     match write_gated(stream, features, event) {
         Ok(()) => true,
         Err(e @ chasm_shim_protocol::Error::NotNegotiated(_)) => {
@@ -638,7 +693,7 @@ fn latest_only(event: &Event) -> Option<u8> {
 }
 
 impl Shim {
-    fn new(dir: &Path, intent: Intent, info: ChildInfo, master: OwnedFd, core: Core) -> Self {
+    fn new(dir: &Path, intent: Intent, info: ChildInfo, master: Master, core: Core) -> Self {
         let mode = AtomicU32::new(core.mode().bits());
         Self {
             dir: dir.to_owned(),
@@ -655,6 +710,7 @@ impl Shim {
             writes: WriteQueue::new(WRITE_BUDGET, REPLY_RESERVE),
             dropping_replies: AtomicBool::new(false),
             next_gen: AtomicU64::new(0),
+            #[cfg(unix)]
             stop_reading: AtomicBool::new(false),
             mode,
         }
@@ -748,7 +804,8 @@ impl Shim {
 
     /// Feeds PTY output to the terminal until the PTY ends, or until
     /// the drain grace runs out once the child is gone.
-    fn read_pty(&self, pty: File, wake: UnixStream) {
+    #[cfg(unix)]
+    fn read_pty(&self, pty: File, wake: IpcStream) {
         if let Err(e) = self.read_until_end(pty, wake) {
             log!("cannot poll the PTY: {e}");
         }
@@ -759,7 +816,8 @@ impl Shim {
         self.publish(Some(&term), 0, out);
     }
 
-    fn read_until_end(&self, mut pty: File, wake: UnixStream) -> io::Result<()> {
+    #[cfg(unix)]
+    fn read_until_end(&self, mut pty: File, wake: IpcStream) -> io::Result<()> {
         let mut buf = vec![0; MAX_LOCKED_READ];
         let mut next_meta = Instant::now() + META_INTERVAL;
         let mut reported = Reported::default();
@@ -803,6 +861,7 @@ impl Shim {
 
     /// Reads and parses what the PTY has, up to [`MAX_LOCKED_READ`] bytes
     /// under one lock of the terminal, and publishes it once.
+    #[cfg(unix)]
     fn read_batch(&self, pty: &mut File, buf: &mut [u8]) -> Batch {
         let mut term = self.term();
         let mut out = Vec::new();
@@ -914,8 +973,12 @@ impl Shim {
                 out_offset: out_end,
             }));
         }
+        #[cfg(windows)]
+        let name = windows::foreground(self.info.pid);
         // SAFETY: the master is open.
+        #[cfg(unix)]
         let pgid = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        #[cfg(unix)]
         let name = (pgid > 0).then(|| proc_name(pgid)).flatten();
         if name.is_some() && name != reported.fg {
             reported.fg.clone_from(&name);
@@ -962,7 +1025,7 @@ impl Shim {
 
     /// Sends a connection's queued events and frames, then `Exited`, until
     /// it closes.
-    fn stream_events(&self, id: u64, mut stream: UnixStream) {
+    fn stream_events(&self, id: u64, mut stream: IpcStream) {
         enum Next {
             Event(Event),
             Frame { resync: bool },
@@ -1308,7 +1371,10 @@ impl Shim {
         term.core.resize(geometry.cols, geometry.rows, &mut out);
         term.core
             .set_cell_size(geometry.cell_width, geometry.cell_height);
+        #[cfg(windows)]
+        self.master.resize(geometry);
         // SAFETY: the master is open and the winsize is valid.
+        #[cfg(unix)]
         if unsafe {
             libc::ioctl(
                 self.master.as_raw_fd(),
@@ -1332,6 +1398,9 @@ impl Shim {
         };
         let exit = ExitInfo {
             status: status.code(),
+            #[cfg(windows)]
+            signal: None,
+            #[cfg(unix)]
             signal: status.signal(),
             final_offset,
             spool_broken_at: None,
@@ -1581,6 +1650,11 @@ impl Service for Shim {
                 self.reply(id, rows);
             }
             Request::SendSignal { .. } => unreachable!("normalized by serve"),
+            #[cfg(windows)]
+            Request::Signal { sig } | Request::SignalForeground { sig, .. } => {
+                self.windows_signal(id, role, sig)
+            }
+            #[cfg(unix)]
             Request::Signal { sig } => {
                 let st = self.state();
                 let refusal = signal_group(
@@ -1595,6 +1669,7 @@ impl Service for Shim {
                     self.reply(id, event);
                 }
             }
+            #[cfg(unix)]
             Request::SignalForeground { sig, pgid } => {
                 let st = self.state();
                 let refusal = if role != Role::Controller || st.roles.controller != Some(id) {
@@ -1643,7 +1718,7 @@ impl Service for Shim {
         self.changed.notify_all();
     }
 
-    fn send_events(self: Arc<Self>, id: u64, stream: UnixStream) {
+    fn send_events(self: Arc<Self>, id: u64, stream: IpcStream) {
         self.stream_events(id, stream);
     }
 
@@ -1674,11 +1749,12 @@ fn proc_cwd(pid: i32) -> Option<String> {
 }
 
 /// The name of process `pid`, if it can be read.
+#[cfg(unix)]
 fn proc_name(pid: i32) -> Option<String> {
     chasm_run::sample::proc(pid).map(|p| p.name)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -1766,7 +1842,7 @@ mod tests {
     #[test]
     fn drain_expiry_wakes_a_reader_with_the_slave_still_open() {
         let (pty, _slave) = test_pty();
-        let (wake, peer) = UnixStream::pair().unwrap();
+        let (wake, peer) = IpcStream::pair().unwrap();
         let stop = AtomicBool::new(false);
         let (done_tx, done) = mpsc::channel();
         let (ready_tx, ready) = mpsc::channel();
@@ -1790,7 +1866,7 @@ mod tests {
     #[test]
     fn shutdown_wins_over_pending_output_and_full_batches() {
         let (pty, mut slave) = test_pty();
-        let (wake, peer) = UnixStream::pair().unwrap();
+        let (wake, peer) = IpcStream::pair().unwrap();
         let stop = AtomicBool::new(false);
         let wait = |more| {
             wait_reader(
@@ -1929,7 +2005,7 @@ mod tests {
                 }));
             });
             copied.recv_timeout(timeout).unwrap();
-            let (wake, _peer) = UnixStream::pair().unwrap();
+            let (wake, _peer) = IpcStream::pair().unwrap();
             slave.write_all(b"needle101").unwrap();
             assert_eq!(poll_reader(&pty, &wake, 5000).unwrap(), ReaderEvent::Output);
             shim.read_batch(&mut pty, &mut [0; 1024]);
