@@ -16,6 +16,8 @@ use crate::error::{Error, Result};
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(windows)]
+pub mod windows;
 
 /// The file the updater writes into each directory it creates beside an
 /// installation, so cleanup removes only those.
@@ -45,18 +47,6 @@ pub(crate) fn mark(dir: &Path) -> std::io::Result<()> {
 /// `build_seq`. On macOS that includes the code signature against
 /// `trust`'s requirement. The release workflow runs it on the archives it
 /// publishes.
-#[cfg(windows)]
-pub fn verify_archive(
-    _: &Path,
-    _: &semver::Version,
-    _: u64,
-    _: &crate::verify::Trust,
-) -> Result<()> {
-    Err(Error::Install(
-        "self-update unsupported on this platform".into(),
-    ))
-}
-#[cfg(unix)]
 pub fn verify_archive(
     archive: &Path,
     version: &semver::Version,
@@ -66,6 +56,13 @@ pub fn verify_archive(
     let staging = tempfile::tempdir().map_err(Error::io("create a staging directory"))?;
     let file = std::fs::File::open(archive).map_err(Error::at("open", archive))?;
     let cancel = std::sync::atomic::AtomicBool::new(false);
+    #[cfg(windows)]
+    {
+        let _ = (build_seq, trust);
+        let root =
+            crate::archive::extract_from(file, staging.path(), windows::ARCHIVE_ROOT, &cancel)?;
+        windows::verify_tree(&root, version)
+    }
     #[cfg(target_os = "macos")]
     {
         let staged =
@@ -84,6 +81,8 @@ pub fn verify_archive(
 /// An installation that can update itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
+    #[cfg(windows)]
+    WindowsTree { tree: PathBuf },
     /// A stable-channel `Chasm.app`.
     MacBundle { bundle: PathBuf },
     /// A tree `install-linux` installed, with the options that installed
@@ -113,7 +112,9 @@ impl Target {
         return macos::target(exe);
         #[cfg(target_os = "linux")]
         return linux::target(exe);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(windows)]
+        return windows::target(exe);
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         Err(NotUpdatable::UnknownLayout {
             path: exe.to_owned(),
             reason: "self-update unsupported on this platform".into(),
@@ -125,6 +126,8 @@ impl Target {
         match self {
             Self::MacBundle { bundle } => bundle,
             Self::LinuxTree { tree, .. } => tree,
+            #[cfg(windows)]
+            Self::WindowsTree { tree } => tree,
         }
     }
 
@@ -133,6 +136,8 @@ impl Target {
         match self {
             Self::MacBundle { bundle } => bundle.join("Contents/MacOS/chasm"),
             Self::LinuxTree { tree, .. } => tree.join("chasm"),
+            #[cfg(windows)]
+            Self::WindowsTree { tree } => tree.join("chasm.exe"),
         }
     }
 }

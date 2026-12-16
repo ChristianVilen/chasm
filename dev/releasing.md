@@ -154,7 +154,12 @@ it as `CHASM_UPDATE_PUBKEY` to an `update-test` build to install the assets.
    `SHA256SUMS`, `--version`). When an earlier release exists,
    `scripts/release-linux check` upgrades its Linux archive to the new one
    with live sessions. It has no secrets.
-6. **release** (`release` environment) checks the exact set of assets and
+6. **windows** (windows-2025) runs `python scripts/release-windows.py`.
+   It checks all four executable versions with the updater's extractor,
+   then tests installation and removal under Windows PowerShell. The
+   archive is covered by the signed manifest. The executables have no
+   Authenticode signature.
+7. **release** (`release` environment) checks the exact set of assets and
    their checksums, and writes and signs `manifest.json` with `chasm-release`
    and `CHASM_MANIFEST_KEY`. Then it adds the version-less copies of the
    platform archives and their checksums. It creates the GitHub release `vX.Y.Z` as a
@@ -200,7 +205,8 @@ A release `vX.Y.Z` has these assets:
 | `chasm-X.Y.Z-macos-aarch64.tar.gz` | `Chasm.app/` at the root, signed, notarized and stapled |
 | `chasm-X.Y.Z-macos-aarch64-dsym.tar.gz` | The macOS binaries' debug symbols (`NAME.dSYM`), to symbolicate crash reports |
 | `chasm-X.Y.Z-linux-x86_64.tar.gz` | `chasm-linux/` from `scripts/release-linux` |
-| `chasm-macos-aarch64.tar.gz`, `chasm-linux-x86_64.tar.gz` | Copies of the two platform archives without the version, for `install.sh` and install instructions that download `releases/latest/download/NAME`. The manifest and the updater use only the versioned names |
+| `chasm-X.Y.Z-windows-x86_64.tar.gz` | `chasm-windows/` with the app, CLI, daemon, shim, version marker and licenses |
+| `chasm-macos-aarch64.tar.gz`, `chasm-linux-x86_64.tar.gz`, `chasm-windows-x86_64.tar.gz` | Copies for `releases/latest/download/NAME`. The manifest and the updater use only the versioned names |
 | `*.sha256` | Each archive's checksum, in `shasum -a 256` format, naming the file beside it |
 | `CHANGELOG.md` | The repository's changelog at the tag |
 | `manifest.json`, `manifest.json.sig` | From `chasm-release manifest` |

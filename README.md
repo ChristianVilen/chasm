@@ -32,6 +32,14 @@ curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 
 This installs the latest release, `Chasm.app` in `~/Applications` on macOS or `~/.local/lib/chasm` on Linux, and links the `chasm` CLI into `~/.local/bin`. Chasm updates itself from then on. See [Install](docs/src/content/docs/install.md) for the packages Linux needs and the manual steps.
 
+On x64 Windows, run this in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
+```
+
+Open Chasm from the Start menu or run `chasm` in a new terminal. The Windows preview supports agents, terminals and signed updates. The executables lack an Authenticode signature, so Windows may warn or block them. See [Windows installation](docs/src/content/docs/install.md#windows).
+
 ## Docs
 
 For now, Chasm ships its full documentation inside the CLI. To look up features, shortcuts, or config options, ask your agent to check `chasm docs`
@@ -107,7 +115,7 @@ Despite the early `0.1` version number, Chasm already covers most of the day-to-
 | | Chasm | Orca | T3 Code |
 | --- | --- | --- | --- |
 | **Runtime** | Native Rust (GPUI) | Electron + web | Electron + web |
-| **Platforms** | macOS (arm64), Linux (x64) | macOS, Linux, Windows, web, iOS/Android | macOS, Linux, Windows, web, iOS/Android |
+| **Platforms** | macOS (arm64), Linux and Windows (x64) | macOS, Linux, Windows, web, iOS/Android | macOS, Linux, Windows, web, iOS/Android |
 | **Chat UI agents** | Claude Code, Codex, Antigravity, Pi | 20+ structured chat + any terminal CLI | 9 built-in + any ACP agent |
 | **Persistence** | Per-process shims (agents & terminals survive app close and daemon upgrades) | Daemon + Rust PTY host (terminals survive upgrades; chats auto-resume) | Background server (survives client close; threads auto-continue on restart) |
 | **Layout** | Free tabs & nested splits (agents + terminals) | Free tabs & nested splits (any pane type) | Main thread + tabbed right panel (+ terminal splits, pop-outs) |

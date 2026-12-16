@@ -81,7 +81,9 @@ impl Feed {
             }
             Kind::Loopback
         } else if let Some(path) = base.strip_prefix("file://") {
-            if !path.starts_with('/') {
+            #[cfg(windows)]
+            let path = path.strip_prefix('/').unwrap_or(path);
+            if !std::path::Path::new(path).is_absolute() {
                 return Err(invalid("a file:// feed needs an absolute path"));
             }
             Kind::File(PathBuf::from(path))
@@ -289,7 +291,10 @@ mod tests {
             "http://[::1]:9/x",
             "http://[::1]/",
             "http://localhost",
+            #[cfg(unix)]
             "file:///tmp/feed",
+            #[cfg(windows)]
+            "file:///C:/tmp/feed",
         ] {
             let feed = Feed::parse(ok).unwrap();
             assert!(!feed.is_default(), "{ok}");

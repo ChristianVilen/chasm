@@ -27,7 +27,6 @@ use std::time::Duration;
 use semver::Version;
 use serde::Deserialize;
 
-#[cfg(unix)]
 pub mod archive;
 pub mod changelog;
 mod error;
@@ -124,11 +123,6 @@ impl Updater {
     /// data directory `data_dir`: the feed [`feed::FEED_ENV`] names or
     /// chasm's, and the trust roots compiled in ([`Trust::for_process`]).
     pub fn for_process(data_dir: &Path) -> Result<Self> {
-        if cfg!(windows) {
-            return Err(Error::Install(
-                "self-update unsupported on this platform".into(),
-            ));
-        }
         let current = Build::running().ok_or_else(|| {
             Error::Install(format!(
                 "this build ({}) names no version to compare releases with",
@@ -387,7 +381,6 @@ impl Updater {
         cancel: &AtomicBool,
     ) -> Result<Installed> {
         let _lock = self.state.lock()?;
-        #[cfg(unix)]
         let manifest = &download.offer.manifest;
         // Hashed and extracted through one descriptor, so what is
         // extracted is what was verified.
@@ -409,6 +402,10 @@ impl Updater {
         }
         archive.rewind().map_err(Error::at("read", path))?;
         match target {
+            #[cfg(windows)]
+            Target::WindowsTree { tree } => {
+                install::windows::install(tree, archive, manifest, cancel)
+            }
             #[cfg(target_os = "macos")]
             Target::MacBundle { bundle } => {
                 install::macos::install(bundle, archive, manifest, &self.trust, &self.state, cancel)

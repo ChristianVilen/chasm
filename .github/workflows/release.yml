@@ -339,8 +339,33 @@ jobs:
             target/linux-release/chasm-${{ needs.preflight.outputs.version }}-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
 
+  windows:
+    needs: preflight
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      CHASM_BUILD_ID: ${{ needs.preflight.outputs.version }}
+      CHASM_BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo install cargo-about --locked --features cli --version 0.9.3
+      - run: python scripts/release-windows.py
+      - name: Test installation and removal on Windows PowerShell
+        shell: powershell
+        run: ./scripts/test-windows-install.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: |
+            target/windows-release/*.tar.gz
+            target/windows-release/*.tar.gz.sha256
+          if-no-files-found: error
+
   release:
-    needs: [preflight, macos-verify, linux]
+    needs: [preflight, macos-verify, linux, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -378,6 +403,7 @@ jobs:
               { print }' CHANGELOG.md >dist/CHANGELOG.md
           fi
           expected="$(printf '%s\n' CHANGELOG.md \
+            "chasm-$VERSION-windows-x86_64.tar.gz" "chasm-$VERSION-windows-x86_64.tar.gz.sha256" \
             "chasm-$VERSION-linux-x86_64.tar.gz" "chasm-$VERSION-linux-x86_64.tar.gz.sha256" \
             "chasm-$VERSION-macos-aarch64-dsym.tar.gz" "chasm-$VERSION-macos-aarch64-dsym.tar.gz.sha256" \
             "chasm-$VERSION-macos-aarch64.tar.gz" "chasm-$VERSION-macos-aarch64.tar.gz.sha256" | LC_ALL=C sort)"
@@ -418,7 +444,7 @@ jobs:
       - name: Add the version-less archive names
         working-directory: dist
         run: |
-          for platform in macos-aarch64 linux-x86_64; do
+          for platform in macos-aarch64 linux-x86_64 windows-x86_64; do
             versioned="chasm-$VERSION-$platform.tar.gz"
             alias="chasm-$platform.tar.gz"
             cp "$versioned" "$alias"

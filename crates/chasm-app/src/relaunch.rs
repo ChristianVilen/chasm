@@ -14,9 +14,6 @@ use crate::dev_control;
 /// once the app has launched; a bare executable, as `cargo run` starts,
 /// runs again with this process's arguments and environment.
 pub fn spawn() -> Result<()> {
-    if cfg!(windows) {
-        bail!("Restart is unavailable on Windows")
-    }
     let exe = chasm_core::executable().context("find this app's executable")?;
     match chasm_core::channel::bundle_of(&exe) {
         Some(bundle) => {

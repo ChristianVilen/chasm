@@ -1,13 +1,31 @@
 ---
 title: Install
-description: Install a Chasm release on macOS or Linux, and keep it up to date.
+description: Install a Chasm release on macOS, Linux or Windows and keep it up to date.
 ---
 
-Chasm releases are published on [GitHub](https://github.com/raine/chasm/releases) for Apple silicon Macs and x86-64 Linux. Each release has an archive per platform, its SHA-256 checksum and the release notes.
+Chasm releases are published on [GitHub](https://github.com/raine/chasm/releases) for Apple silicon Macs, x86-64 Linux and [x64 Windows](#windows). Each release has an archive per platform, its SHA-256 checksum and the release notes.
 
 Install the CLI of each agent you use (`claude`, `codex`, `agy`, `pi`) as well; Chasm runs them but doesn't ship them.
 
-## Install script
+## Windows
+
+Install Git for Windows and the agent CLIs you use. In a regular x64 PowerShell window, run:
+
+```powershell
+irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
+```
+
+The [installer](https://github.com/raine/chasm/blob/main/install.ps1) checks the archive's SHA-256 checksum and installs into `%LOCALAPPDATA%\Programs\Chasm` without administrator rights. Open Chasm from the Start menu or run `chasm` in a new terminal. Set `$env:CHASM_INSTALL_DIR` to choose another folder or `$env:CHASM_VERSION` to select a release.
+
+The Windows preview has no embedded browser or native notifications. Windows may warn about or block the executables because they have no Authenticode signature. The app and CLI verify updates against Chasm's signed manifest.
+
+To uninstall, finish running sessions, quit the app and run `chasm ctl stop`. Run the following in PowerShell, with the same `CHASM_INSTALL_DIR` if you set one. This keeps your settings and conversations.
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1))) -Uninstall
+```
+
+## Install script for macOS and Linux
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
@@ -96,6 +114,6 @@ chasm changelog         # the release notes of this Chasm and the releases befor
 chasm changelog --since 0.1.0
 ```
 
-`chasm update` checks the release's signature and checksums before installing, replaces the installation in one step, and restarts `chasmd` into the new build. If the app is open, restart it to use the new version.
+`chasm update` checks the release's signature and checksums before installing and restarts `chasmd` into the new build. If the app is open, restart it to use the new version.
 
 A Chasm built from source doesn't check for updates on its own: update the checkout with `git pull` and run `just install`.

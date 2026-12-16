@@ -43,7 +43,7 @@ pub const MAX_CHANGELOG: u64 = 4 * 1024 * 1024;
 pub const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
 
 /// The platforms chasm publishes archives for, as manifest asset keys.
-pub const PLATFORMS: [&str; 2] = ["macos-aarch64", "linux-x86_64"];
+pub const PLATFORMS: [&str; 3] = ["macos-aarch64", "linux-x86_64", "windows-x86_64"];
 
 /// This build's asset key, `None` on a platform chasm doesn't publish for.
 pub fn platform() -> Option<&'static str> {
@@ -51,6 +51,8 @@ pub fn platform() -> Option<&'static str> {
         Some("macos-aarch64")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("linux-x86_64")
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        Some("windows-x86_64")
     } else {
         None
     }
@@ -346,6 +348,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("CHANGELOG.md"), "# Changelog\n").unwrap();
         fs::write(dir.path().join("chasm-0.3.0-linux-x86_64.tar.gz"), "abc").unwrap();
+        fs::write(dir.path().join("chasm-0.3.0-windows-x86_64.tar.gz"), "win").unwrap();
         fs::write(dir.path().join("chasm-0.2.0-macos-aarch64.tar.gz"), "old").unwrap();
         let version = Version::parse("0.3.0").unwrap();
         let manifest = Manifest::describe(
@@ -357,7 +360,8 @@ mod tests {
             "CHANGELOG.md",
         )
         .unwrap();
-        assert_eq!(manifest.assets.len(), 1);
+        assert_eq!(manifest.assets.len(), 2);
+        assert_eq!(manifest.assets["windows-x86_64"].size, 3);
         let asset = &manifest.assets["linux-x86_64"];
         assert_eq!(asset.size, 3);
         assert_eq!(
