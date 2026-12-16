@@ -370,8 +370,8 @@ impl State {
 
     /// Shows `frame`, the full frame a gone shim saved, in place of any
     /// screen a connection left.
-    pub fn last_frame(&mut self, frame: &Frame) -> bool {
-        frame.full && self.frame(frame)
+    pub fn last_frame(&mut self, mut frame: Frame) -> bool {
+        frame.full && self.frame(&mut frame)
     }
 
     pub fn fail(&mut self, failure: Failure) -> bool {
@@ -534,7 +534,7 @@ impl State {
             return false;
         }
         match event {
-            Event::Frame(frame) => self.frame(&frame),
+            Event::Frame(mut frame) => self.frame(&mut frame),
             Event::Rows {
                 from_abs_line,
                 evicted_before,
@@ -577,14 +577,14 @@ impl State {
         }
     }
 
-    fn frame(&mut self, frame: &Frame) -> bool {
+    fn frame(&mut self, frame: &mut Frame) -> bool {
         if self.resyncing && !frame.full {
             return false;
         }
         let gen_before = self.screen.as_ref().map(|s| (s.stream_gen, s.history_gen));
         let applied = match &mut self.screen {
-            Some(screen) if !self.resyncing => screen.apply(frame).is_ok(),
-            _ => match Screen::from_full(frame) {
+            Some(screen) if !self.resyncing => screen.apply_swapping_rows(frame).is_ok(),
+            _ => match Screen::from_full_swapping_rows(frame) {
                 Some(screen) => {
                     self.screen = Some(screen);
                     true
@@ -1068,6 +1068,27 @@ mod tests {
         state.apply(conn, Event::Effect(Effect::Clipboard("x".into())));
         state.apply(conn, Event::Effect(Effect::Bell));
         assert_eq!(state.take_updates().effects, vec![Effect::Bell]);
+    }
+
+    #[test]
+    fn screen_keeps_the_cell_buffers_of_received_rows() {
+        let mut state = ready();
+        let first = full(1, 1, "a");
+        let next = delta(&first, "b");
+        for incoming in [first, next, full(2, 1, "c")] {
+            let cells = incoming.rows[0].1.cells.as_ptr();
+            state.apply(state.conn, Event::Frame(Box::new(incoming)));
+            assert_eq!(state.screen.as_ref().unwrap().rows[0].cells.as_ptr(), cells);
+            state.take_updates();
+        }
+
+        assert!(!state.last_frame(delta(&full(2, 1, "c"), "d")));
+        assert_eq!(text(&state), "c");
+        let last = full(3, 1, "end");
+        let cells = last.rows[0].1.cells.as_ptr();
+        state.last_frame(last);
+        assert_eq!(text(&state), "end");
+        assert_eq!(state.screen.as_ref().unwrap().rows[0].cells.as_ptr(), cells);
     }
 
     #[test]

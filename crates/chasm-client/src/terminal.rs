@@ -623,7 +623,7 @@ impl Shared {
                     if let Some((status, signal)) = connector.exited(target) {
                         let last = connector.last_frame(target);
                         self.update(|s| {
-                            if let Some(frame) = &last {
+                            if let Some(frame) = last {
                                 s.last_frame(frame);
                             }
                             s.exited(status, signal)

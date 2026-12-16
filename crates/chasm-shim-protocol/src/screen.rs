@@ -43,21 +43,38 @@ impl Screen {
 
     /// The state a full frame describes, or `None` for a delta.
     pub fn from_full(frame: &Frame) -> Option<Self> {
+        let mut screen = Self::full_state(frame)?;
+        for (i, row) in &frame.rows {
+            if let Some(slot) = screen.rows.get_mut(usize::from(*i)) {
+                *slot = row.clone();
+            }
+        }
+        Some(screen)
+    }
+
+    /// Like [`Self::from_full`], but swaps in the frame's rows, leaving
+    /// their indices intact for damage tracking.
+    pub fn from_full_swapping_rows(frame: &mut Frame) -> Option<Self> {
+        let mut screen = Self::full_state(frame)?;
+        for (i, row) in &mut frame.rows {
+            if let Some(slot) = screen.rows.get_mut(usize::from(*i)) {
+                std::mem::swap(slot, row);
+            }
+        }
+        Some(screen)
+    }
+
+    fn full_state(frame: &Frame) -> Option<Self> {
         if !frame.full {
             return None;
         }
-        let mut rows = vec![
+        let rows = vec![
             Row {
                 wrapped: false,
                 cells: Vec::new()
             };
             usize::from(frame.size.1)
         ];
-        for (i, row) in &frame.rows {
-            if let Some(slot) = rows.get_mut(usize::from(*i)) {
-                *slot = row.clone();
-            }
-        }
         Some(Self {
             stream_gen: frame.stream_gen,
             rev: frame.rev,
@@ -84,6 +101,40 @@ impl Screen {
             *self = screen;
             return Ok(());
         }
+        self.prepare_delta(frame)?;
+        let mut dropped_link = false;
+        for (i, row) in &frame.rows {
+            let slot = &mut self.rows[usize::from(*i)];
+            dropped_link = dropped_link || slot.cells.iter().any(|c| c.link.is_some());
+            *slot = row.clone();
+        }
+        if dropped_link {
+            self.prune_links();
+        }
+        Ok(())
+    }
+
+    /// Like [`Self::apply`], but swaps in the frame's rows on success.
+    /// The indices remain available for [`Frame::changed_rows`].
+    pub fn apply_swapping_rows(&mut self, frame: &mut Frame) -> Result<(), OutOfSync> {
+        if let Some(screen) = Self::from_full_swapping_rows(frame) {
+            *self = screen;
+            return Ok(());
+        }
+        self.prepare_delta(frame)?;
+        let mut dropped_link = false;
+        for (i, row) in &mut frame.rows {
+            let slot = &mut self.rows[usize::from(*i)];
+            dropped_link = dropped_link || slot.cells.iter().any(|c| c.link.is_some());
+            std::mem::swap(slot, row);
+        }
+        if dropped_link {
+            self.prune_links();
+        }
+        Ok(())
+    }
+
+    fn prepare_delta(&mut self, frame: &Frame) -> Result<(), OutOfSync> {
         let len = self.rows.len();
         if frame.stream_gen != self.stream_gen
             || frame.rev != self.rev + 1
@@ -121,34 +172,29 @@ impl Screen {
         if let Some(shift) = frame.shift {
             shift.apply(&mut self.rows);
         }
-        let mut dropped_link = false;
-        for (i, row) in &frame.rows {
-            let slot = &mut self.rows[usize::from(*i)];
-            dropped_link = dropped_link || slot.cells.iter().any(|c| c.link.is_some());
-            *slot = row.clone();
-        }
         for index in &frame.palette_resets {
             self.palette.remove(index);
         }
         self.palette.extend(frame.palette.iter().flatten().copied());
         self.links
             .extend(frame.links.iter().map(|l| (l.id, l.uri.clone())));
-        // Forget links no viewport cell refers to any more, as a full
-        // frame of the same state wouldn't carry them. Only a replaced row
-        // can have held a link's last reference.
-        if dropped_link {
-            let used: BTreeSet<u32> = self
-                .rows
-                .iter()
-                .flat_map(|r| &r.cells)
-                .filter_map(|c| c.link)
-                .collect();
-            self.links.retain(|id, _| used.contains(id));
-        }
         if let Some(title) = &frame.title {
             self.title.clone_from(title);
         }
         Ok(())
+    }
+
+    fn prune_links(&mut self) {
+        // Forget links no viewport cell refers to any more, as a full
+        // frame of the same state wouldn't carry them. Only a replaced row
+        // can have held a link's last reference.
+        let used: BTreeSet<u32> = self
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .filter_map(|c| c.link)
+            .collect();
+        self.links.retain(|id, _| used.contains(id));
     }
 
     /// The text of viewport row `i`, with trailing blanks removed.
@@ -355,7 +401,10 @@ mod tests {
             delta: 2,
         });
         up.rows = vec![(2, row("n2", None)), (3, row("n3", None))];
-        screen.apply(&up).unwrap();
+        let mut replay = screen.clone();
+        replay.apply(&up).unwrap();
+        screen.apply_swapping_rows(&mut up).unwrap();
+        assert_eq!(screen, replay);
         assert_eq!(screen.text(), ["h0", "c3", "n2", "n3", "f4"]);
         // The link's only row left the screen.
         assert!(screen.links.is_empty());
@@ -453,6 +502,10 @@ mod tests {
             let mut after = screen.clone();
             assert_eq!(after.apply(&d), Err(OutOfSync), "{shift:?}");
             assert_eq!(after, screen, "{shift:?}");
+            let original = d.clone();
+            assert_eq!(after.apply_swapping_rows(&mut d), Err(OutOfSync));
+            assert_eq!(after, screen);
+            assert_eq!(d, original);
         }
     }
 
