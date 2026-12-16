@@ -513,7 +513,7 @@ impl ChangesView {
         let viewing = self.viewing.as_ref()?;
         let picture = viewing.picture.as_ref()?;
         let bitmap = match &picture.read {
-            None => return Some(message("Reading the file…")),
+            None => return Some(loading("file-loading", "Reading the file…")),
             Some(Err(why)) => return Some(note(why, &viewing.absolute)),
             Some(Ok(bitmap)) => bitmap,
         };

@@ -5,7 +5,7 @@ use super::*;
 impl ChangesView {
     pub(super) fn file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let changes = match &self.listing {
-            Listing::Loading => return message("Reading the changes…"),
+            Listing::Loading => return loading("changes-loading", "Reading the changes…"),
             Listing::Failed(why) => return message(why),
             Listing::Ready(changes) => changes,
         };

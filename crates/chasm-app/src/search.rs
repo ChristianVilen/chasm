@@ -27,6 +27,9 @@ use crate::sync::{Fetched, SyncHub};
 
 /// Hits asked for per search.
 const LIMIT: u32 = 50;
+/// The height the list keeps while loading before it has shown results,
+/// about five rows.
+const LOADING_HEIGHT: f32 = 230.;
 /// How often an open palette asks again while the index is being built.
 const REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -151,6 +154,9 @@ pub struct SearchPalette {
     answered: bool,
     selected: usize,
     scroll: ScrollHandle,
+    /// The height the list had when it last showed results, which it keeps
+    /// while the next answer is awaited.
+    settled: Option<gpui::Pixels>,
     focus: FocusHandle,
     now_ms: i64,
     _edits: Subscription,
@@ -198,6 +204,7 @@ impl SearchPalette {
             answered: false,
             selected: 0,
             scroll: ScrollHandle::new(),
+            settled: None,
             focus: cx.focus_handle(),
             now_ms: sidebar::now_ms(),
             _edits: edits,
@@ -459,9 +466,17 @@ impl Render for SearchPalette {
                     .child(self.row(at, hit, cx))
             })
             .collect();
+        if self.answered && self.error.is_none() && !rows.is_empty() {
+            // As the last frame laid it out.
+            let height = self.scroll.bounds().size.height;
+            if height > px(0.) {
+                self.settled = Some(height);
+            }
+        }
+        let loading = !self.answered && self.error.is_none();
         let status = match (&self.error, self.answered, rows.is_empty()) {
             (Some(e), ..) => Some(format!("Search failed: {e}")),
-            (None, false, _) => Some("Searching…".to_owned()),
+            (None, false, _) => None,
             (None, true, true) if self.indexing => {
                 Some("Reading the history for the first time…".to_owned())
             }
@@ -536,6 +551,10 @@ impl Render for SearchPalette {
                             .id("search-list")
                             .track_scroll(&self.scroll)
                             .max_h(max_h)
+                            // Loading doesn't collapse the panel to one line.
+                            .when(loading, |d| {
+                                d.min_h(self.settled.unwrap_or(px(LOADING_HEIGHT)).min(max_h))
+                            })
                             .overflow_y_scroll()
                             .px(style::r(6.))
                             .pb(style::r(6.))
@@ -550,6 +569,16 @@ impl Render for SearchPalette {
                                     .text_color(style::faint())
                                     .child(SharedString::from(s))
                             }))
+                            .when(loading, |d| {
+                                d.child(chasm_ui::fade::after_loading_delay(
+                                    "search-loading",
+                                    div()
+                                        .px(style::r(14.))
+                                        .py(style::r(18.))
+                                        .ty(style::ty::LABEL)
+                                        .child(crate::chat::ui::shimmer("Searching…")),
+                                ))
+                            })
                             .children(rows)
                             .child(chasm_ui::scroll_edges::scroll_edges(&self.scroll)),
                     )

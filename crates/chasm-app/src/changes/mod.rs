@@ -2108,6 +2108,21 @@ fn ch_width(window: &mut Window) -> Pixels {
     (window.text_system().ch_width(id, size)).unwrap_or(size * 0.6)
 }
 
+/// A line saying something is being read, which shimmers once the read has
+/// taken longer than a moment, so a quick one shows nothing. `id` tells
+/// the reads on screen apart.
+fn loading(id: &'static str, text: &'static str) -> AnyElement {
+    chasm_ui::fade::after_loading_delay(
+        id,
+        div()
+            .px(style::space::S12)
+            .py(style::space::S12)
+            .ty(style::ty::LABEL)
+            .child(crate::chat::ui::shimmer(text)),
+    )
+    .into_any_element()
+}
+
 fn message(text: &str) -> AnyElement {
     div()
         .px(style::space::S12)

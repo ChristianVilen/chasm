@@ -164,6 +164,112 @@ pub fn fade_in(since: Instant, window: &mut Window) -> f32 {
     shown
 }
 
+/// Whether a loading line first drawn at `since` shows at `now`: not before
+/// [`motion::LOADING_DELAY`], so a load that ends sooner never flashes it.
+/// With reduced motion it shows at once.
+pub(crate) fn loading_due(since: Instant, now: Instant, reduced: bool) -> bool {
+    reduced || now.saturating_duration_since(since) >= motion::LOADING_DELAY
+}
+
+/// `line`, a loading line, drawn only once it has been on screen for
+/// [`motion::LOADING_DELAY`]; until then it takes no room and asks for the
+/// frames up to that moment. It restarts whenever a frame doesn't draw it,
+/// so give each wait the same `id` only while it is the one waiting.
+pub fn after_loading_delay(id: impl Into<ElementId>, line: impl IntoElement) -> impl IntoElement {
+    LoadingLine {
+        id: id.into(),
+        line: Some(line.into_any_element()),
+    }
+}
+
+/// See [`after_loading_delay`].
+struct LoadingLine {
+    id: ElementId,
+    line: Option<gpui::AnyElement>,
+}
+
+/// When a [`LoadingLine`] was first drawn.
+struct Waiting(Instant);
+
+impl IntoElement for LoadingLine {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for LoadingLine {
+    /// Whether the line is drawn.
+    type RequestLayoutState = bool;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, bool) {
+        let now = Instant::now();
+        let due = match id {
+            Some(id) => {
+                let since = window.with_element_state(id, |state: Option<Waiting>, _| {
+                    let state = state.unwrap_or(Waiting(now));
+                    (state.0, state)
+                });
+                let due = loading_due(since, now, REDUCED.get());
+                if !due {
+                    window.request_animation_frame();
+                }
+                due
+            }
+            None => true,
+        };
+        match self.line.as_mut() {
+            Some(line) if due => (line.request_layout(window, cx), true),
+            _ => (window.request_layout(Style::default(), [], cx), false),
+        }
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        shown: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let (true, Some(line)) = (*shown, self.line.as_mut()) {
+            line.prepaint(window, cx);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        shown: &mut bool,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let (true, Some(line)) = (*shown, self.line.as_mut()) {
+            line.paint(window, cx);
+        }
+    }
+}
+
 /// Revealing by hover; see the module.
 pub struct Hover;
 

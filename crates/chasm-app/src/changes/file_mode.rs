@@ -1370,7 +1370,7 @@ impl ChangesView {
                 ))
         });
         let body = match &viewing.patch {
-            None => message("Reading the file…"),
+            None => loading("file-loading", "Reading the file…"),
             // It may open in another app: one picked, never launched.
             Some(Patch::Note(note)) => picture::note(note, &viewing.absolute),
             Some(Patch::Ready { widest, .. }) => {
