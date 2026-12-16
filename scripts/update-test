@@ -695,6 +695,10 @@ pass open
 install_a
 channel_dirs
 start_app
+# Dev control can answer a frame request before the app has connected to
+# chasmd. The CLI checks the connected app's lock when it starts the update.
+wait_secs 60 grep -Fxq "chasm-app: ready on channel $channel" "$dir/app-a.log" ||
+  die "app A did not connect to chasmd; see $dir/app-a.log"
 status="$(chasmd_status)" || die "app A started no chasmd"
 old_chasmd="$(field pid <<<"$status")"
 old_epoch="$(field epoch <<<"$status")"
