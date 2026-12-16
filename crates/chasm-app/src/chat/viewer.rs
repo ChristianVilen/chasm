@@ -182,6 +182,8 @@ pub(super) struct Viewer {
     /// Reads the image an arrow went to; the one before stays until it
     /// arrives.
     _step: Option<Task<()>>,
+    preparing: Option<Task<()>>,
+    pub(super) markup_error: Option<String>,
     press: Option<PanZoomGesture>,
     focus: FocusHandle,
     /// What had focus when it opened.
@@ -421,6 +423,8 @@ impl ChatView {
             place: None,
             files: false,
             _step: None,
+            preparing: None,
+            markup_error: None,
             press: None,
             focus,
             restore,
@@ -548,6 +552,8 @@ impl ChatView {
         // The place moves when the image does, with its name and size.
         viewer.aim = shot.clone();
         viewer._step = None;
+        viewer.preparing = None;
+        viewer.markup_error = None;
         cx.notify();
         match shot {
             Shot::Sent(image) => {
@@ -609,6 +615,10 @@ impl ChatView {
 
     /// Closes the viewer, leaving focus where something else put it.
     fn yield_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Markup borrows focus until Cancel returns to this exact gallery position.
+        if self.marking.open.is_some() {
+            return;
+        }
         if let Some(viewer) = &mut self.viewer {
             viewer.restore = None;
         }
@@ -618,6 +628,63 @@ impl ChatView {
     /// The image viewer is open and has the keys.
     pub(super) fn viewer_focused(&self, window: &Window) -> bool {
         (self.viewer.as_ref()).is_some_and(|viewer| viewer.focus.is_focused(window))
+    }
+
+    pub(super) fn can_mark_local(&self, cx: &App) -> bool {
+        self.takes_drops()
+            && self.answering.is_none()
+            && !self.rewinding()
+            && matches!(self.viewer.as_ref().map(|v| &v.picture),
+                Some(Picture::Local { path, .. }) if super::attachments::is_image_path(path))
+            && super::attachments::paths(cx).is_some()
+            && self
+                .actions
+                .read(cx)
+                .draft(self.session)
+                .is_none_or(|d| d.attachments().len() < chasm_model::MAX_ATTACHMENTS)
+    }
+
+    fn mark_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_mark_local(cx) {
+            return;
+        }
+        let Some(viewer) = &mut self.viewer else {
+            return;
+        };
+        let Picture::Local { path, .. } = &viewer.picture else {
+            return;
+        };
+        if viewer.preparing.is_some() {
+            return;
+        }
+        // Freeze the displayed file even if an arrow's read is still pending.
+        let pending = super::attachments::Pending::ImageFile(path.clone());
+        viewer._step = None;
+        viewer.aim = viewer.picture.shot();
+        viewer.markup_error = None;
+        let Some(paths) = super::attachments::paths(cx) else {
+            return;
+        };
+        let read = cx.background_spawn(async move { super::attachments::import(&paths, pending) });
+        viewer.preparing = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let allowed = this.can_mark_local(cx);
+                let Some(viewer) = &mut this.viewer else {
+                    return;
+                };
+                viewer.preparing = None;
+                cx.notify();
+                match result {
+                    Ok(image) if allowed => this.show_markup(None, image, Vec::new(), window, cx),
+                    Ok(_) => {}
+                    Err(error) => {
+                        viewer.markup_error = Some(format!("Couldn't mark up image: {error}"))
+                    }
+                }
+            });
+        }));
+        cx.notify();
     }
 
     fn close_image(&mut self, _: &CloseImage, window: &mut Window, cx: &mut Context<Self>) {
@@ -745,6 +812,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.marking.open.is_some() {
+            return None;
+        }
         let viewer = self.viewer.as_ref()?;
         let stage = viewer.stage(window);
         let mut zoom = viewer.zoom;
@@ -1009,17 +1079,48 @@ impl ChatView {
                 }
                 None => d,
             });
-        let close = surface().child(
-            button("image-close", "Close")
-                .h(style::height::H28)
-                .min_w(style::height::H28)
-                .child(glyph(Icon::X))
-                .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.close_image(&CloseImage, window, cx)
-                }))
-                .children(crate::dev_control::maybe_target(|| "image-close")),
-        );
+        let close = surface()
+            .when_some(viewer.markup_error.clone(), |d, error| {
+                d.child(
+                    div()
+                        .px(style::space::S6)
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::text())
+                        .child(error),
+                )
+            })
+            .when(self.can_mark_local(cx), |d| {
+                d.child(
+                    button("image-markup", "Mark up")
+                        .gap(style::space::S4)
+                        .h(style::height::H28)
+                        .text_color(style::text())
+                        .child(glyph(Icon::Pencil))
+                        .child(if viewer.preparing.is_some() {
+                            "Preparing…"
+                        } else {
+                            "Mark up"
+                        })
+                        .tooltip_beside(|_, cx| {
+                            crate::tooltip::text("Mark up a copy for this chat", cx)
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.mark_local(window, cx)
+                        })),
+                )
+                .child(rule())
+            })
+            .child(
+                button("image-close", "Close")
+                    .h(style::height::H28)
+                    .min_w(style::height::H28)
+                    .child(glyph(Icon::X))
+                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_image(&CloseImage, window, cx)
+                    }))
+                    .children(crate::dev_control::maybe_target(|| "image-close")),
+            );
 
         let shown: SharedString = "image-viewer".into();
         let overlay =
@@ -1611,6 +1712,109 @@ mod tests {
     }
 
     #[gpui::test]
+    fn markup_appends_a_copy_of_the_selected_link_only_on_done(cx: &mut TestAppContext) {
+        use super::super::tests::{chips, text};
+        let (dir, _home, chat, cx) = several_images(cx);
+        let path = dir.path().join("b.png");
+        let before = std::fs::read(&path).unwrap();
+        let paths = cx.update(|_, cx| attachments::paths(cx)).unwrap();
+        let existing = store_png(&paths, 40, 30, [100, 90, 50]);
+        cx.simulate_input("Keep this");
+        chat.update(cx, |chat, cx| {
+            chat.actions.update(cx, |a, cx| {
+                a.set_attachments(chat.session, vec![existing.clone()], cx)
+            });
+        });
+        frames(cx);
+        let click = |cx: &mut VisualTestContext, id: &'static str| {
+            let at = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(at, Modifiers::none());
+            frames(cx);
+        };
+        click(cx, "markdown-image");
+        cx.simulate_keystrokes("right");
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "b.png");
+        for cancel in [true, false] {
+            click(cx, "image-markup");
+            cx.simulate_keystrokes("t");
+            click(cx, "markup-picture");
+            cx.simulate_input("Move here");
+            cx.simulate_keystrokes("enter");
+            if cancel {
+                cx.simulate_keystrokes("escape");
+                frames(cx);
+                assert_eq!(shown(&chat, cx), "b.png");
+                assert_eq!(chips(&chat, cx), std::slice::from_ref(&existing));
+                assert_eq!(text(&chat, cx), "Keep this");
+            } else {
+                cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+                frames(cx);
+            }
+        }
+        assert!(!chat.read_with(cx, |c, _| c.viewer_open()));
+        cx.simulate_input(" draft");
+        assert_eq!(text(&chat, cx), "Keep this draft");
+        let list = chips(&chat, cx);
+        let [first, Attachment::Image { name, callouts, .. }] = list.as_slice() else {
+            panic!("{list:?}")
+        };
+        assert_eq!(first, &existing);
+        assert_eq!(name.as_deref(), Some("b.png"));
+        assert_eq!(callouts.as_ref().unwrap(), &["Move here"]);
+        assert_eq!(chat.read_with(cx, |c, _| c.marked(&list[1])), Some(1));
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[gpui::test]
+    fn local_markup_needs_a_writable_draft_with_room_and_an_edit(cx: &mut TestAppContext) {
+        let (_dir, chat, cx) = reply_with_image("![Shot](shot.png)", cx);
+        let (_home, paths) = init_store(cx);
+        let at = cx.debug_bounds("markdown-image").unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        frames(cx);
+        let at = cx.debug_bounds("image-markup").unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.markup_view().is_some()));
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "shot.png");
+        assert!(super::super::tests::chips(&chat, cx).is_empty());
+        chat.update(cx, |chat, cx| chat.set_checkout_missing(true, cx));
+        frames(cx);
+        assert!(cx.debug_bounds("image-markup").is_none());
+        let image = store_png(&paths, 40, 30, [100, 90, 50]);
+        chat.update(cx, |chat, cx| {
+            chat.set_checkout_missing(false, cx);
+            assert!(chat.can_mark_local(cx));
+            chat.actions.update(cx, |a, cx| {
+                a.set_attachments(chat.session, vec![image; chasm_model::MAX_ATTACHMENTS], cx)
+            });
+        });
+        frames(cx);
+        assert!(cx.debug_bounds("image-markup").is_none());
+    }
+
+    #[gpui::test]
+    fn markup_of_a_missing_file_leaves_the_preview_and_draft_intact(cx: &mut TestAppContext) {
+        let (dir, chat, cx) = reply_with_image("![Shot](shot.png)", cx);
+        let (_home, _) = init_store(cx);
+        let at = cx.debug_bounds("markdown-image").unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        frames(cx);
+        std::fs::remove_file(dir.path().join("shot.png")).unwrap();
+        let at = cx.debug_bounds("image-markup").unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        frames(cx);
+        chat.read_with(cx, |c, cx| {
+            assert!(c.viewer.as_ref().unwrap().markup_error.is_some());
+            assert!(c.markup_view().is_none());
+            assert!(c.draft_attachments(cx).is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn arrows_go_through_the_transcript_s_images_at_the_same_zoom(cx: &mut TestAppContext) {
         let (_dir, _home, chat, cx) = several_images(cx);
         let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
@@ -1656,6 +1860,7 @@ mod tests {
         cx.simulate_keystrokes("right");
         frames(cx);
         assert_eq!(shown(&chat, cx), "sent");
+        assert!(cx.debug_bounds("image-markup").is_none());
         assert_eq!(place(&chat, cx), Some((3, 5)));
         // Nothing keeps B's bitmap once the viewer goes past it.
         assert!(b.upgrade().is_none());

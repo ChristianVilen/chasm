@@ -296,16 +296,26 @@ impl Actions {
         let Some(paths) = attachments::paths(cx) else {
             return;
         };
-        let imports = self.imports.entry(session).or_default();
-        let seq = imports.next;
-        imports.next += 1;
-        imports.slots.insert(seq, None);
         let task = cx.background_spawn(async move {
             files
                 .into_iter()
                 .map(|f| attachments::import(&paths, f))
                 .collect::<Vec<_>>()
         });
+        self.queue_import(session, task, cx);
+    }
+
+    /// Reserve the draft's place for an import, including a markup render.
+    pub(crate) fn queue_import(
+        &mut self,
+        session: SessionId,
+        task: Task<Vec<Result<Attachment, String>>>,
+        cx: &mut Context<Self>,
+    ) {
+        let imports = self.imports.entry(session).or_default();
+        let seq = imports.next;
+        imports.next += 1;
+        imports.slots.insert(seq, None);
         cx.spawn(async move |this, cx| {
             let made = task.await;
             this.update(cx, |this, cx| this.imported(session, seq, made, cx))

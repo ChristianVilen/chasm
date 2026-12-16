@@ -381,7 +381,7 @@ pub fn pasted(item: &mut gpui::ClipboardItem) -> Option<Vec<Intake>> {
 }
 
 /// Whether `path` names an image by its extension.
-fn is_image_path(path: &Path) -> bool {
+pub(super) fn is_image_path(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         matches!(
             e.to_ascii_lowercase().as_str(),

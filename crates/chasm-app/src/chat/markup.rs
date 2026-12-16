@@ -1,7 +1,6 @@
-//! Marking up a draft's image: arrows, boxes, highlights and numbered
-//! callouts drawn over it in the viewer's surroundings. Done draws them
-//! into a new PNG that takes the image's place in the draft, as one step
-//! of the composer's undo, and the callouts' words go with it for the
+//! Marking up an image with arrows, boxes, highlights and numbered callouts.
+//! Done appends a copy of a local preview or replaces a draft image as one
+//! step of the composer's undo. The callouts' words go with it for the
 //! agent ([`chasm_model::browser_note`]). Until the prompt is sent the chat
 //! keeps the marks, so the image opens again as it was with them still
 //! editable.
@@ -119,6 +118,7 @@ pub fn init(cx: &mut App) {
 
 /// What the overlay asks of the chat.
 pub enum MarkupEvent {
+    LoadFailed,
     /// Done, with the marks to draw.
     Done(Vec<Mark>),
     /// Closed without them; the marks this visit added or changed, if it
@@ -237,6 +237,9 @@ impl Markup {
             cx.spawn(async move |this, cx| {
                 let full = read.await;
                 this.update(cx, |this, cx| {
+                    if full.is_none() {
+                        cx.emit(MarkupEvent::LoadFailed);
+                    }
                     this.full = full;
                     cx.notify();
                 })
@@ -1381,8 +1384,8 @@ pub(super) struct Memory {
 /// The markup open over the chat.
 pub(super) struct Open {
     view: Entity<Markup>,
-    /// The draft's attachment it replaces, and the image it draws on.
-    target: Attachment,
+    /// None for a local preview whose marked copy goes into the draft.
+    target: Option<Attachment>,
     original: Attachment,
     restore: Option<FocusHandle>,
     _events: Subscription,
@@ -1442,21 +1445,25 @@ impl ChatView {
             Some(m) => (m.original.clone(), m.marks.clone()),
             None => (target.clone(), Vec::new()),
         };
-        self.show_markup(target.clone(), original, list, window, cx);
+        self.show_markup(Some(target.clone()), original, list, window, cx);
     }
 
-    fn show_markup(
+    pub(super) fn show_markup(
         &mut self,
-        target: Attachment,
+        target: Option<Attachment>,
         original: Attachment,
         list: Vec<Mark>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_markup(window, cx);
-        self.dismiss_viewer(window, cx);
+        if target.is_some() {
+            self.dismiss_viewer(window, cx);
+        }
         let restore = window.focused(cx);
-        let opened = (target.blob())
+        let opened = target
+            .as_ref()
+            .and_then(Attachment::blob)
             .and_then(|b| self.marking.memory.get(b))
             .map(|m| m.marks.clone())
             .unwrap_or_default();
@@ -1467,13 +1474,25 @@ impl ChatView {
                 window,
                 |this, _, event: &MarkupEvent, window, cx| match event {
                     MarkupEvent::Done(list) => this.finish_markup(list.clone(), window, cx),
+                    MarkupEvent::LoadFailed => {
+                        if let Some(viewer) = &mut this.viewer {
+                            viewer.markup_error = Some("Couldn't load the image for markup".into());
+                            this.close_markup(window, cx);
+                        }
+                    }
                     MarkupEvent::Cancel(changed) => {
                         let open = this.close_markup(window, cx);
-                        if let (Some(open), Some(marks)) = (open, changed.clone()) {
+                        if let Some(Open {
+                            target: Some(target),
+                            original,
+                            ..
+                        }) = open
+                            && let Some(marks) = changed
+                        {
                             this.marking.discarded = Some(Discarded {
-                                target: open.0,
-                                original: open.1,
-                                marks,
+                                target,
+                                original,
+                                marks: marks.clone(),
                             });
                             cx.emit(MarkupDiscarded);
                         }
@@ -1490,20 +1509,15 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Closes the markup, focus going back where it was. The draft image
-    /// it was for and the image it drew on, if it was open.
-    pub(super) fn close_markup(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(Attachment, Attachment)> {
+    /// Closes the markup and restores focus, including to a local preview.
+    fn close_markup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Open> {
         let open = self.marking.open.take()?;
         open.view.update(cx, |m, cx| m.release(window, cx));
-        if let Some(restore) = open.restore {
-            window.focus(&restore, cx);
+        if let Some(restore) = &open.restore {
+            window.focus(restore, cx);
         }
         cx.notify();
-        Some((open.target, open.original))
+        Some(open)
     }
 
     /// Drops the open markup's bitmaps from the GPU's atlas, as the chat
@@ -1539,29 +1553,40 @@ impl ChatView {
             return;
         };
         if self.draft_attachments(cx).contains(&d.target) {
-            self.show_markup(d.target, d.original, d.marks, window, cx);
+            self.show_markup(Some(d.target), d.original, d.marks, window, cx);
         }
     }
 
     /// Draws `list` into the image off the main thread, and puts the
-    /// result in the draft in place of the image the markup was for.
+    /// result in the draft, replacing only images opened from the draft.
     fn finish_markup(&mut self, list: Vec<Mark>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((target, original)) = self.close_markup(window, cx) else {
+        let Some(Open {
+            target, original, ..
+        }) = self.close_markup(window, cx)
+        else {
             return;
         };
-        // Done hands focus to the composer, whatever it changed.
+        if target.is_none() {
+            if list.is_empty() || !self.can_mark_local(cx) {
+                return;
+            }
+            self.dismiss_viewer(window, cx);
+        }
+        // Focus the composer before rendering so typing can continue.
         let handle = self.editor.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
-        let remembered = target
-            .blob()
-            .and_then(|b| self.marking.memory.get(b))
-            .map(|m| m.marks.clone());
-        if remembered.as_ref() == Some(&list) || (remembered.is_none() && list.is_empty()) {
-            return;
-        }
-        if list.is_empty() {
-            self.replace_attachment(&target, original, window, cx);
-            return;
+        if let Some(target) = &target {
+            let remembered = target
+                .blob()
+                .and_then(|b| self.marking.memory.get(b))
+                .map_or(&[][..], |m| m.marks.as_slice());
+            if remembered == list {
+                return;
+            }
+            if list.is_empty() {
+                self.replace_attachment(target, original, window, cx);
+                return;
+            }
         }
         let Some(paths) = super::attachments::paths(cx) else {
             return;
@@ -1610,6 +1635,29 @@ impl ChatView {
                 other => other,
             })
         });
+        let Some(target) = target else {
+            let session = self.session;
+            let import = cx.spawn(async move |this, cx| {
+                let made = task.await;
+                if let Ok(image) = &made
+                    && let Some(blob) = image.blob()
+                {
+                    let _ = this.update(cx, |this, _| {
+                        this.marking.memory.insert(
+                            blob.clone(),
+                            Memory {
+                                original,
+                                marks: list,
+                            },
+                        );
+                    });
+                }
+                vec![made]
+            });
+            self.actions
+                .update(cx, |a, cx| a.queue_import(session, import, cx));
+            return;
+        };
         let window_handle = window.window_handle();
         let Some(key) = target.blob().cloned() else {
             return;
