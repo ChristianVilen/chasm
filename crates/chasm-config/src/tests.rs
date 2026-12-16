@@ -416,6 +416,7 @@ fn only_the_running_channel_entry_is_checked() {
 }
 
 #[test]
+#[cfg(unix)]
 fn paths_expand_home() {
     assert_eq!(
         expand_home("~/bin/sh", Path::new(HOME)),
@@ -1220,6 +1221,7 @@ fn unsuitable_external_files_silently_leave_the_stack_in_force() {
     .unwrap();
     assert_eq!(from_home(home), Parsed::defaults());
     fs::remove_file(&ghostty).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink("/dev/zero", &ghostty).unwrap();
     assert_eq!(from_home(home), Parsed::defaults());
 }

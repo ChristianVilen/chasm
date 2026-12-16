@@ -31,7 +31,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -237,6 +236,9 @@ impl InRecord {
 /// A new [`Intent::run_token`]: 128 random bits in hex.
 pub fn new_run_token() -> io::Result<String> {
     let mut bytes = [0u8; 16];
+    #[cfg(windows)]
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    #[cfg(unix)]
     // SAFETY: `bytes` is valid for its length, which getentropy allows.
     if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
         return Err(io::Error::last_os_error());
@@ -256,12 +258,11 @@ impl SessionLock {
     /// holds it. The lock file is never deleted, so every process locks the
     /// same inode.
     pub fn try_acquire(dir: &Path) -> io::Result<Option<Self>> {
-        let file = OpenOptions::new()
+        let file = chasm_core::os::private_file()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o600)
             .open(dir.join(LOCK))?;
         match file.try_lock() {
             Ok(()) => Ok(Some(Self { _file: file })),
@@ -329,7 +330,10 @@ fn write_replacing(dir: &Path, name: &str, bytes: &[u8], durable: bool) -> io::R
         if durable {
             file.sync_all()?;
         }
+        #[cfg(windows)]
+        drop(file);
         fs::rename(&tmp, dir.join(name))?;
+        #[cfg(unix)]
         if durable {
             File::open(dir)?.sync_all()?;
         }
@@ -343,20 +347,18 @@ fn write_replacing(dir: &Path, name: &str, bytes: &[u8], durable: bool) -> io::R
 
 /// Opens `path` for reading and appending, creating it with mode 0600.
 pub fn open_append(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    chasm_core::os::private_file()
         .read(true)
         .append(true)
         .create(true)
-        .mode(0o600)
         .open(path)
 }
 
 fn create_private(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    chasm_core::os::private_file()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
         .open(path)
 }
 
@@ -639,10 +641,13 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, [EXIT]);
-        let mode = fs::metadata(tmp.path().join(EXIT)).unwrap().permissions();
-        assert_eq!(
-            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
-            0o600
-        );
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(tmp.path().join(EXIT)).unwrap().permissions();
+            assert_eq!(
+                std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+                0o600
+            );
+        }
     }
 }

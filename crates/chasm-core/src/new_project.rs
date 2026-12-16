@@ -168,6 +168,19 @@ fn holds_repositories(dir: &Path) -> bool {
     })
 }
 
+#[cfg(windows)]
+fn writable(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+    };
+    std::fs::File::options()
+        .access_mode(FILE_ADD_SUBDIRECTORY)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+        .is_ok()
+}
+#[cfg(unix)]
 fn writable(dir: &Path) -> bool {
     use rustix::fs::Access;
     rustix::fs::access(dir, Access::WRITE_OK | Access::EXEC_OK).is_ok()
@@ -184,6 +197,7 @@ pub fn tilde(path: &Path, home: Option<&Path>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::fs;
 
     use super::*;
@@ -202,6 +216,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_path_says_what_can_be_made_there() {
         let tmp = tempfile::tempdir().unwrap();
         let home = fs::canonicalize(tmp.path()).unwrap();

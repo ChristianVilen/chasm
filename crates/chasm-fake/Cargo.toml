@@ -10,6 +10,7 @@ license.workspace = true
 # harness, and finding the binaries tests run. Crates take it as a
 # dev-dependency only, so nothing here is linked into what ships.
 [dependencies]
+chasm-core = { path = "../chasm-core" }
 chasm-model = { path = "../chasm-model" }
 serde_json.workspace = true
 

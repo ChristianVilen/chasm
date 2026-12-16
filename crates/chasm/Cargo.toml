@@ -26,7 +26,6 @@ chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-update = { path = "../chasm-update" }
 chasm-worktree = { path = "../chasm-worktree" }
-libc.workspace = true
 semver.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -36,3 +35,6 @@ unicode-width = "0.2"
 chasm-fake = { path = "../chasm-fake" }
 shlex.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

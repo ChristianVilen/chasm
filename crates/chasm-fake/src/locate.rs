@@ -1,6 +1,7 @@
 //! Finding the binaries tests run.
 
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,6 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Run a chasm binary with the same platform defaults as ChannelPaths::new.
 pub fn channel_command(binary: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(binary);
+    #[cfg(windows)]
+    command.env_remove("LOCALAPPDATA");
     command
         .env_remove("CHASM_CHANNEL_DATA_DIR")
         .env_remove("CHASM_CHANNEL_RUNTIME_DIR")
@@ -87,16 +90,18 @@ fn stable_copy(exe: &Path, name: &str, dir: &Path) -> io::Result<PathBuf> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos();
-            let stable = dir.join(format!("{name}-{}-{mtime}", meta.len()));
+            let stable = dir.join(chasm_core::os::binary(&format!(
+                "{name}-{}-{mtime}",
+                meta.len()
+            )));
             if !stable.exists() {
                 static SEQ: AtomicU64 = AtomicU64::new(0);
                 let seq = SEQ.fetch_add(1, Ordering::Relaxed);
                 let tmp = dir.join(format!("{name}.{}.{seq}.tmp", std::process::id()));
-                let mut copy = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o755)
-                    .open(&tmp)?;
+                let mut options = std::fs::OpenOptions::new();
+                #[cfg(unix)]
+                options.mode(0o755);
+                let mut copy = options.write(true).create_new(true).open(&tmp)?;
                 io::copy(&mut source, &mut copy)?;
                 drop(copy);
                 std::fs::rename(&tmp, &stable)?;

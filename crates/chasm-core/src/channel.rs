@@ -25,7 +25,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 /// Environment variable that overrides the build's default channel.
@@ -39,6 +40,7 @@ pub const BUNDLE_CHANNEL_KEY: &str = "ChasmChannel";
 pub const SOCKET_PATH_MAX: usize = if cfg!(target_os = "linux") { 108 } else { 104 };
 
 const MAX_CHANNEL_LEN: usize = 48;
+#[cfg(unix)]
 const RUNTIME_ROOT: &str = "/tmp";
 const SHIM_SOCKET_DIR: &str = "s";
 
@@ -266,6 +268,10 @@ pub struct ChannelPaths {
 impl ChannelPaths {
     /// Platform defaults without environment overrides or filesystem lookups.
     pub fn new(channel: Channel, home: &Path, uid: u32) -> Self {
+        #[cfg(windows)]
+        let (data_dir, runtime_dir) =
+            crate::os::channel_dirs(&home.join("AppData/Local"), channel.as_str());
+        #[cfg(unix)]
         let data_dir = home
             .join(if cfg!(target_os = "linux") {
                 ".local/share/chasm"
@@ -273,6 +279,7 @@ impl ChannelPaths {
                 "Library/Application Support/chasm"
             })
             .join(channel.as_str());
+        #[cfg(unix)]
         let runtime_dir = Path::new(RUNTIME_ROOT)
             .join(format!("chasm-{uid}"))
             .join(channel.as_str());
@@ -284,9 +291,14 @@ impl ChannelPaths {
         }
     }
 
+    /// Persistent channel state lives alongside the database.
+    pub fn state_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     /// Panic reports of the channel's binaries: `<data>/crashes`.
     pub fn crashes_dir(&self) -> PathBuf {
-        self.data_dir.join("crashes")
+        self.state_dir().join("crashes")
     }
 
     /// The uid the paths belong to.
@@ -301,7 +313,26 @@ impl ChannelPaths {
 
     /// Resolve process paths for an explicit channel, e.g. a shim's intent.
     pub fn for_channel(channel: Channel) -> Result<Self, ChannelError> {
-        let home = std::env::home_dir().ok_or(ChannelError::NoHome)?;
+        #[cfg(windows)]
+        if let Some(base) = std::env::var_os("LOCALAPPDATA").filter(|p| Path::new(p).is_absolute())
+        {
+            let (data_dir, runtime_dir) =
+                crate::os::channel_dirs(Path::new(&base), channel.as_str());
+            return Ok(Self {
+                channel,
+                data_dir,
+                runtime_dir,
+                uid: 0,
+            });
+        }
+        #[cfg(windows)]
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(std::env::home_dir);
+        #[cfg(unix)]
+        let home = std::env::home_dir();
+        let home = home.ok_or(ChannelError::NoHome)?;
         let paths = Self::new(channel, &home, current_uid());
         #[cfg(target_os = "linux")]
         let paths = paths.process_paths()?;
@@ -379,7 +410,7 @@ impl ChannelPaths {
 /// Fails if `path` does not fit in `sockaddr_un.sun_path`.
 pub fn check_socket_path(path: &Path) -> Result<(), ChannelError> {
     let len = path.as_os_str().as_encoded_bytes().len();
-    if len < SOCKET_PATH_MAX {
+    if cfg!(windows) || len < SOCKET_PATH_MAX {
         Ok(())
     } else {
         Err(ChannelError::SocketPathTooLong {
@@ -389,6 +420,15 @@ pub fn check_socket_path(path: &Path) -> Result<(), ChannelError> {
     }
 }
 
+#[cfg(windows)]
+fn current_uid() -> u32 {
+    0
+}
+#[cfg(windows)]
+fn ensure_private_dir(path: &Path, _uid: u32) -> io::Result<()> {
+    fs::create_dir_all(path)
+}
+#[cfg(unix)]
 fn current_uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
@@ -396,8 +436,9 @@ fn current_uid() -> u32 {
 /// `/tmp` is sticky, so once `lstat` shows a real directory we own, other
 /// users can't swap it out; ownership and mode are checked rather than
 /// repaired so a squatted or loosened directory is reported.
+#[cfg(unix)]
 fn ensure_private_dir(path: &Path, uid: u32) -> io::Result<()> {
-    match fs::DirBuilder::new().mode(0o700).create(path) {
+    match crate::os::private_dir().create(path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
@@ -405,6 +446,7 @@ fn ensure_private_dir(path: &Path, uid: u32) -> io::Result<()> {
     check_private_dir(path, uid)
 }
 
+#[cfg(unix)]
 fn check_private_dir(path: &Path, uid: u32) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     let problem = if !meta.file_type().is_dir() {
@@ -563,6 +605,7 @@ mod tests {
         <string>chasm</string>\n  <key>ChasmChannel</key>\n  <string>pkg-1</string>\n</dict>\n</plist>\n";
 
     #[test]
+    #[cfg(unix)]
     fn bundle_plist_beats_default_and_loses_to_override() {
         let tmp = tempfile::tempdir().unwrap();
         let exe = bundle(tmp.path(), PLIST);
@@ -630,6 +673,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn paths_follow_local_app_data() {
+        let home = Path::new("C:/Users/u");
+        let paths = ChannelPaths::new(channel("dev-a"), home, 0);
+        let data = home.join("AppData/Local/chasm/dev-a");
+        assert_eq!(paths.state_dir(), data);
+        assert_eq!(paths.runtime_dir, data.join("runtime"));
+        assert_eq!(crate::os::binary("chasmd"), "chasmd.exe");
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn paths_follow_layout() {
         let paths = ChannelPaths::new(channel("dev-a"), Path::new("/Users/u"), 501);
         assert_eq!(
@@ -654,12 +709,14 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn longest_channel_leaves_room_for_sockets() {
         let paths = ChannelPaths::new(channel(&"a".repeat(48)), Path::new("/h"), u32::MAX);
         assert!(paths.socket_path("s/0123456789abcdef.sock").is_ok());
     }
 
     #[test]
+    #[cfg(unix)]
     fn shim_socket_path_is_stable_and_short() {
         let paths = ChannelPaths::new(channel(&"a".repeat(48)), Path::new("/h"), u32::MAX);
         let path = |session, run| paths.shim_socket_path(session, run).unwrap();
@@ -680,6 +737,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn socket_path_limit_is_exclusive() {
         let path = |len: usize| PathBuf::from(format!("/{}", "a".repeat(len - 1)));
         assert!(check_socket_path(&path(SOCKET_PATH_MAX - 1)).is_ok());
@@ -693,6 +751,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn private_dir_is_created_and_reused() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("run");
@@ -703,6 +762,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn private_dir_rejects_loose_mode_symlink_and_wrong_owner() {
         let tmp = tempfile::tempdir().unwrap();
         let loose = tmp.path().join("loose");

@@ -9,8 +9,11 @@
 //! so a file stays at least a retention window past its last send.
 
 use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+#[cfg(unix)]
+use std::io::Read;
+use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -53,11 +56,13 @@ pub fn store(paths: &ChannelPaths, bytes: &[u8]) -> io::Result<String> {
 /// concatenating them into one contiguous allocation.
 pub fn store_chunks(paths: &ChannelPaths, chunks: &[impl AsRef<[u8]>]) -> io::Result<String> {
     let id = chunks_id(chunks);
+    #[cfg(unix)]
     let len = chunks.iter().map(|c| c.as_ref().len() as u64).sum::<u64>();
     let dir = dir(paths);
     let target = dir.join(&id);
     // Refreshed, then found still in place: chasmd moves a file aside
     // before it deletes it, and puts back one refreshed meanwhile.
+    #[cfg(unix)]
     let kept = fs::symlink_metadata(&target)
         .is_ok_and(|m| m.file_type().is_file() && m.len() == len)
         && fs::OpenOptions::new()
@@ -73,17 +78,16 @@ pub fn store_chunks(paths: &ChannelPaths, chunks: &[impl AsRef<[u8]>]) -> io::Re
                 Ok(fs::symlink_metadata(&target)?.ino() == inode)
             })
             .unwrap_or(false);
+    #[cfg(unix)]
     if kept {
         return Ok(id);
     }
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
+    crate::os::private_dir().recursive(true).create(&dir)?;
     write_new(&dir, &target, chunks)?;
     Ok(id)
 }
 
+#[cfg(unix)]
 fn matches_chunks(file: &mut fs::File, chunks: &[impl AsRef<[u8]>]) -> io::Result<bool> {
     let mut buf = [0u8; 64 * 1024];
     for chunk in chunks {
@@ -116,16 +120,17 @@ fn write_new(dir: &Path, target: &Path, chunks: &[impl AsRef<[u8]>]) -> io::Resu
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".tmp-{}-{n}", std::process::id()));
-    let mut file = fs::OpenOptions::new()
+    let mut file = crate::os::private_file()
         .write(true)
         .create_new(true)
-        .mode(0o600)
         .open(&tmp)?;
     let written = (|| -> io::Result<()> {
         for chunk in chunks {
             file.write_all(chunk.as_ref())?;
         }
         file.sync_all()?;
+        #[cfg(windows)]
+        drop(file);
         fs::rename(&tmp, target)
     })();
     if written.is_err() {

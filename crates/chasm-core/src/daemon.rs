@@ -9,8 +9,8 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -78,17 +78,14 @@ impl DaemonLock {
 
     /// Takes the lock without waiting; `None` if another chasmd holds it.
     pub fn try_acquire(data_dir: &Path) -> io::Result<Option<Self>> {
-        let file = OpenOptions::new()
+        let mut options = crate::os::private_file();
+        #[cfg(target_os = "linux")]
+        options.custom_flags(libc::O_NOFOLLOW);
+        let file = options
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .custom_flags(if cfg!(target_os = "linux") {
-                libc::O_NOFOLLOW
-            } else {
-                0
-            })
-            .mode(0o600)
             .open(data_dir.join(LOCK_FILE))?;
         match file.try_lock() {
             Ok(()) => Ok(Some(Self { _file: file })),
@@ -151,7 +148,8 @@ pub fn kickstart_launch_agent(paths: &ChannelPaths) -> io::Result<bool> {
 pub fn chasmd_bin() -> io::Result<PathBuf> {
     match std::env::var_os(CHASMD_BIN_ENV) {
         Some(path) => Ok(PathBuf::from(path)),
-        None => Ok(std::fs::canonicalize(crate::executable()?)?.with_file_name("chasmd")),
+        None => Ok(std::fs::canonicalize(crate::executable()?)?
+            .with_file_name(crate::os::binary("chasmd"))),
     }
 }
 
@@ -160,15 +158,16 @@ pub fn chasmd_bin() -> io::Result<PathBuf> {
 /// the database, spools and transcript copies live there. One another
 /// user owns is left as it is.
 pub fn ensure_data_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    let meta = fs::metadata(dir)?;
-    let mine = meta.uid() == rustix::process::geteuid().as_raw();
-    if mine && meta.mode() & 0o077 != 0 {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    crate::os::private_dir().recursive(true).create(dir)?;
+    #[cfg(unix)]
+    {
+        let meta = fs::metadata(dir)?;
+        let mine = meta.uid() == rustix::process::geteuid().as_raw();
+        if mine && meta.mode() & 0o077 != 0 {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
     }
     Ok(())
 }
@@ -202,14 +201,7 @@ pub fn spawn_chasmd(paths: &ChannelPaths) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    // SAFETY: setsid is async-signal-safe. chasmd leaves the caller's
-    // session, so closing its terminal doesn't end chasmd.
-    unsafe {
-        command.pre_exec(|| {
-            let _ = rustix::process::setsid();
-            Ok(())
-        });
-    }
+    crate::os::detach(&mut command);
     crate::spawn::spawn(&mut command)
         .map_err(|e| io::Error::new(e.kind(), format!("cannot start {}: {e}", chasmd.display())))
 }
@@ -229,6 +221,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_data_dir_is_its_owners_alone() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();

@@ -42,7 +42,6 @@ image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "b
 png = "0.18"
 # The version gpui draws SVGs with: flattens image markup.
 resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts"] }
-libc.workspace = true
 self_cell = "1.3"
 semver.workspace = true
 serde_json.workspace = true
@@ -96,3 +95,6 @@ sha2.workspace = true
 # build.rs compiles the native page code with cc and hashes the Linux page
 # helper with sha2.
 ignored = ["cc", "sha2"]
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

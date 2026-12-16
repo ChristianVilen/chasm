@@ -11,6 +11,7 @@ pub mod daemon;
 pub mod fds;
 pub mod fuzzy;
 pub mod new_project;
+pub mod os;
 pub mod skill;
 pub mod spawn;
 

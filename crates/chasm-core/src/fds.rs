@@ -1,5 +1,6 @@
 //! The process's open file limit.
 
+#[cfg(unix)]
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 /// The soft open file limit [`raise_limit`] aims for. launchd starts
@@ -15,6 +16,11 @@ pub struct Raised {
 
 /// Raises the soft limit on open files toward [`TARGET`], within the hard
 /// limit and, on macOS, `kern.maxfilesperproc`. Never lowers it.
+#[cfg(windows)]
+pub fn raise_limit() -> std::io::Result<Raised> {
+    Ok(Raised { was: 0, now: 0 })
+}
+#[cfg(unix)]
 pub fn raise_limit() -> std::io::Result<Raised> {
     let limit = getrlimit(Resource::Nofile);
     let was = limit.current.unwrap_or(u64::MAX);
@@ -65,12 +71,12 @@ fn max_per_process() -> Option<u64> {
     (ok && value > 0).then_some(value as u64)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn max_per_process() -> Option<u64> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

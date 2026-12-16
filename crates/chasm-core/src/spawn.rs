@@ -15,6 +15,7 @@
 //! elsewhere while a child starts, such as sockets, may still be inherited.
 
 use std::io;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Mutex;
@@ -24,6 +25,9 @@ static LOCK: Mutex<()> = Mutex::new(());
 /// Clear the inherited signal mask in the child before exec. A parent
 /// that blocks stop signals for a signal thread can use this to let
 /// those signals reach the child.
+#[cfg(windows)]
+pub fn reset_signal_mask(_: &mut Command) {}
+#[cfg(unix)]
 pub fn reset_signal_mask(cmd: &mut Command) {
     // SAFETY: The callback captures nothing and calls only the
     // async-signal-safe sigemptyset and sigprocmask.

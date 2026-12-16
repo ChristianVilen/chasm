@@ -1108,6 +1108,7 @@ dependencies = [
  "rustix",
  "sha2 0.10.9",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1170,6 +1171,7 @@ version = "0.1.1"
 dependencies = [
  "chasm-acp",
  "chasm-claude",
+ "chasm-core",
  "chasm-model",
  "chasm-run",
  "libc",
@@ -1265,11 +1267,13 @@ version = "0.1.1"
 dependencies = [
  "chasm-core",
  "chasm-shim-protocol",
+ "getrandom 0.4.3",
  "libc",
  "serde",
  "serde_bytes",
  "serde_json",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

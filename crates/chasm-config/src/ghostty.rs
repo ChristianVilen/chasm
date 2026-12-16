@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -502,11 +503,10 @@ pub(crate) fn read_file(path: &Path) -> Option<String> {
     if !meta.is_file() || meta.len() > LIMIT {
         return None;
     }
-    let file = std::fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .ok()?;
+    let mut options = std::fs::File::options();
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    let file = options.read(true).open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }

@@ -47,6 +47,11 @@ pub fn start_us(pid: i32) -> Option<u64> {
 }
 
 /// The session of `pid`, or `None` if it is gone.
+#[cfg(windows)]
+pub fn sid(_: i32) -> Option<i32> {
+    None
+}
+#[cfg(unix)]
 pub fn sid(pid: i32) -> Option<i32> {
     // SAFETY: no preconditions.
     let sid = unsafe { libc::getsid(pid) };
@@ -184,6 +189,12 @@ pub fn logical_cpus() -> Option<u32> {
 
 /// Milliseconds on a clock that keeps counting while the machine sleeps,
 /// from an arbitrary start.
+#[cfg(windows)]
+pub fn monotonic_ms() -> i64 {
+    // SAFETY: GetTickCount64 takes no arguments.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() as i64 }
+}
+#[cfg(unix)]
 pub fn monotonic_ms() -> i64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -194,7 +205,7 @@ pub fn monotonic_ms() -> i64 {
     ts.tv_sec * 1000 + ts.tv_nsec / 1_000_000
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

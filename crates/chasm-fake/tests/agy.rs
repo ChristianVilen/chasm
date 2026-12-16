@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -104,6 +105,9 @@ fn every_scenario_replays_over_stdio() {
                 .into_iter()
                 .find(|s| matches!(s, Step::Exit(_) | Step::Kill));
             match end {
+                #[cfg(windows)]
+                Some(Step::Kill) => assert_eq!(status.code(), Some(137)),
+                #[cfg(unix)]
                 Some(Step::Kill) => assert_eq!(status.signal(), Some(9), "{name} {n}"),
                 Some(Step::Exit(code)) => assert_eq!(status.code(), Some(code), "{name} {n}"),
                 _ => assert!(status.success(), "{name} {n}: {status}"),

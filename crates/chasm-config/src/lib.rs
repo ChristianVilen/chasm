@@ -49,6 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1708,6 +1709,18 @@ fn executable(node: &Node, home: &Path) -> Result<PathBuf, String> {
         return Err(format!("expected an absolute path, not {text:?}"));
     }
     match fs::metadata(&path) {
+        #[cfg(windows)]
+        Ok(meta)
+            if meta.is_file()
+                && path.extension().is_some_and(|ext| {
+                    ["exe", "com", "bat", "cmd"]
+                        .iter()
+                        .any(|e| ext.eq_ignore_ascii_case(std::ffi::OsStr::new(e)))
+                }) =>
+        {
+            Ok(path)
+        }
+        #[cfg(unix)]
         Ok(meta) if meta.is_file() && meta.permissions().mode() & 0o111 != 0 => Ok(path),
         Ok(_) => Err(format!("{} is not an executable file", path.display())),
         Err(e) => Err(format!("{}: {e}", path.display())),

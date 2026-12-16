@@ -25,9 +25,7 @@ chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 chasm-worktree = { path = "../chasm-worktree" }
 base64 = "0.22"
 chrono = { workspace = true, features = ["clock"] }
-libc.workspace = true
 notify = "8.2"
-rustix = { workspace = true, features = ["fs"] }
 rusqlite = { workspace = true, features = ["bundled", "fallible_uint"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -55,3 +53,7 @@ test = false
 chasm-client = { path = "../chasm-client" }
 chasm-fake = { path = "../chasm-fake" }
 proptest.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["fs"] }

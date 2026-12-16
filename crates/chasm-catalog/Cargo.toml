@@ -9,16 +9,18 @@ license.workspace = true
 # requests. Runs git and gh; owns no state.
 [dependencies]
 chasm-core = { path = "../chasm-core" }
-rustix = { workspace = true, features = ["event", "process"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
 unicode-segmentation.workspace = true
 
-[dev-dependencies]
-libc.workspace = true
-
 # Linux counts an unreaped zombie as a member of its process group; its
 # process table tells live members apart.
 [target.'cfg(target_os = "linux")'.dependencies]
 chasm-run = { path = "../chasm-run" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event", "process"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true

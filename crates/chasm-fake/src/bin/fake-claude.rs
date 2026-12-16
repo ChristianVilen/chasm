@@ -115,7 +115,7 @@ fn main() {
         <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(0)
     });
     #[cfg(windows)]
-    let mut stdin = std::io::stdin().lock();
+    let mut stdin = std::io::BufReader::new(std::io::stdin());
     let mut stdout = std::io::stdout().lock();
     let mut ids = HashMap::<String, Value>::new();
     let mut uuids = Vec::<(String, String)>::new();

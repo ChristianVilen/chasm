@@ -2,7 +2,9 @@
 //! only those bound to a loopback or wildcard address, which a browser on
 //! this machine reaches as `localhost`.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
+#[cfg(unix)]
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// A listening socket of a process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -15,6 +17,7 @@ pub struct Listener {
 
 /// Bound where `localhost` reaches it: the loopback address, or every
 /// address.
+#[cfg(unix)]
 pub(crate) fn local(addr: IpAddr) -> bool {
     addr == IpAddr::V4(Ipv4Addr::LOCALHOST)
         || addr == IpAddr::V6(Ipv6Addr::LOCALHOST)
@@ -42,7 +45,7 @@ impl ListenReader {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::net::TcpListener;
 

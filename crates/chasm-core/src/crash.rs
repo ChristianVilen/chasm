@@ -14,9 +14,10 @@
 use std::backtrace::Backtrace;
 use std::fs;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::mem::ManuallyDrop;
+#[cfg(unix)]
 use std::os::fd::FromRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -115,6 +116,9 @@ fn report(
         Some(path)
     });
     // SAFETY: fd 2 stays open; ManuallyDrop keeps it from being closed.
+    #[cfg(windows)]
+    let mut stderr = std::io::stderr();
+    #[cfg(unix)]
     let mut stderr = ManuallyDrop::new(unsafe { fs::File::from_raw_fd(2) });
     let _ = stderr.write_all(text.as_bytes());
     if let Some(path) = saved {
@@ -125,10 +129,7 @@ fn report(
 /// Writes `bytes` to `dir/name` through a hidden partial file, so readers
 /// never see half a report.
 fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    crate::os::private_dir().recursive(true).create(dir)?;
     let partial = dir.join(format!(".{name}.partial"));
     let path = dir.join(name);
     write_new(&partial, &path, bytes)?;
@@ -138,14 +139,15 @@ fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
 /// Writes `bytes` to the new file `partial`, private to the user, and
 /// renames it to `path`, removing it on failure.
 fn write_new(partial: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
+    let mut file = crate::os::private_file()
         .write(true)
         .create_new(true)
-        .mode(0o600)
         .open(partial)?;
-    let result = file
-        .write_all(bytes)
-        .and_then(|()| fs::rename(partial, path));
+    let result = file.write_all(bytes).and_then(|()| {
+        #[cfg(windows)]
+        drop(file);
+        fs::rename(partial, path)
+    });
     if result.is_err() {
         let _ = fs::remove_file(partial);
     }

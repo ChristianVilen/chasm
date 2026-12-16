@@ -6,6 +6,7 @@ pub mod interaction;
 pub mod lines;
 pub mod listen;
 mod os;
+#[cfg_attr(windows, path = "os/windows_procs.rs")]
 pub mod procs;
 pub mod sample;
 pub mod session_dir;

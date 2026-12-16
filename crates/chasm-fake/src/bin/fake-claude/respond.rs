@@ -871,13 +871,7 @@ impl<W: Write> Agent<'_, W> {
                 let tool = self.tool_use("Bash", json!({"command": command}));
                 let mut sh = std::process::Command::new("sh");
                 sh.args(["-c", command]).current_dir(&self.cwd);
-                // SAFETY: setsid is async-signal-safe.
-                unsafe {
-                    std::os::unix::process::CommandExt::pre_exec(&mut sh, || {
-                        libc::setsid();
-                        Ok(())
-                    });
-                }
+                chasm_core::os::detach(&mut sh);
                 let out = sh.output();
                 let (text, error) = match out {
                     Ok(o) => (
@@ -905,13 +899,7 @@ impl<W: Write> Agent<'_, W> {
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null());
-                // SAFETY: setsid is async-signal-safe.
-                unsafe {
-                    std::os::unix::process::CommandExt::pre_exec(&mut sh, || {
-                        libc::setsid();
-                        Ok(())
-                    });
-                }
+                chasm_core::os::detach(&mut sh);
                 let task = format!("b{}", self.next());
                 match sh.spawn() {
                     Ok(child) => {
@@ -1146,7 +1134,12 @@ impl<W: Write> Agent<'_, W> {
             {
                 let (task, mut child) = self.background.remove(at);
                 // SAFETY: the child leads a session, so its group is its own.
-                unsafe { libc::killpg(child.id() as i32, libc::SIGTERM) };
+                #[cfg(windows)]
+                let _ = child.kill();
+                #[cfg(unix)]
+                unsafe {
+                    libc::killpg(child.id() as i32, libc::SIGTERM)
+                };
                 let _ = child.wait();
                 self.emit(json!({"type": "system", "subtype": "task_notification",
                     "task_id": task, "status": "stopped", "session_id": self.sid}));

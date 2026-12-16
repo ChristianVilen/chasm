@@ -17,7 +17,6 @@ update-test = []
 flate2 = "1"
 chasm-build = { path = "../chasm-build" }
 chasm-core = { path = "../chasm-core" }
-libc.workspace = true
 minisign-verify.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 semver = { workspace = true, features = ["serde"] }
@@ -31,3 +30,6 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 
 [dev-dependencies]
 minisign.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
