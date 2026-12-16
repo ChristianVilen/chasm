@@ -52,6 +52,7 @@ impl Features {
     pub const PRIVATE_RPC: Self = Self(1 << 9);
     /// Private RPCs to inspect and settle provider-initiated requests.
     pub const INTERACTIONS: Self = Self(1 << 10);
+    pub const SIGNALS: Self = Self(1 << 11);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -64,7 +65,8 @@ impl Features {
             | Self::FIND.0
             | Self::SIGNAL_FOREGROUND.0
             | Self::PRIVATE_RPC.0
-            | Self::INTERACTIONS.0,
+            | Self::INTERACTIONS.0
+            | Self::SIGNALS.0,
     );
 
     pub const fn is_empty(&self) -> bool {
@@ -98,6 +100,13 @@ pub trait Gated {
 impl Gated for Request {
     fn required_features(&self) -> Features {
         match self {
+            Request::SendSignal {
+                foreground: None, ..
+            } => Features::SIGNALS,
+            Request::SendSignal {
+                foreground: Some(_),
+                ..
+            } => Features(Features::SIGNALS.0 | Features::SIGNAL_FOREGROUND.0),
             Request::Private(_) => Features::PRIVATE_RPC,
             Request::Input(input) => input.required_features(),
             Request::Hello { role, .. } => match role {

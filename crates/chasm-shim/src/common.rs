@@ -4,19 +4,33 @@
 //! request and streams events back. Both use [`crate::handshake`] for
 //! `Hello` checks and controller fencing.
 
+#[cfg(windows)]
+use chasm_core::ipc::{IpcListener as UnixListener, IpcStream as UnixStream};
+#[cfg(unix)]
+use chasm_run::session_dir::SHIM_LOG;
 use std::collections::VecDeque;
-use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::fs;
+use std::io::{self, BufReader};
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::{
+    fs::File,
+    io::{Read, Write},
+    time::Instant,
+};
 
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_shim_protocol::{Event, Features, Refusal, Request, Role, ShimKind, read_msg, write_msg};
@@ -24,7 +38,7 @@ use chasm_shim_protocol::{Event, Features, Refusal, Request, Role, ShimKind, rea
 use chasm_run::procs;
 use chasm_run::sample;
 use chasm_run::session_dir::{
-    self, ABANDONED, CHILD, ChildInfo, EXIT, INTENT, Intent, SHIM_LOG, SessionLock,
+    self, ABANDONED, CHILD, ChildInfo, EXIT, INTENT, Intent, SessionLock,
 };
 
 /// Writes a line to the shim's stderr, which is `shim.log` once the session
@@ -45,7 +59,9 @@ pub(crate) const DRAIN_GRACE: Duration = Duration::from_secs(5);
 pub(crate) const CLIENT_GRACE: Duration = Duration::from_secs(2);
 /// How long leftovers of an agent get to end after SIGTERM, within
 /// [`DRAIN_GRACE`].
+#[cfg(unix)]
 const LEFTOVER_GRACE: Duration = Duration::from_secs(1);
+#[cfg(unix)]
 const LEFTOVER_POLL: Duration = Duration::from_millis(50);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -72,10 +88,12 @@ impl Startup {
     /// check runs under the lock, so recovery's decision and the shim's are
     /// never both acted on.
     pub fn begin(dir: &Path, kind: ShimKind) -> Result<Self, String> {
+        #[cfg(unix)]
         detach()?;
         let lock = SessionLock::try_acquire(dir)
             .map_err(|e| format!("cannot lock {}: {e}", dir.display()))?
             .ok_or_else(|| format!("another shim holds the lock in {}", dir.display()))?;
+        #[cfg(unix)]
         redirect_stdio(dir)?;
         for name in [CHILD, EXIT, ABANDONED] {
             if dir.join(name).exists() {
@@ -112,6 +130,7 @@ impl Startup {
 }
 
 /// The byte that lets a held child exec.
+#[cfg(unix)]
 const RELEASE: u8 = b'G';
 /// Test builds only: a path the shim writes the held child's pid to before
 /// recording it, then waits until the file is removed.
@@ -129,6 +148,7 @@ const TEST_HOLD_ENV: &str = "CHASM_SHIM_TEST_HOLD_CHILD";
 /// The gate runs after the command's other `pre_exec` hooks, so the child's
 /// process group and session are set up when its pid is recorded; the pid
 /// and start time don't change across exec.
+#[cfg(unix)]
 pub(crate) fn spawn_recorded(
     dir: &Path,
     mut command: Command,
@@ -221,7 +241,9 @@ fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<Ch
 /// lock, so any `child.json` is its own.
 fn unrecord(dir: &Path) {
     match fs::remove_file(dir.join(CHILD)) {
-        Ok(()) => {
+        Ok(()) =>
+        {
+            #[cfg(unix)]
             if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
                 log!("cannot sync the removal of {CHILD}: {e}");
             }
@@ -238,6 +260,7 @@ fn unrecord(dir: &Path) {
 /// spawn: a failed spawn reports to the shim through a pipe, and a child
 /// that can't (its shim is gone) aborts. A shim that is still there reads
 /// the child as spawned and reports from its side why it never ran.
+#[cfg(unix)]
 fn hold_before_exec([ready_rx, ready_tx, gate_rx, gate_tx]: [RawFd; 4]) -> io::Result<()> {
     // SAFETY: the descriptors are the child's copies of the gate pipes,
     // which nothing else in the child uses; `pid` and `byte` are valid for
@@ -267,6 +290,7 @@ fn hold_before_exec([ready_rx, ready_tx, gate_rx, gate_tx]: [RawFd; 4]) -> io::R
 
 /// The shim's listening socket, removed when dropped if it is still the one
 /// this shim bound.
+#[cfg(unix)]
 pub(crate) struct BoundSocket {
     pub listener: UnixListener,
     path: PathBuf,
@@ -275,6 +299,7 @@ pub(crate) struct BoundSocket {
     id: Option<(u64, u64)>,
 }
 
+#[cfg(unix)]
 impl Drop for BoundSocket {
     fn drop(&mut self) {
         if self.id.is_some()
@@ -289,6 +314,7 @@ impl Drop for BoundSocket {
 /// launcher or the shim may ignore, and an empty signal mask: both survive
 /// exec, and `Command` passes the mask on. Async-signal-safe, for
 /// `pre_exec`.
+#[cfg(unix)]
 pub(crate) fn reset_child_signals() {
     // SAFETY: signal, sigemptyset and sigprocmask are async-signal-safe and
     // `none` is initialized by sigemptyset before use.
@@ -317,6 +343,7 @@ pub(crate) fn reset_child_signals() {
 /// its parent's group being signaled. Ignores SIGHUP and SIGPIPE and closes
 /// inherited descriptors, so neither the shim nor the child keeps the
 /// launcher's pipes or sockets open.
+#[cfg(unix)]
 fn detach() -> Result<(), String> {
     // SAFETY: setting dispositions to SIG_IGN has no preconditions.
     unsafe {
@@ -342,6 +369,7 @@ fn detach() -> Result<(), String> {
 /// The open ones are listed in `/dev/fd`: trying every number up to the
 /// table's size, which can be tens of thousands, takes milliseconds that
 /// every start waits for.
+#[cfg(unix)]
 fn close_inherited_fds() {
     let open: Option<Vec<libc::c_int>> = fs::read_dir("/dev/fd").ok().map(|entries| {
         entries
@@ -366,6 +394,7 @@ fn close_inherited_fds() {
 
 /// Points stdin and stdout at `/dev/null` and stderr at `shim.log`, so the
 /// shim doesn't depend on descriptors its launcher may close.
+#[cfg(unix)]
 fn redirect_stdio(dir: &Path) -> Result<(), String> {
     let log = session_dir::open_append(&dir.join(SHIM_LOG))
         .map_err(|e| format!("cannot open {SHIM_LOG}: {e}"))?;
@@ -386,6 +415,7 @@ fn redirect_stdio(dir: &Path) -> Result<(), String> {
 /// Binds the run's socket. Only the holder of the run's lock binds it, so
 /// a socket file left there is a dead shim's and is replaced. One that still
 /// answers belongs to another run whose IDs hash the same; that is refused.
+#[cfg(unix)]
 fn bind(paths: &ChannelPaths, path: &Path) -> Result<BoundSocket, String> {
     paths
         .ensure_shim_socket_dir()
@@ -408,6 +438,7 @@ fn bind(paths: &ChannelPaths, path: &Path) -> Result<BoundSocket, String> {
 }
 
 /// Blocks until `pid` has exited, leaving it unreaped.
+#[cfg(unix)]
 pub(crate) fn wait_exited(pid: i32) -> io::Result<()> {
     loop {
         let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
@@ -432,6 +463,7 @@ pub(crate) fn wait_exited(pid: i32) -> io::Result<()> {
 
 /// SIGTERMs what is left of the run after the child is gone: processes
 /// carrying its run token, and the rest of `session` while its leader lives.
+#[cfg(unix)]
 pub(crate) fn terminate_leftovers(info: &ChildInfo, session: i32) {
     match procs::terminate_leftovers(
         &info.run_token,
@@ -448,6 +480,7 @@ pub(crate) fn terminate_leftovers(info: &ChildInfo, session: i32) {
 /// [`terminate_leftovers`], and the `strays` the child left outside its
 /// session, then SIGKILLs what is still left after [`LEFTOVER_GRACE`]: an
 /// agent's background tasks end with it, even ones that ignore SIGTERM.
+#[cfg(unix)]
 pub(crate) fn end_leftovers(info: &ChildInfo, session: i32, strays: &[sample::Proc]) {
     let left = |sig| {
         procs::signal_leftovers(
@@ -486,6 +519,52 @@ pub(crate) fn end_leftovers(info: &ChildInfo, session: i32, strays: &[sample::Pr
     }
 }
 
+#[cfg(windows)]
+pub(crate) struct BoundSocket {
+    pub listener: UnixListener,
+}
+
+#[cfg(windows)]
+fn bind(_: &ChannelPaths, path: &Path) -> Result<BoundSocket, String> {
+    UnixListener::bind(path)
+        .map(|listener| BoundSocket { listener })
+        .map_err(|e| format!("cannot bind {}: {e}", path.display()))
+}
+
+#[cfg(windows)]
+pub(crate) fn spawn_recorded(
+    dir: &Path,
+    mut command: Command,
+    intent: &Intent,
+    boot_uuid: String,
+    job: &procs::Job,
+) -> Result<(Child, ChildInfo), String> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+
+    command.creation_flags(CREATE_SUSPENDED);
+    let mut child = chasm_core::spawn::spawn(&mut command)
+        .map_err(|e| format!("cannot start {:?}: {e}", command.get_program()))?;
+    let result = job
+        .assign(&child)
+        .map_err(|e| format!("cannot assign child to job: {e}"))
+        .and_then(|()| record(dir, child.id() as i32, intent, boot_uuid))
+        .and_then(|info| {
+            procs::resume(&child)
+                .map(|()| info)
+                .map_err(|e| format!("cannot resume child: {e}"))
+        });
+    match result {
+        Ok(info) => Ok((child, info)),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            unrecord(dir);
+            Err(error)
+        }
+    }
+}
+
 pub(crate) fn now_us() -> u64 {
     if chasm_core::clock::frozen() {
         return chasm_core::clock::now_ms().max(0) as u64 * 1000;
@@ -517,6 +596,7 @@ pub(crate) fn close_behind(
 /// refusal to reply with. Only the controller may signal, and not once the
 /// child has exited. `before` runs once the signal is allowed, just ahead of
 /// it, with the caller's state still held.
+#[cfg(unix)]
 pub(crate) fn signal_group(
     may_signal: bool,
     child_exited: bool,
@@ -610,6 +690,20 @@ fn serve<S: Service>(service: Arc<S>, stream: UnixStream) {
         if let Err(refusal) = crate::handshake::check_request(&request, features) {
             service.reply(id, refusal);
         } else {
+            let request = match request {
+                Request::SendSignal {
+                    signal,
+                    foreground: None,
+                } => Request::Signal { sig: signal.raw() },
+                Request::SendSignal {
+                    signal,
+                    foreground: Some(pgid),
+                } => Request::SignalForeground {
+                    sig: signal.raw(),
+                    pgid,
+                },
+                other => other,
+            };
             service.handle(id, role, request);
         }
     }

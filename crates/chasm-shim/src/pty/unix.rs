@@ -1482,6 +1482,9 @@ impl Service for Shim {
                 }
             }
         }
+        if hello.role == Role::Controller {
+            features |= Features::SIGNALS.0;
+        }
         if hello.role == Role::Controller && hello.features.contains(Features::SIGNAL_FOREGROUND) {
             features |= Features::SIGNAL_FOREGROUND.0;
         }
@@ -1577,6 +1580,7 @@ impl Service for Shim {
                 let rows = get_rows(&self.term().core, from_abs_line, count);
                 self.reply(id, rows);
             }
+            Request::SendSignal { .. } => unreachable!("normalized by serve"),
             Request::Signal { sig } => {
                 let st = self.state();
                 let refusal = signal_group(

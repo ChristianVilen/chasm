@@ -27,12 +27,13 @@
 //! child's exit: once a new controller has its `HelloAck`, or `exit.json` is
 //! being written, no earlier `Write` can still be on its way into `in.log`.
 
+use chasm_core::ipc::IpcStream as UnixStream;
+use chasm_core::os::FileExt;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::FileExt;
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -49,9 +50,12 @@ use chasm_shim_protocol::{
 
 use crate::common::{
     self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT,
-    Service, Startup, close_behind, now_us, refused, signal_group, wait_exited,
+    Service, Startup, close_behind, now_us, refused,
 };
+#[cfg(unix)]
+use crate::common::{signal_group, wait_exited};
 use chasm_run::procs;
+#[cfg(unix)]
 use chasm_run::sample;
 use chasm_run::session_dir::{
     self, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT,
@@ -75,7 +79,17 @@ pub fn run(dir: &Path) -> Result<(), String> {
         .try_clone()
         .map_err(|e| e.to_string())?;
     let files = SpoolFiles::open(dir, &startup.intent.sync_markers)?;
-    let (mut child, info) = spawn(dir, &startup.intent, startup.boot_uuid.clone())?;
+    #[cfg(windows)]
+    let job = procs::Job::create(&startup.intent.run_token)
+        .map_err(|e| format!("cannot create job: {e}"))?;
+    let (mut child, info) = spawn(
+        dir,
+        &startup.intent,
+        startup.boot_uuid.clone(),
+        #[cfg(windows)]
+        &job,
+    )?;
+    #[cfg(unix)]
     let child_pid = info.pid;
 
     let (stdin_tx, stdin_rx) = mpsc::channel();
@@ -95,7 +109,10 @@ pub fn run(dir: &Path) -> Result<(), String> {
         stdin_queued: AtomicUsize::new(0),
         private: AtomicBool::new(false),
         private_claude: AtomicBool::new(false),
+        #[cfg(unix)]
         strays: Mutex::new(Vec::new()),
+        #[cfg(windows)]
+        job,
     });
 
     let (done_tx, done_rx) = mpsc::channel();
@@ -133,6 +150,11 @@ pub fn run(dir: &Path) -> Result<(), String> {
 
     // Wait without reaping, so `Signal` can't reach a reused group: it
     // checks `child_exited`, which is set before the child is reaped.
+    #[cfg(windows)]
+    child
+        .wait()
+        .map_err(|e| format!("cannot wait for the child: {e}"))?;
+    #[cfg(unix)]
     wait_exited(child_pid).map_err(|e| format!("cannot wait for the child: {e}"))?;
     shim.child_exited();
     let status = child
@@ -144,7 +166,12 @@ pub fn run(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn spawn(dir: &Path, intent: &Intent, boot_uuid: String) -> Result<(Child, ChildInfo), String> {
+fn spawn(
+    dir: &Path,
+    intent: &Intent,
+    boot_uuid: String,
+    #[cfg(windows)] job: &procs::Job,
+) -> Result<(Child, ChildInfo), String> {
     let (program, args) = intent
         .argv
         .split_first()
@@ -154,13 +181,15 @@ fn spawn(dir: &Path, intent: &Intent, boot_uuid: String) -> Result<(Child, Child
         .args(args)
         .envs(&intent.env)
         .env(RUN_TOKEN_ENV, &intent.run_token)
-        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(cwd) = &intent.cwd {
         command.current_dir(cwd);
     }
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(unix)]
     // SAFETY: reset_child_signals is async-signal-safe.
     unsafe {
         command.pre_exec(|| {
@@ -168,7 +197,14 @@ fn spawn(dir: &Path, intent: &Intent, boot_uuid: String) -> Result<(Child, Child
             Ok(())
         });
     }
-    common::spawn_recorded(dir, command, intent, boot_uuid)
+    common::spawn_recorded(
+        dir,
+        command,
+        intent,
+        boot_uuid,
+        #[cfg(windows)]
+        job,
+    )
 }
 
 /// The session's files, opened before the child starts so nothing fallible
@@ -257,7 +293,10 @@ struct Shim {
     /// signaled, such as the tool commands agy starts in sessions of
     /// their own: they outlive the child and lose their ancestry with it,
     /// so `finish` ends them by this list.
+    #[cfg(unix)]
     strays: Mutex<Vec<sample::Proc>>,
+    #[cfg(windows)]
+    job: procs::Job,
 }
 
 /// What a queued write counts against [`STDIN_BUDGET`]: its bytes, and
@@ -809,14 +848,26 @@ impl Shim {
     /// form answer. No lock is held while waiting for capacity. A torn JSON
     /// frame must never be completed by the next write.
     fn settle(&self, stdin: &mut Option<ChildStdin>, bytes: &[u8], s: &Settlement) -> bool {
+        #[cfg(unix)]
         use std::os::fd::AsRawFd;
         let Some(pipe) = stdin.as_mut() else {
             return false;
         };
+        #[cfg(unix)]
         let fd = pipe.as_raw_fd();
+        #[cfg(unix)]
         // SAFETY: this thread is the sole owner of the live pipe descriptor.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        #[cfg(unix)]
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return false;
+        }
+        #[cfg(unix)]
+        let atomic = libc::PIPE_BUF;
+        #[cfg(windows)]
+        let atomic = 4096;
+        #[cfg(windows)]
+        if !pipe_mode(pipe, windows_sys::Win32::System::Pipes::PIPE_NOWAIT) {
             return false;
         }
         let mut sent = 0;
@@ -837,12 +888,18 @@ impl Shim {
                 break;
             }
             // Keep the closing brace and newline together in one atomic pipe write.
-            let end = if bytes.len() - sent <= libc::PIPE_BUF {
+            let end = if bytes.len() - sent <= atomic {
                 bytes.len()
             } else {
                 bytes.len() - 2
             };
             match pipe.write(&bytes[sent..end]) {
+                Ok(0) if cfg!(windows) => {
+                    drop(st);
+                    drop(spool);
+                    drop(redactor);
+                    thread::sleep(Duration::from_millis(10));
+                }
                 Ok(0) => break,
                 Ok(n) => {
                     sent += n;
@@ -866,7 +923,11 @@ impl Shim {
             }
         }
         // SAFETY: the pipe stays open through restoration of its original flags.
-        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags) } < 0 || (sent > 0 && !resolved) {
+        #[cfg(unix)]
+        let failed = unsafe { libc::fcntl(fd, libc::F_SETFL, flags) } < 0;
+        #[cfg(windows)]
+        let failed = !pipe_mode(pipe, windows_sys::Win32::System::Pipes::PIPE_WAIT);
+        if failed || (sent > 0 && !resolved) {
             stdin.take();
         }
         resolved
@@ -1031,8 +1092,24 @@ impl Shim {
                     self.write(id, req_id, bytes);
                 }
             }
+            Request::SendSignal { .. } => unreachable!("normalized by serve"),
             Request::Signal { sig } => {
                 let st = self.state();
+                #[cfg(windows)]
+                let refusal = if st.roles.controller != Some(id) {
+                    Some(refused(Refusal::NotController, None, "not the controller"))
+                } else if st.child_exited {
+                    Some(refused(Refusal::ChildExited, None, "child exited"))
+                } else {
+                    self.job.terminate().err().map(|e| {
+                        refused(
+                            Refusal::Unavailable,
+                            None,
+                            format!("cannot send signal {sig}: {e}"),
+                        )
+                    })
+                };
+                #[cfg(unix)]
                 let refusal = signal_group(
                     st.roles.controller == Some(id),
                     st.child_exited,
@@ -1265,6 +1342,7 @@ impl Shim {
     /// held and the child not yet exited: the child is unreaped until
     /// `child_exited` is set, which takes the state, so its pid can't name
     /// another process during the walk.
+    #[cfg(unix)]
     fn signal_strays(&self, sig: i32) {
         let found = match procs::descendants(self.info.pid) {
             Ok(found) => found,
@@ -1304,7 +1382,13 @@ impl Shim {
         // Leftovers may hold the output pipes open, so end them before
         // waiting for the drains.
         // SAFETY: no preconditions. The shim leads its session.
+        #[cfg(windows)]
+        self.job
+            .terminate()
+            .map_err(|e| format!("cannot end leftovers: {e}"))?;
+        #[cfg(unix)]
         let strays = std::mem::take(&mut *self.strays.lock().unwrap());
+        #[cfg(unix)]
         common::end_leftovers(&self.info, unsafe { libc::getsid(0) }, &strays);
         let deadline = Instant::now() + DRAIN_GRACE;
         for _ in 0..3 {
@@ -1331,7 +1415,10 @@ impl Shim {
             .map(|b| b.out_offset);
         let exit = ExitInfo {
             status: status.code(),
+            #[cfg(unix)]
             signal: status.signal(),
+            #[cfg(windows)]
+            signal: None,
             final_offset,
             spool_broken_at,
             ran_ms: None,
@@ -1359,9 +1446,9 @@ impl Service for Shim {
     fn features(&self, hello: &Hello) -> Features {
         if hello.role == Role::Controller {
             if self.intent.redact.is_empty() || !hello.features.contains(Features::PRIVATE_RPC) {
-                Features::PRIVATE_RPC
+                Features(Features::SIGNALS.0 | Features::PRIVATE_RPC.0)
             } else {
-                Features(Features::PRIVATE_RPC.0 | Features::INTERACTIONS.0)
+                Features(Features::SIGNALS.0 | Features::PRIVATE_RPC.0 | Features::INTERACTIONS.0)
             }
         } else {
             Features::EMPTY
@@ -1464,6 +1551,27 @@ fn queue(st: &mut State, id: u64, event: Event) {
     st.roles.release(id);
 }
 
+#[cfg(windows)]
+fn pipe_mode(pipe: &ChildStdin, mode: u32) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::SetNamedPipeHandleState;
+    // SAFETY: the writer owns the pipe and mode lives for the call.
+    unsafe {
+        SetNamedPipeHandleState(
+            pipe.as_raw_handle(),
+            &mode,
+            std::ptr::null(),
+            std::ptr::null(),
+        ) != 0
+    }
+}
+
+#[cfg(windows)]
+fn mono_ns() -> u64 {
+    chasm_run::sample::monotonic_ms() as u64 * 1_000_000
+}
+
+#[cfg(unix)]
 fn mono_ns() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,

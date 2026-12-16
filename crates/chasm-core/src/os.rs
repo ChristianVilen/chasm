@@ -73,12 +73,19 @@ pub fn process_alive(pid: u32) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Signal {
     Interrupt,
     Hangup,
     Terminate,
     Kill,
+}
+impl Signal {
+    pub fn from_raw(sig: i32) -> Option<Self> {
+        [Self::Interrupt, Self::Hangup, Self::Terminate, Self::Kill]
+            .into_iter()
+            .find(|s| s.raw() == sig)
+    }
 }
 #[cfg(unix)]
 impl Signal {

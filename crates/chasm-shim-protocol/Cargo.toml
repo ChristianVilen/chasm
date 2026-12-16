@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+chasm-core = { path = "../chasm-core" }
 ciborium = "0.2"
 compact_str = { workspace = true, features = ["serde"] }
 crc32fast = "1"

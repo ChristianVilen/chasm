@@ -1,8 +1,9 @@
 #![cfg(windows)]
 
 #[test]
-fn unsupported_modes_leave_the_session_untouched() {
-    for mode in ["--agent", "--pty"] {
+fn unsupported_terminals_leave_the_session_untouched() {
+    {
+        let mode = "--pty";
         let dir = tempfile::tempdir().unwrap();
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_chasm-shim"))
             .arg(mode)

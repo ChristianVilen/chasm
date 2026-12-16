@@ -74,6 +74,11 @@ pub enum Request {
     GetRows { from_abs_line: u64, count: u32 },
     /// Send a signal to the child's process group.
     Signal { sig: i32 },
+    /// A portable signal to the run, or its foreground group when specified.
+    SendSignal {
+        signal: chasm_core::os::Signal,
+        foreground: Option<i32>,
+    },
     /// PTY: send `sig` to the terminal's foreground process group, only
     /// while that is `pgid` and not the shell's own group. Refused as
     /// `Unavailable` otherwise. Needs [`Features::SIGNAL_FOREGROUND`].
