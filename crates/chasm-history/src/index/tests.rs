@@ -14,6 +14,23 @@ struct Fixture {
     index: Index,
 }
 
+#[cfg(windows)]
+#[test]
+fn deletion_with_mixed_separators() {
+    let mut f = Fixture::new();
+    let root = f.tmp.path().display().to_string().replace('\\', "/");
+    f.index.adapters = vec![Box::new(Claude::at(PathBuf::from(root).join("claude")))];
+    let rel = "claude/projects/-a/a1.jsonl";
+    fs::write(
+        f.path(rel),
+        claude_line("a1", "user", "2026-01-01T00:00:00Z", "alpha"),
+    )
+    .unwrap();
+    assert_eq!(f.sync().files, 1);
+    fs::remove_file(f.path(rel)).unwrap();
+    assert_eq!(f.sync_changed(&[rel]).0.removed, 1);
+}
+
 fn claude_line(sid: &str, kind: &str, ts: &str, text: &str) -> String {
     let content = if kind == "assistant" {
         format!(r#"[{{"type":"text","text":"{text}"}}]"#)

@@ -695,7 +695,7 @@ fn offers(query: &str, roots: &[PathBuf], home: Option<&Path>) -> Vec<Row> {
         let path = chasm_core::new_project::normalize(&path);
         return row(&path, check(&path, home)).into_iter().collect();
     }
-    if query.contains(char::is_whitespace) || query.contains('/') {
+    if query.contains(char::is_whitespace) || query.contains(std::path::is_separator) {
         return Vec::new();
     }
     if let Some(why) = name_problem(query) {
@@ -904,7 +904,7 @@ fn expand(path: &str) -> PathBuf {
 }
 
 fn path_query(query: &str) -> bool {
-    query.starts_with(['/', '~']) || Path::new(query).is_absolute()
+    query.starts_with('~') || Path::new(query).is_absolute()
 }
 
 /// The directory a query names, if it is a path to one.
@@ -1043,6 +1043,8 @@ pub fn group(rows: &[Row], query: &str) -> (Vec<Hit>, usize) {
             let mut key: Key = (Fit::Whole, 0, 0);
             for word in &words {
                 let typed = crate::paths::tilde(word);
+                let typed = chasm_core::os::path_key(Path::new(&typed));
+                let row_path = chasm_core::os::path_key(Path::new(&row.path));
                 let typed = typed.trim_end_matches(std::path::is_separator);
                 let branch = (place[ix] != ix).then(|| rows[place[ix]].title.as_str());
                 // By weight: the title, the project, a tab's branch, the
@@ -1051,7 +1053,7 @@ pub fn group(rows: &[Row], query: &str) -> (Vec<Hit>, usize) {
                     (3, Some(row.title.as_str()), word.to_owned()),
                     (2, Some(row.project.as_str()), word.to_owned()),
                     (1, branch, word.to_owned()),
-                    (0, Some(row.path.as_str()), typed),
+                    (0, Some(row_path.as_ref()), typed),
                 ];
                 let (weight, found) = (fields.into_iter())
                     .filter_map(|(weight, text, word)| {
@@ -1172,14 +1174,15 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
         .enumerate()
         .filter(|(_, row)| !row.target.makes() && !row.target.is_action())
         .filter_map(|(ix, row)| {
-            let path = row.path.to_lowercase();
+            let path = chasm_core::os::path_key(Path::new(&row.path)).to_lowercase();
             // A worktree's project, and its project then branch.
             let project = (row.detail != row.title).then(|| {
                 let both = format!("{} {}", row.detail, row.title);
                 (row.detail.as_str(), both)
             });
             let total = words.iter().try_fold(0i32, |total, w| {
-                let typed = crate::paths::tilde(w).to_lowercase();
+                let typed =
+                    chasm_core::os::path_key(Path::new(&crate::paths::tilde(w))).to_lowercase();
                 let typed = typed.trim_end_matches(std::path::is_separator);
                 // A path typed whole finds its row as its name would.
                 let in_path = match path == typed {
@@ -3215,6 +3218,14 @@ mod tests {
         assert_eq!(names(Some("work")), ["api", "tool"]);
         assert_eq!(names(Some("personal")), ["app", "tool"]);
         assert_eq!(names(None), ["app", "api", "tool"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn picker_matches_mixed_separators() {
+        let repos = [repo(r"C:\code\cloud", None, None)];
+        let rows = project_rows(&model(), Some(&repos), None, "", &[], 10 * DAY);
+        assert_eq!(titles(&rows, &rank(&rows, "C:/code/cloud")), ["cloud"]);
     }
 
     #[test]

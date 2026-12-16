@@ -63,7 +63,7 @@ pub(crate) fn tilde_in(text: &str) -> String {
 }
 
 fn tilde_in_under(text: &str, home: &str) -> String {
-    let home = home.trim_end_matches('/');
+    let home = home.trim_end_matches(std::path::is_separator);
     if home.is_empty() {
         return text.to_owned();
     }

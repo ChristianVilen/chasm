@@ -1314,6 +1314,10 @@ mod tests {
             ("~/srv/a: b", "\"~/srv/a: b\""),
             ("~/srv/a,b", "\"~/srv/a,b\""),
             ("~/srv/[x]", "\"~/srv/[x]\""),
+            #[cfg(unix)]
+            ("/srv/\"q\"\\", "/srv/\"q\"\\"),
+            #[cfg(unix)]
+            ("/srv/\"q\" #\\", "\"/srv/\\\"q\\\" #\\\\\""),
             // Plain where quotes and backslashes read as themselves.
             ("~/srv/\"q\"\\end", "~/srv/\"q\"\\end"),
             ("~/srv/\"q\" #\\end", "\"~/srv/\\\"q\\\" #\\\\end\""),
@@ -1484,7 +1488,11 @@ mod tests {
         };
         assert_eq!(lock(""), (None, "none".to_owned()));
         assert_eq!(lock("project_roots: []\n").0, None);
-        assert_eq!(lock("project_roots:\n  - ~/x\n  - ~/x/x\n").0, None);
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        assert_eq!(
+            lock(&format!("project_roots:\n  - {drive}/x\n  - {drive}/x/x\n")).0,
+            None
+        );
         assert_eq!(lock("project_roots: [~/a]  # mine\n").0, None);
         assert_eq!(lock("project_roots: [~/a,\n  ~/b]\n").0, Some(Lock::Form));
         assert_eq!(

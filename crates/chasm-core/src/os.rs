@@ -1,6 +1,17 @@
 //! Platform operations shared by Chasm binaries.
 use std::{fs, process::Command};
 
+/// Native separators for string keys shared by directory scans, user
+/// input and filesystem notifications.
+pub fn path_key(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    if text.contains('/') {
+        return text.replace('/', "\\").into();
+    }
+    text
+}
+
 pub fn home_dir() -> Option<std::path::PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name)

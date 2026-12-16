@@ -296,7 +296,7 @@ impl Index {
         let mut seen = HashSet::new();
         let mut jobs = Vec::new();
         for source in sources {
-            let key = source.path.to_string_lossy().into_owned();
+            let key = chasm_core::os::path_key(&source.path).into_owned();
             let Ok(stat) = Stat::of(&source.path) else {
                 continue;
             };
@@ -339,15 +339,6 @@ impl Index {
     /// Notes in `changes` what a change at `path` asks of the index
     /// ([`Adapter::changed`]).
     pub fn note(&self, path: &Path, changes: &mut Changes) {
-        // Discovery builds paths with native separators. Watch events
-        // must use the same spelling for the index's string keys.
-        #[cfg(windows)]
-        let native = path
-            .to_str()
-            .filter(|s| s.contains('/'))
-            .map(|s| PathBuf::from(s.replace('/', "\\")));
-        #[cfg(windows)]
-        let path = native.as_deref().unwrap_or(path);
         for a in &self.adapters {
             a.changed(path, changes);
         }
@@ -370,7 +361,7 @@ impl Index {
         let mut cursors = HashMap::new();
         let mut jobs = Vec::new();
         for source in changes.sources.values() {
-            let key = source.path.to_string_lossy();
+            let key = chasm_core::os::path_key(&source.path);
             let known = self.known_one(&key)?;
             sessions.extend(known.as_ref().map(|k| k.session_id));
             let gone = match self.adapter(source.harness) {
@@ -408,7 +399,7 @@ impl Index {
         self.read(jobs, &cursors, opts, &mut stats)?;
         for path in read {
             sessions.extend(
-                self.known_one(&path.to_string_lossy())?
+                self.known_one(&chasm_core::os::path_key(&path))?
                     .map(|k| k.session_id),
             );
         }
@@ -464,7 +455,7 @@ impl Index {
                             .iter()
                             .find(|a| a.harness() == source.harness)
                             .expect("an adapter found it");
-                        let prev = cursors.get(&*source.path.to_string_lossy());
+                        let prev = cursors.get(&*chasm_core::os::path_key(&source.path));
                         let result =
                             cursor::plan(&source, &**adapter, &stat, prev).and_then(|plan| {
                                 match plan {
@@ -503,7 +494,7 @@ impl Index {
                     Err(_) => stats.failed += 1,
                     Ok((Plan::Unchanged, _)) => {
                         // Touched but not changed: remember its new time.
-                        let prev = cursors.get(&*d.source.path.to_string_lossy());
+                        let prev = cursors.get(&*chasm_core::os::path_key(&d.source.path));
                         if let Some(prev) = prev {
                             let mut c = prev.clone();
                             c.size = d.stat.size;
@@ -515,7 +506,7 @@ impl Index {
                     Ok((plan, Some((parsed, cursor)))) => {
                         stats.bytes += cursor.offset.saturating_sub(match plan {
                             Plan::Append => cursors
-                                .get(&*d.source.path.to_string_lossy())
+                                .get(&*chasm_core::os::path_key(&d.source.path))
                                 .map_or(0, |c| c.offset),
                             _ => 0,
                         });
@@ -764,7 +755,7 @@ fn save_cursor(tx: &Transaction, path: &Path, cursor: &Cursor) -> Result<()> {
     let json = serde_json::to_string(cursor).expect("a cursor serializes");
     tx.execute(
         "UPDATE files SET cursor = ?2 WHERE path = ?1",
-        params![path.to_string_lossy(), json],
+        params![chasm_core::os::path_key(path), json],
     )
     .map(drop)
 }
@@ -834,7 +825,7 @@ fn apply(
     parsed: Parsed,
     cursor: &Cursor,
 ) -> Result<()> {
-    let path = source.path.to_string_lossy();
+    let path = chasm_core::os::path_key(&source.path);
     let file: Option<(i64, i64)> = tx
         .query_row(
             "SELECT id, session_id FROM files WHERE path = ?1",
