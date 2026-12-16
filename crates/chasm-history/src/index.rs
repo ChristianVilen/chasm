@@ -987,6 +987,34 @@ pub struct Hit {
     /// The newest message that matched, when one did rather than only the
     /// title or directory.
     pub snippet: Option<Snippet>,
+    /// How many items of each kind it holds.
+    pub counts: Counts,
+}
+
+/// A session's items by [`Role`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub prompts: u32,
+    pub replies: u32,
+    pub tool_calls: u32,
+}
+
+/// Scalar subqueries counting session `s`'s items by role, each served by
+/// the covering index `items_session`; [`Counts::read`] reads them.
+const COUNTS_SQL: &str = "\
+    (SELECT COUNT(*) FROM items WHERE session_id = s.id AND role = 0), \
+    (SELECT COUNT(*) FROM items WHERE session_id = s.id AND role = 1), \
+    (SELECT COUNT(*) FROM items WHERE session_id = s.id AND role = 2)";
+
+impl Counts {
+    /// The three columns of [`COUNTS_SQL`] starting at column `at`.
+    fn read(r: &rusqlite::Row<'_>, at: usize) -> Result<Self> {
+        Ok(Self {
+            prompts: r.get(at)?,
+            replies: r.get(at + 1)?,
+            tool_calls: r.get(at + 2)?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1108,10 +1136,10 @@ impl Searcher {
         }
         drop((msgs, visible));
         let mut hits = Vec::with_capacity(found.len());
-        let mut session = self.conn.prepare_cached(
-            "SELECT harness, native_id, title, cwd, path, last_ms, profile_id \
-             FROM sessions WHERE id = ?1",
-        )?;
+        let mut session = self.conn.prepare_cached(&format!(
+            "SELECT s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, \
+                 s.profile_id, {COUNTS_SQL} FROM sessions s WHERE s.id = ?1"
+        ))?;
         for (&id, &item) in &found {
             if let Some(hit) = session.query_row([id], row_hit).optional()? {
                 hits.push((hit, item));
@@ -1152,8 +1180,9 @@ impl Searcher {
 
     fn recent(&self, profile: Option<&str>, limit: usize) -> Result<Vec<Hit>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT harness, native_id, title, cwd, path, last_ms, profile_id FROM sessions s \
-             WHERE {VISIBLE} AND {IN_PROFILE} ORDER BY last_ms DESC LIMIT ?1"
+            "SELECT s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, s.profile_id, \
+             {COUNTS_SQL} FROM sessions s \
+             WHERE {VISIBLE} AND {IN_PROFILE} ORDER BY s.last_ms DESC LIMIT ?1"
         ))?;
         stmt.query_map(params![limit as i64, None::<i64>, profile], row_hit)?
             .collect()
@@ -1185,8 +1214,11 @@ impl Searcher {
     pub fn session(&self, harness: Harness, native_id: &str) -> Result<Option<Hit>> {
         self.conn
             .query_row(
-                "SELECT harness, native_id, title, cwd, path, last_ms, profile_id FROM sessions \
-                 WHERE harness = ?1 AND native_id = ?2",
+                &format!(
+                    "SELECT s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, \
+                     s.profile_id, {COUNTS_SQL} FROM sessions s \
+                     WHERE s.harness = ?1 AND s.native_id = ?2"
+                ),
                 params![harness.as_str(), native_id],
                 row_hit,
             )
@@ -1254,6 +1286,7 @@ fn row_hit(r: &rusqlite::Row<'_>) -> Result<Hit> {
         last_ms: r.get(5)?,
         profile: r.get(6)?,
         snippet: None,
+        counts: Counts::read(r, 7)?,
     })
 }
 

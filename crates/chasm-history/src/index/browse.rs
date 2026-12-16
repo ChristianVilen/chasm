@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use rusqlite::OptionalExtension;
 
-use super::{Hit, Result, Searcher, Snippet, TIME_SHIFT};
+use super::{COUNTS_SQL, Counts, Hit, Result, Searcher, Snippet, TIME_SHIFT};
 use crate::snippet::{self, Term};
 use crate::{Harness, Role};
 
@@ -179,13 +179,13 @@ impl Searcher {
         let conds = conds.join(" AND ");
         let sql = match expr {
             None => format!(
-                "SELECT {COLUMNS}, NULL FROM sessions s WHERE {conds} \
+                "SELECT {COLUMNS}, NULL, {COUNTS_SQL} FROM sessions s WHERE {conds} \
                  ORDER BY s.last_ms DESC, s.id DESC LIMIT :limit"
             ),
             // One document per session, so a word in most messages
             // matches each session once.
             Some(_) => format!(
-                "SELECT {COLUMNS}, NULL FROM sessions_text t JOIN sessions s ON s.id = t.rowid \
+                "SELECT {COLUMNS}, NULL, {COUNTS_SQL} FROM sessions_text t JOIN sessions s ON s.id = t.rowid \
                  WHERE sessions_text MATCH :expr AND {conds} \
                  ORDER BY s.last_ms DESC, s.id DESC LIMIT :limit"
             ),
@@ -207,6 +207,7 @@ impl Searcher {
                     last_ms: r.get(5)?,
                     profile: r.get(7)?,
                     snippet: None,
+                    counts: Counts::read(r, 9)?,
                 };
                 Ok((hit, r.get(6)?))
             })?

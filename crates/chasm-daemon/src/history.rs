@@ -891,6 +891,11 @@ impl SearchWorker {
             archived,
             path: hit.path.to_string_lossy().into_owned(),
             profile: hit.profile,
+            counts: Some(chasm_protocol::HistoryCounts {
+                prompts: hit.counts.prompts,
+                replies: hit.counts.replies,
+                tool_calls: hit.counts.tool_calls,
+            }),
             resume_command,
             no_fork: None,
         }

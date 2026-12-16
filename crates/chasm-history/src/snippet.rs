@@ -139,10 +139,63 @@ const BEFORE: usize = 40;
 /// Characters a snippet runs to.
 const LEN: usize = 200;
 
+/// `text` without the Markdown emphasis markers that wrap text: a `**` or
+/// `__` pair, the opener followed by a non-space and the closer preceded
+/// by one. A `__` inside a word, as in `snake__case`, is not a marker, and
+/// a marker with no partner stays.
+pub fn strip_emphasis(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("**") && !text.contains("__") {
+        return text.into();
+    }
+    let bytes = text.as_bytes();
+    let word = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || *b >= 0x80);
+    let space = |b: Option<&u8>| b.is_none_or(|b| b.is_ascii_whitespace());
+    // Whether the marker at `i` can open (`closing` false) or close one.
+    let fits = |i: usize, closing: bool| {
+        let (before, after) = (i.checked_sub(1).map(|j| &bytes[j]), bytes.get(i + 2));
+        let (inner, outer) = if closing {
+            (before, after)
+        } else {
+            (after, before)
+        };
+        !space(inner) && !(bytes[i] == b'_' && word(outer))
+    };
+    let mut drop = Vec::new();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        let marker = bytes[i];
+        if (marker != b'*' && marker != b'_') || bytes[i + 1] != marker || !fits(i, false) {
+            i += 1;
+            continue;
+        }
+        let close = (i + 2..bytes.len().saturating_sub(1))
+            .find(|&j| bytes[j] == marker && bytes[j + 1] == marker && fits(j, true));
+        match close {
+            Some(j) => {
+                drop.extend([i, j]);
+                i = j + 2;
+            }
+            None => i += 2,
+        }
+    }
+    if drop.is_empty() {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for at in drop {
+        out.push_str(&text[from..at]);
+        from = at + 2;
+    }
+    out.push_str(&text[from..]);
+    out.into()
+}
+
 /// A one-line excerpt of `text` around its first match, whitespace
-/// collapsed, with the matches in it; the start of `text` if nothing
-/// matches.
+/// collapsed and emphasis markers ([`strip_emphasis`]) removed, with the
+/// matches in it; the start of `text` if nothing matches.
 pub fn snippet(text: &str, terms: &[Term]) -> (String, Vec<(usize, usize)>) {
+    let text = &*strip_emphasis(text);
     let first = first_match(text, terms).map_or(0, |m| m.0);
     // Back up to a word start about BEFORE characters earlier.
     let mut start = text[..first]
@@ -210,6 +263,32 @@ mod tests {
         let marked: Vec<&str> = r.iter().map(|&(a, b)| &s[a..b]).collect();
         assert_eq!(marked, ["needle", "Needle"]);
         assert!(s.ends_with("and Needles"));
+    }
+
+    #[test]
+    fn emphasis_markers_wrapping_text_are_removed() {
+        let s = |t| strip_emphasis(t).into_owned();
+        assert_eq!(s("a **bold** and __also__ b"), "a bold and also b");
+        assert_eq!(s("**Plan:** do it"), "Plan: do it");
+        // No partner, inside a word, or spaced out: not emphasis.
+        assert_eq!(s("2 ** 3 and **open"), "2 ** 3 and **open");
+        assert_eq!(s("draftmux__worktrees/x__y"), "draftmux__worktrees/x__y");
+        assert_eq!(s("a ** b ** c"), "a ** b ** c");
+        assert_eq!(s("**é** ok"), "é ok");
+    }
+
+    #[test]
+    fn matches_stay_on_their_words_after_emphasis_is_removed() {
+        let (s, r) = snippet(
+            "**Draftmux** needs __scales__ layout, so **scale**",
+            &terms("scale"),
+        );
+        assert_eq!(s, "Draftmux needs scales layout, so scale");
+        let marked: Vec<&str> = r.iter().map(|&(a, b)| &s[a..b]).collect();
+        assert_eq!(marked, ["scale", "scale"]);
+        let (s, r) = snippet("**é** é **needle**", &terms("needle"));
+        assert_eq!(r.len(), 1);
+        assert_eq!(&s[r[0].0..r[0].1], "needle");
     }
 
     #[test]

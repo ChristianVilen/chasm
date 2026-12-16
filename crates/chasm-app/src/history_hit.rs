@@ -3,8 +3,12 @@
 use std::ops::Range;
 
 use chasm_protocol::{Harness, HistoryHit, HistorySnippet, Key, Row};
-use gpui::{App, Div, FontWeight, HighlightStyle, ParentElement, Styled, StyledText, div};
+use gpui::{
+    App, Div, FontWeight, HighlightStyle, ParentElement, SharedString, Styled, StyledText, div,
+    prelude::FluentBuilder as _,
+};
 
+use crate::search::Ran;
 use crate::style::Typed as _;
 use crate::{harness, style};
 
@@ -27,6 +31,143 @@ pub(crate) fn shown_title(hit: &HistoryHit, cx: &App) -> (String, Vec<(u32, u32)
         .map(|(s, e)| (s as u32, e as u32))
         .collect();
     (title, matches)
+}
+
+/// Where a hit ran, for the second line of its row: a worktree as
+/// `project › branch`, any other path as its last two components, the
+/// parent faint and the leaf muted. One whose directory is `gone` is
+/// struck through and all faint.
+pub(crate) fn place_line(ran: &Ran, gone: bool, cx: &App) -> Div {
+    let mono = style::ty::CAPTION.mono();
+    let drop = mono.drop_beside(style::ty::CAPTION, cx);
+    let line = div()
+        .min_w_0()
+        .truncate()
+        .relative()
+        .top(drop)
+        .ty(mono)
+        .when(gone, |d| d.line_through());
+    match ran {
+        Ran::Worktree(text) => line.child(SharedString::from(text.clone())),
+        Ran::Path(path) => {
+            let (parent, leaf) = last_two(path);
+            let leaf_color = if gone { style::faint() } else { style::muted() };
+            // One run of text, so the line truncates as a whole.
+            line.child(
+                StyledText::new(format!("{parent}{leaf}")).with_highlights([(
+                    parent.len()..parent.len() + leaf.len(),
+                    HighlightStyle {
+                        color: Some(leaf_color.into()),
+                        ..Default::default()
+                    },
+                )]),
+            )
+        }
+    }
+}
+
+/// `path` split before its last component, the parent kept with its
+/// trailing slash and only its own name; all of it as the leaf when it
+/// has no components.
+fn last_two(path: &str) -> (&str, &str) {
+    let trimmed = path.trim_end_matches('/');
+    let Some((head, leaf)) = trimmed.rsplit_once('/') else {
+        return ("", if trimmed.is_empty() { path } else { trimmed });
+    };
+    let start = head.rfind('/').map_or(0, |i| i + 1);
+    (&trimmed[start..=head.len()], leaf)
+}
+
+/// The marker on a row of a session Chasm runs.
+pub(crate) fn open_in_chasm() -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::r(4.))
+        .child(div().size(style::r(6.)).rounded_full().bg(style::run()))
+        .child("open in Chasm")
+}
+
+/// A row's right-hand column: its age, with the session's prompt count
+/// beneath. It never shrinks.
+pub(crate) fn age_column(hit: &HistoryHit, ago: String) -> Div {
+    div()
+        .flex_none()
+        .pt(style::r(2.))
+        .flex()
+        .flex_col()
+        .items_end()
+        // The count sits on the row's second line, under a title line
+        // taller than the age's.
+        .gap(style::r(4.))
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .child(SharedString::from(ago))
+        .children(prompt_count(hit))
+}
+
+/// `51 prompts`: the number brighter than the unit, all faint for one.
+/// None when the session has no prompts or they weren't counted.
+fn prompt_count(hit: &HistoryHit) -> Option<StyledText> {
+    let n = hit.counts?.prompts;
+    let text = prompt_text(n)?;
+    let number = n.to_string().len();
+    let text = StyledText::new(text);
+    Some(if n > 1 {
+        text.with_highlights([(
+            0..number,
+            HighlightStyle {
+                color: Some(style::text2().into()),
+                ..Default::default()
+            },
+        )])
+    } else {
+        text
+    })
+}
+
+/// `2 prompts · 60 replies · 224 tool calls`, the numbers brighter than
+/// their units and a kind with none left out; None when nothing was
+/// counted.
+pub(crate) fn stats_line(hit: &HistoryHit) -> Option<StyledText> {
+    let counts = hit.counts?;
+    let kinds = [
+        (counts.prompts, "prompt"),
+        (counts.replies, "reply"),
+        (counts.tool_calls, "tool call"),
+    ];
+    let mut text = String::new();
+    let mut numbers = Vec::new();
+    for (n, unit) in kinds.into_iter().filter(|(n, _)| *n > 0) {
+        if !text.is_empty() {
+            text.push_str(" · ");
+        }
+        let start = text.len();
+        let digits = n.to_string();
+        numbers.push((
+            start..start + digits.len(),
+            HighlightStyle {
+                color: Some(style::text2().into()),
+                ..Default::default()
+            },
+        ));
+        let plural = match (n, unit) {
+            (1, _) => unit.to_owned(),
+            (_, "reply") => "replies".to_owned(),
+            _ => format!("{unit}s"),
+        };
+        text.push_str(&format!("{digits} {plural}"));
+    }
+    (!text.is_empty()).then(|| StyledText::new(text).with_highlights(numbers))
+}
+
+fn prompt_text(n: u32) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("1 prompt".to_owned()),
+        _ => Some(format!("{n} prompts")),
+    }
 }
 
 /// `hit`'s title, [`shown_title`], or that it has none.
@@ -78,7 +219,10 @@ fn snippet_content(
     } else {
         format!("{}: ", harness::short_name(harness))
     };
-    let text = format!("{who}{}", snippet.text);
+    // A cut-off excerpt ends in "…", which the row's own truncation would
+    // follow with another; the line's end draws it.
+    let body = snippet.text.strip_suffix('…').unwrap_or(&snippet.text);
+    let text = format!("{who}{body}");
     let mut ranges = vec![(
         0..who.len(),
         HighlightStyle {
@@ -149,6 +293,35 @@ mod tests {
             assert_eq!(&text[highlights[0].0.clone()], prefix);
             assert_eq!(&text[highlights[1].0.clone()], "llo");
         }
+    }
+
+    #[test]
+    fn a_cut_off_snippet_leaves_the_ellipsis_to_the_line() {
+        let snippet = HistorySnippet {
+            user: true,
+            text: "…héllo wor…".into(),
+            matches: vec![(6, 9)],
+        };
+        let (text, highlights) = snippet_content(Harness::Claude, &snippet);
+        assert_eq!(text, "You: …héllo wor");
+        assert_eq!(&text[highlights[1].0.clone()], "llo");
+    }
+
+    #[test]
+    fn a_path_shows_its_last_two_components() {
+        assert_eq!(last_two("~/code/a__wt/fix-x"), ("a__wt/", "fix-x"));
+        assert_eq!(last_two("/code/x/"), ("code/", "x"));
+        assert_eq!(last_two("/code"), ("/", "code"));
+        assert_eq!(last_two("~/code"), ("~/", "code"));
+        assert_eq!(last_two("~"), ("", "~"));
+        assert_eq!(last_two("/"), ("", "/"));
+    }
+
+    #[test]
+    fn prompts_are_counted_when_there_are_any() {
+        assert_eq!(prompt_text(0), None);
+        assert_eq!(prompt_text(1).as_deref(), Some("1 prompt"));
+        assert_eq!(prompt_text(51).as_deref(), Some("51 prompts"));
     }
 
     #[test]

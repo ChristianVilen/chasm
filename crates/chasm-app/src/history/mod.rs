@@ -1166,7 +1166,7 @@ impl HistoryBrowser {
         let hit = &self.hits[at];
         let k = key(hit);
         let selected = self.selected.as_ref() == Some(&k);
-        let place = place(&self.model, hit.cwd.as_deref());
+        let place = search::ran(&self.model, hit.cwd.as_deref());
         div()
             .id(ElementId::Name(
                 format!("history-{}-{}", hit.harness.as_str(), hit.native_id).into(),
@@ -1222,21 +1222,11 @@ impl HistoryBrowser {
                             .gap(style::r(6.))
                             .ty(style::ty::CAPTION)
                             .text_color(style::faint())
-                            .when(!place.is_empty(), |d| {
-                                let mono = style::ty::CAPTION.mono();
-                                let drop = mono.drop_beside(style::ty::CAPTION, cx);
-                                d.child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .relative()
-                                        .top(drop)
-                                        .ty(mono)
-                                        .child(SharedString::from(place)),
-                                )
+                            .when_some(place, |d, place| {
+                                d.child(history_hit::place_line(&place, false, cx))
                             })
                             .when(hit.session.is_some(), |d| {
-                                d.child("·").child(div().flex_none().child("in Chasm"))
+                                d.child("·").child(history_hit::open_in_chasm())
                             })
                             .when_some(
                                 crate::switcher::mark(
@@ -1249,17 +1239,10 @@ impl HistoryBrowser {
                     )
                     .children(history_hit::snippet(hit)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .pt(style::r(2.))
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child(SharedString::from(sidebar::ago(
-                        hit.last_ms,
-                        sidebar::now_ms(),
-                    ))),
-            )
+            .child(history_hit::age_column(
+                hit,
+                sidebar::ago(hit.last_ms, sidebar::now_ms()),
+            ))
     }
 
     fn chip(&self, which: Menu, label: String, on: bool, cx: &Context<Self>) -> AnyElement {
@@ -1748,6 +1731,12 @@ impl HistoryBrowser {
                     )))
                     .when(hit.session.is_some(), |d| d.child("·").child("in Chasm")),
             )
+            .children(history_hit::stats_line(&hit).map(|stats| {
+                div()
+                    .ty(style::ty::LABEL)
+                    .text_color(style::faint())
+                    .child(stats)
+            }))
             .when(!self.missing, |d| d.child(actions))
             .when(self.missing, |d| {
                 d.child(
@@ -2210,6 +2199,7 @@ mod tests {
     fn hit(n: usize) -> HistoryHit {
         HistoryHit {
             profile: None,
+            counts: None,
             harness: Harness::Claude,
             native_id: format!("s{n}"),
             title: format!("session {n}"),

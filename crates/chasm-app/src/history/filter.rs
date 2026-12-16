@@ -371,6 +371,7 @@ mod tests {
     fn hit(id: &str, cwd: Option<&str>, last_ms: i64) -> HistoryHit {
         HistoryHit {
             profile: None,
+            counts: None,
             harness: Harness::Claude,
             native_id: id.into(),
             title: id.into(),

@@ -1437,7 +1437,7 @@ fn past_sessions_browse_in_pages_and_preview_their_messages() {
     assert_eq!(second[0].native_id, A);
     assert_eq!(
         second[0].snippet.as_ref().unwrap().text,
-        "**done** with untangle the yak parser"
+        "done with untangle the yak parser"
     );
     assert_eq!(last, None);
     // Another place's sessions only: none.

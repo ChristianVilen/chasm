@@ -1231,6 +1231,14 @@ pub struct RepoUse {
     pub at_ms: i64,
 }
 
+/// How many items of each kind a past session holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCounts {
+    pub prompts: u32,
+    pub replies: u32,
+    pub tool_calls: u32,
+}
+
 /// One past session a search found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryHit {
@@ -1267,6 +1275,9 @@ pub struct HistoryHit {
     /// The profile whose session it is, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// What it holds; absent when the daemon doesn't count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<HistoryCounts>,
     /// The command that continues it in a terminal, as one `sh -c`
     /// argument, for copying. chasm continues it in a session of its own
     /// ([`Action::NewSession`] with `resume`).

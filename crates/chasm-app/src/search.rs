@@ -30,6 +30,11 @@ const LIMIT: u32 = 50;
 /// The height the list keeps while loading before it has shown results,
 /// about five rows.
 const LOADING_HEIGHT: f32 = 230.;
+/// The panel's width when the window has room, in rems.
+const PANEL_WIDTH: f32 = 820.;
+/// Below this panel width, a row's second line leaves the harness's name
+/// off so the path has the room, in rems.
+const NARROW_BELOW: f32 = 600.;
 /// How often an open palette asks again while the index is being built.
 const REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -98,23 +103,53 @@ pub fn continuation(hit: &HistoryHit) -> Result<Continue, String> {
     })
 }
 
-/// Where a hit ran, as a row says it: `project › branch`, with the
-/// directory inside the worktree when it isn't its root, else the path.
-pub fn place(model: &SidebarModel, cwd: Option<&str>) -> String {
-    let Some(cwd) = cwd else {
-        return String::new();
-    };
-    match worktree_holding(model, cwd) {
-        Some((worktree, project, branch)) => {
+/// Where a hit ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ran {
+    /// In a listed worktree: `project › branch`, with the directory inside
+    /// it when it isn't its root.
+    Worktree(String),
+    /// Outside every listed worktree: its path, with the home as `~`.
+    Path(String),
+}
+
+/// Where `cwd` is, if known.
+pub fn ran(model: &SidebarModel, cwd: Option<&str>) -> Option<Ran> {
+    let cwd = cwd?;
+    Some(match worktree_holding(model, cwd) {
+        Some((worktree, project, branch)) => Ran::Worktree(
             match cwd
                 .strip_prefix(worktree.path.as_str())
                 .filter(|r| !r.is_empty())
             {
                 Some(rest) => format!("{project} › {branch} · {}", rest.trim_start_matches('/')),
                 None => format!("{project} › {branch}"),
-            }
-        }
-        None => crate::paths::tilde(cwd),
+            },
+        ),
+        None => Ran::Path(crate::paths::tilde(cwd)),
+    })
+}
+
+/// Where a hit ran, in full: [`Ran`] as one string, empty when unknown.
+pub fn place(model: &SidebarModel, cwd: Option<&str>) -> String {
+    match ran(model, cwd) {
+        Some(Ran::Worktree(text) | Ran::Path(text)) => text,
+        None => String::new(),
+    }
+}
+
+/// What Enter does with `hit`, as the palette's footer says it: the
+/// precedence of [`continuation`], after one whose directory is `gone`,
+/// which opens for reading.
+fn enter_verb(hit: &HistoryHit, gone: bool) -> &'static str {
+    if gone {
+        "open conversation"
+    } else if hit.session.is_some() {
+        "switch to it"
+    } else if hit.archived.is_some() {
+        "restore"
+    } else {
+        "continue"
     }
 }
 
@@ -156,6 +191,9 @@ pub struct SearchPalette {
     /// The search whose answer shows next.
     req: Option<FetchId>,
     hits: Vec<HistoryHit>,
+    /// Which of `hits` ran in a directory that is gone
+    /// ([`missing_directory`]), looked up as their answer came.
+    gone: Vec<bool>,
     /// `hits` answer the query as it is, not an earlier one.
     current: bool,
     /// Enter pressed before the query's answer came, with the key that
@@ -213,6 +251,7 @@ impl SearchPalette {
             query,
             req: None,
             hits: Vec::new(),
+            gone: Vec::new(),
             current: false,
             pending: None,
             refresh: None,
@@ -287,6 +326,7 @@ impl SearchPalette {
         match &fetched.body {
             Ok(FetchBody::SearchHistory { hits, indexing }) => {
                 self.hits = hits.clone();
+                self.gone = hits.iter().map(missing_directory).collect();
                 self.indexing = *indexing;
                 self.error = None;
             }
@@ -298,6 +338,7 @@ impl SearchPalette {
         }
         if self.error.is_some() {
             self.hits.clear();
+            self.gone.clear();
         }
         self.current = true;
         self.answered = true;
@@ -345,9 +386,18 @@ impl SearchPalette {
         }
     }
 
-    fn row(&self, at: usize, hit: &HistoryHit, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// A row; `narrow` leaves the harness's name off its second line, which
+    /// the mark and the snippet's speaker already say.
+    fn row(
+        &self,
+        at: usize,
+        hit: &HistoryHit,
+        narrow: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let selected = at == self.selected;
-        let place = place(&self.model, hit.cwd.as_deref());
+        let place = ran(&self.model, hit.cwd.as_deref());
+        let gone = self.gone.get(at) == Some(&true);
         div()
             .id(("search-row", at))
             // Previous hits stay painted while the next query is in flight.
@@ -404,23 +454,20 @@ impl SearchPalette {
                             .gap(style::r(6.))
                             .ty(style::ty::CAPTION)
                             .text_color(style::faint())
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(style::muted())
-                                    .child(harness::short_name(hit.harness)),
-                            )
-                            .when(!place.is_empty(), |d| {
-                                d.child("·").child(
+                            .when(!narrow, |d| {
+                                d.child(
                                     div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .ty(style::ty::CAPTION.mono())
-                                        .child(SharedString::from(place)),
+                                        .flex_none()
+                                        .text_color(style::muted())
+                                        .child(harness::short_name(hit.harness)),
                                 )
                             })
+                            .when_some(place, |d, place| {
+                                d.when(!narrow, |d| d.child("·"))
+                                    .child(history_hit::place_line(&place, gone, cx))
+                            })
                             .when(hit.session.is_some(), |d| {
-                                d.child("·").child(div().flex_none().child("in Chasm"))
+                                d.child("·").child(history_hit::open_in_chasm())
                             })
                             .when_some(
                                 crate::switcher::mark(
@@ -433,14 +480,10 @@ impl SearchPalette {
                     )
                     .children(history_hit::snippet(hit)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .pt(style::r(2.))
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child(SharedString::from(sidebar::ago(hit.last_ms, self.now_ms))),
-            )
+            .child(history_hit::age_column(
+                hit,
+                sidebar::ago(hit.last_ms, self.now_ms),
+            ))
     }
 }
 
@@ -478,6 +521,12 @@ impl Render for SearchPalette {
         // active. A row and its group's heading are one item, so the list
         // scrolls to a row by its place.
         let grouped = !typed && !self.indexing;
+        // The panel is as wide as the window allows, as `modal_shell`
+        // sizes it.
+        let panel_w = style::r(PANEL_WIDTH)
+            .to_pixels(window.rem_size())
+            .min(window.viewport_size().width - px(48.));
+        let narrow = panel_w < style::r(NARROW_BELOW).to_pixels(window.rem_size());
         let rows: Vec<_> = (self.hits.iter().enumerate())
             .map(|(at, hit)| {
                 let here = period(hit.last_ms, self.now_ms);
@@ -489,7 +538,7 @@ impl Render for SearchPalette {
                     .flex()
                     .flex_col()
                     .when(grouped && first, |d| d.child(section(here)))
-                    .child(self.row(at, hit, cx))
+                    .child(self.row(at, hit, narrow, cx))
             })
             .collect();
         if self.answered && self.error.is_none() && !rows.is_empty() {
@@ -511,12 +560,20 @@ impl Render for SearchPalette {
             _ => None,
         };
         let heading = match (typed, self.indexing) {
-            (_, true) => Some("Still reading the history; older sessions may be missing"),
-            (true, false) => Some("Most recently active first"),
+            (_, true) => {
+                Some("Still reading the history; older sessions may be missing".to_owned())
+            }
+            (true, false) => {
+                let n = self.hits.len();
+                let noun = if n == 1 { "session" } else { "sessions" };
+                Some(format!("{n} {noun} · most recently active first"))
+            }
             // The groups head the list.
             (false, false) if !rows.is_empty() => None,
-            (false, false) => Some("Recent sessions"),
+            (false, false) => Some("Recent sessions".to_owned()),
         };
+        let gone = self.gone.get(self.selected) == Some(&true);
+        let verb = (self.hits.get(self.selected)).map_or("continue", |hit| enter_verb(hit, gone));
         let max_h = window.viewport_size().height * 0.6;
         let placeholder = self.placeholder();
         self.query
@@ -551,7 +608,7 @@ impl Render for SearchPalette {
                 panel_id: "search".into(),
                 key_context: chooser::KEY_CONTEXT,
                 focus: &self.focus,
-                width: style::r(820.),
+                width: style::r(PANEL_WIDTH),
                 align: crate::sheet::ModalAlign::Top(0.11),
                 clip: true,
                 stop_panel_click: true,
@@ -570,7 +627,7 @@ impl Render for SearchPalette {
                             .px(style::r(6.))
                             .border_t_1()
                             .border_color(style::border())
-                            .children(heading.map(section)),
+                            .children(heading.as_deref().map(section)),
                     )
                     .child(
                         div()
@@ -622,7 +679,10 @@ impl Render for SearchPalette {
                             .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .child(key_hint(&["↑", "↓"], "choose"))
-                            .child(key_hint(&["↵"], "continue"))
+                            .child(key_hint(&["↵"], verb))
+                            .when(gone && !narrow, |d| {
+                                d.child(div().min_w_0().truncate().child("Its folder is gone"))
+                            })
                             .child(div().flex_1())
                             .child(key_hint(&["esc"], "close")),
                     )
@@ -699,6 +759,7 @@ mod tests {
     fn hit(cwd: Option<&str>, harness: Harness) -> HistoryHit {
         HistoryHit {
             profile: None,
+            counts: None,
             harness,
             native_id: "n".into(),
             title: "t".into(),

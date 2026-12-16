@@ -1415,3 +1415,30 @@ fn a_browser_note_is_found_by_its_comment_only() {
         assert_eq!(ids(&f.search(q)), Vec::<&str>::new(), "{q}");
     }
 }
+
+#[test]
+fn every_way_to_list_a_session_counts_its_items() {
+    let mut f = Fixture::new();
+    fs::write(
+        f.path("claude/projects/-a/a1.jsonl"),
+        claude_line("a1", "user", "2026-01-01T00:00:00Z", "first needle")
+            + &claude_line("a1", "assistant", "2026-01-01T00:00:01Z", "reply one")
+            + &claude_line("a1", "user", "2026-01-01T00:00:02Z", "second prompt")
+            + &claude_line("a1", "assistant", "2026-01-01T00:00:03Z", "reply two")
+            + &claude_line("a1", "assistant", "2026-01-01T00:00:04Z", "reply three"),
+    )
+    .unwrap();
+    f.sync();
+    let want = Counts {
+        prompts: 2,
+        replies: 3,
+        tool_calls: 0,
+    };
+    assert_eq!(f.search("needle")[0].counts, want);
+    assert_eq!(f.search("")[0].counts, want);
+    assert_eq!(f.browse("")[0].counts, want);
+    assert_eq!(f.browse("needle")[0].counts, want);
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let hit = searcher.session(Harness::Claude, "a1").unwrap().unwrap();
+    assert_eq!(hit.counts, want);
+}
