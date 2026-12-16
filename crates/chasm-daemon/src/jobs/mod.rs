@@ -1470,7 +1470,7 @@ mod tests {
     }
 
     fn fs_real(p: &Path) -> PathBuf {
-        std::fs::canonicalize(p).unwrap()
+        chasm_core::os::canonicalize(p).unwrap()
     }
 
     #[test]

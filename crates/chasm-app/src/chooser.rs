@@ -615,8 +615,7 @@ pub fn project_rows(
     }
     // A project's own name opens it rather than offering another.
     let query = query.trim();
-    let named = !(query.starts_with('/') || query.starts_with('~'))
-        && names.contains(&query.to_lowercase());
+    let named = !path_query(query) && names.contains(&query.to_lowercase());
     if !named {
         rows.extend(offers.iter().cloned());
     }
@@ -686,10 +685,10 @@ fn offers(query: &str, roots: &[PathBuf], home: Option<&Path>) -> Vec<Row> {
             ..Row::default()
         })
     };
-    if query.is_empty() || (query.starts_with('~') && !query.starts_with("~/") && query != "~") {
+    if query.is_empty() || (query.starts_with('~') && !crate::paths::is_tilded(query)) {
         return Vec::new();
     }
-    if query.starts_with('/') || query.starts_with('~') {
+    if path_query(query) {
         let Some(path) = crate::paths::expand_tilde(query, home) else {
             return Vec::new();
         };
@@ -904,19 +903,23 @@ fn expand(path: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(path))
 }
 
+fn path_query(query: &str) -> bool {
+    query.starts_with(['/', '~']) || Path::new(query).is_absolute()
+}
+
 /// The directory a query names, if it is a path to one.
 fn typed_dir(query: &str) -> Option<String> {
     let query = query.trim();
-    if !(query.starts_with('/') || query.starts_with('~')) {
+    if !path_query(query) {
         return None;
     }
     let dir = expand(query);
     if !dir.is_dir() {
         return None;
     }
-    let dir = dir.to_string_lossy();
-    let dir = dir.trim_end_matches('/');
-    Some(if dir.is_empty() { "/" } else { dir }.to_owned())
+    #[cfg(windows)]
+    let dir = chasm_core::new_project::normalize(&dir);
+    Some(crate::paths::trim_dir(&dir.to_string_lossy()).to_owned())
 }
 
 /// A typed path completed: its last component extended to what every
@@ -924,10 +927,10 @@ fn typed_dir(query: &str) -> Option<String> {
 /// that only one does. `None` when nothing completes it further.
 pub fn complete_path(query: &str) -> Option<String> {
     let query = query.trim_start();
-    if !(query.starts_with('/') || query.starts_with('~')) {
+    if !path_query(query) {
         return None;
     }
-    let (parent, prefix) = match query.rfind('/') {
+    let (parent, prefix) = match query.rfind(std::path::is_separator) {
         Some(at) => query.split_at(at + 1),
         // `~` alone; `~name` is a search.
         None if query == "~" => return Some(format!("{query}/")),
@@ -953,7 +956,7 @@ pub fn complete_path(query: &str) -> Option<String> {
     });
     let mut done = format!("{parent}{}", &first[..shared]);
     if names.len() == 1 {
-        done.push('/');
+        done.push(parent.chars().next_back().unwrap_or('/'));
     }
     (done != query).then_some(done)
 }
@@ -1040,7 +1043,7 @@ pub fn group(rows: &[Row], query: &str) -> (Vec<Hit>, usize) {
             let mut key: Key = (Fit::Whole, 0, 0);
             for word in &words {
                 let typed = crate::paths::tilde(word);
-                let typed = typed.trim_end_matches('/');
+                let typed = typed.trim_end_matches(std::path::is_separator);
                 let branch = (place[ix] != ix).then(|| rows[place[ix]].title.as_str());
                 // By weight: the title, the project, a tab's branch, the
                 // path, which only a run matches.
@@ -1177,7 +1180,7 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
             });
             let total = words.iter().try_fold(0i32, |total, w| {
                 let typed = crate::paths::tilde(w).to_lowercase();
-                let typed = typed.trim_end_matches('/');
+                let typed = typed.trim_end_matches(std::path::is_separator);
                 // A path typed whole finds its row as its name would.
                 let in_path = match path == typed {
                     true => Some(EXACT),
@@ -3350,7 +3353,7 @@ mod tests {
         }
         std::fs::write(tmp.path().join("check.txt"), "").unwrap();
         let model = model();
-        let path = format!("{root}/checkle");
+        let path = tmp.path().join("checkle").display().to_string();
         let rows = checked_rows(&model, Some(&[]), &[], None, &path);
         let shown: Vec<&Target> = (rank(&rows, &path).into_iter())
             .map(|ix| &rows[ix].target)
@@ -3376,7 +3379,7 @@ mod tests {
         );
         // Not a directory: made there. Not a path, with no root to make
         // it in: nothing offered.
-        let nope = format!("{root}/nope");
+        let nope = tmp.path().join("nope").display().to_string();
         let made = checked_rows(&model, Some(&[]), &[], None, &nope);
         assert_eq!(
             made.iter().map(|r| &r.target).collect::<Vec<_>>(),
@@ -3509,7 +3512,7 @@ mod tests {
     fn a_name_offers_to_make_a_project_once_checked(cx: &mut gpui::TestAppContext) {
         setup(cx);
         let tmp = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
         let (code, missing) = (base.join("code"), base.join("missing"));
         std::fs::create_dir(&code).unwrap();
         let roots = [&missing, &code]
@@ -3647,7 +3650,7 @@ mod offer_tests {
     #[test]
     fn a_name_offers_a_new_project_in_each_root_of_the_profile_shown() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
         let (code, work, other) = (base.join("code"), base.join("work"), base.join("other"));
         for dir in [&code, &work, &other, &work.join("acme")] {
             std::fs::create_dir_all(dir).unwrap();
@@ -3720,7 +3723,7 @@ mod offer_tests {
     #[test]
     fn a_project_s_own_name_opens_it_rather_than_offering_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let code = std::fs::canonicalize(tmp.path()).unwrap();
+        let code = chasm_core::os::canonicalize(tmp.path()).unwrap();
         let repos = [Repo {
             path: code.join("acme").to_string_lossy().into_owned(),
             name: "acme".into(),

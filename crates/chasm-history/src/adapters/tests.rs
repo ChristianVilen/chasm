@@ -356,16 +356,12 @@ fn discovery_finds_each_layout() {
     for a in &adapters {
         a.discover(&mut found);
     }
-    let got: Vec<(Harness, String, bool, Option<String>)> = found
+    let got: Vec<(Harness, PathBuf, bool, Option<String>)> = found
         .iter()
         .map(|s| {
             (
                 s.harness,
-                s.path
-                    .strip_prefix(r)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
+                s.path.strip_prefix(r).unwrap().to_owned(),
                 s.compressed,
                 s.native_id.clone(),
             )
@@ -502,8 +498,8 @@ fn claude_sessions_are_found_under_each_config_dir() {
     let found = |claude: &Claude| {
         let mut out = Vec::new();
         claude.discover(&mut out);
-        let mut got: Vec<String> = (out.iter())
-            .map(|s| s.path.strip_prefix(r).unwrap().display().to_string())
+        let mut got: Vec<PathBuf> = (out.iter())
+            .map(|s| s.path.strip_prefix(r).unwrap().to_owned())
             .collect();
         got.sort();
         got
@@ -517,6 +513,7 @@ fn claude_sessions_are_found_under_each_config_dir() {
             "work/projects/-x/bbb.jsonl",
             "work/projects/-x/both.jsonl"
         ]
+        .map(PathBuf::from)
     );
     let own = r.join("own/projects/-w/aaa.jsonl");
     assert!(!claude.gone(&own));
@@ -525,7 +522,7 @@ fn claude_sessions_are_found_under_each_config_dir() {
     stores.set(vec![store("work")]);
     assert_eq!(
         found(&claude),
-        ["work/projects/-x/bbb.jsonl", "work/projects/-x/both.jsonl"]
+        ["work/projects/-x/bbb.jsonl", "work/projects/-x/both.jsonl"].map(PathBuf::from)
     );
     assert!(claude.gone(&own));
     assert!(!claude.gone(&r.join("work/projects/-x/bbb.jsonl")));

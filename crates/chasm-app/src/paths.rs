@@ -4,18 +4,32 @@ use std::path::{Path, PathBuf};
 
 pub(crate) use chasm_core::os::home_dir;
 
+pub(crate) fn is_tilded(path: &str) -> bool {
+    path == "~"
+        || path
+            .strip_prefix('~')
+            .is_some_and(|s| s.starts_with(std::path::is_separator))
+}
+
 /// `path` with a leading `~` or `~/` standing for `home`. A path that starts
 /// with `~` has no meaning without a home, so it is none then; any other
 /// path is returned as it is.
 pub(crate) fn expand_tilde(path: &str, home: Option<&Path>) -> Option<PathBuf> {
-    let tilded = path == "~"
-        || path
-            .strip_prefix('~')
-            .is_some_and(|s| s.starts_with(std::path::is_separator));
-    match (tilded, home) {
+    match (is_tilded(path), home) {
         (true, None) => None,
         (true, Some(home)) => Some(chasm_config::expand_home(path, home)),
         (false, _) => Some(PathBuf::from(path)),
+    }
+}
+
+pub(crate) fn trim_dir(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(std::path::is_separator);
+    if trimmed.is_empty() {
+        "/"
+    } else if cfg!(windows) && !Path::new(trimmed).is_absolute() && Path::new(path).is_absolute() {
+        &path[..trimmed.len() + 1]
+    } else {
+        trimmed
     }
 }
 
@@ -98,10 +112,13 @@ fn strip_cd<'a>(command: &'a str, dirs: &[String], home: Option<&Path>) -> Optio
     };
     let after = after.trim_start().strip_prefix("&&")?.trim_start();
     let dir = expand_tilde(dir, home)?;
-    let dir = dir.to_string_lossy();
-    let dir = dir.trim_end_matches('/');
+    #[cfg(unix)]
+    let matches =
+        |d: &String| d.trim_end_matches('/') == dir.to_string_lossy().trim_end_matches('/');
+    #[cfg(windows)]
+    let matches = |d: &String| Path::new(d) == dir;
     dirs.iter()
-        .any(|d| d.trim_end_matches('/') == dir)
+        .any(matches)
         .then_some(after)
         .filter(|after| !after.is_empty())
 }

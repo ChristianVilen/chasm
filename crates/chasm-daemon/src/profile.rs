@@ -942,7 +942,7 @@ mod placement_tests {
                  profile_id) VALUES (?1, ?2, ?3, 'x', 0, ?4)",
                 params![
                     id,
-                    root.join(".git").to_string_lossy(),
+                    canonical(&root.join(".git")).to_string_lossy(),
                     root.to_string_lossy(),
                     seeded
                 ],

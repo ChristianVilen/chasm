@@ -339,6 +339,15 @@ impl Index {
     /// Notes in `changes` what a change at `path` asks of the index
     /// ([`Adapter::changed`]).
     pub fn note(&self, path: &Path, changes: &mut Changes) {
+        // Discovery builds paths with native separators. Watch events
+        // must use the same spelling for the index's string keys.
+        #[cfg(windows)]
+        let native = path
+            .to_str()
+            .filter(|s| s.contains('/'))
+            .map(|s| PathBuf::from(s.replace('/', "\\")));
+        #[cfg(windows)]
+        let path = native.as_deref().unwrap_or(path);
         for a in &self.adapters {
             a.changed(path, changes);
         }

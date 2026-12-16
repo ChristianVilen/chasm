@@ -770,7 +770,7 @@ mod tests {
         fs::create_dir_all(&apart).unwrap();
         let (work, other) = (tmp.path().join("work"), tmp.path().join("other"));
         let session = |id: &str, cwd: &Path, current: u32| {
-            let cwd = fs::canonicalize(cwd).unwrap();
+            let cwd = chasm_core::os::canonicalize(cwd).unwrap();
             db.lock()
                 .unwrap()
                 .execute(

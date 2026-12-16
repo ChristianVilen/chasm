@@ -498,6 +498,7 @@ fn an_index_of_another_version_is_rebuilt() {
         .pragma_update(None, "user_version", 0)
         .unwrap();
     let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Claude::at(f.tmp.path().join("claude")))];
+    drop(f.index);
     f.index = Index::open(&db, adapters).unwrap();
     assert!(f.search("").is_empty());
     assert_eq!(f.sync().replaced, 1);

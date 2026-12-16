@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn each_session_is_the_profile_s_that_keeps_or_ran_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
         let mut work = profile("work", &base, true);
         work.roots = vec![base.join("work")];
         let mut personal = profile("personal", &base, true);

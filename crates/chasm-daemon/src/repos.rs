@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn a_folder_project_s_latest_session_is_one_in_its_own_folder() {
         let tmp = tempfile::tempdir().unwrap();
-        let home = fs::canonicalize(tmp.path()).unwrap();
+        let home = chasm_core::os::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(home.join("Downloads")).unwrap();
         let s = |p: &Path| p.to_string_lossy().into_owned();
         let registered = vec![(id("h"), "Home".into(), s(&home), ProjectKind::Home)];
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn joins_projects_repositories_and_their_latest_sessions() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(tmp.path()).unwrap();
+        let root = chasm_core::os::canonicalize(tmp.path()).unwrap();
         let code = root.join("code");
         for name in ["chasm", "aven", "checkle"] {
             repo(&code.join(name));
@@ -596,7 +596,7 @@ mod tests {
     #[test]
     fn each_repository_is_in_the_profile_its_sessions_would_run_in() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(tmp.path()).unwrap();
+        let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
         for dir in ["code/app", "work/acme/api", "elsewhere/tool"] {
             repo(&base.join(dir));
         }

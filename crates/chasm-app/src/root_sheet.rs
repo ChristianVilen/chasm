@@ -105,12 +105,7 @@ fn expand(typed: &str) -> Option<PathBuf> {
         return None;
     }
     let shown = path.to_string_lossy();
-    let trimmed = shown.trim_end_matches('/');
-    Some(PathBuf::from(if trimmed.is_empty() {
-        "/"
-    } else {
-        trimmed
-    }))
+    Some(PathBuf::from(crate::paths::trim_dir(&shown)))
 }
 
 /// The names of `repos`, the first three and how many more.
@@ -510,7 +505,11 @@ mod tests {
     fn a_typed_path_is_expanded_without_its_trailing_slash() {
         assert_eq!(expand("  "), None);
         assert_eq!(expand("code"), None);
-        assert_eq!(expand("/srv/code/"), Some(PathBuf::from("/srv/code")));
-        assert_eq!(expand("/"), Some(PathBuf::from("/")));
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        assert_eq!(
+            expand(&format!("{root}srv/code/")),
+            Some(PathBuf::from(root).join("srv/code"))
+        );
+        assert_eq!(expand(root), Some(PathBuf::from(root)));
     }
 }

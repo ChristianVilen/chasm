@@ -927,7 +927,9 @@ mod tests {
     fn linked_checkouts_share_one_stream_and_route_real_changes() {
         let (_tmp, top) = repo();
         let siblings = tempfile::tempdir().unwrap();
-        let linked = siblings.path().canonicalize().unwrap().join("linked");
+        let linked = chasm_core::os::canonicalize(siblings.path())
+            .unwrap()
+            .join("linked");
         let git = |args: &[&str]| {
             assert!(
                 std::process::Command::new("git")
@@ -1020,7 +1022,9 @@ mod tests {
     #[test]
     fn watches_a_separate_git_directory() {
         let tmp = tempfile::tempdir().unwrap();
-        let top = tmp.path().canonicalize().unwrap().join("checkout");
+        let top = chasm_core::os::canonicalize(tmp.path())
+            .unwrap()
+            .join("checkout");
         let external = top.with_file_name("git");
         assert!(
             std::process::Command::new("git")
@@ -1102,7 +1106,7 @@ mod tests {
     /// `*.log` itself, whatever the user's global ignores.
     fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        let top = tmp.path().canonicalize().unwrap();
+        let top = chasm_core::os::canonicalize(tmp.path()).unwrap();
         let init = std::process::Command::new("git")
             .args(["init", "-q"])
             .current_dir(&top)
