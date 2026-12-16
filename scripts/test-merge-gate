@@ -236,12 +236,12 @@ RROUTE_HOST='' gate "an explicitly empty host runs locally" 0 "local-check,local
 probes ""
 (
   unset RROUTE_HOST
-  BROKEN_ALIAS=chasm-remote gate "bad host discovery blocks the merge" 1 "" "bad SSH configuration"
-  probes "chasm-remote"
+  BROKEN_ALIAS=cachy-remote gate "bad host discovery blocks the merge" 1 "" "bad SSH configuration"
+  probes "cachy-remote"
   ALIAS_HOST=192.0.2.1 gate "a ready worker needs no relay discovery" 0 "check,app"
-  probes $'chasm-remote\nstatus host=chasm-remote relay=\nchasm-remote\nchasm-remote'
+  probes $'cachy-remote\nstatus host=cachy-remote relay=\ncachy-remote\ncachy-remote'
   gate "an unknown alias runs locally" 0 "local-check,local-app"
-  probes "chasm-remote"
+  probes "cachy-remote"
   exit "$failures"
 ) || exit 1
 

@@ -44,8 +44,8 @@ discover_relay() {
 }
 
 if [[ ${1-} == machine || ( ${RROUTE-} != 0 && -z ${RROUTE_SIDE-} ) ]]; then
-  if [[ ! ${RROUTE_HOST+x} ]] && has_alias chasm-remote; then
-    export RROUTE_HOST=chasm-remote
+  if [[ ! ${RROUTE_HOST+x} ]] && has_alias cachy-remote; then
+    export RROUTE_HOST=cachy-remote
   fi
   if [[ $action != gate-status && ${2-} != --no-wake ]]; then
     discover_relay

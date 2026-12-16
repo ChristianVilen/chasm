@@ -7,7 +7,7 @@ With no client installed, these checks run locally in automatic mode or
 with `RROUTE=0`. Forced remote runs and configured merge-gate probes
 require the client.
 
-The client uses `RROUTE_HOST` or discovers the `chasm-remote` SSH alias.
+The client uses `RROUTE_HOST` or discovers the `cachy-remote` SSH alias.
 It uses `RROUTE_WAKE_RELAY` or discovers `wake-relay`. Set either variable
 to an empty value to disable its default. Set `RROUTE=0` for local checks
 or `RROUTE=1` to require Linux. In automatic mode, repeatable checks can
@@ -65,7 +65,7 @@ message `no free command slot: slot wait expired` means the worker never
 launched the suite. Allow other checks to finish. The worker's
 `RROUTE_SLOT_WAIT` defaults to 600 seconds; setting it on the Mac has no
 effect. Change the worker's job limit with
-`RROUTE_HOST=chasm-remote rroute machine slots COUNT`. The
+`RROUTE_HOST=cachy-remote rroute machine slots COUNT`. The
 separate `GPU lock timed out` happens after both builds. A failed
 scenario stops the batch at that case. Check the last printed step and
 the failed entries in `worker.json` if pulled. A top-level
