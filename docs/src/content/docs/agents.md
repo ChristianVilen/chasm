@@ -112,7 +112,9 @@ Press `stash-draft` (**Cmd+S** on macOS; **Ctrl+S** on Linux) to move the curren
 
 ### Image viewer
 
-Click any image thumbnail in a chat—attached images, images in replies, or linked PNG and JPEG files—to open it over the window. It opens fitted to the window, enlarged up to twice its actual size when it is smaller. Actual size is the size the image was taken at: a Retina screenshot, which records 144 dpi, shows at half its pixel dimensions, and an image without a density shows a pixel per point. Click, pinch, scroll or drag to zoom and pan. Its keys are fixed:
+Click an image thumbnail in chat to open it over the window. Attachments open at 100% in the viewer and in markup, shrinking to fit when needed. If the longer side is under 400 points, Chasm enlarges it toward 400 points, up to 200% or the window limit. Images in replies and linked files open fitted to the window.
+
+At 100%, a Retina screenshot recorded at 144 dpi shows at half its pixel dimensions. An image without a recorded density shows one pixel per point. Click, pinch, scroll or drag to zoom and pan. The viewer has fixed keys:
 
 | Key | Action |
 | --- | --- |

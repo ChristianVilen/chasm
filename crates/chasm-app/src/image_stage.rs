@@ -43,6 +43,19 @@ pub(crate) struct Stage {
 }
 
 impl Stage {
+    /// Open attachments at actual size unless they overflow the stage or
+    /// their longer side is shorter than 400 points. Fit limits both the
+    /// available space and how far a small image can be enlarged.
+    pub(crate) fn attachment_zoom(&self) -> Zoom {
+        let actual = self.size(1.);
+        let longest = f32::from(actual.width.max(actual.height));
+        let target = (400. / longest).max(1.);
+        Zoom {
+            level: (target < self.fit()).then_some(target),
+            pan: Point::default(),
+        }
+    }
+
     /// The level that shows the whole image as large as the stage allows,
     /// up to [`MAX_FIT`] times its actual size.
     pub(crate) fn fit(&self) -> f32 {
@@ -337,6 +350,30 @@ mod tests {
             // A Retina one, at half its pixels.
             let retina = stage(1400., 900., scale, 2.);
             assert_eq!(retina.size(1.), size(px(700.), px(450.)));
+        }
+    }
+
+    #[test]
+    fn attachment_opening_uses_points_and_never_exceeds_fit() {
+        for scale in [1., 2.] {
+            let opening = |s: Stage| s.bounds(&s.attachment_zoom()).size;
+            assert_eq!(
+                opening(stage(1568., 928., scale, 2.)),
+                size(px(784.), px(464.))
+            );
+            assert_eq!(
+                opening(stage(300., 150., scale, 1.)),
+                size(px(400.), px(200.))
+            );
+            assert_eq!(
+                opening(stage(300., 600., scale, 2.)),
+                size(px(200.), px(400.))
+            );
+            assert_eq!(opening(stage(40., 40., scale, 1.)), size(px(80.), px(80.)));
+            assert_eq!(
+                opening(stage(4000., 3000., scale, 2.)),
+                size(px(800.), px(600.))
+            );
         }
     }
 

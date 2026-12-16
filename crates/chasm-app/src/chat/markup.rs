@@ -253,7 +253,7 @@ impl Markup {
             this.space = false;
             cx.notify();
         });
-        Markup {
+        let mut markup = Markup {
             image,
             density,
             full: None,
@@ -274,7 +274,9 @@ impl Markup {
             requested: None,
             focus,
             _blur: blur,
-        }
+        };
+        markup.zoom = markup.stage(window).attachment_zoom();
+        markup
     }
 
     fn natural(&self) -> (u32, u32) {
@@ -1769,6 +1771,27 @@ mod tests {
         }
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn attachments_open_at_actual_size_with_fit_still_available(cx: &mut TestAppContext) {
+        let (chat, cx, _home, image) = drafted(cx);
+        let check = |cx: &mut VisualTestContext, id: &'static str| {
+            let actual = size(px(400.), px(300.));
+            assert_eq!(cx.debug_bounds(id).unwrap().size, actual);
+            cx.simulate_keystrokes("0");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds(id).unwrap().size.width > actual.width);
+            cx.simulate_keystrokes("1");
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds(id).unwrap().size, actual);
+            cx.simulate_keystrokes("escape");
+        };
+        open(&chat, &image, cx);
+        check(cx, "markup-picture");
+        chat.update_in(cx, |chat, window, cx| chat.open_image(image, window, cx));
+        cx.run_until_parked();
+        check(cx, "image-picture");
     }
 
     #[gpui::test]

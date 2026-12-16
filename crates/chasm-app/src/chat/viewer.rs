@@ -1,5 +1,5 @@
 //! A chat image at full size. A click on a sent image's thumbnail or on an
-//! image in a reply opens it over the whole window, fitted. A click on the
+//! image in a reply opens it over the whole window. A click on the
 //! image, the keys, a pinch or the wheel magnify it around the pointer, up
 //! to several screen pixels per image pixel, and a drag or a scroll moves
 //! it. Esc, the close button or a click beside the image shuts it and
@@ -354,7 +354,7 @@ impl ChatView {
         }
     }
 
-    /// Shows image attachment `image` over the window, fitted.
+    /// Shows image attachment `image` over the window.
     pub(super) fn open_image(
         &mut self,
         image: Attachment,
@@ -411,7 +411,7 @@ impl ChatView {
             }
         });
         let aim = picture.shot();
-        self.viewer = Some(Viewer {
+        let mut viewer = Viewer {
             picture,
             full: None,
             _held: None,
@@ -426,7 +426,11 @@ impl ChatView {
             restore,
             _blur: blur,
             _back: back,
-        });
+        };
+        if matches!(viewer.picture, Picture::Sent(..)) {
+            viewer.zoom = viewer.stage(window).attachment_zoom();
+        }
+        self.viewer = Some(viewer);
         self.place_image(cx);
         cx.notify();
     }
