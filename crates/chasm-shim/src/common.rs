@@ -208,6 +208,17 @@ pub(crate) fn spawn_recorded(
     Err(error)
 }
 
+#[cfg(debug_assertions)]
+fn hold_for_test(pid: i32) {
+    if let Some(path) = std::env::var_os(TEST_HOLD_ENV).map(PathBuf::from) {
+        let tmp = path.with_extension("tmp");
+        let _ = fs::write(&tmp, pid.to_string()).and_then(|()| fs::rename(&tmp, &path));
+        while path.exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 /// Writes `child.json` for the held child `pid`.
 fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<ChildInfo, String> {
     let proc = sample::proc(pid).ok_or_else(|| format!("cannot inspect the child {pid}"))?;
@@ -219,14 +230,8 @@ fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<Ch
         run_id: intent.run_id.clone(),
         run_token: intent.run_token.clone(),
     };
-    #[cfg(debug_assertions)]
-    if let Some(path) = std::env::var_os(TEST_HOLD_ENV).map(PathBuf::from) {
-        let tmp = path.with_extension("tmp");
-        let _ = fs::write(&tmp, pid.to_string()).and_then(|()| fs::rename(&tmp, &path));
-        while path.exists() {
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
+    #[cfg(all(debug_assertions, unix))]
+    hold_for_test(pid);
     // A terminal's record names the boot it ran in, so it is no use after
     // a restart, whatever was synced.
     match intent.kind {
@@ -542,9 +547,13 @@ pub(crate) fn spawn_recorded(
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 
-    command.creation_flags(CREATE_SUSPENDED);
+    procs::Job::protect_shim().map_err(|e| format!("cannot protect shim children: {e}"))?;
+    command
+        .creation_flags(CREATE_SUSPENDED | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let mut child = chasm_core::spawn::spawn(&mut command)
         .map_err(|e| format!("cannot start {:?}: {e}", command.get_program()))?;
+    #[cfg(debug_assertions)]
+    hold_for_test(child.id() as i32);
     let result = job
         .assign(&child)
         .map_err(|e| format!("cannot assign child to job: {e}"))

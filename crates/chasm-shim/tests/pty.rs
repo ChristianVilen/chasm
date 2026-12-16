@@ -29,7 +29,10 @@ const FRAMES_SCRIPT_ENV: &str = "CHASM_PTY_TEST_FRAMES_SCRIPT";
 /// all but what only a controller does.
 const VIEWER_FEATURES: Features = Features(
     Features::ALL.0
-        & !(Features::SIGNAL_FOREGROUND.0 | Features::PRIVATE_RPC.0 | Features::INTERACTIONS.0),
+        & !(Features::SIGNALS.0
+            | Features::SIGNAL_FOREGROUND.0
+            | Features::PRIVATE_RPC.0
+            | Features::INTERACTIONS.0),
 );
 /// What the shim acknowledges to a connection without frames offering
 /// everything.
@@ -878,7 +881,7 @@ fn shim_negotiates_only_features_it_implements() {
     let mut controller = session.connect(Role::Controller, false);
     assert_eq!(
         controller.features,
-        Features(INPUT_FEATURES.0 | Features::SIGNAL_FOREGROUND.0)
+        Features(INPUT_FEATURES.0 | Features::SIGNALS.0 | Features::SIGNAL_FOREGROUND.0)
     );
     viewer.until_row("the prompt", |r| r.starts_with("chasm$"));
 

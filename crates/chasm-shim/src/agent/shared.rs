@@ -151,12 +151,13 @@ pub fn run(dir: &Path) -> Result<(), String> {
     // Wait without reaping, so `Signal` can't reach a reused group: it
     // checks `child_exited`, which is set before the child is reaped.
     #[cfg(windows)]
-    child
+    let status = child
         .wait()
         .map_err(|e| format!("cannot wait for the child: {e}"))?;
     #[cfg(unix)]
     wait_exited(child_pid).map_err(|e| format!("cannot wait for the child: {e}"))?;
     shim.child_exited();
+    #[cfg(unix)]
     let status = child
         .wait()
         .map_err(|e| format!("cannot reap the child: {e}"))?;
@@ -1101,6 +1102,9 @@ impl Shim {
                 } else if st.child_exited {
                     Some(refused(Refusal::ChildExited, None, "child exited"))
                 } else {
+                    if sig == 0 {
+                        return;
+                    }
                     self.job.terminate().err().map(|e| {
                         refused(
                             Refusal::Unavailable,
@@ -1383,9 +1387,9 @@ impl Shim {
         // waiting for the drains.
         // SAFETY: no preconditions. The shim leads its session.
         #[cfg(windows)]
-        self.job
-            .terminate()
-            .map_err(|e| format!("cannot end leftovers: {e}"))?;
+        if let Err(e) = self.job.terminate() {
+            log!("cannot end leftovers: {e}");
+        }
         #[cfg(unix)]
         let strays = std::mem::take(&mut *self.strays.lock().unwrap());
         #[cfg(unix)]

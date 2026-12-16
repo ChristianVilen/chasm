@@ -20,19 +20,39 @@ fn name(token: &str) -> Vec<u16> {
         .collect()
 }
 
+#[derive(Debug)]
 pub struct Job(OwnedHandle);
 
 impl Job {
+    /// Keep a private job for the lifetime of the shim. Its children
+    /// inherit membership at creation, including the interval before
+    /// assignment to the separately terminable run job.
+    pub fn protect_shim() -> io::Result<()> {
+        static GUARD: std::sync::OnceLock<Job> = std::sync::OnceLock::new();
+        let guard = Self::new(None)?;
+        // SAFETY: the pseudo handle refers to the current process. The
+        // guard handle must stay open until the OS tears the shim down.
+        check(unsafe { AssignProcessToJobObject(guard.0.as_raw_handle(), GetCurrentProcess()) })?;
+        GUARD.set(guard).expect("one run per shim");
+        Ok(())
+    }
+
     pub fn create(token: &str) -> io::Result<Self> {
-        let name = name(token);
+        Self::new(Some(name(token)))
+    }
+
+    fn new(name: Option<Vec<u16>>) -> io::Result<Self> {
         // SAFETY: null security attributes give a non-inheritable handle.
         // The limits are initialized and the buffer has the indicated size.
         unsafe {
-            let raw = CreateJobObjectW(std::ptr::null(), name.as_ptr());
+            let raw = CreateJobObjectW(
+                std::ptr::null(),
+                name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()),
+            );
             if raw.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            let existing = GetLastError() == ERROR_ALREADY_EXISTS;
+            let existing = name.is_some() && GetLastError() == ERROR_ALREADY_EXISTS;
             let job = Self(OwnedHandle::from_raw_handle(raw));
             if existing {
                 return Err(io::ErrorKind::AlreadyExists.into());
@@ -138,10 +158,13 @@ pub fn resume(child: &std::process::Child) -> io::Result<()> {
                 if GetProcessIdOfThread(thread.as_raw_handle()) != child.id() {
                     return Err(io::ErrorKind::NotFound.into());
                 }
-                if ResumeThread(thread.as_raw_handle()) == u32::MAX {
-                    return Err(io::Error::last_os_error());
-                }
-                return Ok(());
+                return match ResumeThread(thread.as_raw_handle()) {
+                    1 => Ok(()),
+                    u32::MAX => Err(io::Error::last_os_error()),
+                    count => Err(io::Error::other(format!(
+                        "unexpected suspend count {count}"
+                    ))),
+                };
             }
             ok = Thread32Next(snapshot.as_raw_handle(), &mut entry);
         }
@@ -227,30 +250,47 @@ pub fn terminate_leftovers(
     start: u64,
     boot: &str,
 ) -> io::Result<Vec<i32>> {
-    signal_leftovers(token, session, start, boot, 0)
+    signal_leftovers(
+        token,
+        session,
+        start,
+        boot,
+        chasm_core::os::Signal::Terminate.raw(),
+    )
 }
 pub fn signal_leftovers(
     token: &str,
     _: Option<i32>,
     _: u64,
     _: &str,
-    _: i32,
+    sig: i32,
 ) -> io::Result<Vec<i32>> {
     let Some(job) = Job::open(token)? else {
         return Ok(Vec::new());
     };
     let pids = job.members()?;
-    job.terminate()?;
+    if sig != 0 && !pids.is_empty() {
+        job.terminate()?;
+    }
     Ok(pids)
 }
 pub fn run_members(info: &ChildInfo) -> io::Result<Vec<i32>> {
     Job::open(&info.run_token)?.map_or_else(|| Ok(Vec::new()), |job| job.members())
 }
 pub fn signal_group(info: &ChildInfo) -> bool {
-    Job::open(&info.run_token).is_ok_and(|j| j.is_some_and(|job| job.terminate().is_ok()))
+    signal_group_with(info, chasm_core::os::Signal::Terminate.raw())
 }
-pub fn signal_group_with(info: &ChildInfo, _: i32) -> bool {
-    signal_group(info)
+pub fn signal_group_with(info: &ChildInfo, sig: i32) -> bool {
+    if info.run_token.is_empty() || info.pid <= 1 || info.start_us == 0 || info.pid != info.pgid {
+        return false;
+    }
+    let Ok(Some(job)) = Job::open(&info.run_token) else {
+        return false;
+    };
+    job.members()
+        .is_ok_and(|members| members.contains(&info.pid))
+        && crate::sample::start_us(info.pid) == Some(info.start_us)
+        && (sig == 0 || job.terminate().is_ok())
 }
 pub fn channel_processes(_: &ChannelPaths, _: u64) -> io::Result<Vec<Proc>> {
     unsupported()

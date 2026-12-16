@@ -61,6 +61,14 @@ fn batch_agent_is_recorded_and_its_job_dies_with_the_shim() {
     let members = procs::run_members(&info).unwrap();
     assert!(members.contains(&info.pid));
     assert!(!dir.join("bad").exists());
+    assert_eq!(
+        procs::signal_leftovers(&token, None, info.start_us, &info.boot_uuid, 0)
+            .unwrap()
+            .len(),
+        members.len()
+    );
+    assert!(procs::signal_group_with(&info, 0));
+    assert_eq!(procs::run_members(&info).unwrap().len(), members.len());
     shim.kill().unwrap();
     shim.wait().unwrap();
     until(|| {
@@ -69,4 +77,32 @@ fn batch_agent_is_recorded_and_its_job_dies_with_the_shim() {
             .all(|&pid| !chasm_core::os::process_alive(pid as u32))
     });
     assert!(procs::run_members(&info).unwrap().is_empty());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn suspended_child_dies_even_before_run_job_assignment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let hold = dir.join("held");
+    let intent = serde_json::json!({
+        "session_id":"01JF0TESTSESSION000000000A","run_id":"1",
+        "channel":format!("test-gate-{}",std::process::id()),"run_token":session_dir::new_run_token().unwrap(),
+        "argv":["cmd.exe","/d","/c","echo ran>ran"],"cwd":dir
+    });
+    session_dir::write_json_atomic(dir, INTENT, &intent).unwrap();
+    let mut shim = Command::new(env!("CARGO_BIN_EXE_chasm-shim"))
+        .env("CHASM_SHIM_TEST_HOLD_CHILD", &hold)
+        .arg("--agent")
+        .arg(dir)
+        .spawn()
+        .unwrap();
+    until(|| hold.exists() || shim.try_wait().unwrap().is_some());
+    let pid = fs::read_to_string(hold).unwrap().parse().unwrap();
+    assert!(chasm_core::os::process_alive(pid));
+    shim.kill().unwrap();
+    shim.wait().unwrap();
+    until(|| !chasm_core::os::process_alive(pid));
+    assert!(!dir.join(CHILD).exists());
+    assert!(!dir.join("ran").exists());
 }
