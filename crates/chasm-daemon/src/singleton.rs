@@ -31,9 +31,8 @@ pub struct SocketGuard {
 }
 
 impl SocketGuard {
-    /// Binds a temporary socket in the runtime directory and renames it to
-    /// `chasmd.sock`, replacing whatever is there. Only the holder of the
-    /// [`DaemonLock`] may call this.
+    /// The first pipe instance reserves the name. The pipe DACL controls
+    /// access and there is no filesystem entry to rename or unlink.
     #[cfg(windows)]
     pub fn publish(paths: &ChannelPaths, _lock: &DaemonLock) -> io::Result<Self> {
         let path = paths.socket_path(SOCKET).map_err(io::Error::other)?;
@@ -42,6 +41,10 @@ impl SocketGuard {
             path,
         })
     }
+
+    /// Binds a temporary socket in the runtime directory and renames it to
+    /// `chasmd.sock`, replacing whatever is there. Only the holder of the
+    /// [`DaemonLock`] may call this.
     #[cfg(unix)]
     pub fn publish(paths: &ChannelPaths, _lock: &DaemonLock) -> io::Result<Self> {
         let dir = paths.ensure_runtime_dir()?.to_owned();
@@ -69,6 +72,13 @@ impl SocketGuard {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        self.listener.close();
     }
 }
 
