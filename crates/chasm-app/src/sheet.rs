@@ -2,7 +2,7 @@
 //! rows, buttons and notes.
 
 use chasm_protocol::FetchError;
-use gpui::{FocusHandle, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnimationExt, FocusHandle, FontWeight, SharedString, Window, div, prelude::*, px};
 
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -345,20 +345,40 @@ pub(crate) fn modal_shell(
         panel = panel.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
     }
     let backdrop = div()
-        .id(spec.backdrop_id)
+        .id(spec.backdrop_id.clone())
         .key_context(spec.key_context)
         .track_focus(spec.focus)
         .occlude()
         .absolute()
         .inset_0()
         .flex()
-        .justify_center()
-        .bg(style::modal_scrim());
+        .justify_center();
     let backdrop = match spec.align {
         ModalAlign::Top(frac) => backdrop.items_start().pt(viewport.height * frac),
         ModalAlign::Center => backdrop.items_center(),
     };
-    backdrop.child(build_panel(panel))
+    // The scrim is its own layer so that it can fade while the panel
+    // rises. Both animations are keyed by the modal's ids, so they run
+    // once as it opens and a re-render of an open modal leaves them be.
+    let scrim = div()
+        .absolute()
+        .inset_0()
+        .bg(style::modal_scrim())
+        .with_animation(
+            SharedString::from(format!("{}-scrim-in", spec.backdrop_id)),
+            gpui::Animation::new(style::motion::MODAL_FADE_IN).with_easing(gpui::ease_out_quint()),
+            |el, t| el.opacity(t),
+        );
+    let rise = div()
+        .relative()
+        .flex()
+        .child(build_panel(panel))
+        .with_animation(
+            SharedString::from(format!("{}-rise-in", spec.backdrop_id)),
+            gpui::Animation::new(style::motion::MODAL_FADE_IN).with_easing(gpui::ease_out_quint()),
+            |el, t| el.opacity(t).top(px(style::motion::MODAL_RISE * (1. - t))),
+        );
+    backdrop.child(scrim).child(rise)
 }
 
 /// The 48px search-input header row shared by searchable pickers

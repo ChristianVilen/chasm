@@ -732,6 +732,11 @@ pub mod motion {
     pub const RAIL_LIST_CLOSE: Duration = Duration::from_millis(150);
     /// A menu fading in; it closes at once.
     pub const MENU_FADE_IN: Duration = Duration::from_millis(100);
+    /// A modal's scrim and panel fading in as the panel rises
+    /// [`MODAL_RISE`]; it closes at once.
+    pub const MODAL_FADE_IN: Duration = Duration::from_millis(100);
+    /// How far below its place a modal panel starts, in points.
+    pub const MODAL_RISE: f32 = 4.;
     /// One turn of a spinner (`spin .9s linear infinite`).
     pub const SPIN: Duration = Duration::from_millis(900);
     /// One breath of the streaming caret (`caret-pulse 1.2s ease-in-out`).
