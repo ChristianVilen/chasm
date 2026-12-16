@@ -22,6 +22,30 @@ use std::sync::Mutex;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// A parent's pipe handles can be inheritable even when a command redirects
+/// all three streams. If chasmd inherits the pipes of `chasm ctl upgrade`,
+/// the updater never sees EOF after the CLI exits. Command duplicates the
+/// handles it explicitly passes to children.
+#[cfg(windows)]
+pub(crate) fn isolate_stdio() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+            // SAFETY: These are borrowed process handles. Only change the
+            // inheritance flag, leaving ownership and access unchanged.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
 /// Escape a parent's job when it allows breakaway. A restrictive job
 /// can deny that flag even when ordinary child creation is allowed.
 #[cfg(windows)]

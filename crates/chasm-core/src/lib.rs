@@ -21,6 +21,8 @@ pub mod spawn;
 /// installer and the updater probe every staged executable with it before
 /// publishing it.
 pub fn startup(binary: &'static str, build_id: &'static str) {
+    #[cfg(windows)]
+    spawn::isolate_stdio();
     if std::env::args_os().skip(1).eq(["--version"]) {
         println!("{binary} {build_id}");
         std::process::exit(0);
