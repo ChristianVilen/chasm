@@ -152,6 +152,31 @@ impl Catalog {
     }
 }
 
+fn checkout_fields<'a>(output: &'a [u8], git_dir: &Path) -> Option<&'a [u8]> {
+    let fields = output.strip_prefix(b"\n")?;
+    #[cfg(windows)]
+    {
+        let end = fields.iter().position(|&b| b == b'\n')?;
+        // Windows Path compares separators and drive letters component-wise.
+        (Path::new(&git_path(&fields[..end])) == git_dir).then_some(&fields[end + 1..])
+    }
+    #[cfg(unix)]
+    fields
+        .strip_prefix(git_dir.as_os_str().as_encoded_bytes())?
+        .strip_prefix(b"\n")
+}
+
+#[cfg(windows)]
+#[test]
+fn git_common_directory_uses_windows_path_equality() {
+    let dir = Path::new(r"C:\repo\.git");
+    assert_eq!(
+        checkout_fields(b"\nc:/repo/.git\nindex", dir),
+        Some(&b"index"[..])
+    );
+    assert_eq!(checkout_fields(b"\nc:/repo/.git-other\nindex", dir), None);
+}
+
 fn diff_stat(
     tools: &Tools,
     catalog: &Catalog,
@@ -200,18 +225,7 @@ fn diff_stat(
     // A locked worktree can remain listed after another repository takes
     // its place. Require a checkout root and the catalog's common directory
     // before interpreting HEAD, even when both repositories share a commit.
-    #[cfg(windows)]
-    let output = output.strip_prefix(b"\n").and_then(|s| {
-        let end = s.iter().position(|&b| b == b'\n')?;
-        // Windows Path compares separators and drive letters component-wise.
-        (Path::new(&git_path(&s[..end])) == git_dir).then_some(&s[end + 1..])
-    });
-    #[cfg(unix)]
-    let output = output
-        .strip_prefix(b"\n")
-        .and_then(|s| s.strip_prefix(git_dir.as_os_str().as_encoded_bytes()))
-        .and_then(|s| s.strip_prefix(b"\n"));
-    let Some(output) = output else {
+    let Some(output) = checkout_fields(&output, git_dir) else {
         return Ok(DiffRead::WrongCheckout);
     };
     let mut fields = trim_newline(output).rsplitn(3, |&b| b == b'\n');

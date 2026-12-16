@@ -1865,8 +1865,8 @@ fn read_whole(root: &std::path::Path, path: &str) -> Result<Text, &'static str> 
 /// of the worktree.
 fn within(root: &std::path::Path, path: &str) -> Result<std::path::PathBuf, &'static str> {
     let (Ok(root), Ok(file)) = (
-        chasm_core::os::canonicalize(&root),
-        chasm_core::os::canonicalize(&root.join(path)),
+        chasm_core::os::canonicalize(root),
+        chasm_core::os::canonicalize(root.join(path)),
     ) else {
         return Err(UNREADABLE);
     };
