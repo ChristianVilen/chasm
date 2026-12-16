@@ -601,8 +601,9 @@ mod tests {
             repo(&base.join(dir));
         }
         let yaml = format!(
-            "profiles:\n  personal:\n    roots: [{0}/code]\n    default: true\n  work:\n    roots: [{0}/work]\n",
-            base.display()
+            "profiles:\n  personal:\n    roots: [{0}]\n    default: true\n  work:\n    roots: [{1}]\n",
+            base.join("code").display(),
+            base.join("work").display()
         );
         let config = chasm_config::parse(&yaml, "stable", &base).config.unwrap();
         let db = crate::db::open(&base.join(crate::db::DB_FILE)).unwrap();

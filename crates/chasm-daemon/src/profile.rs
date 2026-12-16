@@ -1014,14 +1014,7 @@ mod placement_tests {
         let elsewhere = fx.base.join("code/app-wt");
         git(
             &root,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "wt",
-                elsewhere.to_str().unwrap(),
-            ],
+            &["worktree", "add", "-q", "-b", "wt", "../../code/app-wt"],
         );
         // Before chasm knows the repository, a linked worktree is placed
         // where its main checkout is.

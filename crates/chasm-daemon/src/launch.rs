@@ -170,7 +170,11 @@ pub(crate) fn child_env(
         #[cfg(windows)]
         let upper = key.to_ascii_uppercase();
         #[cfg(windows)]
-        let key = upper.as_str();
+        let key = if INHERITED.contains(&key) {
+            key
+        } else {
+            upper.as_str()
+        };
         #[cfg(windows)]
         let platform = matches!(
             key,

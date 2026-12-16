@@ -725,8 +725,8 @@ mod tests {
         assert!(
             std::process::Command::new("git")
                 .args(["init", "-q", "--separate-git-dir"])
-                .arg(&external)
-                .arg(&top)
+                .current_dir(tmp.path())
+                .args(["git", "checkout"])
                 .status()
                 .unwrap()
                 .success()
@@ -802,7 +802,10 @@ mod tests {
     /// `*.log` itself, whatever the user's global ignores.
     fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         let top = tmp.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let top = tmp.path().to_owned();
         let init = std::process::Command::new("git")
             .args(["init", "-q"])
             .current_dir(&top)

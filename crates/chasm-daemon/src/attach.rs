@@ -281,12 +281,15 @@ mod tests {
         assert_eq!(
             content(&paths, "what is it?", &atts),
             [
-                PromptContent::Text(format!("[Image: source: {}/{png}]", dir.display())),
+                PromptContent::Text(format!("[Image: source: {}]", dir.join(&png).display())),
                 PromptContent::Image {
                     media_type: "image/png".into(),
                     data: "iVBORw==".into()
                 },
-                PromptContent::Text(format!("[Pasted text: source: {}/{paste}]", dir.display())),
+                PromptContent::Text(format!(
+                    "[Pasted text: source: {}]",
+                    dir.join(&paste).display()
+                )),
                 PromptContent::Text("long\npaste".into()),
                 PromptContent::Text("what is it?".into()),
             ]
