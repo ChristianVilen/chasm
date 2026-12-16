@@ -146,7 +146,7 @@ def browse():
         return result.stderr
 
     missing = failure()
-    assert f"Cannot start the page: {moved}/chasm-webkit is missing; reinstall chasm" in missing
+    assert f"Cannot start the page: {moved}/chasm-webkit is missing; reinstall Chasm" in missing, missing
     # What the dynamic loader writes when a library is missing.
     loader = ("chasm-webkit: error while loading shared libraries: libwebkit2gtk-4.1.so.0: "
               "cannot open shared object file: No such file or directory")
