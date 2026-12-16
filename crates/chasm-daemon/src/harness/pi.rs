@@ -109,7 +109,7 @@ impl HarnessDriver for Pi {
         argv.extend(chasm_pi::launch::args(resume, guide.as_slice()));
         argv.extend([
             "--append-system-prompt".to_owned(),
-            crate::skill::HINT.to_owned(),
+            super::system_hint(&argv[0]),
         ]);
         Ok(argv)
     }

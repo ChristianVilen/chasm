@@ -56,7 +56,7 @@ impl HarnessDriver for Claude {
         argv.extend(plugin_args(plugins));
         argv.extend([
             "--append-system-prompt".to_owned(),
-            crate::skill::HINT.to_owned(),
+            super::system_hint(&argv[0]),
         ]);
         if let Some(id) = launch.resume {
             argv.extend(["--resume".to_owned(), id.to_owned()]);
