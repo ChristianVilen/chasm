@@ -14,6 +14,18 @@ fn config(text: &str) -> Config {
     parse(text).config.unwrap()
 }
 
+#[cfg(windows)]
+#[test]
+fn terminal_shell_requires_a_native_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    for (extension, accepted) in [("CmD", false), ("bat", false), ("EXE", true), ("com", true)] {
+        let path = dir.path().join(format!("my shell.{extension}"));
+        fs::write(&path, "").unwrap();
+        let yaml = format!("terminal: {{ shell: '{}' }}", path.display());
+        assert_eq!(!parse(&yaml).has_errors(), accepted, "{yaml}");
+    }
+}
+
 fn rendered(parsed: &Parsed) -> Vec<String> {
     parsed
         .diagnostics

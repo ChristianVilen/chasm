@@ -57,11 +57,36 @@ fn conpty_records_before_execution_and_drains_on_exit() {
         let event = read_msg::<Event>(&mut pipe).unwrap().unwrap();
         matches!(event, Event::Meta(Meta::Fg { name }) if name.eq_ignore_ascii_case("ping.exe"))
     });
+    let info: ChildInfo = session_dir::read_json(dir, CHILD).unwrap().unwrap();
+    let ping = procs::run_members(&info)
+        .unwrap()
+        .into_iter()
+        .find(|&pid| {
+            chasm_run::sample::proc(pid).is_some_and(|p| p.name.eq_ignore_ascii_case("ping.exe"))
+        })
+        .unwrap();
+    write_msg(
+        &mut pipe,
+        &Request::SendSignal {
+            signal: Signal::Terminate,
+            foreground: Some(ping),
+        },
+    )
+    .unwrap();
+    until(|| {
+        matches!(
+            read_msg::<Event>(&mut pipe).unwrap().unwrap(),
+            Event::Refused {
+                reason: chasm_shim_protocol::Refusal::Unavailable,
+                ..
+            }
+        )
+    });
     write_msg(
         &mut pipe,
         &Request::SendSignal {
             signal: Signal::Interrupt,
-            foreground: None,
+            foreground: Some(ping),
         },
     )
     .unwrap();
