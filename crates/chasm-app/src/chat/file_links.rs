@@ -212,6 +212,24 @@ fn video_link(target: SharedString, path: PathBuf) -> Link {
     }))
 }
 
+/// Drive paths may have a leading slash in a file URL. Exclude network
+/// shares, device prefixes, drive-relative paths and alternate streams.
+#[cfg(windows)]
+pub(super) fn local_drive_path(path: &str) -> Option<&str> {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    match Path::new(path).components().next()? {
+        std::path::Component::Prefix(prefix)
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_))
+                && Path::new(path).is_absolute()
+                && !path[2..].contains(':')
+                && !path.contains(char::is_control) =>
+        {
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
 /// Where the file a link's `target` names would be: an absolute path,
 /// decoded, then as written; or a relative one under the session directory
 /// of `workspace`, then under its root.
@@ -223,8 +241,14 @@ fn locate(
         return None;
     }
     if Path::new(target).is_absolute() {
+        #[cfg(windows)]
+        local_drive_path(target)?;
         return Some(match file_links::percent_decode(target) {
-            Some(decoded) if decoded != target => (decoded.into(), Some(target.into())),
+            Some(decoded) if decoded != target => {
+                #[cfg(windows)]
+                local_drive_path(&decoded)?;
+                (decoded.into(), Some(target.into()))
+            }
             _ => (target.into(), None),
         });
     }
@@ -258,7 +282,10 @@ fn document_target(target: &str) -> Option<(String, Option<&str>)> {
             if !rest.starts_with('/') {
                 return None;
             }
-            file_links::percent_decode(rest)?
+            let decoded = file_links::percent_decode(rest)?;
+            #[cfg(windows)]
+            let decoded = local_drive_path(&decoded)?.to_owned();
+            decoded
         }
         None => path.to_owned(),
     };
@@ -1151,20 +1178,31 @@ mod tests {
 
     #[test]
     fn relative_document_links_require_a_workspace_and_safe_targets() {
+        let native = |path: &str| {
+            if cfg!(windows) && path.starts_with('/') {
+                format!("C:{path}")
+            } else if cfg!(windows) && path.starts_with("file:///") {
+                path.replacen("file:///", "file:///C:/", 1)
+            } else {
+                path.to_owned()
+            }
+        };
         assert!(local_document_links(None, None)("notes/a.md").is_none());
         let images = local_document_links(None, Some(WeakEntity::new_invalid()));
-        assert!(images("/tmp/a.png").is_some() && images("/tmp/b.JPEG").is_some());
+        assert!(
+            images(&native("/tmp/a.png")).is_some() && images(&native("/tmp/b.JPEG")).is_some()
+        );
         assert!(images("a.png").is_none());
         // The viewer's arrows find the same images among the transcript's.
         for target in ["file:///tmp/a.png", "file:///tmp/a%20b.webp", "/tmp/a.svg"] {
-            assert!(image_target(target, None).is_some(), "{target}");
+            assert!(image_target(&native(target), None).is_some(), "{target}");
         }
         for target in ["/tmp/a.png:3", "file://host/tmp/a.png", "/tmp/a.txt"] {
-            assert!(image_target(target, None).is_none(), "{target}");
+            assert!(image_target(&native(target), None).is_none(), "{target}");
         }
         // Without a chat to show them, images stay plain text.
-        assert!(local_document_links(None, None)("/tmp/a.png").is_none());
-        let link = local_document_links(Some(("/repo".into(), "sub".into())), None);
+        assert!(local_document_links(None, None)(&native("/tmp/a.png")).is_none());
+        let link = local_document_links(Some((native("/repo").into(), "sub".into())), None);
         for target in [
             "./a.MARKDOWN",
             "notes/b.htm",
@@ -1172,7 +1210,7 @@ mod tests {
             "file:///tmp/a.md",
             "b.html#intro",
         ] {
-            assert!(link(target).is_some(), "{target}");
+            assert!(link(&native(target)).is_some(), "{target}");
         }
         for target in [
             "../escape.md",

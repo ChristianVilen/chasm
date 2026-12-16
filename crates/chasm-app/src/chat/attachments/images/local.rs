@@ -34,6 +34,15 @@ pub(in crate::chat) fn resolve(src: &str, cwd: Option<&Path>) -> Option<PathBuf>
         .strip_prefix("file://")
         .map_or(Some(src), |path| path.starts_with('/').then_some(path))?;
     let path = markup::file_links::percent_decode(src).unwrap_or_else(|| src.to_owned());
+    #[cfg(windows)]
+    {
+        if let Some(drive) = crate::chat::file_links::local_drive_path(&path) {
+            return Some(drive.into());
+        }
+        if path.starts_with('/') || path.contains(':') {
+            return None;
+        }
+    }
     if path.is_empty()
         || path.starts_with("//")
         || path.starts_with('~')
@@ -438,11 +447,22 @@ mod tests {
 
     #[test]
     fn resolves_local_file_urls_and_literal_filename_characters() {
-        let cwd = Some(Path::new("/repo"));
+        let root = Path::new(if cfg!(windows) { "C:/repo" } else { "/repo" });
+        let cwd = Some(root);
+        let tmp = if cfg!(windows) { "C:/tmp" } else { "/tmp" };
         assert_eq!(
-            resolve("file:///tmp/x.png", cwd).unwrap(),
-            Path::new("/tmp/x.png")
+            resolve(
+                if cfg!(windows) {
+                    "file:///C:/tmp/x.png"
+                } else {
+                    "file:///tmp/x.png"
+                },
+                cwd
+            )
+            .unwrap(),
+            Path::new(tmp).join("x.png")
         );
+        #[cfg(unix)]
         assert_eq!(
             resolve("screenshots/12:30.png", cwd).unwrap(),
             Path::new("/repo/screenshots/12:30.png")
@@ -450,22 +470,26 @@ mod tests {
         assert!(resolve("~/x.png", cwd).is_none());
         assert_eq!(
             resolve("chart_100%.png", cwd).unwrap(),
-            Path::new("/repo/chart_100%.png")
+            root.join("chart_100%.png")
         );
         assert_eq!(resolve("./a.png", cwd), resolve("a.png", cwd));
     }
 
     #[test]
     fn only_local_paths_resolve() {
-        let cwd = Some(Path::new("/repo/sub"));
-        assert_eq!(
-            resolve("a%20b.png", cwd).unwrap(),
-            Path::new("/repo/sub/a b.png")
-        );
-        assert_eq!(
-            resolve("/tmp/a.png", None).unwrap(),
-            Path::new("/tmp/a.png")
-        );
+        let root = Path::new(if cfg!(windows) {
+            "C:/repo/sub"
+        } else {
+            "/repo/sub"
+        });
+        let cwd = Some(root);
+        assert_eq!(resolve("a%20b.png", cwd).unwrap(), root.join("a b.png"));
+        let absolute = if cfg!(windows) {
+            r"C:\tmp\a.png"
+        } else {
+            "/tmp/a.png"
+        };
+        assert_eq!(resolve(absolute, None).unwrap(), Path::new(absolute));
         assert!(resolve("a.png", None).is_none());
         for src in [
             "https://example.org/a.png",
@@ -473,6 +497,10 @@ mod tests {
             "data:image/png,abc",
             "file://host/a.png",
             "%2F%2Fhost/a",
+            r"\\host\share\a.png",
+            r"\\?\C:\a.png",
+            "C:a.png",
+            "C:/a.png:stream",
             "a%00b",
         ] {
             assert!(resolve(src, cwd).is_none(), "{src}");
