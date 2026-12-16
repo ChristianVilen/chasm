@@ -168,6 +168,8 @@ but ignores them.
 
 What hover reveals eases in over `motion::FADE` (120 ms) instead of popping: give the hover group (a `.group(name)` that is unique on screen, not shared by every row) a `Hover::probe(name)` child, and its revealed element `Hover::revealed(el, &name)` in place of `.invisible().group_hover(…)` (`chasm_ui::fade`). An element the app mounts on hover state takes `Hover::appearance` and `Hover::appearing`. They fade in and go at once, and ask for frames only while the pointer is on the group and the fade runs. Reduce Motion and the demo's frozen clock turn them off, so tests and screenshots see elements at once. Hover tints are GPUI hover styles and stay instant.
 
+An agent's status glyph, in the sidebar and on its tab, crossfades into the next over `motion::GLYPH`, and the sidebar row of one that was working and now is done, needs the user or has failed takes a tint in that status's colour (20%) that decays over `motion::TINT` (`status_fade.rs`). The shell notes a change when a model it already showed is replaced by one that differs, so first paints, reconnects, re-sorts and scrolling never fire it. Frames are asked for only while a fade or tint runs.
+
 A scroll area with a clipped viewport shows soft shadows at the edges past which it has more content (`chasm_ui::scroll_edges`): add `scroll_edges(&handle)` after an area whose view keeps a `ScrollHandle`, `ListState` or `UniformListScrollHandle`, or wrap a handle-less `Stateful<Div>` in `shaded(…)`. They fade in like hover reveals, and only then ask for frames.
 
 ## Toasts and banners

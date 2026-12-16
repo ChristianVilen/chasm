@@ -12,7 +12,7 @@ use gpui::{
     SharedString, Stateful, Window, actions, div, prelude::*, px,
 };
 
-use crate::icons::{Icon, icon, status_icon};
+use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
 use crate::sidebar::{self, Mark};
 use crate::style;
@@ -212,7 +212,7 @@ fn tab_element(
     let mark = match &tab.agent {
         Some(agent) => {
             let (glyph, color) = sidebar::agent_glyph(Some(agent));
-            status_icon(glyph, style::icon::I13, color)
+            crate::status_fade::status_glyph(agent.id, "tab", glyph, style::icon::I13, color)
         }
         None => icon(Icon::Terminal, style::icon::I13)
             .text_color(fg)

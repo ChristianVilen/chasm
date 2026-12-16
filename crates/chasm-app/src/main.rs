@@ -37,6 +37,7 @@ mod sheet;
 mod shell;
 mod sidebar;
 mod status_bar;
+mod status_fade;
 mod style;
 mod subagents;
 mod switcher;

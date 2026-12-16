@@ -763,4 +763,7 @@ pub mod motion {
     /// A status glyph fading in, or into the next one
     /// (`opacity .2s ease-out`).
     pub const GLYPH: Duration = Duration::from_millis(200);
+    /// A sidebar row's tint, in the colour of the status a working agent
+    /// just reached, decaying to nothing (`beat .6s ease-out`).
+    pub const TINT: Duration = Duration::from_millis(600);
 }

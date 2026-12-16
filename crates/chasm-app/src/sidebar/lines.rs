@@ -307,9 +307,16 @@ pub(super) fn agent_line(
     peek::hook(frame, a, selected, cx.props, self::detail, cx.now_ms, false)
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
+        .children(crate::status_fade::tint_layer(a.id))
         .child(
             l1().child(shortcut(n, selected))
-                .child(tic(status_icon(glyph, style::icon::I14, color)))
+                .child(tic(crate::status_fade::status_glyph(
+                    a.id,
+                    "sidebar",
+                    glyph,
+                    style::icon::I14,
+                    color,
+                )))
                 .child(harness_mark(
                     row.map_or(Harness::Claude, |r| r.harness),
                     selected,

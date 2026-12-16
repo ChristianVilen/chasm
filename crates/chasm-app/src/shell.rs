@@ -1011,6 +1011,11 @@ impl Shell {
                     None => !fresh_snapshot && self.all.agent(id).is_none(),
                 });
         }
+        // Only a change in a view that carried on shows as one: not the
+        // first load, nor a fresh snapshot after a reconnect.
+        if self.loaded && !fresh_snapshot && !cx.reduce_motion() {
+            crate::status_fade::note_changes(&self.all, &model);
+        }
         self.all = Rc::new(model);
         self.model = self.scoped();
         self.jobs_model_changed(cx);
