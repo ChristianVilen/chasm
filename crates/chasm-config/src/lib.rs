@@ -690,9 +690,9 @@ fn config_home(xdg: Option<OsString>, home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".config"))
 }
 
-/// [`path`] from this process's environment; `None` without a `HOME`.
+/// [`path`] from this process's environment; `None` without a home directory.
 pub fn path_from_process() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    let home = chasm_core::os::home_dir()?;
     Some(path(|name| std::env::var_os(name), Path::new(&home)))
 }
 
@@ -1734,7 +1734,10 @@ pub fn expand_home(path: &str, home: &Path) -> PathBuf {
     if path == "~" {
         return home.to_owned();
     }
-    match path.strip_prefix("~/") {
+    match path
+        .strip_prefix('~')
+        .and_then(|s| s.strip_prefix(std::path::is_separator))
+    {
         Some(rest) => home.join(rest),
         None => PathBuf::from(path),
     }

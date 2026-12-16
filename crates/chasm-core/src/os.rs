@@ -1,6 +1,53 @@
 //! Platform operations shared by Chasm binaries.
 use std::{fs, process::Command};
 
+pub fn home_dir() -> Option<std::path::PathBuf> {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(name)
+        .filter(|h| !h.is_empty())
+        .map(Into::into)
+}
+
+#[cfg(unix)]
+pub use fs::canonicalize;
+
+#[cfg(windows)]
+pub fn canonicalize(path: impl AsRef<std::path::Path>) -> std::io::Result<std::path::PathBuf> {
+    dunce::canonicalize(path).map(plain_unc)
+}
+
+#[cfg(windows)]
+fn plain_unc(path: std::path::PathBuf) -> std::path::PathBuf {
+    let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\UNC\")) else {
+        return path;
+    };
+    // dunce only checks drive paths. Validate every UNC component with
+    // the same rules using a drive prefix of comparable length.
+    let probe = std::path::PathBuf::from(format!(r"\\?\C:\{rest}"));
+    if dunce::simplified(&probe) == probe {
+        path
+    } else {
+        format!(r"\\{rest}").into()
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_paths() {
+    use std::path::Path;
+    assert_eq!(
+        home_dir().unwrap(),
+        Path::new(&std::env::var_os("USERPROFILE").unwrap())
+    );
+    assert_eq!(canonicalize(".").unwrap(), std::env::current_dir().unwrap());
+    assert_eq!(
+        plain_unc(r"\\?\UNC\host\share\dir".into()),
+        Path::new(r"\\host\share\dir")
+    );
+    let special = Path::new(r"\\?\UNC\host\share\dir.");
+    assert_eq!(plain_unc(special.into()), special);
+}
+
 pub fn binary(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }

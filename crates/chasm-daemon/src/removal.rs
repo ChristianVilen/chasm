@@ -141,7 +141,7 @@ pub(crate) fn starts_in(
             // As the run's start resolves it: a shell reports the path it
             // was given, which may be a link into another worktree.
             let reopen =
-                reopen.map(|cwd| std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.into()));
+                reopen.map(|cwd| chasm_core::os::canonicalize(cwd).unwrap_or_else(|_| cwd.into()));
             worktree.into_iter().chain(reopen).collect()
         }
         _ => Vec::new(),
@@ -883,7 +883,7 @@ fn stop(shared: &Shared, action: &Action) -> Result<(), chasm_protocol::Rejectio
     let catalog = crate::worktree::catalog_of(shared, &worktree.project, None)
         .map_err(internal)?
         .ok_or(Rejection::NotFound {})?;
-    let dir = std::fs::canonicalize(&worktree.path).map_err(|_| Rejection::NotFound {})?;
+    let dir = chasm_core::os::canonicalize(&worktree.path).map_err(|_| Rejection::NotFound {})?;
     if !catalog.worktrees.iter().any(|w| w.path == dir) {
         return Err(Rejection::NotFound {});
     }
@@ -1276,8 +1276,8 @@ mod tests {
         // environment names the socket; macOS withholds the shell's.
         // The command's `sh` and `sleep` are in /bin, which may be a link
         // (as to /usr/bin, where tmux may be too).
-        let tmux_exe = std::fs::canonicalize(&exe).unwrap();
-        let bin = std::fs::canonicalize("/bin").unwrap();
+        let tmux_exe = chasm_core::os::canonicalize(&exe).unwrap();
+        let bin = chasm_core::os::canonicalize("/bin").unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
         while !procs::exe_path(pane)
             .is_some_and(|running| running.starts_with(&bin) && running != tmux_exe)
@@ -1314,7 +1314,7 @@ mod tests {
     #[test]
     fn a_reopen_through_a_link_into_a_worktree_being_removed_starts_in_it() {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = chasm_core::os::canonicalize(dir.path()).unwrap();
         let (mine, other) = (root.join("mine"), root.join("other"));
         std::fs::create_dir_all(other.join("src")).unwrap();
         std::fs::create_dir(&mine).unwrap();

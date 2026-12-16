@@ -135,7 +135,7 @@ fn list(
     )?;
     let mut worktrees = parse_worktree_list(&stdout)?;
     for worktree in &mut worktrees {
-        if let Ok(path) = std::fs::canonicalize(&worktree.path) {
+        if let Ok(path) = chasm_core::os::canonicalize(&worktree.path) {
             worktree.path = path;
         }
     }
@@ -255,7 +255,7 @@ fn git(
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf, CatalogError> {
-    std::fs::canonicalize(path).map_err(|source| CatalogError::Io {
+    chasm_core::os::canonicalize(path).map_err(|source| CatalogError::Io {
         context: format!("resolve {}", path.display()),
         source,
     })

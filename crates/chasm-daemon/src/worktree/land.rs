@@ -80,7 +80,7 @@ impl Hold<'_> {
     /// another rebase, merge or unlock, or a rewind or undo putting files
     /// back is there.
     fn add(&mut self, path: &Path, role: CheckoutRole) -> Result<(), Rejection> {
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let path = chasm_core::os::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let ops = &self.shared.worktree_ops;
         let mine = (ops.held.lock().unwrap().get(&self.action))
             .is_some_and(|held| held.iter().any(|h| h.path == path));

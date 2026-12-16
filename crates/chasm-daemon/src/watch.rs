@@ -647,9 +647,9 @@ fn linked_git_dir(top: &Path) -> std::io::Result<Option<Linked>> {
     let dir = text
         .strip_prefix("gitdir:")
         .ok_or_else(|| std::io::Error::other("invalid gitfile"))?;
-    let own = top.join(dir.trim()).canonicalize()?;
+    let own = chasm_core::os::canonicalize(top.join(dir.trim()))?;
     let common = match std::fs::read_to_string(own.join("commondir")) {
-        Ok(path) => own.join(path.trim()).canonicalize()?,
+        Ok(path) => chasm_core::os::canonicalize(own.join(path.trim()))?,
         // A separate git directory or a submodule has no commondir.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && own.join("objects").is_dir() => {
             own.clone()

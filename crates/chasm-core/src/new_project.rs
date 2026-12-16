@@ -81,12 +81,12 @@ pub fn normalize(path: &Path) -> PathBuf {
 /// its parent if it doesn't exist.
 pub fn resolve(path: &Path) -> PathBuf {
     let path = normalize(path);
-    if let Ok(real) = std::fs::canonicalize(&path) {
+    if let Ok(real) = crate::os::canonicalize(&path) {
         return real;
     }
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) => {
-            std::fs::canonicalize(parent).map_or_else(|_| path.clone(), |p| p.join(name))
+            crate::os::canonicalize(parent).map_or_else(|_| path.clone(), |p| p.join(name))
         }
         _ => path,
     }
@@ -190,6 +190,10 @@ fn writable(dir: &Path) -> bool {
 pub fn tilde(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        #[cfg(windows)]
+        Some(rest) if path.as_os_str().as_encoded_bytes().contains(&b'\\') => {
+            format!(r"~\{}", rest.display())
+        }
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }

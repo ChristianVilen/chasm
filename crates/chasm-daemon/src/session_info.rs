@@ -290,7 +290,7 @@ fn run_state(state: &RunState) -> String {
 /// The project, worktree and branch `cwd` is in, as git lists them, or
 /// the folder project whose folder it is.
 fn place(shared: &Shared, cwd: &Path) -> Option<(Option<String>, Option<PathBuf>, Option<String>)> {
-    let real = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
+    let real = chasm_core::os::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     let folder = (shared.db())
         .query_row(
             "SELECT name FROM projects WHERE kind <> 'git' AND root = ?1",

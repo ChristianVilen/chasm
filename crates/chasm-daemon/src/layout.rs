@@ -377,7 +377,7 @@ pub(crate) fn owners_of_dirs<'a>(
 
 /// The deepest of `listed` that holds `cwd`, as a worktree's key.
 fn owner_in(listed: &[Listed], cwd: &Path) -> Option<WorktreeRef> {
-    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let cwd = chasm_core::os::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     owner(listed, &cwd).and_then(|(project, path, _)| {
         Some(WorktreeRef {
             project: project.clone(),
@@ -486,7 +486,7 @@ pub(crate) fn resolve_target(
         return Err(format!("{} is not a directory", launch.display()));
     }
     let listed = listed(shared, true, None)?;
-    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let canonical = |p: &Path| chasm_core::os::canonicalize(p).unwrap_or_else(|_| p.to_owned());
     let caller = canonical(caller);
     let unique = |found: Vec<&Listed>, what: &Path| match found[..] {
         [] => Err(format!("no registered worktree holds {}", what.display())),
@@ -637,7 +637,7 @@ pub(crate) fn prepare(
         Some(cwd) => {
             let Some(dir) = Path::new(cwd)
                 .is_absolute()
-                .then(|| std::fs::canonicalize(cwd).ok())
+                .then(|| chasm_core::os::canonicalize(cwd).ok())
                 .flatten()
                 .filter(|d| d.is_dir())
                 .and_then(|d| d.into_os_string().into_string().ok())

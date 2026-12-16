@@ -263,7 +263,7 @@ fn listings() -> &'static Mutex<HashMap<String, Listing>> {
 
 /// The listed path that `wanted` is, itself or through a link.
 fn listed_as<'a>(paths: &'a [PathBuf], wanted: &Path) -> Option<&'a PathBuf> {
-    let canonical = fs::canonicalize(wanted).ok();
+    let canonical = chasm_core::os::canonicalize(wanted).ok();
     paths
         .iter()
         .find(|p| p.as_path() == wanted || canonical.as_ref() == Some(*p))
@@ -306,7 +306,7 @@ pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target,
     // A folder project's one worktree is its folder.
     let Some(git_dir) = git_dir else {
         let same = wanted == Path::new(&root)
-            || fs::canonicalize(wanted).is_ok_and(|w| w == Path::new(&root));
+            || chasm_core::os::canonicalize(wanted).is_ok_and(|w| w == Path::new(&root));
         return Ok(if same {
             Target::Worktree(root)
         } else {
@@ -770,7 +770,7 @@ fn reserve(
 ) -> rusqlite::Result<()> {
     // Nothing starts in a worktree being removed, whatever asked, nor
     // through a link into one: a shell reports the path it was given.
-    let real = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.into());
+    let real = chasm_core::os::canonicalize(cwd).unwrap_or_else(|_| cwd.into());
     if crate::removal::fenced(tx, &real)? {
         return Err(rusqlite::Error::InvalidParameterName(format!(
             "{cwd} is being removed"

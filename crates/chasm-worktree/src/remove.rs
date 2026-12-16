@@ -150,7 +150,8 @@ pub fn plan(
     path: &Path,
     delete_branch: bool,
 ) -> Result<RemovePlan, String> {
-    let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let path =
+        chasm_core::os::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if path == project.root {
         return Err("the main worktree can't be removed".into());
     }
@@ -547,7 +548,8 @@ impl RemovePlan {
 
 /// Unlocks `path`, a worktree of `project`, if git has it locked.
 pub fn unlock(tools: &Tools, project: &Project, path: &Path) -> Result<(), String> {
-    let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let path =
+        chasm_core::os::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let listed = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
     let found = listed
         .iter()

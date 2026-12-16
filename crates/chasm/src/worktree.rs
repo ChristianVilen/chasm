@@ -338,7 +338,7 @@ fn find_worktree(
             .into_iter()
             .collect(),
         Some(name) => {
-            let path = std::fs::canonicalize(name).ok();
+            let path = chasm_core::os::canonicalize(name).ok();
             linked
                 .iter()
                 .filter(|w| {
@@ -369,7 +369,7 @@ fn locate(
     with_main: bool,
 ) -> Result<(chasm_catalog::Catalog, chasm_catalog::Worktree)> {
     let tools = chasm_catalog::Tools::inherit();
-    let cwd = std::fs::canonicalize(".")?;
+    let cwd = chasm_core::os::canonicalize(".")?;
     let by_path = name.map(std::path::Path::new);
     let start = by_path.filter(|p| p.is_dir()).unwrap_or(project);
     let catalog = chasm_catalog::Catalog::load(&tools, start)?;

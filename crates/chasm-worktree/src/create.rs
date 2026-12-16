@@ -158,8 +158,8 @@ pub struct CreatePlan {
 /// The config `start` sees in `project`.
 pub fn config(tools: &Tools, project: &Project, start: &Path) -> Result<Config, String> {
     let worktree_root = PathBuf::from(git::text(tools, start, ["rev-parse", "--show-toplevel"])?);
-    let worktree_root = fs::canonicalize(&worktree_root).unwrap_or(worktree_root);
-    let start = fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    let worktree_root = chasm_core::os::canonicalize(&worktree_root).unwrap_or(worktree_root);
+    let start = chasm_core::os::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
     config::load(&Lookup {
         start: &start,
         worktree_root: &worktree_root,
@@ -174,7 +174,7 @@ pub fn vacant(path: &Path) -> bool {
     path.is_absolute()
         && path
             .parent()
-            .is_some_and(|p| p.canonicalize().is_ok_and(|real| real == p))
+            .is_some_and(|p| chasm_core::os::canonicalize(p).is_ok_and(|real| real == p))
         && path
             .symlink_metadata()
             .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
@@ -535,7 +535,7 @@ impl CreatePlan {
     pub fn working_dir(&self) -> &Path {
         let inside = |dir: &Path| {
             matches!(
-                (fs::canonicalize(dir), fs::canonicalize(&self.path)),
+                (chasm_core::os::canonicalize(dir), chasm_core::os::canonicalize(&self.path)),
                 (Ok(dir), Ok(root)) if dir.starts_with(&root)
             )
         };
@@ -935,7 +935,7 @@ impl CreatePlan {
         };
         let src_root = &self.config_dir;
         let dest_root = self.working_dir();
-        let fence = fs::canonicalize(&self.path).map_err(|e| e.to_string())?;
+        let fence = chasm_core::os::canonicalize(&self.path).map_err(|e| e.to_string())?;
         let copies = self.files.copy.iter();
         #[cfg(windows)]
         let copies = copies.chain(&self.files.symlink);
@@ -946,9 +946,10 @@ impl CreatePlan {
                 prepare(&dest, &fence)?;
                 // A directory followed to one holding the worktree would
                 // copy into itself without end.
-                if let (Ok(real), Some(parent)) = (fs::canonicalize(&source), dest.parent())
+                if let (Ok(real), Some(parent)) =
+                    (chasm_core::os::canonicalize(&source), dest.parent())
                     && real.is_dir()
-                    && fs::canonicalize(parent).is_ok_and(|p| p.starts_with(&real))
+                    && chasm_core::os::canonicalize(parent).is_ok_and(|p| p.starts_with(&real))
                 {
                     return Err(format!("{} holds the new worktree", rel.display()));
                 }
@@ -1119,7 +1120,7 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
             _ => return path.to_path_buf(),
         }
     }
-    let mut out = fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    let mut out = chasm_core::os::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
     out.extend(rest.iter().rev());
     out
 }
@@ -1160,7 +1161,7 @@ fn prepare(dest: &Path, fence: &Path) -> Result<(), String> {
         .ancestors()
         .find(|a| a.symlink_metadata().is_ok())
         .ok_or("no parent")?;
-    let real = fs::canonicalize(existing).map_err(|e| e.to_string())?;
+    let real = chasm_core::os::canonicalize(existing).map_err(|e| e.to_string())?;
     if !real.starts_with(fence) {
         return Err(format!("{} leads outside the worktree", parent.display()));
     }

@@ -201,8 +201,9 @@ fn admin_dir(git_dir: &Path, path: &Path) -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .ok_or_else(|| format!("{} doesn't name a git directory", dot_git.display()))?;
     let admin = path.join(admin);
-    let admin = fs::canonicalize(&admin).map_err(|e| format!("{}: {e}", admin.display()))?;
-    let worktrees = fs::canonicalize(git_dir.join("worktrees"))
+    let admin =
+        chasm_core::os::canonicalize(&admin).map_err(|e| format!("{}: {e}", admin.display()))?;
+    let worktrees = chasm_core::os::canonicalize(git_dir.join("worktrees"))
         .map_err(|e| format!("{}: {e}", git_dir.display()))?;
     if admin.parent() != Some(worktrees.as_path()) {
         return Err(format!(
@@ -215,7 +216,10 @@ fn admin_dir(git_dir: &Path, path: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("{}: {e}", admin.display()))?;
     // Relative to the record when git writes relative paths.
     let back = admin.join(back.trim_end_matches(['\r', '\n']));
-    let same = match (fs::canonicalize(&back), fs::canonicalize(&dot_git)) {
+    let same = match (
+        chasm_core::os::canonicalize(&back),
+        chasm_core::os::canonicalize(&dot_git),
+    ) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };

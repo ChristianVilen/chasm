@@ -58,8 +58,9 @@ const MAX_LINKED: usize = 32;
 /// share another; this thread's disk access is throttled meanwhile.
 pub fn measure(path: &Path, skip: &Path, budget: Budget) -> Result<Size, String> {
     let _throttled = Throttle::start();
-    let root = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let skip = fs::canonicalize(skip).unwrap_or_else(|_| skip.to_path_buf());
+    let root =
+        chasm_core::os::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let skip = chasm_core::os::canonicalize(skip).unwrap_or_else(|_| skip.to_path_buf());
     let checkout = Walk::new(&[&skip], budget).count(&root)?;
     // A linked folder never counts the checkout again, nor git's own.
     let avoid: [&Path; 2] = [&skip, &root];
@@ -73,7 +74,7 @@ pub fn measure(path: &Path, skip: &Path, budget: Budget) -> Result<Size, String>
     links.sort();
     let mut walk = Walk::new(&avoid, budget);
     for link in links {
-        let Ok(target) = fs::canonicalize(&link) else {
+        let Ok(target) = chasm_core::os::canonicalize(&link) else {
             continue;
         };
         if target.starts_with(&root) || target.starts_with(&skip) {

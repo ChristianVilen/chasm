@@ -148,7 +148,7 @@ pub fn kickstart_launch_agent(paths: &ChannelPaths) -> io::Result<bool> {
 pub fn chasmd_bin() -> io::Result<PathBuf> {
     match std::env::var_os(CHASMD_BIN_ENV) {
         Some(path) => Ok(PathBuf::from(path)),
-        None => Ok(std::fs::canonicalize(crate::executable()?)?
+        None => Ok(crate::os::canonicalize(crate::executable()?)?
             .with_file_name(crate::os::binary("chasmd"))),
     }
 }

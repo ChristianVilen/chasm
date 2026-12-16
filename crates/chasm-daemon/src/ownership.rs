@@ -261,7 +261,7 @@ fn working_session(shared: &Shared, held: &Held) -> Result<Option<String>, Strin
 pub(crate) fn place(shared: &Shared, dir: &Path, to: &str) -> Result<Placed, String> {
     let config = shared.settings.config();
     let to = configured(&config, to)?.id;
-    let dir = std::fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dir = chasm_core::os::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if !dir.is_dir() {
         return Err(format!("{} is not a directory", dir.display()));
     }

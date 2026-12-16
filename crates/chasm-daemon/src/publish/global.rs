@@ -321,7 +321,7 @@ impl SessionEntry {
         facts: SessionFacts,
         disposition: disposition::Stored,
     ) -> Self {
-        let real_cwd = std::fs::canonicalize(&cwd).unwrap_or_else(|_| PathBuf::from(&cwd));
+        let real_cwd = chasm_core::os::canonicalize(&cwd).unwrap_or_else(|_| PathBuf::from(&cwd));
         Self {
             harness,
             profile: String::new(),

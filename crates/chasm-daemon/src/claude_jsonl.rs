@@ -420,7 +420,7 @@ fn warn_unlike_profile(
         return;
     }
     let own = profile.claude_dir();
-    let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let canonical = |p: &Path| chasm_core::os::canonicalize(p).unwrap_or_else(|_| p.to_owned());
     if canonical(&own) != canonical(reported) {
         eprintln!(
             "chasmd: warning: run {run} of {session}, in profile {}, used Claude's {} instead of {}",
@@ -462,7 +462,7 @@ pub(crate) fn reported_by_cwd(db: &Connection) -> rusqlite::Result<Vec<(String, 
 /// again, as a `claude` wrapper choosing it by directory would. `rows`
 /// are [`reported_by_cwd`]'s.
 pub(crate) fn reported_in(rows: &[(String, String)], cwd: &Path) -> Option<PathBuf> {
-    let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let cwd = chasm_core::os::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     if let Some((_, config)) = rows.iter().find(|(dir, _)| Path::new(dir) == cwd) {
         return Some(PathBuf::from(config));
     }
@@ -485,7 +485,7 @@ fn repository(dir: &Path) -> Option<PathBuf> {
         .map(|d| d.join(".git"))
         .find(|g| g.exists())?;
     if git.is_dir() {
-        return fs::canonicalize(git).ok();
+        return chasm_core::os::canonicalize(git).ok();
     }
     // A linked worktree: `gitdir: <its own git dir>`, which names the
     // shared one in its `commondir`.
@@ -497,7 +497,7 @@ fn repository(dir: &Path) -> Option<PathBuf> {
         Ok(common) => own.join(common.trim()),
         Err(_) => own,
     };
-    fs::canonicalize(common).ok()
+    chasm_core::os::canonicalize(common).ok()
 }
 
 /// The configuration directories History lists Claude sessions of: with
@@ -509,7 +509,9 @@ pub(crate) fn history_roots(db: &Connection, config: &chasm_config::Config) -> V
         let mut seen = HashSet::new();
         return (profiles.iter())
             .map(|p| p.claude_dir.clone())
-            .filter(|root| seen.insert(fs::canonicalize(root).unwrap_or_else(|_| root.clone())))
+            .filter(|root| {
+                seen.insert(chasm_core::os::canonicalize(root).unwrap_or_else(|_| root.clone()))
+            })
             .collect();
     }
     let reported = reported_dirs(db).unwrap_or_else(|e| {
@@ -519,7 +521,9 @@ pub(crate) fn history_roots(db: &Connection, config: &chasm_config::Config) -> V
     let mut seen = HashSet::new();
     std::iter::once(crate::profile::Profile::implicit().claude_dir())
         .chain(reported)
-        .filter(|root| seen.insert(fs::canonicalize(root).unwrap_or_else(|_| root.clone())))
+        .filter(|root| {
+            seen.insert(chasm_core::os::canonicalize(root).unwrap_or_else(|_| root.clone()))
+        })
         .collect()
 }
 

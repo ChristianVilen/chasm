@@ -163,7 +163,8 @@ impl Inspection {
 
 /// Inspects `path`, a worktree of `project`.
 pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspection, String> {
-    let path = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let path =
+        chasm_core::os::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
     let worktree = worktrees
         .iter()

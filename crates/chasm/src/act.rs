@@ -404,9 +404,12 @@ pub fn worktree(paths: &ChannelPaths, args: WorktreeArgs) -> Result<WorktreeRef>
     let (project, path) = match args.project_id {
         // As git lists it, which keys what chasmd stores, while the
         // directory exists; a vanished worktree keeps the path given.
-        Some(id) => (ProjectId(id), std::fs::canonicalize(&path).unwrap_or(path)),
+        Some(id) => (
+            ProjectId(id),
+            chasm_core::os::canonicalize(&path).unwrap_or(path),
+        ),
         None => {
-            let path = std::fs::canonicalize(&path)?;
+            let path = chasm_core::os::canonicalize(&path)?;
             (project_id(paths, &path)?, path)
         }
     };

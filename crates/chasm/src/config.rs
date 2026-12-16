@@ -30,10 +30,11 @@ struct File {
 
 impl File {
     fn locate() -> Result<Self> {
-        let home = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)
-            .context("HOME is not set")?;
+        let home = chasm_core::os::home_dir().context(if cfg!(windows) {
+            "USERPROFILE is not set"
+        } else {
+            "HOME is not set"
+        })?;
         Ok(Self {
             path: chasm_config::path(|name| std::env::var_os(name), &home),
             home,

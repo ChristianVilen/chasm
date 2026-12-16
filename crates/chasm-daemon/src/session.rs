@@ -376,7 +376,7 @@ impl Engine {
     /// by a commit, a push or opening a pull request: the worktree's git
     /// state and pull request are read again.
     fn repo_changed(&self, path: &Path) {
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let path = chasm_core::os::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let _ = (self.out.catalog).send(crate::publish::catalog::Load::path(path.clone()));
         let _ = (self.out.prs).send(crate::publish::pr::PrMsg::Changed { path });
     }

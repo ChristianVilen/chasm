@@ -617,7 +617,7 @@ pub(crate) fn ask(dir: &Path) -> String {
 
 /// `path`, canonical if it can be.
 pub(crate) fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+    chasm_core::os::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
 /// The common git directory of the repository holding `dir`, found from
@@ -908,7 +908,7 @@ mod placement_tests {
     /// root `base/code/clients/acme`.
     fn fx() -> Fx {
         let tmp = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
         let mut work = profile("work", &base, false);
         work.roots = vec![base.join("work")];
         let mut personal = profile("personal", &base, false);

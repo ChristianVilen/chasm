@@ -250,7 +250,7 @@ pub fn canonical_dir(dir: &str) -> String {
         return dir.to_owned();
     }
     for base in path.ancestors() {
-        if let Ok(real) = std::fs::canonicalize(base) {
+        if let Ok(real) = chasm_core::os::canonicalize(base) {
             let rest = path.strip_prefix(base).expect("an ancestor");
             let real = if rest.as_os_str().is_empty() {
                 real

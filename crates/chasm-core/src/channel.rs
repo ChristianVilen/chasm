@@ -168,7 +168,7 @@ fn resolve(
 /// `Contents/Info.plist` of the `.app` bundle whose `Contents/MacOS` holds
 /// `exe`, after resolving symlinks, if it exists.
 pub fn bundle_info_plist(exe: &Path) -> Option<PathBuf> {
-    let exe = fs::canonicalize(exe).ok()?;
+    let exe = crate::os::canonicalize(exe).ok()?;
     let plist = bundle_of(&exe)?.join("Contents/Info.plist");
     plist.is_file().then_some(plist)
 }

@@ -423,7 +423,7 @@ fn forces_file_store(env: &BTreeMap<String, String>) -> bool {
 
 #[cfg(target_os = "macos")]
 fn norm_path(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.components().collect())
+    chasm_core::os::canonicalize(p).unwrap_or_else(|_| p.components().collect())
 }
 
 #[cfg(target_os = "macos")]

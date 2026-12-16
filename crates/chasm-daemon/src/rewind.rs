@@ -508,9 +508,8 @@ fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, S
     };
     let mut out = Vec::new();
     for (id, cwd, run, archived) in others {
-        let inside = Path::new(&cwd)
-            .canonicalize()
-            .is_ok_and(|cwd| cwd.starts_with(top));
+        let inside =
+            chasm_core::os::canonicalize(Path::new(&cwd)).is_ok_and(|cwd| cwd.starts_with(top));
         if !inside {
             continue;
         }

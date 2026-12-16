@@ -213,7 +213,7 @@ fn join(
     }
     for (path, root) in found {
         // As git reports registered roots: symlinks resolved.
-        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let path = chasm_core::os::canonicalize(&path).unwrap_or(path);
         let key = path.to_string_lossy().into_owned();
         let repo = repos.entry(key.clone()).or_insert_with(|| Repo {
             name: path

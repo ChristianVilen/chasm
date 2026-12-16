@@ -2,18 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
-/// The user's home directory; none when `HOME` is unset or empty.
-pub(crate) fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-}
+pub(crate) use chasm_core::os::home_dir;
 
 /// `path` with a leading `~` or `~/` standing for `home`. A path that starts
 /// with `~` has no meaning without a home, so it is none then; any other
 /// path is returned as it is.
 pub(crate) fn expand_tilde(path: &str, home: Option<&Path>) -> Option<PathBuf> {
-    let tilded = path == "~" || path.starts_with("~/");
+    let tilded = path == "~"
+        || path
+            .strip_prefix('~')
+            .is_some_and(|s| s.starts_with(std::path::is_separator));
     match (tilded, home) {
         (true, None) => None,
         (true, Some(home)) => Some(chasm_config::expand_home(path, home)),
@@ -23,7 +21,7 @@ pub(crate) fn expand_tilde(path: &str, home: Option<&Path>) -> Option<PathBuf> {
 
 /// The last component of `path`; all of it when that would leave nothing.
 pub(crate) fn basename(path: &str) -> &str {
-    match path.rsplit('/').next() {
+    match path.rsplit(std::path::is_separator).next() {
         Some(name) if !name.is_empty() => name,
         _ => path,
     }
@@ -38,11 +36,7 @@ pub(crate) fn tilde(path: &str) -> String {
 }
 
 fn tilde_under(path: &str, home: &Path) -> String {
-    match Path::new(path).strip_prefix(home) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => path.to_owned(),
-    }
+    chasm_core::new_project::tilde(Path::new(path), Some(home))
 }
 
 /// `text` with each occurrence of the home directory, as a path, shown as
@@ -139,6 +133,16 @@ fn shown_path_under(path: &str, dirs: &[String], home: Option<&Path>) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_header() {
+        let home = Path::new(r"C:\Users\me");
+        let dir = r"C:\Users\me\repo";
+        assert_eq!(basename(dir), "repo");
+        assert_eq!(tilde_under(dir, home), r"~\repo");
+        assert_eq!(expand_tilde(r"~\repo", Some(home)).unwrap(), Path::new(dir));
+    }
 
     #[test]
     fn a_path_reads_from_the_session_s_directory() {

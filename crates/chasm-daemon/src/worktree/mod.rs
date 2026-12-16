@@ -773,7 +773,7 @@ fn held_over(ops: &Running, dir: &Path) -> bool {
 /// there doesn't stop the merge, and its files change only as the merge
 /// fast-forwards it.
 pub(crate) fn landing_in(shared: &Shared, dir: &Path) -> bool {
-    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+    let dir = chasm_core::os::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
     let held = shared.worktree_ops.held.lock().unwrap();
     held.values()
         .flatten()

@@ -280,8 +280,8 @@ impl ChangesView {
         if self.folder.is_none()
             && let Some(worktree) = &self.worktree
             && let (Ok(root), Ok(file)) = (
-                Path::new(&worktree.path).canonicalize(),
-                path.canonicalize(),
+                chasm_core::os::canonicalize(&Path::new(&worktree.path)),
+                chasm_core::os::canonicalize(&path),
             )
             && let Ok(inside) = file.strip_prefix(&root)
             && let Some(inside) = inside.to_str()

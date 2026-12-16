@@ -260,8 +260,8 @@ fn search(ctx: &mut Ctx<'_>, query: &str, limit: u32, json: bool) -> Result<()> 
 /// One line per hit: its ref, age, place, title and the matching message.
 fn print_hits(ctx: &Ctx<'_>, hits: &[HistoryHit], json: bool) -> Result<()> {
     let now = now_ms();
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
-    let home = home.as_deref().map(Path::new);
+    let home = chasm_core::os::home_dir();
+    let home = home.as_deref();
     for hit in hits {
         let reference = hit_ref(&ctx.agents, hit);
         if json {
@@ -473,7 +473,7 @@ fn show_session(ctx: &mut Ctx<'_>, reference: &str, show: &Show) -> Result<()> {
         );
         return Ok(());
     }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    let home = chasm_core::os::home_dir();
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -487,11 +487,7 @@ fn show_session(ctx: &mut Ctx<'_>, reference: &str, show: &Show) -> Result<()> {
         out,
         "{}:{native_id} · {} · last active {} ago",
         harness.as_str(),
-        place(
-            &ctx.agents,
-            session.cwd.as_deref(),
-            home.as_deref().map(Path::new)
-        ),
+        place(&ctx.agents, session.cwd.as_deref(), home.as_deref()),
         age(now - session.last_ms)
     );
     match turns.len() {

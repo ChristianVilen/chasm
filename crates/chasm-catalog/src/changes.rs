@@ -115,7 +115,7 @@ pub fn base(
     deadline: Instant,
 ) -> Result<String, String> {
     let catalog = Catalog::load_by(tools, dir, Some(deadline)).map_err(|e| e.to_string())?;
-    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let dir = chasm_core::os::canonicalize(dir).map_err(|e| e.to_string())?;
     let at = (catalog.worktrees.iter())
         .position(|w| w.path == dir)
         .ok_or_else(|| format!("{} is not a worktree of its repository", dir.display()))?;

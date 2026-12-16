@@ -73,8 +73,7 @@ pub(crate) fn fetch(
             turns_of,
             ignore_whitespace,
         } => {
-            let dir = Path::new(&worktree.path)
-                .canonicalize()
+            let dir = chasm_core::os::canonicalize(Path::new(&worktree.path))
                 .map_err(|_| FetchError::NotFound {})?;
             let in_turn = |of: &SessionId| matches!(scope, ChangeScope::Turn { session, .. } if session == of);
             let listed = match turns_of {
@@ -335,8 +334,7 @@ fn cached_patch(
     deadline: Instant,
 ) -> Result<Option<FilePatch>, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
-    let top = Path::new(&worktree.path)
-        .canonicalize()
+    let top = chasm_core::os::canonicalize(Path::new(&worktree.path))
         .map_err(|_| FetchError::NotFound {})?;
     // Taken before anything is read: a change from here on moves it.
     let Ok(stamp) = shared.watches.stamp(tools, &top) else {
@@ -477,8 +475,7 @@ fn checkout(
     let catalog = crate::worktree::catalog_of(shared, &worktree.project, Some(deadline))
         .map_err(internal)?
         .ok_or(FetchError::NotFound {})?;
-    let dir = Path::new(&worktree.path)
-        .canonicalize()
+    let dir = chasm_core::os::canonicalize(Path::new(&worktree.path))
         .map_err(|_| FetchError::NotFound {})?;
     let at = (catalog.worktrees.iter())
         .position(|w| w.path == dir && !w.bare)
@@ -671,8 +668,8 @@ fn turns(shared: &Shared, session: SessionId) -> Result<Vec<Turn>, FetchError> {
 /// Whether `a` and `b` name the same directory.
 fn same(a: &Path, b: &Path) -> bool {
     a == b
-        || a.canonicalize()
-            .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+        || chasm_core::os::canonicalize(a)
+            .is_ok_and(|a| chasm_core::os::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 #[cfg(test)]

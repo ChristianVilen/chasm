@@ -162,13 +162,13 @@ fn candidates(path: &str, place: &Place) -> Vec<PathBuf> {
 /// The listed worktree whose root is `dir`, unless it is the terminal's
 /// own.
 fn worktree_at(dir: &Path, place: &Place) -> Option<LinkRoute> {
-    let real = std::fs::canonicalize(dir).ok();
+    let real = chasm_core::os::canonicalize(dir).ok();
     let is = |root: &str| {
         let root = Path::new(root);
         root == dir
             || real
                 .as_deref()
-                .is_some_and(|real| std::fs::canonicalize(root).is_ok_and(|r| r == real))
+                .is_some_and(|real| chasm_core::os::canonicalize(root).is_ok_and(|r| r == real))
     };
     let (worktree, label) = place.worktrees.iter().find(|(w, _)| is(&w.path))?;
     if place.worktree.as_ref() == Some(worktree) {

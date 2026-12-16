@@ -170,7 +170,7 @@ fn checkout_stamps(git: &Path, held: &[chasm_protocol::FormerCheckout]) -> Vec<C
         .map(|f| {
             let dir = Path::new(&f.path);
             let available = dir.symlink_metadata().is_ok_and(|m| m.is_dir())
-                && dir.canonicalize().is_ok_and(|p| p == dir);
+                && chasm_core::os::canonicalize(dir).is_ok_and(|p| p == dir);
             CheckoutStamp {
                 available,
                 vacant: !available && chasm_worktree::create::vacant(dir),
@@ -373,7 +373,7 @@ pub(crate) fn spawn(
 /// nested between it and `path`.
 fn listing<'a>(listed: &'a HashMap<PathBuf, Listed>, path: &Path) -> Option<&'a ProjectId> {
     let dir = if path.is_dir() { path } else { path.parent()? };
-    let path = std::fs::canonicalize(dir).ok()?;
+    let path = chasm_core::os::canonicalize(dir).ok()?;
     let (id, worktree) = listed
         .iter()
         .flat_map(|(git_dir, known)| known.paths.iter().map(move |w| (git_dir, known, w)))
@@ -399,7 +399,7 @@ pub(crate) fn checks_out(worktree: &Path, git_dir: &Path) -> bool {
         // A directory, or nothing, which canonicalize turns away.
         Err(_) => dot_git,
     };
-    std::fs::canonicalize(target).is_ok_and(|t| t.starts_with(git_dir))
+    chasm_core::os::canonicalize(target).is_ok_and(|t| t.starts_with(git_dir))
 }
 
 /// How often the diff thread looks for edits in the worktrees it follows.
@@ -1416,7 +1416,7 @@ exec git "$@"
     #[test]
     fn a_listed_worktree_holds_only_paths_with_no_repository_between() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(tmp.path()).unwrap();
+        let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
         let git_dir = base.join("git");
         fs::create_dir_all(git_dir.join("worktrees").join("wt")).unwrap();
         let worktree = base.join("wt");

@@ -79,7 +79,7 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
             let listed = chasm_catalog::list_worktrees(&tools, &project)
                 .map_err(|e| internal(e.to_string()))?;
             let path = Path::new(&worktree.path);
-            let canonical = std::fs::canonicalize(path).ok();
+            let canonical = chasm_core::os::canonicalize(path).ok();
             let found = (listed.iter())
                 .find(|w| w.path == path || Some(&w.path) == canonical.as_ref())
                 .ok_or(FetchError::NotFound {})?;

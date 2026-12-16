@@ -466,7 +466,7 @@ pub(crate) fn new_session(
     }
     let profile = crate::profile::for_new(shared, cwd)?;
     let driver = crate::harness::startable(harness, &profile).map_err(|e| e.to_string())?;
-    let cwd = fs::canonicalize(cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
+    let cwd = chasm_core::os::canonicalize(cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
     if !cwd.is_dir() {
         return Err(format!("{} is not a directory", cwd.display()));
     }

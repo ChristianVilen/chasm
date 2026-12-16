@@ -1173,7 +1173,7 @@ pub(crate) fn allocate(
     if !path.is_absolute() {
         return Err(Rejection::NotFound {});
     }
-    let cwd = fs::canonicalize(path).map_err(|_| Rejection::NotFound {})?;
+    let cwd = chasm_core::os::canonicalize(path).map_err(|_| Rejection::NotFound {})?;
     if !cwd.is_dir() {
         return Err(Rejection::NotFound {});
     }

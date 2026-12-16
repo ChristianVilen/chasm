@@ -96,7 +96,7 @@ impl Dirs {
             };
             match watcher.watch(dir, RecursiveMode::Recursive) {
                 Ok(()) => {
-                    let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+                    let real = chasm_core::os::canonicalize(dir).unwrap_or_else(|_| dir.clone());
                     self.watched.insert(dir.clone(), Watched { id, real });
                     self.failed.remove(dir);
                     moved = true;

@@ -268,7 +268,7 @@ pub(crate) struct Merges(Mutex<HashMap<PathBuf, Pending>>);
 
 /// The worktree at `path`, as both a merge and a removal name it.
 fn checkout(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+    chasm_core::os::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
 /// A merge of a worktree, to report.

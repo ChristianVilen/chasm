@@ -200,11 +200,18 @@ fn diff_stat(
     // A locked worktree can remain listed after another repository takes
     // its place. Require a checkout root and the catalog's common directory
     // before interpreting HEAD, even when both repositories share a commit.
-    let Some(output) = output
+    #[cfg(windows)]
+    let output = output.strip_prefix(b"\n").and_then(|s| {
+        let end = s.iter().position(|&b| b == b'\n')?;
+        // Windows Path compares separators and drive letters component-wise.
+        (Path::new(&git_path(&s[..end])) == git_dir).then_some(&s[end + 1..])
+    });
+    #[cfg(unix)]
+    let output = output
         .strip_prefix(b"\n")
         .and_then(|s| s.strip_prefix(git_dir.as_os_str().as_encoded_bytes()))
-        .and_then(|s| s.strip_prefix(b"\n"))
-    else {
+        .and_then(|s| s.strip_prefix(b"\n"));
+    let Some(output) = output else {
         return Ok(DiffRead::WrongCheckout);
     };
     let mut fields = trim_newline(output).rsplitn(3, |&b| b == b'\n');
