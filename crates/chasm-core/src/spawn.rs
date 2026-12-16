@@ -22,6 +22,24 @@ use std::sync::Mutex;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// Escape a parent's job when it allows breakaway. A restrictive job
+/// can deny that flag even when ordinary child creation is allowed.
+#[cfg(windows)]
+pub fn detached(cmd: &mut Command) -> io::Result<Child> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+    };
+    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+    match spawn(cmd) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            crate::os::detach(cmd);
+            spawn(cmd)
+        }
+        result => result,
+    }
+}
+
 /// Clear the inherited signal mask in the child before exec. A parent
 /// that blocks stop signals for a signal thread can use this to let
 /// those signals reach the child.

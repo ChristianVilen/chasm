@@ -713,10 +713,28 @@ pub(crate) fn find_bin(
         }
         None => {
             let path = env.get("PATH").map_or("", String::as_str);
+            #[cfg(windows)]
+            let extensions = env
+                .get("PATHEXT")
+                .map_or(".COM;.EXE;.BAT;.CMD", String::as_str);
             std::env::split_paths(path)
                 .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join(chasm_core::os::binary(name)))
-                .find(|bin| is_executable(bin))
+                .find_map(|dir| {
+                    #[cfg(unix)]
+                    return Some(dir.join(name)).filter(|bin| is_executable(bin));
+                    #[cfg(windows)]
+                    extensions
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|ext| {
+                            matches!(
+                                ext.to_ascii_uppercase().as_str(),
+                                ".COM" | ".EXE" | ".CMD" | ".BAT"
+                            )
+                        })
+                        .map(|ext| dir.join(format!("{name}{ext}")))
+                        .find(|bin| bin.is_file())
+                })
                 .ok_or_else(|| format!("no {name} on PATH {path:?}"))?
         }
     };

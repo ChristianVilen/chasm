@@ -201,9 +201,13 @@ pub fn spawn_chasmd(paths: &ChannelPaths) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    #[cfg(unix)]
     crate::os::detach(&mut command);
-    crate::spawn::spawn(&mut command)
-        .map_err(|e| io::Error::new(e.kind(), format!("cannot start {}: {e}", chasmd.display())))
+    #[cfg(unix)]
+    let result = crate::spawn::spawn(&mut command);
+    #[cfg(windows)]
+    let result = crate::spawn::detached(&mut command);
+    result.map_err(|e| io::Error::new(e.kind(), format!("cannot start {}: {e}", chasmd.display())))
 }
 
 #[cfg(test)]

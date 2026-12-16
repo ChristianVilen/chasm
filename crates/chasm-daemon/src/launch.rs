@@ -167,8 +167,34 @@ pub(crate) fn child_env(
     let mut env = BTreeMap::new();
     for (key, value) in parent {
         let Some(key) = key.to_str() else { continue };
-        let admitted =
-            INHERITED.contains(&key) || key.starts_with("LC_") || (!configured && provider(key));
+        #[cfg(windows)]
+        let upper = key.to_ascii_uppercase();
+        #[cfg(windows)]
+        let key = upper.as_str();
+        #[cfg(windows)]
+        let platform = matches!(
+            key,
+            "USERPROFILE"
+                | "APPDATA"
+                | "LOCALAPPDATA"
+                | "SYSTEMROOT"
+                | "COMSPEC"
+                | "PATHEXT"
+                | "TEMP"
+                | "TMP"
+                | "USERNAME"
+                | "PROGRAMDATA"
+                | "PROGRAMFILES"
+                | "HOMEDRIVE"
+                | "HOMEPATH"
+                | "WINDIR"
+        );
+        #[cfg(unix)]
+        let platform = false;
+        let admitted = platform
+            || INHERITED.contains(&key)
+            || key.starts_with("LC_")
+            || (!configured && provider(key));
         if !admitted {
             continue;
         }
@@ -738,7 +764,11 @@ pub(crate) fn spawn(
     chasm_core::spawn::reset_signal_mask(&mut command);
     let (session, run, dir) = (session.to_owned(), run.to_owned(), dir.to_owned());
     let shared = shared.clone();
-    let mut child = match chasm_core::spawn::spawn(&mut command) {
+    #[cfg(windows)]
+    let started = chasm_core::spawn::detached(&mut command);
+    #[cfg(unix)]
+    let started = chasm_core::spawn::spawn(&mut command);
+    let mut child = match started {
         Ok(child) => child,
         Err(e) => {
             let detail = format!("cannot start {}: {e}", shim.display());

@@ -24,6 +24,11 @@ const SCRATCH_DIR: &str = "tmp";
 const DEMO_IDLE_ENV: &str = "CHASM_DEMO_IDLE_SECS";
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        // SAFETY: startup is single-threaded.
+        unsafe { std::env::set_var("HOME", home) };
+    }
     chasm_core::startup("chasmd", chasm_build::BUILD_ID);
     // A desktop session's or launchd's PATH often lacks what the user's
     // shell adds.
@@ -80,6 +85,22 @@ fn main() -> ExitCode {
         daemon.epoch()
     );
     let (stop_tx, stop_rx) = mpsc::channel();
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+        static STOP: std::sync::OnceLock<mpsc::Sender<()>> = std::sync::OnceLock::new();
+        unsafe extern "system" fn stop(_: u32) -> i32 {
+            STOP.get().is_some_and(|tx| tx.send(()).is_ok()).into()
+        }
+        let _ = STOP.set(stop_tx.clone());
+        // SAFETY: the handler and sender live for the process lifetime.
+        if unsafe { SetConsoleCtrlHandler(Some(stop), 1) } == 0 {
+            eprintln!(
+                "chasmd: console handler: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
     #[cfg(unix)]
     thread::spawn({
         let stop_tx = stop_tx.clone();
