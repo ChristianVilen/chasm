@@ -243,6 +243,7 @@ enum PendingSheet {
         merge: bool,
     },
     RecentlyRemoved(ProjectId),
+    Recover(ProjectId, Box<HistoryHit>),
     /// Cleanup of the project's worktrees, else of every project's.
     Cleanup(Option<ProjectId>),
     /// Deleting a past session from History.
@@ -2782,22 +2783,50 @@ impl Shell {
                 });
                 (view.into(), sub)
             }
-            PendingSheet::RecentlyRemoved(project) => {
+            pending @ (PendingSheet::RecentlyRemoved(_) | PendingSheet::Recover(..)) => {
+                let (project, hit) = match pending {
+                    PendingSheet::RecentlyRemoved(project) => (project, None),
+                    PendingSheet::Recover(project, hit) => (project, Some(hit)),
+                    _ => unreachable!(),
+                };
                 let name = self
-                    .model
+                    .all
                     .projects
                     .iter()
                     .find(|p| p.id == project)
                     .map_or_else(String::new, |p| p.name.clone());
-                let view = cx.new(|cx| RecentlyRemoved::new(project, name, window, cx));
-                let sub = cx.subscribe_in(&view, window, |this, _, e: &RestoreEvent, _, cx| {
-                    if let RestoreEvent::Restored(worktree) = e {
-                        this.select_worktree(worktree.clone(), cx);
-                    }
-                    this.sheet = None;
-                    this.focus_selected = true;
-                    cx.notify();
-                });
+                let view =
+                    cx.new(|cx| RecentlyRemoved::new(project, name, hit.as_deref(), window, cx));
+                let sub = cx.subscribe_in(
+                    &view,
+                    window,
+                    move |this, _, e: &RestoreEvent, window, cx| {
+                        this.sheet = None;
+                        if let Some(hit) = &hit
+                            && let Some(history) = &this.history
+                        {
+                            if let RestoreEvent::Restored(worktree) = e {
+                                history
+                                    .view
+                                    .update(cx, |view, cx| view.restored(hit, &worktree.path, cx));
+                                this.toast(
+                                    format!("Restored {}", crate::paths::tilde(&worktree.path)),
+                                    None,
+                                    cx,
+                                );
+                            }
+                            if let Some(history) = &this.history {
+                                window.focus(&history.view.read(cx).query_focus(cx), cx);
+                            }
+                        } else {
+                            if let RestoreEvent::Restored(worktree) = e {
+                                this.select_worktree(worktree.clone(), cx);
+                            }
+                            this.focus_selected = true;
+                        }
+                        cx.notify();
+                    },
+                );
                 (view.into(), sub)
             }
         };

@@ -778,26 +778,30 @@ impl Shell {
         let model = self.all.clone();
         let profile = self.profile.clone().filter(|_| self.all.multi());
         let entity = cx.new(|cx| SearchPalette::new(hub, model, profile, window, cx));
-        let events = cx.subscribe(&entity, |this, _, event: &SearchEvent, cx| {
-            let Some(open) = this.chooser.take() else {
-                return;
-            };
-            let (SearchEvent::Chose(_, key) | SearchEvent::Dismissed(key)) = event;
-            if let Some(key) = key {
-                this.prefix.held = Some(Held::new(key, Modifiers::default()));
-            }
-            match event {
-                SearchEvent::Chose(hit, _) => this.continue_hit(hit, cx),
-                SearchEvent::Dismissed(_) => {
-                    match open.restore.filter(|_| open.over == this.selected()) {
-                        Some(handle) => this.refocus = Some(handle),
-                        None => this.focus_selected = true,
+        let events = cx.subscribe_in(
+            &entity,
+            window,
+            |this, palette, event: &SearchEvent, window, cx| {
+                let Some(open) = this.chooser.take() else {
+                    return;
+                };
+                let (SearchEvent::Chose(_, key) | SearchEvent::Dismissed(key)) = event;
+                if let Some(key) = key {
+                    this.prefix.held = Some(Held::new(key, Modifiers::default()));
+                }
+                match event {
+                    SearchEvent::Chose(hit, _) => this.continue_hit(hit, Some(palette), window, cx),
+                    SearchEvent::Dismissed(_) => {
+                        match open.restore.filter(|_| open.over == this.selected()) {
+                            Some(handle) => this.refocus = Some(handle),
+                            None => this.focus_selected = true,
+                        }
                     }
                 }
-            }
-            this.mark_seen();
-            cx.notify();
-        });
+                this.mark_seen();
+                cx.notify();
+            },
+        );
         self.chooser = Some(Open {
             view: entity.into(),
             restore,
@@ -809,12 +813,23 @@ impl Shell {
 
     /// Shows History in the main area, or gives it the keys if it shows.
     pub(super) fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_history(None, window, cx);
+    }
+
+    fn show_history(
+        &mut self,
+        results: Option<search::SearchResults>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.modal_open() {
             return;
         }
         self.traversal = None;
         self.commit_rename(cx);
-        if let Some(open) = &self.history {
+        if let Some(open) = &self.history
+            && results.is_none()
+        {
             let handle = open.view.read(cx).query_focus(cx);
             return window.focus(&handle, cx);
         }
@@ -822,17 +837,25 @@ impl Shell {
         let hub = self.hub.clone();
         let model = self.all.clone();
         let profile = self.profile.clone().filter(|_| self.all.multi());
-        let view = cx.new(|cx| HistoryBrowser::new(hub, model, profile, window, cx));
-        let events = cx.subscribe(&view, |this, _, event: &HistoryEvent, cx| match event {
-            HistoryEvent::Continue(hit) => this.continue_hit(hit, cx),
-            HistoryEvent::Fork(hit) => this.fork_hit(hit, cx),
-            HistoryEvent::OpenWorktree(worktree) => this.select_worktree(worktree.clone(), cx),
-            HistoryEvent::Delete(hit) => {
-                this.pending_sheet = Some(PendingSheet::DeleteHistory(hit.clone()));
-                cx.notify();
-            }
-            HistoryEvent::Close => this.close_page(cx),
-        });
+        let view = cx.new(|cx| HistoryBrowser::new(hub, model, profile, results, window, cx));
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &HistoryEvent, window, cx| match event {
+                HistoryEvent::Continue(hit) => this.continue_hit(hit, None, window, cx),
+                HistoryEvent::Recover(project, hit) => {
+                    this.pending_sheet = Some(PendingSheet::Recover(project.clone(), hit.clone()));
+                    cx.notify();
+                }
+                HistoryEvent::Fork(hit) => this.fork_hit(hit, cx),
+                HistoryEvent::OpenWorktree(worktree) => this.select_worktree(worktree.clone(), cx),
+                HistoryEvent::Delete(hit) => {
+                    this.pending_sheet = Some(PendingSheet::DeleteHistory(hit.clone()));
+                    cx.notify();
+                }
+                HistoryEvent::Close => this.close_page(cx),
+            },
+        );
         self.history = Some(OpenHistory {
             view,
             _events: events,
@@ -1191,15 +1214,35 @@ impl Shell {
     /// Continues a past session the search found: shows the Chasm session
     /// that runs it, restores the archived one that ran it, or starts one
     /// resuming it, which shows the conversation so far.
-    pub(super) fn continue_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
+    pub(super) fn continue_hit(
+        &mut self,
+        hit: &HistoryHit,
+        palette: Option<&gpui::Entity<SearchPalette>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if search::missing_directory(hit) {
+            if palette.is_none()
+                && let Some(open) = &self.history
+            {
+                open.view.update(cx, |view, cx| view.missing(hit, cx));
+            } else {
+                let results = match palette {
+                    Some(palette) => palette.read(cx).results(hit, cx),
+                    None => search::SearchResults {
+                        query: String::new(),
+                        hits: vec![hit.clone()],
+                        everywhere: false,
+                        selected: hit.clone(),
+                    },
+                };
+                self.show_history(Some(results), window, cx);
+            }
+            return;
+        }
         self.focus_selected = true;
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; nothing can start now.", cx);
-        }
-        let gone = hit.session.is_none()
-            && (hit.cwd.as_deref()).is_some_and(|c| !std::path::Path::new(c).is_dir());
-        if gone {
-            return self.hint("The directory this session ran in is gone.", cx);
         }
         match search::continuation(hit) {
             Err(why) => self.hint(why, cx),

@@ -1404,12 +1404,24 @@ impl Render for RemoveWorktree {
     }
 }
 
+struct Recovery {
+    cwd: String,
+    last_ms: i64,
+}
+
+impl Recovery {
+    fn matches(&self, snapshot: &RemovedWorktree) -> bool {
+        snapshot.path == self.cwd && snapshot.removed_ms >= self.last_ms
+    }
+}
+
 /// The project's removed worktrees, newest first, each with Restore.
 pub struct RecentlyRemoved {
     hub: Entity<SyncHub>,
     project: ProjectId,
     project_name: String,
     list: List,
+    recovery: Option<Recovery>,
     /// The row ↵ restores.
     selected: usize,
     /// The restore running, by snapshot.
@@ -1436,6 +1448,7 @@ impl RecentlyRemoved {
     pub fn new(
         project: ProjectId,
         project_name: String,
+        hit: Option<&chasm_protocol::HistoryHit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1454,9 +1467,13 @@ impl RecentlyRemoved {
                     && fetched.req == req
                 {
                     this.list = match &fetched.body {
-                        Ok(FetchBody::RemovedWorktrees { snapshots }) => {
-                            List::Shown(snapshots.clone())
-                        }
+                        Ok(FetchBody::RemovedWorktrees { snapshots }) => List::Shown(
+                            snapshots
+                                .iter()
+                                .filter(|s| this.recovery.as_ref().is_none_or(|r| r.matches(s)))
+                                .cloned()
+                                .collect(),
+                        ),
                         Ok(_) => List::Failed("chasmd answered something else.".into()),
                         Err(e) => List::Failed(fetch_error(e)),
                     };
@@ -1471,6 +1488,10 @@ impl RecentlyRemoved {
             project,
             project_name,
             list: List::Loading(req),
+            recovery: hit.map(|h| Recovery {
+                cwd: h.cwd.clone().unwrap_or_default(),
+                last_ms: h.last_ms,
+            }),
             selected: 0,
             restoring: None,
             error: None,
@@ -1547,7 +1568,11 @@ impl Render for RecentlyRemoved {
             List::Loading(_) => checking("Loading…", cx),
             List::Failed(e) => inline_error(e).into_any_element(),
             List::Shown(list) if list.is_empty() => note(
-                "No worktree of this project was removed in the last 30 days.",
+                if self.recovery.is_some() {
+                    "No snapshot matches this directory since the session’s last message."
+                } else {
+                    "No worktree of this project was removed in the last 30 days."
+                },
                 style::muted(),
             )
             .into_any_element(),
@@ -1560,7 +1585,11 @@ impl Render for RecentlyRemoved {
                     .border_color(style::border())
                     .overflow_hidden();
                 for (n, s) in list.iter().enumerate() {
-                    let name = basename(&s.path).to_owned();
+                    let name = if self.recovery.is_some() {
+                        basename(&s.snapshot).to_owned()
+                    } else {
+                        basename(&s.path).to_owned()
+                    };
                     let branch = s.branch.clone().unwrap_or_else(|| "detached".into());
                     let busy = self
                         .restoring
@@ -1701,6 +1730,27 @@ mod tests {
     use super::*;
     use chasm_protocol::RemovalPolicy;
     use gpui::{TestAppContext, VisualTestContext};
+
+    #[test]
+    fn recovery_requires_the_original_path_and_a_snapshot_after_the_session() {
+        let recovery = Recovery {
+            cwd: "/acme__worktrees/topic".into(),
+            last_ms: 10,
+        };
+        let mut snapshot = RemovedWorktree {
+            path: "/other__worktrees/topic".into(),
+            snapshot: "refs/gasm/removed/topic-20261213T143939Z".into(),
+            removed_ms: 11,
+            branch: Some("topic".into()),
+            reason: None,
+            pr: None,
+        };
+        assert!(!recovery.matches(&snapshot));
+        snapshot.path.clone_from(&recovery.cwd);
+        assert!(recovery.matches(&snapshot));
+        snapshot.removed_ms = 9;
+        assert!(!recovery.matches(&snapshot));
+    }
 
     /// The sheet reviewing an inspection of a worktree with two processes
     /// Chasm didn't start, and chasmd ready for actions.

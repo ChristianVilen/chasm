@@ -727,6 +727,57 @@ unsafe fn libc_kill(pid: i32) {
 }
 
 #[test]
+fn restores_a_removed_gasm_checkout_without_expiring_its_ref() {
+    let sb = Sandbox::new("");
+    let branch = "review-issue-12-e5zrfa";
+    let reference = "refs/gasm/removed/review-issue-12-e5zrfa-20261213T143939Z";
+    let head = sb.git(&sb.root, &["rev-parse", "HEAD"]);
+    let tree = sb.git(&sb.root, &["rev-parse", "HEAD^{tree}"]);
+    let path = sb
+        .root
+        .parent()
+        .unwrap()
+        .join("repo__worktrees")
+        .join(branch);
+    let message = format!(
+        "gasm: removed worktree {branch}\n\nGasm-Snapshot: 1\nGasm-Handle: {branch}\nGasm-Path: {}\nGasm-Removed-Ms: {NOW}\nGasm-Index-Tree: {tree}\nGasm-Branch: {branch}\nGasm-Head: {head}\nGasm-Reason: manual",
+        path.display()
+    );
+    let index = sb.git(
+        &sb.root,
+        &["commit-tree", &tree, "-p", &head, "-m", "index"],
+    );
+    let oid = sb.git(
+        &sb.root,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &head,
+            "-p",
+            &index,
+            "-m",
+            &message,
+        ],
+    );
+    sb.git(&sb.root, &["update-ref", reference, &oid]);
+    assert!(
+        snapshot::expire(&sb.tools, &sb.root, NOW + EXPIRY_MS + 1, |_| false)
+            .unwrap()
+            .is_empty()
+    );
+    let found = snapshot::find(&sb.tools, &sb.root, reference).unwrap();
+    assert_eq!(found.path, path);
+    let mut invalid = found.clone();
+    invalid.index_tree = head.clone();
+    assert!(snapshot::restore_plan(&sb.tools, &sb.project(), &invalid).is_err());
+    let plan = snapshot::restore_plan(&sb.tools, &sb.project(), &found).unwrap();
+    assert_eq!(plan.branch, branch);
+    sb.create(&plan, 0).1.unwrap();
+    assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
 fn a_snapshot_restores_staged_unstaged_untracked_and_unpushed_work() {
     // Copying tracked.sh or gone.txt on restore would put back the main
     // worktree's; .env is ignored, so it is filled in.

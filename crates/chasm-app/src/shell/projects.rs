@@ -282,9 +282,9 @@ impl Shell {
                         .flex()
                         .justify_end(),
                 )
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.continue_hit(&hit, cx)),
-                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.continue_hit(&hit, None, window, cx)
+                }))
         });
         let heading = match &only {
             Some(_) => "CONTINUE HERE".to_owned(),

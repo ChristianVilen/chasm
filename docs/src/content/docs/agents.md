@@ -290,6 +290,11 @@ Chasm indexes past sessions across all four harnesses (`claude`, `codex`, `agy`,
 - **Search** (`search`: **Cmd+K** on macOS, **Ctrl+Shift+S** on Linux) finds sessions across harnesses by title, directory and messages.
 - **History** (`show-history`: **Ctrl+Shift+Y** on Linux, or via the command palette) browses past sessions a page at a time with a conversation preview beside the list (tool calls folded into summary lines). Filter by harness, time (**Today**, **Last 7 days**, **Last 30 days**), project and worktree state (**On a branch**, **Has a PR**). Right-click a row (or use the preview actions) to **Continue**, **Fork**, open its worktree, copy its ID or resume command, reveal its transcript or delete it (**Cmd+Backspace** on macOS / **Ctrl+Shift+Backspace** on Linux when the query is empty).
 
+If a session's working directory is gone, selecting it in Search opens the saved conversation in History. Reading it leaves the checkout and session untouched. In History, choose **Continue** to see recovery options.
+
+- Choose **Find snapshots in…** and select the original repository. Chasm lists snapshots for that exact directory taken since the session was last active, including snapshots saved by Gasm. Select the snapshot and choose **Restore**. When the original path is available again, press Enter to continue.
+- For Codex, **Continue in…** lets you explicitly select another open worktree or folder. Use this if there’s no matching snapshot or the restored checkout has a different path.
+
 ### History CLI
 
 ```sh

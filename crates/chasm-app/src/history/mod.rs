@@ -28,7 +28,7 @@ use chasm_markup_view::SelectBody;
 use chasm_model::ItemStatus;
 use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
-    HistoryMessage, WorktreeRef,
+    HistoryMessage, ProjectId, WorktreeRef,
 };
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
@@ -68,6 +68,7 @@ const AHEAD: usize = 15;
 
 pub enum HistoryEvent {
     Continue(Box<HistoryHit>),
+    Recover(ProjectId, Box<HistoryHit>),
     Fork(Box<HistoryHit>),
     OpenWorktree(WorktreeRef),
     /// Asks to delete the session.
@@ -102,6 +103,8 @@ enum Menu {
     When,
     Place,
     Kind,
+    Recover,
+    Resume,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +115,8 @@ enum Pick {
     When(When),
     Place(Place),
     Kind(Kind),
+    Recover(ProjectId),
+    Resume(String),
 }
 
 /// What a row's menu does to its session.
@@ -262,6 +267,7 @@ pub struct HistoryBrowser {
     answered: bool,
     selected: Option<Key>,
     preview: Option<Preview>,
+    missing: bool,
     markup: Rc<chasm_markup_view::MarkupStyle>,
     /// For prompts' bubbles.
     prompt_markup: Rc<chasm_markup_view::MarkupStyle>,
@@ -321,6 +327,7 @@ impl HistoryBrowser {
         hub: Entity<SyncHub>,
         model: Rc<SidebarModel>,
         profile: Option<String>,
+        results: Option<search::SearchResults>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -328,7 +335,7 @@ impl HistoryBrowser {
             let me = cx.weak_entity();
             hub.update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched))
         });
-        Self::with_fetch(fetch, model, profile, window, cx)
+        Self::with_fetch(fetch, model, profile, results, window, cx)
     }
 
     /// History sending its fetches through `fetch`; their answers come to
@@ -337,10 +344,12 @@ impl HistoryBrowser {
         fetch: FetchFn,
         model: Rc<SidebarModel>,
         profile: Option<String>,
+        results: Option<search::SearchResults>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| chasm_ui::theme::editor("", |_| query_style(), cx));
+        let text = results.as_ref().map_or("", |r| r.query.as_str());
+        let query = cx.new(|cx| chasm_ui::theme::editor(text, |_| query_style(), cx));
         let edits = cx.subscribe(&query, |this, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
                 this.confirm_pending = false;
@@ -387,6 +396,7 @@ impl HistoryBrowser {
             answered: false,
             selected: None,
             preview: None,
+            missing: false,
             markup: Rc::new(style::chat_markup(true, zoom)),
             prompt_markup: Rc::new(style::prompt_markup(zoom)),
             zoom,
@@ -400,8 +410,33 @@ impl HistoryBrowser {
             _edits: edits,
             _activation: activation,
         };
-        this.ask(cx);
+        if let Some(results) = results {
+            this.everywhere = results.everywhere;
+            this.hits = results.hits;
+            this.answered = true;
+            this.missing(&results.selected, cx);
+        } else {
+            this.ask(cx);
+        }
         this
+    }
+
+    pub fn missing(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
+        let selected = key(hit);
+        if !self.hits.iter().any(|h| key(h) == selected) {
+            self.hits.insert(0, hit.clone());
+        }
+        self.arrange();
+        self.select(Some(selected), cx);
+        self.missing = true;
+        cx.notify();
+    }
+
+    pub fn restored(&mut self, hit: &HistoryHit, path: &str, cx: &mut Context<Self>) {
+        if self.selected.as_ref() == Some(&key(hit)) && hit.cwd.as_deref() == Some(path) {
+            self.missing = false;
+            cx.notify();
+        }
     }
 
     /// Whether a project of `profile` is listed: the profile shown's and
@@ -714,6 +749,10 @@ impl HistoryBrowser {
         if self.selected == k && self.preview.as_ref().map(|p| &p.key) == k.as_ref() {
             return;
         }
+        if matches!(self.menu, Some(Menu::Recover | Menu::Resume)) {
+            self.menu = None;
+        }
+        self.missing = false;
         self.selected = k.clone();
         self.preview = k.map(|k| {
             let req = (self.fetch)(
@@ -853,6 +892,24 @@ impl HistoryBrowser {
             Pick::When(w) => self.filters.when = w,
             Pick::Place(p) => self.filters.place = p,
             Pick::Kind(k) => self.filters.kind = k,
+            Pick::Recover(project) => {
+                self.act(
+                    |h| Some(HistoryEvent::Recover(project, Box::new(h.clone()))),
+                    cx,
+                );
+                return cx.notify();
+            }
+            Pick::Resume(path) => {
+                self.act(
+                    |h| {
+                        let mut hit = h.clone();
+                        hit.cwd = Some(path);
+                        Some(HistoryEvent::Continue(Box::new(hit)))
+                    },
+                    cx,
+                );
+                return cx.notify();
+            }
         }
         self.ask(cx);
         cx.notify();
@@ -1232,6 +1289,38 @@ impl HistoryBrowser {
                 .map(|p| {
                     let label = self.place_label(&p);
                     item(label, self.filters.place == p, Pick::Place(p))
+                })
+                .collect(),
+            Menu::Recover => self
+                .model
+                .projects
+                .iter()
+                .filter(|p| p.no_git().is_none())
+                .map(|p| {
+                    item(
+                        format!("{} · {}", p.name, crate::paths::tilde(&p.root)),
+                        false,
+                        Pick::Recover(p.id.clone()),
+                    )
+                })
+                .collect(),
+            Menu::Resume => self
+                .model
+                .projects
+                .iter()
+                .flat_map(|p| {
+                    p.worktrees.iter().map(move |w| {
+                        item(
+                            format!(
+                                "{} › {} · {}",
+                                p.name,
+                                w.label,
+                                crate::paths::tilde(&w.path)
+                            ),
+                            false,
+                            Pick::Resume(w.path.clone()),
+                        )
+                    })
                 })
                 .collect(),
             Menu::Kind => Kind::ALL
@@ -1643,7 +1732,13 @@ impl HistoryBrowser {
                                 .relative()
                                 .top(drop)
                                 .ty(mono)
-                                .child(SharedString::from(place)),
+                                .min_w_0()
+                                .truncate()
+                                .id("history-preview-place")
+                                .child(SharedString::from(place.clone()))
+                                .tooltip_beside(move |_, cx| {
+                                    crate::tooltip::text(place.clone(), cx)
+                                }),
                         )
                     })
                     .child("·")
@@ -1653,7 +1748,36 @@ impl HistoryBrowser {
                     )))
                     .when(hit.session.is_some(), |d| d.child("·").child("in Chasm")),
             )
-            .child(actions);
+            .when(!self.missing, |d| d.child(actions))
+            .when(self.missing, |d| {
+                d.child(
+                    div().ty(style::ty::LABEL).text_color(style::text()).child(
+                        "Working directory unavailable. Restore it and press Enter to retry.",
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(style::r(8.))
+                        .when(
+                            self.model.projects.iter().any(|p| p.no_git().is_none()),
+                            |d| {
+                                d.child(self.chip(
+                                    Menu::Recover,
+                                    "Find snapshots in…".into(),
+                                    false,
+                                    cx,
+                                ))
+                            },
+                        )
+                        .when(
+                            hit.harness == Harness::Codex
+                                && self.model.projects.iter().any(|p| !p.worktrees.is_empty()),
+                            |d| d.child(self.chip(Menu::Resume, "Continue in…".into(), false, cx)),
+                        ),
+                )
+            });
         let body = match &self.preview {
             Some(p) if p.error.is_some() => note(p.error.clone().unwrap_or_default()),
             Some(p) if !p.answered => note("Loading…".into()),
@@ -2078,7 +2202,7 @@ mod tests {
                 log.push((id, what));
                 id
             });
-            HistoryBrowser::with_fetch(fetch, Rc::default(), profile, window, cx)
+            HistoryBrowser::with_fetch(fetch, Rc::default(), profile, None, window, cx)
         });
         (view, sent, cx)
     }
@@ -2340,6 +2464,61 @@ mod tests {
             matches!(&req, FetchReq::BrowseHistory { query, after: Some(_), .. } if query == "yak"),
             "{req:?}"
         );
+    }
+
+    #[gpui::test]
+    fn missing_search_result_reads_only_the_selected_transcript(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            chasm_editor::init(cx);
+            init(cx);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut selected = hit(1);
+        selected.harness = Harness::Codex;
+        selected.cwd = Some(dir.path().join("gone").display().to_string());
+        assert!(search::missing_directory(&selected));
+        let results = search::SearchResults {
+            query: "scale".into(),
+            hits: vec![hit(0), selected.clone()],
+            everywhere: true,
+            selected: selected.clone(),
+        };
+        let sent: Sent = Rc::default();
+        let log = sent.clone();
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            let fetch: FetchFn = Box::new(move |what, _| {
+                log.borrow_mut().push((FetchId(1), what));
+                FetchId(1)
+            });
+            HistoryBrowser::with_fetch(fetch, Rc::default(), None, Some(results), window, cx)
+        });
+        assert!(
+            matches!(sent.borrow().as_slice(), [(_, FetchReq::HistoryMessages { harness: Harness::Codex, native_id, .. })] if native_id == "s1")
+        );
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &HistoryEvent, _| {
+                if let HistoryEvent::Continue(hit) = event {
+                    seen.borrow_mut().push(hit.clone());
+                }
+            })
+        });
+        let cwd = dir.path().display().to_string();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.query.read(cx).text(), "scale");
+            assert_eq!(view.hits.len(), 2);
+            assert_eq!(view.selected_hit(), Some(&selected));
+            assert!(view.missing);
+            view.pick(Pick::Resume(cwd.clone()), cx);
+            assert_eq!(view.selected_hit(), Some(&selected));
+            view.select(Some(key(&hit(0))), cx);
+            assert!(!view.missing);
+        });
+        let events = events.borrow();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].native_id, "s1");
+        assert_eq!(events[0].cwd.as_ref(), Some(&cwd));
     }
 
     #[gpui::test]
@@ -2636,8 +2815,8 @@ mod tests {
                 log.push((id, what));
                 id
             });
-            let view =
-                cx.new(|cx| HistoryBrowser::with_fetch(fetch, Rc::default(), None, window, cx));
+            let view = cx
+                .new(|cx| HistoryBrowser::with_fetch(fetch, Rc::default(), None, None, window, cx));
             host.history = Some(view.clone());
             cx.notify();
             view

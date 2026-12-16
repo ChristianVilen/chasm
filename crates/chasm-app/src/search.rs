@@ -118,6 +118,23 @@ pub fn place(model: &SidebarModel, cwd: Option<&str>) -> String {
     }
 }
 
+/// The results to keep beside the transcript when a session can't start.
+pub struct SearchResults {
+    pub query: String,
+    pub hits: Vec<HistoryHit>,
+    pub everywhere: bool,
+    pub selected: HistoryHit,
+}
+
+pub fn missing_directory(hit: &HistoryHit) -> bool {
+    hit.session.is_none()
+        && hit.archived.is_none()
+        && hit
+            .cwd
+            .as_deref()
+            .is_some_and(|cwd| !std::path::Path::new(cwd).is_dir())
+}
+
 pub enum SearchEvent {
     Chose(Box<HistoryHit>, Option<&'static str>),
     Dismissed(Option<&'static str>),
@@ -225,7 +242,16 @@ impl SearchPalette {
         }
     }
 
-    /// Searches for the query as it is now.
+    /// Keeps the hit as drawn even if a newer answer has since arrived.
+    pub fn results(&self, selected: &HistoryHit, cx: &App) -> SearchResults {
+        SearchResults {
+            query: self.query.read(cx).text().to_owned(),
+            hits: self.hits.clone(),
+            everywhere: self.everywhere,
+            selected: selected.clone(),
+        }
+    }
+
     fn search(&mut self, cx: &mut Context<Self>) {
         self.ask(cx);
         self.current = false;

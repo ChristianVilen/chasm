@@ -23,6 +23,7 @@ use crate::git;
 use crate::inspect::Inspection;
 
 pub const PREFIX: &str = "refs/chasm/removed/";
+const LEGACY_PREFIX: &str = "refs/gasm/removed/";
 /// How long a snapshot is kept: 30 days.
 pub const EXPIRY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const FORMAT: &str = "1";
@@ -180,6 +181,7 @@ pub fn list(tools: &Tools, root: &Path) -> Result<Vec<Snapshot>, String> {
             "for-each-ref",
             "--format=%(refname)%00%(objectname)%00%(tree)%00%(contents)%01",
             PREFIX,
+            LEGACY_PREFIX,
         ],
     )?;
     let text = String::from_utf8_lossy(&out);
@@ -191,26 +193,36 @@ pub fn list(tools: &Tools, root: &Path) -> Result<Vec<Snapshot>, String> {
             let oid = fields.next()?.to_owned();
             let work_tree = fields.next()?.to_owned();
             let contents = fields.next()?;
+            let namespace = if reference.starts_with(LEGACY_PREFIX) {
+                "Gasm-"
+            } else {
+                reference.strip_prefix(PREFIX)?;
+                "Chasm-"
+            };
             let trailer = |key: &str| {
                 contents
                     .lines()
-                    .find_map(|l| l.strip_prefix(key)?.strip_prefix(": "))
+                    .find_map(|l| {
+                        l.strip_prefix(namespace)?
+                            .strip_prefix(key)?
+                            .strip_prefix(": ")
+                    })
                     .map(str::to_owned)
             };
-            if trailer("Chasm-Snapshot")? != FORMAT {
+            if trailer("Snapshot")? != FORMAT {
                 return None;
             }
             Some(Snapshot {
                 reference,
                 oid,
-                handle: trailer("Chasm-Handle")?,
-                branch: trailer("Chasm-Branch"),
-                path: trailer("Chasm-Path")?.into(),
-                removed_ms: trailer("Chasm-Removed-Ms")?.parse().ok()?,
-                head: trailer("Chasm-Head"),
-                reason: trailer("Chasm-Reason"),
-                pr: trailer("Chasm-Pr"),
-                index_tree: trailer("Chasm-Index-Tree")?,
+                handle: trailer("Handle")?,
+                branch: trailer("Branch"),
+                path: trailer("Path")?.into(),
+                removed_ms: trailer("Removed-Ms")?.parse().ok()?,
+                head: trailer("Head"),
+                reason: trailer("Reason"),
+                pr: trailer("Pr"),
+                index_tree: trailer("Index-Tree")?,
                 work_tree,
             })
         })
@@ -241,7 +253,11 @@ pub fn expire(
 ) -> Result<Vec<String>, String> {
     let mut deleted = Vec::new();
     for snapshot in list(tools, root)? {
-        if now_ms - snapshot.removed_ms > EXPIRY_MS && !keep(&snapshot) {
+        // Only Chasm's own refs are subject to its retention policy.
+        if snapshot.reference.starts_with(PREFIX)
+            && now_ms - snapshot.removed_ms > EXPIRY_MS
+            && !keep(&snapshot)
+        {
             let gone = git::run(
                 tools,
                 root,
@@ -267,7 +283,7 @@ pub fn expire(
 /// The snapshot `reference` names, a full ref or the part after
 /// [`PREFIX`].
 pub fn find(tools: &Tools, root: &Path, reference: &str) -> Result<Snapshot, String> {
-    let full = if reference.starts_with(PREFIX) {
+    let full = if reference.starts_with(PREFIX) || reference.starts_with(LEGACY_PREFIX) {
         reference.to_owned()
     } else {
         format!("{PREFIX}{reference}")
@@ -291,6 +307,23 @@ pub fn restore_plan(
         .clone()
         .ok_or("the snapshot's worktree had no commit to restore onto")?;
     let root = &project.root;
+    // A Gasm snapshot's first parent is HEAD and its second holds the
+    // staged files. Check the trailers against those objects before use.
+    if snapshot.reference.starts_with(LEGACY_PREFIX) {
+        let oid = &snapshot.oid;
+        let objects = git::run(
+            tools,
+            root,
+            [
+                "rev-parse",
+                &format!("{oid}^1"),
+                &format!("{oid}^2^{{tree}}"),
+            ],
+        )?;
+        if objects != format!("{head}\n{}\n", snapshot.index_tree).as_bytes() {
+            return Err("the snapshot's recorded HEAD or index doesn't match its parents".into());
+        }
+    }
     let config = create::config(tools, project, root)?;
     let wanted = snapshot
         .branch

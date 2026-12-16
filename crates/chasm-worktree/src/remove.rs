@@ -250,7 +250,9 @@ impl RemovePlan {
     /// Whether `kept` may be the snapshot of a run of this plan that
     /// started at `since_ms`.
     pub fn took(&self, kept: &Snapshot, since_ms: i64) -> bool {
-        kept.path == self.path && kept.removed_ms >= since_ms
+        kept.reference.starts_with(snapshot::PREFIX)
+            && kept.path == self.path
+            && kept.removed_ms >= since_ms
     }
 
     /// Whether the worktree is as `kept` holds it, on the same branch.
