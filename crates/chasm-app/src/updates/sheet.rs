@@ -410,8 +410,9 @@ fn offer_body(
         notes_area(&releases, scroll),
     ];
     if let Some(why) = not_updatable {
-        let text = if cfg!(target_os = "linux") || matches!(why, NotUpdatable::UnknownLayout { .. })
-        {
+        let text = if cfg!(windows) {
+            "This copy can't update itself. Close Chasm and run the PowerShell installer again."
+        } else if cfg!(target_os = "linux") || matches!(why, NotUpdatable::UnknownLayout { .. }) {
             "Chasm updates itself only where its installer put it. To update this copy, run \
              the release archive's `install`."
         } else {

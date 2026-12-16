@@ -32,6 +32,11 @@ const CHANGELOG: &str = "# Changelog
 ";
 
 fn stable() -> Result<Target, NotUpdatable> {
+    #[cfg(windows)]
+    return Ok(Target::WindowsTree {
+        tree: r"C:\nonexistent\Chasm".into(),
+    });
+    #[cfg(not(windows))]
     Ok(Target::MacBundle {
         bundle: "/nonexistent/Chasm.app".into(),
     })
@@ -682,7 +687,7 @@ fn a_rebuilt_release_of_the_same_version_is_downloaded_again(cx: &mut TestAppCon
 /// An updater of 0.2.1 over an empty feed, its state in `dir`.
 fn updater(dir: &Path, key: Option<&str>) -> Updater {
     Updater {
-        feed: chasm_update::Feed::parse("file:///nonexistent-chasm-feed").unwrap(),
+        feed: chasm_update::Feed::parse(&format!("file://{}", dir.display())).unwrap(),
         trust: chasm_update::Trust {
             public_key: key.map(str::to_owned),
             codesign_requirement: String::new(),
@@ -691,6 +696,23 @@ fn updater(dir: &Path, key: Option<&str>) -> Updater {
         current: chasm_update::Build::parse("0.2.1", 1).unwrap(),
         platform: "test".into(),
     }
+}
+
+#[gpui::test]
+fn a_release_with_a_key_schedules_an_automatic_check(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let updates = install(
+        Setup {
+            release: true,
+            updater: Some(updater(dir.path(), Some("test key"))),
+            state: Some(StateDir::new(dir.path())),
+            checks_on: Arc::new(|| true),
+            ..setup("0.2.1", stable())
+        },
+        cx,
+    );
+    updates.update(cx, |u, cx| u.schedule(Some(FIRST_CHECK), cx));
+    assert!(updates.read_with(cx, |u, _| u.automatic() && u.timer.is_some()));
 }
 
 #[gpui::test]

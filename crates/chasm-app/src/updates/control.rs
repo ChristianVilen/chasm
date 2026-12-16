@@ -84,6 +84,11 @@ pub fn run(args: &[&str], cx: &mut App) -> Result<String> {
                         bin_dir: "/nonexistent/bin".into(),
                         data_home: "/nonexistent/share".into(),
                     }),
+                    #[cfg(windows)]
+                    "stable" => Ok(Target::WindowsTree {
+                        tree: r"C:\nonexistent\Chasm".into(),
+                    }),
+                    #[cfg(not(windows))]
                     "stable" => Ok(Target::MacBundle {
                         bundle: "/nonexistent/Chasm.app".into(),
                     }),
