@@ -281,6 +281,39 @@ pub fn set_effort(id: &str, thread: &str, effort: &str) -> Value {
     json!({"id": id, "method": "thread/settings/update", "params": {"threadId": thread, "effort": effort}})
 }
 
+const INITIAL_GOAL: &str = "goal:";
+
+/// A goal dispatched from the queue owns the turn Codex starts for it.
+pub fn initial_goal(
+    action: ActionId,
+    thread: &str,
+    objective: &str,
+    replacing: bool,
+    mode: AgentMode,
+) -> Vec<u8> {
+    let id = format!("{INITIAL_GOAL}{action}");
+    let mut out = Vec::new();
+    // Non-bypass threads open read-only. A goal starts without turn/start,
+    // so apply the selected workspace permissions on the thread first.
+    if matches!(mode, AgentMode::AcceptEdits | AgentMode::Auto) {
+        let turn = crate::launch::turn(mode);
+        out.extend(line(&json!({
+            "id": format!("{id}-mode"), "method": "thread/settings/update",
+            "params": {"threadId": thread, "approvalPolicy": turn.policy,
+                       "sandboxPolicy": {"type": turn.sandbox}, "approvalsReviewer": turn.reviewer}
+        })));
+    }
+    let change = GoalChange::Set {
+        objective: objective.into(),
+    };
+    out.extend(goal(&id, thread, &change, replacing).iter().flat_map(line));
+    out
+}
+
+pub(crate) fn initial_goal_action(msg: &Value) -> Option<ActionId> {
+    msg["id"].as_str()?.strip_prefix(INITIAL_GOAL)?.parse().ok()
+}
+
 /// Makes `change` to `thread`'s goal, as the user's own instruction. A new
 /// objective `replacing` a goal clears that one first, as Codex's own
 /// `/goal` does, so the new one starts with nothing spent: requests on one

@@ -1349,6 +1349,88 @@ fn codex_clear_goes_on_in_a_new_thread() {
     )));
 }
 
+#[test]
+fn a_goal_starts_or_resumes_codex_without_a_user_message() {
+    for resume in [false, true] {
+        let mut runs = scripts("resume");
+        runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
+        let open = &runs[usize::from(resume)];
+        let mut script = open
+            .lines()
+            .take_while(|line| !line.contains("turn/start"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        script.push('\n');
+        let goal = scripts("goal")
+            .remove(0)
+            .replace("01a24df5-b011-7451-8a20-37a47ca63405", THREAD);
+        if !resume {
+            script.push_str(r#"{"dir":"in","msg":{"method":"thread/settings/update","id":"mode"},"match":{"params":{"sandboxPolicy":{"type":"workspaceWrite"},"approvalsReviewer":"auto_review"}}}
+{"dir":"out","msg":{"id":"mode","result":{}}}
+"#);
+        }
+        for line in goal
+            .lines()
+            .skip_while(|line| !line.contains("thread/goal/set"))
+        {
+            script.push_str(line);
+            script.push('\n');
+        }
+        runs.truncate(usize::from(resume));
+        runs.push(script);
+        let live = Live::codex(&runs);
+        let mut app = App::new(&live);
+        let session = new_session(&live, &mut app, true);
+        let id = session.to_string();
+        if !resume {
+            done(app.act(Action::SetMode {
+                session,
+                mode: chasm_model::AgentMode::Auto,
+            }));
+        }
+        if resume {
+            let file = rollout(&live);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "{}\n").unwrap();
+            send(&mut app, session, "Reply with one word: pong.");
+            wait_until("Codex to exit", || {
+                matches!(live.live_state(&id).run, RunState::Ended { .. })
+            });
+        }
+        done(app.act(Action::SetGoal {
+            session,
+            change: chasm_model::GoalChange::Set {
+                objective: "Make the tests pass".into(),
+            },
+        }));
+        let run = if resume { 2 } else { 1 };
+        wait_turn(&live, &id, RunSeq(run), 1);
+        wait_until("Codex to complete its goal", || {
+            live.live_state(&id)
+                .goal
+                .is_some_and(|g| g.status == chasm_model::GoalStatus::Complete)
+        });
+        let writes = written(&live, &id, &run.to_string());
+        if resume {
+            assert_eq!(&methods(&writes)[5..], ["thread/resume", "thread/goal/set"]);
+        } else {
+            assert_eq!(
+                &methods(&writes)[5..],
+                ["thread/start", "thread/settings/update", "thread/goal/set"]
+            );
+        }
+        assert_eq!(writes[5]["params"]["approvalPolicy"], "on-request");
+        assert_eq!(live.live_state(&id).last_turn.unwrap().n, 1);
+        assert_eq!(
+            texts(&live.timeline(&id))
+                .iter()
+                .filter(|(who, _)| who == "user")
+                .count(),
+            usize::from(resume)
+        );
+    }
+}
+
 /// The user's goal goes to Codex as theirs: a goal set on the idle thread
 /// has Codex start turns of its own until it is complete, a new objective
 /// replaces it, stopping its turn pauses it, and clearing it leaves none.
@@ -1365,17 +1447,11 @@ fn a_goal_goes_to_codex_and_each_change_of_it_shows() {
     let set = |objective: &str| GoalChange::Set {
         objective: objective.into(),
     };
-    // Nothing to pause, and no run to take a goal yet.
+    // Nothing to pause.
     assert_eq!(
         set_goal(&mut app, GoalChange::Pause {}),
         ActResult::Rejected {
             reason: Rejection::NotFound {}
-        }
-    );
-    assert_eq!(
-        set_goal(&mut app, set("Make the tests pass")),
-        ActResult::Rejected {
-            reason: Rejection::RunUnavailable {}
         }
     );
     send(&mut app, session, "Reply with one word: pong.");

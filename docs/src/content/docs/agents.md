@@ -21,6 +21,7 @@ Capability notes:
 - **Permission modes**: On `claude`, switching modes takes effect during a running turn. On `codex` and `agy`, a mode change applies starting with the next turn; on `agy`, toggling between asking for approvals and `bypassPermissions` restarts the agent process. On `codex`, `default` runs each turn in a read-only sandbox and asks before anything beyond it, `acceptEdits` lets it write the workspace and asks before anything beyond it, and `auto` lets it write the workspace and has Codex's own reviewer decide on anything beyond it.
 - **Reasoning effort**: `claude` offers `low`, `medium`, `high`, `xhigh` and `max`; `agy` offers `low`, `medium`, `high` and `xhigh`; `pi` offers `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` (clamping to the nearest level the model supports); `codex` reports each model's own effort levels.
 - **Context commands**: On `claude` and `codex`, sending `/clear` or `/new` alone (or `/reset` on `claude`) clears the conversation context, and `/compact` compacts it.
+- **Codex goals** — Type `/goal <objective>` and press Enter or click **Set goal**. This can be your first action in a new chat. Chasm starts Codex or resumes the stopped session, and Codex works toward the goal across turns. While Codex is running, use `/goal pause`, `/goal resume` or `/goal clear` to manage it.
 - **Interrupts**: `claude` and `codex` scope interrupts to the active turn; `agy` and `pi` interrupt whichever turn is running when the signal arrives.
 
 ### Default modes and harness

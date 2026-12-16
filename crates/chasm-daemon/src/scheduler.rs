@@ -248,6 +248,7 @@ fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
 }
 
 struct Queued {
+    goal: bool,
     seq: i64,
     action: ActionId,
     text: String,
@@ -257,7 +258,7 @@ struct Queued {
 
 fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
     let mut stmt = db.prepare_cached(
-        "SELECT seq, action_id, text, mode, attachments FROM prompts \
+        "SELECT seq, action_id, text, mode, attachments, goal FROM prompts \
          WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
     )?;
     let rows = stmt.query_map([session], |r| {
@@ -267,18 +268,20 @@ fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
+            r.get::<_, bool>(5)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (seq, action, text, mode, attachments) = row?;
+        let (seq, action, text, mode, attachments, goal) = row?;
         if let Ok(action) = action.parse() {
             out.push(Queued {
+                goal,
                 seq,
                 action,
                 text,
                 attachments,
-                steer: mode == "steer",
+                steer: !goal && mode == "steer",
             });
         }
     }
@@ -518,6 +521,7 @@ fn dispatch(shared: &Shared, session: &str, run: &str, turn: &Turn) -> Result<Co
 /// How the next prompt goes into a run, decided from its live state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Turn {
+    has_goal: bool,
     /// The Claude mode write confirmed before preparing this prompt.
     mode_request: Option<String>,
     /// A turn runs: only a steer prompt goes, into it.
@@ -585,6 +589,7 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
         return Ok(None);
     }
     Ok(Some(Turn {
+        has_goal: live.goal.is_some(),
         mode_request,
         steer_only,
         wait_turn,
@@ -1638,6 +1643,31 @@ fn prepare(
         }
     }
     let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
+    // Codex starts the turn itself. Leave conversation and command notes
+    // for the next text prompt.
+    if prompt.goal {
+        let Some(thread) = turn.ready.as_deref() else {
+            return Ok(None);
+        };
+        let objective = prompt
+            .text
+            .strip_prefix("/goal ")
+            .ok_or("invalid queued goal")?;
+        if harness != chasm_model::Harness::Codex {
+            return Err("queued goal requires Codex".into());
+        }
+        let payload =
+            chasm_codex::wire::initial_goal(prompt.action, thread, objective, turn.has_goal, mode);
+        return Ok(Some(Prepared {
+            prompt,
+            intent,
+            payload,
+            mode,
+            catch_up: None,
+            owed: None,
+            notes: vec![],
+        }));
+    }
     let attachments = crate::attach::from_json(&prompt.attachments);
     let mut content = crate::attach::content(&shared.paths, &prompt.text, &attachments);
     // Commands the user stopped go ahead of the prompt, steer or not.
@@ -1864,7 +1894,7 @@ fn commit(
     }
     // Owed as it was, or the rewind was undone or another prompt carried
     // it.
-    if !turn.steer_only {
+    if !turn.steer_only && !prompt.goal {
         let now = crate::carry::owed(&tx, session).map_err(|e| e.to_string())?;
         if now.map(|o| o.action) != owed {
             return Ok(Committed::Again);
@@ -1879,7 +1909,7 @@ fn commit(
     }
     // The notes owed as they were, so none is told twice nor missed.
     let owed_notes = crate::stop_job::owed(&tx, session).map_err(|e| e.to_string())?;
-    if owed_notes.iter().map(|n| n.id).ne(notes.iter().copied()) {
+    if !prompt.goal && owed_notes.iter().map(|n| n.id).ne(notes.iter().copied()) {
         return Ok(Committed::Again);
     }
     if !notes.is_empty() {

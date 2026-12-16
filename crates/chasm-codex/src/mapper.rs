@@ -400,7 +400,23 @@ impl CodexMapper {
                     _ => Call::Other,
                 }
             }
-            "thread/goal/set" | "thread/goal/clear" => Call::Goal,
+            "thread/goal/set" => match wire::initial_goal_action(msg) {
+                None => Call::Goal,
+                Some(action) => {
+                    // Track the queued action without adding a user message.
+                    // A refusal ends its turn and releases the next prompt.
+                    self.settle_reply(None, out);
+                    let cause = TurnCause::Prompt {
+                        action: Some(action),
+                        message: None,
+                    };
+                    Call::Turn {
+                        turn: self.start_turn(cause, out),
+                        mode: None,
+                    }
+                }
+            },
+            "thread/goal/clear" => Call::Goal,
             "thread/backgroundTerminals/list" => self.listing_terminals(&msg["id"]),
             "thread/backgroundTerminals/terminate" => self.stopping_terminal(msg),
             _ => Call::Other,

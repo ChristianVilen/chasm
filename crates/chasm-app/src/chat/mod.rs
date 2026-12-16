@@ -1812,11 +1812,13 @@ impl ChatView {
             .cloned()
             .collect();
         let mut status = model::status(&live.state, sent.first().map(|p| p.sent_ms));
-        // A context command shows as the notice it gives, not as a prompt,
-        // and its turn as that notice alone.
+        // Context commands and queued goals have notices of their own.
         let harness = self.harness();
         let sent: Vec<Pending> = (sent.into_iter())
-            .filter(|p| harness.context_command(&p.text).is_none())
+            .filter(|p| {
+                harness.context_command(&p.text).is_none()
+                    && !(harness.caps().goals && goal::send_label(&p.text).is_some())
+            })
             .collect();
         let quiet = (live.state.last_turn)
             .zip(self.view(self.hub.read(cx), &ScopeId::Main {}))
@@ -4579,6 +4581,65 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(text(&chat, cx), "");
         assert_eq!(sent(cx), 0, "a native command has no pending prompt");
+    }
+
+    #[gpui::test]
+    fn a_first_goal_is_sent_once_and_a_refusal_restores_the_draft(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        chat.update(cx, |chat, _| {
+            chat.facts = Some(facts(chasm_model::Harness::Codex, String::new()))
+        });
+        cx.simulate_input("/goal Verify the build");
+        assert!(cx.debug_bounds("Set goal").is_some());
+        cx.simulate_keystrokes("enter enter");
+        assert_eq!(text(&chat, cx), "");
+        assert_eq!(sent(cx), 0);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let goals: Vec<_> = hub
+                .acted()
+                .iter()
+                .filter_map(|(id, action)| match action {
+                    chasm_protocol::Action::SetGoal {
+                        change: chasm_model::GoalChange::Set { objective },
+                        ..
+                    } if objective == "Verify the build" => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(goals.len(), 1);
+            hub.apply_events(
+                vec![chasm_client::Event::Ack {
+                    action_id: goals[0],
+                    result: chasm_protocol::ActResult::Rejected {
+                        reason: chasm_protocol::Rejection::RunUnavailable {},
+                    },
+                }],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&chat, cx), "/goal Verify the build");
+    }
+
+    #[gpui::test]
+    fn a_queued_goal_has_no_prompt_bubble(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        chat.update(cx, |chat, _| {
+            chat.facts = Some(facts(chasm_model::Harness::Codex, String::new()))
+        });
+        let mut snapshot = live(1, "");
+        snapshot.queued.push(chasm_protocol::QueuedPrompt {
+            action: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            text: "/goal Verify the build".into(),
+            attachments: vec![],
+            mode: chasm_protocol::SendMode::Queue,
+            queued_ms: 0,
+        });
+        serve_live(cx, vec![(1, snapshot)], 1);
+        find::tests::frames(cx);
+        assert_eq!(sent(cx), 1);
+        assert!(cx.debug_bounds("prompt-bubble").is_none());
     }
 
     #[gpui::test]

@@ -127,12 +127,30 @@ pub(super) fn decide(
         }
         Action::SetGoal { session, change } => {
             let session = session.to_string();
+            let harness = crate::harness::session_harness(tx, &session)?;
+            if !harness.caps().goals {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
             // Only a goal there is can be paused, resumed or cleared.
             if !matches!(change, GoalChange::Set { .. }) && live.goal.is_none() {
                 return Ok(rejected(Rejection::NotFound {}));
             }
             let RunState::Running { run } = live.run else {
-                return Ok(rejected(Rejection::RunUnavailable {}));
+                let GoalChange::Set { objective } = change else {
+                    return Ok(rejected(Rejection::RunUnavailable {}));
+                };
+                if let Some(reason) = fenced(tx, &session)? {
+                    return Ok(rejected(reason));
+                }
+                if unsupported(live) {
+                    return Ok(rejected(Rejection::UnsupportedRequest {}));
+                }
+                if let Err(reason) = startable_now(tx, env.config, &session)? {
+                    return Ok(rejected(reason));
+                }
+                queue_goal(tx, now, action_id, &session, &format!("/goal {objective}"))?;
+                fx.poke = true;
+                return Ok(done());
             };
             let run_id = match writable(tx, st, &session, run)? {
                 Writable::Yes(run) => run,
@@ -140,17 +158,12 @@ pub(super) fn decide(
                     return Ok(rejected(Rejection::RunUnavailable {}));
                 }
             };
-            let harness = crate::harness::session_harness(tx, &session)?;
             let driver = crate::harness::driver(harness);
             let intent = format!("goal:{session}:{run_id}:{action_id}");
             let replacing = live.goal.is_some();
             let Some(payload) = driver.goal(&intent, change, replacing, live.ready_session(run))
             else {
-                return Ok(rejected(if harness.caps().goals {
-                    Rejection::RunUnavailable {}
-                } else {
-                    Rejection::Unsupported {}
-                }));
+                return Ok(rejected(Rejection::RunUnavailable {}));
             };
             write(tx, &intent, &session, &run_id, &payload, action_id, fx)?
         }

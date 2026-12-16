@@ -270,10 +270,10 @@ pub enum Action {
         run: RunSeq,
         task: TaskId,
     },
-    /// Changes the goal of the session's running agent, for a harness
+    /// Changes the goal of the session's agent, for a harness
     /// that takes goals ([`HarnessCaps::goals`](chasm_model::HarnessCaps)).
-    /// Rejected as `RunUnavailable` while no run of the session can be
-    /// written to, and `Unsupported` for another harness.
+    /// Setting an objective starts or resumes an idle session. Other
+    /// changes require a writable run.
     SetGoal {
         session: SessionId,
         change: GoalChange,

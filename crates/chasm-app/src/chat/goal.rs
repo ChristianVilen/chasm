@@ -44,15 +44,21 @@ pub(super) fn is_command(typed: &str, harness: Harness) -> bool {
     typed == TOKEN && harness.caps().goals
 }
 
-/// Whether `draft` asks to change a goal, which needs a live run.
+/// Only an objective can start the agent.
 pub(super) fn needs_run(draft: &str, harness: Harness) -> bool {
-    harness.caps().goals && matches!(typed(draft), Some(Some(_)))
+    harness.caps().goals
+        && matches!(
+            typed(draft),
+            Some(Some(
+                GoalChange::Pause {} | GoalChange::Resume {} | GoalChange::Clear {}
+            ))
+        )
 }
 
 /// What the composer says while a goal command waits for a run.
 pub(super) fn idle_hint(harness: Harness) -> String {
     format!(
-        "{} isn't running: send it a message first, then set the goal",
+        "{} isn't running. Set a goal with /goal <objective>",
         crate::harness::short_name(harness)
     )
 }
@@ -208,7 +214,10 @@ impl ChatView {
             }
             Some(change) => refusal(change, goal.as_ref())
                 .map(str::to_owned)
-                .or_else(|| (!self.run_alive(cx)).then(|| idle_hint(self.harness()))),
+                .or_else(|| {
+                    (!self.run_alive(cx) && needs_run(&text, self.harness()))
+                        .then(|| idle_hint(self.harness()))
+                }),
         };
         let (Some(change), None) = (change, &refused) else {
             if let Some(message) = refused {
@@ -392,8 +401,11 @@ mod tests {
     }
 
     #[test]
-    fn a_goal_needs_a_run_only_to_change() {
-        assert!(needs_run("/goal ship it", Harness::Codex));
+    fn only_a_new_objective_can_start_a_run() {
+        assert!(!needs_run("/goal ship it", Harness::Codex));
+        assert_eq!(send_label("/goal ship it"), Some("Set goal"));
+        assert!(needs_run("/goal resume", Harness::Codex));
+        assert!(needs_run("/goal clear", Harness::Codex));
         assert!(needs_run("/goal pause", Harness::Codex));
         assert!(!needs_run("/goal", Harness::Codex));
         assert!(!needs_run("/goal ship it", Harness::Claude));
