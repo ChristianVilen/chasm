@@ -5,6 +5,7 @@
 use super::*;
 use crate::chat::ui;
 use crate::dev_control::maybe_target;
+use crate::style::Pressable;
 use chasm_ui::fade::Hover;
 use gpui::{FontWeight, ScrollHandle, img};
 
@@ -612,7 +613,7 @@ impl Browser {
                 .justify_center()
                 .rounded(style::radius::R5)
                 .cursor_pointer()
-                .hover(|s| s.bg(style::hover()))
+                .tinted()
                 .child(icon(glyph, style::icon::I12).text_color(style::muted()))
         };
         let actions = (!editing && !sending).then(|| {

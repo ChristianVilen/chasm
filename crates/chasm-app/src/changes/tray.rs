@@ -1,6 +1,7 @@
 //! The tray under the diff: the comments waiting to be sent, who gets
 //! them and the send button.
 
+use crate::style::Pressable;
 use gpui::{Div, Stateful};
 
 use super::*;
@@ -215,7 +216,7 @@ impl ChangesView {
             .text_color(style::text2())
             .whitespace_nowrap()
             .cursor_pointer()
-            .hover(|d| d.bg(style::hover()).text_color(style::text()))
+            .tinted_to(style::text())
             .tooltip_beside(move |_, cx| {
                 crate::tooltip::text(
                     if open {

@@ -21,8 +21,8 @@ use crate::harness;
 use crate::history_hit;
 use crate::icons::Icon;
 use crate::sidebar::{self, SidebarModel};
-use crate::style;
 use crate::style::Typed as _;
+use crate::style::{self, Pressable as _};
 use crate::sync::{Fetched, SyncHub};
 
 /// Hits asked for per search.
@@ -339,7 +339,7 @@ impl SearchPalette {
             .rounded(style::radius::R7)
             .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
-            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
             // The hit as drawn, whatever answer has come since.
             .on_mouse_down(MouseButton::Left, {
                 let hit = Box::new(hit.clone());

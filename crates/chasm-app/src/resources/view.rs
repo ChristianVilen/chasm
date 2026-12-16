@@ -1,6 +1,7 @@
 //! How the jobs draw: the runaway chip, a worktree’s hover card, the
 //! status bar's resources tooltip and the popover.
 
+use crate::style::Pressable;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -58,7 +59,7 @@ pub fn chip(id: impl Into<SharedString>, chip: &Chip, bare: bool) -> Stateful<Di
         .ty(style::ty::CAPTION.mono())
         .text_color(color)
         .bg(style::alpha(color, 0.15))
-        .hover(move |s| s.bg(style::alpha(color, 0.26)))
+        .tinted_with(style::alpha(color, 0.26), style::alpha(color, 0.36))
         .cursor_pointer()
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .child(icon(glyph, style::icon::I11).text_color(color))
@@ -533,6 +534,11 @@ fn stop_button(id: String, tip: SharedString) -> Stateful<Div> {
                 .border_color(style::alpha(style::fail(), 0.45))
                 .bg(style::alpha(style::fail(), 0.12))
         })
+        .active(|s| {
+            s.text_color(style::fail())
+                .border_color(style::alpha(style::fail(), 0.45))
+                .bg(style::alpha(style::fail(), 0.22))
+        })
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .child("Stop")
 }
@@ -713,7 +719,7 @@ pub fn memory_summary(
             .mx(style::r(-6.))
             .px(style::r(6.))
             .rounded(style::radius::R4)
-            .hover(|d| d.bg(style::hover()))
+            .tinted()
             .cursor_pointer()
             .on_click(on_toggle)
             .into_any_element(),
@@ -1321,7 +1327,7 @@ pub fn processes_head(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 's
                 .rounded(style::radius::R4)
                 .text_color(style::muted())
                 .cursor_pointer()
-                .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                .tinted_to(style::text())
                 .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
                 .on_click(on_close)
                 .child(icon(Icon::X, style::icon::I11).text_color(style::muted())),

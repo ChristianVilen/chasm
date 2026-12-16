@@ -16,6 +16,7 @@
 pub mod delete;
 mod filter;
 
+use crate::style::Pressable;
 use chasm_ui::tip::Beside as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -1122,7 +1123,7 @@ impl HistoryBrowser {
             .rounded(style::radius::R7)
             .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
-            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener({
@@ -1281,7 +1282,7 @@ impl HistoryBrowser {
                     .ty(style::ty::LABEL)
                     .text_color(if on { style::text() } else { style::muted() })
                     .cursor_pointer()
-                    .hover(|s| s.bg(style::hover()))
+                    .tinted()
                     .on_menu_click(
                         (owner, which),
                         cx.listener(move |this, _, window, cx| {
@@ -1539,7 +1540,10 @@ impl HistoryBrowser {
                         .bg(style::alpha(style::accent(), 0.16))
                         .text_color(style::strong())
                         .cursor_pointer()
-                        .hover(|s| s.bg(style::alpha(style::accent(), 0.26))),
+                        .tinted_with(
+                            style::alpha(style::accent(), 0.26),
+                            style::alpha(style::accent(), 0.36),
+                        ),
                     (true, false) => d
                         .border_color(style::edge())
                         .text_color(style::text())
@@ -2025,7 +2029,7 @@ impl Render for HistoryBrowser {
                                     div()
                                         .id("history-more-retry")
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(style::hover()))
+                                        .tinted()
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.keep_keys(window, cx);
                                             this.ask_more(cx);

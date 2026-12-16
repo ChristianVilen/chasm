@@ -11,6 +11,7 @@
 //!
 //! A changed image's diff shows it before and after, side by side.
 
+use crate::style::Pressable;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -403,7 +404,7 @@ fn action(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
         .ty(style::ty::LABEL)
         .text_color(style::text())
         .cursor_pointer()
-        .hover(|d| d.bg(style::hover()))
+        .tinted()
         .child(label)
 }
 

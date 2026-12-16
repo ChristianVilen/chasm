@@ -1,5 +1,6 @@
 //! How each kind of row draws, after the HTML prototype's chat column.
 
+use crate::style::Pressable;
 use chasm_model::{
     InterruptReason, Item, ItemBody, ItemStatus, Notice, PermissionRule, Request, ResetCause,
     Resolution, RunOutcome, ScopeId, TodoStatus, ToolKind, ToolOutcome, ToolResult,
@@ -65,7 +66,7 @@ fn cut_note(
             .rounded(style::radius::R5)
             .text_color(style::muted())
             .cursor_pointer()
-            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+            .tinted_to(style::text())
             .on_click(move |_, _, cx| {
                 let id = id.clone();
                 me.update(cx, |this, cx| {
@@ -3727,7 +3728,7 @@ impl ChatView {
                     .rounded(style::radius::R5)
                     .text_color(style::muted())
                     .cursor_pointer()
-                    .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                    .tinted_to(style::text())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.load_output(id.clone(), pos.clone(), cx)
                     }))
@@ -3941,7 +3942,7 @@ impl ChatView {
             .ty(style::ty::CAPTION)
             .text_color(color)
             .cursor_pointer()
-            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+            .tinted_to(style::text())
             .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 // Not a click on the header, which opens or closes it.
@@ -3982,7 +3983,7 @@ impl ChatView {
             .rounded(style::radius::R5)
             .bg(style::panel())
             .cursor_pointer()
-            .hover(|s| s.bg(style::hover()))
+            .tinted()
             // The pointer rests on it under the view it opened, where a
             // tooltip waiting to show would show over that.
             .when(!self.overlaid(), |b| {
@@ -4296,7 +4297,7 @@ fn action_frame(id: &'static str, glyph: AnyElement) -> Stateful<Div> {
         .size(style::r(REPLY_ACTIONS_H))
         .rounded(style::radius::R5)
         .cursor_pointer()
-        .hover(|s| s.bg(style::hover()))
+        .tinted()
         .child(glyph)
 }
 

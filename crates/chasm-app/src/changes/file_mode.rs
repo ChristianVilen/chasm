@@ -16,6 +16,7 @@
 //! where lines were removed, and has a switch to its diff on the branch:
 //! the panel's own, with its comments, alone under the same bar.
 
+use crate::style::Pressable;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -977,9 +978,7 @@ impl ChangesView {
                 .justify_center()
                 .rounded(style::radius::R6)
                 .when(on && enabled, |d| d.bg(style::alpha(style::accent(), 0.14)))
-                .when(enabled, |d| {
-                    d.cursor_pointer().hover(|d| d.bg(style::hover()))
-                })
+                .when(enabled, |d| d.cursor_pointer().tinted())
                 .child(icon(glyph, style::icon::I13).text_color(color))
         };
         let step = |id: &'static str, forward: bool, this: &Self| {
@@ -1242,7 +1241,7 @@ impl ChangesView {
             .ty(style::ty::LABEL)
             .text_color(style::text2())
             .cursor_pointer()
-            .hover(|d| d.bg(style::hover()).text_color(style::text()))
+            .tinted_to(style::text())
             .tooltip_beside(|_, cx| {
                 crate::tooltip::command("Open in the editor at this line", Cmd::OpenInEditor, cx)
             })

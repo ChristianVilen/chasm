@@ -45,6 +45,7 @@ mod tree_split;
 pub use self::prefs::ChangesPrefs;
 pub use self::tree_split::TreeShare;
 
+use crate::style::Pressable;
 use chasm_ui::tip::Beside as _;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -1999,9 +2000,7 @@ fn control(
         .rounded(style::radius::R6)
         .text_color(color)
         .when(on && enabled, |d| d.bg(style::alpha(style::accent(), 0.14)))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|d| d.bg(style::hover()))
-        })
+        .when(enabled, |d| d.cursor_pointer().tinted())
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .child(crate::icons::icon(glyph, style::icon::I14).text_color(color))
 }

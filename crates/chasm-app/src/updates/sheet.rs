@@ -880,7 +880,9 @@ fn button(
         })
         .map(|b| {
             if enabled {
-                b.cursor_pointer().hover(|s| s.opacity(0.88))
+                b.cursor_pointer()
+                    .hover(|s| s.opacity(0.88))
+                    .active(|s| s.opacity(0.76))
             } else {
                 b.opacity(0.45)
             }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::chat::ui;
 use crate::dev_control::maybe_target;
+use crate::style::Pressable;
 use gpui::{FontWeight, MouseMoveEvent, MouseUpEvent, img};
 
 /// The note's card at its widest, in design pixels.
@@ -55,7 +56,7 @@ fn icon_button(id: &'static str, glyph: Icon) -> gpui::Stateful<Div> {
         .justify_center()
         .rounded(style::radius::R5)
         .cursor_pointer()
-        .hover(|s| s.bg(style::hover()))
+        .tinted()
         .child(
             icon(glyph, style::icon::I14)
                 .text_color(style::muted())
@@ -81,7 +82,7 @@ fn text_button(id: &'static str, label: &'static str, key: &'static str) -> gpui
         .ty(style::ty::LABEL)
         .text_color(style::text2())
         .cursor_pointer()
-        .hover(|s| s.bg(style::hover()).text_color(style::strong()))
+        .tinted_to(style::strong())
         .child(label)
         .child(ui::kbd(key, ui::Cap::Outline))
         .children(maybe_target(|| id))
@@ -321,6 +322,10 @@ impl Browser {
                         s.bg(style::alpha(style::accent(), 0.18))
                             .border_color(style::accent())
                     })
+                    .active(|s| {
+                        s.bg(style::alpha(style::accent(), 0.28))
+                            .border_color(style::accent())
+                    })
                     .on_click(cx.listener(|b, _: &ClickEvent, window, cx| b.annotate(window, cx))),
                 false => button.opacity(0.45),
             })
@@ -433,7 +438,7 @@ impl Browser {
                         .flex_none()
                         .rounded(style::radius::R4)
                         .cursor_pointer()
-                        .hover(|s| s.bg(style::hover()))
+                        .tinted()
                         .on_click(cx.listener(|b, _: &ClickEvent, w, cx| b.open_address(w, cx)))
                         .child(ui::kbd("↵", ui::Cap::Outline))
                         .children(maybe_target(|| "browser-go")),
@@ -471,7 +476,7 @@ impl Browser {
                         row.border_t_1().border_color(style::border())
                     })
                     .cursor_pointer()
-                    .hover(|s| s.bg(style::hover()))
+                    .tinted()
                     .child(
                         div()
                             .flex_none()

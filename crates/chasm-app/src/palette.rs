@@ -32,8 +32,8 @@ use crate::chooser::{self, Complete, Confirm, Dismiss, Next, Previous};
 use crate::icons::Icon;
 use crate::keymap::{Bound, Call, Keymap, Lost, display_key, prefix_label};
 use crate::prefix::Cmd;
-use crate::style;
 use crate::style::Typed as _;
+use crate::style::{self, Pressable as _};
 
 /// How many commands the palette remembers.
 pub const RECENT: usize = 5;
@@ -1431,7 +1431,7 @@ impl Palette {
             .rounded(style::radius::R7)
             .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
-            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
             .when(self.refused == Some(at), |d| {
                 d.border_1().border_color(style::wait())
             })
@@ -1470,7 +1470,7 @@ impl Palette {
             .rounded(style::radius::R7)
             .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
-            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -1530,7 +1530,7 @@ impl Palette {
             .rounded(style::radius::R7)
             .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
-            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {

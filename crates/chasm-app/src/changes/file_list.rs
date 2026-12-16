@@ -1,6 +1,7 @@
 //! The file list beside the diff: the tree of changed files and a row of it.
 
 use super::*;
+use crate::style::Pressable;
 
 impl ChangesView {
     pub(super) fn file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -118,7 +119,7 @@ impl ChangesView {
                     .on_mouse_down(MouseButton::Right, self.file_menu_listener(index, cx))
                     .cursor_pointer()
                     .when(on, |d| d.bg(style::sel()))
-                    .when(!on, |d| d.hover(|d| d.bg(style::hover())))
+                    .when(!on, |d| d.tinted_with(style::hover(), style::sel()))
                     .child(
                         div()
                             .w(style::r(10.))

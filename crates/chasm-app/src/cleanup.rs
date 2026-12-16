@@ -3,6 +3,7 @@
 //! before it can be removed, and the removals paced one per project and
 //! two at a time.
 
+use crate::style::Pressable;
 use std::collections::{HashMap, HashSet};
 
 use chasm_client::View;
@@ -816,7 +817,7 @@ impl Cleanup {
                             style::text2()
                         })
                         .cursor_pointer()
-                        .hover(|s| s.bg(style::hover()))
+                        .tinted()
                         .child(SharedString::from(name))
                         .child(
                             div()

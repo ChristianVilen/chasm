@@ -45,7 +45,7 @@ use crate::icons::{Icon, status_icon};
 use crate::root_sheet::{RootSheet, RootSheetEvent};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
-use crate::style::Typed as _;
+use crate::style::{Pressable as _, Typed as _};
 use crate::sync::{Fetched, SyncHub};
 use crate::workspace;
 
@@ -2560,7 +2560,7 @@ impl Render for Chooser {
                                     .gap(style::r(7.))
                                     .rounded(style::radius::R6)
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(style::hover()))
+                                    .tinted()
                                     .ty(style::ty::CAPTION)
                                     .text_color(style::faint())
                                     .child(

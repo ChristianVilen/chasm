@@ -1,10 +1,37 @@
 //! The shell's styles: `chasm-ui`'s design tokens, and the chat's markdown
 //! style built from them.
 
+use gpui::Styled as _;
+
 pub use chasm_ui::tokens::color::*;
 pub use chasm_ui::tokens::font::{code_mono, mono};
 pub use chasm_ui::tokens::ty::{self, Typed};
 pub use chasm_ui::tokens::{border, column, design_px, height, icon, motion, r, radius, space};
+
+/// A button's hover and pressed tints, applied together so a control
+/// can't answer one without the other. Pressing moves the tint one step
+/// past hover, with no motion.
+pub trait Pressable: gpui::StatefulInteractiveElement + Sized {
+    /// The `hover()` background while hovered, `press()` while held.
+    fn tinted(self) -> Self {
+        self.tinted_with(hover(), press())
+    }
+
+    /// [`tinted`](Self::tinted), with the text taking `color` on both.
+    fn tinted_to(self, color: gpui::Rgba) -> Self {
+        self.hover(move |s| s.bg(hover()).text_color(color))
+            .active(move |s| s.bg(press()).text_color(color))
+    }
+
+    /// Explicit backgrounds for a control whose tint isn't the neutral
+    /// one, such as an accent or danger wash.
+    fn tinted_with(self, hovered: gpui::Rgba, pressed: gpui::Rgba) -> Self {
+        self.hover(move |s| s.bg(hovered))
+            .active(move |s| s.bg(pressed))
+    }
+}
+
+impl<T: gpui::StatefulInteractiveElement + Sized> Pressable for T {}
 
 /// Markdown in the chat: the body role's prose on the active colour
 /// scheme, scaled by the text `zoom`. Without `syntax`, code stays

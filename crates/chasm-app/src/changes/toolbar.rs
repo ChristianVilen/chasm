@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::prefix::Cmd;
+use crate::style::Pressable;
 
 impl ChangesView {
     pub(super) fn header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -86,7 +87,7 @@ impl ChangesView {
                 .justify_center()
                 .rounded(style::radius::R6)
                 .cursor_pointer()
-                .hover(|d| d.bg(style::hover()))
+                .tinted()
                 .tooltip_beside(move |window, cx| {
                     let key = cmd
                         .and_then(|cmd| crate::keymap::shortcut(cmd, cx))
@@ -273,7 +274,7 @@ impl ChangesView {
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
-            .hover(|d| d.bg(style::hover()).text_color(style::text()))
+            .tinted_to(style::text())
             .tooltip_beside(move |_, cx| {
                 crate::tooltip::text(
                     if open {
