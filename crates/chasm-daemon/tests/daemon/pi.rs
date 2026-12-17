@@ -12,7 +12,9 @@ use chasm_model::{
     ActionId, Handshake, Harness, Item, ItemBody, Request, RunSeq, RunState, SessionId,
     TurnOutcome, TurnState,
 };
-use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, Rejection, SendMode, Topic};
+use chasm_protocol::{
+    ActResult, Action, Created, FetchBody, FetchReq, QuestionAnswer, Rejection, SendMode, Topic,
+};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use serde_json::Value;
 use support::app::App;
@@ -51,12 +53,16 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
 }
 
 fn send(app: &mut App, session: SessionId, text: &str) -> ActionId {
+    send_as(app, session, text, SendMode::Queue)
+}
+
+fn send_as(app: &mut App, session: SessionId, text: &str, mode: SendMode) -> ActionId {
     let id = chasm_client::new_action_id();
     let action = Action::Send {
         attachments: Vec::new(),
         session,
         text: text.into(),
-        mode: SendMode::Queue,
+        mode,
         consumes_draft_rev: None,
         from: None,
         no_report: false,
@@ -697,6 +703,72 @@ fn a_rewind_starts_pi_afresh_with_the_conversation_kept() {
         "{rewound:?}\n{}",
         live.log()
     );
+    continue_after_rewind(&live, &mut app, session);
+}
+
+#[test]
+fn rewind_removes_a_steer_cleared_by_interrupt_and_undo_restores_it() {
+    let turn = scripts("simple-turn").remove(0);
+    // Pi has finished writing the reply but hasn't settled when the steer arrives.
+    let (reply, _) = turn
+        .split_once(r#"{"dir": "out", "msg": {"type": "turn_end"#)
+        .unwrap();
+    let mut script = reply.to_owned();
+    script.push_str(
+        r#"{"dir":"in","msg":{"id":"s","type":"prompt"}}
+{"dir":"out","msg":{"id":"s","type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}}
+{"dir":"in","msg":{"id":"c","type":"clear_queue"}}
+{"dir":"out","msg":{"id":"c","type":"response","command":"clear_queue","success":true,"data":{"steering":["discard me"],"followUp":[]}}}
+{"dir":"in","msg":{"id":"a","type":"abort"}}
+{"dir":"out","msg":{"type":"turn_end"}}
+{"dir":"out","msg":{"type":"agent_end","messages":[]}}
+{"dir":"out","msg":{"type":"agent_settled","aborted":true}}
+{"dir":"out","msg":{"id":"a","type":"response","command":"abort","success":true}}
+"#
+    );
+    let live = Live::pi(&[script, turn]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    send(&mut app, session, "Say hello.");
+    wait_until("the reply", || texts(&live.timeline(&id)).len() == 2);
+    let kept = texts(&live.timeline(&id));
+    let steer = send_as(&mut app, session, "discard me", SendMode::Steer);
+    wait_until("the steer", || texts(&live.timeline(&id)).len() == 3);
+    let TurnState::Running { turn, .. } = live.live_state(&id).turn else {
+        panic!("the steer is pending");
+    };
+    done(app.act(Action::Interrupt { session, turn }));
+    wait_turn(&live, &id, RunSeq(1), 2);
+    let original = texts(&live.timeline(&id));
+    let to = chasm_model::ItemId::for_action(steer);
+    let Ok(FetchBody::RewindPreview { preview }) = app.fetch(FetchReq::RewindPreview {
+        session,
+        to: to.clone(),
+    }) else {
+        panic!("no preview");
+    };
+    assert_eq!(preview.refused, None);
+    let action = || Action::Rewind {
+        session,
+        to: to.clone(),
+        files: false,
+    };
+    let rewind = chasm_client::new_action_id();
+    done(app.act_as(rewind, action()));
+    wait_until("the steer to disappear", || {
+        texts(&live.timeline(&id)) == kept
+    });
+    after_stop(&mut app, || Action::UndoRewind { session, rewind });
+    wait_until("the steer to return", || {
+        texts(&live.timeline(&id)) == original
+    });
+    after_stop(&mut app, action);
+    continue_after_rewind(&live, &mut app, session);
+}
+
+fn continue_after_rewind(live: &Live, app: &mut App, session: SessionId) {
+    let id = session.to_string();
     wait_until("the rewound run to end", || {
         matches!(live.live_state(&id).run, RunState::Ended { .. })
     });
@@ -710,32 +782,25 @@ fn a_rewind_starts_pi_afresh_with_the_conversation_kept() {
         from: None,
         no_report: false,
     };
-    let mut sent = app.act(action());
-    while sent
-        == (ActResult::Rejected {
-            reason: Rejection::StopPending {},
-        })
-    {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        sent = app.act(action());
-    }
-    done(sent);
-    wait_turn(&live, &id, RunSeq(2), 1);
+    after_stop(app, action);
+    wait_turn(live, &id, RunSeq(2), 1);
 
     // A new Pi session, whose first prompt opens with the conversation
     // kept.
     assert!(
-        !args(&live, 1)
+        !args(live, 1)
             .iter()
             .any(|a| a.starts_with("--session") || a == "--fork"),
         "{:?}",
-        args(&live, 1)
+        args(live, 1)
     );
-    let writes = written(&live, &id, "2");
+    let writes = written(live, &id, "2");
     let prompt = writes.iter().find(|w| w["type"] == "prompt").unwrap();
     let message = prompt["message"].as_str().unwrap();
     assert!(message.starts_with("<earlier-conversation>"), "{message}");
     assert_eq!(message.matches("User: Say hello.").count(), 1, "{message}");
+    assert!(message.contains("Hello!"), "{message}");
+    assert!(!message.contains("discard me"), "{message}");
     assert!(message.ends_with(typed), "{message}");
     let users: Vec<String> = texts(&live.timeline(&id))
         .into_iter()
@@ -743,6 +808,18 @@ fn a_rewind_starts_pi_afresh_with_the_conversation_kept() {
         .map(|(_, text)| text)
         .collect();
     assert_eq!(users, ["Say hello.", typed]);
+}
+
+fn after_stop(app: &mut App, action: impl Fn() -> Action) {
+    wait_until("the rewind's stop to land", || match app.act(action()) {
+        ActResult::Rejected {
+            reason: Rejection::StopPending {},
+        } => false,
+        result => {
+            done(result);
+            true
+        }
+    });
 }
 
 /// A prompt of an attachment alone, with no text, is one a rewind goes

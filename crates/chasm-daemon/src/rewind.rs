@@ -345,7 +345,10 @@ pub(crate) fn target(
     if text.is_empty() && attachments.is_empty() {
         return Err(cannot("the text of that prompt has been pruned"));
     }
-    if !started_turn || status != "dispatched" {
+    // A native fork needs a turn boundary. An agent starting afresh
+    // gets its history from the timeline cut at the accepted write,
+    // even for a steer the agent cleared on interrupt.
+    if status != "dispatched" || (!started_turn && !driver.rewinds_afresh()) {
         return Err(cannot("that prompt didn't start a turn"));
     }
     let cut_run = parse_run(&run).ok_or_else(|| internal(format!("bad run {run}")))?;
