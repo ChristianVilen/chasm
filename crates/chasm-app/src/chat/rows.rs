@@ -4804,7 +4804,19 @@ fn request_line(
         }) => Some(m.clone()),
         _ => None,
     };
-    let line = |what: What| {
+    // In a form answered in part, a question left blank reads as skipped.
+    let skipped = |answer: &Option<String>| {
+        answered
+            && answer.is_none()
+            && whats
+                .iter()
+                .any(|w| matches!(w, What::Asked(r) if r.answer.is_some()))
+    };
+    let skipped: Vec<bool> = (whats.iter())
+        .map(|w| matches!(w, What::Asked(r) if skipped(&r.answer)))
+        .collect();
+    // A line, and for an answered question, the answer under it.
+    let line = |n: usize, what: What, skipped: bool| -> (Div, Option<Div>) {
         let declined = matches!(&what, What::Asked(receipt) if receipt.declined);
         let (glyph, label) = glyph(declined);
         // A long subagent name gives way before the line's subject does.
@@ -4814,77 +4826,120 @@ fn request_line(
             .text_color(style::faint());
         let row = div().flex().items_center().gap_2().min_w_0().child(glyph);
         match what {
-            What::Code(what) => row.child(label).child(
-                ellipsis(what)
-                    .ty(style::ty::CAPTION.mono())
-                    .text_color(style::soft()),
+            What::Code(what) => (
+                row.child(label).child(
+                    ellipsis(what)
+                        .ty(style::ty::CAPTION.mono())
+                        .text_color(style::soft()),
+                ),
+                None,
             ),
             What::Asked(receipt) => {
                 let asked::Receipt { asked, answer, .. } = receipt;
                 // A heading of several lines reads on as one.
                 let heading = asked.heading.lines().collect::<Vec<_>>().join(" ");
-                // The heading keeps its place before a detail does, and
-                // gives way to an answer.
-                let heading = match (&answer, &asked.detail) {
-                    (Some(_), _) => ellipsis(heading).max_w(relative(0.55)),
-                    (None, Some(_)) => ellipsis(heading).flex_none().max_w(relative(0.55)),
-                    (None, None) => ellipsis(heading),
+                let answer = match answer {
+                    Some(answer) => answer,
+                    None if skipped => String::new(),
+                    None => {
+                        let heading = ellipsis(heading).text_color(style::soft());
+                        let row = row.child(label).child(heading);
+                        return (row.children(asked.detail.as_ref().map(detail_line)), None);
+                    }
                 };
-                let row = match answer {
-                    // The answer says the question was answered; the whole
-                    // question shows on hover.
-                    Some(answer) => row
-                        .child(
-                            heading
-                                .debug_selector(|| "asked-heading".into())
-                                .id(SharedString::from(format!("asked-{}", asked.heading)))
-                                .tooltip_beside({
-                                    let question = SharedString::from(asked.heading.clone());
-                                    move |_, cx| crate::tooltip::text(question.clone(), cx)
-                                }),
-                        )
-                        .child(div().flex_none().text_color(style::faint()).child("→"))
-                        .child(
-                            ellipsis(answer.lines().collect::<Vec<_>>().join(" "))
-                                .flex_none()
-                                .max_w(relative(0.6))
-                                .text_color(style::text())
-                                .debug_selector(|| "asked-answer".into()),
-                        ),
-                    None => row.child(label).child(heading.text_color(style::soft())),
+                // The question on its line, the rest of it after its
+                // heading and fainter, cut short before the heading is.
+                let mut text = heading.clone();
+                let mut highlights = Vec::new();
+                if let Some(detail) = &asked.detail {
+                    let start = text.len();
+                    text.push_str(DOT);
+                    text.push_str(&detail.line().0);
+                    let faint = HighlightStyle {
+                        color: Some(style::faint().into()),
+                        ..Default::default()
+                    };
+                    highlights.push((start..text.len(), faint));
+                }
+                let question = div()
+                    .id(SharedString::from(format!("asked-{}", asked.heading)))
+                    .debug_selector(move || format!("asked-heading-{n}"))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(StyledText::new(text).with_highlights(highlights))
+                    .tooltip_beside({
+                        let question = SharedString::from(asked.heading.clone());
+                        move |_, cx| crate::tooltip::text(question.clone(), cx)
+                    });
+                // Under the question's words, past its glyph, a few lines
+                // of the answer before it is cut short.
+                let under = div().min_w_0().line_clamp(3);
+                let answer = if answer.is_empty() {
+                    under
+                        .text_color(style::faint())
+                        .debug_selector(move || format!("asked-skipped-{n}"))
+                        .child("Skipped")
+                } else {
+                    under
+                        .text_color(style::text())
+                        .debug_selector(move || format!("asked-answer-{n}"))
+                        .child(answer.lines().collect::<Vec<_>>().join(" "))
                 };
-                row.children(asked.detail.as_ref().map(detail_line))
+                let answer =
+                    (div().min_w_0().pl(style::icon::I13 + style::space::S8)).child(answer);
+                (row.child(question), Some(answer))
             }
         }
     };
-    let mut lines: Vec<Div> = whats.into_iter().map(line).collect();
+    let mut lines: Vec<(Div, Option<Div>)> = (whats.into_iter().zip(skipped).enumerate())
+        .map(|(n, (what, skipped))| line(n, what, skipped))
+        .collect();
     if let Some(m) = message
-        && let Some(last) = lines.pop()
+        && let Some((last, _)) = lines.last_mut()
     {
         // Clipped rather than ellipsized, as selectable text is.
-        lines.push(
-            last.child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .gap(style::space::S4)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(style::faint())
-                    .child(div().flex_none().child("·"))
-                    .child(plain(m).selectable(Some(select))),
-            ),
+        *last = std::mem::replace(last, div()).child(
+            div()
+                .min_w_0()
+                .flex()
+                .gap(style::space::S4)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_color(style::faint())
+                .child(div().flex_none().child("·"))
+                .child(plain(m).selectable(Some(select))),
         );
     }
+    // Details opens what every question's line cuts, so it ends the first.
     if let Some(fold) = fold
-        && let Some(last) = lines.pop()
+        && let Some((first, _)) = lines.first_mut()
     {
-        lines.push(last.child(fold));
+        *first = std::mem::replace(first, div())
+            .child(div().flex_1())
+            .child(fold);
     }
+    // Questions over their answers stand apart from one another.
+    let gap = if lines.iter().any(|(_, answer)| answer.is_some()) {
+        style::space::S10
+    } else {
+        style::space::S4
+    };
+    let lines = lines.into_iter().map(|(line, answer)| match answer {
+        None => line,
+        Some(answer) => div()
+            .flex()
+            .flex_col()
+            .gap(style::space::S2)
+            .min_w_0()
+            .child(line)
+            .child(answer),
+    });
     div()
         .flex()
         .flex_col()
-        .gap(style::space::S4)
+        .gap(gap)
         .min_w_0()
         .pl(style::space::S2)
         .ty(style::ty::LABEL)

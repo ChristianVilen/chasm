@@ -400,24 +400,46 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_long_question_gives_way_to_its_answer(cx: &mut TestAppContext) {
+    fn an_answer_reads_under_its_question(cx: &mut TestAppContext) {
         let long = "Step 5/9: Should the markup overlay also open from the image viewer, \
             for images you already sent and images you are about to send, or only from \
             the composer where you attach them?";
         let req = Request::Question {
             questions: vec![question(long, &["Yes", "Not now"])],
         };
-        let cx = answered_with(cx, req, &["Not now, but keep the idea around"]);
-        let heading = cx.debug_bounds("asked-heading").expect("the question");
-        let answer = cx.debug_bounds("asked-answer").expect("the answer");
-        // One line: the answer follows the question, and the question is
-        // the one cut short.
-        assert_eq!(heading.top(), answer.top());
-        assert!(answer.left() > heading.right());
-        assert!(
-            answer.size.width > heading.size.width / 2.0,
-            "{answer:?} {heading:?}"
-        );
+        let free = "Not now, but keep the idea around. ".repeat(12);
+        let cx = answered_with(cx, req, &[&free]);
+        let heading = cx.debug_bounds("asked-heading-0").expect("the question");
+        let answer = cx.debug_bounds("asked-answer-0").expect("the answer");
+        // The question keeps its own line; the answer starts where its
+        // words do and wraps, but only so far.
+        assert!(answer.top() >= heading.bottom(), "{answer:?} {heading:?}");
+        assert_eq!(answer.left(), heading.left());
+        let line = heading.size.height;
+        assert!(answer.size.height > line * 1.5, "{answer:?}");
+        assert!(answer.size.height < line * 3.5, "{answer:?}");
+    }
+
+    #[gpui::test]
+    fn a_form_s_answers_each_read_under_their_question(cx: &mut TestAppContext) {
+        let req = Request::Question {
+            questions: vec![
+                question("Which colour?", &["Red", "Blue"]),
+                question("Name it", &[]),
+                question("Dairy?", &["No", "Some"]),
+            ],
+        };
+        let cx = answered_with(cx, req, &["Red, Blue", "", "Some"]);
+        let mut bounds = |what: &'static str| cx.debug_bounds(what).expect(what);
+        let (red, dairy) = (bounds("asked-answer-0"), bounds("asked-answer-2"));
+        // Each question is over its answer, in the order asked; a blank
+        // answer reads as skipped.
+        assert!(bounds("asked-heading-0").bottom() <= red.top());
+        assert!(red.bottom() <= bounds("asked-heading-1").top());
+        assert!(bounds("asked-heading-1").bottom() <= bounds("asked-skipped-1").top());
+        assert!(bounds("asked-skipped-1").bottom() <= bounds("asked-heading-2").top());
+        assert!(bounds("asked-heading-2").bottom() <= dairy.top());
+        assert!(cx.debug_bounds("asked-answer-1").is_none());
     }
 
     #[gpui::test]
@@ -426,7 +448,8 @@ mod tests {
             questions: vec![question("Which colour?", &["Red", "Blue"])],
         };
         let cx = answered_with(cx, req, &[]);
-        assert!(cx.debug_bounds("asked-answer").is_none());
+        assert!(cx.debug_bounds("asked-answer-0").is_none());
+        assert!(cx.debug_bounds("asked-skipped-0").is_none());
     }
 
     #[gpui::test]
