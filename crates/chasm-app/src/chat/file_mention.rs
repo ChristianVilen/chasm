@@ -4,6 +4,10 @@
 //! and History draw it the same way; the text stays as typed. A mention
 //! of a session is drawn as the same chip; see [`super::session_mention`].
 //!
+//! A click on a sent prompt's chip opens the file as a link to it does,
+//! in the changes panel's viewer; with [`super::file_links::EDIT_CLICK`]
+//! in the editor. A right-click opens the file's menu.
+//!
 //! Whether the path exists is asked off the main thread and kept for a
 //! while; until it is known the chip shows as if it did.
 
@@ -198,6 +202,18 @@ pub struct Look {
     pub missing: bool,
 }
 
+impl Look {
+    /// It, with its tooltip saying how to open it in the editor, as a
+    /// sent prompt's chip does.
+    pub fn editable(mut self) -> Self {
+        if !self.missing {
+            let edit = super::file_links::EDIT_CLICK;
+            self.tip = format!("{}\n{edit} to open in the editor", self.tip);
+        }
+        self
+    }
+}
+
 impl Mention {
     /// How its chip shows, as what it is, `kind`, is known.
     pub fn look(&self, kind: Option<Kind>) -> Look {
@@ -253,8 +269,14 @@ pub fn editor_chip(range: Range<usize>, look: &Look) -> chasm_editor::Chip {
 }
 
 /// A mention as a sent prompt's segments: its name in a chip that goes
-/// on around where it is, which `open` opens on a click.
-pub fn segments(look: &Look, zoom: f32, open: inline_text::OpenLink) -> Vec<Segment> {
+/// on around where it is, which `open` opens on a click, with `menu` on a
+/// right-click.
+pub fn segments(
+    look: &Look,
+    zoom: f32,
+    open: inline_text::OpenLink,
+    menu: Option<inline_text::LinkMenu>,
+) -> Vec<Segment> {
     let [icon, name_color, parent_color, background, border] = colors(look.missing);
     let chip = inline_text::Chip {
         background,
@@ -277,7 +299,7 @@ pub fn segments(look: &Look, zoom: f32, open: inline_text::OpenLink) -> Vec<Segm
         target: tip.clone(),
         open,
         tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
-        menu: None,
+        menu,
     }));
     let mut out = vec![Segment {
         text: look.name.clone().into(),
@@ -328,11 +350,20 @@ pub fn prompt_chips(
                         continue;
                     };
                     let kind = kind(&m.path, cx);
-                    let target = m.path.clone();
+                    let path = m.path.clone();
                     let open: inline_text::OpenLink = Box::new(move |window, cx| {
-                        window.dispatch_action(Box::new(OpenMentioned(target.clone())), cx);
+                        let open = OpenMentioned {
+                            path: path.clone(),
+                            edit: window.modifiers().secondary(cx),
+                        };
+                        window.dispatch_action(Box::new(open), cx);
                     });
-                    self::segments(&m.look(kind), zoom, open)
+                    let path = m.path.clone();
+                    let menu: inline_text::LinkMenu = Box::new(move |at, window, cx| {
+                        let path = path.clone();
+                        window.dispatch_action(Box::new(MentionMenu { path, at }), cx);
+                    });
+                    self::segments(&m.look(kind).editable(), zoom, open, Some(menu))
                 }
                 Token::Worktree(w) => super::worktree_mention::segments(w, zoom),
                 Token::Session(id) => super::session_mention::segments(*id, zoom, cx),
@@ -358,11 +389,24 @@ fn plain(text: &str) -> Segment {
     }
 }
 
-/// Asks the shell to open a mentioned path: a file in the editor, a
-/// folder in Finder.
+/// Asks the shell to open a path a prompt outside a chat mentions, as a
+/// chat's link to it opens: a file in the changes panel's viewer, or with
+/// `edit` in the editor; a folder in the file manager.
 #[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
 #[action(namespace = chat, no_json)]
-pub struct OpenMentioned(pub PathBuf);
+pub struct OpenMentioned {
+    pub path: PathBuf,
+    pub edit: bool,
+}
+
+/// Asks the shell for the menu of a path a prompt outside a chat
+/// mentions, at `at` in window coordinates.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = chat, no_json)]
+pub struct MentionMenu {
+    pub path: PathBuf,
+    pub at: gpui::Point<gpui::Pixels>,
+}
 
 #[cfg(test)]
 mod tests {

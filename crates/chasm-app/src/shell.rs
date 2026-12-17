@@ -4220,8 +4220,15 @@ impl Shell {
                 }
             }))
             .on_action(
-                cx.listener(|this, open: &crate::chat::OpenMentioned, _, cx| {
-                    this.open_mentioned(&open.0, cx);
+                cx.listener(|this, open: &crate::chat::OpenMentioned, window, cx| {
+                    this.open_mentioned(open, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, asked: &crate::chat::MentionMenu, _, cx| {
+                    let file = crate::file_actions::FileTarget::linked(None, &asked.path, None);
+                    let asked = crate::file_actions::FileMenuRequested { file, at: asked.at };
+                    this.open_file_menu(&asked, cx);
                 }),
             )
             .on_action(

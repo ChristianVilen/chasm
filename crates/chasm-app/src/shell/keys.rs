@@ -1379,15 +1379,37 @@ impl Shell {
         }
     }
 
-    /// Opens a path a prompt mentions: a folder in the file manager, a file in the
-    /// editor, saying so if it doesn't exist.
-    pub(super) fn open_mentioned(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        match std::fs::metadata(path) {
-            Err(_) => {
-                let shown = crate::paths::tilde(&path.display().to_string());
-                self.hint(format!("{shown} doesn't exist"), cx);
+    /// Opens a path a prompt outside a chat mentions, as a chat's link to
+    /// it opens: in the editor if asked, else a document or file in the
+    /// changes panel's viewer, HTML in the browser, an image in the
+    /// default app, and a folder or anything else in the file manager;
+    /// saying so if it doesn't exist.
+    pub(super) fn open_mentioned(
+        &mut self,
+        open: &crate::chat::OpenMentioned,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::chat::file_links::{is_html, is_image};
+        let path = &open.path;
+        let Ok(meta) = std::fs::metadata(path) else {
+            let shown = crate::paths::tilde(&path.display().to_string());
+            return self.hint(format!("{shown} doesn't exist"), cx);
+        };
+        match () {
+            _ if !crate::open_in::plain_file(path, &meta) => crate::shell::reveal(path, cx),
+            _ if open.edit => self.edit_file(path.clone(), None, None, cx),
+            _ if is_html(path) || is_image(path) => {
+                crate::chat::file_links::open_externally(path, cx)
             }
-            Ok(_) => self.edit_file(path.to_owned(), None, None, cx),
+            _ => {
+                let view = crate::chat::ViewFile {
+                    worktree: None,
+                    path: path.clone(),
+                    line: None,
+                };
+                self.view_file(&view, window, cx);
+            }
         }
     }
 

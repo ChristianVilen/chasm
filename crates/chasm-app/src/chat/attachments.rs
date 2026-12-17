@@ -311,8 +311,7 @@ pub enum Pending {
 }
 
 /// What dropped `paths` bring: their images and videos as attachments,
-/// and every other path as text, escaped as a terminal pastes a dropped
-/// file's.
+/// and every other path as its mention ([`mention`]).
 pub fn dropped(paths: &[PathBuf]) -> Vec<Intake> {
     let mut files = Vec::new();
     let mut others = Vec::new();
@@ -332,7 +331,7 @@ pub fn dropped(paths: &[PathBuf]) -> Vec<Intake> {
     if !others.is_empty() {
         let text = others
             .iter()
-            .map(|p| escape_path(&p.to_string_lossy()))
+            .map(|p| mention(p))
             .collect::<Vec<_>>()
             .join(" ");
         out.push(Intake::Text(format!("{text} ")));
@@ -388,6 +387,24 @@ pub(super) fn is_image_path(path: &Path) -> bool {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "tif" | "tiff" | "bmp"
         )
     })
+}
+
+/// The mention of a dropped `path`, which shows as its chip: `@path`, or
+/// `@"path"` if it would read as something else, ending in `/` for a
+/// folder. A path no mention can name is escaped as a terminal types a
+/// dropped file's.
+fn mention(path: &Path) -> String {
+    let mut text = path.to_string_lossy().into_owned();
+    if !super::mentions::mentionable(&text) {
+        return escape_path(&text);
+    }
+    if path.is_dir() && !text.ends_with('/') {
+        text.push('/');
+    }
+    match super::mentions::needs_quotes(&text) {
+        true => format!("@\"{text}\""),
+        false => format!("@{text}"),
+    }
 }
 
 /// `path` as a terminal types a dropped file's: shell characters and
@@ -1474,7 +1491,49 @@ mod tests {
             got,
             [
                 Intake::Files(vec![Pending::ImageFile("/tmp/a b.png".into())]),
-                Intake::Text("/tmp/notes\\ \\(1\\).txt /tmp/x.rs ".into()),
+                Intake::Text("@\"/tmp/notes (1).txt\" @/tmp/x.rs ".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn dropped_files_and_folders_become_mentions() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("a folder");
+        std::fs::create_dir(&folder).unwrap();
+        let plain = dir.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let shown = |p: &Path| p.to_string_lossy().into_owned();
+        let got = dropped(&[
+            folder.clone(),
+            plain.clone(),
+            PathBuf::from("/tmp/SECURITY-AUDIT.md"),
+            PathBuf::from("/tmp/odd\"name.md"),
+        ]);
+        assert_eq!(
+            got,
+            [Intake::Text(format!(
+                "@\"{}/\" @{}/ @/tmp/SECURITY-AUDIT.md /tmp/odd\\\"name.md ",
+                shown(&folder),
+                shown(&plain),
+            ))]
+        );
+        // Each mention reads back as the path dropped.
+        let Intake::Text(text) = &got[0] else {
+            unreachable!()
+        };
+        let typed: Vec<_> = (super::super::mentions::tokens(text).into_iter())
+            .filter_map(|t| match t.kind {
+                super::super::mentions::Token::Path(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            typed,
+            [
+                format!("{}/", shown(&folder)),
+                format!("{}/", shown(&plain)),
+                "/tmp/SECURITY-AUDIT.md".to_owned(),
             ]
         );
     }
@@ -1503,7 +1562,7 @@ mod tests {
                     Pending::ImageFile("/tmp/a.png".into()),
                     Pending::Video(absolute("/tmp/b.mov").into()),
                 ]),
-                Intake::Text("relative.webm /tmp/notes.txt ".into()),
+                Intake::Text("@relative.webm @/tmp/notes.txt ".into()),
             ]
         );
         // Files copied in Finder paste as a drop does.

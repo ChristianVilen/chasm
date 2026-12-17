@@ -18,6 +18,8 @@
 //! ([`ViewFile`]); directories, bundles and executables are revealed.
 //! A right-click on a link to a local file opens the file's menu
 //! ([`FileMenuRequested`]), which copies its path or opens it.
+//! A sent prompt's mention of a file or folder opens as a link to it
+//! does ([`mention_actions`]).
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -79,6 +81,38 @@ fn edit_tip(shown: &SharedString) -> SharedString {
     format!("{shown}\n{EDIT_CLICK} to open in the editor").into()
 }
 
+/// How a chat's mention of the local file or folder at `path` opens on a
+/// click, as an explicit link to it does, and its menu on a right-click.
+pub(super) fn mention_actions(
+    path: PathBuf,
+    chat: WeakEntity<ChatView>,
+) -> (chasm_ui::inline_text::OpenLink, LinkMenu) {
+    let target: SharedString = path.display().to_string().into();
+    let link = if video::is_video_path(&path) {
+        video_link(target, path.clone())
+    } else if is_image(&path) {
+        image_link(target, path.clone(), None, chat.clone())
+    } else if is_document(&path) {
+        document_link(target, path.clone(), None, None, Some(chat.clone()))
+    } else {
+        file_link(target, path.clone(), None, Some(chat.clone()))
+    };
+    let open: chasm_ui::inline_text::OpenLink = match link {
+        Link::Action(action) => Box::new(move |window, cx| (action.open)(window, cx)),
+        Link::Url(_) => Box::new(|_, _| {}),
+    };
+    (open, file_menu(chat, vec![path], None))
+}
+
+/// Whether `path` names a document a link opens as one: HTML in the
+/// browser, Markdown rendered.
+pub(crate) fn is_document(path: &Path) -> bool {
+    is_html(path)
+        || path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+        })
+}
+
 /// Whether the click opening a link asks for the editor.
 fn edit_click(window: &gpui::Window, cx: &gpui::App) -> bool {
     window.modifiers().secondary(cx)
@@ -137,10 +171,7 @@ fn local_document_link(
     }
     if let Some((path, fragment)) = document_target(target)
         && let Some((path, fallback)) = locate(&path, workspace)
-        && let Some(ext) = path.extension()
-        && (is_html(&path)
-            || ext.eq_ignore_ascii_case("md")
-            || ext.eq_ignore_ascii_case("markdown"))
+        && is_document(&path)
     {
         return Some(document_link(
             target.to_owned().into(),
@@ -166,7 +197,7 @@ const IMAGE_EXTENSIONS: [&str; 9] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "svg",
 ];
 
-fn is_image(path: &Path) -> bool {
+pub(crate) fn is_image(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| IMAGE_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
@@ -299,7 +330,7 @@ fn document_target(target: &str) -> Option<(String, Option<&str>)> {
     Some((path, fragment))
 }
 
-fn is_html(path: &Path) -> bool {
+pub(crate) fn is_html(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
 }
@@ -1341,5 +1372,77 @@ mod tests {
         ] {
             assert!(link(target).is_none(), "{target}");
         }
+    }
+
+    /// A sent prompt's mention opens as a link to the file does: a file
+    /// in the viewer, HTML in the browser, a folder revealed, and with the
+    /// edit click in the editor. A right-click asks for its menu.
+    #[gpui::test]
+    fn a_mention_opens_as_a_link_to_its_file_does(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = dir.path().join("SECURITY-AUDIT.md");
+        std::fs::write(&audit, "# Audit\n").unwrap();
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, "notes\n").unwrap();
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<p>page</p>\n").unwrap();
+        let folder = dir.path().join("docs");
+        std::fs::create_dir(&folder).unwrap();
+        let (chats, cx) = mount_split(cx);
+        let chat = chats[0].clone();
+        let viewed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let edited = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let viewed = viewed.clone();
+            cx.subscribe(&chat, move |_, view: &ViewFile, _| {
+                viewed.borrow_mut().push(view.path.clone());
+            })
+            .detach();
+            let edited = edited.clone();
+            cx.subscribe(&chat, move |_, edit: &EditFile, _| {
+                edited.borrow_mut().push(edit.path.clone());
+            })
+            .detach();
+            let asked = asked.clone();
+            cx.subscribe(&chat, move |_, menu: &FileMenuRequested, _| {
+                asked.borrow_mut().push(menu.file.path.clone());
+            })
+            .detach();
+        });
+        chat.update(cx, |chat, _| {
+            let cwd = dir.path().display().to_string();
+            chat.facts = Some(facts(chasm_model::Harness::Codex, cwd));
+        });
+        let open = |path: &Path, cx: &mut gpui::VisualTestContext| {
+            let (open, _) = mention_actions(path.to_owned(), chat.downgrade());
+            cx.update(|window, cx| open(window, cx));
+            cx.run_until_parked();
+        };
+
+        for path in [&audit, &notes] {
+            open(path, cx);
+            assert_eq!(viewed.take(), std::slice::from_ref(path));
+        }
+        open(&page, cx);
+        assert_eq!(
+            cx.opened_url(),
+            Some(url::Url::from_file_path(&page).unwrap().to_string())
+        );
+        open(&folder, cx);
+        assert_eq!(crate::shell::REVEALED.take(), std::slice::from_ref(&folder));
+        assert!(viewed.take().is_empty());
+
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        cx.simulate_modifiers_change(secondary);
+        open(&audit, cx);
+        assert_eq!(edited.take(), std::slice::from_ref(&audit));
+        assert!(viewed.take().is_empty());
+        cx.simulate_modifiers_change(Modifiers::none());
+
+        let (_, menu) = mention_actions(audit.clone(), chat.downgrade());
+        cx.update(|window, cx| menu(point(px(5.), px(6.)), window, cx));
+        cx.run_until_parked();
+        assert_eq!(asked.take(), [audit.display().to_string()]);
     }
 }

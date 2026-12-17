@@ -29,5 +29,6 @@ pub fn segments(mention: &WorktreeMention, zoom: f32) -> Vec<Segment> {
         Box::new(move |window, cx| {
             window.dispatch_action(Box::new(ShowMentionedWorktree(path.clone())), cx);
         }),
+        None,
     )
 }

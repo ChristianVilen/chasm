@@ -243,8 +243,11 @@ pub struct ContextMenuItem {
 pub type ContextMenuRenderer =
     Rc<dyn Fn(Vec<ContextMenuItem>, &mut Window, &mut App) -> AnyElement>;
 
+/// Whether a chip, by its text, has the host's menu.
+type ChipHasMenu = Box<dyn Fn(&str) -> bool>;
+
 /// Emitted after the change it describes has been applied.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EditorEvent {
     /// The text changed.
     Edited,
@@ -256,6 +259,9 @@ pub enum EditorEvent {
     ExtraSelectionsChanged,
     /// A plain click on a chip in the editable text.
     ChipClicked(Range<usize>),
+    /// A right-click on a chip, at a point in window coordinates, with
+    /// [`Editor::set_chip_menus`] on.
+    ChipMenu(Range<usize>, Point<Pixels>),
     /// An edit [`Editor::paste_text_marked`] made was undone, by its mark.
     Undone(u64),
     /// An edit [`Editor::paste_text_marked`] made was redone, by its mark.
@@ -325,6 +331,9 @@ pub struct Editor {
     /// A plain click that focuses the editor selects all of its text;
     /// see [`Editor::set_select_all_on_focus_click`].
     select_all_on_focus_click: bool,
+    /// Whether a right-click on a chip, by its text, asks the host for
+    /// its menu; see [`Editor::set_chip_menus`].
+    chip_menus: Option<ChipHasMenu>,
     /// The press under way focused the editor, so its release selects
     /// all unless it dragged out a selection first.
     focusing_press: bool,
@@ -423,6 +432,7 @@ impl Editor {
             layout: None,
             selecting: false,
             select_all_on_focus_click: false,
+            chip_menus: None,
             focusing_press: false,
             pressed_chip: None,
             drag: (Granularity::Char, 0..0),
@@ -786,6 +796,13 @@ impl Editor {
         self.select_all_on_focus_click = on;
     }
 
+    /// Makes a right-click on a chip whose text `has_menu` accepts emit
+    /// [`EditorEvent::ChipMenu`] for the host's own menu, instead of
+    /// opening the editor's.
+    pub fn set_chip_menus(&mut self, has_menu: impl Fn(&str) -> bool + 'static) {
+        self.chip_menus = Some(Box::new(has_menu));
+    }
+
     /// Blocks user edits; selection, copying and the replace methods still
     /// work.
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -1044,6 +1061,16 @@ impl Editor {
         Some(self.layout.as_ref()?.hit(position))
     }
 
+    /// The chip at `position`, as laid out for the text as it is: its
+    /// range and the bounds of its row there.
+    fn chip_at(&self, position: Point<Pixels>) -> Option<(Range<usize>, Bounds<Pixels>)> {
+        (self.layout.as_ref())
+            .filter(|layout| {
+                layout.revision == self.buffer.revision() && self.current_chips().is_some()
+            })
+            .and_then(|layout| layout.chip_at(position))
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -1059,13 +1086,7 @@ impl Editor {
             return;
         };
         let granularity = Granularity::from_click_count(event.click_count);
-        let chip = self
-            .layout
-            .as_ref()
-            .filter(|layout| {
-                layout.revision == self.buffer.revision() && self.current_chips().is_some()
-            })
-            .and_then(|layout| layout.chip_at(event.position));
+        let chip = self.chip_at(event.position);
         self.pressed_chip = chip
             .clone()
             .filter(|_| !self.read_only && event.click_count == 1 && !event.modifiers.modified());
@@ -1113,6 +1134,15 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(has_menu) = &self.chip_menus
+            && let Some((range, _)) = self.chip_at(event.position)
+            && has_menu(&self.buffer.text()[range.clone()])
+        {
+            self.close_context_menu(cx);
+            cx.stop_propagation();
+            cx.emit(EditorEvent::ChipMenu(range, event.position));
+            return;
+        }
         if self.menu_renderer.is_none() {
             return;
         }

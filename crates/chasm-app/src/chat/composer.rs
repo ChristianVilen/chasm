@@ -330,6 +330,15 @@ impl ChatView {
                 let tip = crate::tooltip::text(text, cx);
                 chasm_ui::tip::beside(tip, Some(bounds), cx)
             });
+            editor.set_chip_menus(|text| {
+                matches!(
+                    mentions::tokens(text)[..],
+                    [mentions::Found {
+                        kind: mentions::Token::Path(_),
+                        ..
+                    }]
+                )
+            });
             let end = text.len();
             editor.select_range(end..end, cx);
             editor
@@ -353,6 +362,10 @@ impl ChatView {
             match *event {
                 EditorEvent::Undone(mark) => this.unconvert(mark, cx),
                 EditorEvent::Redone(mark) => this.reconvert(mark, cx),
+                EditorEvent::ChipMenu(ref range, at) => {
+                    let mention = editor.read(cx).text()[range.clone()].to_owned();
+                    this.mention_menu(&mention, at, cx);
+                }
                 EditorEvent::ChipClicked(ref range) => {
                     let mention = &editor.read(cx).text()[range.clone()];
                     let caret = range.end - usize::from(mention.starts_with("@\""));
@@ -441,8 +454,15 @@ impl ChatView {
         for intake in intakes {
             match intake {
                 attachments::Intake::Text(text) => {
-                    self.editor
-                        .update(cx, |e, cx| e.paste_text(&text, window, cx));
+                    self.editor.update(cx, |e, cx| {
+                        // Dropped files' mentions each start a word.
+                        let before = &e.text()[..e.selected_range().start];
+                        let text = match before.ends_with(|c: char| !c.is_whitespace()) {
+                            true => format!(" {text}"),
+                            false => text,
+                        };
+                        e.paste_text(&text, window, cx)
+                    });
                 }
                 // An answer to the open form stays text, however long.
                 attachments::Intake::Files(files)
@@ -719,6 +739,35 @@ impl ChatView {
             e.set_emphasis(emphasis, cx);
             e.set_chips(chips, cx);
         });
+    }
+
+    /// Opens the menu of the file or folder `mention`, a draft's chip,
+    /// names at `at`.
+    fn mention_menu(
+        &mut self,
+        mention: &str,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let [
+            mentions::Found {
+                kind: mentions::Token::Path(typed),
+                ..
+            },
+        ] = &mentions::tokens(mention)[..]
+        else {
+            return;
+        };
+        let Some(facts) = self.facts.as_ref() else {
+            return;
+        };
+        let home = crate::paths::home_dir();
+        let Some(m) = file_mention::resolve(typed, Path::new(&facts.cwd), home.as_deref()) else {
+            return;
+        };
+        let root = facts.worktree.as_ref().map(|(w, _)| w.path.as_str());
+        let file = crate::file_actions::FileTarget::linked(root, &m.path, None);
+        cx.emit(crate::file_actions::FileMenuRequested { file, at });
     }
 
     /// The worktree whose files `@` completes, and the session's directory

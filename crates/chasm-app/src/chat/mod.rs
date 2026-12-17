@@ -30,7 +30,7 @@ pub mod composer;
 pub(crate) mod diff;
 mod dock;
 mod facts;
-mod file_links;
+pub(crate) mod file_links;
 pub mod file_mention;
 pub mod find;
 mod follow;
@@ -392,7 +392,7 @@ impl EventEmitter<FocusRequested> for ChatView {}
 pub(crate) use file_links::local_document_links;
 pub use file_links::{EditFile, OpenFile, ViewFile};
 pub(crate) use file_links::{open_externally, opens_externally};
-pub use file_mention::OpenMentioned;
+pub use file_mention::{MentionMenu, OpenMentioned};
 pub use launch::{WorktreeChosen, WorktreeStarted};
 pub use session_mention::ShowMentionedSession;
 pub use side_chat::SideChatRequested;
@@ -4780,7 +4780,7 @@ pub(crate) mod tests {
                 ..
             }]
         ));
-        assert_eq!(text(&chat, cx), "/tmp/notes.txt ");
+        assert_eq!(text(&chat, cx), "@/tmp/notes.txt ");
 
         // A read-only chat beside it takes none.
         let width = cx.update(|window, _| window.viewport_size().width);
@@ -4793,7 +4793,7 @@ pub(crate) mod tests {
         cx.simulate_event(FileDropEvent::Submit { position: beside });
         cx.run_until_parked();
         assert_eq!(chips(&chat, cx).len(), 1);
-        assert_eq!(text(&chat, cx), "/tmp/notes.txt ");
+        assert_eq!(text(&chat, cx), "@/tmp/notes.txt ");
     }
 
     #[gpui::test]

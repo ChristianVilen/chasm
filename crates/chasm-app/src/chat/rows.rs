@@ -1653,10 +1653,6 @@ impl ChatView {
                 ..Segment::default()
             }];
         }
-        let listing = self.files_root().and_then(|(root, inside)| {
-            let index = crate::files::FileIndex::global(cx);
-            Some((index.update(cx, |i, cx| i.paths(&root, cx))?, inside))
-        });
         let harness = self.harness();
         let commands: Vec<_> = self.prompt_commands(cx).cloned().collect();
         let commands = &commands[..];
@@ -1678,7 +1674,7 @@ impl ChatView {
                     )]
                 }
                 Token::Path(path) => {
-                    let Some(segments) = self.mention_segments(path, listing.as_ref(), cx) else {
+                    let Some(segments) = self.mention_segments(path, cx) else {
                         continue;
                     };
                     segments
@@ -1696,44 +1692,17 @@ impl ChatView {
         out
     }
 
-    /// Mention `path`'s chip in a sent prompt. A click shows a file of
-    /// the worktree's `listing` in the changes panel, and opens anything
-    /// else in the editor or the file manager.
-    fn mention_segments(
-        &self,
-        path: &str,
-        listing: Option<&(crate::files::Paths, String)>,
-        cx: &mut Context<Self>,
-    ) -> Option<Vec<Segment>> {
+    /// Mention `path`'s chip in a sent prompt, which opens as a link to
+    /// the file or folder does, and has its menu.
+    fn mention_segments(&self, path: &str, cx: &mut Context<Self>) -> Option<Vec<Segment>> {
         use super::file_mention;
         let facts = self.facts.as_ref()?;
         let home = crate::paths::home_dir();
         let m = file_mention::resolve(path, std::path::Path::new(&facts.cwd), home.as_deref())?;
         let kind = file_mention::kind(&m.path, cx);
-        let in_worktree = facts
-            .worktree
-            .as_ref()
-            .zip(listing)
-            .and_then(|((w, _), (l, inside))| {
-                let rel = super::completion::mentioned(path, inside);
-                (!rel.ends_with('/') && l.contains(&rel)).then(|| (w.clone(), rel))
-            });
-        let me = cx.weak_entity();
-        let target = m.path.clone();
-        let open: chasm_ui::inline_text::OpenLink =
-            Box::new(move |window, cx| match &in_worktree {
-                Some((worktree, rel)) => {
-                    let open = super::OpenFile {
-                        worktree: worktree.clone(),
-                        path: rel.clone(),
-                        line: None,
-                    };
-                    me.update(cx, |_, cx| cx.emit(open)).ok();
-                }
-                None => window
-                    .dispatch_action(Box::new(file_mention::OpenMentioned(target.clone())), cx),
-            });
-        Some(file_mention::segments(&m.look(kind), self.zoom, open))
+        let (open, menu) = super::file_links::mention_actions(m.path.clone(), cx.weak_entity());
+        let look = m.look(kind).editable();
+        Some(file_mention::segments(&look, self.zoom, open, Some(menu)))
     }
 
     /// The directories this session runs in, its cwd and its worktree's

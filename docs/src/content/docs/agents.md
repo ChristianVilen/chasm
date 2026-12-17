@@ -109,6 +109,7 @@ Press `stash-draft` (**Cmd+S** on macOS; **Ctrl+S** on Linux) to move the curren
 
 - Type `@` at the start of a word to open the worktree file completion menu. Type `/` at the start of the prompt to list the agent's slash commands along with Chasm's own composer commands (`/side`, `/btw`, `/merge`, `/rebase`, `/worktree`, `/coordinator`).
 - While a completion menu is open, **Up** / **Down** move, **Enter** chooses, **Tab** chooses or enters a directory, and **Esc** closes it. Resolved file mentions and commands render as pills; **Backspace** after a mention removes the whole pill.
+- Dropping or pasting other files or folders into the composer inserts them as file mentions. Click a mention in a sent prompt or History to open it as a link to the file opens: in the changes panel's viewer, with Markdown rendered, HTML in the browser and folders in the file manager. **Cmd-click** (**Ctrl-click** on Linux) opens it in the editor. Right-click a mention, in the composer too, to copy its path, open it in the editor or reveal it.
 - Paste or drop images into the composer (or attach videos by path) to send them with your prompt. Pasting more than 10,000 characters collapses the paste into a chip so the composer stays readable; use plain-text paste (**Shift+Cmd+V** on macOS; **Ctrl+Shift+V** on Linux) to keep long text inline.
 
 ### Image viewer

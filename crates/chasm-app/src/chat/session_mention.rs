@@ -79,7 +79,7 @@ pub fn segments(session: SessionId, zoom: f32, cx: &App) -> Vec<Segment> {
     let open: inline_text::OpenLink = Box::new(move |window, cx| {
         window.dispatch_action(Box::new(ShowMentionedSession(session)), cx);
     });
-    file_mention::segments(&look_in_app(session, cx), zoom, open)
+    file_mention::segments(&look_in_app(session, cx), zoom, open, None)
 }
 
 /// Asks the shell to show a mentioned session.
