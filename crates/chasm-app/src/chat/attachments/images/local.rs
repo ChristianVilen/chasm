@@ -176,8 +176,10 @@ fn frame(natural: Size) -> gpui::Div {
     div()
         .relative()
         .mt(style::space::S4)
-        .w(style::r(w as f32))
-        .max_w_full()
+        // Full width up to its own, so that a narrower column, such as a
+        // table cell's, shrinks the height with it.
+        .w_full()
+        .max_w(style::r(w as f32))
         // The image's own shape, which `Contain` then fills exactly.
         .aspect_ratio(natural.0.max(1) as f32 / natural.1.max(1) as f32)
         .debug_selector(|| "markdown-image".to_owned())
