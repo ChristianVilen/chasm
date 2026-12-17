@@ -22,6 +22,7 @@ chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
+chasm-url-router = { path = "../chasm-url-router" }
 chasm-worktree = { path = "../chasm-worktree" }
 base64 = "0.22"
 chrono = { workspace = true, features = ["clock"] }

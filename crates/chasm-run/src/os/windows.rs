@@ -119,7 +119,7 @@ impl ArgsBuf {
 pub struct ListenReader;
 impl ListenReader {
     pub fn begin_sweep(&mut self) {}
-    pub fn listeners(&mut self, _: i32) -> Option<Vec<Listener>> {
+    pub fn listeners(&mut self, _: i32) -> Option<Vec<(u64, Listener)>> {
         None
     }
 }

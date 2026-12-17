@@ -316,21 +316,8 @@ impl ListenReader {
     /// The ports `pid` listens on, in no order and possibly repeated;
     /// `None` if its descriptors can't be read: it is gone or not this
     /// user's.
-    pub fn listeners(&mut self, pid: i32) -> Option<Vec<Listener>> {
-        let mut inodes = HashSet::new();
-        for fd in std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten() {
-            let Ok(target) = std::fs::read_link(fd.path()) else {
-                continue;
-            };
-            let target = target.as_os_str().as_bytes();
-            if let Some(inode) = target
-                .strip_prefix(b"socket:[")
-                .and_then(|t| t.strip_suffix(b"]"))
-                .and_then(|t| std::str::from_utf8(t).ok()?.parse::<u64>().ok())
-            {
-                inodes.insert(inode);
-            }
-        }
+    pub fn listeners(&mut self, pid: i32) -> Option<Vec<(u64, Listener)>> {
+        let inodes = socket_inodes(pid)?;
         if inodes.is_empty() {
             return Some(Vec::new());
         }
@@ -338,7 +325,7 @@ impl ListenReader {
             table
                 .iter()
                 .filter(|(inode, _)| inodes.contains(inode))
-                .map(|&(_, l)| l)
+                .copied()
                 .collect()
         };
         // Without a namespace to key on, the table is read for this process
@@ -349,6 +336,62 @@ impl ListenReader {
         let table = self.tables.entry(ns).or_insert_with(|| net_listeners(pid));
         Some(owned(table))
     }
+}
+
+fn socket_inodes(pid: i32) -> Option<HashSet<u64>> {
+    let mut inodes = HashSet::new();
+    for fd in std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten() {
+        let Ok(target) = std::fs::read_link(fd.path()) else {
+            continue;
+        };
+        let target = target.as_os_str().as_bytes();
+        if let Some(inode) = target
+            .strip_prefix(b"socket:[")
+            .and_then(|t| t.strip_suffix(b"]"))
+            .and_then(|t| std::str::from_utf8(t).ok()?.parse::<u64>().ok())
+        {
+            inodes.insert(inode);
+        }
+    }
+
+    Some(inodes)
+}
+
+pub fn accepted(pid: i32, server: std::net::SocketAddr, client: std::net::SocketAddr) -> bool {
+    let Ok(ns) = std::fs::read_link(format!("/proc/{pid}/ns/net")) else {
+        return false;
+    };
+    if std::fs::read_link("/proc/self/ns/net").ok() != Some(ns) {
+        return false;
+    }
+    let Some(inodes) = socket_inodes(pid) else {
+        return false;
+    };
+    ["tcp", "tcp6"].into_iter().any(|table| {
+        let Ok(text) = std::fs::read_to_string(format!("/proc/self/net/{table}")) else {
+            return false;
+        };
+        text.lines().skip(1).any(|line| {
+            let mut fields = line.split_whitespace().skip(1);
+            let local = fields.next();
+            let remote = fields.next();
+            fields.next() == Some("01")
+                && fields
+                    .nth(5)
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .is_some_and(|id| id != 0 && inodes.contains(&id))
+                && local.and_then(endpoint) == Some(server)
+                && remote.and_then(endpoint) == Some(client)
+        })
+    })
+}
+
+fn endpoint(raw: &str) -> Option<std::net::SocketAddr> {
+    let (addr, port) = raw.split_once(':')?;
+    Some(std::net::SocketAddr::new(
+        hex_addr(addr)?,
+        u16::from_str_radix(port, 16).ok()?,
+    ))
 }
 
 /// The local listening sockets in the network namespace of `pid`, as
@@ -372,9 +415,8 @@ fn tcp_listener(line: &str) -> Option<(u64, Listener)> {
         return None;
     }
     let inode = cols.get(9)?.parse().ok()?;
-    let (addr, port) = cols.get(1)?.split_once(':')?;
-    let port = u16::from_str_radix(port, 16).ok()?;
-    let addr = hex_addr(addr)?;
+    let socket = endpoint(cols.get(1)?)?;
+    let (addr, port) = (socket.ip(), socket.port());
     (port != 0 && local(addr)).then_some((inode, Listener { port, addr }))
 }
 

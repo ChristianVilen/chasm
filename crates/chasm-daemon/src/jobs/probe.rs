@@ -35,12 +35,18 @@ pub fn target(addr: IpAddr, port: u16) -> SocketAddr {
 }
 
 /// Asks `to` for `/`, as `localhost`.
-pub fn probe(to: SocketAddr) -> Answer {
+#[cfg(test)]
+fn probe(to: SocketAddr) -> Answer {
+    checked(to, |_| {})
+}
+
+pub fn checked(to: SocketAddr, inspect: impl FnOnce(&TcpStream)) -> Answer {
     let started = Instant::now();
     let left = || DEADLINE.saturating_sub(started.elapsed());
     let Ok(mut stream) = TcpStream::connect_timeout(&to, DEADLINE) else {
         return Answer::Unsure;
     };
+    inspect(&stream);
     let request = format!(
         "GET / HTTP/1.1\r\nHost: localhost:{}\r\nAccept: text/html,*/*;q=0.1\r\n\
          User-Agent: chasm\r\nConnection: close\r\n\r\n",

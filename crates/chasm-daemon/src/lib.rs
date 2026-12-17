@@ -201,6 +201,7 @@ pub struct Daemon {
 /// `state`, `feeds`, or `continue_pace`. Pure channel sends (`publish`,
 /// `wake_stop`, `wake_schedule`) are safe under any lock.
 pub struct Shared {
+    router: Mutex<jobs::Service>,
     scripts: script::Running,
     pub paths: ChannelPaths,
     pub epoch: u64,
@@ -404,6 +405,7 @@ impl Daemon {
             .map_err(|e| other("cannot start the session engine", &e))?;
         let history = history::History::start(&paths, settings.clone());
         let shared = Arc::new(Shared {
+            router: Mutex::default(),
             scripts: Default::default(),
             paths,
             epoch,
@@ -573,6 +575,7 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        self.shared.stop_jobs();
         self.shared.pools.shutdown();
         self.shared.scripts.shutdown();
         self.shared.engine.secrets.shutdown();
@@ -649,6 +652,11 @@ impl Shared {
         let _ = self.publisher.catalog.send(load);
     }
 
+    fn stop_jobs(&self) {
+        self.jobs(jobs::JobsMsg::Shutdown);
+        *self.router.lock().unwrap() = jobs::Service::Disabled;
+    }
+
     /// Tells the [`jobs`] thread `msg`.
     pub(crate) fn jobs(&self, msg: jobs::JobsMsg) {
         let _ = self.publisher.jobs.send(msg);
@@ -723,6 +731,7 @@ impl Shared {
 
     /// Finishes the stop side effects after [`Self::begin_stop`].
     pub(crate) fn finish_stop(&self) {
+        self.stop_jobs();
         self.engine.secrets.shutdown();
         self.publish(GlobalMsg::Phase);
     }

@@ -303,6 +303,14 @@ fn ports_of_an_agent_s_command_and_a_stray_are_listed_and_probed() {
         "the full cadence is 15 s: {:?}",
         shown.elapsed()
     );
+    let web = command(&app).unwrap();
+    let url = web.ports[0].named_origin().expect("verified agent server");
+    let response = request(url);
+    assert_eq!(
+        response.split_whitespace().nth(1),
+        Some("200"),
+        "{response}"
+    );
     let s = snapshot(&app).unwrap();
     let runtime = (s.jobs.iter())
         .find(|j| j.owner == agent && j.role == JobRole::Runtime {})
@@ -323,6 +331,7 @@ fn ports_of_an_agent_s_command_and_a_stray_are_listed_and_probed() {
     assert_eq!(found.role, JobRole::Stray {});
     assert_eq!(found.ports.len(), 1);
     assert_ne!(found.ports[0].web, Some(true));
+    assert!(found.ports[0].named_url.is_none());
     drop(stray);
 }
 
@@ -427,4 +436,163 @@ fn a_claude_background_task_is_stopped_by_claude_and_not_noted() {
     send(&mut app, "done next");
     wait_until("the next prompt", || received().contains("done next"));
     assert!(!received().contains("chasm-note"), "{}", received());
+}
+
+fn request(origin: &str) -> String {
+    request_path(origin, "/")
+}
+
+fn request_path(origin: &str, path: &str) -> String {
+    use std::io::{Read, Write};
+    let authority = origin.strip_prefix("http://").unwrap();
+    let port = authority
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .parse::<u16>()
+        .unwrap();
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
+}
+
+#[test]
+fn named_servers_follow_live_worktrees_without_jobs_subscribers() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let mut dirs = Vec::new();
+    for name in ["first", "second"] {
+        let dir = live.env.home.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        fs::write(dir.join("index.html"), name).unwrap();
+        let dir = fs::canonicalize(dir).unwrap();
+        assert!(matches!(
+            app.act(Action::OpenProject {
+                path: dir.to_str().unwrap().into()
+            }),
+            ActResult::Done { .. }
+        ));
+        dirs.push(dir);
+    }
+    let serve = |dir: &Path, bind: &str, port: u16| {
+        Stray(
+            Command::new("python3")
+                .args([
+                    "-c",
+                    r#"
+import http.server,os,sys,time
+class Page(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path!="/hold":
+            return super().do_GET()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"started")
+        open("started","w").close()
+        while not os.path.exists("finish"):
+            time.sleep(0.01)
+        self.wfile.write(b"finished")
+http.server.ThreadingHTTPServer.allow_reuse_port=True
+s=http.server.ThreadingHTTPServer((sys.argv[1],int(sys.argv[3])),Page)
+if sys.argv[3]!="0":
+    open("shadow","w").close()
+s.timeout=0.05
+while True:
+    if os.path.exists("move") and sys.argv[1]=="0.0.0.0":
+        os.chdir(sys.argv[2])
+        open("moved","w").close()
+    s.handle_request()
+"#,
+                    bind,
+                ])
+                .arg(&dirs[1])
+                .arg(port.to_string())
+                .current_dir(dir)
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let first = serve(&dirs[0], "0.0.0.0", 0);
+    let other = serve(&dirs[0], "127.0.0.1", 0);
+    let origin = |daemon: &Live, server: &Stray| {
+        sampled(daemon)?
+            .jobs
+            .into_iter()
+            .find(|j| j.pid == server.0.id() as i32)?
+            .ports
+            .first()?
+            .named_origin()
+            .map(str::to_owned)
+    };
+    let discover = |daemon: &Live, server: &Stray| {
+        let mut url = None;
+        wait_until("a named origin", || {
+            url = origin(daemon, server);
+            url.is_some()
+        });
+        url.unwrap()
+    };
+    let old = discover(&live, &first);
+    let sibling = discover(&live, &other);
+    assert_ne!(old, sibling);
+    assert!(request(&old).ends_with("first"));
+    assert!(request(&sibling).ends_with("first"));
+    let second = Live::new(&[]);
+    let mut second_app = App::new(&second);
+    assert!(matches!(
+        second_app.act(Action::OpenProject {
+            path: dirs[0].to_str().unwrap().into()
+        }),
+        ActResult::Done { .. }
+    ));
+    let parallel = discover(&second, &other);
+    assert_ne!(
+        parallel.rsplit_once(':').unwrap().1,
+        sibling.rsplit_once(':').unwrap().1
+    );
+    assert!(request(&parallel).ends_with("first"));
+    let port = parallel.rsplit_once(':').unwrap().1.parse::<u16>().unwrap();
+    second.ctl(Ctl::Shutdown);
+    wait_until("router shutdown", || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+    });
+
+    let backend = chasm_protocol::BrowserUrl::named_origin_port(&old).unwrap();
+    let held = old.clone();
+    let pending = std::thread::spawn(move || request_path(&held, "/hold"));
+    wait_until("established response", || dirs[0].join("started").exists());
+    let shadow = serve(&dirs[1], "127.0.0.1", backend);
+    wait_until("wildcard shadow", || dirs[1].join("shadow").exists());
+    let refused = request(&old);
+    assert!(!refused.contains("second"), "{refused}");
+    assert!(origin(&live, &first).is_none());
+    assert!(request(&old).starts_with("HTTP/1.1 404"));
+    fs::write(dirs[0].join("finish"), "").unwrap();
+    assert!(pending.join().unwrap().ends_with("startedfinished"));
+    drop(shadow);
+    assert_eq!(discover(&live, &first), old);
+    fs::write(dirs[0].join("move"), "").unwrap();
+    wait_until("server changed directories", || {
+        dirs[1].join("moved").exists()
+    });
+    assert!(!request(&old).contains("second"));
+    let new = discover(&live, &first);
+    assert_ne!(old, new);
+    assert!(request(&new).ends_with("second"));
+    assert!(request(&old).starts_with("HTTP/1.1 404"));
+    drop(first);
+    sampled(&live).unwrap();
+    assert!(request(&new).starts_with("HTTP/1.1 404"));
+    assert!(request(&sibling).ends_with("first"));
 }

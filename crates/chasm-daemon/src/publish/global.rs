@@ -1052,6 +1052,19 @@ impl Actor {
             }
             GlobalMsg::JobOwners(reply) => {
                 let _ = reply.send(crate::jobs::Owners {
+                    projects: self
+                        .index
+                        .projects
+                        .values()
+                        .map(|p| (p.id.clone(), p.name.clone()))
+                        .collect(),
+                    prunable: self
+                        .index
+                        .worktrees
+                        .values()
+                        .filter(|w| w.prunable)
+                        .map(|w| w.path.clone())
+                        .collect(),
                     sessions: (self.sessions.iter())
                         .map(|(id, e)| (*id, e.real_cwd.clone(), e.facts.turn_since_ms, e.harness))
                         .collect(),

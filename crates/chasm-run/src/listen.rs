@@ -38,10 +38,44 @@ impl ListenReader {
     /// The ports `pid` listens on, each once, in order; `None` if its
     /// descriptors can't be read: it is gone or not this user's.
     pub fn listeners(&mut self, pid: i32) -> Option<Vec<Listener>> {
-        let mut out = self.0.listeners(pid)?;
+        let mut out: Vec<_> = self.sockets(pid)?.into_iter().map(|(_, l)| l).collect();
         out.sort();
         out.dedup();
         Some(out)
+    }
+
+    /// Listener identities distinguish a close and rebind between sweeps.
+    pub fn sockets(&mut self, pid: i32) -> Option<Vec<(u64, Listener)>> {
+        let mut sockets = self.0.listeners(pid)?;
+        sockets.sort_unstable();
+        sockets.dedup();
+        Some(sockets)
+    }
+}
+
+/// Check the reverse TCP tuple in the server's descriptors. A listening
+/// descriptor alone cannot distinguish wildcard shadowing or SO_REUSEPORT.
+pub fn accepted(pid: i32, stream: &std::net::TcpStream) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = (pid, stream);
+        false
+    }
+    #[cfg(unix)]
+    {
+        let (Ok(server), Ok(client)) = (stream.peer_addr(), stream.local_addr()) else {
+            return false;
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(150);
+        loop {
+            if crate::os::accepted(pid, server, client) {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
     }
 }
 
@@ -103,5 +137,28 @@ mod tests {
     #[test]
     fn a_gone_process_has_none() {
         assert_eq!(ListenReader::default().listeners(i32::MAX), None);
+    }
+    #[test]
+    fn only_the_accepted_connection_matches() {
+        let pid = std::process::id() as i32;
+        for bind in ["0.0.0.0:0", "[::1]:0"] {
+            let (listener, port) = mine(bind);
+            let addr = if bind.starts_with('[') {
+                IpAddr::V6(Ipv6Addr::LOCALHOST)
+            } else {
+                IpAddr::V4(Ipv4Addr::LOCALHOST)
+            };
+            let client = std::net::TcpStream::connect((addr, port)).unwrap();
+            let (_server, _) = listener.accept().unwrap();
+            assert!(accepted(pid, &client));
+            let id = ListenReader::default()
+                .sockets(pid)
+                .unwrap()
+                .into_iter()
+                .find(|(_, l)| l.port == port)
+                .unwrap()
+                .0;
+            assert_ne!(id, 0);
+        }
     }
 }

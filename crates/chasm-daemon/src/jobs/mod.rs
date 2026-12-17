@@ -39,6 +39,8 @@
 pub(crate) mod classify;
 mod mcp;
 mod probe;
+mod routes;
+pub(super) use routes::Service;
 mod usage;
 
 use std::collections::{HashMap, HashSet};
@@ -119,9 +121,12 @@ pub enum JobsMsg {
         fresh: bool,
         reply: Sender<Option<JobsSnapshot>>,
     },
+    Shutdown,
     /// What a probe of a port found.
     Probed {
         listener: ListenerKey,
+        generation: u64,
+        verified: bool,
         answer: probe::Answer,
     },
     /// A project's removed worktrees, as its snapshots name them; `None`
@@ -188,9 +193,15 @@ pub(crate) fn group_members(t: &Target) -> Vec<(i32, u64)> {
         .collect()
 }
 
-/// A port a process listens on: the process's pid and start, and the
-/// port.
-type ListenerKey = (i32, u64, u16);
+/// One incarnation of a listening socket.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct ListenerKey {
+    pid: i32,
+    start: u64,
+    port: u16,
+    addr: IpAddr,
+    socket: u64,
+}
 
 /// A worktree chasm removed.
 #[derive(Clone, Debug)]
@@ -208,17 +219,23 @@ enum Probe {
     Waiting {
         due: Instant,
         tries: usize,
+        web: bool,
     },
     Running {
+        generation: u64,
         tries: usize,
+        web: bool,
     },
     /// Whether it serves a web page; `None` if no probe could tell.
     Done(Option<bool>),
+    Verified,
 }
 
 /// Who owns which process, as the global actor publishes it.
 #[derive(Clone, Debug, Default)]
 pub struct Owners {
+    pub projects: HashMap<ProjectId, String>,
+    pub prunable: HashSet<String>,
     /// Each session's directory, symlinks resolved, when its running turn
     /// started, and its harness.
     pub sessions: Vec<(SessionId, PathBuf, Option<i64>, Harness)>,
@@ -324,8 +341,11 @@ struct Worker {
     listen: ListenReader,
     /// The listeners each job's processes had when last read, with the
     /// address each is bound to.
-    listeners: HashMap<JobKey, Vec<(ListenerKey, IpAddr)>>,
+    listeners: HashMap<JobKey, Vec<ListenerKey>>,
     probes: HashMap<ListenerKey, Probe>,
+    generation: u64,
+    routes: routes::Routes,
+    fresh_owners: bool,
     /// Probes running.
     probing: usize,
     /// Each project's removed worktrees, once listed.
@@ -376,6 +396,9 @@ impl Worker {
             listen: ListenReader::default(),
             listeners: HashMap::new(),
             probes: HashMap::new(),
+            generation: 0,
+            routes: routes::Routes::default(),
+            fresh_owners: false,
             probing: 0,
             gone: HashMap::new(),
             listing: HashSet::new(),
@@ -407,6 +430,7 @@ impl Worker {
                 wake = wake.min(due);
             }
             match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+                Ok(JobsMsg::Shutdown) => return,
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -528,25 +552,42 @@ impl Worker {
                 }
                 let _ = reply.send(self.latest.clone());
             }
-            JobsMsg::Probed { listener, answer } => {
+            JobsMsg::Shutdown => unreachable!(),
+            JobsMsg::Probed {
+                listener,
+                generation,
+                verified,
+                answer,
+            } => {
                 self.probing = self.probing.saturating_sub(1);
                 if let Some(probe) = self.probes.get_mut(&listener) {
-                    let tries = match *probe {
-                        Probe::Running { tries } | Probe::Waiting { tries, .. } => tries,
-                        Probe::Done(_) => 0,
+                    let (tries, web) = match *probe {
+                        Probe::Running {
+                            tries,
+                            web,
+                            generation: expected,
+                        } if expected == generation => (tries, web),
+                        _ => return,
                     };
                     *probe = match answer {
-                        probe::Answer::Web => Probe::Done(Some(true)),
+                        probe::Answer::Web if verified && listener.live() => Probe::Verified,
                         probe::Answer::Other => Probe::Done(Some(false)),
-                        probe::Answer::Unsure => match PROBE_AGAIN.get(tries) {
-                            Some(after) => Probe::Waiting {
-                                due: Instant::now() + *after,
-                                tries: tries + 1,
-                            },
-                            None => Probe::Done(None),
-                        },
+                        answer => {
+                            let web = web || answer == probe::Answer::Web;
+                            match PROBE_AGAIN.get(tries) {
+                                Some(after) => Probe::Waiting {
+                                    due: Instant::now() + *after,
+                                    tries: tries + 1,
+                                    web,
+                                },
+                                None => Probe::Done(web.then_some(true)),
+                            }
+                        }
                     };
-                    if matches!(probe, Probe::Done(_)) && self.reapply_ports() {
+                    if matches!(probe, Probe::Verified) {
+                        self.refresh_owners();
+                    }
+                    if self.reapply_ports() {
                         self.publish();
                     }
                 }
@@ -589,6 +630,7 @@ impl Worker {
             return;
         };
         if !shared.state().global_blockers().is_empty() {
+            self.withdraw();
             // Watched or not, nothing is sampled before then.
             self.next_full = started + BLOCKED_RETRY;
             self.next_fast = self.next_full;
@@ -609,8 +651,10 @@ impl Worker {
             steady_ms: sample::monotonic_ms(),
             wall_ms: crate::now_ms(),
         };
-        let Some(table) = read_table() else { return };
-        self.listen.begin_sweep();
+        let Some(table) = read_table() else {
+            self.withdraw();
+            return;
+        };
         let (mut grouped, claimed) = self.group(&table, &roots);
         if full {
             self.find_strays(&table, &claimed);
@@ -623,8 +667,6 @@ impl Worker {
         self.dismissed.retain(|&(pid, start)| alive(pid, start));
         if full {
             self.commands.retain(|&(pid, start), _| alive(pid, start));
-            self.probes.retain(|&(pid, start, _), _| alive(pid, start));
-            self.listeners.retain(|&(pid, start), _| alive(pid, start));
         }
 
         let all = full || self.watches.values().any(|(_, all, _)| *all);
@@ -639,6 +681,7 @@ impl Worker {
             .collect();
         let in_sample =
             |w: &Option<WorktreeRef>| all || w.as_ref().is_some_and(|w| watched.contains(w));
+        self.sweep(&table, &grouped, |g| in_sample(&g.worktree), false);
         let sampled: Vec<Grouped> = grouped
             .into_iter()
             .filter(|g| in_sample(&g.worktree))
@@ -678,6 +721,7 @@ impl Worker {
             removed: self.removed(&jobs),
             jobs,
         });
+        self.reapply_ports();
         self.publish();
         self.start_probes();
         let took = started.elapsed();
@@ -700,46 +744,28 @@ impl Worker {
             return;
         };
         if self.latest.is_none() || !shared.state().global_blockers().is_empty() {
+            self.withdraw();
             return;
         }
         let roots = self.roots(&shared);
         drop(shared);
-        let Some(table) = read_table() else { return };
-        self.listen.begin_sweep();
-        let (grouped, _) = self.group(&table, &roots);
+        let Some(table) = read_table() else {
+            self.withdraw();
+            return;
+        };
+        let (mut grouped, claimed) = self.group(&table, &roots);
+        grouped.extend(self.stray_jobs(&table, &claimed));
+        self.sweep(&table, &grouped, |_| false, true);
         let mut latest = self.latest.take().expect("checked above");
         let before = latest.jobs.len();
         let alive = |pid: i32, start: u64| table.get(pid).is_some_and(|p| p.start_us == start);
         latest.jobs.retain(|j| alive(j.pid, j.start_us));
-        self.listeners.retain(|&(pid, start), _| alive(pid, start));
-        self.probes.retain(|&(pid, start, _), _| alive(pid, start));
-        let mut changed = latest.jobs.len() != before;
-        for g in &grouped {
-            if g.role == (JobRole::Runtime {}) {
-                continue;
-            }
-            let Some(anchor) = table.get(g.anchor) else {
-                continue;
-            };
-            let key = (anchor.pid, anchor.start_us);
-            let ports = self.scan(&table, g, key);
-            match latest.jobs.iter_mut().find(|j| (j.pid, j.start_us) == key) {
-                Some(job) if job.ports != ports => {
-                    job.ports = ports;
-                    changed = true;
-                }
-                Some(_) => {}
-                None if ports.is_empty() => {}
-                // A job new since the last sample listens: a full sample
-                // now lists it with its numbers and the rest of its owner's.
-                None => self.next_full = started,
-            }
-        }
+        let changed = latest.jobs.len() != before;
         if changed {
             latest.removed = self.removed(&latest.jobs);
         }
         self.latest = Some(latest);
-        if changed {
+        if self.reapply_ports() || changed {
             self.publish();
         }
         self.start_probes();
@@ -749,16 +775,22 @@ impl Worker {
         }
     }
 
+    fn refresh_owners(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.fresh_owners = false;
+        if self.global.send(GlobalMsg::JobOwners(tx)).is_ok()
+            && let Ok(owners) = rx.recv_timeout(OWNERS_WAIT)
+        {
+            self.fresh_owners = true;
+            self.owners = owners;
+        }
+    }
+
     /// The agents' and terminals' processes chasm started, owned as the
     /// global actor last said; its last answer stands if it doesn't
     /// answer in time.
     fn roots(&mut self, shared: &Shared) -> Vec<Root> {
-        let (tx, rx) = mpsc::channel();
-        if self.global.send(GlobalMsg::JobOwners(tx)).is_ok()
-            && let Ok(owners) = rx.recv_timeout(OWNERS_WAIT)
-        {
-            self.owners = owners;
-        }
+        self.refresh_owners();
         let runs: Vec<(String, String, ShimKind, i32, Option<u64>)> = shared
             .state()
             .runs
@@ -1101,10 +1133,6 @@ impl Worker {
             JobOwner::Agent { session } => self.runs.get(session).copied(),
             _ => None,
         };
-        let ports = match g.role {
-            JobRole::Runtime {} => Vec::new(),
-            _ => self.scan(table, g, key),
-        };
         Some(Job {
             owner: g.owner.clone(),
             worktree: g.worktree.clone(),
@@ -1121,63 +1149,103 @@ impl Worker {
             growing: figures.growing,
             runaway: figures.runaway,
             dismissed,
-            ports,
+            ports: Vec::new(),
         })
     }
 
-    /// Reads the ports a job's processes listen on, which a process
-    /// that started since doesn't, and has new ones probed.
-    fn scan(&mut self, table: &Table, g: &Grouped, key: JobKey) -> Vec<Port> {
-        let mut found: Vec<(ListenerKey, IpAddr)> = Vec::new();
-        for &pid in &g.members {
-            let Some(p) = table.get(pid) else { continue };
-            let Some(listeners) = self.listen.listeners(pid) else {
+    /// Rebuild listener ownership from the current groups, including
+    /// cached jobs outside a partial sample. Only an unchanged binding in
+    /// the same job and checkout can inherit a completed or pending probe.
+    fn sweep(
+        &mut self,
+        table: &Table,
+        groups: &[Grouped],
+        measuring: impl Fn(&Grouped) -> bool,
+        all_ports: bool,
+    ) {
+        self.listen.begin_sweep();
+        let previous = std::mem::take(&mut self.listeners);
+        let mut probes = std::mem::take(&mut self.probes);
+        let owners: HashMap<_, _> = self
+            .latest
+            .iter()
+            .flat_map(|s| &s.jobs)
+            .map(|j| ((j.pid, j.start_us), &j.worktree))
+            .collect();
+        for g in groups {
+            if g.role == (JobRole::Runtime {}) {
+                continue;
+            }
+            let Some(anchor) = table.get(g.anchor) else {
                 continue;
             };
-            if listeners.is_empty() || sample::start_us(pid) != Some(p.start_us) {
+            let key = (anchor.pid, anchor.start_us);
+            if !all_ports && !measuring(g) && !previous.contains_key(&key) {
                 continue;
             }
-            for l in listeners {
-                found.push(((pid, p.start_us, l.port), l.addr));
-            }
-        }
-        // A port closed since is probed afresh if it opens again: what
-        // listens on it then may be another server.
-        if let Some(before) = self.listeners.get(&key) {
-            for (l, _) in before {
-                if !found.iter().any(|(f, _)| f == l) {
-                    self.probes.remove(l);
+            let same = owners.get(&key).is_some_and(|tree| **tree == g.worktree);
+            let mut found: Vec<ListenerKey> = Vec::new();
+            for &pid in &g.members {
+                let Some(p) = table.get(pid) else { continue };
+                let Some(listeners) = self.listen.sockets(pid) else {
+                    continue;
+                };
+                if listeners.is_empty() || sample::start_us(pid) != Some(p.start_us) {
+                    continue;
+                }
+                for (socket, l) in listeners {
+                    found.push(ListenerKey {
+                        pid,
+                        start: p.start_us,
+                        port: l.port,
+                        addr: l.addr,
+                        socket,
+                    });
                 }
             }
-        }
-        for (listener, _) in &found {
-            self.probes.entry(*listener).or_insert(Probe::Waiting {
-                due: Instant::now(),
-                tries: 0,
-            });
-        }
-        let ports = self.ports_of(&found);
-        if found.is_empty() {
-            self.listeners.remove(&key);
-        } else {
+            if found.is_empty() {
+                continue;
+            }
+            if !same && !measuring(g) {
+                self.next_full = Instant::now();
+                continue;
+            }
+            for &l in &found {
+                let old = if same && previous.get(&key).is_some_and(|held| held.contains(&l)) {
+                    probes.remove(&l)
+                } else {
+                    None
+                };
+                self.probes.entry(l).or_insert_with(|| {
+                    old.unwrap_or(Probe::Waiting {
+                        due: Instant::now(),
+                        tries: 0,
+                        web: false,
+                    })
+                });
+            }
             self.listeners.insert(key, found);
         }
-        ports
     }
 
     /// A job's ports from its listeners, each port once: whether it
     /// serves a page as any probe of it found.
-    fn ports_of(&self, listeners: &[(ListenerKey, IpAddr)]) -> Vec<Port> {
+    fn ports_of(&self, listeners: &[ListenerKey]) -> Vec<Port> {
         let mut ports: Vec<Port> = Vec::new();
-        for (listener, _) in listeners {
+        for listener in listeners {
             let web = match self.probes.get(listener) {
+                Some(
+                    Probe::Verified
+                    | Probe::Waiting { web: true, .. }
+                    | Probe::Running { web: true, .. },
+                ) => Some(true),
                 Some(Probe::Done(web)) => *web,
                 _ => None,
             };
-            match ports.iter_mut().find(|p| p.port == listener.2) {
+            match ports.iter_mut().find(|p| p.port == listener.port) {
                 Some(p) => p.web = p.web.max(web),
                 None => ports.push(Port {
-                    port: listener.2,
+                    port: listener.port,
                     web,
                     named_url: None,
                 }),
@@ -1193,17 +1261,23 @@ impl Worker {
         let Some(mut latest) = self.latest.take() else {
             return false;
         };
-        let mut changed = false;
-        for job in &mut latest.jobs {
-            let Some(found) = self.listeners.get(&(job.pid, job.start_us)) else {
-                continue;
-            };
-            let ports = self.ports_of(found);
-            if job.ports != ports {
-                job.ports = ports;
-                changed = true;
-            }
-        }
+        let before: Vec<_> = latest
+            .jobs
+            .iter_mut()
+            .map(|job| {
+                let found = self
+                    .listeners
+                    .get(&(job.pid, job.start_us))
+                    .map_or(&[][..], Vec::as_slice);
+                std::mem::replace(&mut job.ports, self.ports_of(found))
+            })
+            .collect();
+        self.reconcile(&mut latest.jobs);
+        let changed = latest
+            .jobs
+            .iter()
+            .zip(before)
+            .any(|(j, ports)| j.ports != ports);
         self.latest = Some(latest);
         changed
     }
@@ -1211,40 +1285,47 @@ impl Worker {
     /// Starts the probes that are due, up to [`PROBES_AT_ONCE`] running.
     fn start_probes(&mut self) {
         let now = Instant::now();
-        let mut due: Vec<(ListenerKey, usize)> = (self.probes.iter())
+        let mut due: Vec<(ListenerKey, usize, bool)> = (self.probes.iter())
             .filter_map(|(k, p)| match p {
-                Probe::Waiting { due, tries } if *due <= now => Some((*k, *tries)),
+                Probe::Waiting { due, tries, web } if *due <= now => Some((*k, *tries, *web)),
                 _ => None,
             })
             .collect();
-        due.sort_by_key(|(k, _)| *k);
-        let addr = |k: &ListenerKey| {
-            (self.listeners.values().flatten())
-                .find(|(l, _)| l == k)
-                .map(|(_, a)| *a)
-        };
-        for (listener, tries) in due {
+        due.sort_by_key(|(k, ..)| *k);
+        for (listener, tries, web) in due {
             if self.probing >= PROBES_AT_ONCE {
                 return;
             }
-            let Some(addr) = addr(&listener) else {
-                // No job holds it now.
-                self.probes.remove(&listener);
-                continue;
-            };
-            let to = probe::target(addr, listener.2);
+            self.generation += 1;
+            let generation = self.generation;
+            let to = listener.target();
             let me = self.me.clone();
             let spawned = thread::Builder::new()
                 .name("chasmd-probe".into())
                 .spawn(move || {
                     // Its slot is given back whatever happens.
-                    let answer = std::panic::catch_unwind(|| probe::probe(to))
-                        .unwrap_or(probe::Answer::Unsure);
-                    let _ = me.send(JobsMsg::Probed { listener, answer });
+                    let mut verified = false;
+                    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        probe::checked(to, |stream| verified = listener.owns(stream))
+                    }))
+                    .unwrap_or(probe::Answer::Unsure);
+                    let _ = me.send(JobsMsg::Probed {
+                        listener,
+                        generation,
+                        verified,
+                        answer,
+                    });
                 });
             if spawned.is_ok() {
                 self.probing += 1;
-                self.probes.insert(listener, Probe::Running { tries });
+                self.probes.insert(
+                    listener,
+                    Probe::Running {
+                        tries,
+                        generation,
+                        web,
+                    },
+                );
             }
         }
     }
@@ -1475,25 +1556,152 @@ mod tests {
     }
 
     #[test]
+    fn failed_sample_preserves_raw_fallback() {
+        let mut w = worker();
+        let mut job = job_in(&at("web", "web"));
+        job.ports.push(Port {
+            port: 8080,
+            web: Some(true),
+            named_url: Some("http://old".into()),
+        });
+        w.latest = Some(JobsSnapshot {
+            sampled_at_ms: 0,
+            host: Host::default(),
+            daemon_footprint: None,
+            jobs: vec![job],
+            removed: vec![],
+        });
+        w.withdraw();
+        assert_eq!(
+            w.latest.unwrap().jobs[0].ports,
+            [Port {
+                port: 8080,
+                web: Some(true),
+                named_url: None
+            }]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_process_shadow_is_ambiguous() {
+        use std::{
+            io::BufRead,
+            process::{Command, Stdio},
+        };
+        let mut child = Command::new("python3")
+            .args([
+                "-c",
+                r#"
+import socket,sys
+a,b=socket.socket(),socket.socket()
+for s in (a,b): s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT,1)
+a.bind(('',0))
+a.listen()
+port=a.getsockname()[1]
+b.bind(('127.0.0.1',port))
+b.listen()
+print(port,flush=True)
+sys.stdin.readline()
+"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let port = std::io::BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .next()
+            .unwrap()
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let (socket, l) = ListenReader::default()
+            .sockets(pid)
+            .unwrap()
+            .into_iter()
+            .find(|(_, l)| l.port == port && l.addr.is_unspecified())
+            .unwrap();
+        let key = ListenerKey {
+            pid,
+            start: sample::start_us(pid).unwrap(),
+            socket,
+            port,
+            addr: l.addr,
+        };
+        let live = key.live();
+        child.wait().unwrap();
+        assert!(!live);
+    }
+
+    #[test]
+    fn late_answer_cannot_replace_a_new_probe() {
+        let mut w = worker();
+        let listener = ListenerKey {
+            pid: 42,
+            start: 1,
+            port: 8080,
+            addr: IpAddr::from([127, 0, 0, 1]),
+            socket: 1,
+        };
+        w.probes.insert(
+            listener,
+            Probe::Running {
+                generation: 2,
+                tries: 0,
+                web: false,
+            },
+        );
+        w.probing = 2;
+        w.handle(JobsMsg::Probed {
+            listener,
+            generation: 1,
+            verified: true,
+            answer: probe::Answer::Web,
+        });
+        assert_eq!(w.probing, 1);
+        assert!(matches!(
+            w.probes[&listener],
+            Probe::Running { generation: 2, .. }
+        ));
+        w.handle(JobsMsg::Probed {
+            listener,
+            generation: 2,
+            verified: false,
+            answer: probe::Answer::Web,
+        });
+        assert!(w.next_probe().is_some());
+    }
+
+    #[test]
     fn a_job_lists_each_port_once_pages_first() {
         let mut w = worker();
+        let key = |pid, port, addr| ListenerKey {
+            pid,
+            start: 1,
+            port,
+            addr,
+            socket: 1,
+        };
         let v4 = IpAddr::from([127, 0, 0, 1]);
         let v6 = IpAddr::from(std::net::Ipv6Addr::LOCALHOST);
-        w.probes.insert((10, 1, 9229), Probe::Done(Some(false)));
-        w.probes.insert((10, 1, 5173), Probe::Done(None));
-        w.probes.insert((11, 1, 5173), Probe::Done(Some(true)));
+        w.probes.insert(key(10, 9229, v4), Probe::Done(Some(false)));
+        w.probes.insert(key(10, 5173, v4), Probe::Done(None));
+        w.probes.insert(key(11, 5173, v6), Probe::Done(Some(true)));
         w.probes.insert(
-            (11, 1, 8080),
+            key(11, 8080, v6),
             Probe::Waiting {
                 due: Instant::now(),
                 tries: 0,
+                web: false,
             },
         );
         let ports = w.ports_of(&[
-            ((10, 1, 9229), v4),
-            ((10, 1, 5173), v4),
-            ((11, 1, 5173), v6),
-            ((11, 1, 8080), v4),
+            key(10, 9229, v4),
+            key(10, 5173, v4),
+            key(11, 5173, v6),
+            key(11, 8080, v6),
         ]);
         let web = |p: &Port| (p.port, p.web);
         assert_eq!(

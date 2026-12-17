@@ -601,6 +601,9 @@ mod at {
     const PSI: usize = 24;
     pub const KIND: usize = PSI + 232;
     const PROTO: usize = PSI + 240;
+    pub const FPORT: usize = PROTO;
+    pub const GENERATION: usize = PROTO + 8;
+    pub const FADDR: usize = PROTO + 32;
     pub const LPORT: usize = PROTO + 4;
     pub const VFLAG: usize = PROTO + 24;
     /// The local address: an `in6_addr`, or an IPv4 one in its last 4
@@ -629,8 +632,13 @@ impl SocketFdInfo {
         }
         // A network-order port, widened to an int.
         let port = u16::from_be(self.i32(at::LPORT) as u16);
+        let addr = self.address(at::LADDR)?;
+        (port != 0 && local(addr)).then_some(Listener { port, addr })
+    }
+
+    fn address(&self, offset: usize) -> Option<IpAddr> {
         let flags = self.0[at::VFLAG];
-        let six: [u8; 16] = self.bytes(at::LADDR);
+        let six: [u8; 16] = self.bytes(offset);
         let addr = if flags & INI_IPV6 != 0 {
             let v6 = Ipv6Addr::from(six);
             match v6.to_ipv4_mapped() {
@@ -638,12 +646,26 @@ impl SocketFdInfo {
                 None => IpAddr::V6(v6),
             }
         } else if flags & INI_IPV4 != 0 {
-            IpAddr::V4(Ipv4Addr::from(self.bytes::<4>(at::LADDR + 12)))
+            IpAddr::V4(Ipv4Addr::from(self.bytes::<4>(offset + 12)))
         } else {
             return None;
         };
-        (port != 0 && local(addr)).then_some(Listener { port, addr })
+        Some(addr)
     }
+}
+
+pub fn accepted(pid: i32, server: std::net::SocketAddr, client: std::net::SocketAddr) -> bool {
+    let mut found = false;
+    ListenReader::default()
+        .visit(pid, |info| {
+            found |= info.i32(at::KIND) == SOCKINFO_TCP
+                && u16::from_be(info.i32(at::LPORT) as u16) == server.port()
+                && u16::from_be(info.i32(at::FPORT) as u16) == client.port()
+                && info.address(at::LADDR) == Some(server.ip())
+                && info.address(at::FADDR) == Some(client.ip());
+        })
+        .is_some()
+        && found
 }
 
 /// Reads processes' listening ports, reusing one buffer.
@@ -660,7 +682,17 @@ impl ListenReader {
     /// The ports `pid` listens on, in no order and possibly repeated;
     /// `None` if its descriptors can't be read: it is gone or not this
     /// user's.
-    pub fn listeners(&mut self, pid: i32) -> Option<Vec<Listener>> {
+    pub fn listeners(&mut self, pid: i32) -> Option<Vec<(u64, Listener)>> {
+        let mut out = Vec::new();
+        self.visit(pid, |info| {
+            if let Some(l) = info.listener() {
+                out.push((u64::from_ne_bytes(info.bytes(at::GENERATION)), l));
+            }
+        })?;
+        Some(out)
+    }
+
+    fn visit(&mut self, pid: i32, mut inspect: impl FnMut(&SocketFdInfo)) -> Option<()> {
         let entry = size_of::<libc::proc_fdinfo>();
         // A first call says how many there are, plus room the kernel adds.
         // SAFETY: a null buffer asks for the size.
@@ -702,7 +734,6 @@ impl ListenReader {
             }
             room = self.fds.len() * 2;
         }
-        let mut out = Vec::new();
         let mut info = SocketFdInfo([0; SOCKET_FDINFO]);
         for fd in &self.fds[..n as usize / entry] {
             if fd.proc_fdtype != PROX_FDTYPE_SOCKET {
@@ -722,11 +753,9 @@ impl ListenReader {
             if got <= 0 || got as usize != SOCKET_FDINFO {
                 continue;
             }
-            if let Some(l) = info.listener() {
-                out.push(l);
-            }
+            inspect(&info);
         }
-        Some(out)
+        Some(())
     }
 }
 
