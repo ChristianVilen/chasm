@@ -155,6 +155,7 @@ impl Folds {
 }
 
 struct Tree<'a> {
+    shared: HashSet<u16>,
     shown: &'a Shown,
     folds: &'a Folds,
     view: gpui::WeakEntity<TableView>,
@@ -229,7 +230,7 @@ impl Tree<'_> {
             .child(name(label, depth > 0. && !owner).flex_1())
             .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
         if depth > 0. && !owner {
-            line = line.children(ports(jobs.iter().copied(), true));
+            line = line.children(ports(&self.shared, jobs.iter().copied(), true));
         }
         if depth > 0.
             && let Some(stop) = &self.shown.stop
@@ -391,12 +392,13 @@ struct JobKey {
     /// What it runs away by, and whether that shows red.
     heat: Option<(RunawayKind, bool)>,
     procs: Vec<(i32, String, String)>,
-    ports: Vec<chasm_protocol::Port>,
+    ports: Vec<(chasm_protocol::Port, bool)>,
 }
 
 impl TableKey {
     fn of(s: &JobsSnapshot, model: &Rc<SidebarModel>, section: &Section, can_stop: bool) -> Self {
         let jobs = section.jobs(s);
+        let shared = resources::shared_ports(&s.jobs);
         let sum = |jobs: &[&Job]| {
             let (share, mem) = usage(jobs);
             (
@@ -433,7 +435,11 @@ impl TableKey {
                             )
                         })
                         .collect(),
-                    ports: j.ports.clone(),
+                    ports: j
+                        .ports
+                        .iter()
+                        .map(|p| (p.clone(), shared.contains(&p.port)))
+                        .collect(),
                 })
                 .collect(),
             sums,
@@ -491,6 +497,7 @@ impl Render for TableView {
             return div().into_any_element();
         };
         let tree = Tree {
+            shared: resources::shared_ports(&w.snapshot.jobs),
             shown: w,
             folds: &self.folds,
             view: cx.entity().downgrade(),

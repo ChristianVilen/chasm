@@ -156,13 +156,21 @@ fn lead(glyph: impl IntoElement) -> Div {
 
 /// The ports `jobs` listen on, web pages first, in mono: a web page's in
 /// the accent, opening on a click as `links`.
-fn ports<'a>(jobs: impl IntoIterator<Item = &'a Job>, links: bool) -> Option<Div> {
-    let all = super::ordered(jobs.into_iter().flat_map(super::line_ports).collect());
+fn ports<'a>(
+    shared: &'a std::collections::HashSet<u16>,
+    jobs: impl IntoIterator<Item = &'a Job>,
+    links: bool,
+) -> Option<Div> {
+    let all = super::ordered(
+        jobs.into_iter()
+            .flat_map(|job| super::displayed_ports(job, shared))
+            .collect(),
+    );
     if all.is_empty() {
         return None;
     }
     let tags = all.into_iter().map(|p| {
-        let web = p.is_web();
+        let web = p.is_web() && p.actionable();
         let label = div()
             .id(SharedString::from(format!(
                 "res-port-{}-{}",
@@ -273,6 +281,7 @@ impl Table<'_> {
     /// Summarize the same owners as Processes, including their commands.
     fn rows(&self) -> HoverRows<'_> {
         let s = self.snapshot;
+        let shared = super::shared_ports(&s.jobs);
         let here = self.worktree();
         let (strays, mut jobs): (Vec<_>, Vec<_>) =
             super::in_worktree(s, &here).partition(|j| matches!(j.owner, JobOwner::Stray {}));
@@ -307,7 +316,7 @@ impl Table<'_> {
                 row()
                     .child(glyph)
                     .child(name(tree::owner_label(self.model, &group), false).flex_1())
-                    .children(ports(group.iter().copied(), false))
+                    .children(ports(&shared, group.iter().copied(), false))
                     .children(numbers(
                         s,
                         super::worst(group.iter().copied()),
@@ -381,7 +390,7 @@ impl Table<'_> {
                     })
                     .child(tag("outside Chasm", style::faint()))
                     .child(div().flex_1())
-                    .children(ports([j], false))
+                    .children(ports(&shared, [j], false))
                     .children(numbers(s, Some(j), j.cpu, j.footprint))
                     .into_any_element(),
             );

@@ -2138,6 +2138,7 @@ mod tests {
     fn ports_are_found_by_number_command_and_owner() {
         let port = |port, command: &str, owner: &str| PortItem {
             target: crate::resources::LinePort {
+                raw_available: true,
                 listener: chasm_protocol::Port {
                     port,
                     web: Some(true),

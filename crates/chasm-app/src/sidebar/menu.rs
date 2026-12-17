@@ -621,6 +621,7 @@ pub fn handover_menu(row: &AgentRow, harnesses: &[HarnessRow], cx: MenuCtx) -> V
 /// A job's menu: what it uses, the Processes popover for `scope`, the
 /// worktree it lists, opening or copying its ports, and not flagging it.
 pub fn process_menu(
+    all: &[chasm_protocol::Job],
     job: &chasm_protocol::Job,
     scope: Option<WorktreeRef>,
     can_act: bool,
@@ -646,7 +647,8 @@ pub fn process_menu(
         separator(),
         item("Processes…", None, Pick::Processes(scope)),
     ];
-    let ports = crate::resources::ordered(crate::resources::line_ports(job).collect());
+    let shared = crate::resources::shared_ports(all);
+    let ports = crate::resources::ordered(crate::resources::line_ports(job, &shared).collect());
     if !ports.is_empty() {
         items.push(separator());
         items.extend(port_items(&ports));
@@ -691,12 +693,17 @@ pub fn process_menu(
 
 /// The menu of a line's ports that several jobs listen on: each job's
 /// command and its ports, then the Processes popover for `scope`.
-pub fn jobs_menu(jobs: &[&chasm_protocol::Job], scope: Option<WorktreeRef>) -> Vec<MenuItem<Pick>> {
+pub fn jobs_menu(
+    all: &[chasm_protocol::Job],
+    jobs: &[&chasm_protocol::Job],
+    scope: Option<WorktreeRef>,
+) -> Vec<MenuItem<Pick>> {
     let mut items = Vec::new();
+    let shared = crate::resources::shared_ports(all);
     let ports = crate::resources::ordered(
         jobs.iter()
             .copied()
-            .flat_map(crate::resources::line_ports)
+            .flat_map(|job| crate::resources::line_ports(job, &shared))
             .collect(),
     );
     for job in jobs {
@@ -706,7 +713,9 @@ pub fn jobs_menu(jobs: &[&chasm_protocol::Job], scope: Option<WorktreeRef>) -> V
             items.extend(actions);
         }
     }
-    items.push(separator());
+    if !items.is_empty() {
+        items.push(separator());
+    }
     items.push(item("Processes…", None, Pick::Processes(scope)));
     items
 }
@@ -737,7 +746,7 @@ fn port_items<'a>(
             ));
             let detail = named.map(|_| format!(":{}", p.listener.port));
             items.push(item("Copy URL", detail.clone(), Pick::Copy(url)));
-            if named.is_some() {
+            if named.is_some() && p.raw_available {
                 items.push(item(
                     format!("Open {host}"),
                     None,
@@ -1150,7 +1159,7 @@ pub(crate) mod tests {
         }))
         .unwrap();
         let labels = |job: &chasm_protocol::Job| {
-            process_menu(job, None, true, 0)
+            process_menu(&[], job, None, true, 0)
                 .iter()
                 .map(|i| i.label.to_string())
                 .collect::<Vec<_>>()
@@ -1166,7 +1175,7 @@ pub(crate) mod tests {
             port(9229, Some(false)),
             port(8000, None),
         ];
-        let items = process_menu(&job, None, true, 0);
+        let items = process_menu(&[], &job, None, true, 0);
         let picks: Vec<_> = items.iter().filter_map(|i| i.action.clone()).collect();
         let labels = labels(&job);
         let at = |l: &str| labels.iter().position(|x| x == l).unwrap();
@@ -1185,15 +1194,35 @@ pub(crate) mod tests {
         let origin = "http://p5173.feature-x.demo-0123456789abcdef0123.chasm.localhost:40000";
         job.ports.truncate(1);
         job.ports[0].named_url = Some(origin.into());
-        let actions = port_items(&crate::resources::line_ports(&job).collect::<Vec<_>>())
-            .into_iter()
-            .filter_map(|i| i.action)
-            .collect::<Vec<_>>();
+        let actions = port_items(
+            &crate::resources::line_ports(&job, &Default::default()).collect::<Vec<_>>(),
+        )
+        .into_iter()
+        .filter_map(|i| i.action)
+        .collect::<Vec<_>>();
         let mut other = job.clone();
         other.pid += 1;
         other.ports = vec![port(5173, Some(true)), port(8000, None)];
         let raw = "http://localhost:5173";
-        let combined = jobs_menu(&[&other, &job], None);
+        let mut outside = other.clone();
+        outside.worktree = Some(WorktreeRef {
+            project: chasm_protocol::ProjectId("demo".into()),
+            path: "/other".into(),
+        });
+        let all = [job.clone(), outside];
+        let menu = process_menu(&all, &job, None, true, 0);
+        let urls: Vec<_> = menu
+            .into_iter()
+            .filter_map(|i| match i.action? {
+                Pick::OpenUrl(url) | Pick::Copy(url) => Some(url),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(urls, [origin, origin]);
+        let mut unnamed = job.clone();
+        unnamed.ports[0].named_url = None;
+        assert_eq!(jobs_menu(&all, &[&unnamed], None).len(), 1);
+        let combined = jobs_menu(&[other.clone(), job.clone()], &[&other, &job], None);
         assert_eq!(
             combined
                 .iter()
@@ -1224,7 +1253,13 @@ pub(crate) mod tests {
             }))
             .unwrap()
         };
-        let one = process_menu(&job(serde_json::json!({"Command": {}}), 1), None, true, 0);
+        let one = process_menu(
+            &[],
+            &job(serde_json::json!({"Command": {}}), 1),
+            None,
+            true,
+            0,
+        );
         let last = one.last().unwrap();
         assert_eq!(shown(&one).last().unwrap(), "Stop process (pid 7)");
         assert!(last.danger && last.enabled);
@@ -1236,12 +1271,24 @@ pub(crate) mod tests {
                 command: "pnpm dev".into()
             })
         );
-        let group = process_menu(&job(serde_json::json!({"Command": {}}), 3), None, false, 0);
+        let group = process_menu(
+            &[],
+            &job(serde_json::json!({"Command": {}}), 3),
+            None,
+            false,
+            0,
+        );
         assert_eq!(
             shown(&group).last().unwrap(),
             "-Stop 3 processes (chasmd isn't available)"
         );
-        let runtime = process_menu(&job(serde_json::json!({"Runtime": {}}), 1), None, true, 0);
+        let runtime = process_menu(
+            &[],
+            &job(serde_json::json!({"Runtime": {}}), 1),
+            None,
+            true,
+            0,
+        );
         assert!(!runtime.iter().any(|i| i.label.starts_with("Stop")));
     }
 

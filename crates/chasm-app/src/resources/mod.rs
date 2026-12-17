@@ -515,12 +515,20 @@ impl Chips {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinePort {
     pub listener: chasm_protocol::Port,
+    pub raw_available: bool,
     pub worktree: Option<WorktreeRef>,
     /// The job's naming process: its pid and start.
     pub job: (i32, u64),
 }
 
 impl LinePort {
+    pub fn is_current(&self, snapshot: &JobsSnapshot) -> bool {
+        snapshot.jobs.iter().any(|job| {
+            (job.pid, job.start_us) == self.job
+                && line_ports(job, &shared_ports(&snapshot.jobs)).any(|p| p == *self)
+        })
+    }
+
     pub fn raw_host(&self) -> String {
         format!("localhost:{}", self.listener.port)
     }
@@ -540,8 +548,8 @@ impl LinePort {
     }
 
     /// Neither WebKit host pins named domains to loopback through redirects.
-    pub fn preview_url(&self) -> String {
-        self.raw_url()
+    pub fn preview_url(&self) -> Option<String> {
+        (self.is_web() && self.raw_available).then(|| self.raw_url())
     }
 
     pub fn is_web(&self) -> bool {
@@ -567,8 +575,42 @@ impl LinePort {
     }
 }
 
-pub fn line_ports(job: &Job) -> impl Iterator<Item = LinePort> + '_ {
-    job.ports.iter().map(|p| LinePort {
+/// localhost can select either address family, even when only one job is shown.
+pub fn shared_ports(jobs: &[Job]) -> HashSet<u16> {
+    let mut scopes = std::collections::HashMap::new();
+    let mut shared = HashSet::new();
+    for job in jobs {
+        for p in &job.ports {
+            if scopes
+                .insert(p.port, &job.worktree)
+                .is_some_and(|scope| scope != &job.worktree)
+            {
+                shared.insert(p.port);
+            }
+        }
+    }
+    shared
+}
+
+pub fn line_ports<'a>(
+    job: &'a Job,
+    shared: &'a HashSet<u16>,
+) -> impl Iterator<Item = LinePort> + 'a {
+    displayed_ports(job, shared).filter(LinePort::actionable)
+}
+
+impl LinePort {
+    fn actionable(&self) -> bool {
+        self.raw_available || self.listener.named_origin().is_some()
+    }
+}
+
+fn displayed_ports<'a>(
+    job: &'a Job,
+    shared: &'a HashSet<u16>,
+) -> impl Iterator<Item = LinePort> + 'a {
+    job.ports.iter().map(move |p| LinePort {
+        raw_available: !shared.contains(&p.port),
         listener: p.clone(),
         worktree: job.worktree.clone(),
         job: (job.pid, job.start_us),
@@ -593,17 +635,25 @@ pub struct Ports {
 
 impl Ports {
     pub fn of(s: &JobsSnapshot) -> Self {
+        let shared = shared_ports(&s.jobs);
         let mut ports = Self::default();
-        fn add<K: PartialEq>(list: &mut Vec<(K, Vec<LinePort>)>, key: K, job: &Job) {
+        fn add<K: PartialEq>(
+            list: &mut Vec<(K, Vec<LinePort>)>,
+            key: K,
+            job: &Job,
+            all: &HashSet<u16>,
+        ) {
             match list.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, p)) => p.extend(line_ports(job)),
-                None => list.push((key, line_ports(job).collect())),
+                Some((_, p)) => p.extend(line_ports(job, all)),
+                None => list.push((key, line_ports(job, all).collect())),
             }
         }
         for job in s.jobs.iter().filter(|j| !j.ports.is_empty()) {
             match &job.owner {
-                JobOwner::Agent { session } => add(&mut ports.agents, *session, job),
-                JobOwner::Terminal { terminal } => add(&mut ports.terminals, *terminal, job),
+                JobOwner::Agent { session } => add(&mut ports.agents, *session, job, &shared),
+                JobOwner::Terminal { terminal } => {
+                    add(&mut ports.terminals, *terminal, job, &shared)
+                }
                 JobOwner::Stray {} => {}
             }
         }
@@ -637,8 +687,9 @@ impl Ports {
 
     /// Every port listed, with the job listening on it, for the palette.
     pub fn every(s: &JobsSnapshot) -> Vec<(LinePort, &Job)> {
+        let shared = shared_ports(&s.jobs);
         let mut out: Vec<(LinePort, &Job)> = (s.jobs.iter())
-            .flat_map(|j| line_ports(j).map(move |p| (p, j)))
+            .flat_map(|j| line_ports(j, &shared).map(move |p| (p, j)))
             .collect();
         out.sort_by_key(|(p, _)| p.rank());
         let mut seen = HashSet::new();
@@ -679,6 +730,7 @@ impl Strays {
         if listed != OutsideProcesses::All {
             return strays;
         }
+        let shared = shared_ports(&s.jobs);
         for job in &s.jobs {
             let (JobOwner::Stray {}, Some(w)) = (&job.owner, &job.worktree) else {
                 continue;
@@ -689,7 +741,7 @@ impl Strays {
                 start_us: job.start_us,
                 command: job.command.clone(),
                 more: job.procs.len().saturating_sub(1),
-                ports: ordered(line_ports(job).collect()),
+                ports: ordered(line_ports(job, &shared).collect()),
                 chip: Chip::of(s, job, now_ms),
             };
             let lines = match gone {
@@ -1091,7 +1143,7 @@ mod tests {
     }
 
     #[test]
-    fn named_ports_stay_with_their_worktree_and_preview_on_loopback() {
+    fn shared_ports_keep_named_actions_but_only_unique_ports_preview_on_loopback() {
         let session = crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Idle {}).id;
         let server = |pid, path: &str, name: Option<&str>| {
             let mut j = job(JobOwner::Agent { session }, JobRole::Command {}, pid, MB);
@@ -1122,10 +1174,31 @@ mod tests {
             [a, b]
         );
         assert_eq!(ports[0].job.0, 2);
-        assert_eq!(ports[0].preview_url(), "http://localhost:5173");
-        assert_eq!(Ports::every(&s).len(), 3);
+        assert!(ports.iter().all(|p| p.preview_url().is_none()));
+        assert_eq!(Ports::every(&s).len(), 2);
 
-        let mut p = ports[0].clone();
+        let mut changing = snapshot(vec![server(1, "/a", None)], None);
+        let cached = Ports::every(&changing).remove(0).0;
+        changing.jobs.push(server(2, "/b", None));
+        assert!(Ports::every(&changing).is_empty());
+        assert_eq!(
+            displayed_ports(&changing.jobs[0], &shared_ports(&changing.jobs)).count(),
+            1
+        );
+        assert!(!cached.is_current(&changing));
+        changing.jobs.pop();
+        assert!(cached.is_current(&changing));
+
+        let mut other = server(3, "/b", None);
+        other.owner = JobOwner::Stray {};
+        other.ports[0].web = None;
+        let s = snapshot(vec![server(2, "/a", Some(a)), other], None);
+        assert!(Ports::of(&s).agent(session, &[])[0].preview_url().is_none());
+        assert_eq!(Ports::every(&s).len(), 1);
+
+        let s = snapshot(vec![server(2, "/a", Some(a))], None);
+        let mut p = Ports::of(&s).agent(session, &[]).remove(0);
+        assert_eq!(p.preview_url().as_deref(), Some("http://localhost:5173"));
         for web in [None, Some(false)] {
             p.listener.web = web;
             assert!(!p.is_web());

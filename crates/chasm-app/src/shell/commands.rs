@@ -517,6 +517,12 @@ impl Shell {
                 }
                 match event {
                     PaletteEvent::Chose(item, _) => this.run_item(item, window, cx),
+                    PaletteEvent::Port(port, ..)
+                        if !crate::resources::Latest::get(cx)
+                            .is_some_and(|s| port.target.is_current(&s)) =>
+                    {
+                        this.toast("Port changed. Choose a port again.", None, cx);
+                    }
                     PaletteEvent::Port(port, ..) if port.target.can_open() => {
                         crate::dev_control::open_url(&port.target.external_url(), cx)
                     }

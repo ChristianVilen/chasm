@@ -458,7 +458,11 @@ impl Browser {
         for (p, job) in crate::resources::Ports::every(&jobs) {
             let here = self.worktree.is_some() && self.worktree == job.worktree;
             let own = matches!(job.owner, chasm_protocol::JobOwner::Agent { session } if session == self.owner);
-            if !p.is_web() || !(here || own) || !seen.insert(p.scope_key()) {
+            if !(here || own) {
+                continue;
+            }
+            let Some(url) = p.preview_url() else { continue };
+            if !seen.insert(p.scope_key()) {
                 continue;
             }
             let id = SharedString::from(format!(
@@ -517,11 +521,13 @@ impl Browser {
                             .group_hover(id.clone(), |s| s.text_color(style::text())),
                     )
                     .children(maybe_target(|| id))
-                    .on_click(
-                        cx.listener(move |b, _: &ClickEvent, w, cx| {
-                            b.load(&p.preview_url(), w, cx)
-                        }),
-                    ),
+                    .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| {
+                        if crate::resources::Latest::get(cx).is_some_and(|s| p.is_current(&s)) {
+                            b.load(&url, w, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    })),
             );
         }
         rows
@@ -585,12 +591,12 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .gap(style::space::S6)
-                    .child(heading("No servers found in this worktree"))
+                    .child(heading("No servers available for preview"))
                     .child(
                         div()
                             .ty(style::ty::LABEL)
                             .text_color(style::muted())
-                            .child("Type a localhost address above, such as localhost:5173."),
+                            .child("If worktrees share a port, use Open port… for a named URL or choose different ports."),
                     )
             } else {
                 div()

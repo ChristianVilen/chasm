@@ -382,7 +382,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             if let Some(snapshot) = crate::resources::Latest::get(cx) {
                 for job in snapshot.jobs.iter().filter(|j| !j.ports.is_empty()) {
                     // Inspect the menu's destinations without dispatching its actions.
-                    for item in process_menu(job, job.worktree.clone(), true, 0) {
+                    for item in process_menu(&snapshot.jobs, job, job.worktree.clone(), true, 0) {
                         if !item.enabled {
                             continue;
                         }

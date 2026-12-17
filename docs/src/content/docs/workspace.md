@@ -358,7 +358,9 @@ Chasm checks the accepting process before sending each new request upstream. Whe
 
 **If a page won't load**, try **Open localhost:…** or **Copy localhost URL** in the sidebar process menu. Your browser must resolve the named host to loopback. The proxy uses plain HTTP/1.1, one request per connection, and supports WebSocket upgrades. It preserves the named Host and Origin. Check your server's allowed hosts, redirects and live reload settings. The embedded browser uses localhost because it can't guarantee loopback resolution through redirects.
 
-Chasm uses the original address when it can't bind both loopbacks or verify a unique listener in an indexed worktree. Examples include shared sockets, forked acceptors and servers running from a directory outside the checkout. Raw URLs go directly to the port and bypass ownership checks. Treat both kinds of URL as local development addresses. Anyone who can reach the proxy and supply the hostname can try a request. Keep your server's authentication and origin checks enabled.
+If Chasm detects the same port number in different worktrees, it hides the localhost actions and omits that port from the embedded browser picker. For example, IPv4 and IPv6 servers can share a port number, and localhost could open either project. Use the named URLs in your system browser or choose different ports. Chasm checks the jobs it currently sees and treats jobs without a worktree as one group.
+
+Chasm uses the original address for unambiguous ports when it can't bind both loopbacks or verify a unique listener in an indexed worktree. Examples include shared sockets, forked acceptors and servers running from a directory outside the checkout. Raw URLs go directly to the port and bypass ownership checks. Treat both kinds of URL as local development addresses. Anyone who can reach the proxy and supply the hostname can try a request. Keep your server's authentication and origin checks enabled.
 
 ### Outside processes in the sidebar
 

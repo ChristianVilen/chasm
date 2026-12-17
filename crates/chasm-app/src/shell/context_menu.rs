@@ -28,7 +28,13 @@ impl Shell {
                     .iter()
                     .find(|j| j.pid == *pid && j.start_us == *start_us)?;
                 let scope = live_scope(&jobs, job.worktree.as_ref());
-                Some(menu::process_menu(job, scope, can_act, sidebar::now_ms()))
+                Some(menu::process_menu(
+                    &jobs.jobs,
+                    job,
+                    scope,
+                    can_act,
+                    sidebar::now_ms(),
+                ))
             }
             MenuTarget::Jobs(keys) => {
                 let jobs = crate::resources::Latest::get(cx)?;
@@ -43,8 +49,8 @@ impl Shell {
                 let same = listed.iter().all(|j| j.worktree.as_ref() == first);
                 let scope = live_scope(&jobs, first.filter(|_| same));
                 Some(match listed.as_slice() {
-                    [one] => menu::process_menu(one, scope, can_act, sidebar::now_ms()),
-                    _ => menu::jobs_menu(&listed, scope),
+                    [one] => menu::process_menu(&jobs.jobs, one, scope, can_act, sidebar::now_ms()),
+                    _ => menu::jobs_menu(&jobs.jobs, &listed, scope),
                 })
             }
             MenuTarget::NeedsYou(project) => {
