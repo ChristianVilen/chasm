@@ -86,13 +86,7 @@ impl Service {
 
 pub(super) type Routes = HashMap<(ListenerKey, WorktreeRef, String), Route>;
 
-fn route(
-    key: ListenerKey,
-    tree: &WorktreeRef,
-    project: &str,
-    global: Sender<GlobalMsg>,
-    daemon: Weak<Shared>,
-) -> Route {
+fn route(key: ListenerKey, tree: &WorktreeRef, project: &str, global: Sender<GlobalMsg>) -> Route {
     let label = Path::new(&tree.path)
         .file_name()
         .and_then(|n| n.to_str())
@@ -108,15 +102,10 @@ fn route(
                 return false;
             }
             let (tx, rx) = mpsc::channel();
-            global.send(GlobalMsg::JobOwners(tx)).is_ok()
+            global.send(GlobalMsg::RouteOwners(tx)).is_ok()
                 && rx
                     .recv_timeout(Duration::from_millis(500))
                     .is_ok_and(|owners| owners.active(&expected, key.pid))
-                && daemon.upgrade().is_some_and(|s| {
-                    s.state
-                        .try_lock()
-                        .is_ok_and(|st| !st.stopping && st.global_blockers().is_empty())
-                })
                 && sample::start_us(key.pid) == Some(key.start)
         },
     )
@@ -198,9 +187,10 @@ impl Worker {
                         continue;
                     }
                     let id = (key, tree.clone(), project.clone());
-                    let route = self.routes.remove(&id).unwrap_or_else(|| {
-                        route(key, tree, project, self.global.clone(), self.shared.clone())
-                    });
+                    let route = self
+                        .routes
+                        .remove(&id)
+                        .unwrap_or_else(|| route(key, tree, project, self.global.clone()));
                     names.push((port, router.url(&route)));
                     next.insert(id, route);
                 }

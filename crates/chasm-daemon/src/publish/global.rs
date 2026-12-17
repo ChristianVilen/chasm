@@ -209,6 +209,7 @@ pub enum GlobalMsg {
     ),
     /// Answers who owns which process ([`crate::jobs`]).
     JobOwners(Sender<crate::jobs::Owners>),
+    RouteOwners(Sender<crate::jobs::Owners>),
     /// A stop of a run of the session was asked for, failed or completed
     /// ([`crate::stop`]).
     Stop(SessionId),
@@ -633,6 +634,42 @@ impl Actor {
         }
     }
 
+    fn route_owners(&self) -> crate::jobs::Owners {
+        crate::jobs::Owners {
+            projects: self
+                .index
+                .projects
+                .values()
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect(),
+            prunable: self
+                .index
+                .worktrees
+                .values()
+                .filter(|w| w.prunable)
+                .map(|w| w.path.clone())
+                .collect(),
+            // Not a folder project's: every process in `~` isn't
+            // Home's, and no removed worktree is beside one.
+            worktrees: self
+                .index
+                .worktrees
+                .values()
+                .filter(|w| {
+                    self.index
+                        .projects
+                        .get(&w.project)
+                        .is_some_and(|p| p.kind.is_git())
+                })
+                .map(|w| WorktreeRef {
+                    project: w.project.clone(),
+                    path: w.path.clone(),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
     fn phase(&self) -> DaemonPhase {
         self.setup
             .shared
@@ -1050,38 +1087,20 @@ impl Actor {
             GlobalMsg::Fence(done) => {
                 let _ = done.send(());
             }
+            GlobalMsg::RouteOwners(reply) => {
+                if matches!(self.phase(), DaemonPhase::Ready {}) {
+                    let _ = reply.send(self.route_owners());
+                }
+            }
             GlobalMsg::JobOwners(reply) => {
                 let _ = reply.send(crate::jobs::Owners {
-                    projects: self
-                        .index
-                        .projects
-                        .values()
-                        .map(|p| (p.id.clone(), p.name.clone()))
-                        .collect(),
-                    prunable: self
-                        .index
-                        .worktrees
-                        .values()
-                        .filter(|w| w.prunable)
-                        .map(|w| w.path.clone())
-                        .collect(),
                     sessions: (self.sessions.iter())
                         .map(|(id, e)| (*id, e.real_cwd.clone(), e.facts.turn_since_ms, e.harness))
                         .collect(),
                     terminals: (self.index.terminals.values())
                         .map(|t| (t.id, t.worktree.clone()))
                         .collect(),
-                    // Not a folder project's: every process in `~` isn't
-                    // Home's, and no removed worktree is beside one.
-                    worktrees: (self.index.worktrees.values())
-                        .filter(|w| {
-                            (self.index.projects.get(&w.project)).is_some_and(|p| p.kind.is_git())
-                        })
-                        .map(|w| WorktreeRef {
-                            project: w.project.clone(),
-                            path: w.path.clone(),
-                        })
-                        .collect(),
+                    ..self.route_owners()
                 });
             }
             GlobalMsg::Stop(id) => {

@@ -547,7 +547,8 @@ while True:
     let sibling = discover(&live, &other);
     assert_ne!(old, sibling);
     assert!(request(&old).ends_with("first"));
-    assert!(request(&sibling).ends_with("first"));
+    let response = request(&sibling);
+    assert!(response.ends_with("first"), "{response}");
     let second = Live::new(&[]);
     let mut second_app = App::new(&second);
     assert!(matches!(
@@ -594,5 +595,6 @@ while True:
     drop(first);
     sampled(&live).unwrap();
     assert!(request(&new).starts_with("HTTP/1.1 404"));
-    assert!(request(&sibling).ends_with("first"));
+    let response = request(&sibling);
+    assert!(response.ends_with("first"), "{response}");
 }
