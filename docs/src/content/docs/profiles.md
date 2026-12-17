@@ -5,6 +5,38 @@ description: Separate accounts with per-profile harness directories, credentials
 
 Profiles let you keep separate work and personal accounts (or client environments) inside one Chasm instance, with isolated harness directories, credentials, project roots and workspaces.
 
+## Use work and personal accounts
+
+Without profiles, every agent uses whichever account is signed in to `~/.claude`, so switching accounts means logging out and back in, and agents fail with `Not logged in · Please run /login` while you are signed in to the other account. With a profile per account, each one keeps its own login.
+
+1. Give the second account its own Claude Code directory and sign in there once:
+
+   ```sh
+   CLAUDE_CONFIG_DIR=~/.claude-work claude
+   ```
+
+   Run `/login` in that session and choose the work account. Keep your personal account in `~/.claude`.
+
+   Codex and `gh` work the same way if you use them with both accounts: `CODEX_HOME=~/.codex-work codex login` and `GH_CONFIG_DIR=~/.config/gh-work gh auth login`, then set `codex_dir` and `gh_config_dir` in the profile.
+
+2. Add the profiles to `config.yaml`, with each account's project directories as its `roots`:
+
+   ```yaml
+   profiles:
+     personal:
+       roots: [~/code]
+       default: true
+     work:
+       roots: [~/work]
+       claude_dir: ~/.claude-work
+   ```
+
+   `personal` has no `claude_dir`, so it uses `~/.claude`.
+
+3. Switch between them with the profile button in the sidebar or **Option+Cmd+P** (prefix **Ctrl+P** on Linux). **Cmd+J** toggles back to the previous profile. See [Switching in the app](#switching-in-the-app).
+
+The sidebar shows one profile at a time: work projects and sessions are hidden while the personal profile is active, and the other way round. Agents keep running in the background whichever profile you are viewing.
+
 ## How profiles isolate accounts
 
 ### Implicit single profile vs configured profiles
