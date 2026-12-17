@@ -7,7 +7,8 @@
 //! The bar gives its size in pixels and bytes. On macOS a video, a PDF and
 //! an image only Quick Look reads show a still Quick Look makes: the
 //! video's start, the document's first page. Both are read off the main
-//! thread, and again when the file changes.
+//! thread, and again when the file changes. A click on a video's still
+//! plays it in the system's default app.
 //!
 //! A changed image's diff shows it before and after, side by side.
 
@@ -520,13 +521,23 @@ impl ChangesView {
         };
         let stage = stage_element(bitmap, picture.zoom, Some(picture.area.clone()));
         if picture.kind == Kind::Still {
+            let still = div().id("changes-picture").flex_1().min_h_0().child(stage);
+            let path = viewing.absolute.clone();
+            let still = if video::is_video_path(&path) {
+                still
+                    .debug_selector(|| "changes-video-still".to_owned())
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| video::open(&path, cx))
+            } else {
+                still
+            };
             return Some(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(div().id("changes-picture").flex_1().min_h_0().child(stage))
+                    .child(still)
                     .child(
                         div()
                             .flex_none()

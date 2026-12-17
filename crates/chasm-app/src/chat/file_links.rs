@@ -11,8 +11,9 @@
 //! fragment or `:42` suffix cites the source instead.
 //! Links and citations naming an image file, as a path or a `file://` URL,
 //! open it in the chat's image viewer.
-//! An explicit link or image naming a local video shows the video's card
-//! under its paragraph, and plays it in the system's default app.
+//! An explicit link or image naming a local video, as a path or a
+//! `file://` URL, shows the video's card under its paragraph; it, a
+//! citation and a mention of a video play it in the system's default app.
 //! An explicit link to any other existing local file, optionally with a
 //! line, opens it in the changes panel's file viewer, wherever it is
 //! ([`ViewFile`]); directories, bundles and executables are revealed.
@@ -181,15 +182,29 @@ fn local_document_link(
             chat.cloned(),
         ));
     }
-    let cite = file_links::parse(target, false)?;
-    let (path, fallback) = locate(&cite.path, workspace)?;
+    let (path, fallback, line) = linked_file(target, workspace)?;
     let path = std::iter::once(path).chain(fallback).find(|p| p.exists())?;
     Some(file_link(
         target.to_owned().into(),
         path,
-        cite.line,
+        line,
         chat.cloned(),
     ))
+}
+
+/// Where the local file a link's `target` names would be, as [`locate`]
+/// finds it, and the line it cites: a path or a `file://` URL, optionally
+/// with a line, or a path with spaces written in angle brackets.
+fn linked_file(
+    target: &str,
+    workspace: Option<&(PathBuf, String)>,
+) -> Option<(PathBuf, Option<PathBuf>, Option<u32>)> {
+    let (path, line) = match file_links::parse(target, false) {
+        Some(cite) => (cite.path, cite.line),
+        None => (document_target(target)?.0, None),
+    };
+    let (path, fallback) = locate(&path, workspace)?;
+    Some((path, fallback, line))
 }
 
 /// Extensions of the image files the chat's viewer reads.
@@ -229,7 +244,7 @@ pub(crate) fn local_video_cards(
 /// The video a link's `target` names, if it is a regular file Chasm can
 /// read and that isn't marked executable.
 fn local_video(target: &str, workspace: Option<&(PathBuf, String)>) -> Option<PathBuf> {
-    let (path, fallback) = locate(target, workspace)?;
+    let (path, fallback, _) = linked_file(target, workspace)?;
     if !video::is_video_path(&path) {
         return None;
     }
@@ -649,6 +664,10 @@ impl ChatView {
             let path =
                 file_links::resolve(&cite.path, &worktree.path, &inside, |p| paths.contains(p))?;
             let line = cite.line;
+            if video::is_video_path(Path::new(&path)) {
+                let absolute = Path::new(&worktree.path).join(&path);
+                return Some(video_link(path.into(), absolute));
+            }
             if line.is_none() && is_image(Path::new(&path)) {
                 let absolute = Path::new(&worktree.path).join(&path);
                 return Some(image_link(path.into(), absolute, None, me.clone()));
@@ -1313,6 +1332,39 @@ mod tests {
         );
         click_first(&markdown, style(), cx);
         assert_eq!(cx.opened_url(), Some(format!("file://{}", video.display())));
+        assert!(crate::shell::REVEALED.take().is_empty());
+    }
+
+    /// A `file://` link to a video, wherever it is, resolves as the video
+    /// it names, as a path to it does: it gets the card and plays, and
+    /// never opens in the file viewer.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn file_url_video_links_play_the_video(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let movies = dir.path().join("My Movies");
+        std::fs::create_dir(&movies).unwrap();
+        let video = movies.join("ci-watches-linux.mp4");
+        std::fs::write(&video, b"video").unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        let root = Some((worktree.path().to_path_buf(), String::new()));
+        let url = url::Url::from_file_path(&video).unwrap().to_string();
+        for target in [
+            url.clone(),
+            url.replacen("file://", "file://localhost", 1),
+            format!("{url}#t=10"),
+            video.display().to_string(),
+        ] {
+            assert_eq!(
+                local_video(&target, root.as_ref()),
+                Some(video.clone()),
+                "{target}"
+            );
+        }
+
+        let style = Rc::new(style::chat_markup(true, 1.));
+        click_first(&format!("[Watch the recording — 4:52]({url})"), style, cx);
+        assert_eq!(cx.opened_url(), Some(url));
         assert!(crate::shell::REVEALED.take().is_empty());
     }
 

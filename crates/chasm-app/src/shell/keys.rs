@@ -998,13 +998,18 @@ impl Shell {
 
     /// Shows the local file a chat links to in the changes panel's
     /// viewer, over the changes until the panel closes, and gives the
-    /// panel the keys.
+    /// panel the keys. A video plays in the system's default app instead.
     pub(super) fn view_file(
         &mut self,
         view: &crate::chat::ViewFile,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use crate::chat::attachments::video;
+        if video::is_video_path(&view.path) && video::is_plain_file(&view.path) {
+            video::open(&view.path, cx);
+            return;
+        }
         self.close_page(cx);
         if !self.changes.as_ref().is_some_and(|c| c.open) {
             self.toggle_changes(window, cx);
