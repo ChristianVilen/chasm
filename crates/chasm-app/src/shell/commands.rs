@@ -59,6 +59,7 @@ impl Shell {
         }
         if self.page_open() && over_history(cmd) == OverHistory::Waits {
             return why(match self.settings.is_some() {
+                _ if self.diagnostics.is_some() => "Diagnostics covers the tabs. Esc closes it.",
                 true => "Settings cover the tabs; Esc closes them.",
                 false => "History covers the tabs; Esc closes it.",
             });
@@ -72,7 +73,7 @@ impl Shell {
                 return self.project_blocked(cmd, cx).and_then(why);
             }
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
-            Cmd::ShowSettings | Cmd::AddProjectRoot => return None,
+            Cmd::ShowSettings | Cmd::ShowDiagnostics | Cmd::AddProjectRoot => return None,
             Cmd::FocusComposer | Cmd::ShowHistory | Cmd::RevealInFileManager => {
                 return self.session_blocked(cmd, cx).map(Into::into);
             }

@@ -989,6 +989,7 @@ dependencies = [
  "chasm-codex",
  "chasm-config",
  "chasm-core",
+ "chasm-doctor",
  "chasm-editor",
  "chasm-markup",
  "chasm-markup-view",

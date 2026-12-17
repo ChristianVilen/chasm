@@ -16,6 +16,7 @@ mod crash_banner;
 mod debug_info;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod diagnostics;
 mod edit;
 #[cfg(target_os = "linux")]
 pub(crate) use desktop::open_url;
@@ -439,6 +440,7 @@ pub struct Shell {
     history: Option<keys::OpenHistory>,
     /// The settings page, shown in the main area as History is.
     settings: Option<keys::OpenSettings>,
+    diagnostics: Option<diagnostics::Open>,
     /// The changes panel, kept while hidden so its comments stay.
     changes: Option<keys::Changes>,
     /// A brief word shown in the prefix bar's place, until its task ends.
@@ -867,6 +869,7 @@ impl Shell {
             chooser: None,
             history: None,
             settings: None,
+            diagnostics: None,
             changes: None,
             hint: None,
             toasts: ToastStack::default(),
@@ -3200,6 +3203,10 @@ impl Shell {
             let handle = open.view.read(cx).query_focus(cx);
             return window.focus(&handle, cx);
         }
+        if let Some(open) = &self.diagnostics {
+            self.focus_selected = false;
+            return window.focus(&open.view.focus_handle(cx), cx);
+        }
         if let Some(open) = &self.settings {
             self.focus_selected = false;
             let handle = open.view.focus_handle(cx);
@@ -3430,6 +3437,7 @@ impl Shell {
             return Some(
                 strip(tone, notice.into_text(), None, cx)
                     .children(action)
+                    .children(self.diagnose_button("diagnose", cx))
                     .child(button("dismiss-notice", "Dismiss").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             if this.notice.take().is_none() {
@@ -3464,7 +3472,7 @@ impl Shell {
                 return match held {
                     Some(held) => Some(strip(style::wait(), held, None, cx).into_any_element()),
                     // The settings page lists the file's problems itself.
-                    None if self.settings.is_some() => None,
+                    None if self.settings.is_some() || self.diagnostics.is_some() => None,
                     None => self.config_banner(cx),
                 };
             }
@@ -3488,6 +3496,7 @@ impl Shell {
                 let message = held.unwrap_or_else(|| refusal_text(reason));
                 return Some(
                     strip(style::accent(), message, None, cx)
+                        .children(self.diagnose_button("diagnose", cx))
                         .child(self.restart_button(cx))
                         .into_any_element(),
                 );
@@ -3537,6 +3546,15 @@ impl Shell {
                         .into_any_element()
                 }),
                 cx,
+            )
+            .when(
+                retry
+                    || matches!(state.conn(), ConnState::Disconnected)
+                    || matches!(state.conn(), ConnState::Ready)
+                        && matches!(self.model.daemon, Some(DaemonPhase::Failed { .. }))
+                    || state.welcomed()
+                        && !matches!(state.conn(), ConnState::Ready | ConnState::Synchronizing),
+                |d| d.children(self.diagnose_button("diagnose", cx)),
             )
             .children(retry.then(|| {
                 button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -3591,6 +3609,13 @@ impl Shell {
         if let Some(open) = &self.history {
             return area
                 .children(self.title_row(cx))
+                .children(self.crash_banner(cx))
+                .children(self.banner(cx))
+                .child(edge(self.main_edge.clone()))
+                .child(div().flex_1().min_h_0().child(open.view.clone()));
+        }
+        if let Some(open) = &self.diagnostics {
+            return area
                 .children(self.crash_banner(cx))
                 .children(self.banner(cx))
                 .child(edge(self.main_edge.clone()))
@@ -4048,6 +4073,7 @@ struct PaneStamp {
     notice: Option<Notice>,
     history: Option<EntityId>,
     settings: Option<EntityId>,
+    diagnostics: Option<EntityId>,
     changes: Option<EntityId>,
     renaming: Option<EntityId>,
     /// The window's controls the main area's top row holds, while the
@@ -4083,6 +4109,7 @@ impl Shell {
             notice: self.notice.clone(),
             history: self.history.as_ref().map(|h| h.view.entity_id()),
             settings: self.settings.as_ref().map(|s| s.view.entity_id()),
+            diagnostics: self.diagnostics.as_ref().map(|s| s.view.entity_id()),
             recent: self.recent.as_ref().map(projects::Recent::stamp),
             worktree_log: self.worktree_log.as_ref().map(worktree_log::Shown::stamp),
             changes: self.shown_changes().map(|v| v.entity_id()),

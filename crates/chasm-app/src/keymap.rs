@@ -578,6 +578,7 @@ impl Cmd {
             "check-for-updates" => CheckForUpdates,
             "whats-new" => WhatsNew,
             "show-settings" => ShowSettings,
+            "show-diagnostics" => ShowDiagnostics,
             "add-project-root" => AddProjectRoot,
             "command-palette" => CommandPalette,
             "switch-profile" => SwitchProfile,

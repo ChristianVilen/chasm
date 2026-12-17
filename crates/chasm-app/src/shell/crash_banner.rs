@@ -81,6 +81,7 @@ impl Shell {
                 },
             )),
         )
+        .children(self.diagnose_button("crash-diagnose", cx))
         .child(button("dismiss-crash", "Dismiss").on_click(cx.listener(
             |this, _: &ClickEvent, _, cx| {
                 if let Some(notice) = this.crash.take() {

@@ -148,6 +148,10 @@ impl Shell {
         let argv = match planned.terminal {
             true => match in_worktree.or_else(|| self.selected_worktree()) {
                 Some(worktree) => {
+                    if self.diagnostics.is_some() && !self.hub.read(cx).state().can_act() {
+                        return self
+                            .hint("Reconnect to chasmd before opening a terminal editor.", cx);
+                    }
                     // A page would cover the terminal the editor opens in.
                     self.close_page(cx);
                     return self.edit_in_terminal(&planned.argv, &editor, worktree, cx);

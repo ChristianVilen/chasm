@@ -27,6 +27,7 @@ chasm-build = { path = "../chasm-build" }
 chasm-client = { path = "../chasm-client" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
+chasm-doctor = { path = "../chasm-doctor" }
 chasm-editor = { path = "../chasm-editor" }
 chasm-markup-view = { path = "../chasm-markup-view" }
 chasm-model = { path = "../chasm-model" }

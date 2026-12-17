@@ -117,6 +117,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::CheckForUpdates
         | Cmd::WhatsNew
         | Cmd::ShowSettings
+        | Cmd::ShowDiagnostics
         | Cmd::AddProjectRoot
         | Cmd::CommandPalette
         | Cmd::SwitchProfile
@@ -293,6 +294,7 @@ impl Shell {
                 return;
             }
             Cmd::ShowSettings => return self.open_settings(window, cx),
+            Cmd::ShowDiagnostics => return self.open_diagnostics(window, cx),
             Cmd::AddProjectRoot => return self.add_project_root(window, cx),
             Cmd::OpenInEditor => {
                 let worktree = self.selected_worktree();
@@ -834,6 +836,7 @@ impl Shell {
             return window.focus(&handle, cx);
         }
         self.settings = None;
+        self.diagnostics = None;
         let hub = self.hub.clone();
         let model = self.all.clone();
         let profile = self.profile.clone().filter(|_| self.all.multi());
@@ -877,12 +880,18 @@ impl Shell {
             return window.focus(&handle, cx);
         }
         self.history = None;
+        self.diagnostics = None;
         let hub = self.hub.clone();
         let view = cx.new(|cx| SettingsPage::new(hub, cx));
-        let events = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| match event {
-            SettingsEvent::OpenConfig(line) => this.open_config(*line, cx),
-            SettingsEvent::Close => this.close_page(cx),
-        });
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &SettingsEvent, window, cx| match event {
+                SettingsEvent::Diagnostics => this.open_diagnostics(window, cx),
+                SettingsEvent::OpenConfig(line) => this.open_config(*line, cx),
+                SettingsEvent::Close => this.close_page(cx),
+            },
+        );
         window.focus(&view.focus_handle(cx), cx);
         self.settings = Some(OpenSettings {
             view,
@@ -910,9 +919,9 @@ impl Shell {
         }
     }
 
-    /// Whether History or the settings page shows in the main area.
+    /// Whether a page shows in the main area.
     pub(super) fn page_open(&self) -> bool {
-        self.history.is_some() || self.settings.is_some()
+        self.history.is_some() || self.settings.is_some() || self.diagnostics.is_some()
     }
 
     /// Shows the changes panel and gives it the keys, or hides it wherever
@@ -1169,10 +1178,13 @@ impl Shell {
         view.update(cx, |view, cx| view.set_target(worktree, recipient, cx))
     }
 
-    /// Stops showing History or the settings page; what's selected takes
+    /// Stops showing a page, so what's selected takes
     /// the keys again.
     pub(super) fn close_page(&mut self, cx: &mut Context<Self>) {
-        if self.history.take().is_some() | self.settings.take().is_some() {
+        if self.page_open() {
+            self.history = None;
+            self.settings = None;
+            self.diagnostics = None;
             self.focus_selected = true;
             self.refresh_status(cx);
             cx.notify();

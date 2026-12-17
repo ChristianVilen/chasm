@@ -678,6 +678,12 @@ const SPECS: &[Spec] = &[
         "account previous recent toggle back",
     ),
     spec(
+        "show-diagnostics",
+        "Open Diagnostics",
+        Group::App,
+        "doctor health check troubleshoot",
+    ),
+    spec(
         "show-settings",
         "Settings…",
         Group::App,
@@ -2087,6 +2093,7 @@ mod tests {
             let list = lines(&items, q, &[]);
             names(&items, &list)
         };
+        assert_eq!(found("doctor")[0], "show-diagnostics");
         assert_eq!(found("spl ri")[0], "split-right");
         assert!(found("spl ri").contains(&"split-agent-right".to_owned()));
         // A keyword, a config name, and no subsequence fuzz.

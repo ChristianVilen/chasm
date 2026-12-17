@@ -299,6 +299,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "check-for-updates",
     "whats-new",
     "show-settings",
+    "show-diagnostics",
     "add-project-root",
     "command-palette",
     "switch-profile",

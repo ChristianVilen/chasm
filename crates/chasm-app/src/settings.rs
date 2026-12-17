@@ -43,6 +43,7 @@ pub fn init(cx: &mut App) {
 pub enum SettingsEvent {
     /// Asks for the config file in the editor, at a line if one is known.
     OpenConfig(Option<u32>),
+    Diagnostics,
     Close,
 }
 
@@ -775,6 +776,11 @@ impl SettingsPage {
         }
     }
 
+    fn diagnostics(&self, cx: &Context<Self>) -> impl IntoElement {
+        button("settings-diagnostics", "Diagnostics")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Diagnostics)))
+    }
+
     fn header(&self, config: &AppConfig, cx: &Context<Self>) -> Div {
         div()
             .flex_none()
@@ -803,6 +809,7 @@ impl SettingsPage {
                     .text_color(style::faint())
                     .child(SharedString::from(crate::paths::tilde(&config.path))),
             )
+            .child(self.diagnostics(cx))
             .child(button("settings-open-config", "Open config.yaml").on_click(
                 cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::OpenConfig(None))),
             ))
@@ -1900,7 +1907,11 @@ impl Render for SettingsPage {
                     .p(style::r(20.))
                     .ty(style::ty::UI)
                     .text_color(style::faint())
-                    .child("Waiting for chasmd's settings…"),
+                    .flex()
+                    .items_center()
+                    .gap(style::r(12.))
+                    .child("Waiting for chasmd's settings…")
+                    .child(self.diagnostics(cx)),
             );
         };
         let sheet = self.roots.sheet.as_ref().map(|(sheet, _)| sheet.clone());

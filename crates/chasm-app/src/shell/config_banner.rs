@@ -54,6 +54,7 @@ impl Shell {
         let shown = config.diagnostics.clone();
         Some(
             strip(tone, message, Some(detail), cx)
+                .children(self.diagnose_button("diagnose", cx))
                 .child(button("open-config", "Open config.yaml").on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.open_config(None, cx)),
                 ))

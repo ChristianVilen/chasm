@@ -165,6 +165,8 @@ pub enum Cmd {
     WhatsNew,
     /// Shows the settings page in the main area.
     ShowSettings,
+    /// Checks the local installation and daemon.
+    ShowDiagnostics,
     /// Opens the settings' project roots with a folder to add asked for.
     AddProjectRoot,
     /// Lists every command with its keys, to run one.

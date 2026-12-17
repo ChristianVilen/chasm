@@ -227,6 +227,7 @@ images instead of comparing whole-frame hashes across runs.
 | Scenario | What to look for |
 | --- | --- |
 | `browser` | Open a loopback page beside a new fake Claude chat. Drag and reset the divider, resize the window, mark the card and send a note, then check that the draft survives. Click, type and scroll in the page, cancel Annotate, resize the window while a busy page is being captured, split a second chat's page down and drag it, then get refused navigating away from loopback and annotate the page anyway. The note's picture must have the window's pixels per point and detail finer than a point. Inspect the note popover, the crop in the chat and the warning line. |
+| `diagnostics` | Open from Settings, the config banner and the doctor alias. Check the first and last groups with filters pinned, the broken demo config, report previews, an unavailable demo socket, cancellation and recovery. |
 | `navigation` | Select invoice, open a loaded History preview, return to invoice, then search for passkey and open an untitled agent in that worktree. |
 | `review` | Deny a fake approval, expand the folded turn to see the receipt, then switch from source to test and wait for the selected patch to load. |
 | `showcase` | Inspect overview, approval, diff review, focus mode, palette and History after the same settling intervals as the screenshot workflow. |

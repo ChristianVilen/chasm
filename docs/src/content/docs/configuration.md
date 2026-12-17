@@ -24,6 +24,14 @@ If the file does not exist, every setting uses its default.
 - UI (including [themes](/configuration/#themes)), sidebar, notification sound, terminal appearance (`cursor_blink`, `option_as_meta`, `padding_color`, `copy_on_select`, font settings), keymap, popup, script, and `agents.hide_older_models.codex` changes take effect immediately in the app.
 - Process-level settings such as `terminal.shell`, `terminal.scrollback`, `agents.direnv`, and `worktree.hook_timeout` apply to what starts afterwards. Running terminals and hooks keep those process-level settings, and `retention.prune_every` takes effect after the current wait.
 
+### Diagnostics
+
+Choose **Diagnostics** in Settings, type `doctor` in the command palette, or click **Diagnose** on a failure banner. The page checks your installation, daemon, configuration, agent tools and notifications. It opens with problems and warnings. Choose **All checks** to see every result and value. Expand a row for evidence, effects and suggested actions.
+
+Checks run locally and leave your settings alone. Open a config problem at its line in your editor, save your changes and choose **Run again**. While checks run, the page keeps previous results visible. Local checks still work offline. When the app reconnects it runs the checks again.
+
+**Copy report** previews the exact text to share. It omits paths, profile names and raw errors. During a run the preview includes only results already available, and stays unchanged as checks finish. Choose **Copy to clipboard** to copy it.
+
 ### The Settings page
 
 **Settings…** in the command palette, <kbd>⌘</kbd><kbd>,</kbd> on macOS, or the sliders button at the sidebar's foot opens a page over the panes. It shows `config.yaml` as it applies: each setting's value, its key, and whether that value is the default, a line of the file, or the running channel's override. Clicking a line reference opens the file there in your editor.
