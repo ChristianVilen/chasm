@@ -2887,18 +2887,8 @@ fn an_agent_mid_turn_may_rebase_its_own_worktree() {
     }
 }
 
-#[test]
-fn remove_anyway_is_bound_to_the_failed_manual_attempt_and_runs_later_hooks() {
-    let fx = Fixture::with_hooks(
-        30_000,
-        "pre_remove: ['echo first', 'exit 7', 'echo last']",
-        "",
-        &[],
-    );
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("manual", false)));
-    let worktree = fx.worktree("manual");
-    let token = inspect(&mut app, worktree.clone()).token.unwrap();
+fn begin_manual_removal(app: &mut App, worktree: WorktreeRef) -> ActionId {
+    let token = inspect(app, worktree.clone()).token.unwrap();
     let op = chasm_client::new_action_id();
     app.client.act_with_id(
         op,
@@ -2911,6 +2901,39 @@ fn remove_anyway_is_bound_to_the_failed_manual_attempt_and_runs_later_hooks() {
             },
         },
     );
+    op
+}
+
+#[test]
+fn remove_anyway_after_timeout_still_runs_the_next_project_hook() {
+    let fx = Fixture::with_hooks(500, "", "", &[]);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("timeout", false)));
+    fs::write(
+        fx.root.join(".chasm.yaml"),
+        "worktree: {hooks: {pre_remove: ['sleep 30', 'echo last']}}",
+    )
+    .unwrap();
+    let op = begin_manual_removal(&mut app, fx.worktree("timeout"));
+    assert_eq!(failure(app.ack(op)).stage, WorktreeStage::Timeout);
+    assert!(fx.path("timeout").exists());
+    removed(&app.act(Action::RemoveAnyway { op, attempt: op }));
+    assert!(!fx.path("timeout").exists());
+    assert_eq!(fx.calls().iter().filter(|c| c[0] == "sleep 30").count(), 1);
+    assert!(fx.calls().iter().any(|c| c[0] == "echo last"));
+}
+
+#[test]
+fn remove_anyway_is_bound_to_the_failed_manual_attempt_and_runs_later_hooks() {
+    let fx = Fixture::with_hooks(
+        30_000,
+        "pre_remove: ['echo first', 'exit 7', 'echo last']",
+        "",
+        &[],
+    );
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("manual", false)));
+    let op = begin_manual_removal(&mut app, fx.worktree("manual"));
     assert_eq!(failure(app.ack(op)).stage, WorktreeStage::Hook);
     let attempt = chasm_client::new_action_id();
     app.client
