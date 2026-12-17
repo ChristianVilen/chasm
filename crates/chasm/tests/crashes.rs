@@ -15,8 +15,10 @@ fn run(exe: &Path, binary: &str, home: &Path) -> String {
     let mut command = chasm_fake::locate::channel_command(exe);
     // cargo_bin copies the executable to fixtures/bin, leaving its PDB in debug.
     #[cfg(windows)]
-    if binary != "chasm" {
-        let debug = exe.parent().unwrap().parent().unwrap().join("debug");
+    if let Some(fixtures) = exe.parent().and_then(Path::parent)
+        && fixtures.ends_with("fixtures")
+    {
+        let debug = fixtures.join("debug");
         command.env(
             "_NT_SYMBOL_PATH",
             std::env::join_paths([debug.clone(), debug.join("deps")]).unwrap(),

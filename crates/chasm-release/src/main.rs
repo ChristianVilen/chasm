@@ -269,14 +269,17 @@ fn release_date(notes: &str, version: &Version) -> Option<String> {
         .date
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 fn keygen(_: &Path) -> Result<(), String> {
     Err("release key generation requires Unix file permissions".into())
 }
 
+#[cfg(unix)]
+use write_keypair as keygen;
+
 // Tests generate disposable keys in a private fixture directory.
 #[cfg(any(unix, test))]
-fn keygen(dir: &Path) -> Result<(), String> {
+fn write_keypair(dir: &Path) -> Result<(), String> {
     let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
         .map_err(|e| e.to_string())?;
     let secret = pair
@@ -314,7 +317,7 @@ mod tests {
     const NOTES: &str = "# Changelog\n\n## Unreleased\n\n## v0.3.0 (2026-12-20)\n\n- Fix: a bug\n";
 
     fn release(dir: &Path) -> ManifestArgs {
-        keygen(&dir.join("keys")).unwrap();
+        write_keypair(&dir.join("keys")).unwrap();
         let release = dir.join("release");
         fs::create_dir(&release).unwrap();
         fs::write(release.join(CHANGELOG), NOTES).unwrap();
@@ -357,7 +360,7 @@ mod tests {
         assert_eq!(manifest.assets.len(), 1);
 
         // keygen never replaces a key.
-        assert!(keygen(&dir.path().join("keys")).is_err());
+        assert!(write_keypair(&dir.path().join("keys")).is_err());
     }
 
     #[test]
