@@ -143,13 +143,12 @@ kbd { font: 10.5px var(--ui); border: 1px solid var(--border); border-radius: 4p
 .dg { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); overflow: hidden; }
 .dg.bad { border-color: var(--edge); }
 .ghead { display: flex; align-items: center; gap: 9px; width: 100%; height: 36px; padding: 0 12px 0 10px; text-align: left; }
-.ghead:hover { background: var(--hover); }
+button.ghead:hover { background: var(--hover); }
 .gic { color: var(--muted); } .gt { font-weight: 600; color: var(--strong); flex: none; }
 .sum { flex: 1; min-width: 0; display: flex; gap: 6px; font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; }
 .sum .fail { color: var(--fail); } .sum .warn { color: var(--wait); } .sum i { font-style: normal; color: var(--edge); }
 .si { display: flex; flex: none; width: 15px; justify-content: center; }
 .si.ok { color: var(--run); } .si.warn { color: var(--wait); } .si.fail { color: var(--fail); } .si.info { color: var(--accent); } .si.skip { color: var(--faint); }
-.gbody { border-top: 1px solid var(--border); padding: 4px 12px 4px 31px; display: flex; flex-direction: column; }
 .ckd { margin: 2px 0 9px 24px; padding: 9px 11px; display: flex; flex-direction: column; gap: 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--well); }
 .acts { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 7px; }
 .abtn { height: 24px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 6px; background: var(--panel2); color: var(--text); font-size: 12px; font-weight: 500; }
@@ -179,7 +178,14 @@ kbd { font: 10.5px var(--ui); border: 1px solid var(--border); border-radius: 4p
 @media (max-width: 900px) { .side { width: 208px; } .dstat { display: none; } .sethead .schan { display: none; } }
 @media (max-width: 680px) { .side { display: none; } .setnav { width: 44px; } .setnav span { display: none; } .dwrap { padding: 12px; } .counts { flex-wrap: wrap; } .sethead .sstat { display: none; } }
 
-.counts { flex-wrap:wrap; gap:4px; padding:2px 0 }
+.counts { position:sticky; top:0; z-index:1; background:var(--bg); flex-wrap:wrap; gap:3px; padding:5px 0 }
+.dscroll { scroll-padding-top:80px }
+.checks .ghead { padding-left:12px }
+.checks .finding .ghead { min-height:30px; padding-block:4px }
+.checks .finding .ghead strong { flex:0 0 29% }
+.checks .finding .value { flex:1; color:var(--text2); overflow-wrap:anywhere; font-size:12px }
+.checks .finding .cv { width:12px }
+.checks .finding:first-child { border-top:1px solid var(--border) }
 .cnt { padding:5px 9px; border:1px solid transparent; border-radius:6px; font-size:12px }
 .cnt:hover, .cnt[aria-pressed=true] { background:var(--panel2); color:var(--text); border-color:var(--edge) }
 .finding + .finding { border-top:1px solid var(--border) }
@@ -301,10 +307,10 @@ const STATE_LABEL = { running: 'Running', approval: 'Needs approval', done: 'Don
 const ISSUES = { issues: ['proto', 'shims', 'cfg', 'harness', 'gh', 'fzf', 'notif', 'banner'], healthy: [], down: ['down'] };
 
 /* ---------- state ---------- */
-const S = { scenario: 'issues', os: 'mac', page: 'panes', fixed: new Set(), open: {}, run: null, busy: null, notif: true,
+const S = { scenario: 'issues', os: 'mac', page: 'panes', fixed: new Set(), run: null, busy: null, notif: true,
   channel: 'stable', profile: 'personal', agent: 'a1', fold: {}, closed: {}, pm: false, sec: 'general', over: null, pi: 0 };
 let timer, toastTimer, fixTimer;
-Object.assign(S, { filter:'attention', details:{}, checked:new Date(), feedback:{}, inventory:false });
+Object.assign(S, { filter:'attention', details:{}, checked:new Date(), feedback:{} });
 const has = id => ISSUES[S.scenario].includes(id) && !S.fixed.has(id);
 const osName = () => S.os === 'mac' ? 'macOS 15.2 arm64' : 'Linux 6.8 x86_64';
 
@@ -512,30 +518,34 @@ function renderDiag() {
     return `<button class="cnt" data-act="filter" data-v="${id}" aria-pressed="${S.filter===id}">
       ${COLOR[id]?`<i class="dot" style="--c:${COLOR[id]}"></i>`:''}<b>${count}</b>${label}</button>`;
   }
+  const showAll = S.filter === 'all';
   function finding(c) {
-    const f = c.fix, open = S.details[c.key] ?? c.s==='fail';
+    const f = c.fix, open = S.details[c.key] ?? (!showAll && c.s==='fail');
     const details = c.why || f;
     const action = f ? `<div class="acts">
       <button class="abtn" data-act="fix" data-k="${c.key}" ${locked?'disabled':''}>${S.busy===c.key?'Checking…':S.feedback[c.key]?'Try again':f.label}</button>
       ${f.cmd?`<button class="cmd" data-act="cmd" data-v="${esc(f.cmd)}" title="Copy command"><code>${esc(f.cmd)}</code>${ic('copy',12)}</button>`:''}
       </div>`:'';
     return `<div class="finding">
-      <button class="ghead" data-act="detail" data-k="${c.key}" ${details?`aria-expanded="${open}"`:'disabled'}>
-        ${sic(c.s)}<strong>${esc(c.title)}</strong><small>${c.group}</small>
+      <${details?'button':'div'} class="ghead" ${details?`data-act="detail" data-k="${c.key}" aria-expanded="${open}"`:''}>
+        ${sic(c.s)}${showAll
+          ? `<strong>${esc(c.n)}</strong><span class="value">${esc(c.v)}</span>`
+          : `<strong>${esc(c.title)}</strong><small>${c.group}</small>`}
         <span class="cv ${open?'o':''}">${details?ic('chev',12):''}</span>
-      </button>
+      </${details?'button':'div'}>
       ${open && details ? `<div class="ckd">
         ${c.s==='fail' && has('down')?`<div class="offline">${gs.find(g=>g.id==='daemon').c.slice(0,3).map(x=>`<span>${sic('ok')}${x.n}</span>`).join('')}</div>`:''}
-        <div>${esc(c.v)}. ${md(c.why||'')}</div>
+        <div>${showAll?'':esc(c.v)+'. '}${md(c.why||'')}</div>
         ${f?`<div class="hint">${md(f.text)}</div>`:''}
         ${S.feedback[c.key]?`<div class="feedback" role="alert">${S.feedback[c.key]}</div>`:''}${action}
       </div>`:''}
     </div>`;
   }
   function group(g) {
-    return `<div class="dg"><button class="ghead" data-act="tog" data-v="${g.id}" aria-expanded="${!!S.open[g.id]}">
-      <span class="cv ${S.open[g.id]?'o':''}">${ic('chev',12)}</span>${ic(g.ic,15)}<span class="gt">${g.t}</span><span class="sum">${sum(g.k)}</span>
-      </button>${S.open[g.id]?`<div class="gbody">${g.c.map(finding).join('')}</div>`:''}</div>`;
+    return `<section class="dg checks">
+      <div class="ghead">${ic(g.ic,15)}<span class="gt">${g.t}</span><span class="sum">${sum(g.k)}</span></div>
+      <div>${g.c.map(finding).join('')}</div>
+    </section>`;
   }
   const title = has('down') ? 'Daemon offline · local checks only' : k.fail ? '1 profile needs attention' : k.warn ? 'Agents can run with warnings' : 'Everything checks out';
   const description = has('down') ? `${k.skip} checks skipped. Reconnecting will recheck the scheduler, live shims and harnesses.`
@@ -545,10 +555,8 @@ function renderDiag() {
     <div class="verdict" style="--c:${COLOR[status]}"><div class="vic">${ic(status,18)}</div>
       <div class="vtx"><div class="vt">${title}</div><div class="vd">${running?'Showing the previous results while checks run.':description}</div></div></div>
     ${running?`<div class="pbar on"><i style="width:${S.run/n*100}%"></i></div>`:''}
-    <div class="counts">${filter('attention',attention.length,'to review')}${filter('fail',k.fail,k.fail===1?'problem':'problems')}${filter('warn',k.warn,k.warn===1?'warning':'warnings')}${filter('ok',k.ok,'passed')}${filter('info',k.info,k.info===1?'note':'notes')}${filter('skip',k.skip,'skipped')}</div>
-    ${visible.length?`<div class="dg">${visible.map(finding).join('')}</div>`:`<div class="vd">${S.filter==='attention'?'No problems or warnings.':'No checks match this filter.'}</div>`}
-    <button class="ghead" data-act="inventory" aria-expanded="${S.inventory}"><span class="cv ${S.inventory?'o':''}">${ic('chev',13)}</span>All checks (${n})<span class="sp"></span><small class="vd">${gs.length} groups</small></button>
-    ${S.inventory?gs.map(group).join(''):''}`;
+    <div class="counts"><button class="cnt" data-act="filter" data-v="all" aria-pressed="${showAll}">All checks <b>${n}</b></button>${filter('attention',attention.length,'to review')}${filter('fail',k.fail,k.fail===1?'problem':'problems')}${filter('warn',k.warn,k.warn===1?'warning':'warnings')}${filter('ok',k.ok,'passed')}${filter('info',k.info,k.info===1?'note':'notes')}${filter('skip',k.skip,'skipped')}</div>
+    ${showAll ? gs.map(group).join('') : visible.length?`<div class="dg">${visible.map(finding).join('')}</div>`:`<div class="vd">${S.filter==='attention'?'No problems or warnings.':'No checks match this filter.'}</div>`}`;
   if (restore) {
     const target = Array.from($('#pgDiag').querySelectorAll('[data-act]')).find(el=>el.dataset.act===restore && el.dataset.k===focus.dataset.k && el.dataset.v===focus.dataset.v);
     target?.focus({preventScroll:true});
@@ -673,7 +681,7 @@ function openReport() {
 }
 
 const A = {
-  proto(el) { clearTimeout(fixTimer); S[el.dataset.k] = el.dataset.v; S.fixed.clear(); S.notif = true; S.open = {}; clearTimeout(timer); S.run = S.busy = null; Object.assign(S,{feedback:{},filter:'attention',inventory:false,details:{},checked:new Date()}); $('.dscroll').scrollTop=0; render(); },
+  proto(el) { clearTimeout(fixTimer); S[el.dataset.k] = el.dataset.v; S.fixed.clear(); S.notif = true; clearTimeout(timer); S.run = S.busy = null; Object.assign(S,{feedback:{},filter:'attention',details:{},checked:new Date()}); $('.dscroll').scrollTop=0; render(); },
   diag(el) {
     if (el.closest('.fbar')) {
       S.filter='attention';
@@ -686,10 +694,8 @@ const A = {
   cmdrun: el => runCmd(el.dataset.v),
   docopy(el) { copy($('#over pre').textContent).then(ok => { if (!ok) { $('#over .snote').textContent='Copy failed. Select the report and copy manually.'; return; } el.innerHTML = ic('check', 13) + 'Copied'; toast('Report copied to clipboard'); setTimeout(() => S.over === 'report' && closeOver(), 900); }); },
   cmd(el) { copy(el.dataset.v).then(ok => toast(ok ? el.dataset.m || 'Command copied' : 'Copy failed')); },
-  filter(el) { S.filter=el.dataset.v; renderDiag(); },
-  inventory() { S.inventory=!S.inventory; renderDiag(); },
+  filter(el) { S.filter=el.dataset.v; $('.dscroll').scrollTop=0; renderDiag(); },
   detail(el) { S.details[el.dataset.k]=el.getAttribute('aria-expanded')!=='true'; renderDiag(); },
-  tog(el) { S.open[el.dataset.v]=!S.open[el.dataset.v]; renderDiag(); },
   fix(el) {
     const c=view().all.find(row=>row.key===el.dataset.k);
     if(['proto','cfg'].includes(c.fix.id)) return confirmFix(c);
