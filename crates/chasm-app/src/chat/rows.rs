@@ -162,6 +162,13 @@ impl ChatView {
             RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, ix, cx),
             // Drawn in its prompt's row.
             RowKey::Skill(..) => div().into_any_element(),
+            RowKey::Ci(_, text) => centered(
+                column()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::muted())
+                    .child(text.clone()),
+            )
+            .into_any_element(),
             RowKey::Status => match self.status {
                 // The question's card says it waits on the user.
                 Some(super::model::Status::Waiting) if !self.asked_rows(cx).is_empty() => {
@@ -1324,6 +1331,9 @@ impl ChatView {
                                 .into_any_element(),
                         ),
                     },
+                    chasm_model::ChasmSource::Ci {} => {
+                        (Icon::Agent, div().child("CI watch").into_any_element())
+                    }
                     chasm_model::ChasmSource::Report { session } => (
                         Icon::Agent,
                         div()

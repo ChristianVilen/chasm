@@ -521,6 +521,13 @@ pub struct ProjectRow {
     pub profile: Option<String>,
 }
 
+/// The agent watching this PR and the token needed to stop its watch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiWatcher {
+    pub session: chasm_model::SessionId,
+    pub generation: String,
+    pub interrupted: bool,
+}
 /// A worktree of a project, from `git worktree list`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeRow {
@@ -634,6 +641,8 @@ pub enum WorktreeOpState {
 /// A worktree branch's pull request, as chasmd last read it from GitHub.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<CiWatcher>,
     pub number: u64,
     pub url: String,
     pub state: PrState,

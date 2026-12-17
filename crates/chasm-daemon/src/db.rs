@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0018_global_popups.sql"),
     include_str!("../migrations/0019_stop_prompt.sql"),
     include_str!("../migrations/0020_goal.sql"),
+    include_str!("../migrations/0021_ci.sql"),
 ];
 
 #[derive(Debug)]
@@ -219,6 +220,8 @@ mod tests {
                 "auto_continues",
                 "checkout_history",
                 "checkout_origins",
+                "ci_notices",
+                "ci_watches",
                 "claude_configs",
                 "daemon",
                 "display_state",
@@ -276,6 +279,33 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn ci_watches_start_empty_on_upgrade() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let db = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..20] {
+            db.execute_batch(sql).unwrap()
+        }
+        db.pragma_update(None, "user_version", 20).unwrap();
+        db.execute("INSERT INTO sessions(session_id,profile_id,cwd,created_at) VALUES ('s','default','/repo',1)",[]).unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT session_id FROM sessions", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "s"
+        );
+        for table in ["ci_watches", "ci_notices"] {
+            assert_eq!(
+                db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, usize>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
     #[test]
     fn populated_current_database_reopens_with_its_data() {
         let tmp = tempfile::tempdir().unwrap();

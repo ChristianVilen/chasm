@@ -38,6 +38,7 @@ mod config;
 mod create;
 mod patch_cache;
 pub use chasm_protocol::ctl;
+mod ci;
 pub mod db;
 mod direnv;
 pub(crate) mod discard;

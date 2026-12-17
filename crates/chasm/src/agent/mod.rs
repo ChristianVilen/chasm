@@ -24,6 +24,29 @@ pub mod address;
 mod create;
 pub mod digest;
 mod heartbeat;
+#[derive(clap::Subcommand)]
+pub enum Ci {
+    /// Watch the open PR for this worktree. Failures always wake you.
+    Watch {
+        /// Full SHA just pushed
+        #[arg(long)]
+        head: Option<String>,
+        /// Wake on overall green too
+        #[arg(long, conflicts_with = "no_success")]
+        success: bool,
+        /// Override a project's success notifications
+        #[arg(long)]
+        no_success: bool,
+        /// Previous check ID after requesting a rerun
+        #[arg(long)]
+        after_run: Option<String>,
+        /// Current owner's session ID
+        #[arg(long)]
+        takeover: Option<String>,
+    },
+    Status,
+    Unwatch,
+}
 mod list;
 mod remove;
 mod review;
@@ -283,6 +306,11 @@ enum Command {
         agent: String,
         #[command(flatten)]
         opts: RemoveOpts,
+    },
+    /// Monitor this worktree's pull request checks
+    Ci {
+        #[command(subcommand)]
+        command: Ci,
     },
     /// Have chasm wake an agent later: once (a wake-up) or every so often,
     /// instead of sleeping inside your turn
@@ -555,6 +583,31 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             return new(
                 &mut ctx, &text, branch, worktree, project, start, &wait, json,
             );
+        }
+        Command::Ci { command } => {
+            use chasm_protocol::{CiCommand, FetchBody, FetchReq};
+            let session = me().ok_or_else(|| anyhow::anyhow!("run inside an agent"))?;
+            let command = match command {
+                Ci::Watch {
+                    head,
+                    success,
+                    no_success,
+                    after_run,
+                    takeover,
+                } => CiCommand::Watch {
+                    head,
+                    success: (success || no_success).then_some(success),
+                    after_run,
+                    takeover,
+                },
+                Ci::Status => CiCommand::Status,
+                Ci::Unwatch => CiCommand::Stop { generation: None },
+            };
+            match ctx.chasmd.fetch(FetchReq::Ci { session, command })? {
+                Ok(FetchBody::Ci { text }) => println!("{text}"),
+                Err(chasm_protocol::FetchError::Internal { message }) => anyhow::bail!("{message}"),
+                other => anyhow::bail!("unexpected CI response {other:?}"),
+            }
         }
         Command::Heartbeat { command } => heartbeat::run(&mut ctx, command)?,
         Command::Approve {

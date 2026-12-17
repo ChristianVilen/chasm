@@ -716,6 +716,7 @@ impl Inboxes {
         let db_path = shared.paths.data_dir.join(crate::db::DB_FILE);
         let db = crate::db::open(&db_path).map_err(|e| e.to_string())?;
         pr::spawn(
+            Arc::downgrade(shared),
             db_path.clone(),
             publisher.global.clone(),
             shared.settings.clone(),
@@ -1214,6 +1215,20 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                         .map_err(|e| FetchError::Internal {
                             message: e.to_string(),
                         })
+                },
+            );
+        }
+        FetchReq::Ci { session, command } => {
+            let job = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Complete,
+                move || {
+                    crate::ci::command(&job, session, command)
+                        .map(|text| FetchBody::Ci { text })
+                        .map_err(|message| FetchError::Internal { message })
                 },
             );
         }

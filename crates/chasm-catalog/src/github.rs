@@ -25,6 +25,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+mod watch;
+pub use watch::*;
 
 use crate::Tools;
 use crate::proc::Run;
@@ -48,7 +50,7 @@ const GH_NO_AUTH: i32 = 4;
 pub const GITHUB_COM: &str = "github.com";
 
 /// A GitHub repository, lowercased: GitHub names are case-insensitive.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, Deserialize)]
 pub struct Repo {
     /// github.com or a GitHub Enterprise host.
     pub host: String,
@@ -552,7 +554,7 @@ pub enum PrState {
 }
 
 /// The rollup of a pull request's head commit's checks and statuses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, Deserialize)]
 pub enum Checks {
     Passing,
     Failing,

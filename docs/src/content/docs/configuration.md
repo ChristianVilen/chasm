@@ -189,6 +189,15 @@ agents:
       effort: high
 ```
 
+## CI
+
+`ci.notify_success` lists projects where an agent starting a [CI watch](/agents/#watch-pr-checks) gets a wake when the overall check rollup passes. The default is an empty list. Every watch reports failures. The agent can override the project setting at signup with `--success` or `--no-success`.
+
+```yaml
+ci:
+  notify_success: [widget]
+```
+
 ## Worktree
 
 These settings control Chasm's own worktree lifecycle and never override workmux project configuration (`.workmux.yaml` or `$XDG_CONFIG_HOME/workmux/config.yaml`). See [Project setup with workmux](/worktrees/#project-setup-with-workmux), [Hooks](/worktrees/#hooks), [Automatic removal on merge](/worktrees/#automatic-removal-on-merge), and [Removing, cleaning up and restoring](/worktrees/#removing-cleaning-up-and-restoring).

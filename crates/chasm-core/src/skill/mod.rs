@@ -14,10 +14,14 @@ pub const BODY: &str = include_str!("skill.md");
 /// its system prompt where its harness has one: that it runs in chasm, and
 /// where to learn what that gives it. The skill, which a harness loads
 /// when its description matches the task, has the detail.
-pub const HINT: &str = "You run inside chasm. The `chasm` command reaches the other agents and the \
+pub const HINT: &str =
+    "You run inside chasm. The `chasm` command reaches the other agents and the \
 user's terminal tabs; the chasm skill has details, and the chasm-coordinator skill \
 covers running work across several agents.\n\
-- To come back to something later (CI, a deploy), don't sleep in your turn: \
+- When asked to monitor PR CI or waiting on it, finish pushing, run \
+`chasm agent ci watch --success` (add `--head <full-sha>` after pushing), handle the result, \
+then yield if waiting. Unwatch when done with `chasm agent ci unwatch`.
+- To come back to something later (a deploy, a job), don't sleep in your turn: \
 `chasm agent heartbeat add \"<what to check>\" --in 10m` (or --every).\n\
 - To show the user an image you made or found (a screenshot, a chart), embed it with \
 its absolute path, `![what it shows](/abs/path.png)`; the chat draws it.";

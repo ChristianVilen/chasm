@@ -453,6 +453,7 @@ impl Scene {
             outbox: Vec::new(),
             resume_blocked: None,
             heartbeats: Vec::new(),
+            ci_notices: Vec::new(),
             catalog: None,
             speed: Default::default(),
             secret: None,

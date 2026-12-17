@@ -1046,6 +1046,7 @@ impl ChatView {
                     l.queued.clone(),
                     l.outbox.clone(),
                     l.resume_blocked.clone(),
+                    l.ci_notices.clone(),
                 )
             };
             let new_turn = self.live_shown.as_ref().map(tail) != live.as_ref().map(tail);
@@ -1759,7 +1760,23 @@ impl ChatView {
         let hub = self.hub.clone();
         let hub_ref = hub.read(cx);
         let main = timeline_view(hub_ref, &self.main);
-        let rows = self.model.project(main, &tail);
+        let mut rows = self.model.project(main, &tail);
+        if let Some(live) = self.live_ref(cx) {
+            for (id, at, text) in &live.ci_notices {
+                let index = rows
+                    .iter()
+                    .position(|row| match &row.key {
+                        RowKey::Item(ScopeId::Main {}, item)
+                        | RowKey::Run(ScopeId::Main {}, item) => main
+                            .and_then(|m| m.get(item))
+                            .is_some_and(|r| r.item.at_ms > *at),
+                        RowKey::Status => true,
+                        _ => false,
+                    })
+                    .unwrap_or(rows.len());
+                rows.insert(index, model::ci_notice(*id, text.clone()));
+            }
+        }
         let rows = self.with_subagents(rows, cx);
         self.split_text(rows, cx)
     }
@@ -2799,6 +2816,7 @@ pub(crate) mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             heartbeats: Vec::new(),
+            ci_notices: Vec::new(),
             speed: Default::default(),
             secret: None,
             mcp: Vec::new(),
@@ -4498,6 +4516,39 @@ pub(crate) mod tests {
 
     pub(super) fn sent(cx: &mut VisualTestContext) -> usize {
         cx.update(|_, cx| Actions::global(cx).read(cx).prompts.all(session(1)).count())
+    }
+
+    #[gpui::test]
+    fn ci_watch_notices_stay_in_the_transcript(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        for n in 1..=3 {
+            serve_timeline(
+                cx,
+                n,
+                vec![reply(1, "reply", chasm_model::ItemStatus::Complete)],
+            );
+        }
+        let mut updated = live(2, "");
+        updated.ci_notices = vec![
+            (1, 100, "Watching CI".into()),
+            (2, 200, "Stopped watching CI".into()),
+        ];
+        serve_live(cx, vec![(1, updated)], 1);
+        find::tests::frames(cx);
+        let notices = chats[0].read_with(cx, |chat, _| {
+            chat.rows
+                .iter()
+                .filter_map(|row| match &row.key {
+                    RowKey::Ci(_, text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(notices, ["Watching CI", "Stopped watching CI"]);
+        assert!(!chats[1].read_with(cx, |chat, _| {
+            chat.rows.iter().any(|r| matches!(r.key, RowKey::Ci(..)))
+        }));
     }
 
     /// Sending from the composer takes a transcript read far up to its

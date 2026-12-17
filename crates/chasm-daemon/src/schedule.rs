@@ -261,7 +261,7 @@ fn fall_due(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<String>> {
 }
 
 /// Whether the session can take a wake now, as far as its own state says.
-fn ready(
+pub(crate) fn ready(
     shared: &Shared,
     tx: &Connection,
     session: &str,

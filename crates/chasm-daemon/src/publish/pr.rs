@@ -48,18 +48,18 @@ pub(crate) fn gh_bin() -> PathBuf {
 }
 /// How often a project's refs are read to notice pushes.
 const PROBE: Duration = Duration::from_secs(20);
-const REFS_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const REFS_TIMEOUT: Duration = Duration::from_secs(5);
 /// The wait before reading again refs that failed to read, doubling with
 /// each failure up to [`REFS_RETRY_MAX`].
 const REFS_RETRY: Duration = Duration::from_secs(5);
 const REFS_RETRY_MAX: Duration = Duration::from_secs(300);
-const GH_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const GH_TIMEOUT: Duration = Duration::from_secs(20);
 /// Lookups per `gh` run.
-const BATCH: usize = 20;
+pub(crate) const BATCH: usize = 20;
 /// A lookup due this soon joins a run for its project.
 const PIGGYBACK: Duration = Duration::from_secs(60);
 /// A push takes GitHub a moment to show on the pull request.
-const PUSH_DELAY: Duration = Duration::from_secs(5);
+pub(crate) const PUSH_DELAY: Duration = Duration::from_secs(5);
 /// A window becoming active makes due the lookups not tried for this long.
 const FOCUS_STALE: Duration = Duration::from_secs(60);
 /// A window becoming active reads refs not read for this long.
@@ -70,7 +70,7 @@ const FOCUS_PROBE: Duration = Duration::from_secs(5);
 /// the push delay, the focus probe, the intervals and the retries sooner.
 /// Refs are still read every [`PROBE`], so a test can tell a focus from a
 /// probe.
-fn scaled(d: Duration) -> Duration {
+pub(crate) fn scaled(d: Duration) -> Duration {
     static UNIT_MS: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     let unit = UNIT_MS.get_or_init(|| {
         std::env::var("CHASM_TEST_PR_UNIT_MS")
@@ -84,6 +84,11 @@ fn scaled(d: Duration) -> Duration {
 /// How long no lookup runs once `gh` is missing or not signed in.
 const PAUSE: Duration = Duration::from_secs(10 * 60);
 const FIRST_RETRY: Duration = Duration::from_secs(60);
+pub(crate) fn retry(n: u32) -> Duration {
+    scaled(FIRST_RETRY)
+        .saturating_mul(1 << n.saturating_sub(1).min(10))
+        .min(scaled(MAX_RETRY))
+}
 const MAX_RETRY: Duration = Duration::from_secs(30 * 60);
 /// Stored answers older than this are dropped when chasmd starts.
 const FORGET_MS: i64 = 30 * 24 * 3600 * 1000;
@@ -241,8 +246,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
     pub fn failed(&mut self, key: &K, now: Instant) {
         if let Some(e) = self.entries.get_mut(key) {
             e.failures += 1;
-            let backoff = scaled(FIRST_RETRY).saturating_mul(1 << (e.failures - 1).min(10));
-            e.due = now + backoff.min(scaled(MAX_RETRY));
+            e.due = now + retry(e.failures);
             e.tried = Some(now);
         }
     }
@@ -311,6 +315,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
 
 /// What the PR thread is told.
 pub enum PrMsg {
+    Ci,
     /// A project's worktrees as the catalog listed them: path and branch.
     Worktrees {
         project: ProjectId,
@@ -321,11 +326,15 @@ pub enum PrMsg {
     Focused,
     /// An agent pushed from, or published a pull request of, the worktree
     /// holding `path`: its refs are read now and its pull request shortly.
-    Changed { path: PathBuf },
+    Changed {
+        path: PathBuf,
+    },
     /// A project moved to another profile: what the other's accounts
     /// found is forgotten, and its pull requests are read again now with
     /// this one's.
-    Moved { project: ProjectId },
+    Moved {
+        project: ProjectId,
+    },
     /// The config changed: lookups failing, as for a project with no
     /// profile, are read again now.
     Reconfigured,
@@ -365,6 +374,7 @@ impl Project {
 }
 
 struct Worker {
+    ci: crate::ci::Polls,
     gh_state: Arc<Gh>,
     settings: Arc<crate::config::Settings>,
     tools: Tools,
@@ -423,6 +433,7 @@ fn answers_unavailable(gh: &Gh, db: &Connection, project: &ProjectId, host: &str
 /// Starts the PR thread, which reads and writes `chasm.sqlite` at `db_path`
 /// and takes the messages sent to `rx`.
 pub fn spawn(
+    shared: std::sync::Weak<crate::Shared>,
     db_path: PathBuf,
     global: Sender<GlobalMsg>,
     settings: Arc<crate::config::Settings>,
@@ -444,6 +455,7 @@ pub fn spawn(
             eprintln!("chasmd: cannot forget old pull requests: {e}");
         }
         let mut worker = Worker {
+            ci: Default::default(),
             gh_state,
             settings,
             tools: Tools::inherit(),
@@ -455,6 +467,9 @@ pub fn spawn(
             logged: None,
             summary_hosts: Default::default(),
         };
+        if let Some(shared) = shared.upgrade() {
+            let _ = worker.ci.pass(&shared, &worker.db);
+        }
         loop {
             let now = Instant::now();
             let wake = worker
@@ -462,6 +477,7 @@ pub fn spawn(
                 .values()
                 .filter_map(Project::next_probe)
                 .chain(worker.schedule.next())
+                .chain(worker.ci.next())
                 .min();
             let msg = match wake {
                 Some(at) => rx.recv_timeout(at.saturating_duration_since(now)),
@@ -476,6 +492,11 @@ pub fn spawn(
                 worker.handle(msg);
             }
             worker.probe_due();
+            if let Some(shared) = shared.upgrade()
+                && let Err(e) = worker.ci.pass(&shared, &worker.db)
+            {
+                worker.log(&e)
+            }
             worker.read_due();
         }
     });
@@ -484,6 +505,7 @@ pub fn spawn(
 impl Worker {
     fn handle(&mut self, msg: PrMsg) {
         match msg {
+            PrMsg::Ci => {}
             PrMsg::Worktrees {
                 project,
                 root,
@@ -551,6 +573,7 @@ impl Worker {
             .and_then(|p| p.targets.get(&worktree))
             .map(|(_, t)| t.lookup.clone());
         if let Some(lookup) = target {
+            self.ci.pushed(&id, &lookup.branch, Instant::now());
             self.schedule.pushed(&(id, lookup), Instant::now());
         }
     }
@@ -648,6 +671,7 @@ impl Worker {
             });
         }
         for lookup in pushed {
+            self.ci.pushed(id, &lookup.branch, now);
             self.schedule.pushed(&(id.clone(), lookup), now);
         }
         let projects = &self.projects;
@@ -896,6 +920,7 @@ pub(crate) fn checks(c: github::Checks) -> Checks {
 
 fn convert(pr: github::PullRequest) -> PullRequest {
     PullRequest {
+        watch: None,
         number: pr.number,
         url: pr.url,
         state: match pr.state {

@@ -409,6 +409,7 @@ fn check_row(at: usize, check: &PrCheck) -> AnyElement {
     let link = check.url.is_some();
     let row = div()
         .id(("pr-card-check", at))
+        .debug_selector(move || format!("ci-check-{at}"))
         .group(group.clone())
         .flex()
         .items_center()
@@ -791,7 +792,47 @@ pub fn card(pr: &PullRequest, now_ms: i64, cx: &App) -> Div {
                 .pb(style::r(11.))
                 .child(head)
                 .children(title)
-                .children(branches),
+                .children(branches)
+                .children(pr.watch.clone().map(|w| {
+                    let state = if w.interrupted {
+                        "CI interrupted"
+                    } else {
+                        "Watching CI"
+                    };
+                    div()
+                        .flex()
+                        .gap(style::space::S6)
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .debug_selector(move || state.to_owned())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .child(format!("{state} · {}", w.session)),
+                        )
+                        .child(
+                            div()
+                                .id("stop-ci")
+                                .debug_selector(|| "stop-ci".into())
+                                .flex_none()
+                                .text_color(style::text())
+                                .cursor_pointer()
+                                .child("Stop")
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    crate::sync::SyncHub::global(cx).update(cx, |hub, _| {
+                                        hub.fetch(chasm_protocol::FetchReq::Ci {
+                                            session: w.session,
+                                            command: chasm_protocol::CiCommand::Stop {
+                                                generation: Some(w.generation.clone()),
+                                            },
+                                        })
+                                    });
+                                }),
+                        )
+                })),
         )
         .when(!facts.is_empty() || ended.is_some(), |d| {
             d.child(
@@ -814,6 +855,56 @@ pub fn card(pr: &PullRequest, now_ms: i64, cx: &App) -> Div {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn ci_watch_card(cx: &mut gpui::TestAppContext) {
+        struct Demo(PullRequest);
+        impl Render for Demo {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                card(&self.0, 0, cx)
+            }
+        }
+        let hub = cx.update(crate::sync::SyncHub::init_offline);
+        let session = "01MA2318KE9T8NNKF3A7QMDMKD".parse().unwrap();
+        let url = "https://github.com/acme/widget/actions/runs/7";
+        let (demo, cx) = cx.add_window_view(|_, _| {
+            Demo(PullRequest {
+                number: 7,
+                checks: Some(Checks::Failing),
+                check_runs: vec![PrCheck {
+                    name: "linux".into(),
+                    url: Some(url.into()),
+                    state: Checks::Failing,
+                }],
+                watch: Some(chasm_protocol::CiWatcher {
+                    session,
+                    generation: "g".into(),
+                    interrupted: false,
+                }),
+                ..Default::default()
+            })
+        });
+        assert!(cx.debug_bounds("Watching CI").is_some());
+        let check = cx.debug_bounds("ci-check-0").unwrap();
+        cx.simulate_click(check.center(), gpui::Modifiers::none());
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
+        demo.update(cx, |v, cx| {
+            v.0.watch.as_mut().unwrap().interrupted = true;
+            cx.notify()
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("CI interrupted").is_some());
+        let stop = cx.debug_bounds("stop-ci").unwrap();
+        cx.simulate_click(stop.center(), gpui::Modifiers::none());
+        assert_eq!(
+            hub.read_with(cx, |hub, _| hub.asked()[0].1.clone()),
+            chasm_protocol::FetchReq::Ci {
+                session,
+                command: chasm_protocol::CiCommand::Stop {
+                    generation: Some("g".into())
+                }
+            }
+        );
+    }
     #[test]
     fn names_read_as_a_list() {
         let n = |v: &[&str]| names(v.iter().copied());

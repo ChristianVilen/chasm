@@ -29,6 +29,7 @@ pub struct Control {
     pub resume_blocked: Option<String>,
     /// The session's heartbeats ([`crate::schedule::recent`]).
     pub heartbeats: Vec<chasm_protocol::Heartbeat>,
+    pub ci_notices: Vec<(i64, i64, String)>,
     /// The ended runs queued prompts ask to resume from.
     pub resuming: Vec<chasm_model::RunSeq>,
     /// The session's current run (`sessions.current_run`): the run chasmd
@@ -241,6 +242,13 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         stopped: crate::stop::stopped_runs(db, session)?,
         resume_blocked: resume_blocked(db, session)?,
         heartbeats: crate::schedule::recent(db, session)?,
+        ci_notices: db
+            .prepare_cached(
+                "SELECT id,at_ms,text FROM (SELECT rowid AS id,at_ms,text FROM ci_notices
+ WHERE session=? ORDER BY at_ms DESC,rowid DESC LIMIT 64) ORDER BY at_ms,id",
+            )?
+            .query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?,
         resuming: resuming(db, session)?,
         current_run: current_run(db, session)?,
         titles: titles(db, session)?,

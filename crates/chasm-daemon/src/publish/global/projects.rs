@@ -18,6 +18,9 @@ impl Actor {
             let listed: Vec<_> = (worktrees.iter())
                 .map(|w| (w.path.clone(), w.branch.clone()))
                 .collect();
+            if let Err(e) = crate::ci::listed(&shared, &row.id, &listed) {
+                eprintln!("chasmd: CI worktrees: {e}")
+            }
             crate::merge_removal::listed(&shared, &row.id, listed);
         }
         let old_row = self.index.projects.get(&row.id).cloned();
@@ -218,6 +221,10 @@ impl Actor {
                     (&shared, &branch, &pr, worktree.main)
                 {
                     crate::merge_removal::observed(shared, &project, &worktree.path, branch, pr);
+                }
+                let mut pr = pr;
+                if let Some(p) = &mut pr {
+                    p.watch = crate::ci::watcher(&self.setup.db, &p.url);
                 }
                 if worktree.pr != pr {
                     worktree.pr = pr;

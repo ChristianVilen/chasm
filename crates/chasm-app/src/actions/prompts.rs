@@ -294,6 +294,7 @@ mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             heartbeats: Vec::new(),
+            ci_notices: Vec::new(),
             speed: Default::default(),
             secret: None,
             mcp: Vec::new(),

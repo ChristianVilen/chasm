@@ -208,6 +208,9 @@ pub struct LiveSnapshot {
     /// latest ended ones, so a wake-up the agent set shows how it ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heartbeats: Vec<crate::Heartbeat>,
+    /// Recent passive CI notices in transcript order (row, timestamp, text).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ci_notices: Vec<(i64, i64, String)>,
     /// What chasmd lists a prompt can name, for a session whose agent hasn't
     /// reported its commands (`state.commands` is empty): read off a run
     /// of the agent started only to list them, or off its files. `None`

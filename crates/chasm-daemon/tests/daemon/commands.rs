@@ -7373,6 +7373,283 @@ fn wake_script() -> String {
     )
 }
 
+#[test]
+fn ci_watch_wakes_once_after_busy_turn() {
+    use chasm_client::ctl::{Request as Ctl, Response};
+    use chasm_protocol::{CiCommand, FetchBody};
+    let stub = tempfile::tempdir().unwrap();
+    let gh = stub.path().join("gh");
+    link_script(
+        &gh,
+        r#"#!/bin/sh
+cd "$(dirname "$0")"
+case "$*" in
+ *'pullRequests(headRefName:$branch'*) echo '{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{"number":7,"headRepository":{"nameWithOwner":"acme/widget"}}]}}}}';;
+ *'pullRequest(number:7)'*) echo read >> reads
+ if mv hold reading 2>/dev/null; then
+   cat reading
+   while test -e reading; do sleep 0.02; done
+ else
+   cat answer
+ fi;;
+ *) echo '{}';;
+esac
+"#,
+    );
+    let answer = |state: &str, conclusion: &str| {
+        let data = serde_json::json!({"data":{"repository":{"pullRequest":{"state":"OPEN","headRefOid":"a".repeat(40),"statusCheckRollup":{"state":state,"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"linux","checkSuite":{"id":"suite"},"id":"run","status":if state=="PENDING"{"IN_PROGRESS"}else{"COMPLETED"},"conclusion":conclusion}]}}}}}});
+        fs::write(stub.path().join("answer"), data.to_string()).unwrap();
+    };
+    answer("PENDING", "");
+    let mut live = Live::with_config(
+        &[&wake_script(), &wake_script()],
+        &[
+            (
+                chasm_daemon::publish::pr::GH_BIN_ENV,
+                Box::leak(gh.to_str().unwrap().to_string().into_boxed_str()),
+            ),
+            ("CHASM_TEST_PR_UNIT_MS", "10"),
+        ],
+        "ci:\n  notify_success: [widget]\n",
+    );
+    let cwd = live.env.home.path().canonicalize().unwrap().join("widget");
+    fs::create_dir(&cwd).unwrap();
+    for args in [
+        &["init", "-q", "-b", "feature"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+        &["remote", "add", "origin", "git@github.com:acme/widget.git"],
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&cwd)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert!(matches!(
+        live.ctl(Ctl::ProjectAdd { path: cwd.clone() }),
+        Response::ProjectAdded { .. }
+    ));
+    let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {
+        cwd: cwd.clone(),
+        harness: chasm_model::Harness::Claude,
+        ask_approvals: false,
+    }) else {
+        panic!()
+    };
+    let session = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("busy", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    let watch = FetchReq::Ci {
+        session,
+        command: CiCommand::Watch {
+            head: None,
+            success: None,
+            after_run: None,
+            takeover: None,
+        },
+    };
+    let result = app.fetch(watch.clone());
+    assert!(
+        matches!(&result,Ok(FetchBody::Ci{text}) if text.contains("1 running") && text.contains("success true")),
+        "{result:?} {}",
+        live.log()
+    );
+    let status = |app: &mut App| match app
+        .fetch(FetchReq::Ci {
+            session,
+            command: CiCommand::Status,
+        })
+        .unwrap()
+    {
+        FetchBody::Ci { text } => text,
+        _ => panic!(),
+    };
+    let git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&cwd)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    std::thread::sleep(Duration::from_millis(180));
+    assert_eq!(
+        fs::read_to_string(stub.path().join("reads"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    git(&["checkout", "--detach", "-q"]);
+    assert!(status(&mut app).contains("paused"));
+    fs::remove_file(stub.path().join("answer")).unwrap();
+    git(&["checkout", "feature", "-q"]);
+    wait_until("outage", || status(&mut app).contains("interrupted"));
+    answer("FAILURE", "FAILURE");
+    wait_until(
+        "pending failure",
+        || matches!(app.fetch(FetchReq::Ci{session,command:CiCommand::Status}),Ok(FetchBody::Ci{text}) if text.contains("1 failed")),
+    );
+    assert!(chasm_prompts(&live.timeline(&session_id)).is_empty());
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("session after restart", |a| {
+        a.summary(index, session).is_some()
+    });
+    assert!(status(&mut app).contains("1 failed"));
+    assert_eq!(app.act(send(session, "steer", SendMode::Steer)), done(None));
+    wait_until("CI wake", || {
+        live.live_state(&session_id)
+            .last_turn_end
+            .is_some_and(|e| e.turn.n == 2)
+    });
+    assert!(matches!(
+        chasm_prompts(&live.timeline(&session_id)).as_slice(),
+        [chasm_model::ChasmSource::Ci {}]
+    ));
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("session after restart", |a| {
+        a.summary(index, session).is_some()
+    });
+    let generation = || {
+        live.env
+            .db()
+            .query_row("SELECT generation FROM ci_watches", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+    };
+    let old = generation();
+    let mut opt_out = watch.clone();
+    if let FetchReq::Ci {
+        command: CiCommand::Watch { success, .. },
+        ..
+    } = &mut opt_out
+    {
+        *success = Some(false)
+    }
+    app.fetch(opt_out).unwrap();
+    assert!(status(&mut app).contains("success false"));
+    app.fetch(watch.clone()).unwrap();
+    assert!(status(&mut app).contains("success false"));
+    assert!(
+        app.fetch(FetchReq::Ci {
+            session,
+            command: CiCommand::Stop {
+                generation: Some(old)
+            }
+        })
+        .is_err()
+    );
+    let Response::SessionStarted {
+        session_id: second, ..
+    } = live.ctl(Ctl::SessionNew {
+        cwd,
+        harness: chasm_model::Harness::Claude,
+        ask_approvals: false,
+    })
+    else {
+        panic!()
+    };
+    let other = second.parse().unwrap();
+    let transfer = |takeover| FetchReq::Ci {
+        session: other,
+        command: CiCommand::Watch {
+            head: None,
+            success: Some(true),
+            after_run: None,
+            takeover,
+        },
+    };
+    assert!(app.fetch(transfer(None)).is_err());
+    assert!(app.fetch(transfer(Some(second.clone()))).is_err());
+    // Hold a stale merge read while another session takes ownership.
+    let hold = || {
+        fs::write(
+            stub.path().join("hold"),
+            r#"{"data":{"repository":{"pullRequest":{"state":"MERGED"}}}}"#,
+        )
+        .unwrap();
+        wait_until("blocked GitHub read", || {
+            stub.path().join("reading").exists()
+        });
+    };
+    let release = || fs::remove_file(stub.path().join("reading")).unwrap();
+    hold();
+    assert!(app.fetch(transfer(Some(session_id.clone()))).is_ok());
+    release();
+    assert_eq!(status(&mut app), "Not watching CI");
+    assert_eq!(
+        live.env
+            .db()
+            .query_row(
+                "SELECT count(*) FROM ci_notices WHERE text LIKE '%transferred%'",
+                [],
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+        2
+    );
+    hold();
+    assert_eq!(
+        app.act(Action::Archive {
+            session: other,
+            force: true
+        }),
+        done(None)
+    );
+    release();
+    assert!(app.fetch(watch.clone()).is_ok());
+    fs::write(
+        stub.path().join("answer"),
+        r#"{"data":{"repository":{"pullRequest":{"state":"MERGED"}}}}"#,
+    )
+    .unwrap();
+    wait_until("merge stops monitoring", || {
+        status(&mut app) == "Not watching CI"
+    });
+    answer("FAILURE", "FAILURE");
+    assert!(app.fetch(watch).is_ok());
+    assert_eq!(chasm_prompts(&live.timeline(&session_id)).len(), 1);
+    hold();
+    assert!(
+        app.fetch(FetchReq::Ci {
+            session,
+            command: CiCommand::Stop { generation: None }
+        })
+        .is_ok()
+    );
+    release();
+    assert_eq!(status(&mut app), "Not watching CI");
+}
+
 fn chasm_prompts(items: &[(u64, Item)]) -> Vec<chasm_model::ChasmSource> {
     items
         .iter()

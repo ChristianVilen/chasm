@@ -101,6 +101,7 @@ pub struct WorktreeDiffs {
 }
 
 pub enum GlobalMsg {
+    Ci,
     /// Queues `Welcome` with the current phase and starts broadcasting to
     /// `conn`; answers on `done` once queued.
     Welcome {
@@ -1030,6 +1031,19 @@ impl Actor {
                     self.diffs(project, diffs);
                 }
             }
+            GlobalMsg::Ci => {
+                let mut ops = Vec::new();
+                for w in self.index.worktrees.values_mut() {
+                    if let Some(pr) = &mut w.pr {
+                        let watch = crate::ci::watcher(&self.setup.db, &pr.url);
+                        if pr.watch != watch {
+                            pr.watch = watch;
+                            ops.push(Op::Upsert(Box::new(Row::Worktree(w.clone()))));
+                        }
+                    }
+                }
+                self.push(ops);
+            }
             GlobalMsg::Prs { project, prs } => self.prs(project, prs),
             GlobalMsg::Refresh => {
                 let projects: Vec<(ProjectId, String)> = (self.index.projects.values())
@@ -1597,6 +1611,12 @@ impl Actor {
             entry.stop = stop;
         }
         if let Ok(d) = read {
+            if d.archived_ms.is_some()
+                && entry.disposition.archived_ms.is_none()
+                && let Some(shared) = self.setup.shared.upgrade()
+            {
+                shared.publish(GlobalMsg::Ci)
+            }
             entry.disposition = d;
             self.attention
                 .disposition_read(id, entry.snooze().is_some());

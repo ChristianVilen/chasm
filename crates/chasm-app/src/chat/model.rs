@@ -31,6 +31,7 @@ use chasm_protocol::{TimelinePos, TimelineRow};
 /// A row's identity across projections.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RowKey {
+    Ci(i64, String),
     /// Where a scope's older items load, above its first shown row.
     Older(ScopeId),
     /// An item on its own row, or the first part of its text.
@@ -1006,6 +1007,12 @@ fn hands_off(row: &TimelineRow) -> bool {
 
 fn same_turn(a: &Option<TurnId>, b: &Option<TurnId>) -> bool {
     a == b
+}
+
+pub(super) fn ci_notice(id: i64, text: String) -> Row {
+    let mut notice = row(RowKey::Ci(id, text), 0, 0);
+    notice.gap = Gap::Normal;
+    notice
 }
 
 fn row(key: RowKey, depth: u8, ver: u64) -> Row {

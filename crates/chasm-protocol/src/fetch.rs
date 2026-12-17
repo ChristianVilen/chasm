@@ -3,12 +3,29 @@
 use chasm_model::{ActionId, Harness, Hunk, ItemId, SessionId, TerminalId, ToolKind};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CiCommand {
+    Watch {
+        head: Option<String>,
+        success: Option<bool>,
+        after_run: Option<String>,
+        takeover: Option<String>,
+    },
+    Status,
+    Stop {
+        generation: Option<String>,
+    },
+}
 use crate::index::{ProjectId, WorktreeRef};
 use crate::msg::FetchId;
 use crate::topic::{TimelinePos, TimelineRow};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FetchReq {
+    Ci {
+        session: SessionId,
+        command: CiCommand,
+    },
     Secret {
         session: SessionId,
         request: crate::secret::Request,
@@ -201,6 +218,9 @@ pub enum FetchReq {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FetchBody {
+    Ci {
+        text: String,
+    },
     Secret(crate::secret::Reply),
     Interaction {
         prompt: Option<Box<crate::interaction::Prompt>>,

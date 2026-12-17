@@ -1,0 +1,12 @@
+{
+  "FetchResult": {
+    "req": 16,
+    "body": {
+      "Ok": {
+        "Ci": {
+          "text": "Not watching CI"
+        }
+      }
+    }
+  }
+}

@@ -342,6 +342,7 @@ pub enum PromptSource {
 /// Why chasm sent a prompt of its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChasmSource {
+    Ci {},
     /// To continue a turn a rate limit failed, once it reset.
     RateLimit {},
     /// A heartbeat, or a wake-up (`once`), fell due. `run` counts the
@@ -355,7 +356,9 @@ pub enum ChasmSource {
     },
     /// To report on a turn of the agent of `session` that took a prompt of
     /// this session's agent: the turn ended, or waits on the user.
-    Report { session: SessionId },
+    Report {
+        session: SessionId,
+    },
 }
 
 impl PromptSource {
