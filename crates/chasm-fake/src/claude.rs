@@ -52,3 +52,11 @@ pub fn fake_claude() -> &'static Path {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| cargo_bin("chasm-fake", "fake-claude", FAKE_CLAUDE_ENV))
 }
+
+/// Encode the checkout as one directory name under the fixture's projects.
+pub fn project_name(cwd: &str) -> String {
+    #[cfg(windows)]
+    return cwd.replace(['/', '.', '\\', ':'], "-");
+    #[cfg(unix)]
+    cwd.replace(['/', '.'], "-")
+}

@@ -431,7 +431,7 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
             .map(|dir| {
                 std::path::Path::new(&dir)
                     .join("projects")
-                    .join(cwd.replace(['/', '.'], "-"))
+                    .join(chasm_fake::claude::project_name(&cwd))
                     .join(format!("{id}.jsonl"))
             })
     };
@@ -1501,7 +1501,7 @@ impl<W: Write> Agent<'_, W> {
         let task = format!("a{n:016x}");
         let output = format!(
             "/tmp/claude-fake/{}/{}/tasks/{task}.output",
-            self.cwd.replace(['/', '.'], "-"),
+            chasm_fake::claude::project_name(&self.cwd),
             self.sid
         );
         self.subagents.push(Subagent {

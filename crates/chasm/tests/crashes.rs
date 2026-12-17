@@ -12,7 +12,17 @@ fn run(exe: &Path, binary: &str, home: &Path) -> String {
     // Debug builds leave line tables in the object files, whose paths a
     // build may record relative to the profile's target directory.
     let target = Path::new(env!("CARGO_BIN_EXE_chasm")).parent().unwrap();
-    let out = chasm_fake::locate::channel_command(exe)
+    let mut command = chasm_fake::locate::channel_command(exe);
+    // cargo_bin copies the executable to fixtures/bin, leaving its PDB in debug.
+    #[cfg(windows)]
+    if binary != "chasm" {
+        let debug = exe.parent().unwrap().parent().unwrap().join("debug");
+        command.env(
+            "_NT_SYMBOL_PATH",
+            std::env::join_paths([debug.clone(), debug.join("deps")]).unwrap(),
+        );
+    }
+    let out = command
         .current_dir(target)
         .env("HOME", home)
         .env("CHASM_CHANNEL", CHANNEL)

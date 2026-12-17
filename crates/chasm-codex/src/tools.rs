@@ -209,7 +209,8 @@ pub(crate) fn edit_path(cwd: &str, path: &str) -> String {
         .into_owned();
     // Replayed Unix sessions use slash paths in both events and diff headers.
     #[cfg(windows)]
-    if cwd.starts_with('/') && !cwd.starts_with("//") {
+    if (cwd.starts_with('/') || (cwd.is_empty() && path.starts_with('/'))) && !cwd.starts_with("//")
+    {
         return joined.replace('\\', "/");
     }
     joined

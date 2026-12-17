@@ -657,7 +657,7 @@ fn respond_forks_its_transcript_and_logs_prompts() {
     let project = config
         .path()
         .join("projects")
-        .join(cwd.to_str().unwrap().replace(['/', '.'], "-"));
+        .join(chasm_fake::claude::project_name(cwd.to_str().unwrap()));
     let entries = |sid: &str| -> Vec<(Value, Value)> {
         std::fs::read_to_string(project.join(format!("{sid}.jsonl")))
             .unwrap()
