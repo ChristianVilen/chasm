@@ -62,7 +62,9 @@ jobs:
       - run: python scripts/release-windows.py
       - name: Test installation and removal on Windows PowerShell
         shell: powershell
-        run: ./scripts/test-windows-install.ps1
+        run: |
+          $env:TEMP = [IO.Path]::GetFullPath($env:TEMP)
+          ./scripts/test-windows-install.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: release-windows

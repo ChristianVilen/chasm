@@ -2,7 +2,8 @@
 $ErrorActionPreference = 'Stop'
 $env:CHASM_VERSION = $env:CHASM_BUILD_ID
 $env:CHASM_INSTALL_FROM = (Resolve-Path 'target\windows-release').Path
-$dir = Join-Path $env:TEMP "Chasm test $([guid]::NewGuid())"
+# TEMP may use a short user name while the shortcut and PATH use its long form.
+$dir = Join-Path ([IO.Path]::GetFullPath($env:TEMP)) "Chasm test $([guid]::NewGuid())"
 $env:CHASM_INSTALL_DIR = $dir
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Chasm.lnk'
 if (Test-Path -LiteralPath $shortcut) { throw 'Refusing to touch an existing Chasm shortcut.' }
