@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- New: Give each worktree’s dev servers a readable URL such as `http://login.lumen.localhost:23456`. Open or copy it from the sidebar, or search by hostname in the command palette.
+- New: Diagnose installation, configuration and agent problems from Settings or with `chasm doctor`. Preview a report you can share without exposing local paths or config values.
+- New: Let an agent watch its pull request’s CI checks and wake up on failures or, optionally, when everything passes. The PR card shows who’s watching and lets you stop the watch.
+- New: Sort worktrees and sessions by recent activity from the sidebar footer. Projects keep your order, and rows stay put while you hover.
+- New: Restore a removed worktree directly from its chat and continue the conversation there. Chasm sends the first queued prompt when the worktree is back.
+- New: See uncommitted and branch diff stats in the agent header. Click either to open those changes.
+- New: Copy images from chat with a right-click or from the image viewer with ⌘C (Ctrl+C on Linux).
+- New: Right-click a file link in chat to copy its path, open it in your editor or reveal it in the file manager.
+- New: File paths in inline code become clickable even for ignored files and files outside the worktree.
+- New: Drop or paste files and folders into the composer as mentions. Click a sent mention to open it in Chasm, or ⌘-click (Ctrl-click on Linux and Windows) to open it in your editor.
+- New: Skip a failed worktree removal hook with Remove anyway. Remaining hooks and safety checks still run.
+- Breaking: Chasm now reads `.chasm.yaml` instead of Workmux settings. Preview the conversion with `chasm config import workmux`, review personal settings and hook variables, then add `--write` to create the project file.
+- Changed: Node lockfiles no longer trigger automatic `node_modules` cleanup. Configure a `pre_remove` hook if you want it.
+- UX: Quiet worktrees appear most recently active first, even in manual order.
+- UX: Sessions show their first prompt immediately and get a generated title during the first turn.
+- UX: Sending a prompt to an idle agent shows Working immediately.
+- UX: Answered questions show the answer beneath the question. Sidebar previews and the prompt list show readable replies.
+- UX: The macOS Dock badge stops counting requests once you’ve seen them.
+- UX: Claude workers wait for background tasks to finish before reporting back to their parent.
+- UX: Agents are prompted to show screenshots and other images inline in chat.
+- UX: Linux uses your system’s configured monospace font.
+- UX: Video previews on Linux use cached thumbnails or `ffmpeg` when available.
+- Perf: Faster History indexing and lower CPU use when reading agent transcripts.
+- Fix: Archive sessions with queued prompts without losing them. The prompts move to stashed drafts.
+- Fix: Start a side chat from a Claude session that has compacted its conversation.
+- Fix: Rewind to a steering prompt even when Pi dropped it on interruption.
+- Fix: agy agents receive Chasm’s instructions like other agents.
+- Fix: Opening an unchanged file in a narrow Changes panel could crash the app.
+- Fix: Switching panes at fractional text zoom no longer shifts the transcript or composer placeholder.
+- Fix: Scrolling past a video in chat no longer jumps you back down.
+- Fix: Local video links, including `file://` URLs, open in your video player.
+- Fix: Markdown images fit narrow table cells without leaving extra space underneath.
+- Fix: Windows drive paths and file URLs resolve correctly in chat and rendered Markdown.
+
 ## v0.1.2 (2026-12-17)
 
 - New: Install the Windows x64 preview with PowerShell. Run agents and terminals, keep sessions alive across restarts and get signed updates. The preview lacks the embedded browser, native notifications and `chasm pane replace`.
