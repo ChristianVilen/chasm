@@ -69,7 +69,8 @@ fn jpeg_rotation_is_applied_to_the_png() {
 }
 
 #[test]
-fn shell_metacharacters_round_trip_as_one_word_and_controls_are_refused() {
+#[cfg(unix)] // Round-trip through the POSIX shell.
+fn shell_metacharacters_round_trip_as_one_word() {
     let path = "/a b/\\'\"$(false) 圖片 !*#~;|&<>[]{}().png";
     let word = shell_path(Path::new(path)).unwrap();
     let output = std::process::Command::new("/bin/sh")
@@ -79,6 +80,10 @@ fn shell_metacharacters_round_trip_as_one_word_and_controls_are_refused() {
         .unwrap();
     assert!(output.status.success());
     assert_eq!(output.stdout, path.as_bytes());
+}
+
+#[test]
+fn controls_are_refused() {
     for bad in ["\r", "\n", "\t", "\x1b[201~", "\x7f", "\u{85}"] {
         assert!(shell_path(Path::new(bad)).is_err());
     }

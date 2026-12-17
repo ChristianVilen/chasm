@@ -201,12 +201,18 @@ fn file_change(changes: &Value) -> Call {
 }
 
 pub(crate) fn edit_path(cwd: &str, path: &str) -> String {
-    Path::new(cwd)
+    let joined = Path::new(cwd)
         .join(path)
         .components()
         .collect::<PathBuf>()
         .to_string_lossy()
-        .into_owned()
+        .into_owned();
+    // Replayed Unix sessions use slash paths in both events and diff headers.
+    #[cfg(windows)]
+    if cwd.starts_with('/') && !cwd.starts_with("//") {
+        return joined.replace('\\', "/");
+    }
+    joined
 }
 
 /// Select the unified sections for successful edits. Codex uses paths

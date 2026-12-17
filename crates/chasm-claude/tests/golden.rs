@@ -107,7 +107,12 @@ fn real_claude_captures() {
     paths.sort();
     assert!(paths.len() >= 20, "found {} captures", paths.len());
     for path in paths {
-        let rel = path.strip_prefix(&root).unwrap().to_str().unwrap();
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace('\\', "/");
         let rel = rel
             .trim_end_matches(".jsonl")
             .trim_end_matches("stdout")
@@ -165,7 +170,7 @@ fn scenario_scripts() -> Vec<(String, Vec<u8>, RunOutcome)> {
                 .unwrap()
                 .to_str()
                 .unwrap()
-                .to_owned();
+                .replace('\\', "/");
             let text = fs::read_to_string(&script).unwrap();
             let ended = if text.lines().any(|line| line == "### kill") {
                 RunOutcome::Exited {

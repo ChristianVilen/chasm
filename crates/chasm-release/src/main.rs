@@ -4,7 +4,7 @@
 //! the updater would. See `dev/releasing.md`.
 
 use std::fs;
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -269,12 +269,13 @@ fn release_date(notes: &str, version: &Version) -> Option<String> {
         .date
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn keygen(_: &Path) -> Result<(), String> {
     Err("release key generation requires Unix file permissions".into())
 }
 
-#[cfg(unix)]
+// Tests generate disposable keys in a private fixture directory.
+#[cfg(any(unix, test))]
 fn keygen(dir: &Path) -> Result<(), String> {
     let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
         .map_err(|e| e.to_string())?;
@@ -290,10 +291,14 @@ fn keygen(dir: &Path) -> Result<(), String> {
         ("chasm-release.pub", &public, 0o644),
     ] {
         let path = dir.join(name);
-        fs::OpenOptions::new()
+        let mut options = fs::OpenOptions::new();
+        #[cfg(unix)]
+        options.mode(mode);
+        #[cfg(windows)]
+        let _ = mode;
+        options
             .write(true)
             .create_new(true)
-            .mode(mode)
             .open(&path)
             .and_then(|mut file| file.write_all(text.as_bytes()))
             .map_err(|e| format!("{}: {e}", path.display()))?;

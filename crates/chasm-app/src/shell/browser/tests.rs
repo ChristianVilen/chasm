@@ -642,6 +642,7 @@ fn the_toolbar_shows_an_address_without_what_every_local_page_shares() {
     }
 }
 
+#[cfg(unix)] // Windows has no embedded browser pane.
 mod in_the_shell {
     use super::*;
     use crate::shell::sidebar_view::tests::{index_events, mount, rows};

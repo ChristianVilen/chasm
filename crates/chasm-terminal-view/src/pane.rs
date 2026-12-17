@@ -831,6 +831,12 @@ impl TerminalPane {
 fn pump(cx: &mut Context<TerminalPane>) -> (impl Fn() + Send + Sync + 'static, Task<()>) {
     // One pending wake is enough: the pump takes everything that changed.
     let (wake, woken) = async_channel::bounded::<()>(1);
+    // The deterministic scheduler cannot receive wakes from the viewer's
+    // OS thread. Tests with a connected viewer pump its updates explicitly.
+    #[cfg(windows)]
+    if cx.is_test() {
+        woken.close();
+    }
     let task = cx.spawn(async move |this, cx| {
         while woken.recv().await.is_ok() {
             if this.update(cx, |pane, cx| pane.pump(cx)).is_err() {

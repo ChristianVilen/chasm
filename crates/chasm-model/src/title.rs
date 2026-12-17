@@ -431,7 +431,12 @@ mod tests {
         let mut checkout = crate::WorktreeMention {
             project: "acme".into(),
             branch: Some("feature/login".into()),
-            path: "/my repos/acme-login".into(),
+            path: if cfg!(windows) {
+                r"C:\my repos\acme-login"
+            } else {
+                "/my repos/acme-login"
+            }
+            .into(),
         };
         let branch = checkout.text();
         checkout.branch = None;
