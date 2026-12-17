@@ -1460,3 +1460,80 @@ fn every_way_to_list_a_session_counts_its_items() {
     let hit = searcher.session(Harness::Claude, "a1").unwrap().unwrap();
     assert_eq!(hit.counts, want);
 }
+
+#[test]
+fn bulk_sync_restores_writer_defaults() {
+    let mut f = Fixture::new();
+    for i in 0..BULK_SYNC_FILES {
+        let sid = format!("s{i:03}");
+        fs::write(
+            f.path(&format!("claude/projects/-a/{sid}.jsonl")),
+            claude_line(&sid, "user", "2026-01-01T00:00:00Z", &format!("token_{i}")),
+        )
+        .unwrap();
+    }
+    let stats = f.sync();
+    assert_eq!(stats.replaced, BULK_SYNC_FILES);
+    assert_eq!(ids(&f.search("token_0")), ["s000"]);
+    assert_eq!(
+        ids(&f.search(&format!("token_{}", BULK_SYNC_FILES - 1))),
+        [format!("s{:03}", BULK_SYNC_FILES - 1)]
+    );
+
+    let check_defaults = |conn: &Connection| {
+        let cache: i64 = conn
+            .pragma_query_value(None, "cache_size", |r| r.get(0))
+            .unwrap();
+        assert_eq!(cache, -DEFAULT_CACHE_KB);
+        let ckpt: i64 = conn
+            .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
+            .unwrap();
+        assert_eq!(ckpt, DEFAULT_WAL_AUTOCHECKPOINT);
+        let mode: String = conn
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        let sync: i64 = conn
+            .pragma_query_value(None, "synchronous", |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync, 1); // NORMAL
+        for tbl in FTS_TABLES {
+            let am: i64 = conn
+                .query_row(
+                    &format!("SELECT v FROM {tbl}_config WHERE k = 'automerge'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(am, DEFAULT_FTS_AUTOMERGE, "{tbl} automerge");
+            let cm: i64 = conn
+                .query_row(
+                    &format!("SELECT v FROM {tbl}_config WHERE k = 'crisismerge'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cm, DEFAULT_FTS_CRISISMERGE, "{tbl} crisismerge");
+        }
+    };
+    check_defaults(&f.index.conn);
+
+    // Stopping mid-bulk-sync also restores every default.
+    for i in BULK_SYNC_FILES..(BULK_SYNC_FILES * 2) {
+        let sid = format!("s{i:03}");
+        fs::write(
+            f.path(&format!("claude/projects/-a/{sid}.jsonl")),
+            claude_line(&sid, "user", "2026-01-01T00:00:00Z", &format!("token_{i}")),
+        )
+        .unwrap();
+    }
+    let stop = AtomicBool::new(true);
+    f.index
+        .sync(SyncOptions {
+            readers: 2,
+            stop: &stop,
+            progress: &mut |_, _| {},
+        })
+        .unwrap();
+    check_defaults(&f.index.conn);
+}

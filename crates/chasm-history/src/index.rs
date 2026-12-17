@@ -162,7 +162,79 @@ fn open_conn(path: &Path) -> Result<Connection> {
 
 fn use_wal(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "synchronous", "NORMAL")
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // Keep SQLite statement journals (opened for every `INSERT OR IGNORE`
+    // on `items` because of its FTS5 trigger) and temp B-trees in memory.
+    conn.pragma_update(None, "temp_store", "MEMORY")
+}
+
+/// Minimum changed files before [`Index::read`] switches to bulk-write
+/// SQLite settings. Small incremental syncs leave defaults untouched.
+const BULK_SYNC_FILES: usize = 64;
+const BULK_CACHE_KB: i64 = 65_536;
+const DEFAULT_CACHE_KB: i64 = 2_000;
+const DEFAULT_WAL_AUTOCHECKPOINT: i64 = 1_000;
+const DEFAULT_FTS_AUTOMERGE: i64 = 4;
+const DEFAULT_FTS_CRISISMERGE: i64 = 16;
+const BULK_FTS_AUTOMERGE: i64 = 16;
+const BULK_FTS_CRISISMERGE: i64 = 64;
+const NORMAL_BATCH_INTERVAL: Duration = Duration::from_millis(200);
+const BULK_BATCH_INTERVAL: Duration = Duration::from_secs(5);
+const FTS_TABLES: &[&str] = &["items_fts", "sessions_fts", "sessions_text"];
+
+/// Raises page cache, defers WAL checkpoints, and relaxes FTS5 merging
+/// while a bulk sync runs, restoring defaults and shrinking memory on drop.
+struct BulkTune<'a> {
+    conn: &'a Connection,
+    active: bool,
+}
+
+impl<'a> BulkTune<'a> {
+    fn enter(conn: &'a Connection, bulk: bool) -> Result<Self> {
+        let mut guard = Self {
+            conn,
+            active: false,
+        };
+        if !bulk {
+            return Ok(guard);
+        }
+        guard.active = true;
+        conn.pragma_update(None, "cache_size", -BULK_CACHE_KB)?;
+        conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+        set_fts_merge(conn, BULK_FTS_AUTOMERGE, BULK_FTS_CRISISMERGE)?;
+        Ok(guard)
+    }
+}
+
+impl Drop for BulkTune<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let _ = set_fts_merge(self.conn, DEFAULT_FTS_AUTOMERGE, DEFAULT_FTS_CRISISMERGE);
+        let _ = self
+            .conn
+            .pragma_update(None, "wal_autocheckpoint", DEFAULT_WAL_AUTOCHECKPOINT);
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let _ = self
+            .conn
+            .pragma_update(None, "cache_size", -DEFAULT_CACHE_KB);
+        let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
+    }
+}
+
+fn set_fts_merge(conn: &Connection, automerge: i64, crisismerge: i64) -> Result<()> {
+    for tbl in FTS_TABLES {
+        conn.execute(
+            &format!("INSERT INTO {tbl}({tbl}, rank) VALUES('automerge', {automerge})"),
+            [],
+        )?;
+        conn.execute(
+            &format!("INSERT INTO {tbl}({tbl}, rank) VALUES('crisismerge', {crisismerge})"),
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 /// The writer: one per index file.
@@ -484,8 +556,13 @@ impl Index {
             }
             drop(done_tx);
             let conn = &self.conn;
+            let bulk = total >= BULK_SYNC_FILES;
+            let _bulk_tune = BulkTune::enter(conn, bulk)?;
             let mut tx = Some(conn.unchecked_transaction()?);
             let mut batch_start = Instant::now();
+            // Commit the first batch at 200 ms even on a bulk sync so the
+            // newest sessions become searchable immediately, then widen.
+            let mut batch_interval = NORMAL_BATCH_INTERVAL;
             let mut done = 0;
             for d in done_rx {
                 done += 1;
@@ -520,11 +597,15 @@ impl Index {
                     }
                     Ok((_, None)) => {}
                 }
-                if batch_start.elapsed() > Duration::from_millis(200) || done == total {
+                let stopped = stop.load(Ordering::Relaxed);
+                if stopped || batch_start.elapsed() > batch_interval || done == total {
                     tx.take().expect("open").commit()?;
                     progress(done, total);
-                    if stop.load(Ordering::Relaxed) {
+                    if stopped {
                         break;
+                    }
+                    if bulk {
+                        batch_interval = BULK_BATCH_INTERVAL;
                     }
                     tx = Some(conn.unchecked_transaction()?);
                     batch_start = Instant::now();
