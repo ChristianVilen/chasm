@@ -253,7 +253,10 @@ fn ports_of_an_agent_s_command_and_a_stray_are_listed_and_probed() {
     let live = Live::new(&["### respond"]);
     let mut app = App::new(&live);
     let (worktree, session) = project_and_agent(&live, &mut app);
-    let serve = "python3 -m http.server 0 --bind 127.0.0.1";
+    // HTTPServer.server_bind resolves the host name before listening. DNS
+    // latency would count against the port discovery deadline.
+    let serve = r#"python3 -c 'import http.server, socketserver
+socketserver.ThreadingTCPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler).serve_forever()'"#;
     let stray = Stray(
         Command::new("python3")
             .args(["-c", "import socket,time\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\ntime.sleep(61)"])
@@ -490,7 +493,7 @@ fn named_servers_follow_live_worktrees_without_jobs_subscribers() {
                 .args([
                     "-c",
                     r#"
-import http.server,os,sys,time
+import http.server,os,socketserver,sys,time
 class Page(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path!="/hold":
@@ -502,8 +505,10 @@ class Page(http.server.SimpleHTTPRequestHandler):
         while not os.path.exists("finish"):
             time.sleep(0.01)
         self.wfile.write(b"finished")
-http.server.ThreadingHTTPServer.allow_reuse_port=True
-s=http.server.ThreadingHTTPServer((sys.argv[1],int(sys.argv[3])),Page)
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address=True
+    allow_reuse_port=True
+s=Server((sys.argv[1],int(sys.argv[3])),Page)
 if sys.argv[3]!="0":
     open("shadow","w").close()
 s.timeout=0.05
