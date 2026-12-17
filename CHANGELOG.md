@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.3 (2026-12-18)
+
 - New: Give each worktree’s dev servers a readable URL such as `http://login.lumen.localhost:23456`. Open or copy it from the sidebar, or search by hostname in the command palette.
 - New: Diagnose installation, configuration and agent problems from Settings or with `chasm doctor`. Preview a report you can share without exposing local paths or config values.
 - New: Let an agent watch its pull request’s CI checks and wake up on failures or, optionally, when everything passes. The PR card shows who’s watching and lets you stop the watch.
