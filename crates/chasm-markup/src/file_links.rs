@@ -38,6 +38,7 @@ const OPAQUE_SCHEMES: [&str; 8] = [
 /// shares, device prefixes, drive-relative paths and alternate streams.
 #[cfg(windows)]
 pub fn local_drive_path(path: &str) -> Option<&str> {
+    use std::path::Path;
     let path = path.strip_prefix('/').unwrap_or(path);
     match Path::new(path).components().next()? {
         std::path::Component::Prefix(prefix)
