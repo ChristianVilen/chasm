@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use chasm_config::Place;
 use chasm_protocol::WorktreeRef;
 use chasm_protocol::layout::{Axis, LayoutAction, PlaceResource, Placement, Side};
-use gpui::{Context, Window};
+use gpui::{AppContext, Context, Window};
 
 use super::Shell;
 use super::command_popup::PopupCommand;
@@ -106,10 +106,6 @@ impl Shell {
         #[cfg(test)]
         self.edited.push((path.clone(), line));
         let config = self.app_config(cx);
-        let to_set = match config.as_ref() {
-            Some(c) => format!("Set editor in {} to the command to use.", c.path),
-            None => "Set editor in Chasm's config.yaml to the command to use.".to_owned(),
-        };
         let editor = config.map(|c| c.editor).unwrap_or_default();
         let in_worktree = match worktree {
             Some(w) if self.model.worktree(w).is_none() => {
@@ -145,6 +141,74 @@ impl Shell {
             Ok(planned) => planned,
             Err(why) => return self.hint(why, cx),
         };
+        self.open_planned(path, dir, in_worktree, editor, planned, cx);
+    }
+
+    /// Diagnostics can refer to a missing file or an unresponsive mount.
+    /// Check it and discover the editor away from the render thread.
+    pub(super) fn edit_diagnostic(
+        &mut self,
+        path: PathBuf,
+        line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.diagnostics.as_ref().map(|open| open.view.entity_id());
+        let worktree = self.worktree_holding(&path);
+        let editor = self.app_config(cx).map(|c| c.editor).unwrap_or_default();
+        let testing = cx.is_test();
+        let plan = cx.background_spawn(async move {
+            if !path.is_file() {
+                return Err("The config is missing or is not a regular file.".to_owned());
+            }
+            let root = worktree
+                .as_ref()
+                .map_or_else(|| path.parent().unwrap_or(&path), |w| Path::new(&w.path));
+            let planned = if testing {
+                None
+            } else {
+                Some(open_in::choose(
+                    &editor,
+                    open_in::Target {
+                        path: &path,
+                        line,
+                        column: None,
+                        root,
+                        dir: false,
+                    },
+                )?)
+            };
+            Ok((path, worktree, editor, planned))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = plan.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.diagnostics.as_ref().map(|open| open.view.entity_id()) != page {
+                    return;
+                }
+                match result {
+                    Err(why) => this.hint(why, cx),
+                    Ok((path, worktree, editor, planned)) => {
+                        #[cfg(test)]
+                        this.edited.push((path.clone(), line));
+                        if let Some(planned) = planned {
+                            this.open_planned(path, false, worktree, editor, planned, cx);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_planned(
+        &mut self,
+        path: PathBuf,
+        dir: bool,
+        in_worktree: Option<WorktreeRef>,
+        editor: chasm_config::Editor,
+        planned: open_in::Planned,
+        cx: &mut Context<Self>,
+    ) {
         let argv = match planned.terminal {
             true => match in_worktree.or_else(|| self.selected_worktree()) {
                 Some(worktree) => {
@@ -171,6 +235,10 @@ impl Shell {
         if crate::dev_control::enabled() {
             return;
         }
+        let to_set = match self.app_config(cx) {
+            Some(c) => format!("Set editor in {} to the command to use.", c.path),
+            None => "Set editor in Chasm's config.yaml to the command to use.".to_owned(),
+        };
         let (done, opened) = async_channel::bounded(1);
         std::thread::spawn(move || done.send_blocking(open_in::launch(&argv)));
         cx.spawn(async move |this, cx| {

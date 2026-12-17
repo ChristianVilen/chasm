@@ -24,7 +24,7 @@ pub(super) struct Open {
 }
 
 enum Event {
-    Edit(Option<u32>),
+    Edit(std::path::PathBuf, Option<u32>),
     Copied,
     Close,
 }
@@ -52,20 +52,12 @@ impl Shell {
         }
         self.settings = None;
         self.history = None;
-        let view = cx.new(|cx| Page::new(self.paths.clone(), self.hub.clone(), cx));
+        let config = self.app_config(cx);
+        let view = cx.new(|cx| Page::new(self.paths.clone(), self.hub.clone(), config, cx));
         let events = cx.subscribe(&view, |this, _, event: &Event, cx| match event {
             Event::Close => this.close_page(cx),
             Event::Copied => this.toast("Copied diagnostics report", None, cx),
-            Event::Edit(line) => {
-                if let Some(path) = chasm_config::path_from_process().filter(|p| p.is_file()) {
-                    this.edit(path, *line, None, cx);
-                } else {
-                    this.notice = Some(super::Notice::Failed(
-                        "config.yaml is missing or is not a regular file. Check its location before editing.".into(),
-                    ));
-                    cx.notify();
-                }
-            }
+            Event::Edit(path, line) => this.edit_diagnostic(path.clone(), *line, cx),
         });
         window.focus(&view.focus_handle(cx), cx);
         self.diagnostics = Some(Open {
@@ -132,6 +124,7 @@ pub(super) struct Page {
     focus: FocusHandle,
     paths: ChannelPaths,
     connection: Option<u64>,
+    config: Option<chasm_protocol::AppConfig>,
     filter: Filter,
     scroll: gpui::ScrollHandle,
     expanded: HashMap<String, bool>,
@@ -188,7 +181,28 @@ fn connection(hub: &SyncHub) -> Option<u64> {
 }
 
 impl Page {
-    fn new(paths: ChannelPaths, hub: Entity<SyncHub>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn set_config(
+        &mut self,
+        config: Option<&chasm_protocol::AppConfig>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = match (&self.config, config) {
+            (Some(old), Some(new)) => old.path != new.path || old.diagnostics != new.diagnostics,
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            self.config = config.cloned();
+            self.start(cx);
+        }
+    }
+
+    fn new(
+        paths: ChannelPaths,
+        hub: Entity<SyncHub>,
+        config: Option<chasm_protocol::AppConfig>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&hub, |this, hub, cx| {
             let ready = connection(hub.read(cx));
             if this.connection != ready {
@@ -203,6 +217,7 @@ impl Page {
         .detach();
         let mut page = Self {
             paths,
+            config,
             focus: cx.focus_handle(),
             connection: connection(hub.read(cx)),
             filter: Filter::default(),
@@ -229,20 +244,24 @@ impl Page {
             return;
         }
         let paths = self.paths.clone();
+        let config = self.config.clone();
         let cancel = Cancellation::default();
         let token = cancel.clone();
         let (send, receive) = async_channel::unbounded();
         if std::thread::Builder::new()
             .name("diagnostics".into())
             .spawn(move || {
-                let report = chasm_doctor::run(Some(paths), &token, |progress| {
+                let report = chasm_doctor::run_app(paths, config.as_ref(), &token, |progress| {
                     let _ = send.try_send(progress.clone());
                 });
                 let _ = send.try_send(report);
             })
             .is_err()
         {
-            self.current.state = State::Cancelled;
+            self.current.worker_failed();
+            if let Some(previous) = &mut self.previous {
+                retain_issues(previous, &self.current);
+            }
             cx.notify();
             return;
         }
@@ -373,6 +392,7 @@ impl Page {
                 "Checking…  {} / {} probes",
                 current.completed, current.total
             ),
+            State::Failed => "Could not start checks".into(),
             State::Cancelled => "Cancelled · incomplete checks".into(),
 
             State::Complete if errors + warnings > 0 => {
@@ -428,11 +448,10 @@ impl Page {
                                 .any(|f| f.check == "status" && f.severity == Severity::Error)
                             {
                                 "diagnostics-offline"
-                            } else if report
-                                .findings
-                                .iter()
-                                .any(|f| f.check == "validation" && f.severity >= Severity::Warning)
-                            {
+                            } else if report.findings.iter().any(|f| {
+                                matches!(f.check, "validation" | "daemon_validation")
+                                    && f.severity >= Severity::Warning
+                            }) {
                                 "diagnostics-invalid"
                             } else {
                                 "diagnostics-checked"
@@ -443,8 +462,10 @@ impl Page {
             )
             .child(div().text_color(style::muted()).child(format!(
                 "{context} · {time}{}",
-                if offline {
-                    " · Offline or recovering. Results may be stale until reconnect."
+                if self.config.is_none() {
+                    " · No published config. Checking the app’s local file as a fallback."
+                } else if offline {
+                    " · Offline or recovering. Using the last published daemon config."
                 } else {
                     ""
                 }
@@ -492,7 +513,7 @@ impl Page {
             )
     }
 
-    fn finding(&self, f: &Finding, index: usize, cx: &Context<Self>) -> Div {
+    fn finding(&self, f: &Finding, cx: &Context<Self>) -> Div {
         let detail = !f.evidence.is_empty()
             || f.effect.is_some()
             || f.remedy.is_some()
@@ -505,7 +526,7 @@ impl Page {
                 .unwrap_or(self.filter != Filter::All && f.severity == Severity::Error);
         let id = f.id.clone();
         let head = div()
-            .id(("finding", index))
+            .id(SharedString::from(format!("finding-{id}")))
             .relative()
             .when(f.check == "channel", |d| {
                 d.children(maybe_target(|| "diagnostics-channel"))
@@ -574,25 +595,39 @@ impl Page {
                         .children(f.remedy.map(|s| div().text_color(style::muted()).child(s)))
                         .children(f.action.map(|action| {
                             let line = f.line;
+                            let path = f.config_path.clone();
                             let label = match action {
-                                Action::OpenConfig => line.map_or_else(
-                                    || "Open config.yaml".into(),
-                                    |n| format!("Open config.yaml at line {n}"),
-                                ),
+                                Action::OpenConfig if path.is_none() => {
+                                    "Recheck config location".into()
+                                }
+                                Action::OpenConfig => {
+                                    let file = if f.config_source
+                                        == Some(chasm_doctor::ConfigSource::Daemon)
+                                    {
+                                        "daemon config"
+                                    } else {
+                                        "app config"
+                                    };
+                                    line.map_or_else(
+                                        || format!("Open {file}"),
+                                        |n| format!("Open {file} at line {n}"),
+                                    )
+                                }
                                 Action::Retry => "Retry checks".into(),
                                 Action::Recheck => "Recheck".into(),
                             };
-                            div().id(("action", index)).flex().child(
-                                super::button("remedy", label).on_click(cx.listener(
+                            div()
+                                .id(SharedString::from(format!("action-{}", f.id)))
+                                .flex()
+                                .child(super::button("remedy", label).on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        if action == Action::OpenConfig {
-                                            cx.emit(Event::Edit(line));
+                                        if let Some(path) = &path {
+                                            cx.emit(Event::Edit(path.clone(), line));
                                         } else {
                                             this.start(cx);
                                         }
                                     },
-                                )),
-                            )
+                                )))
                         })),
                 )
             })
@@ -612,7 +647,7 @@ impl Page {
             });
         }
         let mut section = None;
-        for (i, f) in rows.into_iter().enumerate() {
+        for f in rows {
             if self.filter == Filter::All && section != Some(f.section) {
                 section = Some(f.section);
                 list = list.child(
@@ -631,7 +666,7 @@ impl Page {
                         )),
                 );
             }
-            list = list.child(self.finding(f, i, cx));
+            list = list.child(self.finding(f, cx));
         }
         list
     }
@@ -719,6 +754,100 @@ fn glyph(severity: Severity) -> impl IntoElement {
 mod tests {
     use super::*;
 
+    fn publication(path: &std::path::Path) -> chasm_protocol::AppConfig {
+        let mut config = super::super::tests::theme_app_config(
+            Default::default(),
+            chasm_config::ThemeId::CatppuccinLatte,
+            chasm_config::ThemeId::Default,
+        );
+        config.path = path.display().to_string();
+        config.diagnostics.push(chasm_config::Diagnostic {
+            severity: chasm_config::Severity::Error,
+            line: Some(7),
+            key: Some("private-key".into()),
+            message: "private-message".into(),
+        });
+        config
+    }
+
+    #[gpui::test]
+    fn published_config_edit_and_reload(cx: &mut gpui::TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("private-daemon.yaml");
+        std::fs::write(&path, "").unwrap();
+        let mut config = publication(&path);
+        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+        super::super::tests::apply_workspace_config(cx, 1, Some(config.clone()));
+        let page = shell.update_in(cx, |shell, window, cx| {
+            assert!(shell.config_banner(cx).is_some());
+            shell.open_diagnostics(window, cx);
+            shell.diagnostics.as_ref().unwrap().view.clone()
+        });
+        page.update(cx, |page, cx| {
+            assert_eq!(page.config.as_ref(), Some(&config));
+            cx.emit(Event::Edit(path.clone(), Some(7)));
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, _| {
+            assert_eq!(shell.edited, [(path.clone(), Some(7))])
+        });
+        std::fs::remove_file(&path).unwrap();
+        page.update(cx, |page, cx| {
+            cx.emit(Event::Edit(path.clone(), None));
+            page.current.state = State::Cancelled;
+        });
+        cx.run_until_parked();
+        assert!(!path.exists());
+        shell.update(cx, |shell, _| assert_eq!(shell.edited.len(), 1));
+        config.diagnostics.clear();
+        super::super::tests::apply_workspace_config(cx, 2, Some(config.clone()));
+        page.update(cx, |page, _| {
+            assert_eq!(page.config.as_ref(), Some(&config));
+            assert_eq!(page.current.state, State::Running);
+        });
+        std::fs::write(&path, "").unwrap();
+        shell.update_in(cx, |shell, window, cx| {
+            shell.edit_diagnostic(path, None, cx);
+            shell.close_page(cx);
+            shell.open_diagnostics(window, cx);
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, _| assert_eq!(shell.edited.len(), 1));
+    }
+
+    #[gpui::test]
+    fn retry_after_launch_failure_keeps_previous_results(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+        let page = shell.update_in(cx, |shell, window, cx| {
+            shell.open_diagnostics(window, cx);
+            shell.diagnostics.as_ref().unwrap().view.clone()
+        });
+        page.update(cx, |page, cx| {
+            page.previous = Some(Report {
+                timestamp_ms: 42,
+                state: State::Complete,
+                ..starting()
+            });
+            page.current.worker_failed();
+            page.start(cx);
+            assert_eq!(page.previous.as_ref().unwrap().timestamp_ms, 42);
+        });
+    }
+
+    #[test]
+    fn failed_launch_is_a_retryable_problem() {
+        let mut report = starting();
+        report.worker_failed();
+        let issue = Filter::Review.rows(&report)[0];
+        assert_eq!(issue.reason, Some(chasm_doctor::Reason::WorkerFailed));
+        assert_eq!(issue.action, Some(Action::Retry));
+        assert!(
+            Preview::new(&report)
+                .text
+                .contains("Could not start checks")
+        );
+    }
+
     #[gpui::test]
     fn offline_editor_keeps_diagnostics_and_recovery_reruns(cx: &mut gpui::TestAppContext) {
         use chasm_client::{ConnState, Event};
@@ -802,7 +931,90 @@ mod tests {
                 .starts_with("test-preview-")
         );
         assert!(std::env::var_os("CHASM_SESSION").is_none());
+        let caller = chasm_config::path_from_process().unwrap();
+        std::fs::create_dir_all(caller.parent().unwrap()).unwrap();
+        std::fs::write(&caller, "\nprivate-caller: true\n").unwrap();
         let mut report = chasm_doctor::run(None, &Cancellation::default(), |_| {});
+        let fallback = report
+            .findings
+            .iter()
+            .find(|f| f.check == "validation")
+            .unwrap();
+        assert_eq!(
+            fallback.config_source,
+            Some(chasm_doctor::ConfigSource::Caller)
+        );
+        assert_eq!(fallback.config_path.as_ref(), Some(&caller));
+        assert_eq!(fallback.line, Some(2));
+        let path =
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("private-daemon.yaml");
+        std::fs::write(&path, "private-typo: true\n").unwrap();
+        let config = publication(&path);
+        let paths = chasm_core::channel::ChannelPaths::new(
+            chasm_core::channel::Channel::parse(&std::env::var("CHASM_CHANNEL").unwrap()).unwrap(),
+            path.parent().unwrap(),
+            0,
+        );
+        let desktop = chasm_doctor::run_app(
+            paths.clone(),
+            Some(&config),
+            &Cancellation::default(),
+            |r| {
+                assert!(!Preview::new(r).text.contains("private-"));
+            },
+        );
+        for (check, line) in [("daemon_validation", 7), ("validation", 1)] {
+            let f = Filter::Review
+                .rows(&desktop)
+                .into_iter()
+                .find(|f| f.check == check)
+                .unwrap();
+            assert_eq!(f.config_source, Some(chasm_doctor::ConfigSource::Daemon));
+            assert_eq!(f.config_path.as_ref(), Some(&path));
+            assert_eq!(f.line, Some(line));
+        }
+        assert!(!Preview::new(&desktop).text.contains("private-"));
+        assert!(
+            !serde_json::to_string(&desktop.safe())
+                .unwrap()
+                .contains("private-")
+        );
+        let mut config = publication(std::path::Path::new("relative.yaml"));
+        let mut other = config.diagnostics[0].clone();
+        other.message = "different".into();
+        config.diagnostics.push(other);
+        let id = |config: &chasm_protocol::AppConfig| {
+            chasm_doctor::run_app(
+                paths.clone(),
+                Some(config),
+                &Cancellation::default(),
+                |_| {},
+            )
+            .findings
+            .into_iter()
+            .find(|f| f.value.contains("private-message"))
+            .unwrap()
+            .id
+        };
+        let original = id(&config);
+        config.diagnostics.reverse();
+        assert_eq!(original, id(&config));
+        let relative = publication(std::path::Path::new("private-relative.yaml"));
+        let unavailable =
+            chasm_doctor::run_app(paths, Some(&relative), &Cancellation::default(), |_| {});
+        assert!(
+            !unavailable
+                .findings
+                .iter()
+                .any(|f| f.config_source == Some(chasm_doctor::ConfigSource::Caller))
+        );
+        assert!(
+            unavailable
+                .findings
+                .iter()
+                .filter(|f| f.check == "daemon_validation")
+                .all(|f| f.config_path.is_none())
+        );
         let all = Filter::All.rows(&report);
         assert_eq!(all.len(), report.findings.len());
         assert!(all.iter().all(|f| !f.value.is_empty()));

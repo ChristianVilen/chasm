@@ -233,7 +233,15 @@ pub fn tool(index: usize) -> Vec<Finding> {
 }
 
 pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
-    let (Some(home), Some(path)) = (home_dir(), chasm_config::path_from_process()) else {
+    config_at(paths, chasm_config::path_from_process(), &[])
+}
+
+pub(super) fn config_at(
+    paths: &ChannelPaths,
+    path: Option<PathBuf>,
+    reported: &[chasm_config::Diagnostic],
+) -> Vec<Finding> {
+    let (Some(home), Some(path)) = (home_dir(), path) else {
         return vec![
             row(
                 Configuration,
@@ -256,7 +264,7 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
             row(Configuration, "config", "Caller config", Error, value)
                 .reason(Reason::Invalid)
                 .help(
-                    "Caller settings could not be validated.",
+                    "Settings could not be validated.",
                     "Check CHASM_CONFIG, file size and read permissions.",
                     Action::Recheck,
                 ),
@@ -293,7 +301,7 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
             )
             .reason(Reason::Unavailable)
             .help(
-                "Caller validation skipped.",
+                "Validation skipped.",
                 "Check YAML nesting and alias expansion.",
                 Action::Recheck,
             ),
@@ -333,8 +341,12 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
     }
     let mut occurrences = std::collections::BTreeMap::new();
     for d in parsed.diagnostics {
+        // The last-read finding already explains this exact problem.
+        if reported.contains(&d) {
+            continue;
+        }
         let error = d.severity == chasm_config::Severity::Error;
-        let mut r = row(
+        let r = row(
             Configuration,
             "validation",
             "Caller validation",
@@ -346,7 +358,6 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
             },
         )
         .reason(Reason::Invalid)
-        .detail(&d.message)
         .help(
             if error {
                 "The file or affected setting cannot be applied."
@@ -356,15 +367,7 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
             "Review the highlighted setting in config.yaml and recheck.",
             Action::OpenConfig,
         );
-        let key = format!("validation:{:?}:{:?}", d.key, d.line);
-        let index = occurrences.entry(key.clone()).or_insert(0);
-        r.id = format!("{key}:{index}");
-        *index += 1;
-        r.safe.line = d.line;
-        if let Some(line) = d.line {
-            r.label = format!("Caller validation · line {line}");
-        }
-        rows.push(r);
+        rows.push(r.diagnostic(&d, &mut occurrences));
     }
     if let Some(c) = parsed.config {
         rows.push(

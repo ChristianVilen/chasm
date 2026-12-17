@@ -1254,6 +1254,11 @@ impl Shell {
     }
 
     fn workspace_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.diagnostics {
+            let config = self.app_config(cx);
+            open.view
+                .update(cx, |page, cx| page.set_config(config.as_ref(), cx));
+        }
         self.sidebar_rev += 1;
         let hub = self.hub.read(cx);
         let Some((View::Workspace(view), _)) = hub.view(&self.workspace) else {
@@ -4923,7 +4928,7 @@ pub(crate) mod tests {
         PANES.with(Cell::get)
     }
 
-    fn theme_app_config(
+    pub(super) fn theme_app_config(
         theme: chasm_config::ThemeSetting,
         light_theme: chasm_config::ThemeId,
         dark_theme: chasm_config::ThemeId,
@@ -4954,7 +4959,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn apply_workspace_config(
+    pub(super) fn apply_workspace_config(
         cx: &mut gpui::TestAppContext,
         rev: u32,
         config: Option<chasm_protocol::AppConfig>,

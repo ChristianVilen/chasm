@@ -48,7 +48,7 @@ impl Section {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     Skipped,
@@ -114,6 +114,8 @@ pub struct Finding {
     pub label: String,
     pub value: String,
     pub evidence: Vec<String>,
+    /// Local edit target, bound to this run even while previous results remain visible.
+    pub config_path: Option<std::path::PathBuf>,
     safe: SafeFinding,
 }
 
@@ -136,6 +138,7 @@ fn row(
         label: label.into(),
         value: value.into(),
         evidence: vec![],
+        config_path: None,
         safe: SafeFinding {
             config_source: match section {
                 Configuration if matches!(check, "config" | "validation" | "defined") => {
@@ -160,6 +163,29 @@ fn row(
     }
 }
 impl Finding {
+    fn diagnostic(
+        mut self,
+        d: &chasm_config::Diagnostic,
+        occurrences: &mut std::collections::BTreeMap<String, usize>,
+    ) -> Self {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (&d.key, d.line, &d.message, self.severity).hash(&mut hash);
+        let key = format!("{}:{:x}", self.check, hash.finish());
+        let index = occurrences.entry(key.clone()).or_default();
+        self.id = format!("{key}:{index}");
+        *index += 1;
+        self.safe.line = d.line;
+        if let Some(line) = d.line {
+            self.label = format!("{} · line {line}", self.label);
+        }
+        self.value = match &d.key {
+            Some(key) => format!("{key}: {}", d.message),
+            None => d.message.clone(),
+        };
+        self
+    }
+
     fn reason(mut self, r: Reason) -> Self {
         self.safe.reason = Some(r);
         self
@@ -190,6 +216,7 @@ impl Finding {
 pub enum State {
     Running,
     Cancelled,
+    Failed,
     Complete,
 }
 
@@ -214,6 +241,26 @@ pub struct SafeReport {
 }
 
 impl Report {
+    /// Record failure to launch the outer worker before any probes started.
+    pub fn worker_failed(&mut self) {
+        self.state = State::Failed;
+        self.findings.push(
+            row(
+                Installation,
+                "worker",
+                "Diagnostics",
+                Error,
+                "Could not start checks",
+            )
+            .reason(Reason::WorkerFailed)
+            .help(
+                "No checks ran.",
+                "Try running diagnostics again.",
+                Action::Retry,
+            ),
+        );
+    }
+
     pub fn severity(&self) -> Option<Severity> {
         self.findings.iter().map(|f| f.severity).max()
     }
@@ -438,7 +485,32 @@ pub fn run(
     cancel: &Cancellation,
     progress: impl FnMut(&Report),
 ) -> Report {
-    run_for(paths, cancel, progress, "Running app version", RUN_BUDGET)
+    run_for(
+        paths,
+        cancel,
+        progress,
+        "Running app version",
+        RUN_BUDGET,
+        None,
+    )
+}
+
+/// Use the workspace publication behind the desktop config banner, even
+/// when a new connection to the daemon is unavailable.
+pub fn run_app(
+    paths: ChannelPaths,
+    published: Option<&chasm_protocol::AppConfig>,
+    cancel: &Cancellation,
+    progress: impl FnMut(&Report),
+) -> Report {
+    run_for(
+        Some(paths),
+        cancel,
+        progress,
+        "Running app version",
+        RUN_BUDGET,
+        published,
+    )
 }
 
 pub fn run_cli() -> SafeReport {
@@ -448,6 +520,7 @@ pub fn run_cli() -> SafeReport {
         |_| {},
         "Running CLI version",
         RUN_BUDGET,
+        None,
     )
     .safe()
 }
@@ -458,6 +531,7 @@ fn run_for(
     mut progress: impl FnMut(&Report),
     version_label: &'static str,
     budget: Duration,
+    published: Option<&chasm_protocol::AppConfig>,
 ) -> Report {
     let mut report = Report {
         timestamp_ms: SystemTime::now()
@@ -484,6 +558,18 @@ fn run_for(
     let deadline = Instant::now() + budget;
     start(&tx, 0, cancel, move || channel(paths));
     let build = local::build(version_label);
+    let daemon_path = published
+        .filter(|c| !c.path.contains('\u{fffd}'))
+        .map(|c| std::path::PathBuf::from(&c.path))
+        .filter(|p| p.is_absolute());
+    if let Some(config) = published {
+        let index = checks
+            .iter()
+            .position(|&(_, id, _)| id == "daemon_config")
+            .unwrap();
+        groups[index] = Some(daemon::published_config(config));
+    }
+    let caller_path = chasm_config::path_from_process().filter(|p| p.is_absolute());
     for (n, &(_, _, probe)) in INSTALL.iter().enumerate() {
         start(&tx, n + 1, cancel, move || (probe(), None));
     }
@@ -506,7 +592,30 @@ fn run_for(
             groups[i] = Some(rows);
             if i == 0 {
                 for (n, &(section, id, label, probe)) in PROBES.iter().enumerate() {
-                    if let Some(p) = resolved.clone() {
+                    if groups[n + CHANNEL_START].is_some() {
+                        continue;
+                    }
+                    if id == "config"
+                        && let (Some(p), Some(config)) = (resolved.clone(), published)
+                    {
+                        let Some(path) = daemon_path.clone() else {
+                            groups[n + CHANNEL_START] = Some(vec![
+                                row(
+                                    Configuration,
+                                    "config",
+                                    "Daemon file",
+                                    Skipped,
+                                    "No usable absolute path",
+                                )
+                                .reason(Reason::Unavailable),
+                            ]);
+                            continue;
+                        };
+                        let diagnostics = config.diagnostics.clone();
+                        start(&tx, n + CHANNEL_START, cancel, move || {
+                            (local::config_at(&p, Some(path), &diagnostics), None)
+                        });
+                    } else if let Some(p) = resolved.clone() {
                         start(&tx, n + CHANNEL_START, cancel, move || (probe(&p), None));
                     } else {
                         groups[n + CHANNEL_START] = Some(vec![
@@ -523,6 +632,27 @@ fn run_for(
             .cloned()
             .collect();
         report.findings.sort_by_key(|f| f.section);
+        for f in &mut report.findings {
+            if published.is_some() && f.config_source == Some(ConfigSource::Caller) {
+                f.safe.config_source = Some(ConfigSource::Daemon);
+                f.safe.label = match f.check {
+                    "validation" => "Daemon file validation",
+                    "defined" => "Daemon file profiles",
+                    _ => "Daemon file",
+                };
+                f.label = match f.line {
+                    Some(line) => format!("{} · line {line}", f.safe.label),
+                    None => f.safe.label.into(),
+                };
+            }
+            if f.action == Some(Action::OpenConfig) {
+                f.config_path = match f.config_source {
+                    Some(ConfigSource::Caller) => caller_path.clone(),
+                    Some(ConfigSource::Daemon) => daemon_path.clone(),
+                    None => None,
+                };
+            }
+        }
         progress(&report);
     }
     report.state = if cancel.cancelled() {

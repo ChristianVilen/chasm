@@ -70,6 +70,7 @@ fn fixture() {
         |r| updates.push(r.completed),
         "Caller version",
         Duration::ZERO,
+        None,
     );
     assert_eq!(updates, [COUNT]);
     assert_eq!(

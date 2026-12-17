@@ -3,6 +3,32 @@ use chasm_client::ctl::{self, Phase, Request, Response, Session};
 use chasm_protocol::{Availability, HarnessRow, Refusal, Row, TopicSnapshot};
 use std::io;
 
+pub(super) fn published_config(config: &chasm_protocol::AppConfig) -> Vec<Finding> {
+    let mut rows = vec![config_location(
+        chasm_config::path_from_process().as_deref(),
+        &config.path,
+    )];
+    let mut occurrences = std::collections::BTreeMap::new();
+    for d in &config.diagnostics {
+        let error = d.severity == chasm_config::Severity::Error;
+        let f = row(
+            Configuration,
+            "daemon_validation",
+            "Daemon at last read",
+            if error { Error } else { Warning },
+            "Configuration diagnostic",
+        )
+        .reason(Reason::Invalid)
+        .help(
+            "The daemon may retain previous settings or use defaults.",
+            "Review the daemon's config and save to reload.",
+            Action::OpenConfig,
+        );
+        rows.push(f.diagnostic(d, &mut occurrences));
+    }
+    rows
+}
+
 fn failure(e: &io::Error) -> (Reason, &'static str) {
     use io::ErrorKind::*;
     match ctl::Refused::of(e) {
