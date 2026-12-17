@@ -48,15 +48,14 @@ Once a project has an agent or shell, it stays in the sidebar until you close it
 
 ### Sorting by activity
 
-The sort button at the sidebar's foot, beside Settings, switches between **Manual order**, the order you arranged as described above, and **By activity**. Sorted by activity, the most recently active comes first at every level:
+The sort button at the sidebar's foot, beside Settings, switches between **Manual order**, the order you arranged as described above, and **By activity**. Sorted by activity, projects keep the order you arranged, and within each project the most recently active comes first:
 
-- Projects with live work, by their most recently active row. Projects you keep listed without live work follow them in your order.
 - A project's worktrees, the main checkout among them, by their most recently active row. Quiet worktrees stay below, in the same recency order as in manual order.
 - A worktree's rows. Agents in one tab stay together.
 
 An agent counts as active when its turn starts, when it starts waiting on you and when its turn ends. Output streaming in during a turn moves nothing, so rows of working agents don't trade places. A terminal tab counts from when you opened it. While the pointer is over the sidebar's rows, they keep their order and new rows join at the end of their group; moving the pointer away sorts them again. Row numbers (`line-1`–`line-9`) follow the rows as they're shown. The tab strip keeps its own order.
 
-Sorted by activity, dragging projects, worktrees and tabs in the sidebar and `move-project-up` / `move-project-down` are off. Your manual order is kept for when you switch back.
+Sorted by activity, dragging worktrees and tabs in the sidebar is off; your manual order for them is kept for when you switch back. Projects still reorder by dragging and with `move-project-up` / `move-project-down`.
 
 `sidebar.sort` in `config.yaml` (or **Settings → Sidebar order**) sets the order the sidebar starts in (see [UI, sidebar and notifications](/configuration/#ui-sidebar-and-notifications)). A choice made with the sort button applies in every profile and lasts until `sidebar.sort` changes.
 

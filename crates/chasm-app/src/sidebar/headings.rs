@@ -341,11 +341,8 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             };
             on_select(event, window, cx)
         })
-        // Sorted by activity, the order isn't the user's to arrange.
-        .when(!cx.props.by_activity, |d| {
-            d.on_drag(drag, |drag, _, _, cx| {
-                cx.new(|_| DragChip(drag.name.clone()))
-            })
+        .on_drag(drag, |drag, _, _, cx| {
+            cx.new(|_| DragChip(drag.name.clone()))
         })
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
         // The chevron folds it with a single click.

@@ -296,10 +296,11 @@ pub struct Sidebar {
     /// cleanup list them all. Those in a removed worktree get a line only
     /// with `all` too. Default `none`.
     pub outside_processes: OutsideProcesses,
-    /// `sidebar.sort`: the order of projects, worktrees and their lines,
-    /// `manual` as the user arranged them or `activity` as their agents
-    /// last changed state. The sidebar's sort button overrides it until
-    /// it changes. Default `manual`.
+    /// `sidebar.sort`: the order of worktrees and their lines, `manual` as
+    /// the user arranged them or `activity` as their agents last changed
+    /// state, within projects that keep the user's order either way. The
+    /// sidebar's sort button overrides it until it changes. Default
+    /// `manual`.
     pub sort: SidebarSort,
 }
 

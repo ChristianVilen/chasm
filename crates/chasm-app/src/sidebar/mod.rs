@@ -296,7 +296,8 @@ pub struct Props<'a> {
     pub tab_drop: Option<&'a folds::TabDropAt>,
     /// The merges and removals to show, by worktree.
     pub ops: &'a std::collections::HashMap<WorktreeRef, WorktreeOp>,
-    /// Sorted by activity, nothing drags: the order isn't the user's.
+    /// Sorted by activity, worktrees and tabs don't drag: their order
+    /// isn't the user's.
     pub by_activity: bool,
 }
 

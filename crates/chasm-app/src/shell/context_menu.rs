@@ -98,8 +98,7 @@ impl Shell {
                 let at = listed.projects.iter().position(|p| p.group.id == *id)?;
                 let ends = (at == 0, at + 1 == listed.projects.len());
                 let empty = listed.projects[at].empty && closing.summary().is_none();
-                let sorted = self.sidebar_order().sort == chasm_config::SidebarSort::Activity;
-                Some(menu::with_listing(items, id, empty, ends, sorted))
+                Some(menu::with_listing(items, id, empty, ends))
             }
             MenuTarget::Elsewhere(project) => {
                 // The list belongs to the focused project's pill, and

@@ -249,7 +249,7 @@ const APPEARANCE: &[Row] = &[
     row(
         "sidebar.sort",
         "Sidebar order",
-        "As you arranged projects and worktrees, or the most recently active first: an agent moves up when its turn starts or ends, or when it starts waiting on you. The sidebar's sort button overrides this until it changes.",
+        "As you arranged projects and worktrees, or each project's most recently active worktrees and rows first, projects keeping your order: an agent moves up when its turn starts or ends, or when it starts waiting on you. The sidebar's sort button overrides this until it changes.",
         Control::Segments(&[("manual", "Manual"), ("activity", "By activity")]),
     ),
 ];

@@ -957,14 +957,13 @@ pub fn project_menu(
 }
 
 /// Adds to a project's menu what acts on its place in the sidebar: a move
-/// up or down before the close, unless `sorted` by activity. A project with no live work (`empty`) has
+/// up or down before the close. A project with no live work (`empty`) has
 /// nothing to stop, so its close takes it out of the sidebar.
 pub fn with_listing(
     mut items: Vec<MenuItem<Pick>>,
     id: &ProjectId,
     empty: bool,
     (first, last): (bool, bool),
-    sorted: bool,
 ) -> Vec<MenuItem<Pick>> {
     let step = |label: &'static str, down: bool, end: bool| {
         let pick = Pick::StepProject(id.clone(), down);
@@ -973,17 +972,15 @@ pub fn with_listing(
             false => item(label, None, pick),
         }
     };
-    if !sorted {
-        let at = items.len().saturating_sub(1);
-        items.splice(
-            at..at,
-            [
-                step("Move up", false, first),
-                step("Move down", true, last),
-                separator(),
-            ],
-        );
-    }
+    let at = items.len().saturating_sub(1);
+    items.splice(
+        at..at,
+        [
+            step("Move up", false, first),
+            step("Move down", true, last),
+            separator(),
+        ],
+    );
     // With nothing live to close, closing is only the removal.
     if empty && let Some(close) = items.last_mut() {
         *close = item("Close project", None, Pick::RemoveFromSidebar(id.clone()));

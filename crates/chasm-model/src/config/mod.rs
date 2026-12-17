@@ -528,7 +528,8 @@ pub enum SidebarSort {
     /// `manual`: the order the user arranged.
     #[default]
     Manual,
-    /// `activity`: the most recently active first, within each level.
+    /// `activity`: the most recently active first within each project;
+    /// projects keep the order the user arranged.
     Activity,
 }
 

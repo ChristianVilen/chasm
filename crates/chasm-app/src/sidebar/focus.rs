@@ -20,13 +20,12 @@
 //! drag, go the most recently active first in either sorting
 //! ([`WorktreeGroup::recent_ms`]).
 //!
-//! Sorted by activity, each level puts the most recently active first: a
-//! card's lines, a tab's lines kept together; a project's cards with
-//! lines, the main worktree among them, by their latest line; and the
-//! projects with live work by theirs, before the kept ones without, which
-//! keep the user's order. A line is as active as its agent last changed
-//! state ([`agent_activity_ms`]) or as its tab or shell is new, so output
-//! streaming in moves nothing.
+//! Sorted by activity, each level within a project puts the most recently
+//! active first: a card's lines, a tab's lines kept together, and a
+//! project's cards with lines, the main worktree among them, by their
+//! latest line. Projects keep their order. A line is as active as its
+//! agent last changed state ([`agent_activity_ms`]) or as its tab or shell
+//! is new, so output streaming in moves nothing.
 //!
 //! A snoozed agent leaves its card for the channel's Snoozed group, and an
 //! archived one leaves the list, kept apart to be restored. A
@@ -86,7 +85,7 @@ pub struct Presentation<'a> {
     pub sorting: Sorting<'a>,
 }
 
-/// How projects, their cards and the cards' lines are ordered.
+/// How a project's cards and the cards' lines are ordered.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum Sorting<'a> {
     /// As the user arranged them.
@@ -903,32 +902,16 @@ impl<'a> FocusModel<'a> {
             })
             .filter(|p| !p.empty || shown.order.contains(&p.group.id))
             .collect();
-        let kept = |p: &FocusProject| {
-            (shown.order.iter().position(|id| *id == p.group.id)).unwrap_or(usize::MAX)
-        };
-        match by_activity {
-            // Those with live work by their latest line, then the kept
-            // ones without in the user's order.
-            true => projects.sort_by_cached_key(|p| {
-                (
-                    p.empty,
-                    Reverse((!p.empty).then(|| p.lines().map(activity).max()).flatten()),
-                    kept(p),
-                    p.group.name.to_lowercase(),
-                    p.group.id.clone(),
-                )
-            }),
-            // Kept projects in the user's order, then the others as their
-            // live work began.
-            false => projects.sort_by_cached_key(|p| {
-                (
-                    kept(p),
-                    p.active_since(),
-                    p.group.name.to_lowercase(),
-                    p.group.id.clone(),
-                )
-            }),
-        }
+        // Kept projects in the user's order, then the others as their live
+        // work began, however the rest is sorted.
+        projects.sort_by_cached_key(|p| {
+            (
+                (shown.order.iter().position(|id| *id == p.group.id)).unwrap_or(usize::MAX),
+                p.active_since(),
+                p.group.name.to_lowercase(),
+                p.group.id.clone(),
+            )
+        });
         // Focused on the project in view, while it is listed.
         let focused = (shown.folds.is_some_and(|f| f.focused))
             .then_some(shown.selected)
@@ -2912,7 +2895,7 @@ mod tests {
     }
 
     #[test]
-    fn sorted_by_activity_the_latest_state_change_goes_first_at_each_level() {
+    fn sorted_by_activity_the_latest_state_change_goes_first_within_a_project() {
         let mut rows: Vec<Row> = project().into_iter().chain(zeta()).collect();
         rows.extend([
             active(1, "/a", 2_000, false),
@@ -2949,11 +2932,11 @@ mod tests {
         let first = f.lines().find(|l| l.shortcut == Some(1)).unwrap();
         assert_eq!(first.selection(), Selection::Agent(sid(3)));
 
-        // 4's turn ends after them all: its project goes first.
+        // 4's turn ends after them all: projects keep their order.
         rows.push(in_zeta(active(4, "/z", 4_000, false)));
         let m = model(&rows);
         let f = FocusModel::build(&m, Some(&v), by_activity(None));
-        assert_eq!(names(&f), ["zeta", "acme"]);
+        assert_eq!(names(&f), ["acme", "zeta"]);
     }
 
     #[test]
