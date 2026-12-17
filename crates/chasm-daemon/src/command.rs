@@ -38,8 +38,9 @@
 //!
 //! `Archive` is decided on the session actor's view of the session and the
 //! prompts stored. Unless forced, it is refused while a turn runs, a
-//! request is open, a prompt is queued or on its way, or a resume is
-//! under way. The transaction archives the session, removes its pane
+//! request is open, a prompt is on its way to its agent, or a resume is
+//! under way. The transaction keeps its queued prompts as stashed drafts,
+//! archives the session, removes its pane
 //! ([`crate::layout::unbind_agent`]) and records a stop of its current run
 //! ([`crate::stop`]), which the worker acts on after the commit.
 //! An archived session takes no prompt, snooze or pane, and no run of it

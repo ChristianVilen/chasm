@@ -1247,6 +1247,85 @@ fn a_removed_worktree_whose_branch_is_gone_restores_where_its_sessions_go_on() {
     });
 }
 
+#[test]
+fn a_session_whose_worktree_is_gone_archives_with_its_queued_prompt_kept() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let worktree = fx.worktree("topic");
+    let mut create = fx.create("topic", true);
+    if let Action::CreateWorktree { prompt, .. } = &mut create {
+        *prompt = None;
+    }
+    let session = created(&app.act(create)).1.unwrap();
+    let shown = inspect(&mut app, worktree.clone());
+    let removed = app.act(Action::RemoveWorktree {
+        worktree: worktree.clone(),
+        token: shown.token.unwrap(),
+        delete_branch: true,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
+    });
+    assert!(matches!(removed, ActResult::Done { .. }), "{removed:?}");
+    assert!(matches!(
+        app.act(Action::Restore { session }),
+        ActResult::Done { .. }
+    ));
+    let former = |app: &App| {
+        index_rows(app, index).into_iter().find_map(|r| match r {
+            Row::Project(p) if p.id == fx.project => {
+                p.former.into_iter().find(|f| f.path == worktree.path)
+            }
+            _ => None,
+        })
+    };
+    app.wait("its former checkout", |app| former(app).is_some());
+
+    // A follow-up queued for it waits for a checkout that isn't there.
+    let send = app.act(Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: "and then this".into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    });
+    assert!(matches!(send, ActResult::Done { .. }), "{send:?}");
+    let id = session.to_string();
+    let count = |table: &str, filter: &str| -> i64 {
+        fx.live
+            .env
+            .db()
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE session_id = ?1 {filter}"),
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count("prompts", "AND status = 'queued'"), 1);
+
+    // Archived, its prompt waits as a stashed draft and its former
+    // checkout has no session left to show.
+    let archived = app.act(Action::Archive {
+        session,
+        force: false,
+    });
+    assert!(matches!(archived, ActResult::Done { .. }), "{archived:?}");
+    assert_eq!(count("prompts", "AND status = 'queued'"), 0);
+    assert_eq!(count("draft_stash", "AND text = 'and then this'"), 1);
+    app.wait("no former checkout", |app| former(app).is_none());
+
+    // Restored, the prompt is in its stash.
+    assert!(matches!(
+        app.act(Action::Restore { session }),
+        ActResult::Done { .. }
+    ));
+    assert_eq!(count("draft_stash", "AND text = 'and then this'"), 1);
+}
+
 fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
     Action::CreateWorktree {
         start: None,

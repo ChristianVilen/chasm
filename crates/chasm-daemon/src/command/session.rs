@@ -508,6 +508,29 @@ pub(super) fn quiet(
     env: Env<'_>,
     session: &str,
 ) -> rusqlite::Result<Result<(Option<String>, bool), Rejection>> {
+    let found = quiet_but_queued(env, session)?;
+    if found.is_ok() {
+        let queued: bool = env.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",
+            [session],
+            |r| r.get(0),
+        )?;
+        if queued {
+            return Ok(Err(Rejection::Busy {
+                reason: BusyReason::Prompt {},
+                agent: None,
+            }));
+        }
+    }
+    Ok(found)
+}
+
+/// As [`quiet`], except that prompts still queued, which no agent has
+/// been given yet, don't count.
+fn quiet_but_queued(
+    env: Env<'_>,
+    session: &str,
+) -> rusqlite::Result<Result<(Option<String>, bool), Rejection>> {
     let Env {
         tx,
         st,
@@ -564,14 +587,6 @@ pub(super) fn quiet(
     // Its worktree's setup holds it; the setup's checklist ends that.
     if crate::worktree::holds(tx, session)? {
         return Ok(Err(Rejection::WorktreeBusy {}));
-    }
-    let queued: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",
-        [session],
-        |r| r.get(0),
-    )?;
-    if queued {
-        return busy(BusyReason::Prompt {});
     }
     let running = running.is_some();
     Ok(Ok((current, running)))
@@ -737,13 +752,12 @@ pub(super) fn rewind(
 }
 
 /// Where `session` stands for an archive that takes it whatever it does:
-/// its current run and whether that is running. Its queued prompts are
-/// set aside as stashed drafts, so that none is sent if it is restored.
+/// its current run and whether that is running.
 fn forced(
     env: Env<'_>,
     session: &str,
 ) -> rusqlite::Result<Result<(Option<String>, bool), Rejection>> {
-    let Env { tx, now, .. } = env;
+    let Env { tx, .. } = env;
     // Its worktree's setup holds it; the setup's checklist ends that.
     if crate::worktree::holds(tx, session)? {
         return Ok(Err(Rejection::WorktreeBusy {}));
@@ -753,7 +767,6 @@ fn forced(
         Some(run) => seal::ended(tx, session, run)?.is_none(),
         None => false,
     };
-    stash_queued(tx, session, now)?;
     Ok(Ok((current, running)))
 }
 
@@ -773,8 +786,10 @@ pub(crate) fn stash_queued(tx: &Connection, session: &str, now: i64) -> rusqlite
     Ok(())
 }
 
-/// Archives `session`, if nothing it does could race its stop: see the
-/// module documentation. With `force` it archives it whatever it does.
+/// Archives `session`, if nothing it does could race its stop: no request
+/// is open, no turn runs and no prompt is on its way to its agent. Its
+/// queued prompts are kept as stashed drafts, which a restore shows
+/// again. With `force` it archives it whatever it does.
 pub(super) fn archive(
     env: Env<'_>,
     fx: &mut Effects,
@@ -802,12 +817,13 @@ pub(super) fn archive(
     }
     let found = match force {
         true => forced(env, &session)?,
-        false => quiet(env, &session)?,
+        false => quiet_but_queued(env, &session)?,
     };
     let (current, running) = match found {
         Ok(found) => found,
         Err(reason) => return Ok(rejected(reason)),
     };
+    stash_queued(tx, &session, now)?;
     let running = running.then_some(current.as_deref()).flatten();
     disposition::archive(tx, &session, action_id, now)?;
     fx.schedule = true;

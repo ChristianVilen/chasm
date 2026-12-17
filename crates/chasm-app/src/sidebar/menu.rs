@@ -248,8 +248,8 @@ pub fn archive_blocker(row: &AgentRow, sending: bool) -> Option<&'static str> {
         Some("waiting for you")
     } else if row.status == (SessionStatus::Working {}) {
         Some("turn running")
-    } else if row.queued > 0 || sending {
-        Some("prompt queued")
+    } else if sending {
+        Some("prompt on its way")
     } else {
         None
     }
@@ -384,10 +384,13 @@ pub fn session_menu<Tz: TimeZone>(
         None => items.push(item(
             "Archive",
             // It leaves the list, restorable from the archived sessions;
-            // without a process there is nothing to stop.
-            Some(match super::has_process(row) {
-                true => "stops the agent, hides the session".into(),
-                false => "hides the session".into(),
+            // without a process there is nothing to stop. Queued prompts
+            // wait in its stash, which matters more to say.
+            Some(match (row.queued, super::has_process(row)) {
+                (0, true) => "stops the agent, hides the session".into(),
+                (0, false) => "hides the session".into(),
+                (1, _) => "stashes its queued prompt".into(),
+                (n, _) => format!("stashes its {n} queued prompts"),
             }),
             Pick::Act(id, FocusOp::Archive),
         )),
@@ -1660,14 +1663,17 @@ pub(crate) mod tests {
             background: None,
             ..row(SessionStatus::Idle {})
         };
-        assert_eq!(archive(&queued, ctx()), "-Archive (prompt queued)");
+        assert_eq!(
+            archive(&queued, ctx()),
+            "Archive (stashes its queued prompt)"
+        );
         let sending = MenuCtx {
             sending: true,
             ..ctx()
         };
         assert_eq!(
             archive(&row(SessionStatus::Idle {}), sending),
-            "-Archive (prompt queued)"
+            "-Archive (prompt on its way)"
         );
         // A saved draft doesn't keep it.
         let draft = AgentRow {

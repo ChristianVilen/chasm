@@ -744,15 +744,16 @@ pub enum Action {
     /// rest of its tab as it is, and stops its run and the tasks it
     /// started. It leaves the Focus list, its attention and counts, and
     /// takes no prompts, until it is restored; its transcript, draft and
-    /// seen mark stay. Rejected as `Busy` while a turn runs, a request is
-    /// open or a prompt is queued or on its way, and as `Archived` if it is
+    /// seen mark stay, and each prompt still queued is kept as a stashed
+    /// draft. Rejected as `Busy` while a turn runs, a request is open or a
+    /// prompt is on its way to its agent, and as `Archived` if it is
     /// archived already. A blank tab's session that was never sent anything
     /// and holds no draft goes instead, as closing its pane makes it go:
     /// the result is [`Created::Discarded`].
     ///
-    /// With `force` it is neither refused for a running turn, an open
-    /// request or a queued prompt: the turn and request are abandoned, the
-    /// run is stopped, and each queued prompt is kept as a stashed draft.
+    /// With `force` it is not refused for a running turn, an open request
+    /// or a prompt on its way: the turn and request are abandoned and the
+    /// run is stopped.
     Archive {
         session: SessionId,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

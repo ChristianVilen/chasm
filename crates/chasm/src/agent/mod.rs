@@ -261,7 +261,8 @@ enum Command {
     /// Stop an agent's running turn
     Interrupt { agent: String },
     /// Archive an agent, as the app does: it leaves the list and its run
-    /// stops; restore brings it back
+    /// stops; its queued prompts are kept as stashed drafts; restore brings
+    /// it back
     Archive {
         agent: String,
         /// Interrupt its running turn first

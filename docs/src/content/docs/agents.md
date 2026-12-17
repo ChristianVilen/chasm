@@ -232,7 +232,7 @@ An unnamed session displays its first prompt until a title is available. Precede
 
 A failed turn counts toward **Needs you** until you view the chat in the active window. The red failure icon stays visible. Open questions and approval requests still need an answer.
 
-- **Archive** (`archive-session`, **Ctrl+Cmd+A** on macOS, prefix **Ctrl+A**, or `chasm agent archive <agent> [--force]`): stops the agent run and removes the session from the active list and attention queue without deleting its history. Bring it back with `restore-session` or `chasm agent restore <agent>`.
+- **Archive** (`archive-session`, **Ctrl+Cmd+A** on macOS, prefix **Ctrl+A**, or `chasm agent archive <agent> [--force]`): stops the agent run and removes the session from the active list and attention queue without deleting its history. Prompts still queued for it move to its stashed drafts. Bring it back with `restore-session` or `chasm agent restore <agent>`.
 - **Snooze** (`snooze-session`): hides a session from the attention queue until a chosen deadline, `wake-session`, or a new urgent event (such as a new approval request or failure) that was not open when you snoozed it.
 
 ### Power, notifications, usage meters and session info
