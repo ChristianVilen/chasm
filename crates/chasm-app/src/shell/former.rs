@@ -1,6 +1,7 @@
 //! Recovery for conversations left in a former checkout.
 
 use super::*;
+use crate::chat::ui::{self, Tone};
 use chasm_protocol::FormerCheckout;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,123 +152,253 @@ impl Shell {
         });
     }
 
+    /// The card shown in the composer's place while the selected session's
+    /// checkout folder is gone (or no longer a listed worktree): what
+    /// happened, where, what can be done, and the actions that do it.
     pub(super) fn checkout_notice(&self, cx: &Context<Self>) -> Option<Div> {
         let (_, f) = self.former_checkout()?;
         let path = f.path.clone();
-        let display = crate::paths::tilde(&path);
         let options = self.recovery_options(cx);
-        let mut actions = div().flex().flex_wrap().gap(style::r(8.));
-        let button =
-            |id: &'static str, text: String| crate::toast::action(id, None, text.into(), true);
-        let text = if let Some(choice) = self
+        let confirming = self
             .recovery
             .as_ref()
             .filter(|c| options.contains(c))
-            .cloned()
-        {
-            let (label, text) = match &choice {
-                Confirmation::Recreate(_, branch) => (
-                    "Recreate",
-                    format!(
-                        "Check out {branch} at {display}? Only committed files will be available."
-                    ),
-                ),
-                Confirmation::Restore(..) => (
-                    "Restore",
-                    format!(
-                        "Restore the worktree at {display} as it was when it was removed? \
-                         This conversation goes on there."
-                    ),
-                ),
-                Confirmation::Archive(_, ids) => (
-                    "Archive",
-                    format!(
-                        "Archive {} eligible sessions from {display}? You can undo this.",
-                        ids.len()
-                    ),
-                ),
-            };
+            .cloned();
+        let copy = notice_copy(f, &options, confirming.as_ref());
+        let mut actions = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S8);
+        if let Some(choice) = confirming {
             actions = actions
                 .child(
-                    button("confirm-checkout", label.into()).on_click(cx.listener(
+                    ui::button("cancel-checkout", "Cancel", Tone::Secondary, true).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.recovery = None;
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    ui::button(
+                        "confirm-checkout",
+                        confirm_label(&choice),
+                        Tone::Primary,
+                        true,
+                    )
+                    .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.confirm_recovery(choice.clone(), cx);
                         },
                     )),
-                )
-                .child(
-                    button("cancel-checkout", "Cancel".into()).on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| {
-                            this.recovery = None;
-                            cx.notify();
-                        },
-                    )),
                 );
-            text
         } else {
+            let copied = path.clone();
+            actions = actions.child(
+                ui::button("copy-checkout", "Copy path", Tone::Secondary, true).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                        this.toast("Path copied", None, cx);
+                    }),
+                ),
+            );
+            // The archive offer is secondary; bringing the checkout back
+            // is the way on, so it comes last, in the accent.
+            let mut options = options;
+            options.sort_by_key(|o| {
+                matches!(o, Confirmation::Recreate(..) | Confirmation::Restore(..))
+            });
             for option in options {
-                let (id, label) = match &option {
-                    Confirmation::Recreate(..) => {
-                        ("recreate-checkout", "Recreate worktree…".to_owned())
-                    }
-                    Confirmation::Restore(..) => {
-                        ("restore-checkout", "Restore worktree…".to_owned())
-                    }
-                    Confirmation::Archive(_, ids) if ids.len() == 2 && f.sessions.len() == 2 => {
-                        ("archive-checkout", "Archive both…".to_owned())
-                    }
+                let (id, label, tone) = match &option {
+                    Confirmation::Recreate(..) => (
+                        "recreate-checkout",
+                        "Recreate worktree…".to_owned(),
+                        Tone::Primary,
+                    ),
+                    Confirmation::Restore(..) => (
+                        "restore-checkout",
+                        "Restore worktree…".to_owned(),
+                        Tone::Primary,
+                    ),
+                    Confirmation::Archive(_, ids) if ids.len() == 2 && f.sessions.len() == 2 => (
+                        "archive-checkout",
+                        "Archive both…".to_owned(),
+                        Tone::Secondary,
+                    ),
                     Confirmation::Archive(_, ids) => (
                         "archive-checkout",
                         format!("Archive {} sessions…", ids.len()),
+                        Tone::Secondary,
                     ),
                 };
-                actions = actions.child(button(id, label).on_click(cx.listener(
+                actions = actions.child(ui::button(id, label, tone, true).on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
                         this.recovery = Some(option.clone());
                         cx.notify();
                     },
                 )));
             }
-            actions = actions.child(button("copy-checkout", "Copy path".into()).on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                    this.toast("Path copied", None, cx);
-                }),
-            ));
-            if f.available {
-                format!("Folder available · Outside the worktree list · {display}")
-            } else {
-                let detail = if f.can_recreate {
-                    "Recreate the checkout to send a follow-up."
-                } else if f.snapshot.is_some() {
-                    "Restore the worktree to send a follow-up."
-                } else if f.branch.is_none() {
-                    "The original branch is unknown."
-                } else {
-                    "You can still read this conversation."
-                };
-                format!("Checkout folder unavailable · {display}  {detail}")
-            }
+        }
+        let tint = if f.available {
+            style::muted()
+        } else {
+            style::wait()
         };
+        let full = SharedString::from(path.clone());
+        let text = div()
+            .flex_1()
+            .min_w(style::r(160.))
+            .flex()
+            .flex_col()
+            .gap(style::space::S2)
+            .child(
+                div()
+                    .ty(style::ty::LABEL)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(style::strong())
+                    .child(copy.title),
+            )
+            .child(
+                div()
+                    .id("checkout-path")
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle()
+                    .ty(style::ty::CAPTION.mono())
+                    .text_color(style::muted())
+                    .child(crate::paths::tilde(&path))
+                    .tooltip(move |_, cx| crate::tooltip::text(full.clone(), cx)),
+            )
+            .child(
+                div()
+                    .pt(style::space::S4)
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::text())
+                    .child(copy.detail),
+            );
+        let card = div()
+            .w_full()
+            .max_w(style::column::MAX_WIDTH)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(style::space::S12)
+            .gap_y(style::space::S10)
+            .pl(style::space::S12)
+            .pr(style::space::S14)
+            .py(style::space::S12)
+            .rounded(style::radius::R10)
+            .border_1()
+            .border_color(style::mix(tint, 0.35, style::edge()))
+            .bg(style::mix(tint, 0.04, style::panel()))
+            .child(
+                div()
+                    .flex_none()
+                    .self_start()
+                    .size(style::height::H28)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(style::radius::R7)
+                    .bg(style::alpha(tint, 0.14))
+                    .child(
+                        icon(
+                            if f.available {
+                                Icon::Folder
+                            } else {
+                                Icon::Warn
+                            },
+                            style::icon::I14,
+                        )
+                        .text_color(tint),
+                    ),
+            )
+            .child(text)
+            .child(actions);
+        // The composer's slot: its column, gutter and bottom margin, so
+        // the transcript above keeps its place.
         Some(
             div()
                 .flex_none()
+                .w_full()
                 .flex()
                 .flex_col()
-                .gap(style::r(4.))
-                .px(style::r(16.))
-                .py(style::r(8.))
-                .border_t_1()
-                .border_color(style::alpha(style::muted(), 0.25))
-                .ty(style::ty::CAPTION)
-                .text_color(if f.available {
-                    style::muted()
-                } else {
-                    style::wait()
-                })
-                .child(text)
-                .child(actions),
+                .items_center()
+                .px(style::column::GUTTER)
+                .pb(style::space::S16)
+                .child(card),
         )
+    }
+}
+
+/// What the checkout card says: a title naming what happened, and what
+/// can be done about it, or the question an action asks first.
+#[derive(Debug, PartialEq)]
+struct NoticeCopy {
+    title: &'static str,
+    detail: String,
+}
+
+fn notice_copy(
+    f: &FormerCheckout,
+    options: &[Confirmation],
+    confirming: Option<&Confirmation>,
+) -> NoticeCopy {
+    let title = if f.available {
+        "Folder isn't a worktree anymore"
+    } else if f.removed {
+        "Worktree removed"
+    } else {
+        "Checkout folder missing"
+    };
+    let detail = match confirming {
+        Some(Confirmation::Recreate(_, branch)) => {
+            format!("Check out {branch} here again? Only committed files will be available.")
+        }
+        Some(Confirmation::Restore(..)) => {
+            "Restore the worktree as it was when it was removed? This conversation goes on there."
+                .to_owned()
+        }
+        Some(Confirmation::Archive(_, ids)) => {
+            format!(
+                "Archive {} sessions from this checkout? You can undo this.",
+                ids.len()
+            )
+        }
+        None if f.available => {
+            "The folder is there, but the project no longer lists it as a worktree.".to_owned()
+        }
+        None if options
+            .iter()
+            .any(|o| matches!(o, Confirmation::Recreate(..))) =>
+        {
+            "Recreate it from its branch to send a follow-up.".to_owned()
+        }
+        None if options
+            .iter()
+            .any(|o| matches!(o, Confirmation::Restore(..))) =>
+        {
+            "Restore it to send a follow-up.".to_owned()
+        }
+        None if f.can_recreate || f.snapshot.is_some() => {
+            "It can be brought back once Chasm reconnects.".to_owned()
+        }
+        None if f.branch.is_none() => {
+            "Its branch is unknown, so it can't be recreated. You can still read this conversation."
+                .to_owned()
+        }
+        None => "It can't be brought back. You can still read this conversation.".to_owned(),
+    };
+    NoticeCopy { title, detail }
+}
+
+fn confirm_label(choice: &Confirmation) -> &'static str {
+    match choice {
+        Confirmation::Recreate(..) => "Recreate",
+        Confirmation::Restore(..) => "Restore",
+        Confirmation::Archive(..) => "Archive",
     }
 }
 
@@ -276,6 +407,90 @@ mod tests {
     use super::*;
     use crate::shell::sidebar_view::tests::{index_events, mount, rows};
     use chasm_protocol::SessionStatus;
+
+    fn gone(removed: bool, branch: Option<&str>) -> FormerCheckout {
+        FormerCheckout {
+            path: "/gone".into(),
+            branch: branch.map(Into::into),
+            available: false,
+            removed,
+            can_recreate: false,
+            snapshot: None,
+            sessions: vec![],
+        }
+    }
+
+    fn worktree() -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/gone".into(),
+        }
+    }
+
+    #[test]
+    fn the_checkout_card_names_what_happened_and_the_way_back() {
+        let restore = Confirmation::Restore(worktree(), "refs/chasm/removed/topic-1".into());
+        let recreate = Confirmation::Recreate(worktree(), "topic".into());
+        let removed = FormerCheckout {
+            snapshot: Some("refs/chasm/removed/topic-1".into()),
+            ..gone(true, Some("topic"))
+        };
+        assert_eq!(
+            notice_copy(&removed, std::slice::from_ref(&restore), None),
+            NoticeCopy {
+                title: "Worktree removed",
+                detail: "Restore it to send a follow-up.".into(),
+            }
+        );
+        let missing = FormerCheckout {
+            can_recreate: true,
+            ..gone(false, Some("topic"))
+        };
+        assert_eq!(
+            notice_copy(&missing, std::slice::from_ref(&recreate), None),
+            NoticeCopy {
+                title: "Checkout folder missing",
+                detail: "Recreate it from its branch to send a follow-up.".into(),
+            }
+        );
+        // Offline, the way back isn't offered yet.
+        assert_eq!(
+            notice_copy(&missing, &[], None).detail,
+            "It can be brought back once Chasm reconnects."
+        );
+        assert_eq!(
+            notice_copy(&gone(false, None), &[], None).detail,
+            "Its branch is unknown, so it can't be recreated. \
+             You can still read this conversation."
+        );
+        assert_eq!(
+            notice_copy(&gone(true, Some("topic")), &[], None).detail,
+            "It can't be brought back. You can still read this conversation."
+        );
+        let listed_no_more = FormerCheckout {
+            available: true,
+            ..gone(false, Some("topic"))
+        };
+        assert_eq!(
+            notice_copy(&listed_no_more, &[], None).title,
+            "Folder isn't a worktree anymore"
+        );
+    }
+
+    #[test]
+    fn a_checkout_action_asks_before_it_runs() {
+        let recreate = Confirmation::Recreate(worktree(), "topic".into());
+        let f = FormerCheckout {
+            can_recreate: true,
+            ..gone(false, Some("topic"))
+        };
+        let copy = notice_copy(&f, std::slice::from_ref(&recreate), Some(&recreate));
+        assert_eq!(
+            copy.detail,
+            "Check out topic here again? Only committed files will be available."
+        );
+        assert_eq!(confirm_label(&recreate), "Recreate");
+    }
 
     #[gpui::test]
     fn a_removed_checkout_with_a_snapshot_offers_its_restore(cx: &mut gpui::TestAppContext) {
