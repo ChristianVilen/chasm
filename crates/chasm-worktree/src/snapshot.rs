@@ -307,8 +307,9 @@ pub fn find(tools: &Tools, root: &Path, reference: &str) -> Result<Snapshot, Str
 }
 
 /// A plan restoring `snapshot` as a new worktree: on its branch if that
-/// is free, else `<branch>-restored[-n]`, with the config's files and no
-/// hooks, which could change what is restored.
+/// is free, at its former path if that is free too, else
+/// `<branch>-restored[-n]` at the config's path for it; with the config's
+/// files and no hooks, which could change what is restored.
 pub fn restore_plan(
     tools: &Tools,
     project: &Project,
@@ -356,8 +357,17 @@ pub fn restore_plan(
         if git::branch_exists(tools, root, &branch)? {
             continue;
         }
-        let handle = config.handle(&branch);
-        let path = base.join(&handle);
+        // On its own branch it goes back where it was, if that is free.
+        let (handle, path) = match n {
+            0 if create::check_free(&snapshot.path, &worktrees).is_ok() => {
+                (snapshot.handle.clone(), snapshot.path.clone())
+            }
+            _ => {
+                let handle = config.handle(&branch);
+                let path = base.join(&handle);
+                (handle, path)
+            }
+        };
         if create::check_free(&path, &worktrees).is_err() {
             continue;
         }

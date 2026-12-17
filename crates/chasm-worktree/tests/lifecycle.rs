@@ -782,6 +782,26 @@ fn restores_a_removed_gasm_checkout_without_expiring_its_ref() {
 }
 
 #[test]
+fn a_restore_on_its_own_branch_goes_back_to_its_former_path_when_free() {
+    let sb = Sandbox::new("");
+    let wt = sb.created("topic");
+    let found = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    let removed = sb.remove(&wt, found.token.as_ref().unwrap(), true).unwrap();
+    // A worktree whose directory isn't named for its branch.
+    let mut snap = removed.snapshot.clone();
+    snap.path = wt.with_file_name("renamed-dir");
+    snap.handle = "renamed-dir".into();
+    let plan = snapshot::restore_plan(&sb.tools, &sb.project(), &snap).unwrap();
+    assert_eq!((plan.branch.as_str(), &plan.path), ("topic", &snap.path));
+    assert_eq!(plan.handle, "renamed-dir");
+    // Taken, it goes where the config puts the branch.
+    fs::create_dir(&snap.path).unwrap();
+    fs::write(snap.path.join("x"), "").unwrap();
+    let plan = snapshot::restore_plan(&sb.tools, &sb.project(), &snap).unwrap();
+    assert_eq!((plan.branch.as_str(), &plan.path), ("topic", &wt));
+}
+
+#[test]
 fn a_snapshot_restores_staged_unstaged_untracked_and_unpushed_work() {
     // Copying tracked.sh or gone.txt on restore would put back the main
     // worktree's; .env is ignored, so it is filled in.

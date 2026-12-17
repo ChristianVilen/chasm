@@ -1660,6 +1660,7 @@ pub(super) mod tests {
             removed: true,
             available: false,
             can_recreate: true,
+            snapshot: None,
             sessions: vec![session],
         });
         let mut restored = rows.clone();

@@ -496,6 +496,11 @@ pub struct FormerCheckout {
     pub removed: bool,
     pub available: bool,
     pub can_recreate: bool,
+    /// The snapshot ref of the newest removal of a worktree at this path,
+    /// when the checkout can't be recreated and restoring the snapshot
+    /// puts it back at this path, so its sessions go on there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

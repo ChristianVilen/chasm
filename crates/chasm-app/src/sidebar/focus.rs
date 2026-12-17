@@ -1649,6 +1649,7 @@ mod tests {
             removed: false,
             available: false,
             can_recreate: true,
+            snapshot: None,
             sessions: vec![sid(1)],
         });
         rows.push(Row::Session(SessionSummary {

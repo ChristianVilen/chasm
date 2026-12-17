@@ -184,6 +184,29 @@ fn checkout_stamps(git: &Path, held: &[chasm_protocol::FormerCheckout]) -> Vec<C
         .collect()
 }
 
+/// The newest snapshot of a worktree removed from `former`'s path whose
+/// restore puts it back at that path, by its ref. `snapshots` holds the
+/// project's snapshots once read.
+fn restorable(
+    tools: &Tools,
+    project: &chasm_catalog::Project,
+    snapshots: &mut Option<Vec<chasm_worktree::snapshot::Snapshot>>,
+    former: &chasm_protocol::FormerCheckout,
+) -> Option<String> {
+    let snapshots = snapshots.get_or_insert_with(|| {
+        chasm_worktree::snapshot::list(tools, &project.root).unwrap_or_else(|e| {
+            eprintln!("chasmd: listing removed worktrees: {e}");
+            Vec::new()
+        })
+    });
+    // Newest first.
+    let newest = snapshots
+        .iter()
+        .find(|s| s.path == Path::new(&former.path))?;
+    let plan = chasm_worktree::snapshot::restore_plan(tools, project, newest).ok()?;
+    (plan.path == Path::new(&former.path)).then(|| newest.reference.clone())
+}
+
 fn refresh_former(
     db: &Connection,
     listed: &mut HashMap<PathBuf, Listed>,
@@ -306,6 +329,7 @@ pub(crate) fn spawn(
                     let stamps = checkout_stamps(&catalog.project.git_dir, &held);
                     row.former.clone_from(&held);
                     let mut branches = None;
+                    let mut snapshots = None;
                     for (f, stamp) in row.former.iter_mut().zip(&stamps) {
                         f.available = stamp.available;
                         f.can_recreate = stamp.vacant
@@ -319,6 +343,9 @@ pub(crate) fn spawn(
                                     })
                                     .contains(b)
                             });
+                        if stamp.vacant && !f.can_recreate {
+                            f.snapshot = restorable(&tools, &catalog.project, &mut snapshots, f);
+                        }
                     }
                     let known = Listed {
                         id: row.id.clone(),
@@ -784,6 +811,7 @@ fn held_checkouts(
                 removed: r.get(2)?,
                 available: false,
                 can_recreate: false,
+                snapshot: None,
             });
         }
         if let Some(id) = r

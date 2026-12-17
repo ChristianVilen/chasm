@@ -1174,6 +1174,79 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
     assert_eq!(git(back, &["log", "-1", "--format=%s"]), "unpushed");
 }
 
+#[test]
+fn a_removed_worktree_whose_branch_is_gone_restores_where_its_sessions_go_on() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let worktree = fx.worktree("topic");
+    let mut create = fx.create("topic", true);
+    if let Action::CreateWorktree { prompt, .. } = &mut create {
+        *prompt = None;
+    }
+    let session = created(&app.act(create)).1.unwrap();
+    let wt = fx.path("topic");
+    fs::write(wt.join("notes.md"), "draft\n").unwrap();
+    let shown = inspect(&mut app, worktree.clone());
+    let removed = app.act(Action::RemoveWorktree {
+        worktree: worktree.clone(),
+        token: shown.token.unwrap(),
+        delete_branch: true,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
+    });
+    let ActResult::Done {
+        created: Some(Created::Removed { snapshot, .. }),
+        ..
+    } = removed
+    else {
+        panic!("{removed:?}");
+    };
+    // The removal archived it; brought back, its checkout is a former one.
+    assert!(matches!(
+        app.act(Action::Restore { session }),
+        ActResult::Done { .. }
+    ));
+    let former = |app: &App| {
+        index_rows(app, index).into_iter().find_map(|r| match r {
+            Row::Project(p) if p.id == fx.project => {
+                p.former.into_iter().find(|f| f.path == worktree.path)
+            }
+            _ => None,
+        })
+    };
+    app.wait("a former checkout to restore", |app| {
+        former(app).is_some_and(|f| f.snapshot.is_some())
+    });
+    let f = former(&app).unwrap();
+    assert!(!f.available && !f.can_recreate, "{f:?}");
+    assert_eq!(f.snapshot.as_deref(), Some(snapshot.as_str()));
+
+    // Another worktree on the branch would make the restore go elsewhere.
+    git(&fx.root, &["branch", "topic"]);
+    app.wait("no restore while the branch is taken", |app| {
+        former(app).is_some_and(|f| f.can_recreate && f.snapshot.is_none())
+    });
+    git(&fx.root, &["branch", "-D", "topic"]);
+    app.wait("restorable again", |app| {
+        former(app).is_some_and(|f| f.snapshot.is_some())
+    });
+
+    let (path, _) = created(&app.act(Action::RestoreWorktree {
+        project: fx.project.clone(),
+        snapshot,
+    }));
+    assert_eq!(Path::new(&path), wt);
+    assert_eq!(fs::read_to_string(wt.join("notes.md")).unwrap(), "draft\n");
+    app.wait("the session back in its worktree", |app| {
+        former(app).is_none()
+            && app
+                .summary(index, session)
+                .is_some_and(|s| s.worktree.as_ref() == Some(&worktree))
+    });
+}
+
 fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
     Action::CreateWorktree {
         start: None,

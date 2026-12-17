@@ -833,6 +833,11 @@ impl ChatView {
         self.live_ref(cx).cloned().map(Box::new)
     }
 
+    /// The prompt that goes out next of those waiting in the queue.
+    pub(crate) fn next_queued(&self, cx: &App) -> Option<chasm_model::ActionId> {
+        Some(self.live_ref(cx)?.queued.first()?.action)
+    }
+
     /// The session's `Live` view, borrowed for rendering.
     fn live_ref<'a>(&self, cx: &'a App) -> Option<&'a LiveSnapshot> {
         match self.hub.read(cx).view(&self.live.lease)? {
