@@ -1,0 +1,317 @@
+//! Shared worktree settings and strict, project-only YAML validation.
+use super::{Kind, Node, yaml};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Defaults {
+    pub main_branch: Option<String>,
+    pub base_branch: Option<String>,
+    pub rebase: Option<bool>,
+    pub copy: Vec<String>,
+    pub symlink: Vec<String>,
+    pub post_create: Vec<String>,
+    pub pre_merge: Vec<String>,
+    pub pre_remove: Vec<String>,
+    pub panes: Vec<Pane>,
+    pub directory: Option<String>,
+    pub basename: bool,
+    pub prefix: String,
+    pub hook_shell: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaneKind {
+    Agent,
+    Terminal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Split {
+    Right,
+    Down,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pane {
+    pub kind: PaneKind,
+    pub name: Option<String>,
+    pub command: Option<String>,
+    pub focus: bool,
+    pub zoom: bool,
+    pub split: Option<Split>,
+    pub percent: Option<u8>,
+    pub target: Option<usize>,
+}
+
+#[derive(Debug, Default)]
+pub struct Project {
+    pub defaults: Defaults,
+    pub notify_success: bool,
+    pub keys: BTreeSet<String>,
+}
+
+fn string(n: &Node) -> Result<String, String> {
+    match &n.kind {
+        Kind::Scalar { text, plain }
+            if !n.is_null()
+                && !(*plain
+                    && (matches!(text.as_str(), "true" | "false")
+                        || text.parse::<f64>().is_ok())) =>
+        {
+            Ok(text.clone())
+        }
+        _ => Err("expected a string, quote literal numbers or booleans".into()),
+    }
+}
+fn nonempty(n: &Node) -> Result<String, String> {
+    let text = string(n)?;
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err("expected a nonempty string without NUL".into());
+    }
+    Ok(text)
+}
+fn flag(n: &Node) -> Result<bool, String> {
+    if let Kind::Scalar { text, plain: true } = &n.kind
+        && let Ok(v) = text.parse()
+    {
+        return Ok(v);
+    }
+    Err("expected true or false without quotes".into())
+}
+fn integer(n: &Node) -> Result<usize, String> {
+    if let Kind::Scalar { text, plain: true } = &n.kind
+        && let Ok(v) = text.parse()
+    {
+        return Ok(v);
+    }
+    Err("expected a nonnegative integer".into())
+}
+fn sequence(n: &Node) -> Result<&[Node], String> {
+    if let Kind::Seq(nodes) = &n.kind {
+        Ok(nodes)
+    } else {
+        Err("expected a list, use [] to clear it".into())
+    }
+}
+fn strings(n: &Node) -> Result<Vec<String>, String> {
+    sequence(n)?.iter().map(nonempty).collect()
+}
+fn pane(n: &Node, i: usize) -> Result<Pane, String> {
+    let Kind::Map(fields) = &n.kind else {
+        return Err("expected a pane mapping".into());
+    };
+    let mut names = BTreeSet::new();
+    let mut p = Pane {
+        kind: PaneKind::Terminal,
+        name: None,
+        command: None,
+        focus: false,
+        zoom: false,
+        split: None,
+        percent: None,
+        target: None,
+    };
+    let mut kind = false;
+    for field in fields {
+        let k = field.key.as_str();
+        if !names.insert(k) {
+            return Err(format!("duplicate {k}, keep one value"));
+        }
+        let v = &field.value;
+        if ![
+            "kind", "name", "command", "focus", "zoom", "split", "percent", "target",
+        ]
+        .contains(&k)
+        {
+            return Err(format!(
+                "unknown key {k}, use kind, name, command, focus, zoom, split, percent or target"
+            ));
+        }
+        if v.is_null() {
+            continue;
+        };
+        match k {
+            "kind" => {
+                kind = true;
+                p.kind = match string(v)?.as_str() {
+                    "agent" => PaneKind::Agent,
+                    "terminal" => PaneKind::Terminal,
+                    _ => return Err("kind must be agent or terminal".into()),
+                }
+            }
+            "name" => p.name = Some(nonempty(v)?),
+            "command" => p.command = Some(nonempty(v)?),
+            "focus" => p.focus = flag(v)?,
+            "zoom" => p.zoom = flag(v)?,
+            "split" | "target" | "percent" if i == 0 => {
+                return Err(format!("only subsequent panes can set {k}"));
+            }
+            "split" => {
+                p.split = Some(match string(v)?.as_str() {
+                    "right" => Split::Right,
+                    "down" => Split::Down,
+                    _ => return Err("split must be right or down".into()),
+                })
+            }
+            "percent" => {
+                let value = integer(v)?;
+                if !(1..=99).contains(&value) {
+                    return Err("percent must be 1–99".into());
+                }
+                p.percent = Some(value as u8)
+            }
+            "target" => {
+                let target = integer(v)?;
+                if target >= i {
+                    return Err("target must index an earlier pane from zero".into());
+                }
+                p.target = Some(target)
+            }
+            _ => unreachable!(),
+        }
+    }
+    if !kind {
+        return Err("set kind to agent or terminal".into());
+    }
+    if p.kind == PaneKind::Agent && p.command.is_some() {
+        return Err("only a terminal accepts command".into());
+    }
+    Ok(p)
+}
+
+fn panes(n: &Node) -> Result<Vec<Pane>, String> {
+    let mut out: Vec<Pane> = Vec::new();
+    for (i, node) in sequence(n)?.iter().enumerate() {
+        let p = pane(node, i).map_err(|e| format!("[{i}] line {}: {e}", node.line))?;
+        if out.iter().any(|a| {
+            a.kind == PaneKind::Agent && p.kind == PaneKind::Agent
+                || a.focus && p.focus
+                || a.zoom && p.zoom
+        }) {
+            return Err(format!(
+                "[{i}] use at most one agent, one focus and one zoom"
+            ));
+        }
+        out.push(p);
+    }
+    Ok(out)
+}
+
+pub(crate) fn set(d: &mut Defaults, path: &str, n: &Node) -> Result<(), String> {
+    match path {
+        "worktree.main_branch" => d.main_branch = Some(nonempty(n)?),
+        "worktree.base_branch" => d.base_branch = Some(nonempty(n)?),
+        "worktree.rebase" => d.rebase = Some(flag(n)?),
+        "worktree.files.copy" => d.copy = strings(n)?,
+        "worktree.files.symlink" => d.symlink = strings(n)?,
+        "worktree.hooks.post_create" => d.post_create = strings(n)?,
+        "worktree.hooks.pre_merge" => d.pre_merge = strings(n)?,
+        "worktree.hooks.pre_remove" => d.pre_remove = strings(n)?,
+        "worktree.panes" => d.panes = panes(n)?,
+        "worktree.directory" => d.directory = Some(nonempty(n)?),
+        "worktree.prefix" => d.prefix = string(n)?,
+        "worktree.naming" => {
+            d.basename = match string(n)?.as_str() {
+                "basename" => true,
+                "full" => false,
+                _ => return Err("use full or basename".into()),
+            }
+        }
+        "worktree.hook_shell" => {
+            let shell = strings(n)?;
+            if shell.is_empty() {
+                return Err("provide a shell executable".into());
+            }
+            d.hook_shell = shell
+        }
+        _ => return Err("unknown setting".into()),
+    }
+    Ok(())
+}
+
+pub fn parse_project(text: &str, defaults: &Defaults) -> Result<Project, String> {
+    let (root, more) = yaml::parse(text).map_err(|e| {
+        format!(
+            "{}: project: {} (check YAML syntax)",
+            e.line.unwrap_or(1),
+            e.message
+        )
+    })?;
+    if more {
+        return Err("1: project: use one YAML document".into());
+    }
+    let mut project = Project {
+        defaults: defaults.clone(),
+        ..Project::default()
+    };
+    if let Some(node) = root {
+        project.mapping("", &node)?
+    }
+    Ok(project)
+}
+impl Project {
+    fn mapping(&mut self, parent: &str, node: &Node) -> Result<(), String> {
+        let allowed: &[&str] = match parent {
+            "" => &["ci", "worktree"],
+            "ci" => &["notify_success"],
+            "worktree" => &[
+                "main_branch",
+                "base_branch",
+                "rebase",
+                "files",
+                "hooks",
+                "panes",
+            ],
+            "worktree.files" => &["copy", "symlink"],
+            "worktree.hooks" => &["post_create", "pre_merge", "pre_remove"],
+            _ => unreachable!(),
+        };
+        let Kind::Map(fields) = &node.kind else {
+            return Err(format!(
+                "{}: {}: expected a mapping with {}",
+                node.line,
+                if parent.is_empty() { "project" } else { parent },
+                allowed.join(", ")
+            ));
+        };
+        let mut seen = BTreeSet::new();
+        for f in fields {
+            let key = if parent.is_empty() {
+                f.key.clone()
+            } else {
+                format!("{parent}.{}", f.key)
+            };
+            if !seen.insert(&f.key) {
+                return Err(format!("{}: {key}: duplicate key, keep one value", f.line));
+            }
+            if !allowed.contains(&f.key.as_str()) {
+                return Err(format!(
+                    "{}: {key}: unknown project setting, use {}",
+                    f.line,
+                    allowed.join(", ")
+                ));
+            }
+            if f.value.is_null() {
+                continue;
+            }
+            match key.as_str() {
+                "worktree" | "ci" | "worktree.files" | "worktree.hooks" => {
+                    self.mapping(&key, &f.value)?
+                }
+                _ => {
+                    if key == "ci.notify_success" {
+                        flag(&f.value).map(|v| self.notify_success = v)
+                    } else {
+                        set(&mut self.defaults, &key, &f.value)
+                    }
+                    .map_err(|e| format!("{}: {key}: {e}", f.value.line))?;
+                    self.keys.insert(key);
+                }
+            }
+        }
+        Ok(())
+    }
+}

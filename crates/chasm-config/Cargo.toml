@@ -13,6 +13,7 @@ chasm-core = { path = "../chasm-core" }
 chasm-model = { path = "../chasm-model" }
 humantime = "2"
 saphyr-parser = "0.4"
+serde = {workspace=true,features=["derive"]}
 serde_json.workspace = true
 toml.workspace = true
 

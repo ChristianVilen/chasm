@@ -271,12 +271,18 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
         .to_string_lossy()
         .into_owned();
     let local = branch(&path).ok_or("detached HEAD")?;
-    let (project, name): (ProjectId, String) = shared
+    let selected = chasm_worktree::config::resolve(
+        &cwd,
+        Path::new(&path),
+        &catalog.project.root,
+        &Default::default(),
+    )?;
+    let project = shared
         .db()
         .query_row(
-            "SELECT project_id,name FROM projects WHERE common_git_dir=?",
+            "SELECT project_id FROM projects WHERE common_git_dir=?",
             [catalog.project.git_dir.to_string_lossy()],
-            |r| Ok((ProjectId(r.get(0)?), r.get(1)?)),
+            |r| Ok(ProjectId(r.get(0)?)),
         )
         .map_err(sql)?;
     let tools = tools(shared, &project)?;
@@ -307,7 +313,6 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
     let snapshot = reader
         .snapshot(&base, number)?
         .ok_or("pull request closed")?;
-    let config = shared.settings.config();
     let mut db = shared.db();
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -346,7 +351,7 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
         base,
         number,
         generation: String::new(),
-        success: config.ci_notify_success.contains(&name),
+        success: selected.project.notify_success,
         history: History::default(),
     });
     if !w.current() {

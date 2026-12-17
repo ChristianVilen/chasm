@@ -10,6 +10,7 @@ license.workspace = true
 # that in a snapshot ref; removing it; restoring a snapshot. Synchronous, and
 # every path and environment is passed in.
 [dependencies]
+chasm-config = {path="../chasm-config"}
 chasm-catalog = { path = "../chasm-catalog" }
 chasm-core = { path = "../chasm-core" }
 chasm-run = { path = "../chasm-run" }

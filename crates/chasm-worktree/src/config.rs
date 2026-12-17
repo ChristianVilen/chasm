@@ -675,3 +675,86 @@ mod tests {
         assert_eq!(c.hook_shell, ["sh", "-c"]);
     }
 }
+
+pub const PROJECT_FILE: &str = ".chasm.yaml";
+#[derive(Debug)]
+pub struct Selected {
+    pub file: Option<PathBuf>,
+    pub dir: PathBuf,
+    pub relative: PathBuf,
+    pub project: chasm_config::worktree::Project,
+}
+
+/// Resolve exactly one file. An invalid or inaccessible file shadows all fallbacks.
+pub fn resolve(
+    start: &Path,
+    checkout: &Path,
+    main: &Path,
+    defaults: &chasm_config::worktree::Defaults,
+) -> Result<Selected, String> {
+    let start =
+        chasm_core::os::canonicalize(start).map_err(|e| format!("{}: {e}", start.display()))?;
+    let checkout = chasm_core::os::canonicalize(checkout).map_err(|e| e.to_string())?;
+    if !start.starts_with(&checkout) {
+        return Err("starting directory is outside checkout".into());
+    }
+    for dir in start.ancestors().take_while(|d| d.starts_with(&checkout)) {
+        if let Some(selected) = read_native(dir, &checkout, defaults)? {
+            return Ok(selected);
+        }
+    }
+    fallback(main, defaults)
+}
+fn fallback(root: &Path, defaults: &chasm_config::worktree::Defaults) -> Result<Selected, String> {
+    if let Some(selected) = read_native(root, root, defaults)? {
+        return Ok(selected);
+    }
+    Ok(Selected {
+        file: None,
+        dir: root.into(),
+        relative: PathBuf::new(),
+        project: chasm_config::worktree::parse_project("", defaults)?,
+    })
+}
+fn read_native(
+    dir: &Path,
+    root: &Path,
+    defaults: &chasm_config::worktree::Defaults,
+) -> Result<Option<Selected>, String> {
+    let file = dir.join(PROJECT_FILE);
+    match file.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+        Ok(m) if !m.is_file() => {
+            return Err(format!("{}: use a regular project file", file.display()));
+        }
+        _ => (),
+    }
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let project = chasm_config::worktree::parse_project(&text, defaults)
+        .map_err(|e| format!("{}:{e}", file.display()))?;
+    Ok(Some(Selected {
+        file: Some(file),
+        dir: dir.into(),
+        relative: dir.strip_prefix(root).map_err(|e| e.to_string())?.into(),
+        project,
+    }))
+}
+
+#[test]
+fn native_file_is_selected_once_with_main_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = tmp.path().join("main");
+    let checkout = tmp.path().join("linked");
+    let nested = checkout.join("pkg");
+    std::fs::create_dir_all(&main).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    let lookup = || resolve(&nested, &checkout, &main, &Default::default());
+    assert!(!lookup().unwrap().project.notify_success);
+    std::fs::write(main.join(PROJECT_FILE), "ci: {notify_success: true}").unwrap();
+    assert!(lookup().unwrap().project.notify_success);
+    std::fs::write(checkout.join(PROJECT_FILE), "# defaults").unwrap();
+    assert!(!lookup().unwrap().project.notify_success);
+    std::fs::write(nested.join(PROJECT_FILE), "ci: {notify_success: yes}").unwrap();
+    assert!(lookup().is_err());
+}

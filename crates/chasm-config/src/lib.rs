@@ -69,6 +69,7 @@ pub use crate::popups::{
     DEFAULT_PRESET, Dim, Dims, Dir, POPUP_SHELL_PRESET, PRESETS, Paste, Popup, SizeSpec,
 };
 pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile, profile_ids};
+pub mod worktree;
 use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
     Diagnostic, GhosttyTerminal, Lock, NotificationSound, NotificationSounds, OutsideProcesses,
@@ -98,7 +99,6 @@ pub struct Config {
     pub retention: Retention,
     pub terminal: Terminal,
     pub worktree: Worktree,
-    pub ci_notify_success: Vec<String>,
     pub ui: Ui,
     pub sidebar: Sidebar,
     pub notification_sounds: NotificationSounds,
@@ -574,7 +574,6 @@ impl Default for Config {
                 popup_size: SizeSpec::Preset(POPUP_SHELL_PRESET.to_owned()),
                 popup_scope: PopupScope::default(),
             },
-            ci_notify_success: Vec::new(),
             worktree: Worktree {
                 hook_timeout: Duration::from_secs(10 * 60),
                 cleanup_idle_after: Duration::from_secs(14 * 86_400),
@@ -1068,15 +1067,6 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(format!("[{}]", c.worktree.cleanup_disposable.join(", "))),
-        default: "",
-    },
-    Key {
-        path: "ci.notify_success",
-        set: |c, n, _| {
-            c.ci_notify_success = names(n)?;
-            Ok(())
-        },
-        get: |c| Some(format!("[{}]", c.ci_notify_success.join(", "))),
         default: "",
     },
     Key {

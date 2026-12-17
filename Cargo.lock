@@ -1099,6 +1099,7 @@ dependencies = [
  "humantime",
  "libc",
  "saphyr-parser",
+ "serde",
  "serde_json",
  "tempfile",
  "toml 0.8.23",
@@ -1417,6 +1418,7 @@ name = "chasm-worktree"
 version = "0.1.2"
 dependencies = [
  "chasm-catalog",
+ "chasm-config",
  "chasm-core",
  "chasm-run",
  "glob",

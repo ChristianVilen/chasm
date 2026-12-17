@@ -7410,7 +7410,7 @@ esac
             ),
             ("CHASM_TEST_PR_UNIT_MS", "10"),
         ],
-        "ci:\n  notify_success: [widget]\n",
+        "",
     );
     let cwd = live.env.home.path().canonicalize().unwrap().join("widget");
     fs::create_dir(&cwd).unwrap();
@@ -7443,8 +7443,10 @@ esac
         live.ctl(Ctl::ProjectAdd { path: cwd.clone() }),
         Response::ProjectAdded { .. }
     ));
+    let nested = cwd.join("nested");
+    fs::create_dir(&nested).unwrap();
     let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {
-        cwd: cwd.clone(),
+        cwd: nested.clone(),
         harness: chasm_model::Harness::Claude,
         ask_approvals: false,
     }) else {
@@ -7466,6 +7468,38 @@ esac
             takeover: None,
         },
     };
+    let project_file = nested.join(".chasm.yaml");
+    let root_file = cwd.join(".chasm.yaml");
+    let stop = FetchReq::Ci {
+        session,
+        command: CiCommand::Stop { generation: None },
+    };
+    assert!(
+        matches!(app.fetch(watch.clone()),Ok(FetchBody::Ci{text}) if text.contains("success false"))
+    );
+    app.fetch(stop.clone()).unwrap();
+    fs::write(&root_file, "ci: {notify_success: true}").unwrap();
+    fs::write(&project_file, "ci: {notify_success: [widget]}").unwrap();
+    assert!(
+        matches!(app.fetch(watch.clone()),Err(chasm_protocol::FetchError::Internal{message}) if message.contains("nested/.chasm.yaml:1: ci.notify_success"))
+    );
+    fs::write(&project_file, "ci: {notify_success: false}").unwrap();
+    let mut opt_in = watch.clone();
+    if let FetchReq::Ci {
+        command: CiCommand::Watch { success, .. },
+        ..
+    } = &mut opt_in
+    {
+        *success = Some(true)
+    }
+    assert!(matches!(app.fetch(opt_in),Ok(FetchBody::Ci{text}) if text.contains("success true")));
+    app.fetch(stop.clone()).unwrap();
+    assert!(
+        matches!(app.fetch(watch.clone()),Ok(FetchBody::Ci{text}) if text.contains("success false"))
+    );
+    app.fetch(stop).unwrap();
+    fs::remove_file(&project_file).unwrap();
+    fs::remove_file(stub.path().join("reads")).unwrap();
     let result = app.fetch(watch.clone());
     assert!(
         matches!(&result,Ok(FetchBody::Ci{text}) if text.contains("1 running") && text.contains("success true")),
@@ -7492,6 +7526,9 @@ esac
                 .success()
         )
     };
+    fs::write(&root_file, "ci: {notify_success: false}").unwrap();
+    assert!(status(&mut app).contains("success true"));
+    fs::write(&root_file, "ci: {notify_success: true}").unwrap();
     std::thread::sleep(Duration::from_millis(180));
     assert_eq!(
         fs::read_to_string(stub.path().join("reads"))

@@ -176,8 +176,8 @@ Omit `--head` to watch the current remote head. Handle the signup result
 immediately, including any failures. It is the baseline. Yield if waiting.
 A head mismatch that persists ends the watch and requires fresh signup.
 Failures wake the idle agent. Request `--success` to report overall green,
-including optional checks. Projects in `ci.notify_success` default to this
-unless you pass `--no-success`. After requesting a rerun, sign up again
+including optional checks. The selected `.chasm.yaml` can set
+`ci.notify_success: true` at signup. Override it with `--no-success`. After requesting a rerun, sign up again
 with `--after-run <previous-id>`. Polling can miss transitions between reads.
 Only one session watches a PR. Use `--takeover <owner-session-id>` for an
 explicit transfer. A watch survives pushes and wakes, pauses away from the

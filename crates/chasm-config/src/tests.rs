@@ -2573,3 +2573,37 @@ fn ghostty_problems_are_warnings_on_terminal_theme() {
     let found = parsed.config.unwrap().terminal.ghostty.unwrap();
     assert_eq!(found.dark.background, [0x28, 0x2c, 0x34]);
 }
+
+#[test]
+fn ci_is_project_only() {
+    for text in [
+        "ci: {notify_success: true}",
+        "channels: {dev-x: {ci: {notify_success: true}}}",
+    ] {
+        let parsed = parse(text);
+        assert!(
+            rendered(&parsed)
+                .iter()
+                .any(|d| d.contains("ci") && d.contains("unknown")),
+            "{:?}",
+            rendered(&parsed)
+        );
+        assert!(
+            !show(parsed.config.as_ref().unwrap(), &parsed)
+                .iter()
+                .any(|r| r.key.starts_with("ci."))
+        );
+    }
+    for bad in [
+        "ci: {notify_success: 'true'}",
+        "ci: {notify_success: true, notify_success: false}",
+        "worktree: {directory: foo}",
+        "channels: {}",
+        "worktree: {hooks: {pre_merge: foo}}",
+    ] {
+        assert!(
+            worktree::parse_project(bad, &Default::default()).is_err(),
+            "{bad}"
+        );
+    }
+}

@@ -191,11 +191,11 @@ agents:
 
 ## CI
 
-`ci.notify_success` lists projects where an agent starting a [CI watch](/agents/#watch-pr-checks) gets a wake when the overall check rollup passes. The default is an empty list. Every watch reports failures. The agent can override the project setting at signup with `--success` or `--no-success`.
+Only `.chasm.yaml` accepts `ci.notify_success`. It defaults to `false`. A [CI watch](/agents/#watch-pr-checks) always reports failures. Set this boolean to wake the agent on overall green too. `--success` and `--no-success` override it at signup. Editing the file never starts or changes an active watch.
 
 ```yaml
 ci:
-  notify_success: [widget]
+  notify_success: true
 ```
 
 ## Worktree
