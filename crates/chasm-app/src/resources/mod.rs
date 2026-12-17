@@ -1158,8 +1158,8 @@ mod tests {
             });
             j
         };
-        let a = "http://p5173.a.demo-0123456789abcdef0123.chasm.localhost:40000";
-        let b = "http://p5173.b.demo-0123456789abcdef0124.chasm.localhost:40000";
+        let a = "http://a.demo.localhost:40000";
+        let b = "http://b.demo.localhost:40000";
         let s = snapshot(
             vec![
                 server(1, "/a", None),
@@ -1208,7 +1208,7 @@ mod tests {
         p.listener.web = Some(true);
         p.listener.named_url = Some(a.replace(".localhost", ".localhost.example"));
         assert_eq!(p.external_url(), "http://localhost:5173");
-        p.listener.named_url = Some(a.replace("5173", "8000"));
+        p.listener.named_url = Some(a.replace("a.demo", "a..demo"));
         assert_eq!(p.external_url(), "http://localhost:5173");
     }
 

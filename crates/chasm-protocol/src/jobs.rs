@@ -139,7 +139,7 @@ impl Port {
     /// This does not guarantee loopback resolution in an embedded browser.
     pub fn named_origin(&self) -> Option<&str> {
         let origin = self.named_url.as_deref()?;
-        (self.web == Some(true) && crate::BrowserUrl::named_origin_port(origin) == Some(self.port))
+        (self.web == Some(true) && self.port != 0 && crate::BrowserUrl::is_named_origin(origin))
             .then_some(origin)
     }
 }

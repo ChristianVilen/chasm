@@ -86,13 +86,13 @@ impl TryFrom<String> for BrowserUrl {
 }
 
 impl BrowserUrl {
-    /// The backend port encoded in a canonical Chasm HTTP origin (no path).
+    /// Check a named worktree HTTP origin (no path). The backend port lives in the job.
     /// Validate the literal authority before any URL normalization. This
     /// checks syntax only. Embedded navigation must guarantee loopback at
     /// connection time, including on redirects, or use the raw local URL.
-    pub fn named_origin_port(origin: &str) -> Option<u16> {
+    pub fn is_named_origin(origin: &str) -> bool {
         fn slug(s: &str) -> bool {
-            s.len() <= 40
+            s.len() <= 63
                 && s.split('-').all(|part| {
                     !part.is_empty()
                         && part
@@ -101,28 +101,20 @@ impl BrowserUrl {
                 })
         }
 
-        fn port(s: &str) -> Option<u16> {
-            if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            s.parse().ok()
-        }
-
-        let (host, proxy) = origin.strip_prefix("http://p")?.rsplit_once(':')?;
-        let (backend, rest) = host.strip_suffix(".chasm.localhost")?.split_once('.')?;
-        let (worktree, rest) = rest.split_once('.')?;
-        let (project, id) = rest.rsplit_once('-')?;
-        if port(proxy)? < 1024
-            || !slug(worktree)
-            || !slug(project)
-            || id.len() != 20
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return None;
-        }
-        port(backend)
+        let Some((host, proxy)) = origin
+            .strip_prefix("http://")
+            .and_then(|s| s.rsplit_once(':'))
+        else {
+            return false;
+        };
+        let Some(name) = host.strip_suffix(".localhost") else {
+            return false;
+        };
+        !proxy.starts_with('0')
+            && proxy.bytes().all(|b| b.is_ascii_digit())
+            && proxy.parse::<u16>().is_ok_and(|port| port >= 1024)
+            && matches!(name.split('.').count(), 2 | 3)
+            && name.split('.').all(slug)
     }
 
     pub fn as_str(&self) -> &str {

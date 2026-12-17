@@ -5,17 +5,20 @@ use std::{
     collections::HashMap,
     io,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
-    sync::{Arc, RwLock},
+    path::Path,
+    sync::{Arc, Mutex, RwLock},
     thread,
     time::Duration,
 };
 use tokio::{runtime, sync::oneshot};
 
+mod names;
 mod proxy;
 
 #[derive(Clone)]
 pub struct Route {
     name: String,
+    service: Option<String>,
     checkout_id: String,
     target: SocketAddr,
     validate: Arc<dyn Fn(&TcpStream) -> bool + Send + Sync>,
@@ -32,13 +35,20 @@ impl Route {
         target: SocketAddr,
         validate: impl Fn(&TcpStream) -> bool + Send + Sync + 'static,
     ) -> Self {
-        let name = format!("p{}.{}.{}", target.port(), label(worktree), label(project));
+        let name = format!("{}.{}", label(worktree), label(project));
         Self {
             name,
+            service: None,
             checkout_id: checkout_id.into(),
             target,
             validate: Arc::new(validate),
         }
+    }
+
+    /// A working directory label for distinguishing several web services.
+    pub fn with_service(mut self, service: &str) -> Self {
+        self.service = Some(label(service));
+        self
     }
 }
 
@@ -70,7 +80,7 @@ type Routes = Arc<RwLock<HashMap<String, Route>>>;
 
 /// Owns the listener and all active connections. Dropping it stops both.
 pub struct Router {
-    channel: Sha256,
+    names: Box<Mutex<names::Names>>,
     port: u16,
     routes: Routes,
     stop: Option<oneshot::Sender<()>>,
@@ -78,11 +88,13 @@ pub struct Router {
 }
 
 impl Router {
-    pub fn start(channel: &str) -> io::Result<Self> {
+    /// Channels sharing a browser must share the same registry file.
+    pub fn start(channel: &str, registry: &Path) -> io::Result<Self> {
+        let names = Box::new(Mutex::new(names::Names::open(channel, registry)?));
         let channel = Sha256::new()
             .chain_update((channel.len() as u64).to_be_bytes())
             .chain_update(channel);
-        let hash = channel.clone().finalize();
+        let hash = channel.finalize();
         let base = 20000 + u16::from_be_bytes([hash[0], hash[1]]) % 20000;
         let listeners = (base..base + 64)
             .find_map(|port| {
@@ -119,7 +131,7 @@ impl Router {
                 runtime.shutdown_timeout(Duration::from_secs(1));
             })?;
         Ok(Self {
-            channel,
+            names,
             port,
             routes,
             stop: Some(stop),
@@ -131,30 +143,29 @@ impl Router {
         self.port
     }
 
-    fn authority(&self, route: &Route) -> String {
-        let digest = self
-            .channel
-            .clone()
-            .chain_update([u8::from(route.target.is_ipv6())])
-            .chain_update(&route.checkout_id)
-            .finalize();
-        let hex = format!("{digest:x}");
-        format!(
-            "{}-{}.chasm.localhost:{}",
-            route.name,
-            &hex[..20],
-            self.port
-        )
-    }
-
-    pub fn url(&self, route: &Route) -> String {
-        format!("http://{}", self.authority(route))
-    }
-
-    /// Publish an entire snapshot. Clone unchanged routes to preserve
-    /// in-flight ownership checks. An invalid snapshot clears all routes.
-    pub fn replace(&self, routes: Vec<Route>) -> io::Result<()> {
+    /// Publish an entire snapshot and return the advertised URLs in input
+    /// order. An invalid snapshot clears all routes.
+    pub fn replace(&self, routes: Vec<Route>) -> io::Result<Vec<String>> {
         let mut next = HashMap::new();
+        let result = self.prepare(&routes, &mut next);
+        if result.is_err() {
+            next.clear();
+        }
+        *self.routes.write().unwrap() = next;
+        result
+    }
+
+    fn prepare(
+        &self,
+        routes: &[Route],
+        next: &mut HashMap<String, Route>,
+    ) -> io::Result<Vec<String>> {
+        let mut counts = HashMap::new();
+        for route in routes {
+            *counts.entry(&route.checkout_id).or_insert(0) += 1;
+        }
+        let mut names = self.names.lock().unwrap();
+        let mut urls = Vec::with_capacity(routes.len());
         for route in routes {
             let port = route.target.port();
             if route.checkout_id.is_empty()
@@ -162,14 +173,24 @@ impl Router {
                 || port == self.port
                 || (route.target != SocketAddr::from((Ipv4Addr::LOCALHOST, port))
                     && route.target != SocketAddr::from((Ipv6Addr::LOCALHOST, port)))
-                || next.insert(self.authority(&route), route).is_some()
             {
-                self.routes.write().unwrap().clear();
                 return Err(io::ErrorKind::InvalidInput.into());
             }
+            let host = names.host(route)?;
+            // Keep the first URL live when a second service appears.
+            for name in std::iter::once(&host.name).chain(&host.alias) {
+                let authority = format!("{name}.localhost:{}", self.port);
+                if next.insert(authority, route.clone()).is_some() {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+            }
+            let advertised = host
+                .alias
+                .filter(|_| counts[&route.checkout_id] > 1)
+                .unwrap_or(host.name);
+            urls.push(format!("http://{advertised}.localhost:{}", self.port));
         }
-        *self.routes.write().unwrap() = next;
-        Ok(())
+        Ok(urls)
     }
 }
 

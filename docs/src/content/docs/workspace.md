@@ -346,13 +346,14 @@ The popover shows host CPU/memory totals and groups running processes by worktre
 
 ### Named worktree URLs
 
-Start your dev server as usual, then choose **Open port…** or right-click its sidebar port badge and choose **Copy URL**. For a verified web server you might get `http://p5173.passkey-login.lumen-0123456789abcdef0123.chasm.localhost:23456`.
+Start your dev server as usual, then choose **Open port…** or right-click its sidebar port badge and choose **Copy URL**. For a verified web server in the `passkey-login` worktree of project `lumen`, you might get `http://passkey-login.lumen.localhost:23456`.
 
-- `5173` is the port your server chose. Chasm doesn't allocate backend ports. Two servers still need separate listening sockets.
-- `passkey-login` and `lumen` come from the worktree directory and project. Chasm shortens and lowercases the labels, with a hash of the channel, project ID, checkout path and address family to distinguish similar names.
-- `23456` is the daemon's shared HTTP proxy port on IPv4 and IPv6 loopback. Chasm tries the same ports on restart, but a conflict can change the port.
+- Chasm uses the worktree directory and project name, lowercased and shortened. If another checkout or channel already claimed the name, Chasm adds a number, for example `passkey-login-2.lumen.localhost`.
+- With several web servers, Chasm uses their working directories to distinguish them, for example `web.passkey-login.lumen.localhost` and `api.passkey-login.lumen.localhost`. The first server keeps its shorter address too. When a directory name is unavailable or taken, an additional service gets a label such as `p5174`.
+- `23456` is the daemon's shared HTTP proxy port on IPv4 and IPv6 loopback. Chasm tries the same ports on restart, but a conflict can change the port. Your servers still need separate listening sockets. Chasm doesn't assign their ports.
+- Chasm remembers which listener claimed each name across restarts. A different backend port or address family can get a different name even after the first server stops.
 
-Different worktrees and services get separate browser origins. Use host-only cookies. A cookie scoped to a parent domain can cross hosts. The URL can return when another server starts at the same checkout and port, including after a branch change. Browser storage can survive that change.
+Different hostnames have separate browser origins, including the short and service-specific addresses of the same server. Use host-only cookies. A cookie scoped to a parent domain can cross hosts. The URL can return when another server starts at the same checkout and port, including after a branch change. Browser storage can survive that change.
 
 Chasm checks the accepting process before sending each new request upstream. When a route disappears, new requests and pending checks fail. An established stream or WebSocket can continue until it closes or the daemon stops. Discovery takes time, and requests can fail under load if the ownership check times out. On Linux this check needs access to process information in `/proc`.
 

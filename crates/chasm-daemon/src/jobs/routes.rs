@@ -104,7 +104,7 @@ fn route(key: ListenerKey, tree: &WorktreeRef, project: &str, global: Sender<Glo
         .and_then(|n| n.to_str())
         .unwrap_or("local");
     let expected = tree.clone();
-    Route::new(
+    let route = Route::new(
         &format!("{}\0{}", tree.project.0, tree.path),
         label,
         project,
@@ -120,7 +120,17 @@ fn route(key: ListenerKey, tree: &WorktreeRef, project: &str, global: Sender<Glo
                     .is_ok_and(|owners| owners.active(&expected, key.pid))
                 && sample::start_us(key.pid) == Some(key.start)
         },
-    )
+    );
+    let cwd = sample::cwd(key.pid);
+    let service = cwd
+        .as_deref()
+        .and_then(|path| path.strip_prefix(&tree.path).ok())
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str());
+    match service {
+        Some(name) => route.with_service(name),
+        None => route,
+    }
 }
 
 impl Worker {
@@ -178,7 +188,8 @@ impl Worker {
 
     pub(super) fn reconcile(&mut self, jobs: &mut [Job]) {
         let mut next = HashMap::new();
-        let mut names = Vec::new();
+        let mut ports = Vec::new();
+        let mut routes = Vec::new();
         let ambiguous = self.ambiguous_targets();
         let Some(shared) = self.shared.upgrade() else {
             return;
@@ -207,8 +218,17 @@ impl Worker {
                     if !self.owners.active(tree, key.pid) {
                         continue;
                     }
-                    let Some(router) = service.get(|| Router::start(shared.paths.channel.as_str()))
-                    else {
+                    let Some(router) = service.get(|| {
+                        let root = shared
+                            .paths
+                            .state_dir()
+                            .parent()
+                            .ok_or(std::io::ErrorKind::InvalidInput)?;
+                        Router::start(
+                            shared.paths.channel.as_str(),
+                            &root.join("url-claims.sqlite"),
+                        )
+                    }) else {
                         continue;
                     };
                     if key.port == router.port() {
@@ -219,15 +239,16 @@ impl Worker {
                         .routes
                         .remove(&id)
                         .unwrap_or_else(|| route(key, tree, project, self.global.clone()));
-                    names.push((port, router.url(&route)));
+                    ports.push(port);
+                    routes.push(route.clone());
                     next.insert(id, route);
                 }
             }
         }
         if let Service::Running(router) = &*service
-            && router.replace(next.values().cloned().collect()).is_ok()
+            && let Ok(urls) = router.replace(routes)
         {
-            for (port, url) in names {
+            for (port, url) in ports.into_iter().zip(urls) {
                 port.named_url = Some(url);
             }
             self.routes = next;

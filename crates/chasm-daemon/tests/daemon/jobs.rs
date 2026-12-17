@@ -569,7 +569,14 @@ while True:
         std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
     });
 
-    let backend = chasm_protocol::BrowserUrl::named_origin_port(&old).unwrap();
+    let backend = sampled(&live)
+        .unwrap()
+        .jobs
+        .into_iter()
+        .find(|job| job.pid == first.0.id() as i32)
+        .unwrap()
+        .ports[0]
+        .port;
     let held = old.clone();
     let pending = std::thread::spawn(move || request_path(&held, "/hold"));
     wait_until("established response", || dirs[0].join("started").exists());

@@ -1191,7 +1191,7 @@ pub(crate) mod tests {
         assert!(labels.contains(&"Open localhost:8000".to_owned()));
         assert!(picks.contains(&Pick::Copy("http://localhost:8000".into())));
 
-        let origin = "http://p5173.feature-x.demo-0123456789abcdef0123.chasm.localhost:40000";
+        let origin = "http://feature-x.demo.localhost:40000";
         job.ports.truncate(1);
         job.ports[0].named_url = Some(origin.into());
         let actions = port_items(

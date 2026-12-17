@@ -1056,7 +1056,7 @@ impl PortItem {
             return words_match(&text, query);
         };
         // Match a pasted origin or a prefix at a label boundary. A bare
-        // number should find the listener, not a proxy port or hash.
+        // number should find the listener, not a proxy port.
         query.split_whitespace().all(|term| {
             let term = term.trim_end_matches('/').to_lowercase();
             let name = term.strip_prefix("http://").unwrap_or(&term);
@@ -2161,14 +2161,14 @@ mod tests {
             port(5173, "npm run dev", "fix login"),
             port(8000, "python3 -m http.server", "outside Chasm"),
         ];
-        let origin = "http://p5173.feature-x.demo-0123456789abcdef0123.chasm.localhost:40000";
+        let origin = "http://feature-x.demo.localhost:40000";
         ports[0].target.listener.named_url = Some(origin.into());
         assert!(port_lines(&ports, "40000").is_empty());
         assert!(port_lines(&ports, "012345").is_empty());
         for query in [
             origin,
             "feature-x.demo",
-            "chasm.localhost",
+            "demo.localhost",
             "feature-x",
             "demo",
             "feature 5173",

@@ -69,7 +69,7 @@ def serve():
         print(server.server_port, flush=True)
         command = sys.stdin.readline().strip()
         if command == "leave":
-            os.chdir(Path.cwd().parent)
+            os.chdir(Path.cwd().parents[1])
             print("outside", flush=True)
             sys.stdin.readline()
             return
@@ -109,16 +109,16 @@ def start(stack, cwd, name, port=0):
     return proc, int(reply(proc))
 
 
-def discover(proc, port, tree):
+def discover(proc, port, tree, service=""):
     deadline = time.monotonic() + 50
     while time.monotonic() < deadline:
         rows = json.loads(demo("port-menus"))
         for pid, started, action, url in rows:
-            if pid != proc.pid or action != "copy" or not url.startswith(f"http://p{port}."):
+            if pid != proc.pid or action != "copy" or not url.startswith("http://"):
                 continue
-            assert f".{tree}.lumen-" in url and urlsplit(url).hostname.endswith(
-                ".chasm.localhost"
-            ), url
+            host = urlsplit(url).hostname
+            if host != f"{service}{tree}.lumen.localhost":
+                continue
             for dest in (url, f"http://localhost:{port}"):
                 for verb in ("open", "copy"):
                     assert [pid, started, verb, dest] in rows, rows
@@ -175,21 +175,25 @@ def websocket(stack, url):
 def exercise(stack):
     fixture = dict(line.split("=", 1) for line in (state / "demo.env").read_text().splitlines())
     a, b = (Path(fixture["worktree_" + key]) for key in ("passkey", "invoice"))
-    first, port = start(stack, a, "Login")
+    for service in ("web", "api"):
+        (a / service).mkdir(exist_ok=True)
+    first, port = start(stack, a / "web", "Login")
     second, other = start(stack, b, "Billing")
-    third, extra = start(stack, a, "Docs")
-    login, picker = discover(first, port, a.name)
+    short, _ = discover(first, port, a.name)
     billing, _ = discover(second, other, b.name)
-    docs, _ = discover(third, extra, a.name)
+    third, extra = start(stack, a / "api", "Docs")
+    docs, _ = discover(third, extra, a.name, "api.")
+    login, picker = discover(first, port, a.name, "web.")
+    request(short, "Login")
     assert len({urlsplit(u).hostname for u in (login, billing, docs)}) == 3
     request(login, "Login")
     request(billing, "Billing")
     request(docs, "Docs")
-    assert request(login.replace(a.name, b.name)) == 404
-    assert request(billing.replace(f"p{other}.", f"p{port}.")) == 404
+    assert request(login.replace(a.name, "unknown")) == 404
+    assert request(docs.replace(a.name, b.name)) == 404
 
     shortcut = "shift-cmd-p" if sys.platform == "darwin" else "ctrl-shift-p"
-    demo("keys", shortcut, *"open", "space", *"port", "enter", *f"p{port}", "enter")
+    demo("keys", shortcut, *"open", "space", *"port", "enter", *str(port), "enter")
     assert demo("opened") == login
     session = fixture["session_stream"]
     demo("click-id", f"worktree-agent-{session}")
@@ -197,7 +201,11 @@ def exercise(stack):
     demo("click-id", picker)
     demo("wait-id", "browser-ready")
     result = demo(
-        "page", session, "--", "eval", "[location.origin,document.querySelector('h1').textContent]"
+        "page",
+        session,
+        "--",
+        "eval",
+        "[location.origin,document.querySelector('h1').textContent]",
     )
     assert json.loads(result) == [f"http://localhost:{port}", "Login"], result
     print("Verified named open, menu destinations and localhost preview", flush=True)
@@ -210,8 +218,9 @@ def exercise(stack):
     request(login)
     replacement, reused = start(stack, b, "Replacement", port)
     print("Old URL immediately after reassignment returned", request(login))
-    moved, _ = discover(replacement, reused, b.name)
+    moved, _ = discover(replacement, reused, b.name, f"p{reused}.")
     assert request(login) == 404
+    assert request(short) == 404
     request(moved, "Replacement")
     echo(b"after")
     request(docs, "Docs")

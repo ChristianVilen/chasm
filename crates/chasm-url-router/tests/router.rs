@@ -46,35 +46,33 @@ fn route(listener: &TcpListener) -> Route {
 }
 
 fn publish(router: &Router, route: Route) -> String {
-    let host = router
-        .url(&route)
-        .strip_prefix("http://")
-        .unwrap()
-        .to_owned();
-    router.replace(vec![route]).unwrap();
-    host
+    router.replace(vec![route]).unwrap()[0][7..].to_owned()
 }
 
 #[test]
 fn origins_are_bounded_stable_and_isolated() {
     let server = backend();
     let route = route(&server);
-    let router = Router::start("a").unwrap();
-    let url = router.url(&route);
-    assert!(url.starts_with(&format!(
-        "http://p{}.feature-ui.my-project-",
-        server.local_addr().unwrap().port()
-    )));
-    assert!(url.ends_with(&format!(".chasm.localhost:{}", router.port())));
-    let other = Router::start("b").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("claims.sqlite");
+    let router = Router::start("a", &db).unwrap();
+    let url = router.replace(vec![route.clone()]).unwrap().remove(0);
+    assert_eq!(
+        url,
+        format!("http://feature-ui.my-project.localhost:{}", router.port())
+    );
+    let other = Router::start("b", &db).unwrap();
     assert_ne!(router.port(), other.port());
-    assert_ne!(url.split('.').nth(2), other.url(&route).split('.').nth(2));
+    assert!(
+        other.replace(vec![route.clone()]).unwrap()[0]
+            .starts_with("http://feature-ui-2.my-project.localhost:")
+    );
     let target = server.local_addr().unwrap();
     let collision = Route::new("other", "feature-ui", "my-project", target, |_| true);
-    assert_ne!(url, router.url(&collision));
+    assert_ne!(url, router.replace(vec![collision]).unwrap()[0]);
     let long = Route::new("id", "🌿", &"X-".repeat(200), target, |_| true);
-    let long = router.url(&long);
-    assert!(long.contains(".local."));
+    let long = router.replace(vec![long]).unwrap().remove(0);
+    assert!(long.starts_with("http://local."));
     assert!(
         long.split('.')
             .all(|label| label.len() <= 63 && !label.ends_with('-'))
@@ -95,13 +93,59 @@ fn origins_are_bounded_stable_and_isolated() {
     }
     assert!(router.replace(vec![route.clone(), route.clone()]).is_err());
     drop(router);
-    assert_eq!(url, Router::start("a").unwrap().url(&route));
+    assert_eq!(
+        url,
+        Router::start("a", &db)
+            .unwrap()
+            .replace(vec![route])
+            .unwrap()[0]
+    );
+}
+
+#[test]
+fn service_names_keep_the_original_destination_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("claims.sqlite");
+    let web = backend();
+    let api = backend();
+    let web_route = route(&web).with_service("web");
+    let api_route = route(&api).with_service("api");
+    let router = Router::start("services", &db).unwrap();
+    let host = publish(&router, web_route.clone());
+    let urls = router
+        .replace(vec![web_route.clone(), api_route.clone()])
+        .unwrap();
+    assert_eq!(
+        urls,
+        [format!("http://web.{host}"), format!("http://api.{host}")]
+    );
+    // Both names for the original service must stay bound to the web socket.
+    for name in [host.clone(), format!("web.{host}")] {
+        let mut browser = client(router.port());
+        write!(browser, "GET / HTTP/1.1\r\nHost: {name}\r\n\r\n").unwrap();
+        let mut app = BufReader::new(web.accept().unwrap().0);
+        assert!(read_head(&mut app).contains(&name));
+    }
+    router.replace(vec![api_route.clone()]).unwrap();
+    assert!(
+        request(
+            router.port(),
+            &format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n")
+        )
+        .starts_with("HTTP/1.1 404")
+    );
+    drop(router);
+    let restarted = Router::start("services", &db).unwrap();
+    assert_eq!(
+        restarted.replace(vec![api_route, web_route]).unwrap(),
+        [urls[1].clone(), urls[0].clone()]
+    );
 }
 
 #[test]
 fn rejects_before_connect() {
     let server = backend();
-    let router = Router::start("reject").unwrap();
+    let router = Router::start("reject", std::path::Path::new(":memory:")).unwrap();
     let host = publish(&router, route(&server));
     for header in [
         "Host: unrelated",
@@ -153,12 +197,12 @@ fn rejects_before_connect() {
 
 #[test]
 fn streams_and_routes_concurrently() {
-    let router = Router::start("stream").unwrap();
+    let router = Router::start("stream", std::path::Path::new(":memory:")).unwrap();
     let servers = [backend(), backend()];
-    router.replace(servers.iter().map(route).collect()).unwrap();
+    let urls = router.replace(servers.iter().map(route).collect()).unwrap();
     let mut clients = Vec::new();
-    for server in &servers {
-        let host = router.url(&route(server))[7..].to_string();
+    for url in urls {
+        let host = url[7..].to_string();
         let mut browser = client(router.port());
         write!(browser,"POST /a%20b?q=1 HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Length: 6\r\n\r\nabc").unwrap();
         clients.push((browser, host));
@@ -189,7 +233,7 @@ fn streams_and_routes_concurrently() {
 #[test]
 fn withdrawal_or_failed_ownership_sends_no_bytes() {
     for authorized in [true, false] {
-        let router = Router::start("withdraw").unwrap();
+        let router = Router::start("withdraw", std::path::Path::new(":memory:")).unwrap();
         let server = backend();
         let (ready, wait) = mpsc::channel();
         let (resume, paused) = mpsc::channel();
@@ -225,7 +269,7 @@ fn withdrawal_or_failed_ownership_sends_no_bytes() {
 
 #[test]
 fn websocket_preserves_read_ahead_and_stops_on_drop() {
-    let router = Router::start("hmr").unwrap();
+    let router = Router::start("hmr", std::path::Path::new(":memory:")).unwrap();
     let server = backend();
     let host = publish(&router, route(&server));
     let mut browser = BufReader::new(client(router.port()));
@@ -252,7 +296,7 @@ fn websocket_preserves_read_ahead_and_stops_on_drop() {
 
 #[test]
 fn chunked_body_ends_before_pipelined_request() {
-    let router = Router::start("chunked").unwrap();
+    let router = Router::start("chunked", std::path::Path::new(":memory:")).unwrap();
     let server = backend();
     let host = publish(&router, route(&server));
     let mut browser = client(router.port());
