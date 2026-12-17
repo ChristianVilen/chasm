@@ -18,7 +18,9 @@ pub const HINT: &str = "You run inside chasm. The `chasm` command reaches the ot
 user's terminal tabs; the chasm skill has details, and the chasm-coordinator skill \
 covers running work across several agents.\n\
 - To come back to something later (CI, a deploy), don't sleep in your turn: \
-`chasm agent heartbeat add \"<what to check>\" --in 10m` (or --every).";
+`chasm agent heartbeat add \"<what to check>\" --in 10m` (or --every).\n\
+- To show the user an image you made or found (a screenshot, a chart), embed it with \
+its absolute path, `![what it shows](/abs/path.png)`; the chat draws it.";
 
 /// The guide as a skill file: [`BODY`] under the frontmatter that tells
 /// an agent when to load it.
