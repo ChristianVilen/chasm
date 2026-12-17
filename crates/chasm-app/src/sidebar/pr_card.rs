@@ -653,6 +653,15 @@ fn merge_part(pr: &PullRequest, cx: &App) -> Option<Div> {
     })
 }
 
+fn watch_label(state: &str, row: Option<&chasm_protocol::Row>) -> String {
+    match row {
+        Some(chasm_protocol::Row::Session(s)) => {
+            format!("{state} · {}", super::model::agent_title(s))
+        }
+        _ => state.to_owned(),
+    }
+}
+
 /// The card's content for `pr`, at `now_ms`.
 pub fn card(pr: &PullRequest, now_ms: i64, cx: &App) -> Div {
     let state_color = state_color(pr.state);
@@ -799,6 +808,12 @@ pub fn card(pr: &PullRequest, now_ms: i64, cx: &App) -> Div {
                     } else {
                         "Watching CI"
                     };
+                    let hub = crate::sync::SyncHub::try_global(cx);
+                    let row = hub.as_ref().and_then(|hub| {
+                        hub.read(cx)
+                            .index()?
+                            .get(&chasm_protocol::Key::Session { id: w.session })
+                    });
                     div()
                         .flex()
                         .gap(style::space::S6)
@@ -810,7 +825,7 @@ pub fn card(pr: &PullRequest, now_ms: i64, cx: &App) -> Div {
                                 .min_w_0()
                                 .flex_1()
                                 .truncate()
-                                .child(format!("{state} · {}", w.session)),
+                                .child(watch_label(state, row)),
                         )
                         .child(
                             div()
@@ -854,6 +869,25 @@ pub fn card(pr: &PullRequest, now_ms: i64, cx: &App) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ci_watch_uses_the_sidebar_title_when_available() {
+        let mut row = crate::sidebar::model::tests::session(
+            1,
+            "/repo",
+            None,
+            chasm_protocol::SessionStatus::Idle {},
+        );
+        let chasm_protocol::Row::Session(s) = &mut row else {
+            unreachable!()
+        };
+        s.title = Some("Fix login".into());
+        assert_eq!(
+            watch_label("Watching CI", Some(&row)),
+            "Watching CI · Fix login"
+        );
+        assert_eq!(watch_label("CI interrupted", None), "CI interrupted");
+    }
 
     #[gpui::test]
     fn ci_watch_card(cx: &mut gpui::TestAppContext) {

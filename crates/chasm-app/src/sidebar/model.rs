@@ -321,18 +321,21 @@ pub fn is_live(s: &SessionSummary) -> bool {
     !matches!(s.disposition, Some(Disposition::Archived { .. }))
 }
 
+pub(super) fn agent_title(s: &SessionSummary) -> String {
+    // A side chat goes by what it is, whatever it asked.
+    match s.side_chat_of {
+        Some(_) => SIDE_CHAT.to_owned(),
+        None => session_name(s.title.as_deref()),
+    }
+}
+
 impl AgentRow {
     pub(super) fn new(s: &SessionSummary) -> Self {
-        // A side chat goes by what it is, whatever it asked.
-        let title = match s.side_chat_of {
-            Some(_) => SIDE_CHAT.to_owned(),
-            None => session_name(s.title.as_deref()),
-        };
         Self {
             id: s.id,
             harness: s.harness,
             approvals: s.approvals,
-            title,
+            title: agent_title(s),
             titled: s.title.as_deref().is_some_and(|t| !t.trim().is_empty()),
             cwd: s.cwd.clone(),
             profile: s.profile.clone(),
