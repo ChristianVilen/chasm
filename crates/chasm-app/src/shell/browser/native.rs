@@ -303,6 +303,8 @@ mod tests {
             "",
             "file:///tmp/foo",
             "https://localhost.example",
+            "http://p5173.feature-x.demo-0123456789abcdef0123.chasm.localhost:40000",
+            "http://p5173.feature-x.demo-0123456789abcdef0123.chasm.localhost.example:40000",
             "http://localhost@evil.test/",
             "http://user:pw@localhost",
             "http://0.0.0.0",

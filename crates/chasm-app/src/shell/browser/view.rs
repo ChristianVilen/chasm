@@ -458,10 +458,21 @@ impl Browser {
         for (p, job) in crate::resources::Ports::every(&jobs) {
             let here = self.worktree.is_some() && self.worktree == job.worktree;
             let own = matches!(job.owner, chasm_protocol::JobOwner::Agent { session } if session == self.owner);
-            if !p.opens() || !(here || own) || !seen.insert(p.port) {
+            if !p.is_web() || !(here || own) || !seen.insert(p.scope_key()) {
                 continue;
             }
-            let id = SharedString::from(format!("browser-port-{}", p.port));
+            let id = SharedString::from(format!(
+                "browser-port-{}-{}-{}",
+                p.listener.port, job.pid, job.start_us
+            ));
+            let command = match &job.worktree {
+                Some(tree) => format!(
+                    "{} · {}",
+                    tree.path.rsplit('/').next().unwrap_or_default(),
+                    job.command
+                ),
+                None => job.command.clone(),
+            };
             rows.push(
                 div()
                     .id(id.clone())
@@ -489,7 +500,7 @@ impl Browser {
                             .flex_none()
                             .ty(style::ty::CODE)
                             .text_color(style::text())
-                            .child(format!("localhost:{}", p.port)),
+                            .child(p.raw_host()),
                     )
                     .child(
                         div()
@@ -498,7 +509,7 @@ impl Browser {
                             .truncate()
                             .ty(style::ty::CAPTION.mono())
                             .text_color(style::faint())
-                            .child(SharedString::from(job.command.clone())),
+                            .child(SharedString::from(command)),
                     )
                     .child(
                         icon(Icon::ChevronRight, style::icon::I12)
@@ -506,7 +517,11 @@ impl Browser {
                             .group_hover(id.clone(), |s| s.text_color(style::text())),
                     )
                     .children(maybe_target(|| id))
-                    .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.load(&p.url(), w, cx))),
+                    .on_click(
+                        cx.listener(move |b, _: &ClickEvent, w, cx| {
+                            b.load(&p.preview_url(), w, cx)
+                        }),
+                    ),
             );
         }
         rows

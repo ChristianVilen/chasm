@@ -1030,9 +1030,7 @@ pub fn remember(recent: &mut Vec<String>, name: &str) {
 /// A port "Open port…" lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortItem {
-    pub port: u16,
-    /// Whether it serves a web page; `None` while unknown.
-    pub web: Option<bool>,
+    pub target: crate::resources::LinePort,
     /// The command listening.
     pub command: String,
     /// Whose it is: an agent's name, a shell, or outside Chasm.
@@ -1040,17 +1038,29 @@ pub struct PortItem {
 }
 
 impl PortItem {
-    /// It opens in the browser rather than copying.
-    pub fn opens(&self) -> bool {
-        self.web != Some(false)
-    }
-
     fn matches(&self, query: &str) -> bool {
         let text = format!(
-            "{} localhost:{} {} {}",
-            self.port, self.port, self.command, self.owner
+            "{} {} {} {}",
+            self.target.listener.port,
+            self.target.raw_host(),
+            self.command,
+            self.owner
         );
-        words_match(&text, query)
+        let Some(address) = self.target.named_address() else {
+            return words_match(&text, query);
+        };
+        // Match a pasted origin or a prefix at a label boundary. A bare
+        // number should find the listener, not a proxy port or hash.
+        query.split_whitespace().all(|term| {
+            let term = term.trim_end_matches('/').to_lowercase();
+            let name = term.strip_prefix("http://").unwrap_or(&term);
+            words_match(&text, &term)
+                || (!name.bytes().all(|b| b.is_ascii_digit())
+                    && (address.starts_with(name)
+                        || address
+                            .match_indices(['.', '-'])
+                            .any(|(i, _)| address[i + 1..].starts_with(name))))
+        })
     }
 }
 
@@ -1490,12 +1500,15 @@ impl Palette {
                     .flex_none()
                     .w(style::r(56.))
                     .ty(style::ty::UI.mono())
-                    .text_color(if port.web == Some(true) {
+                    .text_color(if port.target.is_web() {
                         style::accent()
                     } else {
                         style::text()
                     })
-                    .child(SharedString::from(format!(":{}", port.port))),
+                    .child(SharedString::from(format!(
+                        ":{}",
+                        port.target.listener.port
+                    ))),
             )
             .child(
                 div()
@@ -1591,7 +1604,7 @@ impl Palette {
         };
         match (list, listed.get(self.selected).copied()) {
             (List::Jobs, _) => "stop",
-            (List::Ports, Some(i)) if !self.ports[i].opens() => "copy",
+            (List::Ports, Some(i)) if !self.ports[i].target.can_open() => "copy",
             (List::Ports, _) => "open",
         }
     }
@@ -1606,14 +1619,15 @@ impl Palette {
         let text = match list {
             List::Ports => {
                 let port = &self.ports[i];
-                match port.web {
-                    Some(false) => format!("Copies localhost:{} · not a web page", port.port),
-                    _ => format!("Opens http://localhost:{} in the browser", port.port),
+                if port.target.can_open() {
+                    format!("Opens {}", port.target.external_url())
+                } else {
+                    format!("Copies {} · not a web page", port.target.raw_host())
                 }
             }
             List::Jobs => format!("Stops {} and what it started", self.jobs[i].command),
         };
-        div().child(SharedString::from(text))
+        div().min_w_0().truncate().child(SharedString::from(text))
     }
 }
 
@@ -2123,15 +2137,37 @@ mod tests {
     #[test]
     fn ports_are_found_by_number_command_and_owner() {
         let port = |port, command: &str, owner: &str| PortItem {
-            port,
-            web: Some(true),
+            target: crate::resources::LinePort {
+                listener: chasm_protocol::Port {
+                    port,
+                    web: Some(true),
+                    named_url: None,
+                },
+                worktree: None,
+                job: (1, 0),
+            },
             command: command.into(),
             owner: owner.into(),
         };
-        let ports = [
+        let mut ports = [
             port(5173, "npm run dev", "fix login"),
             port(8000, "python3 -m http.server", "outside Chasm"),
         ];
+        let origin = "http://p5173.feature-x.demo-0123456789abcdef0123.chasm.localhost:40000";
+        ports[0].target.listener.named_url = Some(origin.into());
+        assert!(port_lines(&ports, "40000").is_empty());
+        assert!(port_lines(&ports, "012345").is_empty());
+        for query in [
+            origin,
+            "feature-x.demo",
+            "chasm.localhost",
+            "feature-x",
+            "demo",
+            "feature 5173",
+            "x",
+        ] {
+            assert_eq!(port_lines(&ports, query), [0], "{query}");
+        }
         assert_eq!(port_lines(&ports, ""), [0, 1]);
         assert_eq!(port_lines(&ports, "51"), [0]);
         assert_eq!(port_lines(&ports, "localhost:8"), [1]);

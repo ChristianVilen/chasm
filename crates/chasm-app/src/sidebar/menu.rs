@@ -646,7 +646,11 @@ pub fn process_menu(
         separator(),
         item("Processes…", None, Pick::Processes(scope)),
     ];
-    items.extend(port_items(job));
+    let ports = crate::resources::ordered(crate::resources::line_ports(job).collect());
+    if !ports.is_empty() {
+        items.push(separator());
+        items.extend(port_items(&ports));
+    }
     let pick = Pick::DismissRunaway {
         pid: job.pid,
         start_us: job.start_us,
@@ -689,10 +693,18 @@ pub fn process_menu(
 /// command and its ports, then the Processes popover for `scope`.
 pub fn jobs_menu(jobs: &[&chasm_protocol::Job], scope: Option<WorktreeRef>) -> Vec<MenuItem<Pick>> {
     let mut items = Vec::new();
+    let ports = crate::resources::ordered(
+        jobs.iter()
+            .copied()
+            .flat_map(crate::resources::line_ports)
+            .collect(),
+    );
     for job in jobs {
-        items.push(heading(job.command.clone()));
-        // Without the separator that leads them in a job's own menu.
-        items.extend(port_items(job).into_iter().skip(1));
+        let actions = port_items(ports.iter().filter(|p| p.job == (job.pid, job.start_us)));
+        if !actions.is_empty() {
+            items.push(heading(job.command.clone()));
+            items.extend(actions);
+        }
     }
     items.push(separator());
     items.push(item("Processes…", None, Pick::Processes(scope)));
@@ -702,30 +714,38 @@ pub fn jobs_menu(jobs: &[&chasm_protocol::Job], scope: Option<WorktreeRef>) -> V
 /// What a job's menu offers for each port it listens on: a web page
 /// opens or its URL copies, anything else copies as `localhost:PORT`, and
 /// one not yet probed offers both.
-fn port_items(job: &chasm_protocol::Job) -> Vec<MenuItem<Pick>> {
+fn port_items<'a>(
+    ports: impl IntoIterator<Item = &'a crate::resources::LinePort>,
+) -> Vec<MenuItem<Pick>> {
     let mut items = Vec::new();
-    for p in &job.ports {
-        let (host, url) = (
-            format!("localhost:{}", p.port),
-            format!("http://localhost:{}", p.port),
-        );
-        if p.web == Some(false) {
+    for p in ports {
+        let host = p.raw_host();
+        if !p.can_open() {
             items.push(item(
                 format!("Copy {host}"),
                 Some("not a web page".into()),
                 Pick::Copy(host),
             ));
         } else {
+            let url = p.external_url();
+            let named = p.named_address();
+            let address = named.unwrap_or(&host);
             items.push(item(
-                format!("Open {host}"),
+                format!("Open {address}"),
                 None,
                 Pick::OpenUrl(url.clone()),
             ));
-            items.push(item("Copy URL", None, Pick::Copy(url)));
+            let detail = named.map(|_| format!(":{}", p.listener.port));
+            items.push(item("Copy URL", detail.clone(), Pick::Copy(url)));
+            if named.is_some() {
+                items.push(item(
+                    format!("Open {host}"),
+                    None,
+                    Pick::OpenUrl(p.raw_url()),
+                ));
+                items.push(item("Copy localhost URL", detail, Pick::Copy(p.raw_url())));
+            }
         }
-    }
-    if !items.is_empty() {
-        items.insert(0, separator());
     }
     items
 }
@@ -1161,6 +1181,35 @@ pub(crate) mod tests {
         // Not probed yet: both.
         assert!(labels.contains(&"Open localhost:8000".to_owned()));
         assert!(picks.contains(&Pick::Copy("http://localhost:8000".into())));
+
+        let origin = "http://p5173.feature-x.demo-0123456789abcdef0123.chasm.localhost:40000";
+        job.ports.truncate(1);
+        job.ports[0].named_url = Some(origin.into());
+        let actions = port_items(&crate::resources::line_ports(&job).collect::<Vec<_>>())
+            .into_iter()
+            .filter_map(|i| i.action)
+            .collect::<Vec<_>>();
+        let mut other = job.clone();
+        other.pid += 1;
+        other.ports = vec![port(5173, Some(true)), port(8000, None)];
+        let raw = "http://localhost:5173";
+        let combined = jobs_menu(&[&other, &job], None);
+        assert_eq!(
+            combined
+                .iter()
+                .filter(|i| i.action == Some(Pick::OpenUrl(raw.into())))
+                .count(),
+            1
+        );
+        assert_eq!(
+            actions,
+            [
+                Pick::OpenUrl(origin.into()),
+                Pick::Copy(origin.into()),
+                Pick::OpenUrl(raw.into()),
+                Pick::Copy(raw.into()),
+            ]
+        );
     }
 
     #[test]

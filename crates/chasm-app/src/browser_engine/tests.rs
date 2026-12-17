@@ -18,6 +18,8 @@ fn browser_address_takes_only_local_pages() {
         "",
         "file:///tmp/foo",
         "https://localhost.example",
+        "http://p5173.feature-x.demo-0123456789abcdef0123.chasm.localhost:40000",
+        "http://p5173.feature-x.demo-0123456789abcdef0123.chasm.localhost.example:40000",
         "http://localhost@evil.test/",
         "http://user:pw@localhost",
         "http://0.0.0.0",
@@ -289,6 +291,8 @@ html, body { margin: 0; background: rgb(255, 255, 255); }
 </style></head><body>
 <button id="hit"></button><input id="field"><div id="typed"></div><div id="ring"></div>
 <a id="away" href="https://example.test/"></a>
+<a style="position:absolute;left:480px;top:20px;width:40px;height:40px"
+   href="http://p5173.feature-x.demo-0123456789abcdef0123.chasm.localhost:40000/"></a>
 <div id="tall"></div><div id="edge"></div><div id="tick"></div>
 <script>
 // The layout read runs in its own world, out of the page's reach.
@@ -694,9 +698,11 @@ for (const b of [one, two]) b.onclick = () => b.style.background = "rgb(255, 128
         assert!(capture.layout.contains(r#""width":900,"height":500"#));
 
         // Only local pages open, and popups go nowhere.
-        h.click(360., 40.);
-        h.wait_status(Some("Only local web pages can open here."));
-        assert_eq!(h.engine.url().as_deref(), Some(url.as_str()));
+        for x in [360., 500.] {
+            h.click(x, 40.);
+            h.wait_status(Some("Only local web pages can open here."));
+            assert_eq!(h.engine.url().as_deref(), Some(url.as_str()));
+        }
         // The page's native menus and a middle click open nothing either.
         let none = Modifiers::default();
         for button in [Button::Right, Button::Middle] {

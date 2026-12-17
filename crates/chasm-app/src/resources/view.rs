@@ -157,26 +157,24 @@ fn lead(glyph: impl IntoElement) -> Div {
 /// The ports `jobs` listen on, web pages first, in mono: a web page's in
 /// the accent, opening on a click as `links`.
 fn ports<'a>(jobs: impl IntoIterator<Item = &'a Job>, links: bool) -> Option<Div> {
-    let mut all: Vec<(&Job, &chasm_protocol::Port)> = jobs
-        .into_iter()
-        .flat_map(|j| j.ports.iter().map(move |p| (j, p)))
-        .collect();
-    // Each port once, a page if any of its jobs serves one.
-    all.sort_by_key(|(_, p)| (p.port, p.web != Some(true)));
-    all.dedup_by_key(|(_, p)| p.port);
-    all.sort_by_key(|(_, p)| (p.web != Some(true), p.port));
+    let all = super::ordered(jobs.into_iter().flat_map(super::line_ports).collect());
     if all.is_empty() {
         return None;
     }
-    let tags = all.into_iter().map(|(j, p)| {
-        let web = p.web == Some(true);
+    let tags = all.into_iter().map(|p| {
+        let web = p.is_web();
         let label = div()
-            .id(SharedString::from(format!("res-port-{}-{}", j.pid, p.port)))
+            .id(SharedString::from(format!(
+                "res-port-{}-{}",
+                p.job.0, p.listener.port
+            )))
             .text_color(if web { style::accent() } else { style::muted() })
-            .child(SharedString::from(format!(":{}", p.port)));
-        let url = format!("http://localhost:{}", p.port);
+            .child(SharedString::from(format!(":{}", p.listener.port)));
         label.when(web && links, |d| {
+            let url = p.external_url();
+            let tip = SharedString::from(url.clone());
             d.cursor_pointer()
+                .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .hover(|s| s.underline())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();

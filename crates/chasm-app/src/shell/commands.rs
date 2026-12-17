@@ -315,8 +315,7 @@ impl Shell {
         };
         (crate::resources::Ports::every(&jobs).into_iter())
             .map(|(port, job)| palette::PortItem {
-                port: port.port,
-                web: port.web,
+                target: port,
                 command: job.command.clone(),
                 owner: match &job.owner {
                     JobOwner::Agent { session } => {
@@ -518,13 +517,13 @@ impl Shell {
                 }
                 match event {
                     PaletteEvent::Chose(item, _) => this.run_item(item, window, cx),
-                    PaletteEvent::Port(port, ..) if port.opens() => {
-                        crate::dev_control::open_url(&format!("http://localhost:{}", port.port), cx)
+                    PaletteEvent::Port(port, ..) if port.target.can_open() => {
+                        crate::dev_control::open_url(&port.target.external_url(), cx)
                     }
                     PaletteEvent::Port(port, ..) => {
-                        let text = format!("localhost:{}", port.port);
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                        this.toast(format!("Copied localhost:{}", port.port), None, cx);
+                        let text = port.target.raw_host();
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                        this.toast(format!("Copied {text}"), None, cx);
                     }
                     PaletteEvent::Stop(job, ..) => {
                         this.stop_job(job.pid, job.start_us, job.command.clone(), cx)

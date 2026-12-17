@@ -603,7 +603,7 @@ pub(super) fn ports_badge(
     ports: &[crate::resources::LinePort],
     cx: &Ctx,
 ) -> Option<Stateful<Div>> {
-    let first = *ports.first()?;
+    let first = ports.first()?.clone();
     let mut jobs: Vec<(i32, u64)> = ports.iter().map(|p| p.job).collect();
     jobs.sort_unstable();
     jobs.dedup();
@@ -616,25 +616,26 @@ pub(super) fn ports_badge(
     };
     let mut tip: Vec<String> = ports
         .iter()
-        .map(|p| match p.web {
-            Some(true) => format!("localhost:{} · a web page", p.port),
-            Some(false) => format!("localhost:{} · not a web page", p.port),
-            None => format!("localhost:{}", p.port),
+        .map(|p| match p.listener.web {
+            Some(true) => format!("{} · a web page", p.external_url()),
+            Some(false) => format!("{} · not a web page", p.raw_host()),
+            None => p.raw_host(),
         })
         .collect();
-    tip.push(if first.opens() {
-        format!("Click to open {}", first.url())
+    tip.push(if first.is_web() {
+        "Click to open · Right-click for more options".to_owned()
     } else {
         "Click to open or copy".to_owned()
     });
     let tip = SharedString::from(tip.join("\n"));
-    let color = if first.opens() {
+    let color = if first.is_web() {
         style::accent()
     } else {
         style::muted()
     };
     let (on_click, on_right) = (cx.on_event.clone(), cx.on_event.clone());
     let (click_target, right_target) = (target.clone(), target);
+    let number = first.listener.port;
     let badge = div()
         .id(SharedString::from(format!("ports-{id}")))
         .flex_none()
@@ -646,8 +647,8 @@ pub(super) fn ports_badge(
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_click(move |event: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            if first.opens() {
-                crate::dev_control::open_url(&first.url(), cx);
+            if first.is_web() {
+                crate::dev_control::open_url(&first.external_url(), cx);
             } else {
                 on_click(
                     SidebarEvent::OpenMenu(
@@ -674,7 +675,7 @@ pub(super) fn ports_badge(
             div()
                 .text_color(color)
                 .hover(|s| s.underline())
-                .child(SharedString::from(format!(":{}", first.port))),
+                .child(SharedString::from(format!(":{number}"))),
         )
         .when(ports.len() > 1, |d| {
             d.child(

@@ -11,6 +11,7 @@
 
 pub mod view;
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use chasm_config::OutsideProcesses;
@@ -511,43 +512,74 @@ impl Chips {
 }
 
 /// A port as a line shows it, with the job listening on it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinePort {
-    pub port: u16,
-    /// Whether it serves a web page; `None` while unknown.
-    pub web: Option<bool>,
+    pub listener: chasm_protocol::Port,
+    pub worktree: Option<WorktreeRef>,
     /// The job's naming process: its pid and start.
     pub job: (i32, u64),
 }
 
 impl LinePort {
-    /// What a browser opens it as.
-    pub fn url(&self) -> String {
-        format!("http://localhost:{}", self.port)
+    pub fn raw_host(&self) -> String {
+        format!("localhost:{}", self.listener.port)
     }
 
-    /// Clicking it opens it rather than its menu.
-    pub fn opens(&self) -> bool {
-        self.web == Some(true)
+    pub fn raw_url(&self) -> String {
+        format!("http://{}", self.raw_host())
+    }
+
+    pub fn named_address(&self) -> Option<&str> {
+        self.listener.named_origin()?.strip_prefix("http://")
+    }
+
+    pub fn external_url(&self) -> String {
+        self.listener
+            .named_origin()
+            .map_or_else(|| self.raw_url(), str::to_owned)
+    }
+
+    /// Neither WebKit host pins named domains to loopback through redirects.
+    pub fn preview_url(&self) -> String {
+        self.raw_url()
+    }
+
+    pub fn is_web(&self) -> bool {
+        self.listener.web == Some(true)
+    }
+
+    /// An explicit choice can also open a port whose probe hasn't answered.
+    pub fn can_open(&self) -> bool {
+        self.listener.web != Some(false)
+    }
+
+    pub fn scope_key(&self) -> (Option<WorktreeRef>, u16) {
+        (self.worktree.clone(), self.listener.port)
+    }
+
+    fn rank(&self) -> (bool, u16, bool, (i32, u64)) {
+        (
+            !self.is_web(),
+            self.listener.port,
+            self.listener.named_origin().is_none(),
+            self.job,
+        )
     }
 }
 
-/// `job`'s ports as lines show them.
-fn line_ports(job: &Job) -> impl Iterator<Item = LinePort> + '_ {
+pub fn line_ports(job: &Job) -> impl Iterator<Item = LinePort> + '_ {
     job.ports.iter().map(|p| LinePort {
-        port: p.port,
-        web: p.web,
+        listener: p.clone(),
+        worktree: job.worktree.clone(),
         job: (job.pid, job.start_us),
     })
 }
 
-/// Ports as a line lists them: web pages first, then by number, each
-/// once.
-fn ordered(mut ports: Vec<LinePort>) -> Vec<LinePort> {
-    // Each port once, a page if any of its jobs serves one.
-    ports.sort_by_key(|p| (p.port, !p.opens(), p.job));
-    ports.dedup_by_key(|p| p.port);
-    ports.sort_by_key(|p| (!p.opens(), p.port, p.job));
+/// Keep the best address and its job together, once per worktree and port.
+pub fn ordered(mut ports: Vec<LinePort>) -> Vec<LinePort> {
+    ports.sort_by_key(LinePort::rank);
+    let mut seen = HashSet::new();
+    ports.retain(|p| seen.insert(p.scope_key()));
     ports
 }
 
@@ -589,12 +621,12 @@ impl Ports {
         let own = (self.agents.iter())
             .filter(|(k, _)| *k == session)
             .flat_map(|(_, p)| p);
-        ordered(own.chain(self.near(beside)).copied().collect())
+        ordered(own.chain(self.near(beside)).cloned().collect())
     }
 
     /// A line of terminals.
     pub fn window(&self, terminals: &[TerminalId]) -> Vec<LinePort> {
-        ordered(self.near(terminals).copied().collect())
+        ordered(self.near(terminals).cloned().collect())
     }
 
     fn near<'a>(&'a self, terminals: &'a [TerminalId]) -> impl Iterator<Item = &'a LinePort> {
@@ -608,8 +640,9 @@ impl Ports {
         let mut out: Vec<(LinePort, &Job)> = (s.jobs.iter())
             .flat_map(|j| line_ports(j).map(move |p| (p, j)))
             .collect();
-        out.sort_by_key(|(p, _)| (!p.opens(), p.port, p.job));
-        out.dedup_by_key(|(p, _)| (p.port, p.job));
+        out.sort_by_key(|(p, _)| p.rank());
+        let mut seen = HashSet::new();
+        out.retain(|(p, _)| seen.insert((p.scope_key(), p.job)));
         out
     }
 }
@@ -1028,7 +1061,7 @@ mod tests {
             branch: Some("old".into()),
         }];
         let ports = Ports::of(&s);
-        let numbers = |p: Vec<LinePort>| p.iter().map(|p| p.port).collect::<Vec<_>>();
+        let numbers = |p: Vec<LinePort>| p.iter().map(|p| p.listener.port).collect::<Vec<_>>();
         // A web page first, then the agent's tab's terminal's.
         assert_eq!(
             numbers(ports.agent(session, &[terminal])),
@@ -1036,7 +1069,7 @@ mod tests {
         );
         assert_eq!(numbers(ports.agent(session, &[])), [6006, 9229]);
         assert_eq!(numbers(ports.window(&[terminal])), [3000, 6006]);
-        assert!(ports.agent(session, &[terminal])[0].opens());
+        assert!(ports.agent(session, &[terminal])[0].is_web());
         let strays = Strays::of(&s, 0, OutsideProcesses::All);
         assert_eq!(strays.of_worktree(&wt("/a"))[0].pid, 4);
         assert_eq!(
@@ -1050,8 +1083,60 @@ mod tests {
         assert_eq!(removed[0].worktree, wt("/old"));
         assert_eq!(strays.of_removed(&removed[0])[0].pid, 5);
         // Every port once per job, for the palette.
-        let every: Vec<u16> = Ports::every(&s).iter().map(|(p, _)| p.port).collect();
+        let every: Vec<u16> = Ports::every(&s)
+            .iter()
+            .map(|(p, _)| p.listener.port)
+            .collect();
         assert_eq!(every, [6006, 3000, 6006, 8000, 9229]);
+    }
+
+    #[test]
+    fn named_ports_stay_with_their_worktree_and_preview_on_loopback() {
+        let session = crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Idle {}).id;
+        let server = |pid, path: &str, name: Option<&str>| {
+            let mut j = job(JobOwner::Agent { session }, JobRole::Command {}, pid, MB);
+            j.worktree = Some(WorktreeRef {
+                project: ProjectId("demo".into()),
+                path: path.into(),
+            });
+            j.ports.push(chasm_protocol::Port {
+                port: 5173,
+                web: Some(true),
+                named_url: name.map(str::to_owned),
+            });
+            j
+        };
+        let a = "http://p5173.a.demo-0123456789abcdef0123.chasm.localhost:40000";
+        let b = "http://p5173.b.demo-0123456789abcdef0124.chasm.localhost:40000";
+        let s = snapshot(
+            vec![
+                server(1, "/a", None),
+                server(2, "/a", Some(a)),
+                server(3, "/b", Some(b)),
+            ],
+            None,
+        );
+        let ports = Ports::of(&s).agent(session, &[]);
+        assert_eq!(
+            ports.iter().map(LinePort::external_url).collect::<Vec<_>>(),
+            [a, b]
+        );
+        assert_eq!(ports[0].job.0, 2);
+        assert_eq!(ports[0].preview_url(), "http://localhost:5173");
+        assert_eq!(Ports::every(&s).len(), 3);
+
+        let mut p = ports[0].clone();
+        for web in [None, Some(false)] {
+            p.listener.web = web;
+            assert!(!p.is_web());
+            assert_eq!(p.can_open(), web.is_none());
+            assert_eq!(p.external_url(), "http://localhost:5173");
+        }
+        p.listener.web = Some(true);
+        p.listener.named_url = Some(a.replace(".localhost", ".localhost.example"));
+        assert_eq!(p.external_url(), "http://localhost:5173");
+        p.listener.named_url = Some(a.replace("5173", "8000"));
+        assert_eq!(p.external_url(), "http://localhost:5173");
     }
 
     #[test]
