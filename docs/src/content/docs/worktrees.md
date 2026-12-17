@@ -1,6 +1,6 @@
 ---
 title: Worktrees
-description: Create worktrees, configure .workmux.yaml hooks and files, merge, clean up and restore.
+description: Create worktrees, configure .chasm.yaml hooks and files, merge, clean up and restore.
 ---
 
 Chasm isolates parallel tasks in linked git worktrees. Each worktree gets its own branch, checkout directory, agents, terminals and diffs, while sharing the repository's git history.
@@ -25,8 +25,8 @@ chasm agent new --branch fix-auth --base origin/main "Fix the token refresh race
 chasm agent new --pr 142 "Review and address the test failures"
 ```
 
-- `--branch <name>` creates a worktree for a new or existing local branch, applying `.workmux.yaml` files and `post_create` hooks.
-- `--base <rev>` chooses the commit or branch to start a new branch from (requires `--branch`, and fails if that local branch already exists). When omitted, Chasm uses `base_branch` from workmux config (`auto` means the main branch), else the branch checked out in the starting directory.
+- `--branch <name>` creates a worktree for a new or existing local branch, applying `.chasm.yaml` files and `post_create` hooks.
+- `--base <rev>` chooses the commit or branch to start a new branch from (requires `--branch`, and fails if that local branch already exists). When omitted, Chasm uses `base_branch` from worktree settings (`auto` means the main branch), else the branch checked out in the starting directory.
 - `--pr <ref>` checks out a GitHub pull request by number, `#number`, or URL.
 - `--project <name>` selects the project by name when creating with `--branch` or `--pr`.
 
@@ -55,50 +55,38 @@ Pick a pull request from the location menu (`Alt+L`), type `#123` or a PR URL in
 - The local branch is configured to track and push to the PR's head branch (`branch.<name>.pushRemote` included) and its recorded base is set to `<base_remote>/<base_ref>`. If a matching local branch already exists, Chasm fast-forwards it when behind and refuses if it has diverged.
 - When a fork's branch has the same name as the base repository's default branch or collides with an unrelated local branch, Chasm names the local branch `<owner>-<branch>` (with `-2`… if needed).
 
-## Project setup with workmux
+## Project setup
 
-Chasm reads workmux configuration so projects can share one setup file across tools. Per-project settings live in `.workmux.yaml`, merged over your global workmux config. Chasm's own worktree settings (`hook_timeout`, cleanup and `remove_on_merge`) stay in `config.yaml`; see [Configuration](/configuration/#worktree).
-
-### Config lookup and merge rules
-
-1. **Global config**: `$XDG_CONFIG_HOME/workmux/config.yaml` (when `XDG_CONFIG_HOME` is an absolute path and the file exists), otherwise `~/.config/workmux/config.yaml`. `config.yml` is used if `config.yaml` is absent.
-2. **Project config**: the nearest `.workmux.yaml` (or `.workmux.yml`) walking up from the starting directory to the worktree root, falling back to the main worktree's root.
-
-The project config's directory is where `files` are sourced from. Its path relative to the worktree root is where those files are placed, where `post_create` and `pre_merge` hooks run, and where agents start in the new worktree. Unknown keys are ignored, and empty or comment-only files are valid.
-
-Project values merge over global ones as follows:
-
-- **Scalars** (`main_branch`, `base_branch`, `worktree_dir`, `worktree_prefix`, `hook_shell`, `agent`, `merge_strategy`) and `panes`: the project value wins if set, else the global value. One exception: `worktree_naming` in a project overrides the global value only when set to `basename`; writing `full` keeps a global `basename`.
-- **Lists** (`post_create`, `pre_merge`, `pre_remove`, `files.copy`, `files.symlink`): omitting a list inherits the global list; setting a list replaces the global list unless you include `"<global>"`, which splices the global entries at that position. Setting `[]` disables the global list.
+Chasm uses the nearest `.chasm.yaml` from the starting directory up to its checkout root, then the main checkout root if none exists. It reads a single file. An empty file uses personal defaults. Use a regular file up to 1 MiB without YAML aliases. Linked checkouts remember the selected directory for CI signup, landing, removal and restore. Invalid files stop the operation. Inspect without executing commands with `chasm config check --project` and `chasm config show --project`.
 
 ```yaml
-# .workmux.yaml
-main_branch: main
-base_branch: auto
-worktree_dir: ../{project}__worktrees
-worktree_naming: basename
-worktree_prefix: wt-
-
-files:
-  copy:
-    - .env.local
-  symlink:
-    - "<global>"
-    - .claude/settings.local.json
-
-post_create:
-  - pnpm install --frozen-lockfile
-
-pre_merge:
-  - pnpm test
-
-panes:
-  - command: <agent>
-    focus: true
-  - command: pnpm dev
-    split: horizontal
-    percentage: 35
+ci:
+  notify_success: true
+worktree:
+  base_branch: auto
+  rebase: true
+  files:
+    symlink: [history]
+  hooks:
+    post_create: [scripts/setup]
+    pre_merge: [scripts/merge-gate]
+    pre_remove:
+      - scripts/demo-app reap --leaving "$CHASM_WORKTREE" || true
+  panes:
+    - kind: agent
+      focus: true
+    - kind: terminal
+      command: pnpm dev
+      split: right
+      percent: 35
 ```
+
+Only use trusted projects. Hooks and pane commands can run without approval.
+Each worktree setting inherits from built-ins, [personal settings](/configuration/#worktree) and the active channel. Missing and null values inherit. Lists replace independently, so `files.copy: []` clears copying and preserves symlinks. Explicit command options win. The project-only CI boolean defaults to false and affects success notifications for new explicit watches. It never starts a watch.
+
+### Importing Workmux settings
+
+Workmux files are inactive. Preview with `chasm config import workmux`. Chasm offers a preview when adding a project with only Workmux settings or inspecting it with `--project`. Review personal suggestions separately and check scripts for legacy variables. Resolve flagged differences manually. With no unresolved fields, `--write` creates a missing project file beside the source. Neither command executes hooks or edits existing files.
 
 ### Branches, directories and handles
 
@@ -106,11 +94,9 @@ panes:
 | --- | --- | --- |
 | `main_branch` | Branch name (default: `origin/HEAD`, else local `main` or `master`) | Main branch used by `base_branch: auto`, merges and branch protection. |
 | `base_branch` | Branch/revision or `auto` (default: current branch) | Default base for new branches; `auto` resolves to the main branch. |
-| `worktree_dir` | Path (default: `<main_root>__worktrees`) | Parent directory for new worktrees. Supports `~` and `{project}` (main directory name); relative paths resolve from the main worktree root. |
-| `worktree_naming` | `full` (default) or `basename` | Derives the handle from the whole branch name or the segment after the last `/`. |
-| `worktree_prefix` | String (default: empty) | Prepended to the branch name before slugging into the worktree directory name. |
-| `agent` | Command string | Names the program recognized as the agent in `panes`. |
-| `merge_strategy` | `rebase`, `merge`, or `squash` | See [Merging and rebasing](/worktrees/#merging-and-rebasing). |
+| `directory (personal)` | Path (default: `<main_root>__worktrees`) | Parent directory for new worktrees. Supports `~` and `{project}` (main directory name); relative paths resolve from the main worktree root. |
+| `naming (personal)` | `full` (default) or `basename` | Derives the handle from the whole branch name or the segment after the last `/`. |
+| `prefix (personal)` | String (default: empty) | Prepended to the branch name before slugging into the worktree directory name. |
 
 Worktree directory names (handles) are slugged to lowercase ASCII with runs of non-alphanumeric characters joined by `-`.
 
@@ -122,49 +108,29 @@ Worktree directory names (handles) are slugged to lowercase ASCII with runs of n
 - `files.symlink` creates relative symlinks pointing back to the config directory, replacing anything already at the destination.
 - If a gitignored `CLAUDE.local.md` exists in the config directory and does not exist in the new worktree, Chasm symlinks it automatically.
 
-### Pane layouts (`panes`)
+### Pane layouts
 
-`panes` defines the tab layout opened for a new worktree's session. The first entry is the initial pane, and each subsequent entry splits an earlier pane:
-
-- `command`: empty opens an interactive shell. A command starting with `<agent>`, `claude`, or the program configured in `agent` shows the worktree's Chasm agent session (only the first matching pane; any later one opens a shell). Any other command runs in a terminal pane and drops into your login shell (`exec "$SHELL" -l`) when it exits.
-- `name`: optional pane label.
-- `split`: `horizontal` (places the new pane to the right), `vertical` or `stacked` (places it below). Required on every pane after the first; disallowed on the first.
-- `percentage`: `1`–`100`, the new pane's share of the split. Disallowed on the first pane or on `stacked` panes, and cannot be combined with `size`.
-- `size`: accepted for workmux compatibility; halves the pane (`50%`) in Chasm.
-- `target`: 0-based index of an earlier pane to split (defaults to the immediately preceding pane).
-- `focus`: `true` selects this pane when the tab opens.
-- `zoom`: `true` selects and zooms this pane (at most one pane may set `zoom`).
-
-Focus precedence is: `zoom` pane, then `focus: true`, then the agent pane, then the first pane.
+Each pane needs a `kind`. Use at most one `agent` and any number of `terminal` panes. Only terminals accept a command. They stay open as interactive shells. Optional fields include name, focus and zoom, with one focus and one zoom at most. Each subsequent pane splits right or down, by default right at 50 percent of the previous pane. Set `percent` from 1 to 99 and `target` to an earlier zero-based pane index. An empty list restores a single agent.
 
 ## Hooks
 
-Three hook lists run at worktree lifecycle points, in order, with stdin closed and output streamed line by line:
+Commands run in order through personal `worktree.hook_shell` (default `[bash, -c]`). No lockfile adds commands or cleanup.
 
-- `post_create`: runs in the new worktree's config directory (`working_dir`, or the worktree root if absent) after checkout and file copy/symlink steps.
-- `pre_merge`: runs in the worktree's config directory after any rebase and before the target branch advances. If a `pre_merge` hook leaves uncommitted changes to tracked files, the merge fails.
-- `pre_remove`: runs at the worktree root after taking the removal snapshot and before deleting the checkout. Chasm always reads `pre_remove` from the **main** worktree's config, never from the worktree being removed, so untrusted PR branches cannot run arbitrary commands during removal.
-
-### Hook shell and Node cleanup
-
-`hook_shell` sets the argv prefix each hook command is appended to. It defaults to `["bash", "-c"]` and must start with an executable.
-
-If neither your global nor project config sets `pre_remove`, and the config directory (or any non-hidden immediate subdirectory other than `node_modules`) contains `pnpm-lock.yaml`, `package-lock.json` or `yarn.lock`, Chasm automatically runs workmux's `node_modules` cleanup script as `pre_remove`. That script moves `node_modules` directories to a temporary directory and deletes them in the background so removal finishes quickly.
-
-- Set `pre_remove: []` to disable this default.
-- Include `"<cleanup-node-modules>"` in a custom `pre_remove` list to run the built-in cleanup script alongside your own commands.
+- Creation resolves settings before checkout and runs post_create in the corresponding new directory.
+- Landing reads pre_merge from the branch being landed at the saved directory or its root. Hooks run there after rebase.
+- Removal reads pre_remove only from the main checkout at that directory or its root. Commands run at the removed checkout root.
+- Snapshots retain the directory across branch renames. Restore uses main settings to refill missing ignored files without hooks.
 
 ### Hook environment variables
 
 | Variable | Available in | Value |
 | --- | --- | --- |
-| `WM_HANDLE` | `post_create`, `pre_merge`, `pre_remove` | Worktree directory name (handle) |
-| `WORKMUX_HANDLE` | `post_create`, `pre_merge`, `pre_remove` | Same as `WM_HANDLE` |
-| `WM_WORKTREE_PATH` | `post_create`, `pre_merge`, `pre_remove` | Absolute path to the worktree |
-| `WM_PROJECT_ROOT` | `post_create`, `pre_merge`, `pre_remove` | Absolute path to the main worktree |
-| `WM_CONFIG_DIR` | `post_create`, `pre_merge` | Directory where the hook runs |
-| `WM_BRANCH` | `pre_merge` | Branch being merged |
-| `WM_TARGET_BRANCH` | `pre_merge` | Target branch being merged into |
+| `CHASM_HANDLE` | `post_create`, `pre_merge`, `pre_remove` | Worktree directory name (handle) |
+| `CHASM_WORKTREE` | `post_create`, `pre_merge`, `pre_remove` | Absolute path to the worktree |
+| `CHASM_PROJECT_ROOT` | `post_create`, `pre_merge`, `pre_remove` | Absolute path to the main worktree |
+| `CHASM_CONFIG_DIR` | `post_create`, `pre_merge` | Directory where the hook runs |
+| `CHASM_BRANCH` | `pre_merge` | Branch being merged |
+| `CHASM_TARGET_BRANCH` | `pre_merge` | Target branch being merged into |
 
 See [Configuration](/configuration/#environment-variables) for all environment variables Chasm reads and sets.
 
@@ -172,7 +138,7 @@ See [Configuration](/configuration/#environment-variables) for all environment v
 
 - **Timeouts**: `worktree.hook_timeout` in `config.yaml` (default `10m`; see [Configuration](/configuration/#worktree)) bounds each `post_create` hook, `pre_remove` hook and PR fetch. `pre_merge` hooks and rebases have a 10-minute timeout. A timed-out hook has its entire process group stopped.
 - **Creation failures**: each creation step runs individually and preserves earlier steps. If copying/linking files, a `post_create` hook, or branch naming fails (or is interrupted by a `chasmd` restart), you can retry from the failed step or continue by skipping it. The checkout and snapshot-restore steps cannot be skipped.
-- **Removal failures**: if a `pre_remove` hook fails, the worktree stays. Chasm deletes the snapshot automatically if the worktree still matches it, or keeps the snapshot if the hook modified files before failing. Retrying restarts from the inspection check.
+- **Removal failures**: if a `pre_remove` hook fails, the worktree stays. Chasm deletes the snapshot automatically if the worktree still matches it, or keeps the snapshot if the hook modified files before failing. Retry restarts from the inspection check. For a failed manual hook, Remove anyway skips that hook and runs remaining hooks and safety checks. External resources may remain. Automatic removal stops on failure.
 - **Merge failures**: if a `pre_merge` hook fails or modifies tracked files, the target branch does not advance.
 
 ## Merging and rebasing
@@ -184,8 +150,8 @@ Chasm merges linked worktrees into their base branch by fast-forward. Neither th
 1. **Target branch**: `--into <branch>` if specified, else the branch's recorded base (`branch.<branch>.workmux-base`, mapping `origin/<name>` to local `<name>` when local), else the project's main branch.
 2. **Clean checks**: both the worktree being merged and the target branch's worktree (if checked out) must have no uncommitted tracked changes, no merge conflicts, no git operation in progress and no other agent running a turn. (An agent running `chasm worktree merge` for itself does not block its own merge.)
 3. **Serialized queue**: merges targeting the same branch run one at a time. CLI merges wait in order behind earlier merges into that branch, print how many merges are ahead, and leave the queue if cancelled. In-app merges do not queue and report busy if another merge to that target is running.
-4. **Automatic rebase**: when the target branch has commits your branch lacks, Chasm rebases your branch onto the target first (unless `--no-rebase` is passed or `merge_strategy` refuses it), runs `pre_merge` hooks, and fast-forwards the target. If the target advances while `pre_merge` hooks run, Chasm rebases onto the new target and re-runs hooks up to 3 times.
-5. **`merge_strategy`**: because Chasm lands only by fast-forward, unset or `merge_strategy: rebase` rebases automatically. If `.workmux.yaml` sets `merge_strategy` to `merge`, `squash`, or an unknown value, `chasm worktree merge` refuses unless you pass `--rebase` or `--no-rebase`.
+4. **Automatic rebase**: when the target branch has commits your branch lacks, Chasm rebases your branch onto the target first (unless `--no-rebase` is passed or `worktree.rebase` is false), runs `pre_merge` hooks, and fast-forwards the target. If the target advances while `pre_merge` hooks run, Chasm rebases onto the new target and re-runs hooks up to 3 times.
+5. **Explicit rebase** overrides `worktree.rebase: false`. Otherwise this setting requires a fast-forward.
 6. **Rebase conflicts**: if rebasing during a merge hits a conflict, Chasm aborts the rebase cleanly so neither branch is left mid-rebase and reports the conflicting files. Run `chasm worktree rebase` to resolve them, then merge again.
 
 ### In-app commands
@@ -346,4 +312,4 @@ chasm worktree restore <snapshot> [--project <path>]
 
 `chasm worktree restore` accepts either the short name printed by `chasm worktree removed` or the full `refs/chasm/removed/...` ref, and prints the restored worktree's path.
 
-Restoring creates a new worktree on the original branch name if free (otherwise `<branch>-restored`, `<branch>-restored-2`…), restores staged, unstaged and untracked files exactly as they were, and fills in missing gitignored files from `.workmux.yaml` `files.copy` and `files.symlink` (plus `CLAUDE.local.md`) without overwriting anything from the snapshot. `post_create` hooks do not run on restore so they cannot alter restored files.
+Restoring creates a new worktree on the original branch name if free (otherwise `<branch>-restored`, `<branch>-restored-2`…), restores staged, unstaged and untracked files exactly as they were, and fills in missing gitignored files from `.chasm.yaml` `files.copy` and `files.symlink` (plus `CLAUDE.local.md`) without overwriting anything from the snapshot. `post_create` hooks do not run on restore so they cannot alter restored files.

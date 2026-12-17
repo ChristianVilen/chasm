@@ -1690,10 +1690,10 @@ class Soak:
         # The first hook says the hooks started, so the lane can kill
         # chasmd while the second runs; both are safe to run again after an
         # interruption.
-        (wt / ".workmux.yaml").write_text(
-            "post_create:\n"
-            "  - 'pwd > .soak-hook-started'\n"
-            "  - 'sleep 2; pwd > .soak-post-create'\n")
+        (wt / ".chasm.yaml").write_text(
+            "worktree:\n  hooks:\n    post_create:\n"
+            "      - 'pwd > .soak-hook-started'\n"
+            "      - 'sleep 2; pwd > .soak-post-create'\n")
         subprocess.run(["git", "-C", str(wt), *git_id, "add", "."], check=True)
         subprocess.run(["git", "-C", str(wt), *git_id, "commit", "-q", "-m", "init"],
                        check=True)

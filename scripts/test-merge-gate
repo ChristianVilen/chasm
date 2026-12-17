@@ -2,6 +2,7 @@
 # Tests scripts/merge-gate in a scratch repository with a small workspace,
 # against fake SSH discovery and a fake rroute that records the checks run.
 set -euo pipefail
+unset CHASM_TARGET_BRANCH CHASM_WORKTREE
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
@@ -115,6 +116,12 @@ change() {
   git add -A
   git commit -qm "change $1"
 }
+
+branch release
+change Cargo.toml
+git checkout -qb native
+change README.md
+CHASM_TARGET_BRANCH=release CHASM_WORKTREE="$repo" gate "native target wins" 0 "" "nothing to check"
 
 branch dev-docs
 change dev/a.md

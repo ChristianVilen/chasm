@@ -169,7 +169,7 @@ const ST_BODY = {
     return stGroup('Projects', [
       stCard('Project folders', 'project_roots', cfgE('project_roots').line, cfgE('project_roots').source, stFixed(['project_roots']), 'The app offers the git repositories directly inside these.'),
       stCard('Editor', 'editor', cfgE('editor').line, cfgE('editor').source, stFixed(['editor']), 'What opens a worktree or a file at a line, and where it runs.'),
-    ]) + stGroup('Worktrees', [stCard('Hooks, cleanup and removal', 'worktree', (top('worktree') || {}).line, src('worktree'), stFixed(['worktree.hook_timeout', 'worktree.cleanup.idle_after', 'worktree.cleanup.disposable', 'worktree.remove_on_merge']), 'How worktrees are made is workmux\'s configuration (<code>.workmux.yaml</code>), which Chasm never overrides.')]);
+    ]) + stGroup('Worktrees', [stCard('Hooks, cleanup and removal', 'worktree', (top('worktree') || {}).line, src('worktree'), stFixed(['worktree.hook_timeout', 'worktree.cleanup.idle_after', 'worktree.cleanup.disposable', 'worktree.remove_on_merge']), 'Project defaults live in <code>.chasm.yaml</code>.')]);
   },
   all: () => stGroup('Every fixed key, as <code>chasm config show</code> lists them', [`<div class="scard"><div class="scb">${stFixed(CFG_SCHEMA.map(s => s[0]))}</div></div>`], 'Sections keyed by your own names (presets, keys, scripts, popups, profiles) are under their own headings.'),
 };

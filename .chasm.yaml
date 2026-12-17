@@ -1,0 +1,8 @@
+worktree:
+  files:
+    symlink: [history]
+  hooks:
+    pre_merge:
+      - scripts/merge-gate
+    pre_remove:
+      - scripts/demo-app reap --leaving "$CHASM_WORKTREE" || true

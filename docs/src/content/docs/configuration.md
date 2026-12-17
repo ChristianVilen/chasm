@@ -200,7 +200,19 @@ ci:
 
 ## Worktree
 
-These settings control Chasm's own worktree lifecycle and never override workmux project configuration (`.workmux.yaml` or `$XDG_CONFIG_HOME/workmux/config.yaml`). See [Project setup with workmux](/worktrees/#project-setup-with-workmux), [Hooks](/worktrees/#hooks), [Automatic removal on merge](/worktrees/#automatic-removal-on-merge), and [Removing, cleaning up and restoring](/worktrees/#removing-cleaning-up-and-restoring).
+Set personal worktree defaults here or under a channel. A project's [native settings](/worktrees/#project-setup) replace individual shared fields. Only `.chasm.yaml` accepts `ci.notify_success`. Use `chasm config show --project` for the winning values and sources.
+
+Directory, naming, prefix, hook shell, timeout, cleanup and automatic removal stay personal.
+
+```yaml
+worktree:
+  directory: ../{project}__worktrees
+  naming: full
+  prefix: ""
+  hook_shell: [bash, -c]
+  files:
+    copy: [.env.local]
+```
 
 | Key | Type / values | Default | Effect |
 | --- | --- | --- | --- |
@@ -476,7 +488,7 @@ history:
 | `CHASM_CHANNEL` | Overrides the channel name (1–48 chars of `a-z`, `0-9`, `_`, `-`, starting with a letter or digit), ahead of the bundle/install channel and build default (`stable` for release builds, `dev-<checkout>` for debug builds). |
 | `CHASM_CONFIG` | Overrides the path to `config.yaml` when non-empty. |
 | `CHASM_SHELL_ENV` | `1` makes `chasmd` take `PATH` from your login shell at startup and `0` stops it. Unset, an installed Chasm does and a development build doesn't (see [Agent CLIs](/overview/#agent-clis)). |
-| `XDG_CONFIG_HOME` | When an absolute path, sets the config directory for `config.yaml` (`$XDG_CONFIG_HOME/chasm/config.yaml`), global workmux config (`$XDG_CONFIG_HOME/workmux/config.yaml`), Ghostty and Alacritty config lookup, and `gh` config lookup. Defaults to `~/.config`. |
+| `XDG_CONFIG_HOME` | When an absolute path, sets the config directory for `config.yaml` (`$XDG_CONFIG_HOME/chasm/config.yaml`), Workmux conversion source (`$XDG_CONFIG_HOME/workmux/config.yaml`), Ghostty and Alacritty config lookup, and `gh` config lookup. Defaults to `~/.config`. |
 | `GHOSTTY_RESOURCES_DIR` | Where `terminal.theme: ghostty` looks for Ghostty's bundled themes (`$GHOSTTY_RESOURCES_DIR/themes`), instead of the app bundle on macOS or `$XDG_DATA_DIRS` on Linux. |
 | `XDG_DATA_HOME` | On Linux, when an absolute path, sets the channel data directory root (`$XDG_DATA_HOME/chasm/<channel>`, default `~/.local/share/chasm/<channel>`). On macOS, data lives in `~/Library/Application Support/chasm/<channel>`. |
 | `XDG_RUNTIME_DIR` | On Linux, when an absolute private (`0700`) directory with room for socket paths, sets the runtime directory root (`$XDG_RUNTIME_DIR/chasm/<channel>`, falling back to `/tmp/chasm-<uid>/<channel>`). |
@@ -520,9 +532,9 @@ See [Hooks](/worktrees/#hooks) for hook execution order and behavior.
 
 | Variable | Hooks | Value |
 | --- | --- | --- |
-| `WM_HANDLE`, `WORKMUX_HANDLE` | `post_create`, `pre_merge`, `pre_remove` | Worktree directory name. |
-| `WM_WORKTREE_PATH` | `post_create`, `pre_merge`, `pre_remove` | Absolute path to the worktree. |
-| `WM_PROJECT_ROOT` | `post_create`, `pre_merge`, `pre_remove` | Absolute path to the repository's main checkout. |
-| `WM_CONFIG_DIR` | `post_create`, `pre_merge` | Directory holding `.workmux.yaml` inside the worktree. |
-| `WM_BRANCH` | `pre_merge` | Worktree branch being merged. |
-| `WM_TARGET_BRANCH` | `pre_merge` | Target branch being merged into. |
+| `CHASM_HANDLE` | `post_create`, `pre_merge`, `pre_remove` | Worktree directory name. |
+| `CHASM_WORKTREE` | `post_create`, `pre_merge`, `pre_remove` | Absolute path to the worktree. |
+| `CHASM_PROJECT_ROOT` | `post_create`, `pre_merge`, `pre_remove` | Absolute path to the repository's main checkout. |
+| `CHASM_CONFIG_DIR` | `post_create`, `pre_merge` | Directory holding `.chasm.yaml` inside the worktree. |
+| `CHASM_BRANCH` | `pre_merge` | Worktree branch being merged. |
+| `CHASM_TARGET_BRANCH` | `pre_merge` | Target branch being merged into. |

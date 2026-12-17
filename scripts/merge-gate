@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Usage: scripts/merge-gate
 #
-# The `pre_merge` hook of .workmux.yaml: a worktree merges into its target
+# The `pre_merge` hook of .chasm.yaml and .workmux.yaml: a worktree merges into its target
 # branch only if the checks pass for what the branch changes. It reads
-# WM_TARGET_BRANCH (default main) and runs in the worktree.
+# CHASM_TARGET_BRANCH or WM_TARGET_BRANCH (default main) and runs in the worktree.
 #
 # Refuses when the target's tip isn't an ancestor of HEAD, since workmux runs
 # its hooks before its own rebase and would test a tree that isn't what lands;
@@ -31,8 +31,8 @@
 # `workmux merge --no-verify` or `--no-hooks` is not allowed; see AGENTS.md.
 set -euo pipefail
 
-target=${WM_TARGET_BRANCH:-main}
-cd "${WM_WORKTREE_PATH:-$(dirname "$0")/..}"
+target=${CHASM_TARGET_BRANCH:-${WM_TARGET_BRANCH:-main}}
+cd "${CHASM_WORKTREE:-${WM_WORKTREE_PATH:-$(dirname "$0")/..}}"
 
 say() { echo "merge-gate: $*" >&2; }
 refuse() {
