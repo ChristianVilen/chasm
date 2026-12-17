@@ -1,8 +1,9 @@
 //! `### respond`: answers prompts until stdin closes, so a running agent
 //! can be made to raise any Focus cause again and again.
 //!
-//! The first word of each prompt picks the turn; any other prompt
-//! completes like `done`:
+//! The first word of each prompt, after the header chasm puts on another
+//! agent's message, picks the turn; any other prompt completes like
+//! `done`:
 //!
 //! - `approval`: asks to run a Bash command and waits for the answer.
 //! - `plan [N]`: asks to leave plan mode with a plan (`ExitPlanMode`),
@@ -613,6 +614,16 @@ impl<W: Write> Agent<'_, W> {
                 .collect::<Vec<_>>()
                 .join(" "),
             _ => String::new(),
+        };
+        // The header chasm puts on another agent's message isn't the turn's
+        // first word.
+        let text = match text.split_once("\n\n") {
+            Some((head, rest))
+                if head.starts_with("[Message from agent ") && head.ends_with(']') =>
+            {
+                rest.to_owned()
+            }
+            _ => text,
         };
         if self.open.is_none() {
             match text.trim() {

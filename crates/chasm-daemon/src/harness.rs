@@ -185,6 +185,14 @@ pub(crate) trait HarnessDriver: Sync {
     /// can't stop one.
     fn stop_task(&self, intent: &str, task: &TaskId) -> Option<Vec<u8>>;
 
+    /// Whether the agent starts a turn of its own when a background
+    /// subagent or command it left running ends
+    /// ([`TurnCause::Task`](chasm_model::TurnCause::Task)), so a turn that
+    /// ended with one running is no stopping point ([`crate::report`]).
+    fn wakes_for_tasks(&self) -> bool {
+        false
+    }
+
     /// The write making `change` to the goal of the agent's session
     /// `session`, as for [`HarnessDriver::prompt`]; a new objective
     /// `replacing` the goal the session has. `None` if the harness takes

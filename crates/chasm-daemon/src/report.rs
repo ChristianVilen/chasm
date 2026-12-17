@@ -11,15 +11,30 @@
 //! it waits on; a turn the user or an agent interrupted is not reported.
 //! The user's own prompts, and chasm's, are reported to nobody.
 //!
+//! A turn that ends with background work still running that will wake its
+//! agent ([`HarnessDriver::wakes_for_tasks`]) is no stopping point: its
+//! report is held ([`Wake`], [`Held`]) and the turn the work starts takes
+//! over its prompts, so the sender hears once, when the agent's turn ends
+//! with nothing left to wake it. A held report goes out anyway when the
+//! work ends and no turn follows within [`WAKE_GRACE`], or when the work
+//! outlasts [`SUBAGENT_WAIT`] (for a subagent) or [`COMMAND_WAIT`] (for a
+//! background command, which may be a server that never ends). A failed
+//! turn and a request waiting on the user are reported at once.
+//! Heartbeats don't count as such work: they are chasm's prompts, hours
+//! off as often as minutes, and a turn they start is the agent's own.
+//!
 //! A turn's prompts are those its user messages carry: the one that
-//! started it and any steered into it, as the receiver's items show them.
-//! The session's actor works out what it owes ([`owed`]) whenever its
-//! latest ended turn, open requests or senders change. A thread sends it
+//! started it, any steered into it, and those of the turn before it when
+//! a finished background task started it ([`TurnCause::Task`]), as the
+//! receiver's items show them. The session's actor works out what it owes
+//! ([`owed`]) whenever its latest ended turn, open requests, senders or
+//! the background work that wakes it change. A thread sends it
 //! ([`spawn`]): in the transaction that queues a report, `reports` records
-//! each prompt and request reported on, so none is reported twice, however
-//! often the actor offers it again or chasmd restarts. Only a turn that
-//! ended in the last [`RECENT`] is reported, so a chasmd that replays old
-//! runs doesn't report what was long since read.
+//! each prompt with the turn end or request it was reported on, so none is
+//! reported twice, however often the actor offers it again or chasmd
+//! restarts. Only a turn that ended, or whose agent was last active, in
+//! the last [`RECENT`] is reported, so a chasmd that replays old runs
+//! doesn't report what was long since read.
 //!
 //! A worker that merges its worktree is stopped by the worktree's removal,
 //! so its turn ends interrupted and reports nothing. Instead, the merge
@@ -27,18 +42,21 @@
 //! ([`merged`]) once the removal that follows it ends ([`removed`]), or
 //! after [`REMOVAL_WAIT`] without one. A refused merge isn't: the worker
 //! is still running, and its turn-end report says how it dealt with it.
+//!
+//! [`HarnessDriver::wakes_for_tasks`]: crate::harness::HarnessDriver::wakes_for_tasks
+//! [`TurnCause::Task`]: chasm_model::TurnCause::Task
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
-    ActionId, ChasmSource, ItemBody, LiveState, PromptSource, Request, ScopeId, SessionId, TurnId,
-    TurnOutcome, TurnState,
+    ActionId, ChasmSource, ItemBody, LiveState, PromptSource, Request, RunState, ScopeId,
+    SessionId, TaskKind, TaskState, TaskStatus, TurnId, TurnOutcome, TurnState,
 };
 use chasm_protocol::{ActResult, Created, Rejection, RemovedBranch, SendMode};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -51,6 +69,18 @@ pub const RECENT: Duration = Duration::from_secs(10 * 60);
 /// The most of a reply a report carries, in bytes; the rest is left to
 /// `chasm agent read`.
 pub const MAX_REPLY: usize = 4096;
+
+/// How long after its turn ended a report waits on a background subagent
+/// that will wake the agent.
+pub const SUBAGENT_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// How long after its turn ended a report waits on a background command
+/// that will wake the agent.
+pub const COMMAND_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// How long a held report waits, once the work it waited on ended, for the
+/// turn that work starts.
+pub const WAKE_GRACE: Duration = Duration::from_secs(60);
 
 /// The reportable parts of one logical turn, checkpointed with the
 /// projection. A steer advances the turn ID without starting a new group.
@@ -108,6 +138,15 @@ impl Turn {
     }
 }
 
+/// Everything the actor of `session` owes the agents that prompted it,
+/// as it stands: what the reports thread holds of the session's is
+/// replaced by it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Due {
+    pub session: SessionId,
+    pub owed: Vec<Owed>,
+}
+
 /// What the actor of the session `session` owes the agents that prompted
 /// it.
 #[derive(Clone, Debug, PartialEq)]
@@ -117,12 +156,29 @@ pub struct Owed {
     /// The prompts from agents it reports on: each one's action and
     /// sender.
     pub prompts: Vec<(ActionId, SessionId)>,
+    pub wake: Wake,
+}
+
+/// Whether the agent may start a turn of its own that takes over a report
+/// of its ended turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wake {
+    /// Nothing will: report now.
+    No,
+    /// Background work that wakes the agent when it ends still runs: hold
+    /// the report until `until_ms` at most.
+    Pending { until_ms: i64 },
+    /// The agent could still be woken by work that just ended: hold a
+    /// report already held for [`WAKE_GRACE`] more, send any other now.
+    Maybe,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
-    /// The turn ended: its outcome and the agent's last words in it.
+    /// Turn `turn` ended: its outcome and the agent's last words in the
+    /// turns it reports on.
     Ended {
+        turn: TurnId,
         outcome: TurnOutcome,
         reply: Option<String>,
     },
@@ -131,8 +187,51 @@ pub enum What {
     Waits { request: String, asks: String },
 }
 
+/// The tasks the agent left running whose end wakes it, for a harness
+/// that wakes for them: its own background subagents and commands.
+pub(crate) fn wakers(live: &LiveState) -> impl Iterator<Item = &TaskState> {
+    let up = matches!(live.run, RunState::Running { .. });
+    (live.tasks.iter()).filter(move |t| {
+        up && t.status == TaskStatus::Running
+            && t.parent.is_none()
+            && (t.backgrounded || t.kind != TaskKind::Subagent)
+    })
+}
+
+/// Whether the agent may yet start a turn for work of its own that ends,
+/// after a turn that ended `outcome`, for a harness that `wakes` for it.
+fn wake(live: &LiveState, end_ms: i64, outcome: &TurnOutcome, wakes: bool) -> Wake {
+    if !wakes
+        || *outcome != (TurnOutcome::Completed {})
+        || !matches!(live.run, RunState::Running { .. })
+    {
+        return Wake::No;
+    }
+    let wait = wakers(live)
+        .map(|t| match t.kind {
+            TaskKind::Subagent => SUBAGENT_WAIT,
+            TaskKind::Bash | TaskKind::Other => COMMAND_WAIT,
+        })
+        .max();
+    match wait {
+        Some(wait) => Wake::Pending {
+            until_ms: end_ms.saturating_add(wait.as_millis() as i64),
+        },
+        None => Wake::Maybe,
+    }
+}
+
 /// Reports of the latest ended turn or each request the session waits on.
-pub(crate) fn owed(session: SessionId, live: &LiveState, turn: &Turn, now_ms: i64) -> Vec<Owed> {
+/// `active_ms` is when its agent was last active; `wakes` whether its
+/// harness wakes the agent for background work that ends.
+pub(crate) fn owed(
+    session: SessionId,
+    live: &LiveState,
+    turn: &Turn,
+    now_ms: i64,
+    active_ms: i64,
+    wakes: bool,
+) -> Vec<Owed> {
     if live.last_turn_end.is_none() && live.open_requests.is_empty() {
         return Vec::new();
     }
@@ -146,15 +245,17 @@ pub(crate) fn owed(session: SessionId, live: &LiveState, turn: &Turn, now_ms: i6
         return Vec::new();
     }
     if let Some(end) = &live.last_turn_end
-        && now_ms.saturating_sub(end.at_ms) < RECENT.as_millis() as i64
+        && now_ms.saturating_sub(end.at_ms.max(active_ms)) < RECENT.as_millis() as i64
     {
         return vec![Owed {
             session,
             what: What::Ended {
+                turn: end.turn,
                 outcome: end.outcome.clone(),
                 reply: turn.reply.as_ref().map(|(_, text)| text.clone()),
             },
             prompts,
+            wake: wake(live, end.at_ms, &end.outcome, wakes),
         }];
     }
     let mut owed = Vec::new();
@@ -167,6 +268,7 @@ pub(crate) fn owed(session: SessionId, live: &LiveState, turn: &Turn, now_ms: i6
                     asks: asks(&open.req),
                 },
                 prompts: prompts.clone(),
+                wake: Wake::No,
             });
         }
     }
@@ -188,7 +290,7 @@ fn asks(req: &Request) -> String {
 /// The key `reports` records a prompt reported on under.
 fn key(what: &What, action: ActionId) -> String {
     match what {
-        What::Ended { .. } => format!("end:{action}"),
+        What::Ended { turn, .. } => format!("end:{action}:{}.{}", turn.run.0, turn.n),
         What::Waits { request, .. } => format!("request:{request}:{action}"),
     }
 }
@@ -205,6 +307,7 @@ pub fn text(what: &What, name: &str, id: &str) -> Option<String> {
         What::Ended {
             outcome: TurnOutcome::Completed {},
             reply,
+            ..
         } => {
             let reply = match reply {
                 Some(reply) => cut(reply, &read),
@@ -448,17 +551,85 @@ fn refusal(reason: &Rejection) -> String {
     }
 }
 
+/// The reports of ended turns held for a turn of the agent's own
+/// ([`Wake`]), by session: each with when it goes out at the latest.
+#[derive(Default)]
+pub(crate) struct Held(HashMap<SessionId, (i64, Owed)>);
+
+impl Held {
+    /// Takes what `due`'s session owes now, in place of any report held
+    /// of it, and returns what goes out now.
+    pub fn offer(&mut self, due: Due, now_ms: i64) -> Vec<Owed> {
+        let before = self.0.remove(&due.session);
+        let mut send = Vec::new();
+        for owed in due.owed {
+            let until = match (owed.wake, &before) {
+                (Wake::Pending { until_ms }, _) => Some(until_ms),
+                (Wake::Maybe, Some((until, held))) if held.what == owed.what => {
+                    Some(match held.wake {
+                        // The work ended: the turn it starts is due.
+                        Wake::Pending { .. } => {
+                            now_ms.saturating_add(WAKE_GRACE.as_millis() as i64)
+                        }
+                        Wake::No | Wake::Maybe => *until,
+                    })
+                }
+                (Wake::Maybe | Wake::No, _) => None,
+            };
+            match until {
+                Some(until) if until > now_ms => {
+                    self.0.insert(due.session, (until, owed));
+                }
+                _ => send.push(owed),
+            }
+        }
+        send
+    }
+
+    /// The held reports whose time has come by `now_ms`, released.
+    pub fn expired(&mut self, now_ms: i64) -> Vec<Owed> {
+        let ripe: Vec<_> = (self.0.iter())
+            .filter(|(_, (until, _))| *until <= now_ms)
+            .map(|(session, _)| *session)
+            .collect();
+        ripe.into_iter()
+            .filter_map(|session| self.0.remove(&session).map(|(_, owed)| owed))
+            .collect()
+    }
+
+    /// When the next held report goes out.
+    pub fn next(&self) -> Option<i64> {
+        self.0.values().map(|(until, _)| *until).min()
+    }
+}
+
 /// Starts the thread that sends what actors find owed, sent to `rx`.
-pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<Owed>) {
+pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<Due>) {
     let _ = thread::Builder::new()
         .name("chasmd-reports".into())
         .spawn(move || {
-            while let Ok(owed) = rx.recv() {
+            let mut held = Held::default();
+            loop {
+                let received = match held.next() {
+                    Some(until) => {
+                        let wait = until.saturating_sub(crate::now_ms()).max(0);
+                        rx.recv_timeout(Duration::from_millis(wait as u64))
+                    }
+                    None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                let now = crate::now_ms();
+                let ready = match received {
+                    Ok(due) => held.offer(due, now),
+                    Err(RecvTimeoutError::Timeout) => held.expired(now),
+                    Err(RecvTimeoutError::Disconnected) => return,
+                };
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
-                if let Err(e) = send(&shared, &owed) {
-                    eprintln!("chasmd: session {}: cannot report: {e}", owed.session);
+                for owed in ready {
+                    if let Err(e) = send(&shared, &owed) {
+                        eprintln!("chasmd: session {}: cannot report: {e}", owed.session);
+                    }
                 }
             }
         });
@@ -661,7 +832,7 @@ mod tests {
                 item: item.clone(),
             });
         }
-        owed(me(), live, &group, NOW)
+        owed(me(), live, &group, NOW, 0, false)
     }
 
     #[test]
@@ -696,7 +867,7 @@ mod tests {
         let finish = |p: &mut Projector| {
             let line = br#"{"method":"turn/completed","params":{"turn":{"status":"completed"}}}"#;
             p.line(p.cursor().offset, line, NOW, None, &mut |_, _| {});
-            owed(me(), p.live(), p.report(), NOW)
+            owed(me(), p.live(), p.report(), NOW, 0, false)
         };
         send(&mut p, 1, "turn/start", boss());
         send(&mut p, 2, "turn/steer", None);
@@ -733,7 +904,10 @@ mod tests {
             [(action(1), BOSS.parse().unwrap()), (action(3), other)]
         );
         let restored = Projector::restore(driver, &p.checkpoint()).unwrap();
-        assert_eq!(owed(me(), restored.live(), restored.report(), NOW), reports);
+        assert_eq!(
+            owed(me(), restored.live(), restored.report(), NOW, 0, false),
+            reports
+        );
 
         send(&mut p, 5, "turn/start", None);
         assert!(finish(&mut p).is_empty());
@@ -806,6 +980,7 @@ mod tests {
         assert_eq!(
             owed[0].what,
             What::Ended {
+                turn: turn(3),
                 outcome: TurnOutcome::Completed {},
                 reply: Some("done".into()),
             }
@@ -858,9 +1033,185 @@ mod tests {
         );
     }
 
+    fn task(id: &str, kind: TaskKind, backgrounded: bool) -> TaskState {
+        TaskState {
+            backgrounded,
+            ..TaskState::started(chasm_model::TaskId(id.into()), kind, id)
+        }
+    }
+
+    /// The report of a turn that ended with work running that wakes the
+    /// agent is held: for a subagent's longest wait if one runs, else a
+    /// command's; and for a turn the work may yet follow, briefly.
+    #[test]
+    fn a_turn_left_with_work_that_wakes_the_agent_is_held() {
+        let items = [prompt(1, 1, NOW - 10, boss()), reply(1, NOW - 5, "later")];
+        let mut live = ended(1, NOW, TurnOutcome::Completed {});
+        live.run = RunState::Running { run: RunSeq(1) };
+        let wake = |live: &LiveState, wakes: bool| {
+            let mut group = Turn::default();
+            group.start(turn(1));
+            for (n, item) in items.iter().enumerate() {
+                group.record(&ItemChange::Upsert {
+                    seq: ItemSeq(n as u64),
+                    item: item.clone(),
+                });
+            }
+            let owed = owed(me(), live, &group, NOW, 0, wakes);
+            assert_eq!(owed.len(), 1);
+            owed[0].wake
+        };
+        let at = |wait: Duration| Wake::Pending {
+            until_ms: NOW + wait.as_millis() as i64,
+        };
+        assert_eq!(wake(&live, true), Wake::Maybe);
+        assert_eq!(wake(&live, false), Wake::No);
+
+        // A foreground subagent and a subagent's own command don't wake it.
+        live.tasks.push(task("fg", TaskKind::Subagent, false));
+        live.tasks.push(TaskState {
+            parent: Some(chasm_model::TaskId("fg".into())),
+            ..task("nested", TaskKind::Bash, true)
+        });
+        assert_eq!(wake(&live, true), Wake::Maybe);
+
+        live.tasks.push(task("cmd", TaskKind::Bash, true));
+        assert_eq!(wake(&live, true), at(COMMAND_WAIT));
+        live.tasks.push(task("sub", TaskKind::Subagent, true));
+        assert_eq!(wake(&live, true), at(SUBAGENT_WAIT));
+        assert_eq!(wake(&live, false), Wake::No);
+        live.tasks.last_mut().unwrap().status = TaskStatus::Completed;
+        assert_eq!(wake(&live, true), at(COMMAND_WAIT));
+
+        // A failed turn, or one whose run ended, is reported at once.
+        let mut failed = live.clone();
+        failed.last_turn_end.as_mut().unwrap().outcome = TurnOutcome::Error {
+            message: "boom".into(),
+        };
+        assert_eq!(wake(&failed, true), Wake::No);
+        live.run = RunState::Ended {
+            run: RunSeq(1),
+            outcome: chasm_model::RunOutcome::Exited {
+                status: Some(0),
+                signal: None,
+            },
+            at_ms: NOW,
+            cut_turn: None,
+            cut_tasks: false,
+        };
+        assert_eq!(wake(&live, true), Wake::No);
+    }
+
+    /// A turn whose report waited on work long past [`RECENT`] is still
+    /// reported if its agent was active since.
+    #[test]
+    fn a_turn_is_recent_while_its_agent_is_active() {
+        let at = NOW - 2 * RECENT.as_millis() as i64;
+        let live = ended(1, at, TurnOutcome::Completed {});
+        let mut group = Turn::default();
+        group.start(turn(1));
+        group.record(&ItemChange::Upsert {
+            seq: ItemSeq(0),
+            item: prompt(1, 1, at - 10, boss()),
+        });
+        assert!(owed(me(), &live, &group, NOW, at, true).is_empty());
+        assert_eq!(owed(me(), &live, &group, NOW, NOW - 1000, true).len(), 1);
+    }
+
+    fn due(wake: Wake, n: u32) -> Due {
+        Due {
+            session: me(),
+            owed: vec![Owed {
+                session: me(),
+                what: What::Ended {
+                    turn: turn(n),
+                    outcome: TurnOutcome::Completed {},
+                    reply: Some(format!("turn {n}")),
+                },
+                prompts: vec![(action(1), BOSS.parse().unwrap())],
+                wake,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_held_report_gives_way_to_the_turn_the_work_starts() {
+        let mut held = Held::default();
+        let pending = Wake::Pending {
+            until_ms: NOW + 1000,
+        };
+        assert!(held.offer(due(pending, 1), NOW).is_empty());
+        assert_eq!(held.next(), Some(NOW + 1000));
+        // The woken turn runs: nothing is owed, and the held report goes.
+        let running = Due {
+            session: me(),
+            owed: Vec::new(),
+        };
+        assert!(held.offer(running, NOW + 10).is_empty());
+        assert_eq!(held.next(), None);
+        // Its end, with nothing left to wake the agent, goes out at once.
+        assert_eq!(
+            held.offer(due(Wake::Maybe, 2), NOW + 20),
+            due(Wake::Maybe, 2).owed
+        );
+        assert_eq!(
+            held.offer(due(Wake::No, 3), NOW + 30),
+            due(Wake::No, 3).owed
+        );
+    }
+
+    #[test]
+    fn a_held_report_goes_out_when_no_turn_follows_the_work() {
+        let mut held = Held::default();
+        let pending = Wake::Pending {
+            until_ms: NOW + 1000,
+        };
+        assert!(held.offer(due(pending, 1), NOW).is_empty());
+        // The work ended: the turn it starts has a grace to come.
+        let grace = WAKE_GRACE.as_millis() as i64;
+        assert!(held.offer(due(Wake::Maybe, 1), NOW + 500).is_empty());
+        assert_eq!(held.next(), Some(NOW + 500 + grace));
+        // Offered again meanwhile, it keeps its time.
+        assert!(held.offer(due(Wake::Maybe, 1), NOW + 600).is_empty());
+        assert_eq!(held.next(), Some(NOW + 500 + grace));
+        assert!(held.expired(NOW + 499 + grace).is_empty());
+        let out = held.expired(NOW + 500 + grace);
+        assert_eq!(out, due(Wake::Maybe, 1).owed);
+        assert_eq!(held.next(), None);
+    }
+
+    #[test]
+    fn a_held_report_goes_out_when_the_work_outlasts_its_wait() {
+        let mut held = Held::default();
+        let pending = Wake::Pending {
+            until_ms: NOW + 1000,
+        };
+        assert!(held.offer(due(pending, 1), NOW).is_empty());
+        assert!(held.expired(NOW + 999).is_empty());
+        assert_eq!(held.expired(NOW + 1000), due(pending, 1).owed);
+        // Past its wait already, it isn't held at all.
+        assert_eq!(
+            held.offer(due(pending, 1), NOW + 1000),
+            due(pending, 1).owed
+        );
+    }
+
+    /// Each turn end is its own report, so the end of a turn a task woke
+    /// is reported even if the one before it was.
+    #[test]
+    fn each_ended_turn_reports_under_a_key_of_its_own() {
+        let end = |n| What::Ended {
+            turn: turn(n),
+            outcome: TurnOutcome::Completed {},
+            reply: None,
+        };
+        assert_ne!(key(&end(1), action(1)), key(&end(2), action(1)));
+    }
+
     #[test]
     fn a_report_carries_the_reply_cut_short_and_none_for_an_interrupt() {
         let done = |reply: &str| What::Ended {
+            turn: turn(1),
             outcome: TurnOutcome::Completed {},
             reply: Some(reply.into()),
         };
@@ -872,6 +1223,7 @@ mod tests {
         assert!(long.ends_with("(cut short; the rest: chasm agent read 01M9)"));
         assert!(long.len() < MAX_REPLY + 200);
         let interrupted = What::Ended {
+            turn: turn(1),
             outcome: TurnOutcome::Interrupted {},
             reply: None,
         };

@@ -47,7 +47,9 @@ chasm agent send feature-x --file notes.md
 - The receiver sees who sent it. When you started the receiver, or you pass
   `--report`, Chasm sends you the last reply of the turn that took your
   prompt once it ends: into your turn if you are working, else starting
-  one. You also get a report if the agent stops to wait on the user or
+  one. A Claude agent's turn that leaves a background subagent or command
+  running isn't reported: its report waits for the turn that work wakes
+  it for. You also get a report if the agent stops to wait on the user or
   fails. Do independent work, then end your turn. Don't wait or poll. Check
   children only after interruptions, to recover context, for a missing
   report or before wrapping up.

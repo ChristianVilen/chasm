@@ -246,7 +246,7 @@ pub struct Outlets {
     /// Where sessions are offered a generated title ([`crate::titles`]).
     pub titles: Sender<String>,
     /// Where actors send the reports they owe ([`crate::report`]).
-    pub reports: Sender<crate::report::Owed>,
+    pub reports: Sender<crate::report::Due>,
     /// Told the path an agent changed the repository at: the catalog reads
     /// the worktree's git state again.
     pub catalog: Sender<crate::publish::catalog::Load>,
@@ -952,10 +952,12 @@ struct Actor {
     /// The activity already recorded for a project close.
     last_close_evidence: RefCell<Option<CloseEvidence>>,
     /// What reports were last worked out by ([`crate::report`]): the
-    /// latest ended turn, open requests and number of agent prompts.
+    /// latest ended turn, open requests, number of agent prompts and
+    /// number of background tasks that wake the agent.
     reported: Option<(
         Option<chasm_model::TurnId>,
         Vec<chasm_model::RequestId>,
+        usize,
         usize,
     )>,
 }
@@ -1216,12 +1218,19 @@ impl Actor {
             live.last_turn_end.as_ref().map(|e| e.turn),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
             turn.prompt_count(),
+            crate::report::wakers(live).count(),
         );
         if self.reported.as_ref() != Some(&reported) {
             if let Ok(session) = self.session.parse() {
-                for owed in crate::report::owed(session, live, turn, crate::now_ms()) {
-                    let _ = self.engine.out.reports.send(owed);
-                }
+                let owed = crate::report::owed(
+                    session,
+                    live,
+                    turn,
+                    crate::now_ms(),
+                    self.projector().last_activity_ms(),
+                    self.projector().driver().wakes_for_tasks(),
+                );
+                let _ = (self.engine.out.reports).send(crate::report::Due { session, owed });
             }
             self.reported = Some(reported);
         }

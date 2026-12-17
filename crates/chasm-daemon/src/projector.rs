@@ -376,6 +376,9 @@ impl Projector {
             if live.last_turn != previous
                 && let TurnState::Running { turn, cause, .. } = &live.turn
                 && !(running && matches!(cause, chasm_model::TurnCause::Steer { .. }))
+                // A turn a finished background task starts goes on with
+                // the work of the one that left it running.
+                && !matches!(cause, chasm_model::TurnCause::Task { .. })
             {
                 self.saved.report.start(*turn);
             }

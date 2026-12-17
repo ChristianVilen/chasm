@@ -297,6 +297,38 @@ fn a_report_reaches_the_agent_that_prompted_and_ends_its_wait() {
     );
 }
 
+/// A turn that ends with a background subagent still at work is no
+/// stopping point: the agent that prompted it hears once, of the turn the
+/// subagent's end starts.
+#[test]
+fn a_turn_a_background_subagent_will_wake_is_reported_once_the_agent_is_done() {
+    let chasm = Chasm::start("report-held", 2);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done worker"]);
+    let boss = ids(&chasm)[0].clone();
+    let out = chasm
+        .command(&["agent", "send", "--report", "proj/2", "agents 1500"])
+        .env("CHASM_SESSION", &boss)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+
+    let read = || chasm.ok(&["agent", "read", "proj/1", "--turns", "20"]);
+    let reported = |read: &str| {
+        read.matches("finished its turn, sent through chasm.]")
+            .count()
+    };
+    let began = std::time::Instant::now();
+    while reported(&read()) == 0 && began.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let read = read();
+    assert_eq!(reported(&read), 1, "{read}");
+    assert!(read.contains("The background agent finished."), "{read}");
+    assert!(!read.contains("Started."), "{read}");
+}
+
 /// Without `--report`, an agent's message is reported back only from an
 /// agent it started.
 #[test]

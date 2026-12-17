@@ -155,6 +155,12 @@ impl HarnessDriver for Claude {
         ))
     }
 
+    /// Claude starts a turn when a background subagent ends, however it
+    /// ended, and when a background command completes or fails.
+    fn wakes_for_tasks(&self) -> bool {
+        true
+    }
+
     fn probe_context(&self, intent: &str) -> Option<Vec<u8>> {
         Some(control_request(
             intent,
