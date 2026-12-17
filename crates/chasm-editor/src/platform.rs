@@ -19,14 +19,26 @@ macro_rules! by_platform {
         }
     };
 }
-pub const MONO: &str = if cfg!(target_os = "macos") {
-    "Menlo"
-} else if cfg!(windows) {
-    "Consolas"
-} else {
-    "DejaVu Sans Mono"
-};
+/// The platform's monospaced family: fontconfig's `monospace` on Linux.
+pub fn mono() -> gpui::SharedString {
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo".into()
+    }
+    #[cfg(windows)]
+    {
+        "Consolas".into()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        static FAMILY: std::sync::OnceLock<gpui::SharedString> = std::sync::OnceLock::new();
+        FAMILY
+            .get_or_init(|| fc_match("monospace", "DejaVu Sans Mono"))
+            .clone()
+    }
+}
 
+/// The platform's UI family: fontconfig's `sans-serif` on Linux.
 pub fn ui_font() -> gpui::SharedString {
     #[cfg(target_os = "macos")]
     {
@@ -40,21 +52,24 @@ pub fn ui_font() -> gpui::SharedString {
     {
         static FAMILY: std::sync::OnceLock<gpui::SharedString> = std::sync::OnceLock::new();
         FAMILY
-            .get_or_init(|| {
-                std::process::Command::new("fc-match")
-                    .args(["--format=%{family[0]}", "sans-serif"])
-                    .stdin(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .output()
-                    .ok()
-                    .filter(|output| output.status.success())
-                    .and_then(|output| String::from_utf8(output.stdout).ok())
-                    .filter(|family| !family.trim().is_empty())
-                    .map_or_else(
-                        || "DejaVu Sans".into(),
-                        |family| family.trim().to_owned().into(),
-                    )
-            })
+            .get_or_init(|| fc_match("sans-serif", "DejaVu Sans"))
             .clone()
     }
+}
+
+/// The family fontconfig resolves `pattern` to, or `fallback` without
+/// fontconfig.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn fc_match(pattern: &str, fallback: &'static str) -> gpui::SharedString {
+    std::process::Command::new("fc-match")
+        .args(["--format=%{family[0]}", pattern])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|family| family.trim().to_owned())
+        .filter(|family| !family.is_empty())
+        .map_or_else(|| fallback.into(), Into::into)
 }

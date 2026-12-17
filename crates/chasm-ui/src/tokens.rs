@@ -400,7 +400,7 @@ pub mod font {
                     .iter()
                     .find(|name| name.eq_ignore_ascii_case(family))
             })
-            .map_or_else(|| editor::platform::MONO.into(), |name| name.clone().into())
+            .map_or_else(editor::platform::mono, |name| name.clone().into())
     }
 
     /// Makes `family` the code family, `None` for the chrome's; the caller
@@ -420,7 +420,7 @@ pub mod font {
         BUILT_IN
             .get()
             .cloned()
-            .unwrap_or_else(|| editor::platform::MONO.into())
+            .unwrap_or_else(editor::platform::mono)
     }
 
     /// The monospaced family of content: terminals, code, diffs and tool
@@ -454,7 +454,7 @@ pub mod font {
             assert_eq!(pick(&installed), "jetbrains mono");
             assert_eq!(pick(&["Menlo".into(), "SF Mono".into()]), "SF Mono");
             assert_eq!(pick(&installed[..2]), "Menlo");
-            assert_eq!(pick(&[]), editor::platform::MONO);
+            assert_eq!(pick(&[]), editor::platform::mono());
         }
 
         #[cfg(target_os = "macos")]

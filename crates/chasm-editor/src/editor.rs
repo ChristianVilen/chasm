@@ -298,7 +298,7 @@ impl Default for EditorStyle {
     fn default() -> Self {
         Self {
             // gpui doesn't resolve "SF Mono" on macOS.
-            font: font(crate::platform::MONO),
+            font: font(crate::platform::mono()),
             font_size: px(12.5),
             line_height: px(12.5 * 1.65),
             padding_x: px(24.),
