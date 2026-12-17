@@ -25,6 +25,7 @@
 - UX: Linux uses your system’s configured monospace font.
 - UX: Video previews on Linux use cached thumbnails or `ffmpeg` when available.
 - Perf: Faster History indexing and lower CPU use when reading agent transcripts.
+- Fix: Diagnostics checks the same PATH as Chasm’s terminals and agents, avoiding false missing-tool warnings when launched from the Dock or Finder.
 - Fix: Archive sessions with queued prompts without losing them. The prompts move to stashed drafts.
 - Fix: Start a side chat from a Claude session that has compacted its conversation.
 - Fix: Rewind to a steering prompt even when Pi dropped it on interruption.
