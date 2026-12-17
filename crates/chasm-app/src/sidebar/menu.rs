@@ -1136,7 +1136,11 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>()
         };
         assert!(!labels(&job).iter().any(|l| l.contains("localhost")));
-        let port = |port, web| chasm_protocol::Port { port, web };
+        let port = |port, web| chasm_protocol::Port {
+            port,
+            web,
+            named_url: None,
+        };
         job.ports = vec![
             port(5173, Some(true)),
             port(9229, Some(false)),

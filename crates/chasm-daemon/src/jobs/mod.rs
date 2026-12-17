@@ -1179,6 +1179,7 @@ impl Worker {
                 None => ports.push(Port {
                     port: listener.2,
                     web,
+                    named_url: None,
                 }),
             }
         }

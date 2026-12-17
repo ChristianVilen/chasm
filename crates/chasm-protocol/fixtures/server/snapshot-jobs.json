@@ -91,7 +91,8 @@
               "ports": [
                 {
                   "port": 6006,
-                  "web": true
+                  "web": true,
+                  "named_url": "http://p6006.usage-charts.web-0123456789abcdef0123.chasm.localhost:1355"
                 },
                 {
                   "port": 9229,

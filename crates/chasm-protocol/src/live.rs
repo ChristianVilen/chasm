@@ -86,6 +86,45 @@ impl TryFrom<String> for BrowserUrl {
 }
 
 impl BrowserUrl {
+    /// The backend port encoded in a canonical Chasm HTTP origin (no path).
+    /// Validate the literal authority before any URL normalization. This
+    /// checks syntax only. Embedded navigation must guarantee loopback at
+    /// connection time, including on redirects, or use the raw local URL.
+    pub fn named_origin_port(origin: &str) -> Option<u16> {
+        fn slug(s: &str) -> bool {
+            s.len() <= 40
+                && s.split('-').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                })
+        }
+
+        fn port(s: &str) -> Option<u16> {
+            if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse().ok()
+        }
+
+        let (host, proxy) = origin.strip_prefix("http://p")?.rsplit_once(':')?;
+        let (backend, rest) = host.strip_suffix(".chasm.localhost")?.split_once('.')?;
+        let (worktree, rest) = rest.split_once('.')?;
+        let (project, id) = rest.rsplit_once('-')?;
+        if port(proxy)? < 1024
+            || !slug(worktree)
+            || !slug(project)
+            || id.len() != 20
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        port(backend)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

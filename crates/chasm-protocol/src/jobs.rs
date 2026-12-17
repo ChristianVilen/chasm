@@ -111,13 +111,37 @@ pub struct Job {
 }
 
 /// A port a job listens on, which a browser reaches as `localhost`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Port {
     pub port: u16,
     /// What a `GET /` to it found: a web page, or not; `None` until it
     /// answered or if it never did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<bool>,
+    /// Advertised HTTP origin. Consumers should use [`Self::named_origin`]
+    /// and fall back to localhost on the original port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_url: Option<String>,
+}
+
+impl std::fmt::Debug for Port {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Port")
+            .field("port", &self.port)
+            .field("web", &self.web)
+            .field("named_url", &self.named_url.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl Port {
+    /// A well-formed origin for this web listener, if advertised.
+    /// This does not guarantee loopback resolution in an embedded browser.
+    pub fn named_origin(&self) -> Option<&str> {
+        let origin = self.named_url.as_deref()?;
+        (self.web == Some(true) && crate::BrowserUrl::named_origin_port(origin) == Some(self.port))
+            .then_some(origin)
+    }
 }
 
 /// Who started a job.

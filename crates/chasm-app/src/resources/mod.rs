@@ -997,7 +997,11 @@ mod tests {
         use chasm_protocol::{GoneWorktree, Port};
         let session = crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Idle {}).id;
         let terminal: TerminalId = "01JEB6Q8Z3M4N5P6Q7R8S9T004".parse().unwrap();
-        let port = |port, web| Port { port, web };
+        let port = |port, web| Port {
+            port,
+            web,
+            named_url: None,
+        };
         let wt = |path: &str| WorktreeRef {
             project: ProjectId("p".into()),
             path: path.into(),
@@ -1065,6 +1069,7 @@ mod tests {
         server.ports = vec![chasm_protocol::Port {
             port: 8000,
             web: None,
+            named_url: None,
         }];
         let hot = runaway(stray(2), RunawayKind::Cpu {}, 2.);
         // An agent with two servers below it.
