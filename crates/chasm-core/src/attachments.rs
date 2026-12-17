@@ -37,11 +37,18 @@ pub fn id_of(bytes: &[u8]) -> String {
 }
 
 fn chunks_id(chunks: &[impl AsRef<[u8]>]) -> String {
+    use std::fmt::Write as _;
+
     let mut hasher = Sha256::new();
     for chunk in chunks {
         hasher.update(chunk.as_ref());
     }
-    format!("{:x}", hasher.finalize())
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 /// Puts `bytes` in the store, if not there already, and returns their

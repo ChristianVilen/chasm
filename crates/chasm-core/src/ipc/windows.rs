@@ -94,9 +94,14 @@ impl Endpoint {
                 *byte = b'\\';
             }
         }
-        let key = Sha256::digest(logical);
+        use std::fmt::Write as _;
+
+        let mut name = format!(r"\\.\pipe\chasm-{sid}-");
+        for byte in Sha256::digest(logical) {
+            let _ = write!(&mut name, "{byte:02x}");
+        }
         Ok(Self {
-            name: wide(&format!(r"\\.\pipe\chasm-{sid}-{key:x}")),
+            name: wide(&name),
             sid,
         })
     }
