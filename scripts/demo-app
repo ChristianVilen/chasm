@@ -65,7 +65,9 @@ terminals get only an environment of the fixture's own (HOME in DIR/home,
 USER demo, a git config, a shell with no history, system tools and the
 fixture's bin on PATH), and run copies of the binaries staged in
 DIR/bin. Its chasm data directory lives in that home, so nothing the
-user's harnesses, git or shell know can show in it.
+user's harnesses, git or shell know can show in it. On Linux its
+fontconfig sees the user's fonts and font settings, so the UI and
+terminals draw in the fonts the user picked.
 
 The lab scenario (the default) is the test bed described next. The
 showcase scenario is for screenshots and videos: three invented projects
@@ -868,6 +870,24 @@ reap() {
     down_channel "$channel" "$fixture" || true
   done
   return 0
+}
+
+# Lets fixture $1's fontconfig, and the app's, which reads the same
+# configuration, see the user's own fonts and font settings on Linux, so
+# screenshots use the fonts the user picked. Only fonts reach the fixture:
+# its config names the user's font directories and fontconfig files.
+host_fonts() {
+  local conf="$1/home/.config/fontconfig/fonts.conf"
+  local data="${XDG_DATA_HOME:-$HOME/.local/share}"
+  local config="${XDG_CONFIG_HOME:-$HOME/.config}"
+  mkdir -p "${conf%/*}"
+  {
+    printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig>\n'
+    printf '  <dir>%s</dir>\n' "$data/fonts" "$HOME/.fonts"
+    printf '  <include ignore_missing="yes">%s</include>\n' \
+      "$config/fontconfig/conf.d" "$config/fontconfig/fonts.conf"
+    printf '</fontconfig>\n'
+  } >"$conf"
 }
 
 # Sets iso to the environment of fixture $1's demo, on channel
@@ -2014,6 +2034,7 @@ if [[ "$command" == run ]]; then
   fi
   stage "$fixture" "$CHASM_CHANNEL"
   mkdir -p "$fixture/home" "$fixture/tmp"
+  ! $linux || host_fonts "$fixture"
   isolation "$fixture"
   inner=(--state "$fixture" --scenario "$scenario")
   $headless && inner+=(--headless)

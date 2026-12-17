@@ -8,6 +8,7 @@ script that was run.
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -37,13 +38,32 @@ def set_clock(ms):
     time.sleep(0.12)
 
 
+# The terminals' family on the maintainer's Mac, so Linux screenshots look
+# like it where it is installed.
+TERMINAL_FONT = "IoskeleyMonoTerm Nerd Font Mono"
+
+
+def installed(family):
+    """Whether fontconfig has `family`; only Linux asks it."""
+    if sys.platform != "linux":
+        return False
+    try:
+        out = subprocess.run(["fc-list", family, "family"], capture_output=True,
+                             text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(family in line.split(",") for line in out.splitlines())
+
+
 def home_config(home, shell):
-    """Writes the isolated home's chasm config, terminal shell `shell`, zsh
-    setup and git identity."""
+    """Writes the isolated home's chasm config, terminal shell `shell` and
+    font, zsh setup and git identity."""
     # A simulated turn can stay paused indefinitely on a shared worker.
     power = "power: { keep_awake: off }\n" if sys.platform == "linux" else ""
+    font = f"  font_family: {TERMINAL_FONT}\n" if installed(TERMINAL_FONT) else ""
     write(home / ".config/chasm/config.yaml",
-          f"project_roots: [{home / 'code'}]\nterminal:\n  shell: {home}/.local/bin/demo-shell\n{power}")
+          f"project_roots: [{home / 'code'}]\nterminal:\n  shell: {home}/.local/bin/demo-shell\n"
+          f"{font}{power}")
     write(home / ".local/bin/demo-shell", shell, 0o755)
     write(home / ".zshrc", ZSHRC)
     write(home / ".gitconfig", "[user]\n\tname = Mira Okafor\n\temail = mira@fernhill.example\n"
