@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chasm · Diagnostics prototype</title>
+<style>
+/* Layout is restricted to flexbox and explicit scroll containers so it maps onto GPUI. */
+:root {
+  --bg: #131417; --panel: #191a1e; --panel2: #202227; --hover: #25272d; --sel: #2b2e36;
+  --border: #2b2d33; --text: #d9dbe0; --muted: #8d919b; --faint: #666a74;
+  --run: #6fcf97; --wait: #f2b155; --fail: #ef6b73; --done: #b5d86b; --accent: #7aa2f7;
+  --text2: #b4b7bf; --edge: #3a3d46; --well: #0f1013; --soft: #b6bac3; --strong: #eceef2;
+  --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: #0b0c0e; color: var(--text); font: 13px/1.45 var(--ui); display: flex; flex-direction: column; -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, input:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 1px; }
+code, pre, .mono { font-family: var(--mono); font-size: 11.5px; }
+code { color: var(--soft); }
+svg { flex: none; display: block; }
+.sp { flex: 1; } .dim { color: var(--faint); }
+kbd { font: 10.5px var(--ui); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--muted); }
+
+/* Prototype control strip: not part of the app */
+.proto { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 7px 14px; color: var(--faint); font-size: 11.5px; flex: none; }
+.proto b { color: var(--muted); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; font-size: 10.5px; }
+.proto .grp { display: flex; align-items: center; gap: 7px; }
+.proto .hint { margin-left: auto; }
+.seg { display: flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.seg button { padding: 3px 9px; color: var(--muted); }
+.seg button:hover { color: var(--text); }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button.on { background: var(--sel); color: var(--text); }
+
+/* Window */
+.win { position: relative; flex: 1; min-height: 0; background: var(--bg); display: flex; overflow: hidden; border-top: 1px solid var(--border); }
+.tbtn { height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; color: var(--text2); display: flex; gap: 6px; align-items: center; flex: none; white-space: nowrap; }
+.tbtn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.tbtn.pri { background: var(--accent); border-color: var(--accent); color: #0d1220; font-weight: 600; }
+.tbtn.pri:hover:not(:disabled) { background: #8fb2ff; color: #0d1220; }
+.xbtn { width: 28px; height: 28px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.xbtn:hover { background: var(--hover); color: var(--text); }
+.dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--c, var(--faint)); }
+.spin { width: 13px; height: 13px; flex: none; border-radius: 50%; border: 1.6px solid var(--edge); border-top-color: var(--accent); animation: spin .7s linear infinite; }
+.pend { width: 5px; height: 5px; margin: 0 4px; flex: none; border-radius: 50%; background: var(--edge); }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Sidebar */
+.side { width: 248px; flex: none; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--border); }
+.sidetop { height: 44px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 9px 0 13px; }
+.lights { display: flex; gap: 8px; margin-right: 6px; flex: none; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.25); }
+.lights i:nth-child(1) { background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+.newag { margin-left: auto; width: 26px; height: 26px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.newag:hover { background: var(--hover); color: var(--text); }
+#profArea { position: relative; flex: none; display: flex; min-width: 0; }
+.profbtn { position: relative; display: flex; align-items: center; gap: 7px; height: 26px; max-width: 150px; padding: 0 7px 0 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 12.5px; font-weight: 600; }
+.profbtn:hover { background: var(--hover); border-color: var(--edge); }
+.profbtn.open { background: var(--sel); border-color: var(--edge); }
+.profbtn svg { color: var(--faint); }
+.paway { position: absolute; top: -4px; right: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--wait); box-shadow: 0 0 0 2px var(--panel); }
+.profmenu { position: absolute; top: 32px; left: 0; z-index: 12; width: 256px; display: flex; flex-direction: column; gap: 2px; padding: 5px; background: var(--panel2); border: 1px solid var(--edge); border-radius: 9px; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 14px 36px rgba(0,0,0,.5); }
+.pmrow { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 8px 0 10px; border-radius: 6px; text-align: left; }
+.pmrow:hover { background: var(--sel); }
+.pmb { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pml { color: var(--text2); font-weight: 600; line-height: 16px; } .pmrow.on .pml { color: var(--text); }
+.pme { color: var(--faint); font-size: 11px; line-height: 14px; }
+.pmn { display: flex; align-items: center; gap: 5px; color: var(--wait); font-size: 11.5px; }
+.pmc { width: 16px; display: flex; justify-content: center; color: var(--muted); }
+.find { flex: none; display: flex; align-items: center; gap: 7px; height: 26px; margin: 0 9px 6px; padding: 0 6px 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--well); color: var(--faint); font-size: 12px; }
+.find:hover { border-color: var(--edge); color: var(--muted); }
+.find span { flex: 1; text-align: left; }
+.list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 7px 8px; display: flex; flex-direction: column; }
+.tic { width: 14px; height: 14px; flex: none; display: flex; align-items: center; justify-content: center; }
+.cv { flex: none; display: flex; color: var(--faint); transition: transform .12s; } .cv.o { transform: rotate(90deg); }
+.fp { flex: none; display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px 0 6px; margin-top: 4px; border-radius: 6px; text-align: left; }
+.fp:hover { background: var(--hover); }
+.fname { flex: none; max-width: 55%; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fpath { flex: 1; min-width: 0; color: var(--faint); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile { flex: none; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px 0 9px; border-radius: 6px; text-align: left; color: var(--text2); }
+.tile:hover { background: var(--hover); } .tile.on { background: var(--sel); color: var(--text); }
+.stripe { width: 3px; height: 16px; flex: none; border-radius: 2px; background: var(--c); }
+.tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dstat { font: 11px var(--mono); flex: none; display: flex; gap: 5px; } .dstat .a { color: var(--run); } .dstat .d { color: var(--fail); }
+.wn { flex: none; width: 16px; height: 16px; font: 10px/14px var(--mono); text-align: center; color: var(--faint); border: 1px solid var(--border); border-radius: 4px; }
+.fold { flex: none; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px 0 20px; border-radius: 6px; color: var(--faint); font-size: 11.5px; text-align: left; }
+.fold:hover { background: var(--hover); color: var(--text); }
+.closed { flex: none; height: 22px; padding: 0 8px 0 42px; color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty { padding: 18px 10px; color: var(--faint); font-size: 12px; }
+.status { flex: none; display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 7px 0 6px; border-top: 1px solid var(--border); }
+.dstate { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 7px; border-radius: 6px; color: var(--muted); font-size: 11.5px; text-align: left; white-space: nowrap; }
+.dstate:hover { background: var(--hover); color: var(--text); }
+.ibtn { position: relative; width: 28px; height: 26px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.ibtn:hover, .ibtn.on { background: var(--hover); color: var(--text); }
+.ibtn .bdg { position: absolute; top: -2px; right: -3px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--c); color: #16171a; font: 700 9.5px/14px var(--ui); box-shadow: 0 0 0 2px var(--panel); }
+
+/* Panes */
+.main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.fbar { flex: none; display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 14px; background: color-mix(in srgb, var(--c) 9%, var(--bg)); border-bottom: 1px solid color-mix(in srgb, var(--c) 32%, var(--border)); }
+.fbar > svg { color: var(--c); }
+.fbar .ft { flex: 1; min-width: 0; color: var(--text2); } .fbar .ft b { color: var(--strong); font-weight: 600; margin-right: 6px; }
+.fbar .tbtn { height: 24px; border-color: color-mix(in srgb, var(--c) 45%, var(--border)); color: var(--text); }
+.phd { flex: none; display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 16px; border-bottom: 1px solid var(--border); }
+.phd b { font-size: 14px; font-weight: 600; color: var(--strong); }
+.pill { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--c); }
+.plog { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; color: var(--text2); white-space: pre-wrap; line-height: 1.75; }
+.appr { flex: none; display: flex; align-items: center; gap: 8px; padding: 9px 12px 9px 16px; border-top: 1px solid var(--border); background: var(--panel); }
+
+/* Pages over the panes: Settings and Diagnostics share this shell */
+.setpage { display: none; position: absolute; inset: 0; z-index: 9; flex-direction: column; background: var(--bg); }
+.setpage.on { display: flex; }
+.sethead { flex: none; display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 12px 0 18px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.sethead h1 { margin: 0; font-size: 15px; font-weight: 600; color: var(--strong); }
+.spath { font-size: 11.5px; color: var(--muted); padding: 2px 6px; border-radius: 5px; }
+.spath:hover { background: var(--hover); color: var(--text); }
+.schan { font-size: 11.5px; color: var(--faint); } .schan b { font: 500 11.5px var(--mono); color: var(--muted); }
+.sstat { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--faint); }
+.setbody { flex: 1; min-height: 0; display: flex; }
+.setnav { width: 172px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; border-right: 1px solid var(--border); }
+.setnav button { display: flex; align-items: center; gap: 9px; height: 28px; padding: 0 9px; border-radius: 6px; color: var(--muted); text-align: left; }
+.setnav button:hover { background: var(--hover); color: var(--text); } .setnav button.on { background: var(--sel); color: var(--text); }
+.setnav .n { margin-left: auto; font: 600 10.5px var(--mono); color: var(--c); }
+.setmain { flex: 1; min-width: 0; overflow-y: auto; padding: 8px 24px 24px; }
+.srow { display: flex; align-items: center; gap: 16px; max-width: 640px; padding: 13px 0; border-bottom: 1px solid var(--border); }
+.sl { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; color: var(--muted); font-size: 12px; }
+.sl b { font-size: 13px; font-weight: 600; color: var(--strong); }
+.tog { width: 32px; height: 19px; flex: none; border-radius: 10px; background: var(--edge); display: flex; padding: 2px; transition: background .12s; }
+.tog i { width: 15px; height: 15px; border-radius: 50%; background: #e6e8ec; transition: transform .12s; }
+.tog.on { background: var(--accent); } .tog.on i { transform: translateX(13px); }
+
+/* Diagnostics */
+.dscroll { flex: 1; min-height: 0; overflow-y: auto; }
+.dwrap { max-width: 780px; margin: 0 auto; padding: 16px 22px 28px; display: flex; flex-direction: column; gap: 8px; }
+.verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
+.vic { width: 32px; height: 32px; flex: none; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
+.vtx { flex: 1 1 260px; min-width: 0; } .vt { font-size: 14px; font-weight: 600; color: var(--strong); } .vd { font-size: 12px; color: var(--muted); }
+.counts { display: flex; gap: 14px; flex: none; }
+.cnt { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); } .cnt b { font: 600 12.5px var(--mono); color: var(--text); } .cnt.z b { color: var(--faint); }
+.pbar { height: 2px; margin: -2px 2px 0; border-radius: 1px; background: var(--border); overflow: hidden; opacity: 0; } .pbar.on { opacity: 1; }
+.pbar i { display: block; height: 100%; background: var(--accent); }
+.dsub { display: flex; align-items: center; padding: 6px 2px 0; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+.lnk { color: var(--accent); font-size: 11.5px; } .lnk:hover { text-decoration: underline; }
+.dg { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.dg.bad { border-color: var(--edge); }
+.ghead { display: flex; align-items: center; gap: 9px; width: 100%; height: 36px; padding: 0 12px 0 10px; text-align: left; }
+.ghead:hover { background: var(--hover); }
+.gic { color: var(--muted); } .gt { font-weight: 600; color: var(--strong); flex: none; }
+.sum { flex: 1; min-width: 0; display: flex; gap: 6px; font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; }
+.sum .fail { color: var(--fail); } .sum .warn { color: var(--wait); } .sum i { font-style: normal; color: var(--edge); }
+.si { display: flex; flex: none; width: 15px; justify-content: center; }
+.si.ok { color: var(--run); } .si.warn { color: var(--wait); } .si.fail { color: var(--fail); } .si.info { color: var(--accent); } .si.skip { color: var(--faint); }
+.gbody { border-top: 1px solid var(--border); padding: 4px 12px 4px 31px; display: flex; flex-direction: column; }
+.ckl { display: flex; align-items: center; gap: 9px; min-height: 28px; }
+.ckn { width: 150px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ckv { flex: 1; min-width: 0; font: 11.5px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ck.skip .ckn, .ck.pend .ckn { color: var(--muted); } .ck.skip .ckv, .ck.pend .ckv, .ck.run .ckv { color: var(--faint); font-family: var(--ui); }
+.ck.fail .ckv { color: var(--fail); } .ck.warn .ckv { color: var(--wait); }
+.tag { flex: none; font-size: 10.5px; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--faint); }
+.ckd { margin: 2px 0 9px 24px; padding: 9px 11px; display: flex; flex-direction: column; gap: 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--well); }
+.dl { display: flex; gap: 10px; }
+.dk { width: 46px; flex: none; padding-top: 2px; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+.dv { flex: 1; min-width: 0; font-size: 12.5px; color: var(--soft); }
+.acts { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 7px; }
+.abtn { height: 24px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 6px; background: var(--panel2); color: var(--text); font-size: 12px; font-weight: 500; }
+.abtn:hover:not(:disabled) { background: var(--sel); }
+.cmd { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border: 1px dashed var(--edge); border-radius: 6px; color: var(--faint); }
+.cmd:hover { color: var(--text); border-style: solid; }
+
+/* Overlays */
+.scrim { position: absolute; inset: 0; z-index: 20; display: flex; justify-content: center; align-items: flex-start; padding: 72px 16px 24px; background: rgba(6,7,9,.55); }
+.pal, .sheet { width: 500px; max-width: 100%; max-height: 100%; display: flex; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 10px; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 18px 48px rgba(0,0,0,.55); overflow: hidden; }
+.pal input { flex: none; height: 42px; padding: 0 14px; background: none; border: 0; border-bottom: 1px solid var(--border); color: var(--text); font: 14px var(--ui); outline: none; }
+.plist { display: flex; flex-direction: column; gap: 2px; padding: 5px; overflow-y: auto; }
+.pi { flex: none; display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 6px; text-align: left; color: var(--text2); }
+.pi svg { color: var(--muted); } .pi.kb, .pi:hover { background: var(--sel); color: var(--text); }
+.pi .al { margin-left: auto; font-size: 11px; color: var(--faint); }
+.pnone { padding: 14px; color: var(--faint); }
+.pfoot { flex: none; display: flex; gap: 14px; padding: 7px 13px; border-top: 1px solid var(--border); color: var(--faint); font-size: 11px; }
+.sheet { width: 580px; }
+.shd { flex: none; display: flex; align-items: center; height: 44px; padding: 0 8px 0 16px; } .shd b { flex: 1; font-size: 14px; color: var(--strong); }
+.snote { flex: none; display: flex; gap: 9px; margin: 0 16px 10px; padding: 8px 10px; border-radius: 7px; font-size: 12px; color: var(--soft); background: color-mix(in srgb, var(--run) 8%, transparent); border: 1px solid color-mix(in srgb, var(--run) 25%, var(--border)); }
+.snote svg { color: var(--run); margin-top: 2px; }
+.sheet pre { flex: 1; min-height: 80px; margin: 0 16px; padding: 11px 13px; overflow: auto; background: var(--well); border: 1px solid var(--border); border-radius: 7px; color: var(--text2); line-height: 1.6; }
+.sft { flex: none; display: flex; align-items: center; gap: 8px; padding: 12px 16px; font-size: 11.5px; }
+.toast { position: absolute; left: 50%; bottom: 18px; z-index: 30; transform: translate(-50%, 8px); padding: 7px 12px; border-radius: 8px; background: var(--sel); border: 1px solid var(--edge); box-shadow: 0 8px 24px rgba(0,0,0,.45); font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .16s, transform .16s; white-space: nowrap; }
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+@media (max-width: 900px) { .side { width: 208px; } .dstat { display: none; } .sethead .schan { display: none; } }
+@media (max-width: 680px) { .side { display: none; } .setnav { width: 44px; } .setnav span { display: none; } .ckn { width: 104px; } .dwrap { padding: 12px; } .counts { flex-wrap: wrap; } .sethead .sstat { display: none; } }
+</style>
+</head>
+<body>
+
+<div class="proto">
+  <b>Prototype</b>
+  <div class="grp">State <div class="seg">
+    <button data-act="proto" data-k="scenario" data-v="issues">Realistic issues</button>
+    <button data-act="proto" data-k="scenario" data-v="healthy">Healthy</button>
+    <button data-act="proto" data-k="scenario" data-v="down">Daemon down</button>
+  </div></div>
+  <div class="grp">Platform <div class="seg">
+    <button data-act="proto" data-k="os" data-v="mac">macOS</button>
+    <button data-act="proto" data-k="os" data-v="linux">Linux</button>
+  </div></div>
+  <div class="grp">Entry points <div class="seg">
+    <button data-act="panes">Failure banner</button>
+    <button data-act="settings">Settings</button>
+    <button data-act="pal">Palette</button>
+  </div></div>
+  <span class="hint"><kbd>⌘K</kbd> then <kbd>doctor</kbd> · <kbd>⌘,</kbd> settings · <kbd>Esc</kbd> closes · remedies are simulated</span>
+</div>
+
+<div class="win" id="win">
+  <aside class="side" id="side"></aside>
+  <main class="main">
+    <div id="panes" style="flex:1;min-height:0;display:flex;flex-direction:column"></div>
+    <section class="setpage" id="pgSet">
+      <div class="sethead" id="sHead"></div>
+      <div class="setbody"><nav class="setnav" id="sNav"></nav><div class="setmain" id="sMain"></div></div>
+    </section>
+    <section class="setpage" id="pgDiag">
+      <div class="sethead" id="dHead"></div>
+      <div class="dscroll"><div class="dwrap" id="dBody"></div></div>
+    </section>
+  </main>
+  <div id="over"></div>
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+/* ---------- helpers ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
+const md = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+const pl = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const I = {
+  ok: '<circle cx="12" cy="12" r="9"/><path d="m8 12.5 3 3 5-6"/>',
+  warn: '<path d="M12 4 2.8 19.5h18.4zM12 10v4.5M12 17.2v.2"/>',
+  fail: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.2"/>',
+  skip: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  chev: '<path d="m9 6 6 6-6 6"/>',
+  down: '<path d="m7 10 5 5 5-5"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
+  set: '<path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  pulse: '<path d="M3 12h4l2.5-6 4 12 2.5-6H21"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
+  redo: '<path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5"/>',
+  shield: '<path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/><path d="m9 12 2.2 2.2L15 10"/>',
+  box: '<path d="M12 3 4 7v10l8 4 8-4V7zM4 7l8 4 8-4M12 11v10"/>',
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 2v4m4-4v4m-4 12v4m4-4v4M2 10h4m-4 4h4m12-4h4m-4 4h4"/>',
+  file: '<path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5M9 13h6M9 17h4"/>',
+  term: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 10 3 2.5L7 15m6 0h4"/>',
+  tool: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/>',
+  rows: '<path d="M4 6h16M4 12h16M4 18h10"/>'
+};
+const ic = (n, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${I[n]}</svg>`;
+const sic = st => st === 'run' ? '<i class="spin"></i>' : st === 'pend' ? '<span class="si"><i class="pend"></i></span>' : `<span class="si ${st}">${ic(st, 15)}</span>`;
+const COLOR = { ok: 'var(--run)', warn: 'var(--wait)', fail: 'var(--fail)', info: 'var(--accent)', skip: 'var(--faint)', running: 'var(--run)', approval: 'var(--wait)', done: 'var(--done)' };
+
+/* ---------- synthetic data ---------- */
+const VERSION = '0.9.4', BUILD = '2214', CONFIG = '~/.config/chasm/config.yaml';
+const PROFILES = [
+  { id: 'personal', name: 'Personal', color: '#7aa2f7', h: 'claude', ver: '2.1.4' },
+  { id: 'work', name: 'Work', color: '#f2b155', h: 'codex', ver: '0.42.0' },
+  { id: 'sandbox', name: 'Sandbox', color: '#b48ef0', h: 'pi', ver: '1.3.0' }
+];
+const PROJECTS = [
+  { id: 'chasm', p: 'personal', name: 'chasm', path: '~/code/chasm', closed: ['Bump gpui to 0.2', 'Trim startup logging', 'Persist sidebar folds'], agents: [
+    { id: 'a1', t: 'Fix pane resize jitter', s: 'running', add: 42, del: 7, br: 'fix/resize-jitter' },
+    { id: 'a2', t: 'Diagnostics page', s: 'approval', add: 318, del: 24, br: 'feat/diagnostics' }] },
+  { id: 'dotfiles', p: 'personal', name: 'dotfiles', path: '~/dotfiles', closed: [], agents: [
+    { id: 'a3', t: 'Tidy zsh completions', s: 'done', add: 12, del: 31, br: 'main' }] },
+  { id: 'relay', p: 'work', name: 'relay-api', path: '~/work/relay-api', closed: ['Rate limit headers', 'Drop legacy tokens'], agents: [
+    { id: 'a4', t: 'Migrate auth middleware', s: 'running', add: 164, del: 98, br: 'auth/middleware-v2' },
+    { id: 'a5', t: 'Flaky queue test', s: 'fail', add: 6, del: 2, br: 'fix/queue-flake' }] },
+  { id: 'billing', p: 'work', name: 'billing-web', path: '~/work/billing-web', closed: ['Invoice rounding'], agents: [] }
+];
+const LOG = {
+  running: ['› Read  crates/ui/src/pane.rs', '› Edit  crates/ui/src/pane.rs', '› Run   cargo check', '    Checking chasm-ui v0.9.4', '● Working · 2m 14s'],
+  approval: ['› Edit  src/diagnostics/mod.rs', '› Edit  src/diagnostics/report.rs', '● Waiting for approval'],
+  done: ['› Run   just lint', '✓ No issues found', '● Finished 12m ago'],
+  fail: ['› Run   cargo test queue::', '✗ 1 test failed', '● Stopped · exit 101']
+};
+const STATE_LABEL = { running: 'Running', approval: 'Needs approval', done: 'Done', fail: 'Failed' };
+const ISSUES = { issues: ['proto', 'shims', 'cfg', 'harness', 'gh', 'fzf', 'notif', 'banner'], healthy: [], down: ['down'] };
+
+/* ---------- state ---------- */
+const S = { scenario: 'issues', os: 'mac', page: 'panes', fixed: new Set(), open: {}, run: null, busy: null, notif: true,
+  channel: 'stable', profile: 'personal', agent: 'a1', fold: {}, closed: {}, pm: false, sec: 'general', over: null, pi: 0 };
+let timer, toastTimer, fixTimer;
+const has = id => ISSUES[S.scenario].includes(id) && !S.fixed.has(id);
+const osName = () => S.os === 'mac' ? 'macOS 15.2 arm64' : 'Linux 6.8 x86_64';
+
+/* ---------- checks: one pure function of state, nothing is probed ---------- */
+function groups() {
+  const mac = S.os === 'mac', down = has('down'), pm = mac ? 'brew install' : 'sudo apt install';
+  const skip = (v, r) => ({ s: 'skip', v, r: r || v });
+  const offline = skip('Not checked · daemon is offline', 'skipped, daemon offline');
+  const quiet = skip('Not checked · notifications are off', 'skipped, notifications off');
+  return [
+    { id: 'install', t: 'Installation', ic: 'box', c: [
+      { n: 'Channel', s: 'ok', v: S.channel },
+      { n: 'Build', s: 'ok', v: `${VERSION} (${BUILD}) · ${osName()}` },
+      { n: 'CLI on PATH', s: 'ok', v: 'chasm · same build as the app', r: 'same build as app' },
+      mac && (S.fixed.has('agent')
+        ? { n: 'LaunchAgent', s: 'ok', v: 'Loaded · daemon starts at login', r: 'loaded' }
+        : { n: 'LaunchAgent', s: 'info', tag: 'Optional', v: 'Not installed', why: 'The daemon starts when you open Chasm instead of at login. Nothing is broken.',
+            fix: { opt: 1, text: 'Install it to start the daemon at login.', label: 'Install LaunchAgent', id: 'agent', done: 'Simulated: LaunchAgent installed' } })
+    ].filter(Boolean) },
+    { id: 'daemon', t: 'Daemon', ic: 'cpu', c: [
+      down ? { n: 'Process', s: 'fail', v: 'No response on the local socket', r: 'no response', why: "Agents can't start, and running sessions stop reporting status to the sidebar.",
+               fix: { text: 'Start the daemon. Sessions that are still alive reattach on their own.', label: 'Start daemon', cmd: 'chasm ctl start', id: 'down', all: 1, done: 'Simulated: daemon started' } }
+           : { n: 'Process', s: 'ok', v: 'Running · pid 4127 · up 3h 12m', r: 'running' },
+      { n: 'Protocol', ...(down ? offline : has('proto')
+        ? { s: 'warn', v: '112 · older daemon build', why: 'The daemon still runs the previous build. The protocol is compatible, but daemon fixes from the update are pending.',
+            fix: { text: 'Restart the daemon. Attached sessions keep running and reattach.', label: 'Restart daemon', cmd: 'chasm ctl restart', id: 'proto', done: 'Simulated: daemon restarted on the current build' } }
+        : { s: 'ok', v: '112 on both sides' }) },
+      { n: 'Scheduler', ...(down ? offline : { s: 'ok', v: 'Enabled', r: 'enabled' }) },
+      { n: 'Live shims', ...(down ? offline : has('shims')
+        ? { s: 'info', v: '5 attached · 2 from build 0.9.3', why: 'Shims from an older build keep working. They pick up the current build the next time their session restarts. No action needed.' }
+        : { s: 'ok', v: '5 attached · all on the current build' }) }
+    ] },
+    { id: 'config', t: 'Configuration', ic: 'file', c: [
+      { n: 'Config file', s: 'ok', v: `${CONFIG} · parsed`, r: 'found, parsed' },
+      has('cfg') ? { n: 'Validation', s: 'warn', v: '1 unknown key', r: '1 unknown key (name withheld)', why: "`notifcations` on line 14 isn't a known key, so it is ignored and its settings fall back to defaults. Did you mean `notifications`?",
+                     fix: { text: 'Rename the key in the config file. Chasm reloads the file on save.', label: 'Rename to notifications', id: 'cfg', done: 'Simulated: key renamed, config reloaded' } }
+                 : { n: 'Validation', s: 'ok', v: 'All keys and values are valid' },
+      { n: 'Profiles', s: 'ok', v: `${PROFILES.length} defined · default is Personal`, r: `${PROFILES.length} defined` }
+    ] },
+    { id: 'harness', t: 'Harnesses', ic: 'term', c: PROFILES.map((p, i) => ({ n: p.name, rn: `Profile ${i + 1}`, ...(down
+        ? skip('Not checked · the daemon reports harnesses and it is offline', 'skipped, daemon offline')
+        : p.id === 'work' && has('harness')
+          ? { s: 'fail', v: `${p.h} · unavailable to the daemon`, r: `${p.h} unavailable`, why: `The ${p.name} profile cannot start Codex. Other harnesses may still work.`,
+              fix: { text: 'Check the profile directory and make sure the daemon can find Codex. Then recheck.', label: 'Recheck', id: 'harness', done: `Simulated: ${p.h} found by the daemon` } }
+          : { s: 'ok', v: `${p.h} · available` }) })) },
+    { id: 'tools', t: 'Tools', ic: 'tool', c: [
+      { n: 'git', s: 'ok', v: '2.47.1' },
+      has('gh') ? { n: 'gh', s: 'warn', v: '2.63.0 · not signed in', why: "Pull request status, review state and merge badges don't appear on agents.",
+                    fix: { text: 'Sign in from a terminal, then recheck.', label: 'Recheck', cmd: 'gh auth login', id: 'gh', done: 'Simulated: gh is signed in' } }
+                : { n: 'gh', s: 'ok', v: '2.63.0 · signed in' },
+      { n: 'fd', s: 'ok', v: mac ? 'fd 10.2.0' : 'fdfind 9.0.0 · found under its Debian name' },
+      has('fzf') ? { n: 'fzf', s: 'warn', v: 'Not found', why: 'The bundled file picker cannot open.',
+                     fix: { text: 'Install fzf with --freeze-right support, then recheck.', label: 'Recheck', cmd: `${pm} fzf`, id: 'fzf', done: 'Simulated: fzf 0.56.3 found' } }
+                 : { n: 'fzf', s: 'ok', v: '0.56.3' }
+    ] },
+    { id: 'notif', t: 'Notifications', ic: 'bell', c: [
+      S.notif ? { n: 'Opt-in', s: 'ok', v: 'On in Settings', r: 'on' }
+              : { n: 'Opt-in', s: 'info', tag: 'Optional', v: 'Off in Settings', r: 'off', why: 'You chose not to get desktop notifications. Approval requests still show in the sidebar.',
+                  fix: { opt: 1, text: 'Turn them on to hear when an agent needs approval or finishes.', label: 'Turn on', run: () => S.notif = true, done: 'Notifications turned on' } },
+      ...(mac ? [
+        { n: 'macOS permission', ...(!S.notif ? quiet : has('notif')
+          ? { s: 'warn', v: 'Denied in System Settings', r: 'denied', why: "macOS drops every alert, so you won't hear when an agent needs approval or finishes.",
+              fix: { text: 'Allow notifications for Chasm under System Settings › Notifications.', label: 'Open System Settings', id: 'notif', done: 'Simulated: permission allowed' } }
+          : { s: 'ok', v: 'Allowed' }) },
+        { n: 'Alert style', ...(!S.notif ? quiet : has('notif') ? skip('Not checked · needs permission first', 'skipped, no permission')
+          : has('banner') ? { s: 'info', tag: 'Optional', v: 'Banners off', why: 'Alerts go straight to Notification Center without appearing on screen. That is a valid choice. Sounds and badges still work.' }
+          : { s: 'ok', v: 'Banners' }) }
+      ] : [
+        { n: 'Notification service', ...(!S.notif ? quiet : has('notif')
+          ? { s: 'warn', v: 'No service on the session bus', r: 'no service', why: 'Nothing is listening on `org.freedesktop.Notifications`, so alerts are dropped silently.',
+              fix: { text: 'Start a notification daemon such as dunst or mako, then recheck.', label: 'Recheck', id: 'notif', done: 'Simulated: notification service found' } }
+          : { s: 'ok', v: 'dunst 1.11 · org.freedesktop.Notifications', r: 'present' }) }
+      ])
+    ] }
+  ];
+}
+const tally = cs => cs.reduce((k, c) => (k[c.live]++, k), { ok: 0, warn: 0, fail: 0, info: 0, skip: 0, run: 0, pend: 0 });
+/* overlays run progress onto the checks: live = real status, 'run' or 'pend' */
+function view(final) {
+  const gs = groups().sort((a, b) => Number(b.c.some(c => c.s === 'fail')) - Number(a.c.some(c => c.s === 'fail'))); let n = 0;
+  gs.forEach((g, gi) => {
+    g.c.forEach((c, ci) => { c.key = gi + '.' + ci; const i = n++;
+      c.live = final || S.run == null || i < S.run ? c.s : i === S.run ? 'run' : 'pend';
+      if (!final && S.busy === c.key) c.live = 'run'; });
+    g.k = tally(g.c); g.bad = g.k.fail + g.k.warn > 0; g.isOpen = S.open[g.id] ?? g.bad;
+  });
+  const all = gs.flatMap(g => g.c);
+  return { gs, all, n, k: tally(all) };
+}
+const sum = k => [[k.fail, 'fail', pl(k.fail, 'problem')], [k.warn, 'warn', pl(k.warn, 'warning')], [k.ok, '', k.ok + ' passed'], [k.info, '', pl(k.info, 'note')], [k.skip, '', k.skip + ' skipped']]
+  .filter(x => x[0]).map(x => `<span class="${x[1]}">${x[2]}</span>`).join('<i>·</i>');
+
+function reportText() {
+  const { gs, k } = view(true), TAG = { ok: 'ok', warn: 'warn', fail: 'FAIL', info: 'note', skip: 'skip' };
+  const L = ['Chasm diagnostics', `chasm ${VERSION} (${BUILD}) · ${S.channel} · ${osName()}`,
+    `${pl(k.fail, 'problem')}, ${pl(k.warn, 'warning')}, ${k.ok} passed, ${pl(k.info, 'note')}, ${k.skip} skipped`];
+  gs.forEach(g => { L.push('', `[${g.t}]`); g.c.forEach(c => L.push(`${TAG[c.s].padEnd(5)} ${c.rn || c.n}: ${c.r || c.v}`)); });
+  return L.join('\n');
+}
+
+/* ---------- render ---------- */
+function banner() {
+  if (has('down')) return { c: 'var(--fail)', i: 'fail', t: "Daemon isn't responding.", d: "Agents can't start and running sessions have stopped updating." };
+  if (has('harness')) return { c: 'var(--wait)', i: 'warn', t: "Codex unavailable in Work.", d: "Check the profile and daemon environment." };
+}
+function renderSide() {
+  const mac = S.os === 'mac', prof = PROFILES.find(p => p.id === S.profile), { k } = view(true), bad = k.fail + k.warn;
+  const waiting = id => PROJECTS.filter(p => p.p === id).flatMap(p => p.agents).filter(a => a.s === 'approval').length;
+  const away = PROFILES.some(p => p.id !== S.profile && waiting(p.id));
+  const mine = PROJECTS.filter(p => p.p === S.profile); let num = 0;
+  const glyph = a => a.s === 'done' ? `<span style="color:var(--done)">${ic('check', 13)}</span>` : a.s === 'fail' ? `<span style="color:var(--fail)">${ic('x', 13)}</span>` : `<i class="dot" style="--c:${COLOR[a.s]}"></i>`;
+  $('#side').innerHTML = `
+    <div class="sidetop">
+      ${mac ? '<div class="lights"><i></i><i></i><i></i></div>' : ''}
+      <div id="profArea">
+        <button class="profbtn ${S.pm ? 'open' : ''}" data-act="pm" title="Switch profile"><i class="dot" style="--c:${prof.color}"></i><span>${prof.name}</span>${ic('down', 12)}${away ? '<i class="paway"></i>' : ''}</button>
+        ${S.pm ? `<div class="profmenu">${PROFILES.map(p => { const w = waiting(p.id), np = PROJECTS.filter(x => x.p === p.id).length; return `
+          <button class="pmrow ${p.id === S.profile ? 'on' : ''}" data-act="prof" data-v="${p.id}"><i class="dot" style="--c:${p.color};width:8px;height:8px"></i>
+            <span class="pmb"><span class="pml">${p.name}</span><span class="pme">${p.h} · ${pl(np, 'project')}</span></span>
+            ${w ? `<span class="pmn"><i class="dot" style="--c:var(--wait);width:6px;height:6px"></i>${w} waiting</span>` : ''}
+            <span class="pmc">${p.id === S.profile ? ic('check', 13) : ''}</span></button>`; }).join('')}</div>` : ''}
+      </div>
+      <button class="newag" data-act="newag" title="New agent">${ic('plus', 15)}</button>
+    </div>
+    <button class="find" data-act="pal">${ic('search', 13)}<span>Search commands</span><kbd>${mac ? '⌘K' : 'Ctrl K'}</kbd></button>
+    <div class="list">${mine.length ? mine.map(p => { const folded = S.fold[p.id]; return `
+      <button class="fp" data-act="proj" data-v="${p.id}"><span class="tic cv ${folded ? '' : 'o'}">${ic('chev', 12)}</span><span class="fname">${p.name}</span><span class="fpath">${p.path}</span></button>
+      ${folded ? '' : p.agents.map(a => `<button class="tile ${S.page === 'panes' && a.id === S.agent ? 'on' : ''}" data-act="agent" data-v="${a.id}">
+          <i class="stripe" style="--c:${COLOR[a.s]}"></i><span class="tic">${glyph(a)}</span><span class="tt">${esc(a.t)}</span>
+          <span class="dstat"><span class="a">+${a.add}</span><span class="d">−${a.del}</span></span><span class="wn">${++num}</span></button>`).join('')
+        + (p.closed.length ? `<button class="fold" data-act="closed" data-v="${p.id}"><span class="tic cv ${S.closed[p.id] ? 'o' : ''}">${ic('chev', 11)}</span>${p.closed.length} closed</button>` : '')
+        + (S.closed[p.id] ? p.closed.map(t => `<div class="closed">${esc(t)}</div>`).join('') : '')}`; }).join('')
+      : '<div class="empty">No projects in this profile yet. Start an agent with the + button.</div>'}</div>
+    <div class="status">
+      <button class="dstate" data-act="diag" title="Open Diagnostics"><i class="dot" style="--c:${has('down') ? 'var(--fail)' : 'var(--run)'}"></i>${has('down') ? 'Daemon offline' : 'Daemon running'}</button>
+      <button class="ibtn ${S.page === 'diag' ? 'on' : ''}" data-act="diag" title="Diagnostics">${ic('pulse', 15)}${bad ? `<span class="bdg" style="--c:${k.fail ? 'var(--fail)' : 'var(--wait)'}">${bad}</span>` : ''}</button>
+      <button class="ibtn ${S.page === 'settings' ? 'on' : ''}" data-act="settings" title="Settings">${ic('set', 15)}</button>
+    </div>`;
+}
+function renderPanes() {
+  const b = banner(), a = PROJECTS.flatMap(p => p.agents).find(a => a.id === S.agent);
+  $('#panes').innerHTML = `
+    ${b ? `<div class="fbar" style="--c:${b.c}">${ic(b.i, 15)}<span class="ft"><b>${b.t}</b>${b.d}</span><button class="tbtn" data-act="diag">${ic('pulse', 13)}Diagnose</button></div>` : ''}
+    ${a ? `<div class="phd"><b>${esc(a.t)}</b><code>${a.br}</code><span class="sp"></span><span class="pill" style="--c:${COLOR[a.s]}"><i class="dot"></i>${STATE_LABEL[a.s]}</span></div>
+      <div class="plog mono">${LOG[a.s].map(esc).join('\n')}</div>
+      ${a.s === 'approval' ? `<div class="appr"><span>Wants to run <code>cargo test -p chasm-diagnostics</code></span><span class="sp"></span><button class="tbtn" data-act="decide" data-v="done">Deny</button><button class="tbtn pri" data-act="decide" data-v="running">Allow</button></div>` : ''}`
+      : `<div class="empty" style="padding:28px">No agent selected.</div>`}`;
+}
+function renderSet() {
+  const mac = S.os === 'mac', { k } = view(true), bad = k.fail + k.warn;
+  const row = (t, d, ctl) => `<div class="srow"><div class="sl"><b>${t}</b><span>${d}</span></div>${ctl}</div>`;
+  const tog = (act, on) => `<button class="tog ${on ? 'on' : ''}" data-act="${act}" role="switch" aria-checked="${on}"><i></i></button>`;
+  $('#sHead').innerHTML = `<h1>Settings</h1><button class="spath mono" data-act="cmd" data-v="${CONFIG}" data-m="Config path copied" title="Copy path">${CONFIG}</button>
+    <span class="schan">channel <b>${S.channel}</b></span><span class="sp"></span><button class="xbtn" data-act="panes" title="Close (Esc)">${ic('x', 15)}</button>`;
+  $('#sNav').innerHTML = [['general', 'rows', 'General'], ['notifications', 'bell', 'Notifications'], ['diagnostics', 'pulse', 'Diagnostics']].map(([id, i, t]) =>
+    `<button class="${S.sec === id ? 'on' : ''}" data-act="sec" data-v="${id}" title="${t}">${ic(i)}<span>${t}</span>${id === 'diagnostics' && bad ? `<b class="n" style="--c:${k.fail ? 'var(--fail)' : 'var(--wait)'}">${bad}</b>` : ''}</button>`).join('');
+  $('#sMain').innerHTML = {
+    general: row('Release channel', 'Nightly builds update daily and may be unstable.',
+        `<div class="seg">${['stable', 'nightly'].map(c => `<button class="${S.channel === c ? 'on' : ''}" data-act="chan" data-v="${c}">${c}</button>`).join('')}</div>`)
+      + (mac ? row('Start daemon at login', 'Installs a LaunchAgent for this channel. Optional.', tog('login', S.fixed.has('agent'))) : ''),
+    notifications: row('Desktop notifications', 'Alert when an agent needs approval or finishes. Off by default. Diagnostics treats off as a choice, not a problem.', tog('notif', S.notif)),
+    diagnostics: row('Diagnostics', 'Checks installation, daemon, config, harnesses, tools and notifications. Everything runs on this machine.',
+        `<button class="tbtn pri" data-act="diag">${ic('pulse', 13)}Run diagnostics</button>`)
+      + row('Current state', `<span class="sum">${sum(k)}</span>`, '')
+      + row('Other ways in', `Command palette: type “doctor”. Failure banners also carry a Diagnose button.`, `<button class="tbtn" data-act="pal">Open palette</button>`)
+  }[S.sec];
+}
+function renderDiag() {
+  const { gs, n, k } = view(), running = S.run != null, done = n - k.pend - k.run, locked = running || S.busy;
+  const allOpen = gs.every(g => g.isOpen);
+  $('#dHead').innerHTML = `<h1>Diagnostics</h1><span class="schan">${S.os === 'mac' ? 'macOS' : 'Linux'} · <b>${S.channel} ${VERSION}</b></span>
+    <span class="sstat">${running ? `Checking ${Math.min(done + 1, n)} of ${n}` : 'Checked just now'}</span><span class="sp"></span>
+    <button class="tbtn" data-act="report" ${running ? 'disabled' : ''}>${ic('copy', 13)}Copy report</button>
+    <button class="tbtn pri" data-act="run" ${locked ? 'disabled' : ''}>${ic('redo', 13)}${running ? 'Running…' : 'Run again'}</button>
+    <button class="xbtn" data-act="panes" title="Close (Esc)">${ic('x', 15)}</button>`;
+  const v = running ? { c: 'var(--accent)', i: 'pulse', t: 'Running checks…', d: `${done} of ${n} finished. Results appear as each check completes.` }
+    : k.fail ? { c: 'var(--fail)', i: 'fail', t: `${pl(k.fail, 'problem')} need${k.fail === 1 ? 's' : ''} attention`, d: "Check the expanded results below for next steps." }
+    : k.warn ? { c: 'var(--wait)', i: 'warn', t: `${pl(k.warn, 'warning')}, nothing blocking`, d: 'Agents can run. Some features are reduced until these are fixed.' }
+    : { c: 'var(--run)', i: 'ok', t: 'Everything checks out', d: `${k.ok} checks passed${k.info ? ` · ${pl(k.info, 'optional note')}` : ''}.` };
+  const cnt = (s, label) => `<span class="cnt ${k[s] ? '' : 'z'}"><i class="dot" style="--c:${k[s] ? COLOR[s] : 'var(--edge)'}"></i><b>${k[s]}</b>${label}</span>`;
+  const check = c => {
+    const st = c.live, live = st === c.s, f = c.fix;
+    const detail = live && (c.why || f) && st !== 'ok' && st !== 'skip';
+    return `<div class="ck ${st}">
+      <div class="ckl">${sic(st)}<span class="ckn">${esc(c.n)}</span><span class="ckv">${st === 'run' ? 'Checking…' : st === 'pend' ? 'Queued' : esc(c.v)}</span>
+        ${live && (st === 'skip' || st === 'info') ? `<span class="tag">${st === 'skip' ? 'Skipped' : c.tag || 'Info'}</span>` : ''}</div>
+      ${detail ? `<div class="ckd">
+        ${c.why ? `<div class="dl"><span class="dk">${st === 'info' ? 'Note' : 'Effect'}</span><span class="dv">${md(c.why)}</span></div>` : ''}
+        ${f ? `<div class="dl"><span class="dk">${f.opt ? 'Option' : 'Fix'}</span><span class="dv">${md(f.text)}<div class="acts">
+          <button class="abtn" data-act="fix" data-k="${c.key}" ${locked ? 'disabled' : ''}>${f.label}</button>
+          ${f.cmd ? `<button class="cmd" data-act="cmd" data-v="${esc(f.cmd)}" title="Copy command"><code>${esc(f.cmd)}</code>${ic('copy', 12)}</button>` : ''}</div></span></div>` : ''}
+      </div>` : ''}</div>`;
+  };
+  $('#dBody').innerHTML = `
+    <div class="verdict" style="--c:${v.c}"><div class="vic">${running ? '<i class="spin"></i>' : ic(v.i, 18)}</div>
+      <div class="vtx"><div class="vt">${v.t}</div><div class="vd">${v.d}</div></div>
+      <div class="counts">${cnt('fail', k.fail === 1 ? 'problem' : 'problems')}${cnt('warn', k.warn === 1 ? 'warning' : 'warnings')}${cnt('ok', 'passed')}${k.info ? cnt('info', k.info === 1 ? 'note' : 'notes') : ''}${cnt('skip', 'skipped')}</div></div>
+    <div class="pbar ${running ? 'on' : ''}"><i style="width:${done / n * 100}%"></i></div>
+    <div class="dsub"><span>${gs.length} groups · ${n} checks</span><span class="sp"></span><button class="lnk" data-act="expand">${allOpen ? 'Collapse all' : 'Expand all'}</button></div>
+    ${gs.map(g => { const K = g.k, queued = K.pend === g.c.length;
+      const st = K.run ? 'run' : queued ? 'pend' : K.fail ? 'fail' : K.warn ? 'warn' : K.ok ? 'ok' : K.info ? 'info' : 'skip';
+      return `<div class="dg ${g.bad ? 'bad' : ''}">
+        <button class="ghead" data-act="tog" data-v="${g.id}" aria-expanded="${g.isOpen}"><span class="cv ${g.isOpen ? 'o' : ''}">${ic('chev', 12)}</span><span class="gic">${ic(g.ic, 15)}</span>
+          <span class="gt">${g.t}</span><span class="sum">${queued ? 'Queued' : sum(K) || 'Checking…'}</span>${sic(st)}</button>
+        ${g.isOpen ? `<div class="gbody">${g.c.map(check).join('')}</div>` : ''}</div>`; }).join('')}`;
+}
+function render() {
+  document.querySelectorAll('.proto [data-k]').forEach(b => b.classList.toggle('on', S[b.dataset.k] === b.dataset.v));
+  $('#pgSet').classList.toggle('on', S.page === 'settings'); $('#pgDiag').classList.toggle('on', S.page === 'diag');
+  renderSide(); renderPanes(); renderSet(); renderDiag();
+}
+
+/* ---------- behaviour ---------- */
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2400); }
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.append(t); t.select(); const ok = document.execCommand('copy'); t.remove(); return ok; }
+}
+function go(page) { S.page = page; S.pm = false; render(); }
+function run() {
+  clearTimeout(timer); S.open = {}; S.busy = null; S.run = 0; render();
+  const n = view().n;
+  const step = () => { if (++S.run >= n) { S.run = null; render(); return; } renderDiag(); timer = setTimeout(step, 70 + Math.random() * 130); };
+  timer = setTimeout(step, 280);
+}
+function openDiag(doRun = true) { S.page = 'diag'; S.pm = false; doRun ? run() : render(); }
+function closeOver() { S.over = null; $('#over').innerHTML = ''; }
+
+const CMDS = [
+  { id: 'diag', t: 'Run Diagnostics', k: 'doctor health check troubleshoot', ic: 'pulse', run: () => openDiag() },
+  { id: 'report', t: 'Copy Diagnostics Report', k: 'doctor report support', ic: 'copy', run: () => { clearTimeout(timer); S.run = null; openDiag(false); openReport(); } },
+  { id: 'settings', t: 'Open Settings', k: 'preferences config', ic: 'set', run: () => go('settings') },
+  { id: 'new', t: 'New Agent', k: 'start spawn', ic: 'plus', run: () => A.newag() },
+  { id: 'agents', t: 'Show Agents', k: 'panes close back', ic: 'rows', run: () => go('panes') }
+];
+function palMatches() {
+  const q = $('#palIn').value.trim().toLowerCase();
+  return CMDS.map(c => { const inTitle = c.t.toLowerCase().includes(q), alias = q && !inTitle ? c.k.split(' ').find(w => w.startsWith(q)) : null;
+    return !q || inTitle || alias ? { ...c, alias } : null; }).filter(Boolean);
+}
+function palList() {
+  const m = palMatches(); S.pi = Math.max(0, Math.min(S.pi, m.length - 1));
+  $('#palList').innerHTML = m.length ? m.map((c, i) => `<button class="pi ${i === S.pi ? 'kb' : ''}" data-act="cmdrun" data-v="${c.id}">${ic(c.ic)}<span>${c.t}</span>
+    <span class="al">${c.alias ? `alias <code>${c.alias}</code>` : c.id === 'diag' ? '<code>doctor</code>' : ''}</span></button>`).join('') : '<div class="pnone">No matching commands</div>';
+}
+function openPal() {
+  S.over = 'pal'; S.pi = 0; S.pm = false; renderSide();
+  $('#over').innerHTML = `<div class="scrim" data-act="scrim"><div class="pal"><input id="palIn" placeholder="Type a command…" autocomplete="off" spellcheck="false" aria-label="Command">
+    <div class="plist" id="palList"></div><div class="pfoot"><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>↵</kbd> run</span><span><kbd>Esc</kbd> close</span></div></div></div>`;
+  palList(); $('#palIn').focus();
+}
+function runCmd(id) { closeOver(); CMDS.find(c => c.id === id).run(); }
+function openReport() {
+  const text = reportText(); S.over = 'report';
+  $('#over').innerHTML = `<div class="scrim" data-act="scrim"><div class="sheet" role="dialog" aria-label="Copy report">
+    <div class="shd"><b>Copy report</b><button class="xbtn" data-act="close" title="Close">${ic('x', 15)}</button></div>
+    <div class="snote">${ic('shield', 15)}<span>This is exactly what gets copied. Profile names, file paths, config key names, process IDs and raw error output are left out.</span></div>
+    <pre>${esc(text)}</pre>
+    <div class="sft"><span class="dim">${text.split('\n').length} lines · plain text</span><span class="sp"></span><button class="tbtn" data-act="close">Cancel</button><button class="tbtn pri" data-act="docopy">${ic('copy', 13)}Copy to clipboard</button></div></div></div>`;
+}
+
+const A = {
+  proto(el) { clearTimeout(fixTimer); S[el.dataset.k] = el.dataset.v; S.fixed.clear(); S.notif = true; S.open = {}; clearTimeout(timer); S.run = S.busy = null; S.page === 'diag' ? run() : render(); },
+  diag: () => openDiag(), settings: () => go('settings'), panes: () => go('panes'), pal: () => openPal(), run: () => run(), report: () => openReport(), close: () => closeOver(),
+  scrim(el, e) { if (e.target === el) closeOver(); },
+  cmdrun: el => runCmd(el.dataset.v),
+  docopy(el) { copy($('#over pre').textContent).then(ok => { if (!ok) return toast('Copy failed. Select the report and copy manually.'); el.innerHTML = ic('check', 13) + 'Copied'; toast('Report copied to clipboard'); setTimeout(() => S.over === 'report' && closeOver(), 900); }); },
+  cmd(el) { copy(el.dataset.v).then(ok => toast(ok ? el.dataset.m || 'Command copied' : 'Copy failed')); },
+  tog(el) { const g = view().gs.find(g => g.id === el.dataset.v); S.open[g.id] = !g.isOpen; renderDiag(); },
+  expand() { const { gs } = view(), open = !gs.every(g => g.isOpen); gs.forEach(g => S.open[g.id] = open); renderDiag(); },
+  fix(el) {
+    const [gi, ci] = el.dataset.k.split('.'), g = view().gs[gi], c = g.c[ci], f = c.fix;
+    S.open[g.id] = true; S.busy = c.key; renderDiag();
+    fixTimer = setTimeout(() => { S.busy = null; f.run ? f.run() : S.fixed.add(f.id); toast(f.done); f.all ? run() : render(); }, 800);
+  },
+  pm() { S.pm = !S.pm; renderSide(); },
+  prof(el) { S.profile = el.dataset.v; S.pm = false; S.agent = PROJECTS.filter(p => p.p === S.profile).flatMap(p => p.agents)[0]?.id ?? null; render(); },
+  proj(el) { S.fold[el.dataset.v] = !S.fold[el.dataset.v]; renderSide(); },
+  closed(el) { S.closed[el.dataset.v] = !S.closed[el.dataset.v]; renderSide(); },
+  agent(el) { S.agent = el.dataset.v; go('panes'); },
+  newag() {
+    if (has('down')) return toast("Can't start an agent: the daemon is offline");
+    if (S.profile === 'work' && has('harness')) return toast("Can't start an agent: this profile's harness isn't available");
+    let p = PROJECTS.find(p => p.p === S.profile);
+    if (!p) PROJECTS.push(p = { id: 'scratch-' + S.profile, p: S.profile, name: 'scratch', path: '~/scratch', closed: [], agents: [] });
+    const a = { id: 'n' + Date.now(), t: 'Untitled agent', s: 'running', add: 0, del: 0, br: 'main' };
+    p.agents.push(a); S.fold[p.id] = false; S.agent = a.id; go('panes');
+  },
+  decide(el) { const a = PROJECTS.flatMap(p => p.agents).find(a => a.id === S.agent); a.s = el.dataset.v; toast(a.s === 'running' ? 'Allowed' : 'Denied · agent stopped'); render(); },
+  sec(el) { S.sec = el.dataset.v; renderSet(); },
+  chan(el) { S.channel = el.dataset.v; render(); },
+  notif() { S.notif = !S.notif; render(); },
+  login() { S.fixed.has('agent') ? S.fixed.delete('agent') : S.fixed.add('agent'); render(); }
+};
+document.addEventListener('click', e => {
+  if (S.pm && !e.target.closest('#profArea')) { S.pm = false; renderSide(); }
+  const el = e.target.closest('[data-act]');
+  if (el && !el.disabled) A[el.dataset.act](el, e);
+});
+document.addEventListener('input', e => { if (e.target.id === 'palIn') { S.pi = 0; palList(); } });
+document.addEventListener('keydown', e => {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); return S.over === 'pal' ? closeOver() : openPal(); }
+  if (mod && e.key === ',') { e.preventDefault(); closeOver(); return go('settings'); }
+  if (e.key === 'Escape') { if (S.over) closeOver(); else if (S.pm) { S.pm = false; renderSide(); } else if (S.page !== 'panes') go('panes'); return; }
+  if (S.over !== 'pal') return;
+  const m = palMatches(); if (!m.length) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); S.pi = (S.pi + (e.key === 'ArrowDown' ? 1 : -1) + m.length) % m.length; palList(); }
+  else if (e.key === 'Enter') { e.preventDefault(); runCmd(m[S.pi].id); }
+});
+
+openDiag();
+</script>
+</body>
+</html>
