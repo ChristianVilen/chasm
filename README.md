@@ -2,21 +2,21 @@
 
 > Cross-harness agent session manager
 
-A native desktop app for orchestrating coding agents (no, it's not Electron).
+A native GPU-accelerated coding agent workspace with a built-in terminal multiplexer.
 
 Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux). Workmux runs CLI agents in git worktrees inside tmux. Chasm keeps that worktree workflow and moves it into a native GPUI app backed by a local daemon, trading agent TUIs for a consistent chat UI alongside your terminals and diffs.
 
-It's built to replace tmux without breaking muscle memory. There are prefix-based shortcuts, splits, popups, and sessions that stay alive when you close the window. I quit my tmux server on December 11, 2026 and have been using Chasm as a daily driver since.
+It's built to replace tmux without breaking muscle memory. There are prefix-based shortcuts, splits, popups (YES!), and sessions that stay alive when you close the window. I killed my tmux server on December 11, 2026 and have been using Chasm as a daily driver since.
 
 ![Chasm screenshot](assets/screenshot.webp)
 
 ## What it does
 
 - Runs Claude Code, Codex, Antigravity, and Pi in the same native chat UI.
+- Ships a GPU-accelerated terminal (`alacritty_terminal`) alongside agent chats in tabs, splits, and popups, with each worktree keeping its own layout.
+- Keyboard-first! tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and a command palette. No mouse required.
 - Stores session transcripts in SQLite and starts each harness CLI on demand, so chats stay visible and searchable without keeping idle agent processes running in memory.
 - Keeps every agent and terminal running inside per-process shims under `chasmd`, so closing the window or restarting the daemon never interrupts active work.
-- Lets you arrange agent chats and terminals freely in tabs and splits, with each worktree keeping its own layout.
-- Designed for keyboard users even though it's a GUI, with tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and a command palette so you use the app without mouse.
 - Reads `.chasm.yaml` project settings and handles PR checkouts, serialized rebases, merges, and cleanup.
 - Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel.
 - Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, and sidebar.
