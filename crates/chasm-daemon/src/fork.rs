@@ -28,11 +28,13 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use chasm_model::{
     ActionId, AgentMode, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, ScopeId, SessionId,
 };
 use chasm_protocol::Rejection;
+use memchr::memmem;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Shared;
@@ -296,20 +298,21 @@ pub(crate) fn claude_transcript(
 /// [`claude_tip`] of the transcript `reader` reads; `None` if it has no
 /// reply to continue from.
 fn read_tip(mut reader: impl std::io::BufRead) -> std::io::Result<Option<Past>> {
+    static ASSISTANT: LazyLock<memmem::Finder<'static>> =
+        LazyLock::new(|| memmem::Finder::new(br#""assistant""#));
+    static PERMISSION_MODE: LazyLock<memmem::Finder<'static>> =
+        LazyLock::new(|| memmem::Finder::new(br#""permissionMode""#));
     let mut line = Vec::new();
     // The choices in force so far, and the tip with those at it.
     let mut now = Past::default();
     let mut tip = None;
-    let has = |line: &[u8], key: &[u8]| line.windows(key.len()).any(|w| w == key);
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
             break;
         }
         // A cheap look first: most entries are neither.
-        let reply = has(&line, br#""assistant""#);
-        let mode = has(&line, br#""permissionMode""#);
-        if !reply && !mode {
+        if ASSISTANT.find(&line).is_none() && PERMISSION_MODE.find(&line).is_none() {
             continue;
         }
         let entry: serde_json::Value = serde_json::from_slice(&line).unwrap_or_default();

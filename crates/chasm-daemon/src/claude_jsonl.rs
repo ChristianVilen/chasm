@@ -10,10 +10,11 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use chasm_config::Config;
 use chasm_model::RunSeq;
+use memchr::memmem;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -238,7 +239,8 @@ fn reported_config(source: &RunSource, session: &str, run: RunSeq) -> io::Result
 
 /// [`reported_config`] read from the run's output.
 fn scan_report(source: &RunSource, session: &str, run: RunSeq) -> io::Result<Option<PathBuf>> {
-    const KEY: &[u8] = br#""user_output_styles_dir""#;
+    static KEY: LazyLock<memmem::Finder<'static>> =
+        LazyLock::new(|| memmem::Finder::new(br#""user_output_styles_dir""#));
     let id = crate::harness::claude::request_id(&crate::outbox::IntentId::commands(
         session,
         &run.to_string(),
@@ -251,7 +253,7 @@ fn scan_report(source: &RunSource, session: &str, run: RunSeq) -> io::Result<Opt
             if line.last() != Some(&b'\n') {
                 continue;
             }
-            if line.windows(KEY.len()).any(|w| w == KEY) {
+            if KEY.find(&line).is_some() {
                 let frame: serde_json::Value = serde_json::from_slice(&line).unwrap_or_default();
                 let response = &frame["response"];
                 if frame["type"] == "control_response"

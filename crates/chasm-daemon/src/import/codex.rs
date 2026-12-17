@@ -13,11 +13,13 @@
 
 use std::io::BufRead;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use chasm_model::{Harness, Item};
+use memchr::memmem;
 use serde_json::{Value, json};
 
-use super::{MAX_LINE, Read, Wire, cap, finish, has, replay, tail};
+use super::{MAX_LINE, Read, Wire, cap, finish, replay, tail};
 
 pub(super) fn read(path: &Path) -> Read {
     Ok(from(tail(path)?))
@@ -25,6 +27,13 @@ pub(super) fn read(path: &Path) -> Read {
 
 /// What the rollout `reader` reads shows.
 pub(super) fn from(mut reader: impl BufRead) -> Option<Vec<Item>> {
+    static WANTED: LazyLock<[memmem::Finder<'static>; 3]> = LazyLock::new(|| {
+        [
+            memmem::Finder::new(br#""item_completed""#),
+            memmem::Finder::new(br#""thread_rolled_back""#),
+            memmem::Finder::new(br#""turn_aborted""#),
+        ]
+    });
     let mut turns: Vec<Vec<Message>> = vec![Vec::new()];
     let mut line = Vec::new();
     loop {
@@ -34,10 +43,7 @@ pub(super) fn from(mut reader: impl BufRead) -> Option<Vec<Item>> {
             Ok(_) => {}
         }
         // Most lines of a rollout are what the model saw and the like.
-        let wanted = has(&line, br#""item_completed""#)
-            || has(&line, br#""thread_rolled_back""#)
-            || has(&line, br#""turn_aborted""#);
-        if line.len() > MAX_LINE || !wanted {
+        if line.len() > MAX_LINE || !WANTED.iter().any(|k| k.find(&line).is_some()) {
             continue;
         }
         let Ok(entry) = serde_json::from_slice::<Value>(&line) else {

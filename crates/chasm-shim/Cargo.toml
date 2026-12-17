@@ -15,6 +15,7 @@ chasm-build = { path = "../chasm-build" }
 chasm-core = { path = "../chasm-core" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
+memchr.workspace = true
 regex = "1"
 serde_json.workspace = true
 

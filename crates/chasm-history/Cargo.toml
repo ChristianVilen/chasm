@@ -15,6 +15,7 @@ chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
 chasm-model = { path = "../chasm-model" }
 chasm-pi = { path = "../chasm-pi" }
+memchr.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "fallible_uint"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }

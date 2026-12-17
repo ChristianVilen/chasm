@@ -31,6 +31,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use chasm_model::{
     CanonicalEvent, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, RunOutcome, RunSeq,
@@ -115,6 +116,8 @@ pub(crate) fn claude(path: &Path) -> Read {
 
 /// [`claude`] of the transcript `reader` reads.
 pub(crate) fn claude_from(mut reader: impl BufRead) -> Option<Vec<Item>> {
+    static PARENT_UUID: LazyLock<memchr::memmem::Finder<'static>> =
+        LazyLock::new(|| memchr::memmem::Finder::new(br#""parentUuid""#));
     let mut entries: Vec<Value> = Vec::new();
     let mut line = Vec::new();
     loop {
@@ -124,7 +127,7 @@ pub(crate) fn claude_from(mut reader: impl BufRead) -> Option<Vec<Item>> {
             Ok(_) => {}
         }
         // A cheap look first: most lines of a transcript are other kinds.
-        if line.len() > MAX_LINE || !has(&line, br#""parentUuid""#) {
+        if line.len() > MAX_LINE || PARENT_UUID.find(&line).is_none() {
             continue;
         }
         if let Ok(entry) = serde_json::from_slice::<Value>(&line) {
@@ -287,10 +290,6 @@ fn replay(harness: Harness, frames: Vec<(Wire, Option<i64>)>) -> Vec<Item> {
         at_ms,
     ));
     items.into_values().collect()
-}
-
-fn has(line: &[u8], key: &[u8]) -> bool {
-    line.windows(key.len()).any(|w| w == key)
 }
 
 /// A message of the conversation: not a subagent's, a summary's or a

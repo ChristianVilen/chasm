@@ -5,9 +5,11 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use chasm_model::{Harness, LiveState, RunSeq, SessionId};
 use chasm_protocol::{FetchError, INFO_RUNS, RunInfo, SessionInfo};
+use memchr::memmem;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::Shared;
@@ -371,10 +373,9 @@ fn acp_version(source: &RunSource, session: &str, run: RunSeq) -> Option<String>
 
 /// The version an `initialize` reply names; `None` for any other line.
 fn initialize_version(line: &[u8]) -> Option<String> {
-    const KEY: &[u8] = b"agentInfo";
-    if !line.windows(KEY.len()).any(|w| w == KEY) {
-        return None;
-    }
+    static KEY: LazyLock<memmem::Finder<'static>> =
+        LazyLock::new(|| memmem::Finder::new(b"agentInfo"));
+    KEY.find(line)?;
     let frame: serde_json::Value = serde_json::from_slice(line).ok()?;
     frame["result"]["agentInfo"]["version"]
         .as_str()
@@ -383,10 +384,9 @@ fn initialize_version(line: &[u8]) -> Option<String> {
 
 /// The version a `system/init` frame names; `None` for any other line.
 fn init_version(line: &[u8]) -> Option<String> {
-    const KEY: &[u8] = b"claude_code_version";
-    if !line.windows(KEY.len()).any(|w| w == KEY) {
-        return None;
-    }
+    static KEY: LazyLock<memmem::Finder<'static>> =
+        LazyLock::new(|| memmem::Finder::new(b"claude_code_version"));
+    KEY.find(line)?;
     let frame: serde_json::Value = serde_json::from_slice(line).ok()?;
     if frame["type"] != "system" || frame["subtype"] != "init" {
         return None;

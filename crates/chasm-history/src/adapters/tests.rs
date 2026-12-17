@@ -45,6 +45,7 @@ fn claude_keeps_prompts_replies_and_tool_calls_but_no_tool_output_or_generated_p
             r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Looking."}]}}"#,
             r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#,
             r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"secret output"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"secret"},{"type":"text","text":"follow up"}]}}"#,
             r#"{"type":"user","isMeta":true,"message":{"content":"meta"}}"#,
             r#"{"type":"user","message":{"content":"<local-command-stdout>x</local-command-stdout>"}}"#,
             r#"{"type":"user","isSidechain":true,"message":{"content":"subagent prompt"}}"#,
@@ -67,6 +68,7 @@ fn claude_keeps_prompts_replies_and_tool_calls_but_no_tool_output_or_generated_p
                 Role::Tool,
                 r#"{"tool":"Bash","name":"Bash","input":{"command":"ls"}}"#
             ),
+            (Role::User, "follow up"),
             (Role::User, "and images"),
             (
                 Role::User,
@@ -231,6 +233,7 @@ fn codex_reads_messages_and_tool_calls_but_not_instructions_or_tool_output() {
             r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /c"},{"type":"input_text","text":"<environment_context>x</environment_context>"},{"type":"input_text","text":"add a flag"}]}}"##,
             r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"ls"}}"#,
             r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","output":"secret"}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call_output","output":"also secret"}}"#,
             r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"git\",\"status\"]}"}}"#,
             r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Added."}]}}"#,
             r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Added."}}"#,

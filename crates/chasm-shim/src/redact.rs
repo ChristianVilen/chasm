@@ -1,7 +1,10 @@
 //! Protects private provider messages before they reach the spool.
 
+use std::sync::LazyLock;
+
 use chasm_run::lines::{LineSplitter, Record};
 use chasm_run::session_dir::Redaction;
+use memchr::memmem;
 use serde_json::{Map, Value};
 
 type PrivateReply = (Option<String>, chasm_shim_protocol::PrivateLine);
@@ -196,7 +199,9 @@ impl Interactions {
     pub(crate) fn interrupt(&mut self, payload: &[u8]) -> (Vec<u8>, Vec<u8>) {
         let mut replies = Vec::new();
         let mut markers = Vec::new();
-        if !self.pending.is_empty() || payload.windows(6).any(|s| s == br#""user""#) {
+        static USER: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""user""#));
+        if !self.pending.is_empty() || USER.find(payload).is_some() {
             for line in payload.split(|b| *b == b'\n') {
                 let Ok(msg) = serde_json::from_slice::<Value>(line) else {
                     continue;

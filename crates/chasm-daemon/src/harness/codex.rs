@@ -24,6 +24,7 @@ use chasm_core::os::{FileExt, MetadataExt};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use chasm_codex::wire;
@@ -32,6 +33,7 @@ use chasm_model::{
     ActionId, AgentMode, AlwaysOffer, Handshake, LiveState, Request, RunHandshake, RunMapper,
     RunSeq, TaskId, TurnCause,
 };
+use memchr::memmem;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -686,9 +688,10 @@ fn turn_of(
     let mut turns = std::collections::HashSet::new();
     let mut found = None;
     let mut line = Vec::new();
+    static TURN: LazyLock<memmem::Finder<'static>> =
+        LazyLock::new(|| memmem::Finder::new(br#""turn""#));
     let mut take = |line: &[u8]| {
-        const TURN: &[u8] = b"\"turn\"";
-        if found.is_some() || !line.windows(TURN.len()).any(|w| w == TURN) {
+        if found.is_some() || TURN.find(line).is_none() {
             return;
         }
         let Ok(msg) = serde_json::from_slice::<Value>(line) else {

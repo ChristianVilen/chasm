@@ -7,9 +7,11 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 pub use chasm_agy::transcript::{Step, ToolCall, ToolCalls, Transcript};
 use chasm_model::ModelCall;
+use memchr::memmem;
 use serde::Deserialize;
 
 use crate::adapters::Metadata;
@@ -135,7 +137,8 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-const PLANNER: &[u8] = b"PLANNER_RESPONSE";
+static PLANNER: LazyLock<memmem::Finder<'static>> =
+    LazyLock::new(|| memmem::Finder::new(b"PLANNER_RESPONSE"));
 
 /// The lines a file gained since the last read, read on from where it
 /// stopped. A file replaced, cut short, or given up for another path is
@@ -207,7 +210,7 @@ impl LatestCall {
         let mut latest = None;
         let fresh = self.tail.read(&path, |line| {
             // Most lines are tool output, too long to decode for nothing.
-            if line.windows(PLANNER.len()).any(|w| w == PLANNER)
+            if PLANNER.find(line).is_some()
                 && let Some(call) = Step::decode(line).and_then(|s| s.model_call())
             {
                 latest = Some(call);

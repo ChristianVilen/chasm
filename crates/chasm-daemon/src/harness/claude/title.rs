@@ -7,13 +7,14 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use chasm_history::Adapter;
 use chasm_history::Parsed;
 use chasm_history::adapters::{Claude, LineState};
 use chasm_model::LiveState;
+use memchr::memmem;
 
 use crate::claude_jsonl;
 use crate::harness::Observer;
@@ -24,11 +25,13 @@ const EVERY: Duration = Duration::from_secs(5);
 
 /// The lines that name the session; every other line is skipped before
 /// it is decoded. Claude writes its transcript as compact JSON.
-const TITLE_LINES: [&[u8]; 3] = [
-    br#""type":"custom-title""#,
-    br#""type":"ai-title""#,
-    br#""type":"summary""#,
-];
+static TITLE_LINES: LazyLock<[memmem::Finder<'static>; 3]> = LazyLock::new(|| {
+    [
+        memmem::Finder::new(br#""type":"custom-title""#),
+        memmem::Finder::new(br#""type":"ai-title""#),
+        memmem::Finder::new(br#""type":"summary""#),
+    ]
+});
 
 /// Where the transcript of a provider session is.
 type Find = Box<dyn Fn(&str) -> Option<PathBuf> + Send>;
@@ -115,7 +118,7 @@ impl Transcript {
                 return Ok(());
             }
             self.offset += n as u64;
-            if TITLE_LINES.iter().any(|k| contains(&line, k)) {
+            if TITLE_LINES.iter().any(|k| k.find(&line).is_some()) {
                 parser.line(&source, &line[..n - 1], &mut self.state, &mut self.parsed);
                 self.parsed.items.clear();
             }
@@ -144,10 +147,6 @@ impl Observer for Transcript {
     fn apply(&self, live: &mut LiveState) {
         live.title.clone_from(&self.parsed.title);
     }
-}
-
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle)
 }
 
 #[cfg(test)]
@@ -232,5 +231,21 @@ mod tests {
         assert_eq!(read(&mut t), None);
         append(&path, tail);
         assert_eq!(read(&mut t).as_deref(), Some("Rename the crate"));
+    }
+
+    #[test]
+    fn summary_names_an_untitled_session() {
+        let (dir, path) = transcript();
+        let mut t = at(dir.path().to_owned());
+        append(
+            &path,
+            &lines(&[json!({ "type": "summary", "summary": "Early summary" })]),
+        );
+        assert_eq!(read(&mut t).as_deref(), Some("Early summary"));
+        append(
+            &path,
+            &lines(&[json!({ "type": "ai-title", "aiTitle": "Better title" })]),
+        );
+        assert_eq!(read(&mut t).as_deref(), Some("Better title"));
     }
 }

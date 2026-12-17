@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 
+use memchr::memmem;
 use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
@@ -565,11 +566,6 @@ fn fnv(text: &str) -> u64 {
     h
 }
 
-/// Whether bytes `needle` occur in `hay`.
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle)
-}
-
 // ---------------------------------------------------------------- Claude
 
 /// Claude Code: `<config>/projects/<cwd slug>/<session uuid>.jsonl`, under
@@ -662,7 +658,11 @@ impl Adapter for Claude {
     fn line(&self, _source: &Source, line: &[u8], state: &mut LineState, out: &mut Parsed) {
         // Most bytes are tool output and tool calls; lines with no text
         // block are skipped before they are decoded.
-        if contains(line, br#""tool_result""#) && !contains(line, br#""type":"text""#) {
+        static TOOL_RESULT: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""tool_result""#));
+        static TEXT_BLOCK: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""type":"text""#));
+        if TOOL_RESULT.find(line).is_some() && TEXT_BLOCK.find(line).is_none() {
             return;
         }
         #[derive(Deserialize)]
@@ -1353,9 +1353,11 @@ impl Adapter for Codex {
             input: Option<String>,
         }
         // Tool output carries no text the user reads.
-        if contains(line, br#""payload":{"type":"custom_tool_call_output"#)
-            || contains(line, br#""payload":{"type":"function_call_output"#)
-        {
+        static CUSTOM_TOOL_OUTPUT: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""payload":{"type":"custom_tool_call_output"#));
+        static FUNCTION_OUTPUT: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""payload":{"type":"function_call_output"#));
+        if CUSTOM_TOOL_OUTPUT.find(line).is_some() || FUNCTION_OUTPUT.find(line).is_some() {
             return;
         }
         let Ok(l) = serde_json::from_slice::<Line>(line) else {

@@ -8,7 +8,12 @@ use hyper::{
     upgrade,
 };
 use hyper_util::rt::TokioIo;
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use memchr::memmem;
+use std::{
+    convert::Infallible,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -44,6 +49,8 @@ pub(super) async fn serve(listener: TcpListener, routes: Routes) {
 // Hyper folds equal lengths and discards Content-Length alongside TE.
 // Reject those before parsing, then replay every byte, including read-ahead.
 async fn head(socket: &mut TcpStream) -> Option<Vec<u8>> {
+    static HEAD_END: LazyLock<memmem::Finder<'static>> =
+        LazyLock::new(|| memmem::Finder::new(b"\r\n\r\n"));
     let mut buf = Vec::new();
     let mut block = [0; 4096];
     while buf.len() < 32768 {
@@ -53,7 +60,7 @@ async fn head(socket: &mut TcpStream) -> Option<Vec<u8>> {
             return None;
         }
         buf.extend_from_slice(&block[..n]);
-        if let Some(end) = buf[start..].windows(4).position(|w| w == b"\r\n\r\n") {
+        if let Some(end) = HEAD_END.find(&buf[start..]) {
             if start + end + 4 > 32768 || buf.split(|&c| c == b'\r').next()?.contains(&b'#') {
                 return None;
             }

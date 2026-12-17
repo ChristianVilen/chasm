@@ -47,6 +47,7 @@ use chasm_shim_protocol::{
     Event, Features, MAX_WRITE, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg,
     write_msg,
 };
+use memchr::memmem;
 
 use crate::common::{
     self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT,
@@ -365,8 +366,7 @@ impl Spool {
         let mut line_start = 0;
         for (i, &b) in bytes.iter().enumerate() {
             if b == b'\n' {
-                scan.feed(&bytes[line_start..i]);
-                result |= scan.end_line();
+                result |= scan.finish_line(&bytes[line_start..i]);
                 line_start = i + 1;
                 obs_seq += 1;
                 let record = IdxRecord {
@@ -413,7 +413,7 @@ impl Spool {
 /// [`Intent::sync_markers`]) in a line fed in pieces.
 #[derive(Clone)]
 struct MarkerScan {
-    markers: Arc<[Vec<u8>]>,
+    markers: Arc<[memmem::Finder<'static>]>,
     /// The longest marker's length less one: the most of a line's end that
     /// can start a match.
     keep: usize,
@@ -424,12 +424,16 @@ struct MarkerScan {
 
 impl MarkerScan {
     fn new(markers: &[String]) -> Self {
-        let markers: Arc<[Vec<u8>]> = markers
+        let markers: Arc<[memmem::Finder<'static>]> = markers
             .iter()
             .filter(|m| !m.is_empty())
-            .map(|m| m.as_bytes().to_vec())
+            .map(|m| memmem::Finder::new(m.as_bytes()).into_owned())
             .collect();
-        let keep = markers.iter().map(|m| m.len() - 1).max().unwrap_or(0);
+        let keep = markers
+            .iter()
+            .map(|m| m.needle().len() - 1)
+            .max()
+            .unwrap_or(0);
         Self {
             markers,
             keep,
@@ -438,17 +442,56 @@ impl MarkerScan {
         }
     }
 
+    fn matches(&self, bytes: &[u8]) -> bool {
+        self.markers.iter().any(|m| m.find(bytes).is_some())
+    }
+
     fn feed(&mut self, bytes: &[u8]) {
         if self.found || bytes.is_empty() || self.markers.is_empty() {
             return;
         }
-        let mut window = std::mem::take(&mut self.tail);
-        window.extend_from_slice(bytes);
-        self.found = self
-            .markers
-            .iter()
-            .any(|m| window.windows(m.len()).any(|w| w == m.as_slice()));
-        self.tail = window[window.len().saturating_sub(self.keep)..].to_vec();
+        if self.tail.is_empty() {
+            if self.matches(bytes) {
+                self.found = true;
+                return;
+            }
+            if self.keep > 0 {
+                let keep = bytes.len().min(self.keep);
+                self.tail.extend_from_slice(&bytes[bytes.len() - keep..]);
+            }
+            return;
+        }
+        // Any match straddling `tail` and `bytes` ends within `keep` bytes of
+        // `bytes`, so only that prefix is joined onto `tail`.
+        let bridge = bytes.len().min(self.keep);
+        self.tail.extend_from_slice(&bytes[..bridge]);
+        if self.matches(&self.tail) || (bytes.len() > bridge && self.matches(bytes)) {
+            self.found = true;
+            self.tail.clear();
+            return;
+        }
+        if bytes.len() >= self.keep {
+            self.tail.clear();
+            self.tail
+                .extend_from_slice(&bytes[bytes.len() - self.keep..]);
+        } else if self.tail.len() > self.keep {
+            let drop = self.tail.len() - self.keep;
+            self.tail.copy_within(drop.., 0);
+            self.tail.truncate(self.keep);
+        }
+    }
+
+    /// Feeds the rest of a line and returns whether the line had a marker;
+    /// starts the next line.
+    fn finish_line(&mut self, bytes: &[u8]) -> bool {
+        if !self.found && !bytes.is_empty() && !self.markers.is_empty() {
+            if self.tail.is_empty() {
+                self.found = self.matches(bytes);
+            } else {
+                self.feed(bytes);
+            }
+        }
+        self.end_line()
     }
 
     /// Whether the line just ended had a marker; starts the next line.
@@ -1677,5 +1720,51 @@ mod tests {
         }
         assert_eq!(scan_lines(&[], &[stream]), [false, false, false]);
         assert_eq!(scan_lines(&[""], &[stream]), [false, false, false]);
+    }
+
+    #[test]
+    fn marker_scan_handles_boundaries_large_chunks_and_finish_line() {
+        let markers = ["abcdef".to_owned(), "xy".to_owned()];
+        // Keep is 5 (longest marker - 1).
+        let mut scan = MarkerScan::new(&markers);
+        assert_eq!(scan.keep, 5);
+
+        // Non-empty tail followed by a large chunk (> keep) whose match lies
+        // wholly past the first `keep` bytes.
+        scan.feed(b"123");
+        assert!(scan.tail.len() <= scan.keep);
+        scan.feed(b"4567890abcdefZZ");
+        assert!(scan.end_line());
+        assert!(scan.tail.is_empty());
+
+        // Non-empty tail followed by a large non-matching chunk whose end
+        // starts a match completed in the next chunk.
+        scan.feed(b"zzz");
+        scan.feed(b"0123456789abcd");
+        assert_eq!(scan.tail, b"9abcd");
+        assert!(scan.finish_line(b"ef_tail"));
+        assert!(scan.tail.is_empty());
+
+        // Many small chunks (< keep) rolling the tail window, then matching
+        // across the rolled boundary.
+        for chunk in [b"12".as_slice(), b"34", b"5a", b"bc", b"de"] {
+            scan.feed(chunk);
+            assert!(scan.tail.len() <= scan.keep);
+        }
+        assert_eq!(scan.tail, b"abcde");
+        assert!(scan.finish_line(b"f"));
+
+        // Complete lines through finish_line never carry tail between lines.
+        assert!(scan.finish_line(b"hello xy world"));
+        assert!(!scan.finish_line(b"no match here"));
+        assert!(!scan.finish_line(b""));
+        assert!(scan.tail.is_empty());
+
+        // Once found on a line, later feeds on the same line stay found and
+        // finish_line reports true even with empty bytes.
+        scan.feed(b"has xy");
+        scan.feed(b"more bytes");
+        assert!(scan.finish_line(b""));
+        assert!(!scan.finish_line(b"next line"));
     }
 }

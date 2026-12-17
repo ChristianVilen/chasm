@@ -26,6 +26,7 @@ chasm-url-router = { path = "../chasm-url-router" }
 chasm-worktree = { path = "../chasm-worktree" }
 base64 = "0.22"
 chrono = { workspace = true, features = ["clock"] }
+memchr.workspace = true
 notify = "8.2"
 rusqlite = { workspace = true, features = ["bundled", "fallible_uint"] }
 serde = { workspace = true, features = ["derive"] }

@@ -4,12 +4,18 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+
+use memchr::memmem;
 
 /// How long a probe may take in all.
 const DEADLINE: Duration = Duration::from_millis(1_000);
 /// The most of a response's head read.
 const HEAD_MAX: usize = 4096;
+/// The blank line ending an HTTP response's headers.
+static HEAD_END: LazyLock<memmem::Finder<'static>> =
+    LazyLock::new(|| memmem::Finder::new(b"\r\n\r\n"));
 
 /// What a probe found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,12 +86,12 @@ pub fn checked(to: SocketAddr, owns: impl FnOnce(&TcpStream) -> bool) -> Answer 
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
-        if head.len() >= HEAD_MAX || head.windows(4).any(|w| w == b"\r\n\r\n") {
+        if head.len() >= HEAD_MAX || HEAD_END.find(&head).is_some() {
             break;
         }
     }
     // A head cut short in time says nothing yet of its type.
-    let whole = ended || head.len() >= HEAD_MAX || head.windows(4).any(|w| w == b"\r\n\r\n");
+    let whole = ended || head.len() >= HEAD_MAX || HEAD_END.find(&head).is_some();
     if head.starts_with(b"HTTP/") && !whole {
         return Answer::Unsure;
     }
@@ -99,7 +105,7 @@ pub fn classify(head: &[u8]) -> Answer {
     }
     let head = &head[..head.len().min(HEAD_MAX)];
     // The head alone: a body's lines are no headers.
-    let head = match head.windows(4).position(|w| w == b"\r\n\r\n") {
+    let head = match HEAD_END.find(head) {
         Some(end) => &head[..end],
         None => head,
     };

@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use memchr::memmem;
+
 /// `1` has chasmd take its login shell's environment, `0` stops it. Unset,
 /// it does when it is an installed app's chasmd: one with the installed
 /// Linux tree's `.chasm-channel` beside it, or in a macOS `.app` bundle.
@@ -171,15 +173,9 @@ pub fn capture(shell: &Path, timeout: Duration) -> Result<Vec<(OsString, OsStrin
 /// The variables of `env -0`'s output between the first two [`MARK`]s
 /// in `out`.
 fn parse(out: &[u8]) -> Option<Vec<(OsString, OsString)>> {
-    let mark = MARK.as_bytes();
-    let find = |from: usize| {
-        out[from..]
-            .windows(mark.len())
-            .position(|w| w == mark)
-            .map(|at| from + at)
-    };
-    let start = find(0)? + mark.len();
-    let end = find(start)?;
+    let mark = memmem::Finder::new(MARK.as_bytes());
+    let start = mark.find(out)? + mark.needle().len();
+    let end = start + mark.find(&out[start..])?;
     Some(
         out[start..end]
             .split(|b| *b == 0)
@@ -244,6 +240,8 @@ mod tests {
             .collect();
         assert_eq!(vars, [("PATH", "/a:/b"), ("EMPTY", ""), ("X", "1=2")]);
         assert!(parse(b"no marks").is_none());
+        assert!(parse(format!("{MARK}PATH=/a").as_bytes()).is_none());
+        assert_eq!(parse(format!("{MARK}{MARK}").as_bytes()), Some(Vec::new()));
     }
 
     #[test]
