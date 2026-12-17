@@ -404,7 +404,7 @@ mod tests {
             .iter()
             .map(|m| {
                 (
-                    m.shown.as_str(),
+                    m.shown.replace('\\', "/"),
                     m.name.as_str(),
                     m.parent.as_deref(),
                     m.folder,
@@ -414,10 +414,15 @@ mod tests {
         assert_eq!(
             names,
             [
-                ("~/notes/a.md", "a.md", Some("notes"), false),
-                ("/work/proj/src/main.rs", "main.rs", Some("src"), false),
-                ("/work/proj/docs/a b", "a b", Some("docs"), true),
-                ("~/x.txt", "x.txt", Some("~"), false),
+                ("~/notes/a.md".to_owned(), "a.md", Some("notes"), false),
+                (
+                    "/work/proj/src/main.rs".to_owned(),
+                    "main.rs",
+                    Some("src"),
+                    false
+                ),
+                ("/work/proj/docs/a b".to_owned(), "a b", Some("docs"), true),
+                ("~/x.txt".to_owned(), "x.txt", Some("~"), false),
             ]
         );
         assert_eq!(found[0].path, Path::new("/home/someone/notes/a.md"));

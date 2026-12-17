@@ -1481,10 +1481,17 @@ mod tests {
 
     #[test]
     fn drops_and_copied_files_attach_videos_by_path() {
+        let absolute = |path: &str| {
+            if cfg!(windows) {
+                format!("C:{path}")
+            } else {
+                path.to_owned()
+            }
+        };
         let got = dropped(&[
-            PathBuf::from("/Movies/Back to Bug/clip 1.MP4"),
+            PathBuf::from(absolute("/Movies/Back to Bug/clip 1.MP4")),
             PathBuf::from("/tmp/a.png"),
-            PathBuf::from("/tmp/b.mov"),
+            PathBuf::from(absolute("/tmp/b.mov")),
             PathBuf::from("relative.webm"),
             PathBuf::from("/tmp/notes.txt"),
         ]);
@@ -1492,9 +1499,9 @@ mod tests {
             got,
             [
                 Intake::Files(vec![
-                    Pending::Video("/Movies/Back to Bug/clip 1.MP4".into()),
+                    Pending::Video(absolute("/Movies/Back to Bug/clip 1.MP4").into()),
                     Pending::ImageFile("/tmp/a.png".into()),
-                    Pending::Video("/tmp/b.mov".into()),
+                    Pending::Video(absolute("/tmp/b.mov").into()),
                 ]),
                 Intake::Text("relative.webm /tmp/notes.txt ".into()),
             ]
@@ -1502,13 +1509,13 @@ mod tests {
         // Files copied in Finder paste as a drop does.
         let mut copied = gpui::ClipboardItem {
             entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
-                vec![PathBuf::from("/tmp/c.webm")].into(),
+                vec![PathBuf::from(absolute("/tmp/c.webm"))].into(),
             ))],
         };
         assert_eq!(
             pasted(&mut copied),
             Some(vec![Intake::Files(vec![Pending::Video(
-                "/tmp/c.webm".into()
+                absolute("/tmp/c.webm").into()
             )])])
         );
     }

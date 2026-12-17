@@ -1268,8 +1268,16 @@ pub(crate) mod tests {
         assert_eq!(
             menu(ProjectKind::Folder, notes.to_str().unwrap()),
             [
-                "New agent (~/notes)",
-                "New shell (~/notes)",
+                if cfg!(windows) {
+                    r"New agent (~\notes)"
+                } else {
+                    "New agent (~/notes)"
+                },
+                if cfg!(windows) {
+                    r"New shell (~\notes)"
+                } else {
+                    "New shell (~/notes)"
+                },
                 "Set up git… (git init and an empty first commit)",
                 "Focus on this project",
                 "-Close project (nothing to close)",

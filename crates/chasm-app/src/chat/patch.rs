@@ -71,9 +71,7 @@ impl<'a> Patch<'a> {
         let mut lines = Vec::new();
         for (action, path) in &self.files {
             let path = match dirs.first() {
-                Some(cwd)
-                    if std::path::Path::new(path).is_relative() && !path.starts_with("~/") =>
-                {
+                Some(cwd) if !std::path::Path::new(path).has_root() && !path.starts_with("~/") => {
                     crate::paths::shown_path(&format!("{cwd}/{path}"), root)
                 }
                 _ => crate::paths::shown_path(path, root),

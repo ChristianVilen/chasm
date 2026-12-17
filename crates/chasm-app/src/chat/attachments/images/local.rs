@@ -36,7 +36,7 @@ pub(in crate::chat) fn resolve(src: &str, cwd: Option<&Path>) -> Option<PathBuf>
     let path = markup::file_links::percent_decode(src).unwrap_or_else(|| src.to_owned());
     #[cfg(windows)]
     {
-        if let Some(drive) = crate::chat::file_links::local_drive_path(&path) {
+        if let Some(drive) = markup::file_links::local_drive_path(&path) {
             return Some(drive.into());
         }
         if path.starts_with('/') || path.contains(':') {

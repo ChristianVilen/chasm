@@ -34,6 +34,24 @@ const OPAQUE_SCHEMES: [&str; 8] = [
     "urn",
 ];
 
+/// Drive paths may have a leading slash in a file URL. Exclude network
+/// shares, device prefixes, drive-relative paths and alternate streams.
+#[cfg(windows)]
+pub fn local_drive_path(path: &str) -> Option<&str> {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    match Path::new(path).components().next()? {
+        std::path::Component::Prefix(prefix)
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_))
+                && Path::new(path).is_absolute()
+                && !path[2..].contains(':')
+                && !path.contains(char::is_control) =>
+        {
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
 /// The byte ranges of the words of plain `text` that may cite a file,
 /// each without the punctuation around it.
 pub fn candidates(text: &str) -> Vec<Range<usize>> {
@@ -82,6 +100,13 @@ pub fn parse(token: &str, plain: bool) -> Option<Cite> {
             (path.to_owned(), line)
         }
     };
+    #[cfg(windows)]
+    if let Some(drive) = local_drive_path(&path) {
+        return Some(Cite {
+            path: drive.replace('\\', "/"),
+            line,
+        });
+    }
     if path.is_empty() || path.ends_with('/') || path.starts_with('~') || path.contains(':') {
         return None;
     }

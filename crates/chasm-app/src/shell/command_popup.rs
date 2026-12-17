@@ -678,7 +678,9 @@ mod tests {
     #[test]
     fn dirs_resolve_against_the_pane_worktree_project_and_home() {
         let home = Some(Path::new("/home/me"));
-        let go = |dir: Dir, root| resolve_dir(&dir, "/w/tree", root, "/w/tree/sub", home);
+        let go = |dir: Dir, root| {
+            resolve_dir(&dir, "/w/tree", root, "/w/tree/sub", home).replace('\\', "/")
+        };
         assert_eq!(go(Dir::Pane, None), "/w/tree/sub");
         assert_eq!(go(Dir::Worktree, Some("/w")), "/w/tree");
         assert_eq!(go(Dir::Project, Some("/w")), "/w");

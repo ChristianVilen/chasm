@@ -212,23 +212,8 @@ fn video_link(target: SharedString, path: PathBuf) -> Link {
     }))
 }
 
-/// Drive paths may have a leading slash in a file URL. Exclude network
-/// shares, device prefixes, drive-relative paths and alternate streams.
 #[cfg(windows)]
-pub(super) fn local_drive_path(path: &str) -> Option<&str> {
-    let path = path.strip_prefix('/').unwrap_or(path);
-    match Path::new(path).components().next()? {
-        std::path::Component::Prefix(prefix)
-            if matches!(prefix.kind(), std::path::Prefix::Disk(_))
-                && Path::new(path).is_absolute()
-                && !path[2..].contains(':')
-                && !path.contains(char::is_control) =>
-        {
-            Some(path)
-        }
-        _ => None,
-    }
-}
+use markup::file_links::local_drive_path;
 
 /// Where the file a link's `target` names would be: an absolute path,
 /// decoded, then as written; or a relative one under the session directory
@@ -683,7 +668,10 @@ mod tests {
         std::fs::File::create(&path).unwrap();
         let markdown = format!("[Live test runbook]({})", path.display());
         click_first(&markdown, Rc::new(style::chat_markup(true, 1.)), cx);
-        assert_eq!(cx.opened_url(), Some(format!("file://{}", path.display())));
+        assert_eq!(
+            cx.opened_url(),
+            Some(url::Url::from_file_path(&path).unwrap().to_string())
+        );
     }
 
     #[gpui::test]

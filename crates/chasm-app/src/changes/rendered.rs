@@ -236,6 +236,10 @@ fn locate<'t>(target: &'t str, dir: &Path) -> Option<(PathBuf, Option<&'t str>)>
         return None;
     }
     let path = markup::file_links::percent_decode(path).unwrap_or_else(|| path.to_owned());
+    #[cfg(windows)]
+    if let Some(drive) = markup::file_links::local_drive_path(&path) {
+        return Some((normal(Path::new(drive)), fragment));
+    }
     if path.contains(char::is_control) || path.split('/').next()?.contains(':') {
         return None;
     }
@@ -536,15 +540,36 @@ mod tests {
 
     #[test]
     fn locates_links_from_the_files_folder() {
-        let dir = Path::new("/r/docs");
-        let at = |t| locate(t, dir).map(|(p, f)| (p.to_string_lossy().into_owned(), f));
+        let dir = Path::new(if cfg!(windows) {
+            "C:/r/docs"
+        } else {
+            "/r/docs"
+        });
+        let at = |t| {
+            locate(t, dir).map(|(p, f)| {
+                (
+                    p.to_string_lossy()
+                        .replace('\\', "/")
+                        .trim_start_matches("C:")
+                        .to_owned(),
+                    f,
+                )
+            })
+        };
         assert_eq!(at("other.md"), Some(("/r/docs/other.md".into(), None)));
         assert_eq!(
             at("../README.md#usage"),
             Some(("/r/README.md".into(), Some("usage")))
         );
         assert_eq!(at("./a%20b.md"), Some(("/r/docs/a b.md".into(), None)));
-        assert_eq!(at("file:///etc/x.md"), Some(("/etc/x.md".into(), None)));
+        assert_eq!(
+            at(if cfg!(windows) {
+                "file:///C:/etc/x.md"
+            } else {
+                "file:///etc/x.md"
+            }),
+            Some(("/etc/x.md".into(), None))
+        );
         assert_eq!(at("mailto:x@y"), None);
         assert_eq!(at("//host/x"), None);
         assert_eq!(fragment_line(Some("L42")), Some(42));

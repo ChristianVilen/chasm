@@ -3458,9 +3458,10 @@ pub(crate) mod tests {
             }));
         });
         find::tests::frames(cx);
+        let absolute = outside.to_str().unwrap().replace('\\', "/");
         for (i, (src, width)) in [
             ("diagram.png", Some(100.)),
-            (outside.to_str().unwrap(), Some(120.)),
+            (absolute.as_str(), Some(120.)),
             ("diagram.png", Some(80.)),
             ("diagram.png", None),
             ("missing.png", None),
@@ -3583,7 +3584,7 @@ pub(crate) mod tests {
             // Each its own file, so each click is told apart.
             let video = dir.path().join(format!("walkthrough-{n}.mp4"));
             std::fs::write(&video, b"video").unwrap();
-            let source = link.replace("{}", &video.display().to_string());
+            let source = link.replace("{}", &video.display().to_string().replace('\\', "/"));
             let mut row = reply(
                 1,
                 &format!("Done.\n\n{source}\n\nAfter"),
@@ -3600,7 +3601,7 @@ pub(crate) mod tests {
             find::tests::frames(cx);
             assert_eq!(
                 cx.opened_url(),
-                Some(format!("file://{}", video.display())),
+                Some(url::Url::from_file_path(&video).unwrap().to_string()),
                 "{source}"
             );
             assert!(chats[0].read_with(cx, |chat, _| chat.viewer.is_none()));

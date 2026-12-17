@@ -698,7 +698,10 @@ mod tests {
         assert_eq!(resolve(&e, &probe), app("/opt/bin/code", &["-n"]));
         // An editor that isn't installed is passed over, for the defaults.
         let e = env(None, Some("subl -w"), Some("hx"));
+        #[cfg(unix)]
         assert_eq!(resolve(&e, &probe), app("/bin/zed", &[]));
+        #[cfg(windows)]
+        assert!(resolve(&e, &probe).is_err());
     }
 
     #[test]
@@ -840,19 +843,29 @@ mod tests {
 
     #[test]
     fn a_file_template_opens_the_file_at_its_line_where_in_says() {
-        let probe = fake(&[("nvim", "/opt/bin/nvim"), ("code", "/bin/code")]);
+        let nvim = if cfg!(windows) {
+            r"C:\opt\bin\nvim"
+        } else {
+            "/opt/bin/nvim"
+        };
+        let code = if cfg!(windows) {
+            r"C:\bin\code"
+        } else {
+            "/bin/code"
+        };
+        let probe = fake(&[("nvim", nvim), ("code", code)]);
         let e = EditorEnv::default();
         let config = editor(&[("file", "nvim +{line} {path}"), ("in", "split-right")]);
         let planned = plan(&config, &e, &probe, file("/w/a b.rs", Some(11))).unwrap();
-        assert_eq!(words(&planned), ["/opt/bin/nvim", "+11", "/w/a b.rs"]);
+        assert_eq!(words(&planned), [nvim, "+11", "/w/a b.rs"]);
         assert!(planned.terminal);
         // Without a line, the first.
         let planned = plan(&config, &e, &probe, file("/w/a.rs", None)).unwrap();
-        assert_eq!(words(&planned), ["/opt/bin/nvim", "+1", "/w/a.rs"]);
+        assert_eq!(words(&planned), [nvim, "+1", "/w/a.rs"]);
         // A GUI editor runs as an app by default, a terminal one in a tab.
         let config = editor(&[("file", "code -g {path}:{line}:{column}")]);
         let planned = plan(&config, &e, &probe, file("/w/a.rs", Some(2))).unwrap();
-        assert_eq!(words(&planned), ["/bin/code", "-g", "/w/a.rs:2:1"]);
+        assert_eq!(words(&planned), [code, "-g", "/w/a.rs:2:1"]);
         assert!(!planned.terminal);
         let config = editor(&[("file", "nvim {path}")]);
         assert!(

@@ -1179,7 +1179,7 @@ pub(super) mod tests {
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let source = format!(
             "### Overview\n[![Diagram]({})](https://example.org)\nAfter",
-            path.display()
+            url::Url::from_file_path(&path).unwrap()
         );
         serve(cx, vec![reply(1, &source, ItemStatus::Complete)], None);
         frames(cx);
