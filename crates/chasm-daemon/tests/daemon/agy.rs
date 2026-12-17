@@ -251,6 +251,8 @@ fn a_send_opens_the_session_and_runs_a_turn() {
         methods(&writes),
         ["initialize", "session/new", "session/prompt"]
     );
+    // This agy doesn't offer to append to its system prompt.
+    assert_eq!(writes[1]["params"].get("_meta"), None, "{}", writes[1]);
     for write in &writes {
         assert!(
             write["id"].as_str().unwrap().starts_with("chasm-"),
@@ -564,6 +566,14 @@ fn a_send_after_agy_exits_resumes_its_session() {
             resumed.as_deref(),
             "{name}"
         );
+        // Each agy appends chasm's hint to its session's system prompt.
+        let hint = serde_json::json!({"antigravity": {"systemPrompt": {
+            "append": chasm_daemon::skill::HINT}}});
+        let first = written(&live, &session_id, "1");
+        assert_eq!(first[1]["method"], "session/new", "{name}");
+        for open in [&first[1], &writes[1]] {
+            assert_eq!(open["params"]["_meta"], hint, "{name}: {open}");
+        }
         // The resumed agy gets chasm's skill too.
         let guide = guide_dir(&live);
         let args = live.agy_record(1)["args"].as_array().unwrap().clone();

@@ -554,7 +554,9 @@ impl CodexMapper {
                 self.terminated(key, native, result, error, out)
             }
             (Call::Initialize, None) => out.push(CanonicalEvent::Handshake {
-                stage: Handshake::Initialized {},
+                stage: Handshake::Initialized {
+                    appends_system_prompt: false,
+                },
             }),
             (Call::Initialize | Call::Open, Some(e)) => self.fail(e, out),
             // Without the user's instructions the thread opens with chasm's

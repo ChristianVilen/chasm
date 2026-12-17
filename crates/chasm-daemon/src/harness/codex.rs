@@ -177,7 +177,7 @@ impl HarnessDriver for Codex {
                 let payload = wire::initialize(&rpc_id(&intent));
                 Next::Write { intent, payload }
             }
-            Some(Handshake::Initialized {}) => {
+            Some(Handshake::Initialized { .. }) => {
                 let intent = format!("config:{}:{}", run.session, run.run);
                 let skills = run
                     .plugins
@@ -1012,7 +1012,9 @@ mod tests {
                 stage,
             })
         };
-        live.handshake = stage(Handshake::Initialized {});
+        live.handshake = stage(Handshake::Initialized {
+            appends_system_prompt: false,
+        });
         let Next::Write { intent, payload } = Codex.handshake(&ctx, &live) else {
             panic!("then configure");
         };

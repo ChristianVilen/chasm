@@ -1298,7 +1298,9 @@ fn a_new_session_without_an_id_fails_the_handshake() {
     assert_eq!(
         ev,
         [CanonicalEvent::Handshake {
-            stage: Handshake::Initialized {}
+            stage: Handshake::Initialized {
+                appends_system_prompt: false,
+            }
         }]
     );
     f.written(wire::new_session(2.into(), "/w"));

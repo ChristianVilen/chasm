@@ -60,6 +60,10 @@ impl Dialect for Agy {
         gate::check(result).map_err(|e| e.to_string())
     }
 
+    fn appends_system_prompt(&self, result: &Value) -> bool {
+        crate::launch::appends_system_prompt(result)
+    }
+
     fn signed_out(&self, error: &RpcError) -> bool {
         error.code == SIGNED_OUT
     }
@@ -227,6 +231,26 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// The `initialize` result in a recording or scenario of agy.
+    fn initialize_result(path: &str) -> Value {
+        let script =
+            std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        script
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|l| l["dir"] == "out" && l["msg"]["result"]["agentInfo"].is_object())
+            .unwrap()["msg"]["result"]
+            .take()
+    }
+
+    #[test]
+    fn agy_appends_to_its_system_prompt_when_initialize_says_so() {
+        let recorded = initialize_result("fixtures/resume-1.ndjson");
+        assert!(Agy.appends_system_prompt(&recorded));
+        let without = initialize_result("scenarios/simple-turn.ndjson");
+        assert!(!Agy.appends_system_prompt(&without));
+    }
 
     #[test]
     fn tools_are_known_by_name_before_their_acp_kind() {

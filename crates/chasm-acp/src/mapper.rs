@@ -366,7 +366,9 @@ impl<D: Dialect> AcpMapper<D> {
         match (call, result) {
             (Call::Initialize, Ok(r)) => match self.dialect.check_initialize(&r) {
                 Ok(()) => out.push(CanonicalEvent::Handshake {
-                    stage: Handshake::Initialized {},
+                    stage: Handshake::Initialized {
+                        appends_system_prompt: self.dialect.appends_system_prompt(&r),
+                    },
                 }),
                 Err(message) => self.fail(TurnOutcome::Error { message }, out),
             },

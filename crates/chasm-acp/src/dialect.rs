@@ -14,6 +14,12 @@ pub trait Dialect: Send {
         Ok(())
     }
 
+    /// Whether the agent's `initialize` result says it takes text to add
+    /// to its system prompt when a session opens.
+    fn appends_system_prompt(&self, _result: &Value) -> bool {
+        false
+    }
+
     /// Whether an error reply to chasm's request says the agent's account
     /// is signed out.
     fn signed_out(&self, _error: &RpcError) -> bool {

@@ -217,7 +217,7 @@ impl HarnessDriver for Pi {
             Some(Handshake::Ready { session }) if !self.valid_native_id(session) => Next::Failed,
             Some(Handshake::Ready { .. }) => Next::Ready,
             Some(Handshake::Failed {}) => Next::Failed,
-            Some(Handshake::Initialized {} | Handshake::Configured { .. }) | None => {
+            Some(Handshake::Initialized { .. } | Handshake::Configured { .. }) | None => {
                 let intent = format!("open:{}:{}", run.session, run.run);
                 let payload = wire::handshake(&rpc_id(&intent));
                 Next::Write { intent, payload }

@@ -1,5 +1,7 @@
 //! How chasm starts `agy acp`.
 
+use serde_json::{Value, json};
+
 /// Overrides the `agy` binary chasm runs, as `CHASM_CLAUDE_BIN` does
 /// Claude's.
 pub const BIN_ENV: &str = "CHASM_AGY_BIN";
@@ -23,4 +25,16 @@ pub fn args(skip_permissions: bool, guide: Option<String>) -> Vec<String> {
         args.extend(["--add-dir".to_owned(), guide]);
     }
     args
+}
+
+/// Whether agy's `initialize` result offers to add text to the system
+/// prompt of the sessions it opens.
+pub fn appends_system_prompt(initialize: &Value) -> bool {
+    initialize["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true
+}
+
+/// The `_meta` of a `session/new`, `session/resume` or `session/fork`
+/// request that adds `text` to the session's system prompt.
+pub fn system_prompt_meta(text: &str) -> Value {
+    json!({"antigravity": {"systemPrompt": {"append": text}}})
 }

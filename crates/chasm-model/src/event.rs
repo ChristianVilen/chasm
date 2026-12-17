@@ -532,7 +532,12 @@ pub struct ApprovalOptions {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Handshake {
     /// The agent accepted the client: the session can be opened.
-    Initialized {},
+    /// `appends_system_prompt` says the agent takes text to add to its
+    /// system prompt when a session opens.
+    Initialized {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        appends_system_prompt: bool,
+    },
     /// The agent told its configuration, of which chasm needs the
     /// instructions the user gave it, to add its own to: the session can
     /// be opened. When the configuration couldn't be read, `unread` is

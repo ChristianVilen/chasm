@@ -830,6 +830,11 @@ fn an_agy_side_chat_forks_an_idle_parent_and_carries_a_running_ones() {
             })
             .unwrap();
         assert_eq!(opened["method"], open, "{writes:?}");
+        assert_eq!(
+            opened["params"]["_meta"]["antigravity"]["systemPrompt"]["append"],
+            chasm_daemon::skill::HINT,
+            "{opened}"
+        );
         let prompt = writes
             .iter()
             .find(|w| w["method"] == "session/prompt")

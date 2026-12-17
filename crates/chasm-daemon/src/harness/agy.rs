@@ -5,7 +5,8 @@
 //! A run opens its agy session itself: once attached, the scheduler writes
 //! `initialize`, then, once agy accepted chasm, `session/new`,
 //! `session/resume`, or for a fork's first run `session/fork`
-//! ([`HarnessDriver::handshake`]). Each step is an outbox
+//! ([`HarnessDriver::handshake`]), carrying chasm's hint for agy's system
+//! prompt when `initialize` says agy takes one. Each step is an outbox
 //! intent of the run, so a chasmd that restarts in between writes it once.
 //! Prompts and cancels name the session the run opened, so none goes out
 //! before it is open. A run whose handshake fails is stopped.
@@ -152,10 +153,10 @@ impl HarnessDriver for Agy {
                 let msg = wire::initialize(id, "chasm", env!("CARGO_PKG_VERSION"));
                 (intent, msg)
             }
-            Some(Handshake::Initialized {} | Handshake::Configured { .. }) => {
+            Some(stage @ (Handshake::Initialized { .. } | Handshake::Configured { .. })) => {
                 let intent = intent("open", run);
                 let id = Id::Str(rpc_id(&intent));
-                let msg = match run.resume {
+                let mut msg = match run.resume {
                     // Until the fork's agent names a session of its own.
                     Some(session) if run.fork_at.is_some() && live.provider_session.is_none() => {
                         wire::fork_session(id, session, run.cwd)
@@ -163,6 +164,17 @@ impl HarnessDriver for Agy {
                     Some(session) => wire::resume_session(id, session, run.cwd),
                     None => wire::new_session(id, run.cwd),
                 };
+                // agy adds the hint to the system prompt of the session
+                // it opens, new, resumed or forked alike.
+                if let (
+                    Handshake::Initialized {
+                        appends_system_prompt: true,
+                    },
+                    wire::Message::Request { params, .. },
+                ) = (stage, &mut msg)
+                {
+                    params["_meta"] = chasm_agy::launch::system_prompt_meta(crate::skill::HINT);
+                }
                 (intent, msg)
             }
         };
@@ -552,7 +564,9 @@ mod tests {
         );
         live.handshake = Some(RunHandshake {
             run: RunSeq(2),
-            stage: Handshake::Initialized {},
+            stage: Handshake::Initialized {
+                appends_system_prompt: false,
+            },
         });
         let Next::Write { intent, payload } = Agy.handshake(&ctx(Some("old")), &live) else {
             panic!("then open");
@@ -588,6 +602,32 @@ mod tests {
             panic!();
         };
         assert_eq!(parse(&payload)["method"], "session/resume");
+        // An agy that takes text for its system prompt gets chasm's hint
+        // on whichever request opens the session.
+        let appends = LiveState {
+            handshake: Some(RunHandshake {
+                run: RunSeq(2),
+                stage: Handshake::Initialized {
+                    appends_system_prompt: true,
+                },
+            }),
+            ..live.clone()
+        };
+        for (run, method) in [
+            (ctx(None), "session/new"),
+            (ctx(Some("old")), "session/resume"),
+            (fork, "session/fork"),
+        ] {
+            let Next::Write { payload, .. } = Agy.handshake(&run, &appends) else {
+                panic!();
+            };
+            let open = parse(&payload);
+            assert_eq!(open["method"], method);
+            assert_eq!(
+                open["params"]["_meta"],
+                json!({"antigravity": {"systemPrompt": {"append": crate::skill::HINT}}})
+            );
+        }
         live.handshake.as_mut().unwrap().stage = Handshake::Ready {
             session: "new".into(),
         };
