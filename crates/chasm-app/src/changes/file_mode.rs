@@ -1158,7 +1158,8 @@ impl ChangesView {
                 })
                 .collect(),
             // Too narrow for every view: the one showing, a click away
-            // from the next.
+            // from the next. A file with no views has no switch.
+            false if views.is_empty() => Vec::new(),
             false => {
                 let at = views.iter().position(|&v| v == showing).unwrap_or(0);
                 let next = views[(at + 1) % views.len()];

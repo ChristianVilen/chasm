@@ -3345,6 +3345,22 @@ mod tests {
         assert_eq!(shown(&view, cx), None);
     }
 
+    /// An unchanged file that is not Markdown has no views to switch
+    /// between, so a narrow bar draws it with no switch.
+    #[gpui::test]
+    fn a_narrow_bar_draws_an_unchanged_plain_file(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        numbered(&dir.path().join("run.log"), 5);
+        let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+        view.update(cx, |view, cx| view.open_file("run.log".into(), None, cx));
+        branch_changed(&view, &["a.txt"], cx);
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.whole().expect("the whole file").git, Git::Unchanged);
+            view.width = px(320.);
+            view.file_bar(window, cx);
+        });
+    }
+
     /// A file the branch changed shows whole too, with a mark at each
     /// line the branch touched, and switches to its diff on the branch and
     /// back; the diff goes when the branch no longer changes the file.
