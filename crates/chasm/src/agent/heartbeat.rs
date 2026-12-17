@@ -252,12 +252,23 @@ fn line(beat: &Heartbeat, now: i64) -> String {
 /// A local time given as `HH:MM` (the next one), `YYYY-MM-DD HH:MM` or RFC
 /// 3339, in Unix milliseconds.
 fn parse_at(text: &str, now: DateTime<Local>) -> Result<i64> {
+    parse_with(text, now, |wall| Local.from_local_datetime(&wall))
+}
+
+fn parse_with<T: TimeZone>(
+    text: &str,
+    now: DateTime<T>,
+    resolve: impl Fn(NaiveDateTime) -> chrono::LocalResult<DateTime<T>>,
+) -> Result<i64>
+where
+    T::Offset: Copy,
+{
     let text = text.trim();
     if let Ok(time) = NaiveTime::parse_from_str(text, "%H:%M") {
         let today = now.date_naive();
         for date in [today, today.succ_opt().unwrap_or(today)] {
             let wall = date.and_time(time);
-            match local_after(wall, now) {
+            match local_after(resolve(wall), now) {
                 Some(at) if at > now => return Ok(at.timestamp_millis()),
                 Some(_) => {}
                 // Clocks skip it that day: a time still ahead on the wall
@@ -271,7 +282,7 @@ fn parse_at(text: &str, now: DateTime<Local>) -> Result<i64> {
         bail!("{text} doesn't exist today or tomorrow in this time zone");
     }
     if let Ok(dt) = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M") {
-        return local_after(dt, now)
+        return local_after(resolve(dt), now)
             .map(|at| at.timestamp_millis())
             .ok_or_else(|| anyhow!("{text} doesn't exist in this time zone: the clocks skip it"));
     }
@@ -281,11 +292,11 @@ fn parse_at(text: &str, now: DateTime<Local>) -> Result<i64> {
     bail!("{text:?} is not a time: use 23:00, \"2026-12-08 07:30\" or an RFC 3339 time")
 }
 
-/// The moment local time `dt` happens: none if the clocks skip it, and of
+/// The moment a local time happens: none if the clocks skip it, and of
 /// the two moments of a repeated hour the first one that is still ahead of
 /// `now`, else the last.
-fn local_after(dt: NaiveDateTime, now: DateTime<Local>) -> Option<DateTime<Local>> {
-    match Local.from_local_datetime(&dt) {
+fn local_after<T: Ord + Copy>(times: chrono::LocalResult<T>, now: T) -> Option<T> {
+    match times {
         chrono::LocalResult::Single(at) => Some(at),
         chrono::LocalResult::Ambiguous(a, b) => {
             let (first, last) = (a.min(b), a.max(b));
@@ -359,16 +370,29 @@ mod tests {
         assert!(parse_at("soon", now).is_err());
     }
 
-    /// Runs in a process of its own (nextest), so the zone is read after
-    /// it is set.
-    fn in_new_york() {
-        // SAFETY: one test thread, before anything reads the zone.
-        unsafe { std::env::set_var("TZ", "America/New_York") };
+    // Model the two New York transitions without relying on process-wide TZ.
+    fn new_york(wall: NaiveDateTime) -> chrono::LocalResult<DateTime<chrono::FixedOffset>> {
+        use chrono::{Datelike, FixedOffset, LocalResult, Timelike};
+        let standard = FixedOffset::west_opt(5 * 3600)
+            .unwrap()
+            .from_local_datetime(&wall);
+        let daylight = FixedOffset::west_opt(4 * 3600)
+            .unwrap()
+            .from_local_datetime(&wall);
+        match (wall.year(), wall.month(), wall.day(), wall.hour()) {
+            (2026, 3, 8, 0..=1) => standard,
+            (2026, 3, 8, 2) => LocalResult::None,
+            (2026, 11, 1, 1) => LocalResult::Ambiguous(daylight.unwrap(), standard.unwrap()),
+            _ => daylight,
+        }
     }
 
     #[test]
     fn a_time_the_clocks_skip_is_refused() {
-        in_new_york();
+        let at = |s: &str| {
+            new_york(NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()).unwrap()
+        };
+        let parse_at = |text: &str, now| parse_with(text, now, new_york);
         // 2026-03-08 02:30 doesn't exist in New York.
         let now = at("2026-03-08 00:30");
         assert!(
@@ -393,10 +417,10 @@ mod tests {
 
     #[test]
     fn a_repeated_hour_is_the_one_ahead() {
-        in_new_york();
+        let parse_at = |text: &str, now| parse_with(text, now, new_york);
         // 2026-11-01 01:30 happens twice.
         let wall = NaiveDateTime::parse_from_str("2026-11-01 01:30", "%Y-%m-%d %H:%M").unwrap();
-        let chrono::LocalResult::Ambiguous(a, b) = Local.from_local_datetime(&wall) else {
+        let chrono::LocalResult::Ambiguous(a, b) = new_york(wall) else {
             panic!("the hour repeats")
         };
         let (first, last) = (a.min(b), a.max(b));
