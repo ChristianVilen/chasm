@@ -350,7 +350,8 @@ pub struct Shell {
     /// The conversation of an agent outside every worktree.
     loose_chat: Option<Entity<ChatView>>,
     departures: HashMap<SessionId, chat::Departure>,
-    recovery: Option<former::Confirmation>,
+    /// The checkout recovery awaiting confirmation.
+    recovery: Option<former::Recovery>,
     returning: Option<(Selection, WorktreeRef)>,
     /// Each terminal's one view, of its current run.
     terminals: HashMap<TerminalId, Mounted>,

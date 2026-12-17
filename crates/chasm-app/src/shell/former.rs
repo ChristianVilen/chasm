@@ -5,11 +5,20 @@ use crate::chat::ui::{self, Tone};
 use chasm_protocol::FormerCheckout;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Confirmation {
+pub(super) enum Recovery {
     Recreate(WorktreeRef, String),
     /// Restores the worktree from its snapshot, by ref.
     Restore(WorktreeRef, String),
     Archive(WorktreeRef, Vec<SessionId>),
+}
+
+impl Recovery {
+    /// Restoring brings back the snapshot exactly and loses nothing, so it
+    /// runs at once. Recreating drops uncommitted files and archiving
+    /// hides sessions, so those ask first.
+    fn asks_first(&self) -> bool {
+        !matches!(self, Recovery::Restore(..))
+    }
 }
 
 impl Shell {
@@ -44,7 +53,7 @@ impl Shell {
         Some((&project.id, origin))
     }
 
-    fn recovery_options(&self, cx: &App) -> Vec<Confirmation> {
+    fn recovery_options(&self, cx: &App) -> Vec<Recovery> {
         let Some((project, f)) = self.former_checkout() else {
             return vec![];
         };
@@ -59,9 +68,9 @@ impl Shell {
         if f.can_recreate
             && let Some(branch) = &f.branch
         {
-            options.push(Confirmation::Recreate(worktree.clone(), branch.clone()));
+            options.push(Recovery::Recreate(worktree.clone(), branch.clone()));
         } else if let Some(snapshot) = &f.snapshot {
-            options.push(Confirmation::Restore(worktree.clone(), snapshot.clone()));
+            options.push(Recovery::Restore(worktree.clone(), snapshot.clone()));
         }
         let sessions: Vec<_> = f
             .sessions
@@ -80,34 +89,41 @@ impl Shell {
             })
             .collect();
         if sessions.len() > 1 {
-            options.push(Confirmation::Archive(worktree, sessions));
+            options.push(Recovery::Archive(worktree, sessions));
         }
         options
     }
 
-    fn confirm_recovery(&mut self, choice: Confirmation, cx: &mut Context<Self>) {
-        if self.recovery.take() != Some(choice.clone())
-            || !self.recovery_options(cx).contains(&choice)
-        {
+    fn confirm_recovery(&mut self, choice: Recovery, cx: &mut Context<Self>) {
+        if self.recovery.take() != Some(choice.clone()) {
+            self.toast("Checkout changed. Review the available actions.", None, cx);
+            return;
+        }
+        self.recover(choice, cx);
+    }
+
+    /// Runs `choice` unless the checkout changed since it was offered.
+    fn recover(&mut self, choice: Recovery, cx: &mut Context<Self>) {
+        if !self.recovery_options(cx).contains(&choice) {
             self.toast("Checkout changed. Review the available actions.", None, cx);
             return;
         }
         match choice {
-            Confirmation::Archive(_, ids) => {
+            Recovery::Archive(_, ids) => {
                 let sessions = ids
                     .into_iter()
                     .map(|id| (id, sidebar::model::agent_name(self.model.agent(id))))
                     .collect();
                 Actions::global(cx).update(cx, |a, cx| a.archive_group(sessions, cx));
             }
-            Confirmation::Recreate(worktree, branch) => {
+            Recovery::Recreate(worktree, branch) => {
                 self.bring_back(
                     Action::RecreateWorktree { worktree, branch },
                     ("Checkout recreated", "Couldn't recreate checkout"),
                     cx,
                 );
             }
-            Confirmation::Restore(worktree, snapshot) => {
+            Recovery::Restore(worktree, snapshot) => {
                 let action = Action::RestoreWorktree {
                     project: worktree.project,
                     snapshot,
@@ -206,27 +222,25 @@ impl Shell {
             // The archive offer is secondary; bringing the checkout back
             // is the way on, so it comes last, in the accent.
             let mut options = options;
-            options.sort_by_key(|o| {
-                matches!(o, Confirmation::Recreate(..) | Confirmation::Restore(..))
-            });
+            options.sort_by_key(|o| matches!(o, Recovery::Recreate(..) | Recovery::Restore(..)));
             for option in options {
                 let (id, label, tone) = match &option {
-                    Confirmation::Recreate(..) => (
+                    Recovery::Recreate(..) => (
                         "recreate-checkout",
                         "Recreate worktree…".to_owned(),
                         Tone::Primary,
                     ),
-                    Confirmation::Restore(..) => (
+                    Recovery::Restore(..) => (
                         "restore-checkout",
-                        "Restore worktree…".to_owned(),
+                        "Restore worktree".to_owned(),
                         Tone::Primary,
                     ),
-                    Confirmation::Archive(_, ids) if ids.len() == 2 && f.sessions.len() == 2 => (
+                    Recovery::Archive(_, ids) if ids.len() == 2 && f.sessions.len() == 2 => (
                         "archive-checkout",
                         "Archive both…".to_owned(),
                         Tone::Secondary,
                     ),
-                    Confirmation::Archive(_, ids) => (
+                    Recovery::Archive(_, ids) => (
                         "archive-checkout",
                         format!("Archive {} sessions…", ids.len()),
                         Tone::Secondary,
@@ -234,8 +248,13 @@ impl Shell {
                 };
                 actions = actions.child(ui::button(id, label, tone, true).on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
-                        this.recovery = Some(option.clone());
-                        cx.notify();
+                        if option.asks_first() {
+                            this.recovery = Some(option.clone());
+                            cx.notify();
+                        } else {
+                            this.recovery = None;
+                            this.recover(option.clone(), cx);
+                        }
                     },
                 )));
             }
@@ -343,8 +362,8 @@ struct NoticeCopy {
 
 fn notice_copy(
     f: &FormerCheckout,
-    options: &[Confirmation],
-    confirming: Option<&Confirmation>,
+    options: &[Recovery],
+    confirming: Option<&Recovery>,
 ) -> NoticeCopy {
     let title = if f.available {
         "Folder isn't a worktree anymore"
@@ -353,52 +372,44 @@ fn notice_copy(
     } else {
         "Checkout folder missing"
     };
+    let offers = |m: fn(&Recovery) -> bool| options.iter().any(m);
     let detail = match confirming {
-        Some(Confirmation::Recreate(_, branch)) => {
+        Some(Recovery::Recreate(_, branch)) => {
             format!("Check out {branch} here again? Only committed files will be available.")
         }
-        Some(Confirmation::Restore(..)) => {
-            "Restore the worktree as it was when it was removed? This conversation goes on there."
-                .to_owned()
-        }
-        Some(Confirmation::Archive(_, ids)) => {
+        Some(Recovery::Archive(_, ids)) => {
             format!(
                 "Archive {} sessions from this checkout? You can undo this.",
                 ids.len()
             )
         }
-        None if f.available => {
-            "The folder is there, but the project no longer lists it as a worktree.".to_owned()
+        // Restoring runs without asking, so it is never pending.
+        Some(Recovery::Restore(..)) | None => {
+            if f.available {
+                "The folder is there, but the project no longer lists it as a worktree.".to_owned()
+            } else if offers(|o| matches!(o, Recovery::Recreate(..))) {
+                "Recreate it from its branch to send a follow-up.".to_owned()
+            } else if offers(|o| matches!(o, Recovery::Restore(..))) {
+                "Restore it to send a follow-up.".to_owned()
+            } else if f.can_recreate || f.snapshot.is_some() {
+                "It can be brought back once Chasm reconnects.".to_owned()
+            } else if f.branch.is_none() {
+                "Its branch is unknown, so it can't be recreated. \
+                 You can still read this conversation."
+                    .to_owned()
+            } else {
+                "It can't be brought back. You can still read this conversation.".to_owned()
+            }
         }
-        None if options
-            .iter()
-            .any(|o| matches!(o, Confirmation::Recreate(..))) =>
-        {
-            "Recreate it from its branch to send a follow-up.".to_owned()
-        }
-        None if options
-            .iter()
-            .any(|o| matches!(o, Confirmation::Restore(..))) =>
-        {
-            "Restore it to send a follow-up.".to_owned()
-        }
-        None if f.can_recreate || f.snapshot.is_some() => {
-            "It can be brought back once Chasm reconnects.".to_owned()
-        }
-        None if f.branch.is_none() => {
-            "Its branch is unknown, so it can't be recreated. You can still read this conversation."
-                .to_owned()
-        }
-        None => "It can't be brought back. You can still read this conversation.".to_owned(),
     };
     NoticeCopy { title, detail }
 }
 
-fn confirm_label(choice: &Confirmation) -> &'static str {
+fn confirm_label(choice: &Recovery) -> &'static str {
     match choice {
-        Confirmation::Recreate(..) => "Recreate",
-        Confirmation::Restore(..) => "Restore",
-        Confirmation::Archive(..) => "Archive",
+        Recovery::Recreate(..) => "Recreate",
+        Recovery::Restore(..) => "Restore",
+        Recovery::Archive(..) => "Archive",
     }
 }
 
@@ -429,8 +440,8 @@ mod tests {
 
     #[test]
     fn the_checkout_card_names_what_happened_and_the_way_back() {
-        let restore = Confirmation::Restore(worktree(), "refs/chasm/removed/topic-1".into());
-        let recreate = Confirmation::Recreate(worktree(), "topic".into());
+        let restore = Recovery::Restore(worktree(), "refs/chasm/removed/topic-1".into());
+        let recreate = Recovery::Recreate(worktree(), "topic".into());
         let removed = FormerCheckout {
             snapshot: Some("refs/chasm/removed/topic-1".into()),
             ..gone(true, Some("topic"))
@@ -478,8 +489,8 @@ mod tests {
     }
 
     #[test]
-    fn a_checkout_action_asks_before_it_runs() {
-        let recreate = Confirmation::Recreate(worktree(), "topic".into());
+    fn recreating_and_archiving_ask_before_they_run() {
+        let recreate = Recovery::Recreate(worktree(), "topic".into());
         let f = FormerCheckout {
             can_recreate: true,
             ..gone(false, Some("topic"))
@@ -490,6 +501,14 @@ mod tests {
             "Check out topic here again? Only committed files will be available."
         );
         assert_eq!(confirm_label(&recreate), "Recreate");
+        let archive = Recovery::Archive(worktree(), vec![]);
+        assert!(recreate.asks_first() && archive.asks_first());
+    }
+
+    #[test]
+    fn restoring_a_snapshot_runs_without_asking() {
+        let restore = Recovery::Restore(worktree(), "refs/chasm/removed/topic-1".into());
+        assert!(!restore.asks_first());
     }
 
     #[gpui::test]
@@ -535,7 +554,7 @@ mod tests {
             };
             assert_eq!(
                 shell.recovery_options(cx),
-                [Confirmation::Restore(
+                [Recovery::Restore(
                     worktree,
                     "refs/chasm/removed/topic-1".into()
                 )]
@@ -583,7 +602,7 @@ mod tests {
         shell.update(cx, |shell, cx| {
             shell.show(Selection::Agent(ids[0]), cx);
             let options = shell.recovery_options(cx);
-            let [Confirmation::Archive(_, eligible)] = options.as_slice() else {
+            let [Recovery::Archive(_, eligible)] = options.as_slice() else {
                 panic!("expected only archive")
             };
             assert_eq!(eligible, &ids[2..]);
