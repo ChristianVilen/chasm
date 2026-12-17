@@ -23,6 +23,14 @@ pub(super) trait MediaRead: Clone + 'static {
     fn probe(_path: &Path) -> Option<Size> {
         None
     }
+    /// The file at `path` as an earlier read gave it, if that is kept and
+    /// the file hasn't changed since. A row that comes back into view
+    /// shows it at once, at the height it had, rather than without it
+    /// until read again: the list would take the shorter row for its
+    /// height and a reader scrolling over it would be thrown down.
+    fn kept(_path: &Path) -> Option<Self> {
+        None
+    }
     fn decoded_bytes(&self) -> usize {
         0
     }
@@ -104,6 +112,16 @@ impl<T: MediaRead> MediaReadQueue<T> {
             })
             .detach();
             let size = T::probe(&path);
+            if let Some(value) = T::kept(&path) {
+                if T::BUDGET.is_some() {
+                    cx.default_global::<Self>().bytes += value.decoded_bytes();
+                }
+                return MediaSlot {
+                    read: Some(value),
+                    failed: false,
+                    size,
+                };
+            }
             let state = cx.weak_entity();
             let reads = cx.default_global::<Self>();
             if reads.queue.len() < 1024 {

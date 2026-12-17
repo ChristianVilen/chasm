@@ -1,7 +1,7 @@
 //! Cards for the local videos Markdown links and images name: a video's
 //! still, duration and size, read off the main thread like a Markdown
 //! image's pixels. The videos read last are kept, so a row that scrolls
-//! back into view doesn't make its still again.
+//! back into view shows its card at once without making its still again.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -105,6 +105,11 @@ impl MediaRead for Card {
         cx.background_spawn(async move { read_card(&path) })
     }
 
+    fn kept(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        kept(&mut lock(), path, (meta.len(), meta.modified().ok()))
+    }
+
     fn drop_images(self, cx: &mut App) {
         if let Some(still) = self.still {
             cx.drop_image(still, None);
@@ -137,16 +142,7 @@ fn read_card_with(path: &Path, still: impl FnOnce(&Path) -> Option<Vec<u8>>) -> 
         return None;
     }
     let stamp = (meta.len(), meta.modified().ok());
-    let kept = |cards: &mut VecDeque<(PathBuf, Stamp, Card)>| {
-        let at = cards
-            .iter()
-            .position(|(p, s, _)| p == path && *s == stamp)?;
-        let entry = cards.remove(at)?;
-        let card = entry.2.clone();
-        cards.push_back(entry);
-        Some(card)
-    };
-    if let Some(card) = kept(&mut lock()) {
+    if let Some(card) = kept(&mut lock(), path, stamp) {
         return Some(card);
     }
     let mut file = File::open(path).ok()?;
@@ -161,6 +157,18 @@ fn read_card_with(path: &Path, still: impl FnOnce(&Path) -> Option<Vec<u8>>) -> 
     while cards.len() > KEPT {
         cards.pop_front();
     }
+    Some(card)
+}
+
+/// The card kept for the video at `path` as it is at `stamp`, now the
+/// latest read.
+fn kept(cards: &mut VecDeque<(PathBuf, Stamp, Card)>, path: &Path, stamp: Stamp) -> Option<Card> {
+    let at = cards
+        .iter()
+        .position(|(p, s, _)| p == path && *s == stamp)?;
+    let entry = cards.remove(at)?;
+    let card = entry.2.clone();
+    cards.push_back(entry);
     Some(card)
 }
 

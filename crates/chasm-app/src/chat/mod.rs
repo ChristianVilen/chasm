@@ -3613,6 +3613,54 @@ pub(crate) mod tests {
         }
     }
 
+    /// A video's card read once shows again in the first frame its row
+    /// comes back into view, rather than after the row is drawn without
+    /// it. A row drawn shorter than the list measured it under a reader
+    /// scrolling up threw them back down, over and over.
+    #[gpui::test]
+    fn a_video_card_shows_at_once_when_its_row_scrolls_back(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("walkthrough.mp4");
+        std::fs::write(&video, b"video").unwrap();
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        chats[0].update(cx, |chat, cx| {
+            chat.facts = Some(facts(
+                chasm_model::Harness::Codex,
+                dir.path().display().to_string(),
+            ));
+            chat.style_links(false, cx);
+        });
+        let link = format!(
+            "[Watch](<{}>)",
+            video.display().to_string().replace('\\', "/")
+        );
+        let rows = std::iter::once(reply(1, &format!("Done.\n\n{link}"), ItemStatus::Complete))
+            .chain((2..120).map(|n| reply(n, "a reply\n\nover\n\nlines", ItemStatus::Complete)))
+            .collect();
+        serve_timeline(cx, 1, rows);
+        let to = |item_ix: usize, cx: &mut VisualTestContext| {
+            chats[0].update(cx, |chat, cx| {
+                chat.list.scroll_to(gpui::ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.),
+                });
+                cx.notify();
+            });
+        };
+        to(0, cx);
+        find::tests::frames(cx);
+        assert!(cx.debug_bounds("markdown-video").is_some(), "read");
+        let last = chats[0].read_with(cx, |chat, _| chat.rows.len() - 1);
+        to(last, cx);
+        find::tests::frames(cx);
+        assert!(cx.debug_bounds("markdown-video").is_none(), "out of view");
+        to(0, cx);
+        // One frame, with no read run in it.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("markdown-video").is_some(), "kept");
+    }
+
     /// The latest reply's Copy shows in room kept for it, which the
     /// pointer coming doesn't move, and says it copied for a moment after
     /// the pointer leaves.
