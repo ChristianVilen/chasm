@@ -507,6 +507,19 @@ impl HarnessDriver for Claude {
         claude_jsonl::capture(db, source, config, session, run, provider)
     }
 
+    // Claude names a prompt's turn by the user message it took off its
+    // stdin queue, which only chasm writes to; a turn Claude starts on its
+    // own (a resume, a finished task) has no message.
+    fn title_during_turn(&self, cause: &TurnCause) -> bool {
+        matches!(
+            cause,
+            TurnCause::Prompt {
+                message: Some(_),
+                ..
+            }
+        )
+    }
+
     fn observer(
         &self,
         source: &std::sync::Arc<RunSource>,

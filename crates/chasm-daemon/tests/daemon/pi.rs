@@ -1270,3 +1270,48 @@ fn pi_titles_a_session_with_a_one_shot_print() {
     assert!(!calls.contains("--model"), "{calls}");
     assert!(calls.contains("Write a title for a coding agent session"));
 }
+
+/// The title comes while the first turn still runs, and the turn's end
+/// doesn't ask for another.
+#[test]
+fn pi_is_titled_once_while_the_first_turn_is_running() {
+    use chasm_protocol::SessionStatus;
+
+    // The turn can't end until the test lets it.
+    let script = scripts("simple-turn")[0].replace(
+        "{\"dir\": \"out\", \"msg\": {\"type\": \"turn_end\"}}",
+        "{\"do\": \"wait\", \"file\": \"end\"}\n{\"dir\": \"out\", \"msg\": {\"type\": \"turn_end\"}}",
+    );
+    let mut live = Live::pi(&[script]);
+    live.kill9();
+    let bin = live.fake.path().join("title");
+    support::live::link_script(
+        &bin,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\necho 'Greet the user'\n",
+    );
+    live.os_vars
+        .push((chasm_daemon::titles::TITLE_BIN_ENV, bin.into_os_string()));
+    live.start();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    let sid = session.to_string();
+    send(&mut app, session, "Say hello.");
+    app.wait("the generated title during the first turn", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            s.status == SessionStatus::Working {} && s.title.as_deref() == Some("Greet the user")
+        })
+    });
+    let state = live.live_state(&sid);
+    assert!(matches!(state.turn, TurnState::Running { .. }));
+    assert!(state.last_turn_end.is_none());
+    fs::write(live.pi_dir().join("end"), "").unwrap();
+    wait_turn(&live, &sid, RunSeq(1), 1);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let calls = fs::read_to_string(live.fake.path().join("title.calls")).unwrap();
+    assert_eq!(calls.matches("<message>").count(), 1, "{calls}");
+    assert!(
+        calls.contains("<message>\nSay hello.\n</message>"),
+        "{calls}"
+    );
+}

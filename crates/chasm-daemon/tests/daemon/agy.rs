@@ -1380,3 +1380,63 @@ fn a_model_and_effort_chosen_before_the_first_prompt_are_given_in_order() {
         "{set:?}"
     );
 }
+
+/// The title comes while the first turn still runs, and the title agy
+/// writes to its summaries later stands over it.
+#[test]
+fn agy_is_titled_once_while_the_first_turn_is_running() {
+    const CONVERSATION: &str = "5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07";
+    // The turn can't end until the test lets it.
+    let mut script = scripts("simple-turn")[0].clone();
+    let last = script.trim_end().rfind('\n').unwrap() + 1;
+    script.insert_str(last, "{\"do\": \"wait\", \"file\": \"end\"}\n");
+    // agy's title is looked up again every 200 ms rather than every 5 s.
+    let mut live = Live::agy_with_vars(&[script], &[("CHASM_TEST_AGY_TITLE_EVERY_MS", "200")]);
+    live.kill9();
+    let bin = live.fake.path().join("title");
+    support::live::link_script(
+        &bin,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\necho 'Sum two numbers'\n",
+    );
+    live.os_vars
+        .push((chasm_daemon::titles::TITLE_BIN_ENV, bin.into_os_string()));
+    live.start();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app, false);
+    let sid = session.to_string();
+    send(&mut app, session, "What is 2+2? Plan it first.");
+    app.wait("the generated title during the first turn", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            s.status == SessionStatus::Working {} && s.title.as_deref() == Some("Sum two numbers")
+        })
+    });
+    assert!(matches!(
+        live.live_state(&sid).turn,
+        TurnState::Running { .. }
+    ));
+    fs::write(live.agy_dir().join("end"), "").unwrap();
+    wait_turn(&live, &sid, RunSeq(1), 1);
+
+    // agy titles the conversation after its last output.
+    let store = live.env.home.path().join(chasm_history::agy::STORE);
+    fs::create_dir_all(&store).unwrap();
+    let summaries = rusqlite::Connection::open(store.join("conversation_summaries.db")).unwrap();
+    summaries
+        .execute_batch(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, \
+               workspace_uris TEXT, nesting_depth INTEGER)",
+        )
+        .unwrap();
+    summaries
+        .execute(
+            "INSERT INTO conversation_summaries VALUES (?1, 'Adding two and two', '[]', 0)",
+            [CONVERSATION],
+        )
+        .unwrap();
+    app.wait("agy's own title", |app| {
+        app.summary(index, session).and_then(|s| s.title).as_deref() == Some("Adding two and two")
+    });
+    let calls = fs::read_to_string(live.fake.path().join("title.calls")).unwrap();
+    assert_eq!(calls.matches("<message>").count(), 1, "{calls}");
+}

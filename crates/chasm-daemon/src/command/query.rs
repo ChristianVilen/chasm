@@ -49,12 +49,14 @@ pub struct Sent {
     /// The turn it waits behind ([`turn_key`]).
     pub wait_turn: String,
     pub queued_ms: i64,
+    /// The prompt as a title ([`chasm_model::prompt_title_with`]).
+    pub title: Option<String>,
 }
 
 /// Each session's latest prompt sent to start a turn, by its outbox row,
 /// with whether that row is pending or written.
 const SENT: &str = "SELECT p.session_id, p.run, p.wait_turn, p.queued_at, \
-     o.status IN ('pending', 'written') FROM prompts p JOIN outbox o ON o.intent_id = p.intent_id \
+     o.status IN ('pending', 'written'), p.text, p.attachments FROM prompts p JOIN outbox o ON o.intent_id = p.intent_id \
      WHERE p.status = 'dispatched' AND p.wait_turn IS NOT NULL";
 
 /// The [`Sent`] of a row of [`SENT`], if its prompt is on its way.
@@ -67,6 +69,10 @@ fn sent_at(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Sent>> {
         run,
         wait_turn: row.get(2)?,
         queued_ms: row.get(3)?,
+        title: chasm_model::prompt_title_with(
+            &row.get::<_, String>(5)?,
+            &crate::attach::from_json(&row.get::<_, String>(6)?),
+        ),
     }))
 }
 

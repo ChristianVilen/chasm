@@ -8186,6 +8186,70 @@ fn a_session_whose_run_was_killed_during_its_first_turn_is_titled() {
     });
 }
 
+/// Until Claude shows the first prompt, the prompt sent titles the
+/// session. The generated title comes while the first turn still runs,
+/// and the turn's end doesn't ask for another.
+#[test]
+fn claude_is_titled_once_while_the_first_turn_is_running() {
+    let fake_dir = tempfile::tempdir().unwrap();
+    let calls = fake_dir.path().join("calls");
+    let bin = fake_dir.path().join("title");
+    link_script(
+        &bin,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\necho 'Fix the login form'\n",
+            calls.display()
+        ),
+    );
+    let bin: &'static str = bin.to_str().unwrap().to_owned().leak();
+    let u = "00000000-0000-4000-8000-000000000001";
+    let prompt = "the login form drops the password";
+    let script = format!(
+        ">>> {INIT}\n{}\n>>> {}\n### await $FAKE_CLAUDE_DIR/echo\n{}\n{}\n{}\n\
+         ### await $FAKE_CLAUDE_DIR/end\n{}\n### hang\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
+        user_line(u, prompt),
+        system_init(),
+        replay(u, prompt),
+        assistant("msg_1", "looking"),
+        result()
+    );
+    let live = Live::with_vars(&[&script], &[(chasm_daemon::titles::TITLE_BIN_ENV, bin)]);
+    let (session_id, _run) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    assert_eq!(app.act(send(session, prompt, SendMode::Queue)), done(None));
+    let summary = |app: &App| app.summary(index, session);
+    app.wait("the prompt sent as the title", |app| {
+        summary(app).is_some_and(|s| {
+            s.status == chasm_protocol::SessionStatus::Working {}
+                && s.title.as_deref() == Some(prompt)
+        })
+    });
+    assert!(live.live_state(&session_id).first_prompt.is_none());
+    assert!(!calls.exists(), "asked before the turn started");
+    fs::write(live.fake.path().join("echo"), "").unwrap();
+    app.wait("the generated title during the first turn", |app| {
+        summary(app).is_some_and(|s| {
+            s.status == chasm_protocol::SessionStatus::Working {}
+                && s.title.as_deref() == Some("Fix the login form")
+        })
+    });
+    let state = live.live_state(&session_id);
+    assert!(matches!(state.turn, TurnState::Running { .. }));
+    assert!(state.last_turn_end.is_none());
+    fs::write(live.fake.path().join("end"), "").unwrap();
+    app.wait("the turn to finish", |app| {
+        summary(app).is_some_and(|s| s.completed)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let asked = fs::read_to_string(&calls).unwrap();
+    assert_eq!(asked.matches("<message>").count(), 1, "{asked}");
+    assert!(asked.contains(&format!("<message>\n{prompt}\n</message>")));
+}
+
 /// A title call that fails, as one whose account isn't signed in, which
 /// `claude -p` reports on stdout, is logged as a warning with that reason
 /// and leaves the session to be offered again.

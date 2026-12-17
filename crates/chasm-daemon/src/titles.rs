@@ -1,9 +1,9 @@
 //! Generated titles (`titles.generate`) for sessions their agents left unnamed.
 //!
-//! Each actor offers its session once ([`Engine::offer_title`]). Codex
-//! qualifies as soon as its first prompt starts a turn. Other harnesses
-//! wait for a turn to end or for the run to cut it short. An older session
-//! is offered when next loaded. A single worker claims sessions in
+//! Each actor offers its session once ([`Engine::offer_title`]), as soon
+//! as a prompt chasm sent starts a turn
+//! ([`HarnessDriver::title_during_turn`]), or once a turn ended or its
+//! run cut it short. An older session is offered when next loaded. A single worker claims sessions in
 //! `chasm.sqlite` (`sessions.title_claimed`). It skips sessions already
 //! named by the user or a model, forks, handovers, imports and side chats.
 //! It then asks `titles.harness` ([`asker`]) once about the session's first prompt
@@ -67,8 +67,9 @@ the user's message below. Reply with the title only: 3 to 7 words, sentence case
 no quotes, no trailing period. Name what the user wants, keeping names of files, \
 commands and tools as written.";
 
-/// Whether to offer a title now. A turn ending or being cut short by
-/// its run's end qualifies on every harness.
+/// Whether to offer a title now: the agent named the session nothing,
+/// and a prompt chasm sent runs a turn ([`HarnessDriver::title_during_turn`]),
+/// or a turn ended or was cut short by its run's end.
 pub(crate) fn wanted(live: &LiveState, driver: &dyn HarnessDriver) -> bool {
     if live.title.is_some() {
         return false;
@@ -543,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn only_codex_is_wanted_during_a_turn_started_by_a_dispatched_prompt() {
+    fn a_session_is_wanted_during_a_turn_a_sent_prompt_started() {
         let run = RunSeq(1);
         let turn = TurnId { run, n: 1 };
         let mut live = LiveState {
@@ -557,25 +558,41 @@ mod tests {
             since_ms: 0,
             work: WorkClock::start(0),
         };
+        // A turn the agent started on its own has no prompt to title.
         live.turn = running(TurnCause::Resume {});
-        assert!(!wanted(&live, driver(Harness::Codex)));
+        for harness in Harness::ALL {
+            assert!(!wanted(&live, driver(harness)));
+        }
         live.turn = running(TurnCause::Prompt {
             action: None,
             message: None,
         });
-        assert!(!wanted(&live, driver(Harness::Codex)));
+        for harness in Harness::ALL {
+            assert!(!wanted(&live, driver(harness)));
+        }
+        // Codex, Pi and agy show the action of chasm's write.
         let action = Some(chasm_model::ActionId(ulid::Ulid(1)));
         live.turn = running(TurnCause::Prompt {
             action,
             message: None,
         });
-        for harness in Harness::ALL {
-            assert_eq!(wanted(&live, driver(harness)), harness == Harness::Codex);
+        for harness in [Harness::Codex, Harness::Pi, Harness::Agy] {
+            assert!(wanted(&live, driver(harness)));
         }
         live.turn = running(TurnCause::Steer { action });
-        assert!(wanted(&live, driver(Harness::Codex)));
-        live.title = Some("Thread name".into());
-        assert!(!wanted(&live, driver(Harness::Codex)));
+        for harness in [Harness::Codex, Harness::Pi, Harness::Agy] {
+            assert!(wanted(&live, driver(harness)));
+        }
+        // Claude names the user message chasm wrote.
+        live.turn = running(TurnCause::Prompt {
+            action: None,
+            message: Some("01563e3a-b5d3-d676-4c61-efb99302bd5b".into()),
+        });
+        assert!(wanted(&live, driver(Harness::Claude)));
+        live.title = Some("Agent's own".into());
+        for harness in Harness::ALL {
+            assert!(!wanted(&live, driver(harness)));
+        }
     }
 
     #[test]

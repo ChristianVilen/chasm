@@ -139,6 +139,7 @@ fn every_sessions_control_read_at_once_is_its_own() {
             run: chasm_model::RunSeq(1),
             wait_turn: "1.2".into(),
             queued_ms: 20,
+            title: Some("sent 2".into()),
         })
     );
     assert_eq!(busy.resuming, [chasm_model::RunSeq(1)]);

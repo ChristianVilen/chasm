@@ -333,9 +333,20 @@ pub(crate) trait HarnessDriver: Sync {
     ) -> Result<(), String>;
 
     /// Whether chasmd can offer a generated title while the turn started
-    /// by `cause` is still running.
-    fn title_during_turn(&self, _cause: &TurnCause) -> bool {
-        false
+    /// by `cause` is still running: the turn is one a prompt chasm wrote
+    /// started or steered. The scheduler commits the dispatched prompt
+    /// with that write's outbox row, so the title worker can read it by
+    /// then. A turn the agent started itself, as after a handshake or a
+    /// resume, doesn't qualify, so it can't spend the actor's one offer
+    /// before the first prompt is sent.
+    fn title_during_turn(&self, cause: &TurnCause) -> bool {
+        matches!(
+            cause,
+            TurnCause::Prompt {
+                action: Some(_),
+                ..
+            } | TurnCause::Steer { action: Some(_) }
+        )
     }
 
     /// What reads the agent's own files beside `session`'s evidence, which

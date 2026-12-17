@@ -352,6 +352,16 @@ impl SessionFacts {
                 prior_ms: 0,
             });
         }
+        // Until the agent shows the first prompt, the one sent or queued
+        // to start its first turn titles it.
+        if self.first_prompt.is_none() {
+            self.first_prompt = (control.sent.as_ref())
+                .and_then(|s| s.title.clone())
+                .or_else(|| {
+                    let queued = control.queued.first()?;
+                    chasm_model::prompt_title_with(&queued.text, &queued.attachments)
+                });
+        }
         self.renamed.clone_from(&control.titles.renamed);
         self.generated_title.clone_from(&control.titles.generated);
         self
@@ -2240,6 +2250,7 @@ mod tests {
             run: RunSeq(1),
             wait_turn: crate::command::turn_key(Some(turn(1))),
             queued_ms: 400,
+            title: Some("go on".into()),
         };
         let shown = |f: &SessionFacts| {
             (

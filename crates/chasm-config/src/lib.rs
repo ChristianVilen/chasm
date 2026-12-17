@@ -419,8 +419,7 @@ impl Default for Agents {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Titles {
     /// `titles.generate`: whether chasmd asks a model for a session's title.
-    /// For Codex it asks when the first prompt starts a turn. For other
-    /// agents it waits until the turn ends. It runs [`Titles::harness`]
+    /// It asks once the first prompt starts a turn. It runs [`Titles::harness`]
     /// once with the session profile's account in a directory of chasmd's
     /// own, with no tools or session persistence. The call stays out of
     /// chasm's history. On failure, chasmd logs a warning and retries the
