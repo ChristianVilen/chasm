@@ -1,0 +1,13 @@
+[package]
+name = "chasm-url-router"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+http-body-util = "0.1"
+hyper = { version = "1.12", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+sha2.workspace = true
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "io-util"] }
