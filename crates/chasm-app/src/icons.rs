@@ -93,6 +93,7 @@ icons! {
     Sidebar => "sidebar.svg",
     ShieldX => "shield-x.svg",
     Sliders => "sliders.svg",
+    Sort => "sort.svg",
     SideBySide => "side-by-side.svg",
     Square => "square.svg",
     SplitDown => "split-down.svg",

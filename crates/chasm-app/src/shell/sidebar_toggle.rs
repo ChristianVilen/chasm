@@ -30,6 +30,8 @@ impl Shell {
             self.focus_selected = true;
         }
         if hidden {
+            // Hidden, the pointer can't leave its rows to let the order go.
+            self.sort_held = None;
             self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
             if window.focused(cx).is_none_or(|f| f == self.focus) {
                 self.focus_selected = true;
@@ -202,6 +204,16 @@ mod tests {
     /// Delivers a `Workspace` snapshot whose `display` is `display`, with
     /// an `Index` of one project.
     fn load(cx: &mut VisualTestContext, seq: u64, display: &str) {
+        load_with(cx, seq, display, None);
+    }
+
+    /// [`load`], with `config` as the app's config.
+    fn load_with(
+        cx: &mut VisualTestContext,
+        seq: u64,
+        display: &str,
+        config: Option<chasm_protocol::AppConfig>,
+    ) {
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
 
@@ -214,7 +226,7 @@ mod tests {
             profile: None,
             ui_state: None,
             display: Some(display.to_owned()),
-            config: None,
+            config: config.map(Box::new),
             rows: Vec::new(),
         };
         let sub = SubId(2);
@@ -256,5 +268,50 @@ mod tests {
         press(cx, prefix::Cmd::ToggleSidebar);
         assert!(!hidden(&shell, cx));
         assert!(shell.read_with(cx, |s, _| s.display_sent.is_some()));
+    }
+
+    #[gpui::test]
+    fn the_sort_button_s_choice_holds_until_the_config_changes(cx: &mut TestAppContext) {
+        use chasm_config::SidebarSort::{Activity, Manual};
+        use sidebar::SortChoice;
+        let chose = SortChoice {
+            sort: Activity,
+            over: Manual,
+        };
+        let blob = SortChoice::patch(Some(chose), Some(r#"{"text_size_offset":1}"#)).unwrap();
+        assert_eq!(SortChoice::read(Some(&blob)), Some(chose));
+        assert!(blob.contains("text_size_offset"));
+        assert_eq!(
+            SortChoice::patch(None, Some(&blob)).unwrap(),
+            r#"{"text_size_offset":1}"#
+        );
+        assert_eq!(SortChoice::patch(Some(chose), Some("[]")), None);
+        assert_eq!(SortChoice::read(Some("not json")), None);
+
+        cx.update(chasm_ui::theme::init);
+        let (shell, cx) = mount(cx);
+        let config = |sort| {
+            let mut c = crate::shell::tests::theme_app_config(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            );
+            c.sidebar_sort = sort;
+            Some(c)
+        };
+        let sort = |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.sidebar_order().sort);
+        load_with(cx, 0, &blob, config(Manual));
+        assert_eq!(sort(cx), Activity);
+        assert!(cx.debug_bounds("sidebar-sort").is_some());
+        // Picking what the config says is no choice of its own.
+        shell.update(cx, |s, cx| s.set_sidebar_sort(Manual, cx));
+        assert_eq!(shell.read_with(cx, |s, _| s.sort_choice), None);
+        shell.update(cx, |s, cx| s.set_sidebar_sort(Activity, cx));
+        assert_eq!(shell.read_with(cx, |s, _| s.sort_choice), Some(chose));
+        // A config that changed since wins, and the choice goes.
+        load_with(cx, 1, &blob, config(Activity));
+        assert_eq!(sort(cx), Activity);
+        load_with(cx, 2, &blob, config(Manual));
+        assert_eq!(sort(cx), Manual);
     }
 }

@@ -1539,6 +1539,29 @@ fn the_sidebar_lists_no_outside_processes_by_default() {
 }
 
 #[test]
+fn the_sidebar_sorts_manually_by_default() {
+    use crate::SidebarSort;
+    assert_eq!(Config::default().sidebar.sort, SidebarSort::Manual);
+    for (text, want) in [
+        ("manual", SidebarSort::Manual),
+        ("activity", SidebarSort::Activity),
+    ] {
+        assert_eq!(
+            config(&format!("sidebar: {{ sort: {text} }}\n"))
+                .sidebar
+                .sort,
+            want
+        );
+    }
+    let parsed = parse("sidebar: { sort: recent }\n");
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:1: sidebar.sort: expected manual or activity, not \"recent\""]
+    );
+    assert_eq!(parsed.config.unwrap().sidebar.sort, SidebarSort::Manual);
+}
+
+#[test]
 fn hidden_sources_default_to_consult_llm_and_read_both_harness_forms() {
     let home = Path::new(HOME);
     let none = |_: &str| None;

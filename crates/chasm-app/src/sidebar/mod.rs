@@ -17,6 +17,7 @@ pub mod traversal;
 mod workers;
 pub mod worktree_hover;
 
+use chasm_model::config::SidebarSort;
 use chasm_model::{Harness, InterruptReason, RunOutcome, SessionId, TerminalId, WindowId};
 use chasm_protocol::{
     AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, SessionStatus,
@@ -92,6 +93,61 @@ pub fn patch_hidden(hidden: bool, blob: Option<&str>) -> Option<String> {
         root.remove(HIDDEN_KEY);
     }
     Some(Value::Object(root).to_string())
+}
+
+/// The key of the `display` blob that holds the sort button's choice.
+const SORT_KEY: &str = "sidebar_sort";
+
+/// The order the sidebar's sort button chose, and what `sidebar.sort`
+/// said when it did: the choice holds until the config says otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SortChoice {
+    pub sort: SidebarSort,
+    pub over: SidebarSort,
+}
+
+impl SortChoice {
+    /// The order the sidebar takes with `config` as `sidebar.sort`.
+    pub fn effective(choice: Option<Self>, config: SidebarSort) -> SidebarSort {
+        match choice {
+            Some(c) if c.over == config => c.sort,
+            _ => config,
+        }
+    }
+
+    /// The choice a `display` blob holds; none when it holds none or
+    /// can't be read.
+    pub fn read(blob: Option<&str>) -> Option<Self> {
+        let root = serde_json::from_str::<serde_json::Value>(blob?).ok()?;
+        let at = |key: &str| SidebarSort::parse(root.get(SORT_KEY)?.get(key)?.as_str()?);
+        Some(Self {
+            sort: at("sort")?,
+            over: at("over")?,
+        })
+    }
+
+    /// `blob` holding `choice`, or none, and the rest kept; `None` if
+    /// `blob` isn't a JSON object, which it would lose.
+    pub fn patch(choice: Option<Self>, blob: Option<&str>) -> Option<String> {
+        use serde_json::Value;
+        let mut root = match blob {
+            None => serde_json::Map::new(),
+            Some(b) => match serde_json::from_str::<Value>(b).ok()? {
+                Value::Object(root) => root,
+                _ => return None,
+            },
+        };
+        match choice {
+            Some(c) => {
+                let value = serde_json::json!({ "sort": c.sort.as_str(), "over": c.over.as_str() });
+                root.insert(SORT_KEY.into(), value);
+            }
+            None => {
+                root.remove(SORT_KEY);
+            }
+        }
+        Some(Value::Object(root).to_string())
+    }
 }
 
 /// What a click in the sidebar asks for.
@@ -240,6 +296,8 @@ pub struct Props<'a> {
     pub tab_drop: Option<&'a folds::TabDropAt>,
     /// The merges and removals to show, by worktree.
     pub ops: &'a std::collections::HashMap<WorktreeRef, WorktreeOp>,
+    /// Sorted by activity, nothing drags: the order isn't the user's.
+    pub by_activity: bool,
 }
 
 /// A line to bring into view: the line that shows `selection` marks
@@ -516,9 +574,14 @@ fn tab_drag(l: &Line, worktree: &WorktreeRef) -> Option<TabDrag> {
     })
 }
 
-/// `frame`, line `l`'s, made to drag its tab.
-fn tab_drag_source(frame: Stateful<Div>, l: &Line, worktree: &WorktreeRef) -> Stateful<Div> {
-    match tab_drag(l, worktree) {
+/// `frame`, line `l`'s, made to drag its tab, unless sorted by activity.
+fn tab_drag_source(
+    frame: Stateful<Div>,
+    l: &Line,
+    worktree: &WorktreeRef,
+    cx: &Ctx,
+) -> Stateful<Div> {
+    match tab_drag(l, worktree).filter(|_| !cx.props.by_activity) {
         Some(drag) => frame.on_drag(drag, |drag, _, _, cx| {
             cx.new(|_| DragChip(drag.name.clone()))
         }),
@@ -760,6 +823,7 @@ fn items_after_heading(focus: &FocusModel, p: usize) -> Option<bool> {
 /// The sidebar around its scrolling `list` of [`item`]s: the top row
 /// and the search field over it, the undo toast and the History footer
 /// under it.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     focus: &FocusModel,
     top: &TopRow,
@@ -767,6 +831,7 @@ pub fn render(
     undo: Option<AnyElement>,
     on_event: OnEvent,
     width: f32,
+    sort: SidebarSort,
     cx: &gpui::App,
 ) -> Stateful<Div> {
     div()
@@ -783,7 +848,7 @@ pub fn render(
         .child(search_field(&on_event, cx))
         .child(list)
         .children(undo)
-        .child(footer(&focus.archived, &on_event))
+        .child(footer(&focus.archived, sort, &on_event))
 }
 
 /// What looks like a search field under the top row: it opens the search
@@ -823,7 +888,7 @@ fn search_field(on_event: &OnEvent, cx: &gpui::App) -> Stateful<Div> {
 /// The sidebar's foot: History, which browses past sessions,
 /// beside it the archived sessions to restore, while there are any, and
 /// the settings page's button.
-fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
+fn footer(archived: &[&AgentRow], sort: SidebarSort, on_event: &OnEvent) -> Div {
     let on_history = on_event.clone();
     let history = div()
         .id("history")
@@ -886,7 +951,47 @@ fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
         .border_color(style::border())
         .child(history)
         .children((!archived.is_empty()).then(|| archived_button(archived, on_event)))
+        .child(sort_button(sort, on_event))
         .child(settings)
+}
+
+/// The button that picks the sidebar's order, showing which it is in.
+fn sort_button(sort: SidebarSort, on_event: &OnEvent) -> Stateful<Div> {
+    let on_open = on_event.clone();
+    let (glyph, tip) = match sort {
+        SidebarSort::Manual => (Icon::Sort, "Sorted as you arranged it"),
+        SidebarSort::Activity => (Icon::Clock, "Sorted by activity"),
+    };
+    div()
+        .id("sidebar-sort")
+        .debug_selector(|| "sidebar-sort".to_owned())
+        .children(crate::dev_control::maybe_target(|| "sidebar-sort"))
+        .group("sidebar-sort")
+        .flex_none()
+        .size(style::r(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R7)
+        .border_1()
+        .border_color(style::border())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .active(|s| s.bg(style::press()))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
+        .on_click(move |event: &ClickEvent, window, cx| {
+            let at = chasm_ui::menu::press_position(event);
+            on_open(
+                SidebarEvent::OpenMenu(menu::MenuTarget::Sort, at),
+                window,
+                cx,
+            )
+        })
+        .child(
+            icon(glyph, style::icon::I14)
+                .text_color(style::muted())
+                .group_hover("sidebar-sort", |s| s.text_color(style::text())),
+        )
 }
 
 /// How the list holding [`item`]s is spaced in the sidebar.
@@ -1625,8 +1730,9 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 }))
             })
     }));
-    // The main worktree stays first, so only the others drag.
-    let drag = (!group.main && !group.folder).then(|| WorktreeDrag {
+    // The main worktree stays first, so only the others drag; sorted by
+    // activity, none do.
+    let drag = (!group.main && !group.folder && !cx.props.by_activity).then(|| WorktreeDrag {
         worktree: worktree.clone(),
         name: SharedString::from(group.label.clone()),
         quiet: card.quiet(),
@@ -1662,7 +1768,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                                 Some(w) => {
                                     lead_group(l, w, worktree, lead_badges, cx).into_any_element()
                                 }
-                                None => line_styled(l, cx, |f| tab_drag_source(f, l, worktree)),
+                                None => line_styled(l, cx, |f| tab_drag_source(f, l, worktree, cx)),
                             };
                             tab_target(element, l, ends, worktree, cx)
                         }),

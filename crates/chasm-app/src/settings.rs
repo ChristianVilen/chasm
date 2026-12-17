@@ -246,6 +246,12 @@ const APPEARANCE: &[Row] = &[
             off: "none",
         },
     ),
+    row(
+        "sidebar.sort",
+        "Sidebar order",
+        "As you arranged projects and worktrees, or the most recently active first: an agent moves up when its turn starts or ends, or when it starts waiting on you. The sidebar's sort button overrides this until it changes.",
+        Control::Segments(&[("manual", "Manual"), ("activity", "By activity")]),
+    ),
 ];
 
 const TERMINAL: &[Row] = &[
@@ -2191,6 +2197,7 @@ mod tests {
             interaction: Box::default(),
             idle_stop_secs: cfg.agents.idle_stop.map(|d| d.as_secs()),
             outside_processes: cfg.sidebar.outside_processes,
+            sidebar_sort: cfg.sidebar.sort,
             notification_sounds: cfg.notification_sounds,
             default_modes: cfg.agents.default_mode,
             hide_older_codex_models: cfg.agents.hide_older_codex_models,

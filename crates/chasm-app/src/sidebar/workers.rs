@@ -58,6 +58,7 @@ fn lead_line(l: &Line, w: &Workers, worktree: &WorktreeRef, cx: &Ctx) -> Div {
                 d.flex_1().min_w_0().ml(px(0.)).pl(style::r(3.)),
                 l,
                 worktree,
+                cx,
             )
         }))
 }

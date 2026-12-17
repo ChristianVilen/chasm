@@ -466,6 +466,13 @@ pub struct Shell {
     stray_shape: crate::resources::StrayShape,
     /// `sidebar.outside_processes`: which of them get a line.
     outside_processes: chasm_config::OutsideProcesses,
+    /// `sidebar.sort`, as the config says.
+    sidebar_sort_config: chasm_config::SidebarSort,
+    /// The sidebar sort button's choice, from the `display` state.
+    sort_choice: Option<sidebar::SortChoice>,
+    /// The activity the sidebar's order holds at while the pointer is
+    /// over its rows, sorted by activity.
+    sort_held: Option<Rc<crate::sidebar::focus::Held>>,
     /// The hover over worktree headings, whose card the shell draws.
     worktree_hover: Entity<WorktreeHover>,
     /// The Processes popover, while open.
@@ -884,6 +891,9 @@ impl Shell {
             strays: crate::resources::Strays::default(),
             stray_shape: Default::default(),
             outside_processes: Default::default(),
+            sidebar_sort_config: Default::default(),
+            sort_choice: None,
+            sort_held: None,
             worktree_hover,
             processes: None,
             jobs_watch: chasm_client::JobsWatch::default(),
@@ -1356,6 +1366,7 @@ impl Shell {
         let outside_processes = (view.config.as_ref())
             .map(|c| c.outside_processes)
             .unwrap_or_default();
+        let sidebar_sort = view.config.as_ref().map(|c| c.sidebar_sort);
         let interaction = (view.config.as_ref())
             .map(|c| (*c.interaction).clone())
             .unwrap_or_default();
@@ -1385,7 +1396,16 @@ impl Shell {
                 self.tree_share = crate::changes::TreeShare::parse(view.display.as_deref());
                 self.changes_prefs = crate::changes::ChangesPrefs::parse(view.display.as_deref());
                 self.sidebar_hidden = sidebar::hidden_in(view.display.as_deref());
+                self.sort_choice = sidebar::SortChoice::read(view.display.as_deref());
                 self.display_dirty = false;
+            }
+        }
+        if let Some(sort) = sidebar_sort {
+            self.sidebar_sort_config = sort;
+            // The config changed since the sort button chose: it wins.
+            if self.sort_choice.is_some_and(|c| c.over != sort) {
+                self.sort_choice = None;
+                self.display_dirty = true;
             }
         }
         self.text_size = text_size;
@@ -2245,6 +2265,7 @@ impl Shell {
             .and_then(|blob| self.tree_share.patch(Some(&blob)))
             .and_then(|blob| self.changes_prefs.patch(Some(&blob)))
             .and_then(|blob| sidebar::patch_hidden(self.sidebar_hidden, Some(&blob)))
+            .and_then(|blob| sidebar::SortChoice::patch(self.sort_choice, Some(&blob)))
         else {
             return;
         };
@@ -4951,6 +4972,7 @@ pub(crate) mod tests {
             interaction: Box::default(),
             idle_stop_secs: None,
             outside_processes: Default::default(),
+            sidebar_sort: Default::default(),
             notification_sounds: Default::default(),
             default_modes: Default::default(),
             hide_older_codex_models: false,

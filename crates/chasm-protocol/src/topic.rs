@@ -220,6 +220,12 @@ pub struct AppConfig {
         skip_serializing_if = "chasm_model::config::OutsideProcesses::is_default"
     )]
     pub outside_processes: chasm_model::config::OutsideProcesses,
+    /// `sidebar.sort`, the sidebar's order unless the user overrides it.
+    #[serde(
+        default,
+        skip_serializing_if = "chasm_model::config::SidebarSort::is_default"
+    )]
+    pub sidebar_sort: chasm_model::config::SidebarSort,
     /// `notifications.sound`, per kind of banner.
     pub notification_sounds: chasm_model::config::NotificationSounds,
     /// `agents.default_mode`: the mode new sessions of each harness start
@@ -422,6 +428,7 @@ mod tests {
             interaction: Default::default(),
             idle_stop_secs: None,
             outside_processes: Default::default(),
+            sidebar_sort: Default::default(),
             notification_sounds: Default::default(),
             default_modes: Default::default(),
             hide_older_codex_models: false,

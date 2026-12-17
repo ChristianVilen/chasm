@@ -73,8 +73,8 @@ pub mod worktree;
 use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
     Diagnostic, GhosttyTerminal, Lock, NotificationSound, NotificationSounds, OutsideProcesses,
-    PaddingColor, PopupScope, Script, Setting, Severity, Source, TerminalColors, TerminalFont,
-    TerminalThemeSetting, ThemeId, ThemeSetting, UsageMeters,
+    PaddingColor, PopupScope, Script, Setting, Severity, SidebarSort, Source, TerminalColors,
+    TerminalFont, TerminalThemeSetting, ThemeId, ThemeSetting, UsageMeters,
 };
 
 /// Names the config file instead of the default location.
@@ -296,6 +296,11 @@ pub struct Sidebar {
     /// cleanup list them all. Those in a removed worktree get a line only
     /// with `all` too. Default `none`.
     pub outside_processes: OutsideProcesses,
+    /// `sidebar.sort`: the order of projects, worktrees and their lines,
+    /// `manual` as the user arranged them or `activity` as their agents
+    /// last changed state. The sidebar's sort button overrides it until
+    /// it changes. Default `manual`.
+    pub sort: SidebarSort,
 }
 
 /// `agents`: session defaults, model choices and agent lifecycle.
@@ -1392,6 +1397,17 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.sidebar.outside_processes.as_str().to_owned()),
+        default: "",
+    },
+    Key {
+        path: "sidebar.sort",
+        set: |c, n, _| {
+            let text = scalar(n, "manual or activity")?;
+            c.sidebar.sort = SidebarSort::parse(text.trim())
+                .ok_or_else(|| format!("expected manual or activity, not {text:?}"))?;
+            Ok(())
+        },
+        get: |c| Some(c.sidebar.sort.as_str().to_owned()),
         default: "",
     },
     Key {

@@ -98,7 +98,8 @@ impl Shell {
                 let at = listed.projects.iter().position(|p| p.group.id == *id)?;
                 let ends = (at == 0, at + 1 == listed.projects.len());
                 let empty = listed.projects[at].empty && closing.summary().is_none();
-                Some(menu::with_listing(items, id, empty, ends))
+                let sorted = self.sidebar_order().sort == chasm_config::SidebarSort::Activity;
+                Some(menu::with_listing(items, id, empty, ends, sorted))
             }
             MenuTarget::Elsewhere(project) => {
                 // The list belongs to the focused project's pill, and
@@ -127,6 +128,7 @@ impl Shell {
                 ctx.pending |= self.handing_over.is_some();
                 Some(menu::handover_menu(row, &self.model.harnesses, ctx))
             }
+            MenuTarget::Sort => Some(menu::sort_menu(self.sidebar_order().sort)),
             MenuTarget::Link(uri) => Some(menu::link_menu(uri)),
             MenuTarget::File(file) => Some(menu::file_menu(file)),
             MenuTarget::Image { image, file } => Some(menu::image_menu(image, file.as_ref())),
@@ -170,6 +172,7 @@ impl Shell {
                     match pick_ {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
+                        menu::Pick::Sort(sort) => this.set_sidebar_sort(sort, cx),
                         menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),
                         menu::Pick::Rename(session) => this.start_session_rename(session, cx),
                         menu::Pick::CopyDebugInfo(session) => this.copy_debug_info(session, cx),

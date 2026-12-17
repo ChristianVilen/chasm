@@ -522,6 +522,37 @@ impl OutsideProcesses {
     }
 }
 
+/// The values of `sidebar.sort`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SidebarSort {
+    /// `manual`: the order the user arranged.
+    #[default]
+    Manual,
+    /// `activity`: the most recently active first, within each level.
+    Activity,
+}
+
+impl SidebarSort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Activity => "activity",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "manual" => Some(Self::Manual),
+            "activity" => Some(Self::Activity),
+            _ => None,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A problem with the file.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Diagnostic {

@@ -25,6 +25,8 @@ use crate::style;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Act(SessionId, FocusOp),
+    /// Orders the sidebar so.
+    Sort(chasm_model::config::SidebarSort),
     /// Opens the session.
     Show(SessionId),
     /// Hands the session over to an agent of that harness.
@@ -129,6 +131,8 @@ pub enum MenuTarget {
         image: std::path::PathBuf,
         file: Option<crate::file_actions::FileTarget>,
     },
+    /// The sidebar's order, at its sort button.
+    Sort,
 }
 
 /// What besides its row decides a session's items.
@@ -849,6 +853,22 @@ pub struct MenuProject<'a> {
 /// it. A folder project's starts them in its folder, which it names, and
 /// has no worktrees to clean up but offers git; Home says it never gets
 /// git.
+/// The sidebar's orders, `current` checked.
+pub fn sort_menu(current: chasm_model::config::SidebarSort) -> Vec<MenuItem<Pick>> {
+    use chasm_model::config::SidebarSort;
+    vec![
+        heading("Sort sidebar"),
+        item("Manual order", None, Pick::Sort(SidebarSort::Manual))
+            .checked(current == SidebarSort::Manual),
+        item(
+            "By activity",
+            Some("latest first".into()),
+            Pick::Sort(SidebarSort::Activity),
+        )
+        .checked(current == SidebarSort::Activity),
+    ]
+}
+
 pub fn project_menu(
     project: MenuProject,
     closing: &super::close::Closing,
@@ -937,13 +957,14 @@ pub fn project_menu(
 }
 
 /// Adds to a project's menu what acts on its place in the sidebar: a move
-/// up or down before the close. A project with no live work (`empty`) has
+/// up or down before the close, unless `sorted` by activity. A project with no live work (`empty`) has
 /// nothing to stop, so its close takes it out of the sidebar.
 pub fn with_listing(
     mut items: Vec<MenuItem<Pick>>,
     id: &ProjectId,
     empty: bool,
     (first, last): (bool, bool),
+    sorted: bool,
 ) -> Vec<MenuItem<Pick>> {
     let step = |label: &'static str, down: bool, end: bool| {
         let pick = Pick::StepProject(id.clone(), down);
@@ -952,15 +973,17 @@ pub fn with_listing(
             false => item(label, None, pick),
         }
     };
-    let at = items.len().saturating_sub(1);
-    items.splice(
-        at..at,
-        [
-            step("Move up", false, first),
-            step("Move down", true, last),
-            separator(),
-        ],
-    );
+    if !sorted {
+        let at = items.len().saturating_sub(1);
+        items.splice(
+            at..at,
+            [
+                step("Move up", false, first),
+                step("Move down", true, last),
+                separator(),
+            ],
+        );
+    }
     // With nothing live to close, closing is only the removal.
     if empty && let Some(close) = items.last_mut() {
         *close = item("Close project", None, Pick::RemoveFromSidebar(id.clone()));

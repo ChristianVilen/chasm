@@ -5,7 +5,8 @@
 //! tree order, and one line per tab of terminals only. Agents with no
 //! pane come last, oldest first. Where chasmd shows a session, its tab
 //! decides its card, whatever its cwd. Order never follows attention, so
-//! lines and their numbers stay put while agents work.
+//! lines and their numbers stay put while agents work, unless the user
+//! sorts by activity ([`Sorting::Activity`]).
 //!
 //! A project is listed while it has live work, a line: an agent neither
 //! snoozed nor archived, a shell or a tab of terminals; and while the user
@@ -16,6 +17,14 @@
 //! A project's cards follow the order the user arranged by dragging
 //! ([`Folds::worktrees`]), the main worktree first and the worktrees it
 //! doesn't name after those it does.
+//!
+//! Sorted by activity, each level puts the most recently active first: a
+//! card's lines, a tab's lines kept together; a project's cards with
+//! lines, the main worktree among them, by their latest line; and the
+//! projects with live work by theirs, before the kept ones without, which
+//! keep the user's order. A line is as active as its agent last changed
+//! state ([`agent_activity_ms`]) or as its tab or shell is new, so output
+//! streaming in moves nothing.
 //!
 //! A snoozed agent leaves its card for the channel's Snoozed group, and an
 //! archived one leaves the list, kept apart to be restored. A
@@ -35,13 +44,14 @@
 //! others is kept as [`FocusModel::waiting_elsewhere`]. With no listed
 //! project in view, every project is listed as usual.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_client::WorkspaceView;
 use chasm_model::{SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{Binding, Window, WorktreeLayout};
 use chasm_protocol::{
-    AttentionRank, Disposition, GoneWorktree, ProjectId, TerminalLifecycle, WorktreeRef,
+    AttentionRank, Disposition, GoneWorktree, ProjectId, TerminalLifecycle, TurnClock, WorktreeRef,
 };
 
 use super::folds::Folds;
@@ -71,6 +81,60 @@ pub struct Presentation<'a> {
     /// The order of worktrees the user arranged, by project, when not
     /// the one `folds` holds.
     pub worktrees: Option<&'a BTreeMap<ProjectId, Vec<String>>>,
+    pub sorting: Sorting<'a>,
+}
+
+/// How projects, their cards and the cards' lines are ordered.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Sorting<'a> {
+    /// As the user arranged them.
+    #[default]
+    Manual,
+    /// The most recently active first. While held, each line is as active
+    /// as [`Held`] says it was, and a line it doesn't name is the least,
+    /// so what is listed keeps its order and what comes goes last.
+    Activity(Option<&'a Held>),
+}
+
+/// Each line's activity when a hold of the order began.
+pub type Held = HashMap<LineId, i64>;
+
+/// What a line shows, which outlives a build of the sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineId {
+    Agent(SessionId),
+    Window(WindowId),
+    Shell(TerminalId),
+}
+
+/// When `agent` last changed state, as the sidebar sorts by activity: the
+/// start of its turn's work, or of its wait on the user, while it has
+/// one; else its latest activity, the end of its last turn. Never before
+/// it was created.
+pub fn agent_activity_ms(agent: &AgentRow) -> i64 {
+    let at = match agent.clock {
+        Some(TurnClock::Working { since_ms, .. } | TurnClock::Waiting { since_ms, .. }) => since_ms,
+        _ => agent.last_activity_ms,
+    };
+    at.max(agent.created_ms)
+}
+
+/// Puts `lines` in order of `activity`, the most recent first, a tab's
+/// lines together as active as the most active of them.
+fn sort_lines(lines: &mut [Line], activity: &impl Fn(&Line) -> i64) {
+    let mut tabs: HashMap<WindowId, i64> = HashMap::new();
+    for l in lines.iter() {
+        if let Some(w) = l.window() {
+            let at = tabs.entry(w).or_insert(i64::MIN);
+            *at = (*at).max(activity(l));
+        }
+    }
+    lines.sort_by_cached_key(|l| Reverse(l.window().map_or_else(|| activity(l), |w| tabs[&w])));
+}
+
+/// Puts `cards` in order of their latest line, the most recent first.
+fn sort_cards(cards: &mut [Card], activity: &impl Fn(&Line) -> i64) {
+    cards.sort_by_cached_key(|c| Reverse(c.all_lines().map(activity).max().unwrap_or(i64::MIN)));
 }
 
 /// A place line navigation stops at: a line, or a snoozed session's row.
@@ -404,6 +468,25 @@ impl WindowLine<'_> {
 }
 
 impl<'a> Line<'a> {
+    pub fn id(&self) -> LineId {
+        match &self.kind {
+            LineKind::Agent(a) => LineId::Agent(a.id),
+            LineKind::Window(w) => LineId::Window(w.id),
+            LineKind::Shell(s) => LineId::Shell(s.id),
+        }
+    }
+
+    /// When it last became active, as sorting by activity reads it: see
+    /// [`agent_activity_ms`]; a tab of terminals or a shell when it was
+    /// opened.
+    pub fn activity_ms(&self) -> i64 {
+        match &self.kind {
+            LineKind::Agent(a) => a.row.map_or(i64::MIN, agent_activity_ms),
+            LineKind::Window(w) => i64::try_from(w.id.0.timestamp_ms()).unwrap_or(i64::MAX),
+            LineKind::Shell(s) => s.created_ms,
+        }
+    }
+
     /// What a click on it selects.
     pub fn selection(&self) -> Selection {
         match &self.kind {
@@ -711,14 +794,21 @@ impl<'a> FocusModel<'a> {
             }
         }
         let arranged = shown.worktrees.or(shown.folds.map(|f| &f.worktrees));
+        let by_activity = matches!(shown.sorting, Sorting::Activity(_));
+        let activity = |l: &Line| match shown.sorting {
+            Sorting::Activity(Some(held)) => held.get(&l.id()).copied().unwrap_or(i64::MIN),
+            _ => l.activity_ms(),
+        };
         let mut projects: Vec<FocusProject> = model
             .projects
             .iter()
             .map(|group| {
                 let mut worktrees: Vec<&WorktreeGroup> = group.worktrees.iter().collect();
-                let order = arranged.and_then(|a| a.get(&group.id)).map(Vec::as_slice);
+                let order = (arranged.filter(|_| !by_activity))
+                    .and_then(|a| a.get(&group.id))
+                    .map(Vec::as_slice);
                 super::folds::arrange(&mut worktrees, |w| (&w.path, w.main), order);
-                let (cards, quiet): (Vec<Card>, Vec<Card>) = worktrees
+                let (mut cards, quiet): (Vec<Card>, Vec<Card>) = worktrees
                     .into_iter()
                     .map(|w| {
                         let worktree = WorktreeRef {
@@ -734,6 +824,9 @@ impl<'a> FocusModel<'a> {
                                 .remove(&Bucket::Worktree(worktree.clone()))
                                 .unwrap_or_default(),
                         );
+                        if by_activity {
+                            sort_lines(&mut lines, &activity);
+                        }
                         Card {
                             tabs: layout.is_some_and(|l| !l.windows.is_empty()),
                             strays: shown.strays.contains(&worktree),
@@ -744,7 +837,15 @@ impl<'a> FocusModel<'a> {
                         }
                     })
                     .partition(|c| !c.quiet());
+                // Before grouping too, which keeps the workers in their
+                // cards' order.
+                if by_activity {
+                    sort_cards(&mut cards, &activity);
+                }
                 let mut cards = group_workers(cards, shown.folds);
+                if by_activity {
+                    sort_cards(&mut cards, &activity);
+                }
                 let quiet_open = shown
                     .folds
                     .is_some_and(|f| f.quiet_open.contains(&group.id));
@@ -797,16 +898,32 @@ impl<'a> FocusModel<'a> {
             })
             .filter(|p| !p.empty || shown.order.contains(&p.group.id))
             .collect();
-        // Kept projects in the user's order, then the others as their
-        // live work began.
-        projects.sort_by_cached_key(|p| {
-            (
-                (shown.order.iter().position(|id| *id == p.group.id)).unwrap_or(usize::MAX),
-                p.active_since(),
-                p.group.name.to_lowercase(),
-                p.group.id.clone(),
-            )
-        });
+        let kept = |p: &FocusProject| {
+            (shown.order.iter().position(|id| *id == p.group.id)).unwrap_or(usize::MAX)
+        };
+        match by_activity {
+            // Those with live work by their latest line, then the kept
+            // ones without in the user's order.
+            true => projects.sort_by_cached_key(|p| {
+                (
+                    p.empty,
+                    Reverse((!p.empty).then(|| p.lines().map(activity).max()).flatten()),
+                    kept(p),
+                    p.group.name.to_lowercase(),
+                    p.group.id.clone(),
+                )
+            }),
+            // Kept projects in the user's order, then the others as their
+            // live work began.
+            false => projects.sort_by_cached_key(|p| {
+                (
+                    kept(p),
+                    p.active_since(),
+                    p.group.name.to_lowercase(),
+                    p.group.id.clone(),
+                )
+            }),
+        }
         // Focused on the project in view, while it is listed.
         let focused = (shown.folds.is_some_and(|f| f.focused))
             .then_some(shown.selected)
@@ -877,6 +994,16 @@ impl<'a> FocusModel<'a> {
             line.shortcut = Some(n + 1);
         }
         focus
+    }
+
+    /// Each line's activity, folded and quiet ones' included, to hold
+    /// the order at.
+    pub fn held(&self) -> Held {
+        (self.projects.iter())
+            .flat_map(FocusProject::lines)
+            .chain(&self.other)
+            .map(|l| (l.id(), l.activity_ms()))
+            .collect()
     }
 
     /// The lines shown, in order: not those of folded projects.
@@ -2676,5 +2803,139 @@ mod tests {
             ["bar", "foobaz", "qux"]
         );
         assert_eq!(tails(&["foo-bar", "foobaz", "foo-qux"]), [4, 0, 4]);
+    }
+
+    /// An agent that last changed state at `at`, though its output may
+    /// have streamed in since.
+    fn active(n: u16, cwd: &str, at: i64, working: bool) -> Row {
+        Row::Session(SessionSummary {
+            clock: working.then_some(TurnClock::Working {
+                since_ms: at,
+                prior_ms: 0,
+            }),
+            last_activity_ms: if working { at + 50_000 } else { at },
+            ..summary(
+                n,
+                cwd,
+                match working {
+                    true => SessionStatus::Working {},
+                    false => SessionStatus::Idle {},
+                },
+            )
+        })
+    }
+
+    fn by_activity(held: Option<&Held>) -> Presentation<'_> {
+        Presentation {
+            sorting: Sorting::Activity(held),
+            ..Presentation::default()
+        }
+    }
+
+    #[test]
+    fn sorted_by_activity_the_latest_state_change_goes_first_at_each_level() {
+        let mut rows: Vec<Row> = project().into_iter().chain(zeta()).collect();
+        rows.extend([
+            active(1, "/a", 2_000, false),
+            // Started its turn before 1 ended, its output streaming since.
+            active(2, "/b", 1_500, true),
+            active(3, "/b", 3_000, false),
+            in_zeta(active(4, "/z", 2_500, false)),
+            // The oldest of the tab it shares with 1.
+            active(5, "/a", 100, false),
+            active(6, "/a", 2_200, false),
+        ]);
+        let v = view(vec![
+            (
+                "/a",
+                vec![window(1, &[agent(1), agent(5)]), window(2, &[agent(6)])],
+            ),
+            ("/b", vec![window(3, &[agent(2)]), window(4, &[agent(3)])]),
+        ]);
+        let m = model(&rows);
+        // Manual, as before: the main worktree first, lines in tab order.
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
+        assert_eq!(names(&f), ["acme", "zeta"]);
+        assert_eq!(paths(&f.projects[0]), ["/a", "/b"]);
+        assert_eq!(ls(&card(&f, "/b").lines), [L::A(2), L::A(3)]);
+
+        let f = FocusModel::build(&m, Some(&v), by_activity(None));
+        assert_eq!(names(&f), ["acme", "zeta"]);
+        // The main worktree isn't pinned; streamed output moves nothing.
+        assert_eq!(paths(&f.projects[0]), ["/b", "/a"]);
+        assert_eq!(ls(&card(&f, "/b").lines), [L::A(3), L::A(2)]);
+        // A tab's lines stay together, as active as the latest of them.
+        assert_eq!(ls(&card(&f, "/a").lines), [L::A(6), L::A(1), L::A(5)]);
+        // Numbers follow the order on screen.
+        let first = f.lines().find(|l| l.shortcut == Some(1)).unwrap();
+        assert_eq!(first.selection(), Selection::Agent(sid(3)));
+
+        // 4's turn ends after them all: its project goes first.
+        rows.push(in_zeta(active(4, "/z", 4_000, false)));
+        let m = model(&rows);
+        let f = FocusModel::build(&m, Some(&v), by_activity(None));
+        assert_eq!(names(&f), ["zeta", "acme"]);
+    }
+
+    #[test]
+    fn a_held_order_keeps_its_lines_in_place_and_puts_new_ones_last() {
+        let mut rows = project();
+        rows.extend([active(1, "/a", 2_000, false), active(2, "/b", 3_000, false)]);
+        let v = view(vec![
+            ("/a", vec![window(1, &[agent(1)])]),
+            ("/b", vec![window(2, &[agent(2)])]),
+        ]);
+        let m = model(&rows);
+        let held = FocusModel::build(&m, Some(&v), by_activity(None)).held();
+        // 1 starts a turn and 7 comes, in a tab of its own.
+        rows.extend([active(1, "/a", 9_000, true), active(7, "/b", 9_500, false)]);
+        let v = view(vec![
+            ("/a", vec![window(1, &[agent(1)])]),
+            ("/b", vec![window(6, &[agent(7)]), window(2, &[agent(2)])]),
+        ]);
+        let m = model(&rows);
+        let f = FocusModel::build(&m, Some(&v), by_activity(Some(&held)));
+        assert_eq!(paths(&f.projects[0]), ["/b", "/a"]);
+        assert_eq!(ls(&card(&f, "/b").lines), [L::A(2), L::A(7)]);
+        // Let go, they move.
+        let f = FocusModel::build(&m, Some(&v), by_activity(None));
+        assert_eq!(paths(&f.projects[0]), ["/b", "/a"]);
+        assert_eq!(ls(&card(&f, "/b").lines), [L::A(7), L::A(2)]);
+    }
+
+    #[test]
+    fn sorted_by_activity_the_arranged_order_is_set_aside_not_lost() {
+        let mut rows = project();
+        rows.extend([
+            worktree("/c", Some("fix"), false),
+            active(1, "/b", 1_000, false),
+            active(2, "/c", 2_000, false),
+        ]);
+        let v = view(vec![
+            ("/b", vec![window(1, &[agent(1)])]),
+            ("/c", vec![window(2, &[agent(2)])]),
+        ]);
+        let m = model(&rows);
+        let mut folds = Folds::default();
+        folds
+            .worktrees
+            .insert(ProjectId("p".into()), vec!["/b".into(), "/c".into()]);
+        let shown = Presentation {
+            folds: Some(&folds),
+            ..Presentation::default()
+        };
+        let f = FocusModel::build(&m, Some(&v), shown);
+        assert_eq!(paths(&f.projects[0])[..2], ["/b", "/c"]);
+        let f = FocusModel::build(
+            &m,
+            Some(&v),
+            Presentation {
+                sorting: Sorting::Activity(None),
+                ..shown
+            },
+        );
+        assert_eq!(paths(&f.projects[0])[..2], ["/c", "/b"]);
+        // The quiet main worktree stays after those with lines.
+        assert_eq!(paths(&f.projects[0])[2], "/a");
     }
 }

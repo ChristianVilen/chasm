@@ -454,6 +454,11 @@ impl Shell {
             Cmd::StepProject { .. } if self.focus_model(cx).focused => {
                 Some("Show all projects to reorder them.")
             }
+            Cmd::StepProject { .. }
+                if self.sidebar_order().sort == chasm_config::SidebarSort::Activity =>
+            {
+                Some("The sidebar is sorted by activity.")
+            }
             _ => None,
         }
     }

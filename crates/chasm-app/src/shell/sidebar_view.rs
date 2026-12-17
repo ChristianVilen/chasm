@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chasm_client::{View, WorkspaceView};
+use chasm_config::SidebarSort;
 use chasm_model::{SessionId, TerminalId};
 use chasm_protocol::WorktreeRef;
 use gpui::{
@@ -23,7 +24,7 @@ use super::Shell;
 use crate::actions::Actions;
 use crate::actions::focus::UndoOffer;
 use crate::icons::{Spinners, forget_spin_scope, spin_scope};
-use crate::sidebar::focus::{FocusModel, Presentation};
+use crate::sidebar::focus::{FocusModel, Held, Presentation, Sorting};
 use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::MenuCtx;
 use crate::sidebar::peek::{self, HoverPeek};
@@ -80,6 +81,23 @@ pub(super) struct SidebarInputs {
     pub tab_drop: Option<crate::sidebar::folds::TabDropAt>,
     /// The merges and removals on worktrees' lines.
     pub ops: std::collections::HashMap<WorktreeRef, sidebar::WorktreeOp>,
+    pub order: SidebarOrder,
+}
+
+/// How the sidebar is ordered: see [`Sorting`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct SidebarOrder {
+    pub sort: SidebarSort,
+    pub held: Option<Rc<Held>>,
+}
+
+impl SidebarOrder {
+    fn sorting(&self) -> Sorting<'_> {
+        match self.sort {
+            SidebarSort::Manual => Sorting::Manual,
+            SidebarSort::Activity => Sorting::Activity(self.held.as_deref()),
+        }
+    }
 }
 
 /// What the sidebar shows of [`Actions`].
@@ -148,6 +166,7 @@ struct Sources {
     folds: Folds,
     worktree: Option<WorktreeRef>,
     strays: crate::resources::StrayShape,
+    order: SidebarOrder,
 }
 
 self_cell::self_cell!(
@@ -168,6 +187,7 @@ type ListKey = (
     Folds,
     Option<WorktreeRef>,
     crate::resources::StrayShape,
+    SidebarOrder,
 );
 
 /// What the sidebar lists, and the list's rows for it.
@@ -349,6 +369,7 @@ impl SidebarView {
             folds: key.1.clone(),
             worktree: key.2.clone(),
             strays: key.3.clone(),
+            order: key.4.clone(),
         };
         let listing = Listing::new(sources, |s| {
             let shown = Presentation {
@@ -358,6 +379,7 @@ impl SidebarView {
                 removed: &s.strays.1,
                 order: s.view.as_ref().map_or(&[], |v| &v.sidebar_projects),
                 worktrees: None,
+                sorting: s.order.sorting(),
             };
             FocusModel::build(&s.model, s.view.as_ref(), shown)
         });
@@ -425,8 +447,50 @@ impl Shell {
             removed: &self.stray_shape.1,
             order: view.map_or(&[], |v| &v.sidebar_projects),
             worktrees: None,
+            sorting: match self.sidebar_order().sort {
+                SidebarSort::Manual => Sorting::Manual,
+                SidebarSort::Activity => Sorting::Activity(self.sort_held.as_deref()),
+            },
         };
         FocusModel::build(&self.model, view, shown)
+    }
+
+    /// How the sidebar is ordered now.
+    pub(super) fn sidebar_order(&self) -> SidebarOrder {
+        let sort = sidebar::SortChoice::effective(self.sort_choice, self.sidebar_sort_config);
+        SidebarOrder {
+            sort,
+            held: self
+                .sort_held
+                .clone()
+                .filter(|_| sort == SidebarSort::Activity),
+        }
+    }
+
+    /// Orders the sidebar `sort`, as its sort button chose: over the
+    /// config until that changes, or as the config says.
+    pub(super) fn set_sidebar_sort(&mut self, sort: SidebarSort, cx: &mut Context<Self>) {
+        let over = self.sidebar_sort_config;
+        self.sort_choice = (sort != over).then_some(sidebar::SortChoice { sort, over });
+        self.sort_held = None;
+        self.display_dirty = true;
+        self.save_display_state(cx);
+        cx.notify();
+    }
+
+    /// Holds the sidebar's order while the pointer is over its rows, so
+    /// they don't move under it, or lets it go.
+    pub(super) fn hold_sidebar_order(&mut self, hold: bool, cx: &mut Context<Self>) {
+        if hold == self.sort_held.is_some() {
+            return;
+        }
+        self.sort_held = match hold {
+            true if self.sidebar_order().sort == SidebarSort::Activity => {
+                Some(Rc::new(self.focus_model(cx).held()))
+            }
+            _ => None,
+        };
+        cx.notify();
     }
 
     /// The sidebar's projects as they would be listed out of focus mode
@@ -478,6 +542,7 @@ impl Shell {
             self.folds.clone(),
             self.shown_worktree().cloned(),
             self.stray_shape.clone(),
+            self.sidebar_order(),
         )
     }
 
@@ -525,6 +590,7 @@ impl Shell {
             worktree_drop: self.worktree_drop.clone(),
             tab_drop: self.tab_drop.clone(),
             ops: self.worktree_ops(cx),
+            order: self.sidebar_order(),
         }
     }
 
@@ -676,11 +742,17 @@ impl Render for SidebarView {
         };
         let (projects, worktrees, tabs) =
             (scroll(&self.list), scroll(&self.list), scroll(&self.list));
+        let hold = self.shell.clone();
         let list = div()
+            .id("sidebar-rows")
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
+            // Sorted by activity, rows stay put under the pointer.
+            .on_hover(move |hovered, _, cx| {
+                let _ = hold.update(cx, |shell, cx| shell.hold_sidebar_order(*hovered, cx));
+            })
             .on_drag_move(cx.listener(
                 move |_, event: &gpui::DragMoveEvent<sidebar::ProjectDrag>, _, cx| {
                     if projects(event.event.position, event.bounds) {
@@ -720,6 +792,7 @@ impl Render for SidebarView {
             toast,
             on_event,
             inputs.width,
+            inputs.order.sort,
             cx,
         )
         .child(chasm_ui::scroll_edges::scroll_edges(&self.list));
@@ -805,6 +878,7 @@ impl Rows {
             worktree_drop: inputs.worktree_drop.as_ref(),
             tab_drop: inputs.tab_drop.as_ref(),
             ops: &inputs.ops,
+            by_activity: inputs.order.sort == SidebarSort::Activity,
         };
         let focus = self.listing.borrow_dependent();
         sidebar::item(
@@ -990,6 +1064,7 @@ pub(super) mod tests {
                     interaction: Default::default(),
                     idle_stop_secs: None,
                     outside_processes: Default::default(),
+                    sidebar_sort: Default::default(),
                     notification_sounds: Default::default(),
                     default_modes: Default::default(),
                     hide_older_codex_models: false,
@@ -1096,6 +1171,7 @@ pub(super) mod tests {
                     interaction: Default::default(),
                     idle_stop_secs: None,
                     outside_processes: Default::default(),
+                    sidebar_sort: Default::default(),
                     notification_sounds: Default::default(),
                     default_modes: Default::default(),
                     hide_older_codex_models: false,
