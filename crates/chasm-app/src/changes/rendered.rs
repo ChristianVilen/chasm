@@ -283,6 +283,7 @@ fn link(target: &str, dir: &Path, panel: &WeakEntity<ChangesView>) -> Option<Lin
                     .ok();
             }),
             tooltip,
+            menu: None,
         })));
     }
     let (path, fragment) = locate(target, dir)?;
@@ -311,6 +312,7 @@ fn link(target: &str, dir: &Path, panel: &WeakEntity<ChangesView>) -> Option<Lin
                 .ok();
         }),
         tooltip,
+        menu: None,
     })))
 }
 
@@ -333,6 +335,7 @@ fn image(src: &str, dir: &Path) -> Option<(chasm_markup_view::RenderPreview, Lin
         target: target.clone(),
         open: Box::new(move |_, cx| crate::shell::reveal(&revealed, cx)),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
+        menu: None,
     }));
     let render: chasm_markup_view::RenderPreview = Box::new(move |_, _| {
         path.is_file().then(|| Preview {

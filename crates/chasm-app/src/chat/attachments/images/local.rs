@@ -76,6 +76,7 @@ pub(in crate::chat) fn previews(
             target: target.clone(),
             open: Box::new(move |_, cx| crate::shell::reveal(&path, cx)),
             tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
+            menu: None,
         }));
         Some((Box::new(move |window, cx| preview.render(window, cx)), link))
     })

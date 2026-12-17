@@ -1341,9 +1341,15 @@ impl Shell {
         self.sidebar_event(SidebarEvent::OpenMenu(target, asked.at), cx);
     }
 
-    /// Opens the file at `path` in the editor or reveals it in the file manager,
-    /// saying so if it's gone.
-    pub(super) fn open_changed_file(&mut self, path: &str, how: OpenIn, cx: &mut Context<Self>) {
+    /// Opens the file at `path` in the editor at `line` or reveals it in the
+    /// file manager, saying so if it's gone.
+    pub(super) fn open_changed_file(
+        &mut self,
+        path: &str,
+        line: Option<u32>,
+        how: OpenIn,
+        cx: &mut Context<Self>,
+    ) {
         let path = std::path::PathBuf::from(path);
         match how {
             _ if !path.exists() => {
@@ -1351,7 +1357,7 @@ impl Shell {
                 self.hint(format!("{shown} doesn't exist"), cx)
             }
             OpenIn::FileManager => crate::shell::reveal(&path, cx),
-            OpenIn::Editor => self.edit_file(path, None, None, cx),
+            OpenIn::Editor => self.edit_file(path, line, None, cx),
         }
     }
 

@@ -738,27 +738,36 @@ pub fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
     ]
 }
 
-/// A changed file's menu: copy its path from its worktree's root, its
-/// whole path and its diff, open it in the editor and reveal it in
-/// the file manager. A file gone from disk can only be copied.
+/// A changed or linked file's menu: copy its path from its worktree's
+/// root, its whole path unless that is the path, and a changed file's
+/// diff, open it in the editor and reveal it in the file manager. A file
+/// gone from disk can only be copied.
 pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> {
     let gone = || Some("missing".to_owned());
     let there = |label: &str, how| match file.exists {
         true => item(label.to_owned(), None, Pick::OpenIn(how)),
         false => disabled(label.to_owned(), gone(), Pick::OpenIn(how)),
     };
-    let diff = match &file.diff {
-        Some(diff) => item("Copy diff", None, Pick::CopyDiff(diff.clone())),
-        None => disabled("Copy diff", None, Pick::CopyDiff(String::new())),
-    };
-    vec![
-        item("Copy path", None, Pick::Copy(file.path.clone())),
-        item("Copy absolute path", None, Pick::Copy(file.absolute())),
-        diff,
+    let mut items = vec![item("Copy path", None, Pick::Copy(file.path.clone()))];
+    if !file.is_absolute() {
+        items.push(item(
+            "Copy absolute path",
+            None,
+            Pick::Copy(file.absolute()),
+        ));
+    }
+    if file.changed {
+        items.push(match &file.diff {
+            Some(diff) => item("Copy diff", None, Pick::CopyDiff(diff.clone())),
+            None => disabled("Copy diff", None, Pick::CopyDiff(String::new())),
+        });
+    }
+    items.extend([
         separator(),
         there("Open in editor", OpenIn::Editor),
         there(crate::open_in::REVEAL, OpenIn::FileManager),
-    ]
+    ]);
+    items
 }
 
 /// How a project's menu offers focus mode.
@@ -1023,6 +1032,8 @@ pub(crate) mod tests {
             root: "/w".into(),
             path: "src/a.rs".into(),
             diff: Some("--- a/src/a.rs\n".into()),
+            changed: true,
+            line: None,
             exists: true,
         };
         let items = file_menu(&file);
@@ -1048,6 +1059,32 @@ pub(crate) mod tests {
                 ("Open in editor".into(), false),
                 (crate::open_in::REVEAL.into(), false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_linked_files_menu_has_no_diff_and_copies_a_whole_path_once() {
+        let labels = |file| -> Vec<String> {
+            (file_menu(&file).iter())
+                .filter(|i| i.action.is_some())
+                .map(|i| i.label.to_string())
+                .collect()
+        };
+        let linked = |path: &str| {
+            crate::file_actions::FileTarget::linked(Some("/w"), std::path::Path::new(path), None)
+        };
+        assert_eq!(
+            labels(linked("/w/history/plan.md")),
+            [
+                "Copy path",
+                "Copy absolute path",
+                "Open in editor",
+                crate::open_in::REVEAL
+            ]
+        );
+        assert_eq!(
+            labels(linked("/home/me/notes.md")),
+            ["Copy path", "Open in editor", crate::open_in::REVEAL]
         );
     }
 

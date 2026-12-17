@@ -1877,6 +1877,7 @@ mod tests {
                         target: cite.path.into(),
                         open: Box::new(|_, _| {}),
                         tooltip: Box::new(|_, _| unreachable!()),
+                        menu: None,
                     }))
                 })
         }));
@@ -1946,6 +1947,7 @@ mod tests {
                         target: target.to_owned().into(),
                         open: Box::new(|_, _| {}),
                         tooltip: Box::new(|_, _| unreachable!()),
+                        menu: None,
                     }));
                     (render, link)
                 })

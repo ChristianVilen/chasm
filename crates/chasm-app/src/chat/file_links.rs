@@ -16,6 +16,8 @@
 //! An explicit link to any other existing local file, optionally with a
 //! line, opens it in the changes panel's file viewer, wherever it is
 //! ([`ViewFile`]); directories, bundles and executables are revealed.
+//! A right-click on a link to a local file opens the file's menu
+//! ([`FileMenuRequested`]), which copies its path or opens it.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -23,12 +25,13 @@ use std::sync::Arc;
 
 use chasm_markup_view::{ExplicitLink, FileLinks, LinkCard, MarkupStyle};
 use chasm_protocol::WorktreeRef;
-use chasm_ui::inline_text::{Link, LinkAction};
+use chasm_ui::inline_text::{Link, LinkAction, LinkMenu};
 use gpui::{Context, SharedString, WeakEntity};
 use markup::file_links;
 
 use super::ChatView;
 use super::attachments::video;
+use crate::file_actions::{FileMenuRequested, FileTarget};
 use crate::files::{FileIndex, Paths};
 use crate::style;
 
@@ -79,6 +82,24 @@ fn edit_tip(shown: &SharedString) -> SharedString {
 /// Whether the click opening a link asks for the editor.
 fn edit_click(window: &gpui::Window, cx: &gpui::App) -> bool {
     window.modifiers().secondary(cx)
+}
+
+/// Asks the host of `chat` for the menu of the file a link names at the
+/// right-click: the first of `paths` that is there, else the first, to
+/// open at `line`.
+fn file_menu(chat: WeakEntity<ChatView>, paths: Vec<PathBuf>, line: Option<u32>) -> LinkMenu {
+    Box::new(move |at, _, cx| {
+        let Some(path) = paths.iter().find(|p| p.exists()).or(paths.first()) else {
+            return;
+        };
+        let path = path.clone();
+        chat.update(cx, |chat, cx| {
+            let root = chat.worktree().map(|w| w.path);
+            let file = FileTarget::linked(root.as_deref(), &path, line);
+            cx.emit(FileMenuRequested { file, at });
+        })
+        .ok();
+    })
 }
 
 #[derive(PartialEq)]
@@ -209,6 +230,7 @@ fn video_link(target: SharedString, path: PathBuf) -> Link {
         target,
         open: Box::new(move |_, cx| video::open(&path, cx)),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
+        menu: None,
     }))
 }
 
@@ -297,6 +319,10 @@ fn document_link(
         Some(_) => edit_tip(&target),
         None => target.clone(),
     };
+    let menu = chat.clone().map(|chat| {
+        let paths = std::iter::once(path.clone()).chain(fallback.clone());
+        file_menu(chat, paths.collect(), None)
+    });
     Link::Action(Rc::new(LinkAction {
         target,
         open: Box::new(move |window, cx| {
@@ -339,6 +365,7 @@ fn document_link(
             }
         }),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
+        menu,
     }))
 }
 
@@ -351,6 +378,8 @@ fn image_link(
     fallback: Option<PathBuf>,
     chat: WeakEntity<ChatView>,
 ) -> Link {
+    let paths = std::iter::once(path.clone()).chain(fallback.clone());
+    let menu = file_menu(chat.clone(), paths.collect(), None);
     Link::Action(Rc::new(LinkAction {
         target: target.clone(),
         open: Box::new(move |window, cx| {
@@ -388,6 +417,7 @@ fn image_link(
                 .detach();
         }),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
+        menu: Some(menu),
     }))
 }
 
@@ -426,6 +456,7 @@ fn file_link(
         Some(_) => edit_tip(&shown),
         None => shown,
     };
+    let menu = (chat.clone()).map(|chat| file_menu(chat, vec![path.clone()], line));
     Link::Action(Rc::new(LinkAction {
         target,
         open: Box::new(move |window, cx| {
@@ -463,6 +494,7 @@ fn file_link(
             }
         }),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
+        menu,
     }))
 }
 
@@ -604,6 +636,8 @@ impl ChatView {
                 Some(line) => format!("{path}:{line}").into(),
                 None => path.clone().into(),
             };
+            let absolute = Path::new(&worktree.path).join(&path);
+            let menu = file_menu(me.clone(), vec![absolute], line);
             let (me, worktree) = (me.clone(), worktree.clone());
             let tip = edit_tip(&shown);
             Some(Link::Action(Rc::new(LinkAction {
@@ -626,6 +660,7 @@ impl ChatView {
                     me.update(cx, |_, cx| cx.emit(open)).ok();
                 }),
                 tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
+                menu: Some(menu),
             })))
         })
     }
@@ -976,6 +1011,86 @@ mod tests {
         cx.run_until_parked();
         assert!(chat.read_with(cx, |chat, _| chat.viewer.is_none()));
         assert_eq!(opened.take(), [("assets/logo.png".to_owned(), Some(3))]);
+    }
+
+    /// A right-click on a citation or an explicit link to a local file
+    /// asks for the file's menu at the pointer: named from the worktree's
+    /// root, at the cited line, or by its whole path outside the worktree.
+    #[gpui::test]
+    fn right_clicking_a_file_link_asks_for_its_menu(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join("history")).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(root.join("history/plan.md"), "plan\n").unwrap();
+        let outside = dir.path().join("notes.txt");
+        std::fs::write(&outside, "notes\n").unwrap();
+        let (chats, cx) = mount_split(cx);
+        let chat = chats[0].clone();
+        let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&chat, move |_, menu: &FileMenuRequested, _| {
+                asked.borrow_mut().push((menu.file.clone(), menu.at));
+            })
+            .detach();
+        });
+        chat.update(cx, |chat, cx| {
+            let mut session = facts(chasm_model::Harness::Codex, root.display().to_string());
+            session.worktree = Some((
+                WorktreeRef {
+                    project: ProjectId("repo".into()),
+                    path: root.display().to_string(),
+                },
+                None,
+            ));
+            chat.facts = Some(session);
+            chat.style_links(false, cx);
+        });
+        cx.run_until_parked();
+        let (files, markup) = chat.update(cx, |chat, cx| {
+            chat.style_links(false, cx);
+            (chat.markup.file_links.clone().unwrap(), chat.markup.clone())
+        });
+
+        let Some(Link::Action(link)) = files("history/plan.md:3", false) else {
+            panic!("the citation isn't linked");
+        };
+        let menu = link.menu.as_ref().expect("a citation has a menu");
+        cx.update(|window, cx| menu(point(px(5.), px(6.)), window, cx));
+        cx.run_until_parked();
+        let cited = FileTarget {
+            root: root.display().to_string(),
+            path: "history/plan.md".into(),
+            diff: None,
+            changed: false,
+            line: Some(3),
+            exists: true,
+        };
+        assert_eq!(asked.take(), [(cited, point(px(5.), px(6.)))]);
+
+        // Right-clicking the drawn link asks too.
+        let markdown = format!("[Notes]({})", markdown_path(&outside));
+        let (_, window) =
+            cx.add_window_view(|_, _| Reply(markup::github::parse(&markdown), markup));
+        let at = point(px(16.), px(8.));
+        window.simulate_mouse_move(at, None, Modifiers::none());
+        window.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+        window.run_until_parked();
+        let asked = asked.take();
+        assert_eq!(asked.len(), 1);
+        let (file, menu_at) = &asked[0];
+        assert_eq!(*menu_at, at);
+        assert_eq!(file.path, outside.display().to_string());
+        assert_eq!(file.absolute(), outside.display().to_string());
+        assert_eq!((file.changed, file.line, file.exists), (false, None, true));
     }
 
     /// An image the viewer can't read, and a file that isn't an image,

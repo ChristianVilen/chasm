@@ -16,8 +16,8 @@ use std::rc::Rc;
 use gpui::{
     AnyTooltip, AnyView, App, AvailableSpace, BorderStyle, Bounds, Corners, CursorStyle,
     DispatchPhase, Edges, Element, ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ShapedLine, ShapedLineCursor, SharedString, Size,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, ShapedLineCursor, SharedString, Size,
     StrikethroughStyle, TextAlign, TextRun, TransformationMatrix, UnderlineStyle, WhiteSpace,
     Window, fill, point, px, quad, size,
 };
@@ -138,10 +138,16 @@ pub struct LinkAction {
     pub target: SharedString,
     pub open: OpenLink,
     pub tooltip: BuildTip,
+    /// Opens the link's menu at the pointer on a right-click, instead of
+    /// whatever the text around it offers.
+    pub menu: Option<LinkMenu>,
 }
 
 /// Opens what a link links to.
 pub type OpenLink = Box<dyn Fn(&mut Window, &mut App)>;
+
+/// Opens a link's menu at a point in window coordinates.
+pub type LinkMenu = Box<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 /// Builds a tooltip's view.
 pub type BuildTip = Box<dyn Fn(&mut Window, &mut App) -> AnyView>;
@@ -730,6 +736,20 @@ impl Element for InlineText {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
             if let Link::Action(action) = &link {
                 track_tip(action.target.clone(), bounds, hitbox.clone(), window);
+                if action.menu.is_some() {
+                    let (action, hitbox) = (action.clone(), hitbox.clone());
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble
+                            && event.button == MouseButton::Right
+                            && hitbox.is_hovered(window)
+                            && let Some(menu) = &action.menu
+                        {
+                            cx.stop_propagation();
+                            cx.default_global::<LinkTip>().over = None;
+                            menu(event.position, window, cx);
+                        }
+                    });
+                }
             }
             let state = self.select.as_ref().map(|select| select.state.clone());
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {

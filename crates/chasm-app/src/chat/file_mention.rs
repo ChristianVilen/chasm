@@ -277,6 +277,7 @@ pub fn segments(look: &Look, zoom: f32, open: inline_text::OpenLink) -> Vec<Segm
         target: tip.clone(),
         open,
         tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
+        menu: None,
     }));
     let mut out = vec![Segment {
         text: look.name.clone().into(),

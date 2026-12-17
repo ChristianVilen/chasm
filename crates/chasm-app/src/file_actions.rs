@@ -2,7 +2,8 @@
 //! files card in a chat, and the changes panel's tree and the headers over
 //! its diff. A button shown on the row's hover copies the file's path; a
 //! right-click opens the file's menu ([`crate::sidebar::menu::file_menu`]),
-//! which the shell draws.
+//! which the shell draws. A right-click on a file a chat links to opens
+//! the same menu, without the diff.
 
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
@@ -14,7 +15,7 @@ use crate::style;
 /// How long a copy button says "Copied".
 pub const COPIED_SHOWN: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// A changed file, as its menu acts on it.
+/// A changed or linked file, as its menu acts on it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FileTarget {
     /// The root of its worktree.
@@ -24,6 +25,10 @@ pub struct FileTarget {
     pub path: String,
     /// Its changes as a unified diff, when they are at hand.
     pub diff: Option<String>,
+    /// It is a changed file, whose menu offers its diff.
+    pub changed: bool,
+    /// The line it opens in the editor at, counted from 1.
+    pub line: Option<u32>,
     /// It was there when the menu opened, so it can be opened or revealed.
     pub exists: bool,
 }
@@ -46,11 +51,40 @@ impl FileTarget {
             root: root.to_owned(),
             path,
             diff,
+            changed: true,
+            line: None,
         }
     }
 
+    /// The file a link names at `path`, absolute, in the worktree at
+    /// `root` if it has one, to open at `line`.
+    pub fn linked(root: Option<&str>, path: &std::path::Path, line: Option<u32>) -> Self {
+        let inside = root.and_then(|root| path.strip_prefix(root).ok());
+        let shown = match inside {
+            Some(inside) => (inside.components())
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+            None => path.display().to_string(),
+        };
+        FileTarget {
+            root: root.unwrap_or_default().trim_end_matches('/').to_owned(),
+            path: shown,
+            diff: None,
+            changed: false,
+            line,
+            exists: path.exists(),
+        }
+    }
+
+    /// Whether its path is the whole path, as for a file outside the
+    /// worktree.
+    pub fn is_absolute(&self) -> bool {
+        std::path::Path::new(&self.path).is_absolute()
+    }
+
     pub fn absolute(&self) -> String {
-        match self.path.starts_with('/') {
+        match self.is_absolute() {
             true => self.path.clone(),
             false => format!("{}/{}", self.root, self.path),
         }
@@ -109,6 +143,7 @@ pub fn copy_path_button(id: &str, group: &SharedString, copied: bool) -> Statefu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn a_file_in_the_worktree_is_named_from_its_root() {
@@ -133,5 +168,23 @@ mod tests {
         let file = FileTarget::at("/w", "/w", "/wx/a.rs", None);
         assert_eq!(file.path, "/wx/a.rs");
         assert!(!file.exists);
+    }
+
+    #[test]
+    fn a_linked_file_is_named_from_its_worktree_root() {
+        let file = FileTarget::linked(Some("/w/"), Path::new("/w/history/plan.md"), Some(3));
+        assert_eq!(file.path, "history/plan.md");
+        assert_eq!(file.absolute(), "/w/history/plan.md");
+        assert_eq!(file.line, Some(3));
+        assert!(!file.changed);
+    }
+
+    #[test]
+    fn a_linked_file_outside_the_worktree_keeps_its_whole_path() {
+        for root in [Some("/w"), None] {
+            let file = FileTarget::linked(root, Path::new("/home/me/notes.md"), None);
+            assert_eq!(file.path, "/home/me/notes.md");
+            assert_eq!(file.absolute(), "/home/me/notes.md");
+        }
     }
 }

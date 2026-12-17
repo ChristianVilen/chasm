@@ -172,7 +172,7 @@ impl Shell {
                                 this.open_worktree(&worktree, how, cx)
                             }
                             Some(MenuTarget::File(file)) => {
-                                this.open_changed_file(&file.absolute(), how, cx)
+                                this.open_changed_file(&file.absolute(), file.line, how, cx)
                             }
                             _ => {}
                         },
