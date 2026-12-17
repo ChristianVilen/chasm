@@ -1,11 +1,15 @@
 //! The reply envelope used by inline questions. A reply is a user message
 //! on both a new turn and a steer.
 
+use std::borrow::Cow;
+
 use serde_json::{Value, json};
 
-use crate::{AsyncQuestion, PendingQuestion};
+use crate::{AsyncQuestion, Attachment, PendingQuestion};
 
-const START: &str = "<send_user_message_question_reply>";
+/// Opens a reply envelope. A message holding it may need reading whole
+/// for [`shown_with`].
+pub const START: &str = "<send_user_message_question_reply>";
 const END: &str = "</send_user_message_question_reply>";
 
 /// Match Codex's AnsweredQuestion limits on model-authored framing.
@@ -67,4 +71,14 @@ pub fn display(text: &str) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n\n"),
     )
+}
+
+/// The text a chat shows of a prompt sent with `attachments`: of a
+/// question reply its questions and answers ([`display`]), of a browser
+/// note its comment ([`crate::browser_note::shown_with`]).
+pub fn shown_with<'a>(text: &'a str, attachments: &[Attachment]) -> Cow<'a, str> {
+    match display(text) {
+        Some(reply) => Cow::Owned(reply),
+        None => Cow::Borrowed(crate::browser_note::shown_with(text, attachments)),
+    }
 }

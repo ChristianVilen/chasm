@@ -13,7 +13,7 @@ use std::iter::Peekable;
 use chasm_model::reducer::ItemSeq;
 use chasm_model::{
     Attachment, InterruptReason, Item, ItemBody, LiveState, RunOutcome, RunState, ScopeId,
-    TurnState, browser_note,
+    TurnState, async_questions, browser_note,
 };
 use chasm_protocol::{Excerpt, PeekPreview};
 use rusqlite::params;
@@ -76,7 +76,7 @@ impl Found {
             ItemBody::UserMessage {
                 text, attachments, ..
             } => Found::Prompt(Prefix::of(
-                browser_note::shown_with(text, attachments),
+                &async_questions::shown_with(text, attachments),
                 item.at_ms,
             )),
             ItemBody::AssistantText { text, .. } => Found::Assistant(Prefix::of(text, item.at_ms)),
@@ -117,7 +117,8 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
                  THEN substr(ltrim(json_extract(item, '$.body.AssistantText.text'), \
                    ' ' || char(9, 10, 13)), 1, ?4) END, \
                CASE WHEN item_id GLOB 'user:*' \
-                   AND instr(json_extract(item, '$.body.UserMessage.text'), ?5) > 0 \
+                   AND (instr(json_extract(item, '$.body.UserMessage.text'), ?5) > 0 \
+                     OR instr(json_extract(item, '$.body.UserMessage.text'), ?6) > 0) \
                  THEN json_extract(item, '$.body.UserMessage') END \
              FROM (SELECT seq, replace(item_id, 'fork:', '') AS item_id, item \
                FROM timeline_items INDEXED BY timeline_items_scope \
@@ -132,6 +133,7 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
                 SEARCH_ROWS as i64,
                 READ_CHARS as i64 + 1,
                 browser_note::MARKER,
+                async_questions::START,
             ],
             |r| {
                 let at_ms = r.get::<_, Option<i64>>(1)?.unwrap_or_default();
@@ -169,10 +171,10 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
 }
 
 /// `start` of the text a chat shows of the prompt whose cached
-/// `UserMessage` is `body`: of a browser note, its comment
-/// ([`browser_note::shown_with`]). Only a text holding
-/// [`browser_note::MARKER`] is read whole for it, as any other shows as it
-/// is.
+/// `UserMessage` is `body` ([`async_questions::shown_with`]): of a question
+/// reply its questions and answers, of a browser note its comment. Only a
+/// text holding [`browser_note::MARKER`] or [`async_questions::START`] is
+/// read whole for it, as any other shows as it is.
 pub(super) fn shown_prompt<T>(body: &str, start: impl FnOnce(&str) -> T) -> Option<T> {
     #[derive(serde::Deserialize)]
     struct Body {
@@ -181,7 +183,7 @@ pub(super) fn shown_prompt<T>(body: &str, start: impl FnOnce(&str) -> T) -> Opti
         attachments: Vec<Attachment>,
     }
     let body: Body = serde_json::from_str(body).ok()?;
-    Some(start(browser_note::shown_with(
+    Some(start(&async_questions::shown_with(
         &body.text,
         &body.attachments,
     )))
@@ -639,6 +641,30 @@ pub(in crate::publish) mod tests {
             let (_tmp, cached) = cache(vec![item]);
             assert_eq!(peek(&cached, &[]).prompt, expected);
         }
+    }
+
+    /// A question reply, sent as an envelope, previews as the chat shows
+    /// it: the question quoted, then the answer. An envelope longer than
+    /// the start read is decoded too, cached or newer.
+    pub(in crate::publish) fn question_reply(n: u64) -> Item {
+        let id = r#"[\"request_user_input_async\", \"call_1\",0]"#;
+        let text = format!(
+            "{}\n[{{\"questionItemId\":\"{id}\",\"question\":\"Which CI action?\",\"answer\":\"Rerun failed jobs\"}}{}]\n</send_user_message_question_reply>",
+            chasm_model::async_questions::START,
+            " ".repeat(READ_CHARS),
+        );
+        prompt(n, &text)
+    }
+
+    #[test]
+    fn a_question_reply_previews_its_question_and_answer() {
+        let item = question_reply(0);
+        let (_tmp, empty) = cache(Vec::new());
+        let newer = peek(&empty, &[(ItemSeq(0), &item)]).prompt;
+        let (_tmp, cached) = cache(vec![item]);
+        let cached = peek(&cached, &[]).prompt;
+        assert_eq!(text(&cached), Some("> Which CI action?\nRerun failed jobs"));
+        assert_eq!(newer, cached);
     }
 
     #[test]

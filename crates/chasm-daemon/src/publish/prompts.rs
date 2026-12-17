@@ -5,8 +5,8 @@
 //! As the hover preview's search does ([`super::peek`]), SQLite reads the
 //! cached items and only prompt and message items are parsed. Alongside
 //! attachments and rewind eligibility, SQLite returns the start of each
-//! prompt, plus the full message if it may be a browser note
-//! ([`super::peek::shown_prompt`]). A turn's
+//! prompt, plus the full message if it may be a browser note or a question
+//! reply ([`super::peek::shown_prompt`]). A turn's
 //! length runs to its last reply or reasoning, as no other item is
 //! parsed.
 //!
@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use chasm_model::reducer::ItemSeq;
-use chasm_model::{Item, ItemBody, ItemStatus, ScopeId, browser_note};
+use chasm_model::{Item, ItemBody, ItemStatus, ScopeId, async_questions, browser_note};
 use chasm_protocol::{PromptSummary, TimelinePos};
 use rusqlite::params;
 
@@ -44,7 +44,7 @@ impl Found {
             } => Found::Prompt(PromptSummary {
                 id: item.id.clone(),
                 pos: TimelinePos(seq.0),
-                text: start(browser_note::shown_with(text, attachments)),
+                text: start(&async_questions::shown_with(text, attachments)),
                 at_ms: item.at_ms,
                 reply_ms: None,
                 attachments: attachments.clone(),
@@ -94,7 +94,8 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
                bare GLOB 'user:*' AND json_extract(item, '$.status') = 'Complete' \
                  AND json_extract(item, '$.body.UserMessage.action') IS NOT NULL, \
                CASE WHEN bare GLOB 'user:*' \
-                   AND instr(json_extract(item, '$.body.UserMessage.text'), ?5) > 0 \
+                   AND (instr(json_extract(item, '$.body.UserMessage.text'), ?5) > 0 \
+                     OR instr(json_extract(item, '$.body.UserMessage.text'), ?6) > 0) \
                  THEN json_extract(item, '$.body.UserMessage') END \
              FROM (SELECT seq, item_id, bare, item, \
                  bare GLOB 'msg:*' OR bare GLOB 'text:*' OR bare GLOB 'reasoning:*' AS reply \
@@ -113,6 +114,7 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
                 // `start` trims what's left, as Rust's whitespace is more.
                 PromptSummary::CHARS as i64 * 2,
                 browser_note::MARKER,
+                async_questions::START,
             ],
             |r| {
                 let seq = ItemSeq(r.get::<_, i64>(0)? as u64);
@@ -205,7 +207,7 @@ mod tests {
     use chasm_model::ItemId;
 
     use super::super::peek::tests::{
-        SESSION, cache as fixture, crop, old_note, prompt, said, sent, tool,
+        SESSION, cache as fixture, crop, old_note, prompt, question_reply, said, sent, tool,
     };
     use super::*;
 
@@ -294,6 +296,18 @@ mod tests {
             .map(|p| p.0)
             .collect();
         assert_eq!(got, ["tighten card", &start(&quote), "", "newer note"]);
+    }
+
+    /// A question reply is listed as the chat shows it, cached or newer.
+    #[test]
+    fn a_question_reply_is_listed_by_its_question_and_answer() {
+        let (_tmp, cache) = fixture(vec![question_reply(0)]);
+        let newer = question_reply(1);
+        let got: Vec<String> = (listed(&cache, &[(ItemSeq(1), &newer)], 10).into_iter())
+            .map(|p| p.0)
+            .collect();
+        let shown = "> Which CI action?\n\nRerun failed jobs";
+        assert_eq!(got, [shown, shown]);
     }
 
     /// Past the limit the latest prompts are listed, each with its reply.
