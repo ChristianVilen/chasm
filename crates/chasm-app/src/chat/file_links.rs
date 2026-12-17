@@ -662,11 +662,17 @@ mod tests {
         window.simulate_click(at, modifiers);
     }
 
+    // A native backslash before punctuation (such as the dot in .tmp)
+    // is a Markdown escape, so write paths with forward slashes.
+    fn markdown_path(path: &Path) -> String {
+        path.display().to_string().replace('\\', "/")
+    }
+
     fn click_document_link(filename: &str, cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(filename);
         std::fs::File::create(&path).unwrap();
-        let markdown = format!("[Live test runbook]({})", path.display());
+        let markdown = format!("[Live test runbook]({})", markdown_path(&path));
         click_first(&markdown, Rc::new(style::chat_markup(true, 1.)), cx);
         assert_eq!(
             cx.opened_url(),
@@ -832,7 +838,7 @@ mod tests {
         assert_eq!(edited.take(), [(page.clone(), None)]);
         assert_eq!(cx.opened_url(), None);
 
-        let absolute = page.display().to_string();
+        let absolute = markdown_path(&page);
         let localhost = url.replace("file://", "file://localhost");
         for (target, fragment) in [
             ("history/cleanup%20plan.html".to_owned(), ""),
@@ -880,7 +886,7 @@ mod tests {
             chat.read_with(cx, |chat, _| chat.viewer.is_some())
         };
 
-        let markdown = format!("[View the masked request card]({})", shot.display());
+        let markdown = format!("[View the masked request card]({})", markdown_path(&shot));
         click_first(&markdown, markup.clone(), cx);
         assert!(viewed(cx));
         assert_eq!(cx.opened_url(), None);
