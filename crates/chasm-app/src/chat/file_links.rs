@@ -21,6 +21,14 @@
 //! ([`FileMenuRequested`]), which copies its path or opens it.
 //! A sent prompt's mention of a file or folder opens as a link to it
 //! does ([`mention_actions`]).
+//! Inline code naming an existing regular file outside the index, such as
+//! an ignored file, `~/Desktop/shot.png` or `/tmp/out/report.md`, links it
+//! as an explicit link to it does: an absolute path, one under the home
+//! directory, or a relative one under the session directory, then the
+//! worktree root, optionally with a `:line`. The shared
+//! [`PathProbe`](super::path_probe::PathProbe) checks such paths off the
+//! main thread, so one shows plain until its check finds a file, and the
+//! chat draws again then. Citations in the index take precedence.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -34,6 +42,7 @@ use markup::file_links;
 
 use super::ChatView;
 use super::attachments::video;
+use super::path_probe::{PathProbe, Probe};
 use crate::file_actions::{FileMenuRequested, FileTarget};
 use crate::files::{FileIndex, Paths};
 use crate::style;
@@ -622,12 +631,22 @@ impl ChatView {
         }
         self.links_for = key;
         let workspace = self.links_for.as_ref().map(|key| key.workspace.clone());
-        let links = match (worktree, &workspace, paths) {
+        // Paths in the worktree wait for its index, so they link as cited.
+        let locator = (self.links_for.as_ref())
+            .filter(|_| worktree.is_none() || paths.is_some())
+            .map(|key| Locator {
+                root: key.workspace.0.clone(),
+                cwd: key.cwd.clone(),
+                home: crate::paths::home_dir(),
+                probe: PathProbe::global(cx).read(cx).probe(),
+            });
+        let indexed = match (worktree, &workspace, paths) {
             (Some((w, _)), Some((_, inside)), Some(paths)) => {
                 Some(self.file_links(w.clone(), inside.clone(), paths, cx))
             }
             _ => None,
         };
+        let links = probed_links(indexed, locator, cx.weak_entity());
         let images = super::attachments::images::local::previews(
             self.links_for.as_ref().map(|k| k.cwd.clone()),
             cx.weak_entity(),
@@ -714,6 +733,83 @@ impl ChatView {
             })))
         })
     }
+}
+
+/// Finds the regular files that inline code names outside the worktree's
+/// index, as the probe has found them.
+struct Locator {
+    /// The worktree's root, or the session directory without one.
+    root: PathBuf,
+    cwd: PathBuf,
+    home: Option<PathBuf>,
+    probe: Probe,
+}
+
+impl Locator {
+    /// The file `text` names and the line it cites, once the probe has
+    /// found it is a regular file: `~/` for the home directory, an
+    /// absolute path, or a relative one under the session directory, then
+    /// the worktree root. A path needs a `/` or an extension.
+    fn find(&self, text: &str) -> Option<(PathBuf, Option<u32>)> {
+        if text.len() > 4096 {
+            return None;
+        }
+        let (cite, base) = match text.strip_prefix("~/") {
+            Some(rest) => (file_links::parse(rest, false)?, Some(self.home.as_ref()?)),
+            None => (file_links::parse(text, true)?, None),
+        };
+        let path = Path::new(&cite.path);
+        let tried: Vec<PathBuf> = match base {
+            Some(home) => vec![home.join(path)],
+            None if path.is_absolute() => vec![path.to_owned()],
+            None if !self.root.is_absolute() => return None,
+            None => {
+                let (from_cwd, from_root) = (self.cwd.join(path), self.root.join(path));
+                match from_cwd == from_root {
+                    true => vec![from_root],
+                    false => vec![from_cwd, from_root],
+                }
+            }
+        };
+        // Ask about every candidate at once; the first that is a file
+        // wins once those before it are known not to be.
+        let answers: Vec<_> = tried.iter().map(|p| self.probe.is_file(p)).collect();
+        let at = answers.iter().position(|file| *file != Some(false))?;
+        (answers[at] == Some(true)).then(|| (tried[at].clone(), cite.line))
+    }
+}
+
+/// Links inline code as `indexed` does, then, naming a regular file
+/// outside the index, as an explicit link to it does.
+fn probed_links(
+    indexed: Option<FileLinks>,
+    locator: Option<Locator>,
+    chat: WeakEntity<ChatView>,
+) -> Option<FileLinks> {
+    let Some(locator) = locator else {
+        return indexed;
+    };
+    Some(Rc::new(move |text: &str, plain: bool| {
+        if let Some(link) = indexed.as_ref().and_then(|links| links(text, plain)) {
+            return Some(link);
+        }
+        // A link's target with a fragment or a `file://` URL goes on to the
+        // explicit link resolver, which opens a document at its fragment.
+        if plain || text.contains('#') || text.starts_with("file://") {
+            return None;
+        }
+        let (path, line) = locator.find(text)?;
+        let target: SharedString = text.to_owned().into();
+        Some(if video::is_video_path(&path) {
+            video_link(target, path)
+        } else if line.is_none() && is_image(&path) {
+            image_link(target, path, None, chat.clone())
+        } else if line.is_none() && is_document(&path) {
+            document_link(target, path, None, None, Some(chat.clone()))
+        } else {
+            file_link(target, path, line, Some(chat.clone()))
+        })
+    }))
 }
 
 #[cfg(test)]
@@ -835,10 +931,16 @@ mod tests {
             });
             (pending, indexed)
         };
+        // Until the index is read, nothing in the worktree links, so paths
+        // in it never link as files outside it.
         assert!(pending.file_links.is_none());
         let files = indexed.file_links.as_ref().unwrap();
         assert!(files("README.md:4", true).is_some());
+        // An ignored file links as code once found, never as a word.
         assert!(files("notes/original.md", false).is_none());
+        cx.run_until_parked();
+        assert!(files("notes/original.md", true).is_none());
+        assert!(files("notes/original.md", false).is_some());
         click_first("[Source](prototype.HTML#L42)", indexed.clone(), cx);
         assert_eq!(cx.opened_url(), None);
         click_first("[Prototype](prototype.HTML)", indexed.clone(), cx);
@@ -1061,6 +1163,118 @@ mod tests {
         cx.run_until_parked();
         assert!(chat.read_with(cx, |chat, _| chat.viewer.is_none()));
         assert_eq!(opened.take(), [("assets/logo.png".to_owned(), Some(3))]);
+    }
+
+    /// Inline code naming a regular file outside the index links it once
+    /// the probe has found it: under the home directory, absolute, or
+    /// relative to the session directory before the worktree root. Missing
+    /// paths and folders stay plain, and a missing one is read again later.
+    #[gpui::test]
+    fn inline_code_links_existing_files_outside_the_index(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let cwd = root.join("sub");
+        let home = dir.path().join("home");
+        for d in [
+            cwd.join("history/frames"),
+            root.join("history"),
+            home.clone(),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        image::RgbImage::from_pixel(30, 20, image::Rgb([10, 200, 90]))
+            .save(home.join("shot.png"))
+            .unwrap();
+        std::fs::write(cwd.join("history/report.md"), "# Report\n").unwrap();
+        std::fs::write(root.join("history/report.md"), "# Other\n").unwrap();
+        std::fs::write(root.join("history/run.log"), "ok\n").unwrap();
+        let outside = dir.path().join("out.txt");
+        std::fs::write(&outside, "out\n").unwrap();
+
+        let (chats, cx) = mount_split(cx);
+        let chat = chats[0].clone();
+        let viewed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let redrawn = Rc::new(std::cell::Cell::new(0));
+        let probe = cx.update(|_, cx| {
+            let viewed = viewed.clone();
+            cx.subscribe(&chat, move |_, view: &ViewFile, _| {
+                viewed.borrow_mut().push((view.path.clone(), view.line));
+            })
+            .detach();
+            let probe = PathProbe::global(cx);
+            let redrawn = redrawn.clone();
+            cx.observe(&probe, move |_, _| redrawn.set(redrawn.get() + 1))
+                .detach();
+            probe.read(cx).probe()
+        });
+        let locator = Locator {
+            root: root.clone(),
+            cwd: cwd.clone(),
+            home: Some(home.clone()),
+            probe: probe.clone(),
+        };
+        let files = probed_links(None, Some(locator), chat.downgrade()).unwrap();
+        let absolute = markdown_path(&outside);
+        let linked = [
+            "~/shot.png",
+            absolute.as_str(),
+            "history/report.md",
+            "history/run.log:2",
+        ];
+        let plain = [
+            "history/missing.png",
+            "history/frames",
+            "history/report.md#intro",
+            "~/nowhere/shot.png",
+        ];
+        // Nothing links until its check lands.
+        for code in linked.iter().chain(&plain) {
+            assert!(files(code, false).is_none(), "{code}");
+        }
+        cx.run_until_parked();
+        assert!(redrawn.get() > 0);
+        for code in linked {
+            assert!(files(code, false).is_some(), "{code}");
+            assert!(files(code, true).is_none(), "{code} as a word");
+        }
+        for code in plain {
+            assert!(files(code, false).is_none(), "{code}");
+        }
+        let file_url = url::Url::from_file_path(&outside).unwrap().to_string();
+        assert!(files(&file_url, false).is_none());
+
+        let open = |code: &str, cx: &mut gpui::VisualTestContext| {
+            let Some(Link::Action(link)) = files(code, false) else {
+                panic!("{code} isn't linked");
+            };
+            cx.update(|window, cx| (link.open)(window, cx));
+            cx.run_until_parked();
+        };
+        open("~/shot.png", cx);
+        assert!(chat.read_with(cx, |chat, _| chat.viewer.is_some()));
+        chat.update(cx, |chat, cx| chat.release_viewer(cx));
+        open("history/report.md", cx);
+        open("history/run.log:2", cx);
+        open(&absolute, cx);
+        assert_eq!(
+            viewed.take(),
+            [
+                (cwd.join("history/report.md"), None),
+                (root.join("history/run.log"), Some(2)),
+                (outside.clone(), None),
+            ]
+        );
+
+        // A missing file written since links once its stale answer is
+        // read again.
+        std::fs::write(root.join("history/missing.png"), "").unwrap();
+        assert!(files("history/missing.png", false).is_none());
+        cx.run_until_parked();
+        assert!(files("history/missing.png", false).is_none());
+        probe.age();
+        assert!(files("history/missing.png", false).is_none());
+        cx.run_until_parked();
+        assert!(files("history/missing.png", false).is_some());
     }
 
     /// A right-click on a citation or an explicit link to a local file

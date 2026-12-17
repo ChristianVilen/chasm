@@ -49,6 +49,7 @@ pub mod minimap;
 pub mod model;
 mod output;
 mod patch;
+mod path_probe;
 pub(crate) mod quote;
 mod recall;
 mod reveal;
@@ -592,6 +593,13 @@ impl ChatView {
         let files = crate::files::FileIndex::global(cx);
         cx.observe(&files, |this, _, cx| {
             this.choices_changed(completion::Kind::File, cx)
+        })
+        .detach();
+        // A path named in the transcript turned out a file, or one is gone.
+        let probe = path_probe::PathProbe::global(cx);
+        cx.observe(&probe, |this, _, cx| {
+            this.list.remeasure();
+            cx.notify();
         })
         .detach();
         // Marked seen when the window becomes active, or shows, again.
