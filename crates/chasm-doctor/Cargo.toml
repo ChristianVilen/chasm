@@ -1,0 +1,21 @@
+[package]
+name = "chasm-doctor"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+chasm-build = { path = "../chasm-build" }
+chasm-client = { path = "../chasm-client" }
+chasm-config = { path = "../chasm-config" }
+chasm-core = { path = "../chasm-core" }
+chasm-protocol = { path = "../chasm-protocol" }
+serde = { workspace = true, features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

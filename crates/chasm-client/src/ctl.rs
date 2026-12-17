@@ -60,10 +60,33 @@ pub struct Session {
     frame: Vec<u8>,
 }
 
+// A notification or a partial frame must not restart the wait.
+struct Wait<'a>(&'a mut BufReader<IpcStream>, std::time::Instant);
+impl io::Read for Wait<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if self.0.buffer().is_empty()
+            && let Err(e) = self.0.get_ref().set_read_timeout(Some(left))
+            && e.kind() != io::ErrorKind::InvalidInput
+        {
+            return Err(e);
+        }
+        self.0.read(buf)
+    }
+}
+
 impl Session {
     /// Connects and says `Hello`; the first request follows it without
     /// waiting for the welcome.
     pub fn connect(paths: &ChannelPaths) -> io::Result<Self> {
+        Self::connect_with_timeout(paths, TIMEOUT)
+    }
+
+    /// Set per-operation socket timeouts before sending Hello.
+    pub fn connect_with_timeout(paths: &ChannelPaths, timeout: Duration) -> io::Result<Self> {
         let path = paths
             .connection_paths()?
             .socket_path(SOCKET)
@@ -74,8 +97,8 @@ impl Session {
             io::ErrorKind::InvalidInput => io::Error::new(io::ErrorKind::ConnectionReset, e),
             _ => e,
         };
-        stream.set_read_timeout(Some(TIMEOUT)).map_err(closed)?;
-        stream.set_write_timeout(Some(TIMEOUT)).map_err(closed)?;
+        stream.set_read_timeout(Some(timeout)).map_err(closed)?;
+        stream.set_write_timeout(Some(timeout)).map_err(closed)?;
         let mut session = Session {
             writer: stream.try_clone()?,
             reader: BufReader::new(stream),
@@ -140,23 +163,6 @@ impl Session {
         budget: Duration,
     ) -> io::Result<chasm_protocol::secret::Reply> {
         use chasm_protocol::{FetchBody, secret::Reply};
-        // A notification or a partial frame must not restart the wait.
-        struct Wait<'a>(&'a mut BufReader<IpcStream>, std::time::Instant);
-        impl io::Read for Wait<'_> {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                let left = self.1.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                if self.0.buffer().is_empty()
-                    && let Err(e) = self.0.get_ref().set_read_timeout(Some(left))
-                    && e.kind() != io::ErrorKind::InvalidInput
-                {
-                    return Err(e);
-                }
-                self.0.read(buf)
-            }
-        }
         let mut reader = Wait(&mut self.reader, std::time::Instant::now() + budget);
         loop {
             let frame = match wire::read::<ServerMsg>(&mut reader).map_err(wire::io_error) {
@@ -184,7 +190,44 @@ impl Session {
         }
     }
 
+    /// One ctl request with a single deadline across all incoming frames.
+    pub fn request_with_timeout(
+        mut self,
+        request: &Request,
+        budget: Duration,
+    ) -> io::Result<Response> {
+        self.exchange_inner(request, Some(std::time::Instant::now() + budget))
+    }
+
+    /// Take one Index snapshot without reconnecting or starting chasmd.
+    pub fn index(mut self, budget: Duration) -> io::Result<chasm_protocol::TopicSnapshot> {
+        let sub = chasm_protocol::SubId(1);
+        self.send(&ClientMsg::Subscribe {
+            sub,
+            topic: chasm_protocol::Topic::Index {},
+        })?;
+        let mut reader = Wait(&mut self.reader, std::time::Instant::now() + budget);
+        loop {
+            match wire::read::<ServerMsg>(&mut reader).map_err(wire::io_error)? {
+                Some(ServerMsg::Snapshot { sub: id, body, .. }) if id == sub => return Ok(body),
+                Some(ServerMsg::Refused { reason }) => {
+                    return Err(io::Error::other(Refused(reason)));
+                }
+                None => return Err(io::ErrorKind::UnexpectedEof.into()),
+                _ => {}
+            }
+        }
+    }
+
     fn exchange(&mut self, request: &Request) -> io::Result<Response> {
+        self.exchange_inner(request, None)
+    }
+
+    fn exchange_inner(
+        &mut self,
+        request: &Request,
+        deadline: Option<std::time::Instant>,
+    ) -> io::Result<Response> {
         self.last = FetchId(self.last.0 + 1);
         let req = self.last;
         self.send(&ClientMsg::Ctl {
@@ -192,7 +235,11 @@ impl Session {
             request: Box::new(request.clone()),
         })?;
         loop {
-            let Some(msg) = wire::read::<ServerMsg>(&mut self.reader).map_err(wire::io_error)?
+            let Some(msg) = (match deadline {
+                Some(end) => wire::read::<ServerMsg>(&mut Wait(&mut self.reader, end)),
+                None => wire::read::<ServerMsg>(&mut self.reader),
+            })
+            .map_err(wire::io_error)?
             else {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,

@@ -1162,6 +1162,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-doctor"
+version = "0.1.2"
+dependencies = [
+ "chasm-build",
+ "chasm-client",
+ "chasm-config",
+ "chasm-core",
+ "chasm-protocol",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "chasm-editor"
 version = "0.1.2"
 dependencies = [
