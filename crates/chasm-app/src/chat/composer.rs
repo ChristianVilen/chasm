@@ -2199,27 +2199,58 @@ impl ChatView {
         // GPUI rounds measured editor heights up to a device pixel, but
         // fixed heights to the nearest one. Match the editor so switching
         // panes keeps the bottom of the transcript in place.
-        let zoom = chasm_ui::theme::zoom(cx);
-        let height = style::ty::BODY.design_line() * zoom * MIN_ROWS as f32
-            + px(PAD_TOP) * zoom
-            + px(PAD_BOTTOM) * zoom;
+        let style = chasm_ui::theme::zoom_editor(editor_style(), chasm_ui::theme::zoom(cx));
+        let height = style.line_height * MIN_ROWS as f32 + style.padding_top + style.padding_bottom;
         let scale = window.scale_factor();
-        let body = div()
-            .h((height * scale).ceil() / scale)
-            .pt(style::r(PAD_TOP))
-            .px(style::space::S14)
-            .overflow_hidden()
-            .ty(style::ty::BODY)
-            .text_color(if draft.is_some() {
-                style::text()
-            } else {
-                style::faint()
-            })
-            .child(
-                draft
-                    .map(SharedString::from)
-                    .unwrap_or_else(|| self.placeholder(follow_up, cx)),
-            );
+        let body = div().h((height * scale).ceil() / scale).overflow_hidden();
+        let body = if let Some(draft) = draft {
+            body.pt(style::r(PAD_TOP))
+                .px(style::space::S14)
+                .ty(style::ty::BODY)
+                .text_color(style::text())
+                .child(draft)
+        } else {
+            // A text child snaps padding and line height separately. Keep both
+            // fractional until glyph paint, just as the editor does.
+            let label = self.placeholder(follow_up, cx);
+            #[cfg(test)]
+            let preview_line = self.preview_line.clone();
+            body.child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let mut origin =
+                            bounds.origin + gpui::point(style.padding_x, style.padding_top);
+                        let width = (bounds.size.width - style.padding_x * 2.).max(px(1.));
+                        let mut run = window.text_style().to_run(label.len());
+                        run.font = style.font;
+                        run.color = style.faint;
+                        let lines = window
+                            .text_system()
+                            .shape_text(label, style.font_size, &[run], Some(width), None)
+                            .unwrap_or_default();
+                        #[cfg(test)]
+                        preview_line.set(Some(gpui::Bounds::new(
+                            origin,
+                            gpui::size(width, style.line_height),
+                        )));
+                        for line in lines {
+                            line.paint(
+                                origin,
+                                style.line_height,
+                                gpui::TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            )
+                            .ok();
+                            origin.y += line.size(style.line_height).height;
+                        }
+                    },
+                )
+                .size_full(),
+            )
+        };
         div()
             .id("composer-preview")
             .flex_none()

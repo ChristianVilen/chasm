@@ -225,6 +225,8 @@ pub struct ChatView {
     /// Where the composer, or its preview, starts, as last painted: its
     /// top edge, across the chat's width.
     composer_edge: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    #[cfg(test)]
+    preview_line: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// The first Esc of an Esc Esc, while the next one would open the
     /// rewind dock.
     esc: rewind_keys::EscPair,
@@ -682,6 +684,8 @@ impl ChatView {
             stash_open: false,
             stash_tab_hovered: false,
             composer_edge: Rc::default(),
+            #[cfg(test)]
+            preview_line: Rc::default(),
             esc: rewind_keys::EscPair::default(),
             rewinding: None,
             latest_reply: None,

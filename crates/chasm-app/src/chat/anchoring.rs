@@ -17,7 +17,7 @@ fn activate(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn switching_panes_keeps_the_last_prompt_in_place(cx: &mut TestAppContext) {
+fn switching_panes_keeps_the_last_prompt_and_placeholder_in_place(cx: &mut TestAppContext) {
     cx.update(|cx| {
         chasm_ui::theme::init(cx);
         chasm_ui::theme::set_zoom(15. / 14., cx);
@@ -42,11 +42,21 @@ fn switching_panes_keeps_the_last_prompt_in_place(cx: &mut TestAppContext) {
             window.focus(&focus, cx);
         });
         frames(cx);
-        let edge = chats[0].read_with(cx, |c, _| {
+        let (edge, line) = chats[0].read_with(cx, |c, cx| {
             assert!(c.list.is_following_tail());
-            c.composer_edge.get().unwrap().top()
+            let line = if active == 0 {
+                c.editor.read(cx).offset_bounds(0).unwrap()
+            } else {
+                c.preview_line.take().unwrap()
+            };
+            (c.composer_edge.get().unwrap().top(), line)
         });
-        (edge, cx.debug_bounds("prompt-bubble").unwrap().top())
+        (
+            edge,
+            cx.debug_bounds("prompt-bubble").unwrap().top(),
+            line.origin,
+            line.size.height,
+        )
     };
     let focused = position(0, cx);
     assert_eq!(focused, position(1, cx));
