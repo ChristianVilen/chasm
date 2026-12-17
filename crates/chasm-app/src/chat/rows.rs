@@ -1129,6 +1129,7 @@ impl ChatView {
         let opened = |i: usize| self.pasted.contains_key(&(key.clone(), i));
         let toggled = key.clone();
         let (viewed, shown) = (me.clone(), attachments.to_vec());
+        let (asked, sent) = (me.clone(), attachments.to_vec());
         let thumbnails = super::attachments::thumbnails(
             attachments,
             &opened,
@@ -1147,6 +1148,14 @@ impl ChatView {
                             this.open_image(shown[i].clone(), window, cx)
                         }
                     })
+                    .ok();
+            },
+            move |i, at, cx| {
+                let Some(image) = super::attachments::images::stored(&sent[i], cx) else {
+                    return;
+                };
+                asked
+                    .update(cx, |this, cx| this.ask_image_menu(image, false, at, cx))
                     .ok();
             },
             window,

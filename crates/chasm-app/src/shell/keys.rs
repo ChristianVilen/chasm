@@ -1358,6 +1358,19 @@ impl Shell {
         self.sidebar_event(SidebarEvent::OpenMenu(target, asked.at), cx);
     }
 
+    /// Opens an image's menu where it was asked for.
+    pub(super) fn open_image_menu(
+        &mut self,
+        asked: &crate::file_actions::ImageMenuRequested,
+        cx: &mut Context<Self>,
+    ) {
+        let target = crate::sidebar::menu::MenuTarget::Image {
+            image: asked.image.clone(),
+            file: asked.file.clone(),
+        };
+        self.sidebar_event(SidebarEvent::OpenMenu(target, asked.at), cx);
+    }
+
     /// Opens the file at `path` in the editor at `line` or reveals it in the
     /// file manager, saying so if it's gone.
     pub(super) fn open_changed_file(
@@ -1450,6 +1463,20 @@ impl Shell {
             }
             None => self.hint("chasmd hasn't sent the config file's place yet.", cx),
         }
+    }
+
+    /// Puts the pixels of the image file at `path` on the clipboard and
+    /// says so, or why not.
+    pub(super) fn copy_image(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let copy = crate::image_clipboard::copy(path, cx);
+        cx.spawn(async move |this, cx| {
+            let said = match copy.await {
+                Ok(()) => "Copied image".to_owned(),
+                Err(error) => error,
+            };
+            let _ = this.update(cx, |this, cx| this.hint(said, cx));
+        })
+        .detach();
     }
 
     /// Puts `text` on the clipboard and says so.

@@ -92,6 +92,7 @@ impl Preview {
     fn render(self, window: &mut Window, cx: &mut App) -> Option<Shown> {
         let (path, chat) = (self.path.clone(), self.chat.clone());
         let owner = chat.clone();
+        let (asked, named) = (chat.clone(), path.clone());
         let read = MediaReadQueue::<Decoded>::load(self.path, self.chat, self.ix, window, cx);
         let id = read.id;
         let Some(decoded) = read.read else {
@@ -148,6 +149,13 @@ impl Preview {
         Some(Shown {
             element: frame(natural)
                 .group(group.clone())
+                .on_mouse_down(gpui::MouseButton::Right, move |event, _, cx| {
+                    // Not also the transcript's menu for selected text.
+                    cx.stop_propagation();
+                    let _ = asked.update(cx, |chat, cx| {
+                        chat.ask_image_menu(named.clone(), true, event.position, cx)
+                    });
+                })
                 // Light behind a transparent diagram. Never behind an opaque
                 // image, whose edges it would line where the box and the
                 // image land on different pixels.

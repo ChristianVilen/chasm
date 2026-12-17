@@ -205,6 +205,14 @@ pub(in crate::chat) fn density(a: &Attachment, cx: &App) -> f32 {
         .map_or(1., |file| crate::image_stage::density(BufReader::new(file)))
 }
 
+/// The file in the attachment store holding image attachment `a`.
+pub(in crate::chat) fn stored(a: &Attachment, cx: &App) -> Option<std::path::PathBuf> {
+    let Attachment::Image { blob, .. } = a else {
+        return None;
+    };
+    Some(chasm_core::attachments::path(&paths(cx)?, blob.as_str()))
+}
+
 pub(in crate::chat) fn load(
     a: &Attachment,
     bounds: Option<Size>,

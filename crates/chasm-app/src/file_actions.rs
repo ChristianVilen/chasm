@@ -3,7 +3,8 @@
 //! its diff. A button shown on the row's hover copies the file's path; a
 //! right-click opens the file's menu ([`crate::sidebar::menu::file_menu`]),
 //! which the shell draws. A right-click on a file a chat links to opens
-//! the same menu, without the diff.
+//! the same menu, without the diff. A right-click on an image in a chat
+//! opens a menu copying the image, with its file's items where it is one.
 
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
@@ -94,6 +95,15 @@ impl FileTarget {
 /// A file's menu is asked for at `at`, in window coordinates.
 pub struct FileMenuRequested {
     pub file: FileTarget,
+    pub at: Point<Pixels>,
+}
+
+/// An image's menu is asked for at `at`, in window coordinates: `image`
+/// is the file holding its pixels, and `file` the file the chat names,
+/// where it names one.
+pub struct ImageMenuRequested {
+    pub image: std::path::PathBuf,
+    pub file: Option<FileTarget>,
     pub at: Point<Pixels>,
 }
 

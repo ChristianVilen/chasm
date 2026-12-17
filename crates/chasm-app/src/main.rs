@@ -15,6 +15,7 @@ mod harness;
 mod history;
 mod history_hit;
 mod icons;
+mod image_clipboard;
 mod image_stage;
 mod keymap;
 #[cfg(target_os = "linux")]

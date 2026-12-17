@@ -129,6 +129,7 @@ impl Shell {
             }
             MenuTarget::Link(uri) => Some(menu::link_menu(uri)),
             MenuTarget::File(file) => Some(menu::file_menu(file)),
+            MenuTarget::Image { image, file } => Some(menu::image_menu(image, file.as_ref())),
             MenuTarget::Worktree(worktree) => {
                 let group = self.model.worktree(worktree).map(|(_, group)| group);
                 let kind = match group {
@@ -177,9 +178,12 @@ impl Shell {
                             Some(MenuTarget::Worktree(worktree)) => {
                                 this.open_worktree(&worktree, how, cx)
                             }
-                            Some(MenuTarget::File(file)) => {
-                                this.open_changed_file(&file.absolute(), file.line, how, cx)
-                            }
+                            Some(
+                                MenuTarget::File(file)
+                                | MenuTarget::Image {
+                                    file: Some(file), ..
+                                },
+                            ) => this.open_changed_file(&file.absolute(), file.line, how, cx),
                             _ => {}
                         },
                         menu::Pick::RemoveWorktree => {
@@ -237,6 +241,7 @@ impl Shell {
                             cx.write_to_clipboard(ClipboardItem::new_string(diff));
                             this.hint("Copied diff", cx);
                         }
+                        menu::Pick::CopyImage(path) => this.copy_image(path, cx),
                         menu::Pick::DismissRunaway { pid, start_us } => {
                             this.hub.update(cx, |hub, _| {
                                 hub.act(chasm_protocol::Action::DismissRunaway { pid, start_us })

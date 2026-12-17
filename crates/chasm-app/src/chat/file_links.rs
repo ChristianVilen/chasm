@@ -595,7 +595,7 @@ impl ChatView {
     }
 
     /// The worktree the chat's session is in.
-    fn worktree(&self) -> Option<WorktreeRef> {
+    pub(super) fn worktree(&self) -> Option<WorktreeRef> {
         (self.facts.as_ref())
             .and_then(|f| f.worktree.as_ref())
             .map(|(w, _)| w.clone())

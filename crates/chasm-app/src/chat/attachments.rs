@@ -182,8 +182,8 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::{Attachment, BlobId};
 use chasm_ui::selectable::Select;
 use gpui::{
-    AnyElement, App, ClipboardItem, Div, ElementId, Global, ObjectFit, Pixels, SharedString,
-    Stateful, Window, div, img, prelude::*,
+    AnyElement, App, ClipboardItem, Div, ElementId, Global, MouseButton, ObjectFit, Pixels,
+    SharedString, Stateful, Window, div, img, prelude::*,
 };
 
 use crate::icons::{Icon, icon};
@@ -1072,6 +1072,7 @@ pub fn thumbnails(
     open: &dyn Fn(usize) -> bool,
     on_open: impl Fn(usize, &mut App) + Clone + 'static,
     on_view: impl Fn(usize, &mut gpui::Window, &mut App) + Clone + 'static,
+    on_menu: impl Fn(usize, gpui::Point<gpui::Pixels>, &mut App) + Clone + 'static,
     window: &Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -1084,9 +1085,10 @@ pub fn thumbnails(
         .map(|(i, a)| match a {
             Attachment::Image { width, height, .. } => {
                 let (w, h) = thumbnail_size(*width, *height);
-                let on_view = on_view.clone();
+                let (on_view, on_menu) = (on_view.clone(), on_menu.clone());
                 div()
                     .id(("image", i))
+                    .debug_selector(move || format!("sent-image-{i}"))
                     .flex_none()
                     .rounded(style::radius::R8)
                     .border_1()
@@ -1094,6 +1096,10 @@ pub fn thumbnails(
                     .cursor_pointer()
                     .hover(|s| s.border_color(style::edge()))
                     .on_click(move |_, window, cx| on_view(i, window, cx))
+                    .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                        cx.stop_propagation();
+                        on_menu(i, event.position, cx)
+                    })
                     .child(picture(a, w, h, style::radius::R7, window, cx))
                     .into_any_element()
             }

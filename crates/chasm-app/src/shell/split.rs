@@ -336,6 +336,13 @@ impl Shell {
         .detach();
         cx.subscribe(
             &chat,
+            |this, _, asked: &crate::file_actions::ImageMenuRequested, cx| {
+                this.open_image_menu(asked, cx);
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &chat,
             move |this, _, form: &chat::launch::WorktreeFormChanged, _| {
                 this.remember_worktree_form(session, form.0);
             },

@@ -429,6 +429,7 @@ pub struct ForkRequested {
 impl EventEmitter<ForkRequested> for ChatView {}
 
 impl EventEmitter<crate::file_actions::FileMenuRequested> for ChatView {}
+impl EventEmitter<crate::file_actions::ImageMenuRequested> for ChatView {}
 
 /// How tall the transcript's fade above the composer is.
 const FADE: gpui::Pixels = px(20.);

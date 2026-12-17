@@ -83,6 +83,8 @@ pub enum Pick {
     Copy(String),
     /// Puts a diff on the clipboard.
     CopyDiff(String),
+    /// Puts the pixels of the image file at the path on the clipboard.
+    CopyImage(std::path::PathBuf),
 }
 
 /// Where a worktree opens outside Chasm.
@@ -121,6 +123,12 @@ pub enum MenuTarget {
     Link(String),
     /// A changed file, where one is listed.
     File(crate::file_actions::FileTarget),
+    /// An image in a chat: the file holding its pixels, and the file the
+    /// chat names, where it names one.
+    Image {
+        image: std::path::PathBuf,
+        file: Option<crate::file_actions::FileTarget>,
+    },
 }
 
 /// What besides its row decides a session's items.
@@ -799,6 +807,21 @@ pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> 
     items
 }
 
+/// An image's menu: copy the image file at `image`, then the menu of
+/// `file` where the image is a file the chat names rather than one the
+/// user sent.
+pub fn image_menu(
+    image: &std::path::Path,
+    file: Option<&crate::file_actions::FileTarget>,
+) -> Vec<MenuItem<Pick>> {
+    let mut items = vec![item("Copy Image", None, Pick::CopyImage(image.to_owned()))];
+    if let Some(file) = file {
+        items.push(separator());
+        items.extend(file_menu(file));
+    }
+    items
+}
+
 /// How a project's menu offers focus mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusItem {
@@ -1047,6 +1070,35 @@ pub(crate) mod tests {
             model: None,
             subagents: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_image_menu_copies_the_image_before_its_file_s_items() {
+        let labels = |items: &[MenuItem<Pick>]| -> Vec<String> {
+            (items.iter())
+                .filter(|i| i.action.is_some())
+                .map(|i| i.label.to_string())
+                .collect()
+        };
+        let sent = image_menu(std::path::Path::new("/store/ab"), None);
+        assert_eq!(labels(&sent), ["Copy Image"]);
+        assert_eq!(sent[0].action, Some(Pick::CopyImage("/store/ab".into())));
+        let file = crate::file_actions::FileTarget::linked(
+            Some("/w"),
+            std::path::Path::new("/w/shot.png"),
+            None,
+        );
+        let named = image_menu(std::path::Path::new("/w/shot.png"), Some(&file));
+        assert_eq!(
+            labels(&named),
+            [
+                "Copy Image",
+                "Copy path",
+                "Copy absolute path",
+                "Open in editor",
+                crate::open_in::REVEAL,
+            ]
+        );
     }
 
     #[test]

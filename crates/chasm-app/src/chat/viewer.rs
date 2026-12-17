@@ -52,6 +52,8 @@ actions!(
         PreviousImage,
         /// Shows the transcript's image after the viewed one.
         NextImage,
+        /// Puts the viewed image on the clipboard.
+        CopyImage,
     ]
 );
 
@@ -77,6 +79,7 @@ pub fn init(cx: &mut App) {
         ),
         KeyBinding::new("left", PreviousImage, Some(CONTEXT)),
         KeyBinding::new("right", NextImage, Some(CONTEXT)),
+        KeyBinding::new(chasm_editor::secondary!("c"), CopyImage, Some(CONTEXT)),
         KeyBinding::new("up", PanImageUp, Some(CONTEXT)),
         KeyBinding::new("down", PanImageDown, Some(CONTEXT)),
         KeyBinding::new("shift-left", PanImageLeft, Some(CONTEXT)),
@@ -184,6 +187,10 @@ pub(super) struct Viewer {
     _step: Option<Task<()>>,
     preparing: Option<Task<()>>,
     pub(super) markup_error: Option<String>,
+    /// Says "Copied" on the copy button until it ends.
+    copied: Option<Task<()>>,
+    /// Where its menu is open, in window coordinates.
+    menu: Option<Point<Pixels>>,
     press: Option<PanZoomGesture>,
     focus: FocusHandle,
     /// What had focus when it opened.
@@ -323,6 +330,134 @@ pub(super) const MARGIN_X: gpui::Rems = style::r(24.);
 pub(super) const MARGIN_Y: gpui::Rems = style::r(56.);
 
 impl ChatView {
+    /// Asks the host for the menu of an image whose pixels are in the file
+    /// at `image`, at `at`: a file the chat names where `named`, else one
+    /// the user sent.
+    pub(super) fn ask_image_menu(
+        &mut self,
+        image: PathBuf,
+        named: bool,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let file = named.then(|| {
+            let root = self.worktree().map(|w| w.path);
+            crate::file_actions::FileTarget::linked(root.as_deref(), &image, None)
+        });
+        cx.emit(crate::file_actions::ImageMenuRequested { image, file, at });
+    }
+
+    /// The file holding the viewed image's pixels, and whether it is one
+    /// the chat names rather than one the user sent.
+    fn viewed_file(&self, cx: &App) -> Option<(PathBuf, bool)> {
+        match &self.viewer.as_ref()?.picture {
+            Picture::Sent(image, _) => {
+                Some((super::attachments::images::stored(image, cx)?, false))
+            }
+            Picture::Local { path, .. } => Some((path.clone(), true)),
+        }
+    }
+
+    /// Puts the viewed image on the clipboard, and says so on the copy
+    /// button, or why it couldn't where Mark up says why it couldn't.
+    fn copy_viewed(&mut self, cx: &mut Context<Self>) {
+        let Some((path, _)) = self.viewed_file(cx) else {
+            return;
+        };
+        let copy = crate::image_clipboard::copy(path, cx);
+        let task = cx.spawn(async move |this, cx| {
+            let copied = copy.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(viewer) = &mut this.viewer else {
+                    return;
+                };
+                match copied {
+                    Ok(()) => viewer.markup_error = None,
+                    Err(error) => {
+                        viewer.markup_error = Some(error);
+                        viewer.copied = None;
+                    }
+                }
+                cx.notify();
+            });
+            cx.background_executor()
+                .timer(crate::file_actions::COPIED_SHOWN)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(viewer) = &mut this.viewer {
+                    viewer.copied = None;
+                    cx.notify();
+                }
+            });
+        });
+        if let Some(viewer) = &mut self.viewer {
+            viewer.copied = Some(task);
+        }
+        cx.notify();
+    }
+
+    /// Opens the viewed image's menu at the pointer.
+    fn image_menu_at(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if let Some(viewer) = &mut self.viewer {
+            viewer.menu = Some(event.position);
+            cx.notify();
+        }
+    }
+
+    /// The viewed image's menu, while open. It is the viewer's own, over
+    /// it, and keeps the keys within it, so the viewer stays open.
+    fn render_image_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::sidebar::menu::{OpenIn, Pick, image_menu};
+        let at = self.viewer.as_ref()?.menu?;
+        let (image, named) = self.viewed_file(cx)?;
+        let root = self.worktree().map(|w| w.path);
+        let file =
+            named.then(|| crate::file_actions::FileTarget::linked(root.as_deref(), &image, None));
+        let items = image_menu(&image, file.as_ref());
+        let (pick, dismiss) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let close = |this: &mut Self| {
+            if let Some(viewer) = &mut this.viewer {
+                viewer.menu = None;
+            }
+        };
+        let panel = chasm_ui::menu::menu_panel(
+            &items,
+            move |picked, _, cx| {
+                let _ = pick.update(cx, |this, cx| {
+                    close(this);
+                    match picked {
+                        Pick::CopyImage(_) => this.copy_viewed(cx),
+                        Pick::Copy(text) => {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
+                        }
+                        Pick::OpenIn(OpenIn::FileManager) => crate::shell::reveal(&image, cx),
+                        Pick::OpenIn(OpenIn::Editor) => cx.emit(super::EditFile {
+                            worktree: this.worktree(),
+                            path: image.clone(),
+                            line: None,
+                        }),
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+            },
+            move |_, cx| {
+                let _ = dismiss.update(cx, |this, cx| {
+                    close(this);
+                    cx.notify();
+                });
+            },
+        );
+        Some(
+            chasm_ui::menu::anchored_menu(panel)
+                .id("image-menu")
+                .position(at + point(px(1.), px(1.)))
+                .priority(4)
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn viewer_open(&self) -> bool {
         self.viewer.is_some()
     }
@@ -425,6 +560,8 @@ impl ChatView {
             _step: None,
             preparing: None,
             markup_error: None,
+            copied: None,
+            menu: None,
             press: None,
             focus,
             restore,
@@ -874,6 +1011,7 @@ impl ChatView {
             .role(gpui::Role::Image)
             .aria_label(SharedString::from(name.clone()))
             .cursor(cursor)
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::image_menu_at))
             .map(|picture| match source {
                 Some(source) => picture
                     // Light behind a reply's transparent diagram, as in the
@@ -1065,6 +1203,32 @@ impl ChatView {
                     })),
             )
             .child(reset)
+            .when(self.viewed_file(cx).is_some(), |d| {
+                let copied = viewer.copied.is_some();
+                let label = if copied { "Copied" } else { "Copy image" };
+                d.child(
+                    button(if copied { "image-copied" } else { "image-copy" }, label)
+                        .child(
+                            icon(
+                                if copied { Icon::Check } else { Icon::Copy },
+                                style::icon::I11,
+                            )
+                            .text_color(if copied {
+                                style::run()
+                            } else {
+                                style::muted()
+                            }),
+                        )
+                        .tooltip_beside(move |_, cx| {
+                            crate::tooltip::keyed(
+                                label,
+                                (!copied).then_some(chasm_editor::by_platform!("⌘C", "Ctrl+C")),
+                                cx,
+                            )
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_viewed(cx))),
+                )
+            })
             .map(|d| match path {
                 // Revealing a file never launches it.
                 Some(path) => d.child(
@@ -1159,6 +1323,7 @@ impl ChatView {
                 .on_action(cx.listener(|this, _: &NextImage, window, cx| {
                     this.go_to_image(true, window, cx);
                 }))
+                .on_action(cx.listener(|this, _: &CopyImage, _, cx| this.copy_viewed(cx)))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::press_image))
                 .on_mouse_move(cx.listener(Self::drag_image))
                 .on_mouse_up(MouseButton::Left, cx.listener(Self::release_image))
@@ -1191,7 +1356,8 @@ impl ChatView {
                         .justify_center()
                         .child(tools),
                 )
-                .child(Hover::appearance(shown.clone()));
+                .child(Hover::appearance(shown.clone()))
+                .children(self.render_image_menu(cx));
         Some(
             // Over the whole window, whichever pane the chat is in.
             deferred(
@@ -1490,6 +1656,78 @@ mod tests {
         frames(cx);
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
         assert!(cx.update(|window, _| composer.is_focused(window)));
+    }
+
+    /// The PNG on the clipboard, by its size in pixels.
+    fn copied_png(cx: &mut VisualTestContext) -> Option<(u32, u32)> {
+        let item = cx.read_from_clipboard()?;
+        match item.entries() {
+            [gpui::ClipboardEntry::Image(image)] if image.format == gpui::ImageFormat::Png => {
+                let decoded = image::load_from_memory(&image.bytes).ok()?;
+                Some((decoded.width(), decoded.height()))
+            }
+            _ => None,
+        }
+    }
+
+    #[gpui::test]
+    fn an_image_copies_from_its_menu_and_from_the_viewer(cx: &mut gpui::TestAppContext) {
+        let (dir, chat, cx) = reply_with_image("![Shot](shot.png)\n\nAfter", cx);
+        let shot = dir.path().join("shot.png");
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(
+                &chat,
+                move |_, menu: &crate::file_actions::ImageMenuRequested, _| {
+                    asked
+                        .borrow_mut()
+                        .push((menu.image.clone(), menu.file.clone()));
+                },
+            )
+            .detach();
+        });
+        let none = Modifiers::none();
+        let right_click = |at, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(at, MouseButton::Right, none);
+            cx.simulate_mouse_up(at, MouseButton::Right, none);
+            frames(cx);
+        };
+
+        // In the transcript, the host's menu for the image and its file.
+        let inline = cx.debug_bounds("markdown-image").unwrap();
+        right_click(inline.center(), cx);
+        let asked = asked.take();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].0, shot);
+        let file = asked[0].1.as_ref().map(|f| f.absolute());
+        assert_eq!(file, Some(shot.display().to_string()));
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+
+        // In the viewer, the copy keys put the file's pixels on the
+        // clipboard, and the button says so.
+        cx.simulate_click(inline.center(), none);
+        frames(cx);
+        cx.simulate_keystrokes(chasm_editor::secondary!("c"));
+        cx.run_until_parked();
+        frames(cx);
+        assert_eq!(copied_png(cx), Some((4800, 3000)));
+        assert!(cx.debug_bounds("image-copied").is_some());
+
+        // Its own menu opens over it, and the viewer stays.
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("other".into()));
+        let picture = cx.debug_bounds("image-picture").unwrap();
+        right_click(picture.center(), cx);
+        let menu = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |c, _| c.viewer.as_ref().map(|v| v.menu.is_some()))
+        };
+        assert_eq!(menu(cx), Some(true));
+        let copy = cx.debug_bounds("menu-item-0").unwrap();
+        cx.simulate_click(copy.center(), none);
+        cx.run_until_parked();
+        frames(cx);
+        assert_eq!(copied_png(cx), Some((4800, 3000)));
+        assert_eq!(menu(cx), Some(false));
     }
 
     #[gpui::test]
