@@ -240,6 +240,10 @@ fn locate<'t>(target: &'t str, dir: &Path) -> Option<(PathBuf, Option<&'t str>)>
     if let Some(drive) = markup::file_links::local_drive_path(&path) {
         return Some((normal(Path::new(drive)), fragment));
     }
+    #[cfg(windows)]
+    if path.contains([':', '\\']) || path.starts_with("//") {
+        return None;
+    }
     if path.contains(char::is_control) || path.split('/').next()?.contains(':') {
         return None;
     }
@@ -536,6 +540,14 @@ mod tests {
         assert_eq!(slug("Getting Started"), "getting-started");
         assert_eq!(slug("What's `new`?"), "whats-new");
         assert_eq!(slug("a_b - c"), "a_b---c");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn drive_links_reject_streams_and_encoded_shares() {
+        for link in ["file:///C:/repo/a.md:stream", "%5C%5Cserver%5Cshare%5Ca.md"] {
+            assert_eq!(locate(link, Path::new("C:/repo")), None);
+        }
     }
 
     #[test]

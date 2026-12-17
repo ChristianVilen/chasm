@@ -90,6 +90,20 @@ pub fn parse(token: &str, plain: bool) -> Option<Cite> {
             let (path, line) = split_fragment(rest)?;
             (percent_decode(path)?, line)
         }
+        #[cfg(windows)]
+        None if matches!(
+            token.as_bytes(),
+            [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..]
+        ) =>
+        {
+            let rest = &token[2..];
+            let (path, line) = if rest.contains('#') {
+                split_fragment(rest)?
+            } else {
+                split_colon_line(rest)?
+            };
+            (token[..2 + path.len()].to_owned(), line)
+        }
         None => {
             if token.contains("://") || has_scheme(token) {
                 return None;
@@ -103,10 +117,11 @@ pub fn parse(token: &str, plain: bool) -> Option<Cite> {
     };
     #[cfg(windows)]
     if let Some(drive) = local_drive_path(&path) {
-        return Some(Cite {
-            path: drive.replace('\\', "/"),
-            line,
-        });
+        let path = drive.replace('\\', "/");
+        if path.ends_with('/') || (plain && line.is_none() && !looks_like_file(&path)) {
+            return None;
+        }
+        return Some(Cite { path, line });
     }
     if path.is_empty() || path.ends_with('/') || path.starts_with('~') || path.contains(':') {
         return None;
@@ -128,6 +143,11 @@ pub fn resolve(
     inside: &str,
     exists: impl Fn(&str) -> bool,
 ) -> Option<String> {
+    #[cfg(windows)]
+    if let Some(drive) = local_drive_path(path) {
+        let rel = std::path::Path::new(drive).strip_prefix(root).ok()?;
+        return normalize(&rel.to_str()?.replace('\\', "/")).filter(|rel| exists(rel));
+    }
     let root = root.trim_end_matches('/');
     if path.starts_with('/') {
         let rel = path.strip_prefix(root)?.strip_prefix('/')?;
@@ -303,6 +323,23 @@ pub fn percent_decode(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_citations_keep_line_numbers() {
+        for token in ["C:/repo/src/main.rs:42", r"C:\repo\src\main.rs#L42"] {
+            assert_eq!(parse(token, true), cite("C:/repo/src/main.rs", Some(42)));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_citations_resolve_in_their_worktree() {
+        let file = parse("file:///C:/repo/src/main.rs#L42", true).unwrap();
+        let found = |root| resolve(&file.path, root, "", |p| p == "src/main.rs");
+        assert_eq!(found(r"C:\repo").as_deref(), Some("src/main.rs"));
+        assert_eq!(found(r"D:\repo"), None);
+    }
 
     fn cite(path: &str, line: Option<u32>) -> Option<Cite> {
         Some(Cite {
