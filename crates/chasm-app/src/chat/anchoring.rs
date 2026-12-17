@@ -17,6 +17,43 @@ fn activate(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn switching_panes_keeps_the_last_prompt_in_place(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        chasm_ui::theme::set_zoom(15. / 14., cx);
+    });
+    let (chats, cx) = mount_split(cx);
+    cx.update(|window, cx| window.set_rem_size(chasm_ui::theme::rem(cx)));
+    serve_live(cx, vec![(1, live(1, "")), (2, live(1, ""))], 0);
+    let mut rows = turns(0, 10);
+    rows.push(prompt(20, "One more question"));
+    serve(cx, rows, None);
+    let position = |active: usize, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            for (i, chat) in chats.iter().take(2).enumerate() {
+                let mode = if i == active {
+                    super::Mode::Active
+                } else {
+                    super::Mode::ReadOnly
+                };
+                chat.update(cx, |c, cx| c.set_mode(mode, cx));
+            }
+            let focus = chats[active].read(cx).composer_focus(cx).unwrap();
+            window.focus(&focus, cx);
+        });
+        frames(cx);
+        let edge = chats[0].read_with(cx, |c, _| {
+            assert!(c.list.is_following_tail());
+            c.composer_edge.get().unwrap().top()
+        });
+        (edge, cx.debug_bounds("prompt-bubble").unwrap().top())
+    };
+    let focused = position(0, cx);
+    assert_eq!(focused, position(1, cx));
+    assert_eq!(focused, position(0, cx));
+}
+
+#[gpui::test]
 fn opening_an_unread_turn_waits_for_the_timeline_and_marks_only_the_reply(cx: &mut TestAppContext) {
     let (chats, cx) = mount_split(cx);
     let chat = &chats[0];

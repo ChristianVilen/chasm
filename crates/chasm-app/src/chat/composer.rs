@@ -2196,10 +2196,16 @@ impl ChatView {
             let key = keymap::prompt_keys(cx).primary;
             send_button("send", "Send", key, None, Press::Idle)
         };
+        // GPUI rounds measured editor heights up to a device pixel, but
+        // fixed heights to the nearest one. Match the editor so switching
+        // panes keeps the bottom of the transcript in place.
+        let zoom = chasm_ui::theme::zoom(cx);
+        let height = style::ty::BODY.design_line() * zoom * MIN_ROWS as f32
+            + px(PAD_TOP) * zoom
+            + px(PAD_BOTTOM) * zoom;
+        let scale = window.scale_factor();
         let body = div()
-            .h(style::r(
-                PAD_TOP + MIN_ROWS as f32 * (style::ty::BODY.design_line() / px(1.)) + PAD_BOTTOM,
-            ))
+            .h((height * scale).ceil() / scale)
             .pt(style::r(PAD_TOP))
             .px(style::space::S14)
             .overflow_hidden()
