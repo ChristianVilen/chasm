@@ -432,9 +432,12 @@ impl HarnessDriver for Claude {
         check(shared, session, native)
     }
 
-    /// Claude forks at any entry of the transcript it resumes, or all of
-    /// it, which has to be on disk: a transcript Claude's cleanup removed
-    /// is restored from the copy the session's last run with it left.
+    /// Claude forks at any entry of the transcript it resumes since its
+    /// latest compaction, or all of it, which has to be on disk: a
+    /// transcript Claude's cleanup removed is restored from the copy the
+    /// session's last run with it left. Claude loads a compacted
+    /// transcript from its newest `compact_boundary` on, so an entry
+    /// before that is one it can't find.
     fn fork_check(
         &self,
         shared: &Shared,
@@ -443,25 +446,19 @@ impl HarnessDriver for Claude {
         native: &str,
         at: ForkAt<'_>,
     ) -> Result<(), String> {
-        use std::io::BufRead;
         let path = transcript(shared, profile, session, native)?;
         let ForkAt::Reply(at) = at else {
             return Ok(());
         };
         let file = std::fs::File::open(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        for line in std::io::BufReader::new(file).lines() {
-            let line = line.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            // A cheap look first: most entries aren't it.
-            if !line.contains(at) {
-                continue;
-            }
-            let entry: Value = serde_json::from_str(&line).unwrap_or_default();
-            if entry["uuid"].as_str() == Some(at) {
-                return Ok(());
-            }
+        match fork_entry(std::io::BufReader::new(file), at)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?
+        {
+            Entry::Loaded => Ok(()),
+            Entry::Compacted => Err(format!("{} was compacted after entry {at}", path.display())),
+            Entry::Missing => Err(format!("{} has no entry {at}", path.display())),
         }
-        Err(format!("{} has no entry {at}", path.display()))
     }
 
     fn rewind_point(
@@ -725,6 +722,40 @@ fn rule_string(rule: &chasm_model::PermissionRule) -> String {
 /// Where Claude keeps the transcript of `sid`, a provider session of
 /// `session` in `profile` ([`claude_jsonl::locate`]), put back from the
 /// latest copy if it is gone.
+/// Where an entry is in a Claude transcript, for a fork at it.
+#[derive(Debug, PartialEq, Eq)]
+enum Entry {
+    /// After the newest compaction: what Claude loads, so it can fork there.
+    Loaded,
+    /// Before a compaction, which Claude no longer loads.
+    Compacted,
+    Missing,
+}
+
+/// Where the entry `uuid` of the transcript read from `reader` is.
+fn fork_entry(reader: impl std::io::BufRead, uuid: &str) -> std::io::Result<Entry> {
+    let mut found = Entry::Missing;
+    for line in reader.lines() {
+        let line = line?;
+        // A cheap look first: most entries are neither.
+        let named = line.contains(uuid);
+        if !named && (found != Entry::Loaded || !line.contains("compact_boundary")) {
+            continue;
+        }
+        let entry: Value = serde_json::from_str(&line).unwrap_or_default();
+        if entry["uuid"].as_str() == Some(uuid) {
+            found = Entry::Loaded;
+        } else if found == Entry::Loaded
+            && entry["type"] == "system"
+            && entry["subtype"] == "compact_boundary"
+            && entry["isSidechain"] != true
+        {
+            found = Entry::Compacted;
+        }
+    }
+    Ok(found)
+}
+
 fn transcript(
     shared: &Shared,
     profile: &crate::profile::Profile,
@@ -836,6 +867,33 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    /// Claude resumes a compacted transcript from its newest boundary, so
+    /// only entries after it can be forked at; a subagent's boundary
+    /// doesn't count.
+    #[test]
+    fn fork_entries_before_a_compaction_are_out_of_reach() {
+        let transcript = [
+            r#"{"type":"user","uuid":"u1","parentUuid":null}"#,
+            r#"{"type":"assistant","uuid":"a1","parentUuid":"u1"}"#,
+            r#"{"type":"system","subtype":"compact_boundary","uuid":"b1","parentUuid":null,"isSidechain":true}"#,
+            r#"{"type":"assistant","uuid":"a2","parentUuid":"a1"}"#,
+            r#"{"type":"system","subtype":"compact_boundary","uuid":"b2","parentUuid":null,"logicalParentUuid":"a2"}"#,
+            r#"{"type":"user","uuid":"u3","parentUuid":"b2"}"#,
+        ]
+        .join("\n");
+        let at = |uuid| fork_entry(transcript.as_bytes(), uuid).unwrap();
+        assert_eq!(at("a1"), Entry::Compacted);
+        assert_eq!(at("a2"), Entry::Compacted);
+        assert_eq!(at("b2"), Entry::Loaded);
+        assert_eq!(at("u3"), Entry::Loaded);
+        assert_eq!(at("zz"), Entry::Missing);
+        let uncompacted = transcript.lines().take(4).collect::<Vec<_>>().join("\n");
+        assert_eq!(
+            fork_entry(uncompacted.as_bytes(), "a1").unwrap(),
+            Entry::Loaded
+        );
+    }
 
     #[test]
     fn answers_keep_claudes_question_shape() {

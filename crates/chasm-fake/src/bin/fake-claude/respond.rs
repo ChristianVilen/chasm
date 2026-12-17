@@ -103,7 +103,8 @@
 //! window. The transcript chains prompts and assistant messages by
 //! `parentUuid`; a process started with `--fork-session` continues a new
 //! session id, whose transcript starts as a copy of the resumed one's
-//! through the `--resume-session-at` entry (all of it without one). Each
+//! through the `--resume-session-at` entry (all of it without one), which
+//! as in claude has to come after the transcript's last compaction. Each
 //! prompt read is appended, as received, to `received-<n>` in
 //! `FAKE_CLAUDE_DIR`, so a test can count what reached the agent. Open turns wait for what ends them: a request for its
 //! `control_response`, a `work` turn for an `interrupt`. An `interrupt`
@@ -461,11 +462,17 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
                 break;
             }
         }
+        // As Claude Code loads a compacted transcript from its newest
+        // boundary on, an entry before one is out of its reach.
+        let compacted = text.lines().skip(kept.len()).any(|line| {
+            let entry: Value = serde_json::from_str(line).unwrap_or_default();
+            entry["type"] == "system" && entry["subtype"] == "compact_boundary"
+        });
         if fork
             && let Some(at) = &at
-            && !found
+            && (!found || compacted)
         {
-            fail(&format!("no message {at} in {}", from.display()));
+            fail(&format!("No message found with message.uuid of: {at}"));
         }
         if fork && let Some(path) = &transcript {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

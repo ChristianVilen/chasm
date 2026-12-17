@@ -722,6 +722,23 @@ fn respond_forks_its_transcript_and_logs_prompts() {
         let (_, status) = Fake::start_with(dir.path(), &args, Some(config.path())).finish();
         assert!(!status.success(), "{args:?}");
     }
+
+    // Nor does one at a message the source compacted away since.
+    let mut compacting = Fake::start_with(dir.path(), &["--resume", &sid], Some(config.path()));
+    compacting.send(&prompt("done four", "00000000-0000-4000-8000-00000000000d"));
+    until(&compacting, is_result);
+    compacting.send(&prompt("/compact", "00000000-0000-4000-8000-00000000000e"));
+    until(&compacting, is_result);
+    compacting.finish();
+    let args = [
+        "--resume",
+        &sid,
+        "--fork-session",
+        "--resume-session-at",
+        &reply,
+    ];
+    let (_, status) = Fake::start_with(dir.path(), &args, Some(config.path())).finish();
+    assert!(!status.success());
 }
 
 /// A respond-mode fake after `text` started its background subagents, and

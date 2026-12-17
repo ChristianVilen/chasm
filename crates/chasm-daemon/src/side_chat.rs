@@ -8,7 +8,9 @@
 //! idle parent's. Pi, a running agy parent, or a parent whose reply can't
 //! be forked at starts afresh with the conversation carried in its first
 //! prompt, as a handover's is.
-//! With no finished reply there is nothing to continue.
+//! With no finished reply there is nothing to continue. A side chat whose
+//! fork fails before its agent starts a turn is resumed once, afresh
+//! ([`retry_first`]).
 //!
 //! Its first prompt also carries the side chat's framing and a digest of
 //! what the parent did after that reply, the turn running included
@@ -487,6 +489,50 @@ pub(crate) fn owed_text(
     )
     .optional()
     .map(Option::flatten)
+}
+
+/// Marks the queued prompts of side chat `session` to resume it from its
+/// first run `run` when that run ended before its agent started a turn,
+/// as one whose fork of the parent's session failed does: the resume
+/// starts it afresh ([`crate::resume`]) rather than leaving its question
+/// waiting. Only the first run is retried, so a failing agent isn't
+/// started over and over.
+pub(crate) fn retry_first(shared: &Shared, session: &str, run: &str) -> Result<(), String> {
+    if run != "1" {
+        return Ok(());
+    }
+    let waiting = {
+        let db = shared.db();
+        origin(&db, session).map_err(|e| e.to_string())?.is_some()
+            && crate::fork::pending(&db, session)?.is_some()
+            && crate::seal::ended(&db, session, run)
+                .map_err(|e| e.to_string())?
+                .is_some()
+            // One stopped was meant to end.
+            && !crate::stop::is_stopped(&db, session, chasm_model::RunSeq(1))
+                .map_err(|e| e.to_string())?
+            && db
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 \
+                     AND status = 'queued' AND resume_from IS NULL)",
+                    [session],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(|e| e.to_string())?
+    };
+    if !waiting || shared.engine().live(session)?.last_turn.is_some() {
+        return Ok(());
+    }
+    eprintln!("chasmd: side chat {session}: its first run ended before a turn; resuming it");
+    shared
+        .db()
+        .execute(
+            "UPDATE prompts SET resume_from = ?2 WHERE session_id = ?1 \
+             AND status = 'queued' AND resume_from IS NULL",
+            [session, run],
+        )
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 /// Where a side chat's pane is: its window and pane.

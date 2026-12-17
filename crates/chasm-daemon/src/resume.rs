@@ -167,13 +167,26 @@ fn resume_from(
     let rewound = crate::rewind::pending(&shared.db(), session)?;
     // A fork whose runs ended before the agent named a session of its own
     // forks the source again.
-    let fork = match (&rewound, &live.provider_session) {
+    let mut fork = match (&rewound, &live.provider_session) {
         (None, None) => crate::fork::pending(&shared.db(), session)?,
         _ => None,
     };
+    // A side chat whose agent never started a turn, as when the parent's
+    // session couldn't be forked where it started, starts afresh instead
+    // of failing again: its first prompt carries the framing and digest.
+    let afresh = match &rewound {
+        None if live.last_turn.is_none() => {
+            side_chat_afresh(shared, driver, &profile, session, &live)?
+        }
+        _ => None,
+    };
+    if afresh.is_some() {
+        fork = None;
+    }
     // A run that ended before Claude named its session still continues
     // the one the session was started to resume.
     let provider = match (&rewound, live.provider_session) {
+        _ if afresh.is_some() => None,
         (Some(Continue::Fork { provider, .. }), _) => Some(provider.clone()),
         (Some(Continue::Afresh), _) => None,
         (None, Some(sid)) => Some(sid),
@@ -192,6 +205,11 @@ fn resume_from(
     // A fork is in its source's profile, or, of an agent's session chasm
     // never ran, the one it started in: its files hold what it forks.
     let (check, detail, live_len) = match &provider {
+        None if let Some(reason) = &afresh => (
+            Check::Match,
+            format!("the side chat starts afresh with the context it carries: {reason}"),
+            None,
+        ),
         Some(sid) if let Some(Continue::Fork { at, .. }) = &rewound => {
             match driver.fork_check(shared, &profile, session, sid, ForkAt::Reply(at)) {
                 Ok(()) => (
@@ -326,6 +344,14 @@ fn resume_from(
                 crate::stop::take_restart(tx, session, &from_run).map_err(|e| e.to_string())?;
             }
         }
+        // No later run forks the parent again.
+        if afresh.is_some() {
+            tx.execute(
+                "UPDATE sessions SET resume_from = NULL WHERE session_id = ?1",
+                [session],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         // Prompts waiting for a resume from `from_run` get this one.
         tx.execute(
             "UPDATE prompts SET resume_from = NULL WHERE session_id = ?1 AND resume_from = ?2",
@@ -396,4 +422,53 @@ mod tests {
         assert!(Permit::try_begin(shared, "a").is_some(), "released");
         drop(b);
     }
+}
+
+/// Why side chat `session`, whose agent never started a turn, starts
+/// afresh rather than forking its parent's agent session as it was
+/// started to: its run named a session of its own, which holds nothing,
+/// or the fork can't be made now. `None` for any other session, and for
+/// a side chat that can still fork as it would have.
+fn side_chat_afresh(
+    shared: &Shared,
+    driver: &dyn crate::harness::HarnessDriver,
+    profile: &crate::profile::Profile,
+    session: &str,
+    live: &chasm_model::LiveState,
+) -> Result<Option<String>, String> {
+    let db = shared.db();
+    if crate::side_chat::origin(&db, session)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let Some(fork) = crate::fork::pending(&db, session)? else {
+        return Ok(None);
+    };
+    let source: Option<String> = db
+        .query_row(
+            "SELECT resume_from FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    drop(db);
+    if live.provider_session.is_some() {
+        return Ok(Some(
+            "its first run failed to fork the main session".to_owned(),
+        ));
+    }
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    Ok(driver
+        .fork_check(
+            shared,
+            profile,
+            &fork.source,
+            &source,
+            ForkAt::stored(&fork.resume_at),
+        )
+        .err())
 }

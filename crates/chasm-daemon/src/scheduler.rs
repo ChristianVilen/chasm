@@ -376,6 +376,7 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
                 launch_first(shared, session, cwd)
             });
         };
+        crate::side_chat::retry_first(shared, session, &run)?;
         if let Some(marked) =
             resume_wanted(&shared.db(), session, &run).map_err(|e| e.to_string())?
         {

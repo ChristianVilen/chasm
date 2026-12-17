@@ -298,18 +298,7 @@ fn written(live: &Live, session: &str, run: &str) -> Vec<Value> {
 /// The text blocks of the first prompt chasm wrote to `session`'s first
 /// Claude run.
 fn claude_prompt(live: &Live, session: &str) -> Vec<String> {
-    let prompt = written(live, session, "1")
-        .into_iter()
-        .find(|w| w["type"] == "user")
-        .expect("a prompt");
-    match &prompt["message"]["content"] {
-        Value::String(text) => vec![text.clone()],
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|b| b["text"].as_str().map(str::to_owned))
-            .collect(),
-        other => panic!("{other}"),
-    }
+    claude_prompt_of(live, session, "1")
 }
 
 /// The user texts of `items`.
@@ -479,6 +468,129 @@ fn a_side_chat_starts_beside_its_running_parent_and_forks_its_last_reply() {
         }
     );
     assert_eq!((sessions(), dirs()), before);
+    fs::write(&go, "").unwrap();
+    wait_turn(&live, &parent_id, 2);
+}
+
+/// The text blocks of the first prompt chasm wrote to run `run` of
+/// Claude session `session`.
+fn claude_prompt_of(live: &Live, session: &str, run: &str) -> Vec<String> {
+    let prompt = written(live, session, run)
+        .into_iter()
+        .find(|w| w["type"] == "user")
+        .expect("a prompt");
+    match &prompt["message"]["content"] {
+        Value::String(text) => vec![text.clone()],
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b["text"].as_str().map(str::to_owned))
+            .collect(),
+        other => panic!("{other}"),
+    }
+}
+
+/// A side chat of a parent whose Claude session was compacted since its
+/// last finished reply doesn't fork there, as Claude can't resume at an
+/// entry before its newest compaction: it starts afresh, carried the
+/// conversation through that reply and what the parent did since.
+#[test]
+fn a_side_chat_of_a_compacted_parent_starts_afresh_with_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let go = dir.path().join("go");
+    let boundary = format!(
+        r#"{{"type":"system","subtype":"compact_boundary","sessionId":"{SID}","uuid":"b-u","parentUuid":null,"logicalParentUuid":"msg_1-u"}}"#
+    );
+    let parent = parent_script(&go).replacen(
+        "### await",
+        &format!("{}### await", kept(SID, &boundary)),
+        1,
+    );
+    let side = side_script(FORKS[0], None, "zebra", None);
+    let live = Live::new(&[&parent, &side]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
+    let parent_id = parent.to_string();
+    done(app.act(send(parent, "first")));
+    wait_turn(&live, &parent_id, 1);
+    done(app.act(send(parent, "second")));
+    let transcript = live.fake.path().join(format!("projects/-p/{SID}.jsonl"));
+    wait_until("the parent's transcript to be compacted", || {
+        running(&live, &parent_id)
+            && fs::read_to_string(&transcript).is_ok_and(|t| t.contains("compact_boundary"))
+    });
+
+    let (side, _) = start(&live, &mut app, parent, "why?");
+    let side_id = side.to_string();
+    wait_turn(&live, &side_id, 1);
+    let args = claude_args(&live, 1);
+    assert!(!args.contains("--resume"), "{args}");
+    let blocks = claude_prompt(&live, &side_id);
+    let [carried, question] = &blocks[..] else {
+        panic!("{blocks:?}");
+    };
+    assert!(carried.contains("first"), "{carried}");
+    assert!(carried.contains("one"), "{carried}");
+    assert!(carried.contains("You are in a side chat"), "{carried}");
+    assert!(carried.ends_with("- User: second"), "{carried}");
+    assert_eq!(question, "why?");
+    assert!(running(&live, &parent_id));
+    fs::write(&go, "").unwrap();
+    wait_turn(&live, &parent_id, 2);
+}
+
+/// A side chat whose fork of its parent's Claude session fails as its
+/// first run starts, before its question reached the agent, is resumed
+/// once, afresh, for that question, which carries the framing and the
+/// parent's activity since: the question isn't left waiting on an agent
+/// that is gone.
+#[test]
+fn a_side_chat_whose_fork_fails_retries_afresh() {
+    // Every run is asked for bypassPermissions before its first prompt,
+    // which the failing fork never answers.
+    const MODE: &str = r#"{"type":"control_request","request_id":"mode","request":{"subtype":"set_permission_mode","mode":"bypassPermissions"}}"#;
+    const MODE_SET: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"mode","response":{"mode":"bypassPermissions"}}}"#;
+    let moded = |script: String| format!(">>> {MODE}\n{MODE_SET}\n{script}");
+    let dir = tempfile::tempdir().unwrap();
+    let go = dir.path().join("go");
+    let failing = format!(
+        "### args --resume {SID} --fork-session --resume-session-at msg_1-u\n\
+         {{\"type\":\"system\",\"subtype\":\"hook_started\",\"hook_id\":\"h\",\"hook_name\":\"SessionStart:fork\",\"hook_event\":\"SessionStart\",\"uuid\":\"h-u\",\"session_id\":\"{}\"}}\n\
+         ### stderr No message found with message.uuid of: msg_1-u\n\
+         ### exit 1\n",
+        FORKS[0]
+    );
+    let parent = moded(parent_script(&go));
+    let side = moded(side_script(FORKS[1], None, "zebra", None));
+    let live = Live::with_config(
+        &[&parent, &failing, &side],
+        &[],
+        "agents:\n  default_mode:\n    claude: bypassPermissions\n",
+    );
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
+    let parent_id = parent.to_string();
+    done(app.act(send(parent, "first")));
+    wait_turn(&live, &parent_id, 1);
+    done(app.act(send(parent, "second")));
+    wait_until("the parent's second turn to run", || {
+        running(&live, &parent_id)
+    });
+
+    let (side, _) = start(&live, &mut app, parent, "why?");
+    let side_id = side.to_string();
+    wait_turn(&live, &side_id, 1);
+    let args = claude_args(&live, 2);
+    assert!(!args.contains("--resume"), "{args}");
+    let blocks = claude_prompt_of(&live, &side_id, "2");
+    let [carried, question] = &blocks[..] else {
+        panic!("{blocks:?}");
+    };
+    assert!(carried.starts_with("You are in a side chat"), "{carried}");
+    assert!(carried.ends_with("- User: second"), "{carried}");
+    assert_eq!(question, "why?");
+    assert_eq!(user_texts(&live.timeline(&side_id)), ["why?"]);
     fs::write(&go, "").unwrap();
     wait_turn(&live, &parent_id, 2);
 }
