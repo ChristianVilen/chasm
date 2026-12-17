@@ -12,6 +12,8 @@ use chasm_model::{Attachment, Poster};
 use gpui::App;
 
 pub(in crate::chat) mod local;
+#[cfg(not(target_os = "macos"))]
+mod still;
 
 /// Whether `path` names a video by its extension.
 pub fn is_video_path(path: &Path) -> bool {
@@ -184,11 +186,11 @@ pub(crate) fn still(path: &Path, side: u32) -> Option<Vec<u8>> {
     made.filter(|png| png.starts_with(b"\x89PNG"))
 }
 
-/// Elsewhere there is no tool sure to be there to make a still, so the
-/// file goes without one.
+/// A PNG still of the video at `path`, at most `side` pixels on its
+/// longest side, from the thumbnail cache or `ffmpeg` where there is one.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn still(_: &Path, _: u32) -> Option<Vec<u8>> {
-    None
+pub(crate) fn still(path: &Path, side: u32) -> Option<Vec<u8>> {
+    still::still(path, side)
 }
 
 /// The duration of an MP4 or QuickTime file: its `moov/mvhd` box's, or

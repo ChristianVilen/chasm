@@ -51,6 +51,7 @@ url.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-io.workspace = true
+md-5.workspace = true
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "open_uri"] }
 open = "5.4.5"
 zbus.workspace = true

@@ -231,7 +231,7 @@ Links in a rendered file open from the file's folder. Another Markdown or text f
 
 PNG, JPEG, GIF, WebP, BMP, TIFF and SVG files open as images, up to 32 MB, fitted to the panel on a checkerboard where they are transparent, enlarged up to twice their actual size when they are smaller. Click the image to see it at its actual size (100%), where scrolling or dragging moves around it, and click again to fit it. Actual size follows the image's recorded density, so a Retina screenshot shows at half its pixel dimensions. The bar shows its size in pixels, its file size and, while zoomed, the zoom. An image that changes on disk is read again. **Diff** on a changed image shows it before and after the branch's change, side by side.
 
-On macOS, a PDF shows its first page and a video, HEIC or AVIF file a still, with **Open in the default app**.
+A video shows a still of its start, with **Open in the default app**. On Linux the still comes from the system's thumbnail cache, or from `ffmpeg` when it is installed; without either, the video shows no still. On macOS, a PDF also shows its first page and a HEIC or AVIF file a still.
 
 ### Find and go to line
 

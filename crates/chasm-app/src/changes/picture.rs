@@ -4,10 +4,10 @@
 //! translucent, enlarged up to twice its actual size where it is smaller.
 //! A click shows it at its actual size, or twice it for one that fits at
 //! it, and back; magnified, a drag or a scroll moves it.
-//! The bar gives its size in pixels and bytes. On macOS a video, a PDF and
-//! an image only Quick Look reads show a still Quick Look makes: the
-//! video's start, the document's first page. Both are read off the main
-//! thread, and again when the file changes. A click on a video's still
+//! The bar gives its size in pixels and bytes. A video shows a still of
+//! its start, and on macOS a PDF and an image only Quick Look reads show
+//! a still Quick Look makes. Both are read off the main thread, and again
+//! when the file changes. A click on a video's still
 //! plays it in the system's default app.
 //!
 //! A changed image's diff shows it before and after, side by side.
@@ -33,7 +33,7 @@ use crate::image_stage::{MAX_FIT, PanZoomGesture, Stage, Zoom};
 pub(super) enum Kind {
     /// An image Chasm decodes.
     Image,
-    /// A file Quick Look makes a still of.
+    /// A file shown by a still made of it.
     Still,
 }
 
@@ -62,15 +62,15 @@ pub(super) fn kind(path: &Path) -> Option<Kind> {
     kind_with(path, cfg!(target_os = "macos"))
 }
 
-/// [`kind`], with or without Quick Look to make stills.
+/// [`kind`], with or without Quick Look to make stills of documents and
+/// the images only it reads.
 fn kind_with(path: &Path, quick_look: bool) -> Option<Kind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if IMAGES.contains(&ext.as_str()) {
         return Some(Kind::Image);
     }
-    let still =
-        ext == "pdf" || QUICK_LOOK_IMAGES.contains(&ext.as_str()) || video::is_video_path(path);
-    (still && quick_look).then_some(Kind::Still)
+    let quick_looked = ext == "pdf" || QUICK_LOOK_IMAGES.contains(&ext.as_str());
+    (video::is_video_path(path) || quick_looked && quick_look).then_some(Kind::Still)
 }
 
 /// What the file bar says of a picture: its size in pixels if known, its
@@ -872,9 +872,13 @@ mod tests {
         ] {
             assert_eq!(kind(name, false), Some(Kind::Image), "{name}");
         }
-        for name in ["a.pdf", "b.mov", "c.mp4", "d.HEIC", "e.avif"] {
+        for name in ["a.pdf", "d.HEIC", "e.avif"] {
             assert_eq!(kind(name, true), Some(Kind::Still), "{name}");
             assert_eq!(kind(name, false), None, "{name}");
+        }
+        for name in ["b.mov", "c.mp4"] {
+            assert_eq!(kind(name, true), Some(Kind::Still), "{name}");
+            assert_eq!(kind(name, false), Some(Kind::Still), "{name}");
         }
         for name in ["a.rs", "b.zip", "Makefile", "c.png.txt"] {
             assert_eq!(kind(name, true), None, "{name}");

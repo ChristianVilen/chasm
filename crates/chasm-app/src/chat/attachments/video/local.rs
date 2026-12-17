@@ -122,8 +122,8 @@ static KEPT_CARDS: Mutex<VecDeque<(PathBuf, Stamp, Card)>> = Mutex::new(VecDeque
 /// file as it is now, or read now and kept. `None` if it isn't a regular
 /// file that can be read.
 fn read_card(path: &Path) -> Option<Card> {
-    // Tests make no stills: Quick Look can wait seconds on a file that
-    // isn't really a video.
+    // Tests make no stills: Quick Look or ffmpeg can wait seconds on a
+    // file that isn't really a video.
     let still = |path: &Path| match cfg!(test) {
         true => None,
         false => super::still(path, super::POSTER_SIDE),
