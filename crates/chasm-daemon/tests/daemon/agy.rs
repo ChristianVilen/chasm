@@ -187,10 +187,7 @@ fn tool_only_work_advances_the_index_before_the_turn_ends() {
     let index = app.subscribe(Topic::Index {});
     let session = new_session(&live, &mut app, false);
     send(&mut app, session, "Read notes.");
-    app.wait("the working row", |app| {
-        app.summary(index, session)
-            .is_some_and(|s| s.status == (SessionStatus::Working {}))
-    });
+    app.wait_turn(&live, index, session);
     let records = || {
         session_dir::scan_log::<IdxRecord>(&live.dir(&session.to_string(), "1").join(OUT_IDX))
             .unwrap()

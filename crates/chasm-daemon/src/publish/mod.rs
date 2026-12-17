@@ -336,6 +336,22 @@ impl SessionFacts {
                 .or_else(|| d.attachments.first().map(|a| preview(&a.label())))
         });
         self.queued = control.queued.len() as u32;
+        if self.status == (SessionStatus::Idle {})
+            && let Some(since_ms) = starting_turn(live, control)
+        {
+            // As the turn's start will: the last turn's outcome goes.
+            let ended = format!("turn:{session}:");
+            self.causes
+                .retain(|c| !c.attention.cause_id.starts_with(&ended));
+            self.status = SessionStatus::Working {};
+            self.completed = false;
+            self.last_turn_failed = false;
+            self.background = None;
+            self.clock = Some(TurnClock::Working {
+                since_ms,
+                prior_ms: 0,
+            });
+        }
         self.renamed.clone_from(&control.titles.renamed);
         self.generated_title.clone_from(&control.titles.generated);
         self
@@ -396,6 +412,25 @@ impl SessionFacts {
             self.generated_title.as_deref(),
             self.first_prompt.as_deref(),
         )
+    }
+}
+
+/// When the prompt that is starting a turn in `live`'s idle running run
+/// was sent, if one is: queued for the scheduler to send, unless it holds
+/// it, or sent and waiting for the turn it starts to show. Such a session
+/// works from when the prompt was sent, so a prompt sent to an idle agent
+/// takes it straight to working rather than through a queued and an idle
+/// state while chasmd checkpoints, writes it and the agent starts.
+fn starting_turn(live: &LiveState, control: &Control) -> Option<i64> {
+    let (&RunState::Running { run }, TurnState::Idle {}) = (&live.run, &live.turn) else {
+        return None;
+    };
+    let sent = (control.sent.as_ref())
+        .filter(|s| s.run == run && s.wait_turn == crate::command::turn_key(live.last_turn));
+    match (sent, control.queued.first()) {
+        (Some(sent), _) => Some(sent.queued_ms),
+        (None, Some(queued)) if !control.held => Some(queued.queued_ms),
+        _ => None,
     }
 }
 
@@ -2167,6 +2202,114 @@ mod tests {
             idle.status,
             SessionStatus::Ended { stopped: false, .. }
         ));
+    }
+
+    /// A prompt sent to an idle agent takes it straight from idle to
+    /// working: while it is queued for the scheduler, once it is sent and
+    /// until its turn shows, and through that turn. Only a prompt chasmd
+    /// holds leaves it idle with the prompt queued.
+    #[test]
+    fn a_prompt_sent_to_an_idle_agent_works_until_its_turn_starts() {
+        let idle = ended(TurnOutcome::Completed {});
+        let facts = |live: &LiveState, control: &Control| {
+            SessionFacts::from_live(&session(), live, 300).with_control(&session(), live, control)
+        };
+        let queued = chasm_protocol::QueuedPrompt {
+            action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
+            text: "go on".into(),
+            attachments: Vec::new(),
+            mode: chasm_protocol::SendMode::Queue,
+            queued_ms: 400,
+        };
+        let sent = crate::command::Sent {
+            run: RunSeq(1),
+            wait_turn: crate::command::turn_key(Some(turn(1))),
+            queued_ms: 400,
+        };
+        let shown = |f: &SessionFacts| {
+            (
+                f.status.clone(),
+                f.queued,
+                f.completed,
+                f.clock,
+                f.effective_at(0).cloned(),
+            )
+        };
+        let working = |queued| {
+            (
+                SessionStatus::Working {},
+                queued,
+                false,
+                Some(TurnClock::Working {
+                    since_ms: 400,
+                    prior_ms: 0,
+                }),
+                // The unread end of the turn before it goes, as its turn's
+                // start takes it.
+                None,
+            )
+        };
+        let before = facts(&idle, &Control::default());
+        assert_eq!(before.status, SessionStatus::Idle {});
+        assert!(before.completed);
+        assert_eq!(
+            before.effective_at(0).unwrap().reason,
+            AttentionReason::TurnCompleted {}
+        );
+        // Queued, sent and on its way: working from when it was sent.
+        let queued_control = Control {
+            queued: vec![queued.clone()],
+            ..Control::default()
+        };
+        assert_eq!(shown(&facts(&idle, &queued_control)), working(1));
+        let sent_control = Control {
+            sent: Some(sent.clone()),
+            unwritten: vec!["go on".into()],
+            ..Control::default()
+        };
+        assert_eq!(shown(&facts(&idle, &sent_control)), working(0));
+        let written = Control {
+            sent: Some(sent.clone()),
+            ..Control::default()
+        };
+        assert_eq!(shown(&facts(&idle, &written)), working(0));
+        // Its turn shows: working by the evidence.
+        let mut started = idle.clone();
+        started.last_turn = Some(turn(2));
+        started.turn = TurnState::Running {
+            turn: turn(2),
+            since_ms: 450,
+            cause: chasm_model::TurnCause::Prompt {
+                action: None,
+                message: None,
+            },
+            work: chasm_model::WorkClock::Running {
+                since_ms: 450,
+                prior_ms: 0,
+            },
+        };
+        assert_eq!(facts(&started, &written).status, SessionStatus::Working {});
+        // Once that turn ended, the prompt sent behind turn 1 no longer
+        // keeps it working.
+        let mut after = idle.clone();
+        after.last_turn = Some(turn(2));
+        assert_eq!(facts(&after, &written).status, SessionStatus::Idle {});
+        // Nor does one sent to another run.
+        let other_run = Control {
+            sent: Some(crate::command::Sent {
+                run: RunSeq(2),
+                ..sent
+            }),
+            ..Control::default()
+        };
+        assert_eq!(facts(&idle, &other_run).status, SessionStatus::Idle {});
+        // A prompt chasmd holds waits, queued, in an idle session.
+        let held = Control {
+            held: true,
+            ..queued_control
+        };
+        let held = facts(&idle, &held);
+        assert_eq!((held.status, held.queued), (SessionStatus::Idle {}, 1));
     }
 
     #[test]

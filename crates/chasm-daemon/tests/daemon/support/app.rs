@@ -197,6 +197,23 @@ impl App {
     }
 
     /// Applies events until `cond` holds of the store.
+    /// Waits until `session`'s turn has started and `index` shows its
+    /// clock. Its row works from the send on, before the turn shows.
+    pub fn wait_turn(&mut self, live: &Live, index: TopicHandle, session: SessionId) {
+        use chasm_model::TurnState;
+        use chasm_protocol::{SessionStatus, TurnClock};
+        let id = session.to_string();
+        self.wait("the turn's working clock", |app| {
+            let TurnState::Running { since_ms, .. } = live.live_state(&id).turn else {
+                return false;
+            };
+            app.summary(index, session).is_some_and(|s| {
+                s.status == SessionStatus::Working {}
+                    && matches!(s.clock, Some(TurnClock::Working { since_ms: at, .. }) if at == since_ms)
+            })
+        });
+    }
+
     pub fn wait(&mut self, what: &str, mut cond: impl FnMut(&Self) -> bool) {
         let deadline = Instant::now() + TIMEOUT;
         while !cond(self) {

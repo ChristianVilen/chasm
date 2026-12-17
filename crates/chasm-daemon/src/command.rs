@@ -97,7 +97,8 @@ pub(crate) use composer::{
 };
 use query::*;
 pub use query::{
-    Control, Titles, control, index_controls, queued_actions, seen, title_over, titles, turn_key,
+    Control, Sent, Titles, control, index_controls, queued_actions, seen, title_over, titles,
+    turn_key,
 };
 pub(crate) use query::{draft, shown_title};
 use routing::{

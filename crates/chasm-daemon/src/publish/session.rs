@@ -423,6 +423,8 @@ pub struct SessionPub {
     control_stale: bool,
     /// They were read since the live snapshot was last built.
     control_unpublished: bool,
+    /// The scheduler holds the session's queued prompts ([`Control::held`]).
+    pub(crate) held: bool,
     facts: Option<SessionFacts>,
     last_facts_at: Option<Instant>,
     facts_due: Option<Instant>,
@@ -500,6 +502,7 @@ impl SessionPub {
             control: None,
             control_stale: true,
             control_unpublished: false,
+            held: false,
             facts: None,
             last_facts_at: None,
             facts_due: None,
@@ -1183,7 +1186,9 @@ impl SessionPub {
         if !have_control {
             return None;
         }
-        let control = self.control.as_ref()?;
+        let control = self.control.as_mut()?;
+        control.held = self.held;
+        let control = &*control;
         // A stop committed just before the run ended may not have reached
         // the durable state read before; its end must draw no attention.
         let stopped = match live.run {

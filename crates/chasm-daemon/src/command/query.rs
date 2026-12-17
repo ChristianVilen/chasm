@@ -10,6 +10,14 @@ pub struct Control {
     /// The texts of prompts in the outbox not written, oldest first: on
     /// their way, or needing the user to send them again.
     pub unwritten: Vec<String>,
+    /// The latest prompt sent while no turn ran, while it is pending or
+    /// written: it is on its way to start a turn until one starts after
+    /// the turn it waits behind ([`crate::scheduler::in_flight`]).
+    pub sent: Option<Sent>,
+    /// The scheduler holds its queued prompts, as while a merge rewrites
+    /// its checkout ([`crate::scheduler`]). Not durable: chasmd's own
+    /// scheduler says so, not the database.
+    pub held: bool,
     /// Drafts set aside, newest first.
     pub stash: Vec<StashedDraft>,
     /// The latest turn the user has seen.
@@ -31,6 +39,34 @@ pub struct Control {
     /// The setup of the new worktree it was made in, once that stopped
     /// short and holds its prompts.
     pub setup_stopped: Option<SetupStopped>,
+}
+
+/// A prompt sent to start a turn ([`Control::sent`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sent {
+    pub run: chasm_model::RunSeq,
+    /// The turn it waits behind ([`turn_key`]).
+    pub wait_turn: String,
+    pub queued_ms: i64,
+}
+
+/// Each session's latest prompt sent to start a turn, by its outbox row,
+/// with whether that row is pending or written.
+const SENT: &str = "SELECT p.session_id, p.run, p.wait_turn, p.queued_at, \
+     o.status IN ('pending', 'written') FROM prompts p JOIN outbox o ON o.intent_id = p.intent_id \
+     WHERE p.status = 'dispatched' AND p.wait_turn IS NOT NULL";
+
+/// The [`Sent`] of a row of [`SENT`], if its prompt is on its way.
+fn sent_at(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Sent>> {
+    let run: String = row.get(1)?;
+    let (Some(run), true) = (crate::source::parse_run(&run), row.get::<_, bool>(4)?) else {
+        return Ok(None);
+    };
+    Ok(Some(Sent {
+        run,
+        wait_turn: row.get(2)?,
+        queued_ms: row.get(3)?,
+    }))
 }
 
 /// A worktree setup that stopped short of its end.
@@ -189,11 +225,17 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
     let unwritten = stmt
         .query_map([session], |r| r.get(1))?
         .collect::<rusqlite::Result<_>>()?;
+    let mut stmt = db.prepare_cached(&format!(
+        "{SENT} AND p.session_id = ?1 ORDER BY o.seq DESC LIMIT 1"
+    ))?;
+    let sent = stmt.query_row([session], sent_at).optional()?.flatten();
     Ok(Control {
         speed: speed_selection(db, session)?,
         draft,
         queued,
         unwritten,
+        sent,
+        held: false,
         stash: stash(db, session)?,
         seen: seen(db, session)?,
         stopped: crate::stop::stopped_runs(db, session)?,
@@ -295,6 +337,11 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
     )?;
     each(&format!("{UNWRITTEN} ORDER BY o.seq"), &mut |c, r| {
         c.unwritten.push(r.get(1)?);
+        Ok(())
+    })?;
+    // The latest wins.
+    each(&format!("{SENT} ORDER BY o.seq"), &mut |c, r| {
+        c.sent = sent_at(r)?;
         Ok(())
     })?;
     each(

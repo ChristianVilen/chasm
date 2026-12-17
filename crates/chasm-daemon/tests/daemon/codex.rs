@@ -444,10 +444,7 @@ fn project_close_allows_stream_progress_in_a_steered_turn() {
     let workspace = app.subscribe(Topic::Workspace {});
     let (project, session) = new_close_project(&live, &mut app);
     send(&mut app, session, "Pick a colour.");
-    app.wait("the working clock", |app| {
-        app.summary(index, session)
-            .is_some_and(|s| s.status == SessionStatus::Working {} && s.clock.is_some())
-    });
+    app.wait_turn(&live, index, session);
     let before_steer = app.summary(index, session).unwrap().clock;
     let sid = session.to_string();
     wait_until("Codex to name its turn", || {

@@ -570,6 +570,68 @@ fn steer_script(init: bool) -> String {
     s
 }
 
+/// A prompt sent to an idle agent takes its index row straight from idle
+/// to working, its turn's clock taking over once it starts: never idle,
+/// nor idle with the prompt queued, while chasmd sends the prompt and the
+/// agent starts its turn.
+#[test]
+fn a_prompt_sent_to_an_idle_agent_shows_working_until_its_turn_starts() {
+    use chasm_protocol::SessionStatus;
+
+    let live = Live::new(&["### respond\n"]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    assert_eq!(
+        app.act(send(session, "done first", SendMode::Queue)),
+        done(None)
+    );
+    app.wait("the first turn's end", |app| {
+        let state = live.live_state(&id);
+        state.turn == (TurnState::Idle {})
+            && state.last_turn.is_some()
+            && app
+                .summary(index, session)
+                .is_some_and(|s| s.status == (SessionStatus::Idle {}))
+    });
+    // Each status and queue length the row shows, in order.
+    let mut shown = Vec::new();
+    let mut record = |app: &App| {
+        let s = app.summary(index, session).unwrap();
+        let now = (s.status, s.queued);
+        if shown.last() != Some(&now) {
+            shown.push(now);
+        }
+    };
+    record(&app);
+    // A turn that works until stopped.
+    let sent = app.act_each(send(session, "work second", SendMode::Queue), &mut record);
+    assert_eq!(sent, done(None));
+    app.wait("the second turn's working clock", |app| {
+        record(app);
+        let TurnState::Running { since_ms, .. } = live.live_state(&id).turn else {
+            return false;
+        };
+        app.summary(index, session).is_some_and(|s| {
+            matches!(s.clock, Some(chasm_protocol::TurnClock::Working { since_ms: at, .. }) if at == since_ms)
+        })
+    });
+    let mut statuses: Vec<_> = shown.iter().map(|(status, _)| status.clone()).collect();
+    statuses.dedup();
+    assert_eq!(
+        statuses,
+        [SessionStatus::Idle {}, SessionStatus::Working {}],
+        "{shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|(status, queued)| *status == (SessionStatus::Idle {}) && *queued > 0),
+        "{shown:?}"
+    );
+}
+
 #[test]
 fn project_close_rechecks_a_listed_agents_new_turn() {
     project_close_rechecks_activity(true);
@@ -673,9 +735,7 @@ fn project_close_rechecks_activity(agent_changes: bool) {
             app.act(send(session, "work existing", SendMode::Queue)),
             done(None)
         );
-        app.wait("existing turn working", |app| {
-            status(app, SessionStatus::Working {})
-        });
+        app.wait_turn(&live, index, session);
     }
 
     // The sheet already has one reason to ask. Neither the session nor
@@ -719,9 +779,7 @@ fn project_close_rechecks_activity(agent_changes: bool) {
             app.act(send(session, "work new", SendMode::Queue)),
             done(None)
         );
-        app.wait("new turn working", |app| {
-            status(app, SessionStatus::Working {})
-        });
+        app.wait_turn(&live, index, session);
     } else {
         viewer.type_line("sleep 120");
         app.wait("new foreground command", |app| foreground(app, "sleep"));

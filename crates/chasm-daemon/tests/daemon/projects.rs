@@ -735,10 +735,7 @@ fn project_close_rejects_changed_or_busy_work_and_commits_the_retry() {
         done(None)
     );
 
-    app.wait("agent's turn", |app| {
-        app.summary(index, first)
-            .is_some_and(|s| s.status == chasm_protocol::SessionStatus::Working {})
-    });
+    app.wait_turn(&live, index, first);
     let active = app.summary(index, first).unwrap();
     let close = |plan| Action::CloseProject {
         project: project.clone(),

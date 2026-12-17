@@ -332,8 +332,12 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     list_commands(shared, session)?;
     restore_default(shared, session)?;
     give_choices(shared, session)?;
+    // Whether its queued prompts wait on chasmd rather than go out, which
+    // its index row shows ([`crate::publish::SessionFacts::with_control`]).
+    let hold = |held: bool| shared.engine().hold_prompts(session, held);
     loop {
         if !shared.state().session_blockers(session).is_empty() {
+            hold(true);
             return Ok(());
         }
         // Its worktree is still being set up, or being removed: its
@@ -341,6 +345,7 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         if crate::worktree::holds(&shared.db(), session).map_err(|e| e.to_string())?
             || crate::removal::holds_session(&shared.db(), session).map_err(|e| e.to_string())?
         {
+            hold(true);
             return Ok(());
         }
         let (queue, row) = {
@@ -360,8 +365,11 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             return Ok(());
         };
         if queue.is_empty() {
+            hold(false);
             return Ok(());
         }
+        // A merge holds it at its commit ([`commit`]).
+        hold(crate::worktree::landing_in(shared, Path::new(&cwd)));
         let Some(run) = current else {
             // Its attach pokes the session.
             return offload(shared, session, "chasmd-launch", |shared, session, _| {
@@ -1802,6 +1810,7 @@ fn commit(
     // Nothing starts in a worktree being removed; its end pokes the
     // session.
     if crate::removal::holds_session(&tx, session).map_err(|e| e.to_string())? {
+        shared.engine().hold_prompts(session, true);
         return Ok(Committed::No);
     }
     // Nor while a rebase, merge or unlock rewrites its checkout's branch,
@@ -1817,6 +1826,7 @@ fn commit(
         .map_err(|e| e.to_string())?
         && crate::worktree::landing_in(shared, Path::new(&cwd))
     {
+        shared.engine().hold_prompts(session, true);
         return Ok(Committed::No);
     }
     let Some(next) = next_prompt(&tx, session, turn.steer_only)? else {

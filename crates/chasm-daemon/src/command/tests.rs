@@ -92,15 +92,20 @@ fn every_sessions_control_read_at_once_is_its_own() {
         )
         .unwrap();
     }
-    // Prompts in the outbox, one of them written.
-    for (n, status) in [(1, "written"), (2, "pending"), (3, "uncertain")] {
+    // Prompts in the outbox, one of them written; the latest sent while no
+    // turn ran is on its way.
+    for (n, status, wait) in [
+        (1, "written", Some("1.1")),
+        (2, "pending", Some("1.2")),
+        (3, "uncertain", None),
+    ] {
         let action = ActionId(ulid::Ulid::generate()).to_string();
         let intent = format!("dispatch:{busy}:1:{action}");
         crate::outbox::enqueue(&db, &intent, busy, "1", "user", b"x", 0).unwrap();
         db.execute(
             "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at, \
-             run, intent_id) VALUES (?1, ?2, ?3, 'queue', 'dispatched', 0, '1', ?4)",
-            params![action, busy, format!("sent {n}"), intent],
+             run, intent_id, wait_turn) VALUES (?1, ?2, ?3, 'queue', 'dispatched', ?5, '1', ?4, ?6)",
+            params![action, busy, format!("sent {n}"), intent, 10 * n, wait],
         )
         .unwrap();
         db.execute(
@@ -127,6 +132,14 @@ fn every_sessions_control_read_at_once_is_its_own() {
     let busy = &controls[busy];
     assert_eq!(busy.queued.len(), 3);
     assert_eq!(busy.unwritten, ["sent 2", "sent 3"]);
+    assert_eq!(
+        busy.sent,
+        Some(Sent {
+            run: chasm_model::RunSeq(1),
+            wait_turn: "1.2".into(),
+            queued_ms: 20,
+        })
+    );
     assert_eq!(busy.resuming, [chasm_model::RunSeq(1)]);
     assert_eq!(busy.resume_blocked.as_deref(), Some("blocked"));
 }

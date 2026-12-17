@@ -55,7 +55,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -233,6 +233,8 @@ pub struct Engine {
     slash: Arc<crate::slash::Slash>,
     /// The config in force, which resolves each session's profile.
     settings: Arc<crate::config::Settings>,
+    /// Sessions whose queued prompts the scheduler holds.
+    held: Mutex<HashSet<String>>,
 }
 
 /// Where an [`Engine`] sends what its actors learn. The queues exist before
@@ -344,6 +346,7 @@ impl Engine {
             out,
             slash: Arc::default(),
             settings,
+            held: Mutex::default(),
         }))
     }
 
@@ -512,6 +515,25 @@ impl Engine {
         if self.exists(session) {
             self.send(session, Msg::ControlChanged);
         }
+    }
+
+    /// Records whether the scheduler holds `session`'s queued prompts,
+    /// which then show as queued rather than starting a turn.
+    pub(crate) fn hold_prompts(&self, session: &str, held: bool) {
+        let mut set = self.held.lock().unwrap();
+        let changed = if held {
+            set.insert(session.to_owned())
+        } else {
+            set.remove(session)
+        };
+        drop(set);
+        if changed {
+            self.control_changed(session);
+        }
+    }
+
+    fn prompts_held(&self, session: &str) -> bool {
+        self.held.lock().unwrap().contains(session)
     }
 
     /// The commands `harness` lists in `cwd` for `session`, as
@@ -1204,6 +1226,7 @@ impl Actor {
             self.reported = Some(reported);
         }
         let at_ms = self.projector().last_activity_ms();
+        self.publish.held = self.engine.prompts_held(&self.session);
         if let Some(facts) = self.publish.facts(live, at_ms, db, Instant::now())
             && let Ok(session) = self.session.parse()
         {
