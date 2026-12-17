@@ -77,6 +77,8 @@ pub const PORTS: Duration = Duration::from_secs(3);
 const PROBES_AT_ONCE: usize = 4;
 /// When a port a probe was unsure of is probed again, after each try.
 const PROBE_AGAIN: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(6)];
+/// Double the interval between ownership attempts through this last delay.
+const LAST_OWNERSHIP_DELAY: Duration = Duration::from_secs(64);
 /// How long a shell's foreground job isn't flagged.
 const FOREGROUND_GRACE_MS: i64 = 15 * 60_000;
 /// How long before a turn started a command may have started and still be
@@ -126,7 +128,6 @@ pub enum JobsMsg {
     Probed {
         listener: ListenerKey,
         generation: u64,
-        verified: bool,
         answer: probe::Answer,
     },
     /// A project's removed worktrees, as its snapshots name them; `None`
@@ -218,11 +219,13 @@ enum Probe {
     /// To be probed from `due`; `tries` were unsure.
     Waiting {
         due: Instant,
+        ownership_delay: Duration,
         tries: usize,
         web: bool,
     },
     Running {
         generation: u64,
+        ownership_delay: Duration,
         tries: usize,
         web: bool,
     },
@@ -556,33 +559,45 @@ impl Worker {
             JobsMsg::Probed {
                 listener,
                 generation,
-                verified,
                 answer,
             } => {
                 self.probing = self.probing.saturating_sub(1);
                 if let Some(probe) = self.probes.get_mut(&listener) {
-                    let (tries, web) = match *probe {
+                    let (tries, web, ownership_delay) = match *probe {
                         Probe::Running {
                             tries,
                             web,
+                            ownership_delay,
                             generation: expected,
-                        } if expected == generation => (tries, web),
+                        } if expected == generation => (tries, web, ownership_delay),
                         _ => return,
                     };
                     *probe = match answer {
-                        probe::Answer::Web if verified && listener.live() => Probe::Verified,
-                        probe::Answer::Other => Probe::Done(Some(false)),
-                        answer => {
+                        probe::Answer::Web if listener.live() => Probe::Verified,
+                        probe::Answer::Web if listener.socket == 0 => Probe::Done(Some(true)),
+                        probe::Answer::Unowned | probe::Answer::Web => {
                             let web = web || answer == probe::Answer::Web;
-                            match PROBE_AGAIN.get(tries) {
-                                Some(after) => Probe::Waiting {
-                                    due: Instant::now() + *after,
-                                    tries: tries + 1,
+                            if ownership_delay > LAST_OWNERSHIP_DELAY {
+                                Probe::Done(web.then_some(true))
+                            } else {
+                                Probe::Waiting {
+                                    due: Instant::now() + ownership_delay,
+                                    ownership_delay: ownership_delay * 2,
+                                    tries,
                                     web,
-                                },
-                                None => Probe::Done(web.then_some(true)),
+                                }
                             }
                         }
+                        probe::Answer::Other => Probe::Done(Some(false)),
+                        probe::Answer::Unsure => match PROBE_AGAIN.get(tries) {
+                            Some(after) => Probe::Waiting {
+                                due: Instant::now() + *after,
+                                ownership_delay,
+                                tries: tries + 1,
+                                web,
+                            },
+                            None => Probe::Done(web.then_some(true)),
+                        },
                     };
                     if matches!(probe, Probe::Verified) {
                         self.refresh_owners();
@@ -1164,6 +1179,7 @@ impl Worker {
         all_ports: bool,
     ) {
         self.listen.begin_sweep();
+        let ambiguous = self.ambiguous_targets();
         let previous = std::mem::take(&mut self.listeners);
         let mut probes = std::mem::take(&mut self.probes);
         let owners: HashMap<_, _> = self
@@ -1219,12 +1235,46 @@ impl Worker {
                 self.probes.entry(l).or_insert_with(|| {
                     old.unwrap_or(Probe::Waiting {
                         due: Instant::now(),
+                        ownership_delay: PROBE_AGAIN[0],
                         tries: 0,
                         web: false,
                     })
                 });
             }
             self.listeners.insert(key, found);
+        }
+        self.retry_unshadowed(ambiguous);
+    }
+
+    fn ambiguous_targets(&self) -> HashSet<std::net::SocketAddr> {
+        let mut targets = HashSet::new();
+        self.listeners
+            .values()
+            .flatten()
+            .map(|l| l.target())
+            .filter(|target| !targets.insert(*target))
+            .collect()
+    }
+
+    fn retry_unshadowed(&mut self, previous: HashSet<std::net::SocketAddr>) {
+        if previous.is_empty() {
+            return;
+        }
+        let current = self.ambiguous_targets();
+        for (listener, probe) in &mut self.probes {
+            if previous.contains(&listener.target()) && !current.contains(&listener.target()) {
+                let web = match *probe {
+                    Probe::Verified | Probe::Done(Some(false)) => continue,
+                    Probe::Done(web) => web == Some(true),
+                    Probe::Waiting { web, .. } | Probe::Running { web, .. } => web,
+                };
+                *probe = Probe::Waiting {
+                    due: Instant::now(),
+                    ownership_delay: PROBE_AGAIN[0],
+                    tries: 0,
+                    web,
+                };
+            }
         }
     }
 
@@ -1285,34 +1335,36 @@ impl Worker {
     /// Starts the probes that are due, up to [`PROBES_AT_ONCE`] running.
     fn start_probes(&mut self) {
         let now = Instant::now();
-        let mut due: Vec<(ListenerKey, usize, bool)> = (self.probes.iter())
+        let mut due: Vec<_> = (self.probes.iter())
             .filter_map(|(k, p)| match p {
-                Probe::Waiting { due, tries, web } if *due <= now => Some((*k, *tries, *web)),
+                Probe::Waiting {
+                    due,
+                    tries,
+                    web,
+                    ownership_delay,
+                } if *due <= now => Some((*due, *k, *tries, *web, *ownership_delay)),
                 _ => None,
             })
             .collect();
-        due.sort_by_key(|(k, ..)| *k);
-        for (listener, tries, web) in due {
+        due.sort_unstable();
+        for (_, listener, tries, web, ownership_delay) in due {
             if self.probing >= PROBES_AT_ONCE {
                 return;
             }
             self.generation += 1;
             let generation = self.generation;
-            let to = listener.target();
             let me = self.me.clone();
             let spawned = thread::Builder::new()
                 .name("chasmd-probe".into())
                 .spawn(move || {
                     // Its slot is given back whatever happens.
-                    let mut verified = false;
                     let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        probe::checked(to, |stream| verified = listener.owns(stream))
+                        listener.discover()
                     }))
                     .unwrap_or(probe::Answer::Unsure);
                     let _ = me.send(JobsMsg::Probed {
                         listener,
                         generation,
-                        verified,
                         answer,
                     });
                 });
@@ -1322,6 +1374,7 @@ impl Worker {
                     listener,
                     Probe::Running {
                         tries,
+                        ownership_delay,
                         generation,
                         web,
                     },
@@ -1636,6 +1689,148 @@ sys.stdin.readline()
     }
 
     #[test]
+    #[cfg(unix)]
+    fn ownership_failures_send_nothing_and_leave_http_retries_intact() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let pid = std::process::id() as i32;
+        let (socket, l) = ListenReader::default()
+            .sockets(pid)
+            .unwrap()
+            .into_iter()
+            .find(|(_, l)| l.port == port)
+            .unwrap();
+        let listener = ListenerKey {
+            pid,
+            start: sample::start_us(pid).unwrap(),
+            socket,
+            port,
+            addr: l.addr,
+        };
+        let peer = thread::spawn(move || {
+            let mut buf = [0; 512];
+            let mut shadow = server.accept().unwrap().0;
+            assert_eq!(shadow.read(&mut buf).unwrap(), 0);
+            let mut owner = server.accept().unwrap().0;
+            let mut n = 0;
+            while !buf[..n].ends_with(b"\r\n\r\n") {
+                let count = owner.read(&mut buf[n..]).unwrap();
+                assert_ne!(count, 0);
+                n += count;
+            }
+            assert!(buf[..n].starts_with(b"GET /"));
+            owner
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n")
+                .unwrap();
+            server
+        });
+        let wrong = ListenerKey {
+            socket: if socket == 1 { 2 } else { 1 },
+            ..listener
+        };
+        let denied = wrong.discover();
+        assert_eq!(denied, probe::Answer::Unowned);
+        let mut w = worker();
+        let mut delay = PROBE_AGAIN[0];
+        for generation in 1..=7 {
+            w.probes.insert(
+                listener,
+                Probe::Running {
+                    generation,
+                    tries: 0,
+                    web: false,
+                    ownership_delay: delay,
+                },
+            );
+            let answer = if generation == 7 {
+                listener.discover()
+            } else {
+                denied
+            };
+            w.handle(JobsMsg::Probed {
+                listener,
+                generation,
+                answer,
+            });
+            if generation < 7 {
+                let Probe::Waiting {
+                    due,
+                    tries: 0,
+                    ownership_delay,
+                    ..
+                } = w.probes[&listener]
+                else {
+                    panic!("exhausted HTTP retries")
+                };
+                assert!(due > Instant::now());
+                assert_eq!(ownership_delay, delay * 2);
+                delay = ownership_delay;
+            }
+        }
+        let _server = peer.join().unwrap();
+        assert!(matches!(w.probes[&listener], Probe::Verified));
+    }
+
+    #[test]
+    fn persistent_ownership_failure_stops_probing() {
+        let mut w = worker();
+        let listener = ListenerKey {
+            pid: 1,
+            start: 1,
+            port: 8080,
+            addr: IpAddr::from([127, 0, 0, 1]),
+            socket: 1,
+        };
+        let mut delay = PROBE_AGAIN[0];
+        for generation in 1..=12 {
+            w.probes.insert(
+                listener,
+                Probe::Running {
+                    generation,
+                    tries: 0,
+                    web: false,
+                    ownership_delay: delay,
+                },
+            );
+            w.handle(JobsMsg::Probed {
+                listener,
+                generation,
+                answer: probe::Answer::Unowned,
+            });
+            if let Probe::Waiting {
+                ownership_delay, ..
+            } = w.probes[&listener]
+            {
+                delay = ownership_delay;
+            } else {
+                break;
+            }
+        }
+        assert!(w.next_probe().is_none());
+        let shadow = ListenerKey {
+            addr: IpAddr::from([0, 0, 0, 0]),
+            socket: 2,
+            ..listener
+        };
+        w.listeners.insert((1, 1), vec![listener, shadow]);
+        let ambiguous = w.ambiguous_targets();
+        w.retry_unshadowed(ambiguous.clone());
+        assert!(w.next_probe().is_none());
+        w.listeners.insert((1, 1), vec![listener]);
+        w.retry_unshadowed(ambiguous);
+        assert!(w.next_probe().is_some_and(|due| due <= Instant::now()));
+    }
+
+    #[test]
+    fn refused_connection_has_no_http_classification() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        drop(server);
+        assert_eq!(probe::checked(addr, |_| true), probe::Answer::Unowned);
+    }
+
+    #[test]
     fn late_answer_cannot_replace_a_new_probe() {
         let mut w = worker();
         let listener = ListenerKey {
@@ -1649,6 +1844,7 @@ sys.stdin.readline()
             listener,
             Probe::Running {
                 generation: 2,
+                ownership_delay: PROBE_AGAIN[0],
                 tries: 0,
                 web: false,
             },
@@ -1657,7 +1853,6 @@ sys.stdin.readline()
         w.handle(JobsMsg::Probed {
             listener,
             generation: 1,
-            verified: true,
             answer: probe::Answer::Web,
         });
         assert_eq!(w.probing, 1);
@@ -1668,7 +1863,6 @@ sys.stdin.readline()
         w.handle(JobsMsg::Probed {
             listener,
             generation: 2,
-            verified: false,
             answer: probe::Answer::Web,
         });
         assert!(w.next_probe().is_some());
@@ -1693,6 +1887,7 @@ sys.stdin.readline()
             key(11, 8080, v6),
             Probe::Waiting {
                 due: Instant::now(),
+                ownership_delay: PROBE_AGAIN[0],
                 tries: 0,
                 web: false,
             },

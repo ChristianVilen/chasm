@@ -13,29 +13,41 @@ impl ListenerKey {
     }
 
     pub(super) fn live(self) -> bool {
-        self.socket != 0
-            && ListenReader::default().sockets(self.pid).is_some_and(|s| {
-                let mut matching = s
-                    .into_iter()
-                    .filter(|(_, l)| probe::target(l.addr, l.port) == self.target());
-                matching.next()
-                    == Some((
-                        self.socket,
-                        Listener {
-                            port: self.port,
-                            addr: self.addr,
-                        },
-                    ))
-                    && matching.next().is_none()
-            })
-            && sample::start_us(self.pid) == Some(self.start)
+        self.socket != 0 && self.unique()
     }
 
-    pub(super) fn owns(self, stream: &TcpStream) -> bool {
+    fn unique(self) -> bool {
+        ListenReader::default().sockets(self.pid).is_some_and(|s| {
+            let mut matching = s
+                .into_iter()
+                .filter(|(_, l)| probe::target(l.addr, l.port) == self.target());
+            matching.next()
+                == Some((
+                    self.socket,
+                    Listener {
+                        port: self.port,
+                        addr: self.addr,
+                    },
+                ))
+                && matching.next().is_none()
+        }) && sample::start_us(self.pid) == Some(self.start)
+    }
+
+    fn accepted_by_process(self, stream: &TcpStream) -> bool {
         stream.peer_addr().ok() == Some(self.target())
             && sample::start_us(self.pid) == Some(self.start)
             && accepted(self.pid, stream)
-            && self.live()
+    }
+
+    fn owns(self, stream: &TcpStream) -> bool {
+        self.accepted_by_process(stream) && self.live()
+    }
+
+    pub(super) fn discover(self) -> probe::Answer {
+        probe::checked(self.target(), |stream| {
+            // Without a socket identity only raw discovery is possible.
+            self.accepted_by_process(stream) && self.unique()
+        })
     }
 }
 
@@ -112,6 +124,34 @@ fn route(key: ListenerKey, tree: &WorktreeRef, project: &str, global: Sender<Glo
 }
 
 impl Worker {
+    fn select_listener(
+        &self,
+        found: &[ListenerKey],
+        port: u16,
+        tree: &WorktreeRef,
+        project: &str,
+        ambiguous: &HashSet<std::net::SocketAddr>,
+    ) -> Option<ListenerKey> {
+        found
+            .iter()
+            .copied()
+            .filter(|l| {
+                l.port == port
+                    && matches!(self.probes.get(l), Some(Probe::Verified))
+                    && !ambiguous.contains(&l.target())
+            })
+            // The address family is part of the origin. A later probe must
+            // not displace a still eligible route.
+            .min_by_key(|&l| {
+                (
+                    !self
+                        .routes
+                        .contains_key(&(l, tree.clone(), project.to_owned())),
+                    l,
+                )
+            })
+    }
+
     pub(super) fn withdraw(&mut self) {
         self.fresh_owners = false;
         self.listeners.clear();
@@ -139,13 +179,7 @@ impl Worker {
     pub(super) fn reconcile(&mut self, jobs: &mut [Job]) {
         let mut next = HashMap::new();
         let mut names = Vec::new();
-        let mut targets = HashSet::new();
-        let mut ambiguous = HashSet::new();
-        for l in self.listeners.values().flatten() {
-            if !targets.insert(l.target()) {
-                ambiguous.insert(l.target());
-            }
-        }
+        let ambiguous = self.ambiguous_targets();
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
@@ -165,14 +199,8 @@ impl Worker {
                     if port.web != Some(true) {
                         continue;
                     }
-                    let Some(&key) = found
-                        .iter()
-                        .filter(|l| {
-                            l.port == port.port
-                                && matches!(self.probes.get(l), Some(Probe::Verified))
-                                && !ambiguous.contains(&l.target())
-                        })
-                        .min()
+                    let Some(key) =
+                        self.select_listener(found, port.port, tree, project, &ambiguous)
                     else {
                         continue;
                     };
@@ -212,6 +240,41 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_ipv4_verification_keeps_the_ipv6_origin() {
+        let (global, _) = mpsc::channel();
+        let (me, _) = mpsc::channel();
+        let mut w = Worker::new(Weak::new(), global, me);
+        let tree = WorktreeRef {
+            project: ProjectId("web".into()),
+            path: "/web/main".into(),
+        };
+        let v6 = ListenerKey {
+            pid: 1,
+            start: 1,
+            socket: 1,
+            addr: IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+            port: 8080,
+        };
+        let v4 = ListenerKey {
+            addr: IpAddr::from([127, 0, 0, 1]),
+            socket: 2,
+            ..v6
+        };
+        let select =
+            |w: &Worker, ambiguous| w.select_listener(&[v4, v6], 8080, &tree, "web", &ambiguous);
+        w.probes.insert(v6, Probe::Verified);
+        assert_eq!(select(&w, HashSet::new()), Some(v6));
+        w.routes.insert(
+            (v6, tree.clone(), "web".into()),
+            route(v6, &tree, "web", w.global.clone()),
+        );
+        w.probes.insert(v4, Probe::Verified);
+        assert_eq!(select(&w, HashSet::new()), Some(v6));
+        assert_eq!(select(&w, HashSet::from([v6.target()])), Some(v4));
+    }
+
     #[test]
     fn unavailable_router_stays_disabled() {
         let mut service = Service::default();

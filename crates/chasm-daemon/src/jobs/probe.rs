@@ -14,11 +14,13 @@ const HEAD_MAX: usize = 4096;
 /// What a probe found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
+    /// The connection could not be attributed to this listener.
+    Unowned,
     /// A web page or a redirect.
     Web,
     /// It answered, but not with a page.
     Other,
-    /// Nothing to go by: no answer in time, refused, or a server error
+    /// Nothing to go by: no answer in time or a server error
     /// that may pass, as a dev server's while it starts.
     Unsure,
 }
@@ -37,16 +39,18 @@ pub fn target(addr: IpAddr, port: u16) -> SocketAddr {
 /// Asks `to` for `/`, as `localhost`.
 #[cfg(test)]
 fn probe(to: SocketAddr) -> Answer {
-    checked(to, |_| {})
+    checked(to, |_| true)
 }
 
-pub fn checked(to: SocketAddr, inspect: impl FnOnce(&TcpStream)) -> Answer {
+pub fn checked(to: SocketAddr, owns: impl FnOnce(&TcpStream) -> bool) -> Answer {
     let started = Instant::now();
     let left = || DEADLINE.saturating_sub(started.elapsed());
     let Ok(mut stream) = TcpStream::connect_timeout(&to, DEADLINE) else {
-        return Answer::Unsure;
+        return Answer::Unowned;
     };
-    inspect(&stream);
+    if !owns(&stream) {
+        return Answer::Unowned;
+    }
     let request = format!(
         "GET / HTTP/1.1\r\nHost: localhost:{}\r\nAccept: text/html,*/*;q=0.1\r\n\
          User-Agent: chasm\r\nConnection: close\r\n\r\n",
