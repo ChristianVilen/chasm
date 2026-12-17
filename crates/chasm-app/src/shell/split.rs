@@ -1440,6 +1440,21 @@ impl Shell {
                             }))
                     })
             });
+        // The worktree's diff, as its sidebar line counts it.
+        let stats = agent
+            .and_then(|a| a.worktree.as_ref())
+            .and_then(|at| {
+                let (_, group) = self.model.worktree(at)?;
+                let shell = cx.entity().downgrade();
+                let at = at.clone();
+                sidebar::stats::header(group, move |scope, _, cx| {
+                    let event = SidebarEvent::OpenChanges(at.clone(), scope);
+                    shell
+                        .update(cx, |shell, cx| shell.sidebar_event(event, cx))
+                        .ok();
+                })
+            })
+            .map(|stats| div().flex_none().child(stats));
         let pr = agent
             .and_then(|a| self.model.pr(a))
             .map(|pr| sidebar::pr_badge(format!("header-pr-{id}"), pr, true));
@@ -1477,6 +1492,7 @@ impl Shell {
             .when_some(bypass, |m, b| m.child(sep()).child(b))
             .children(beats)
             .when_some(place, |m, p| m.child(with_sep(p, 10000.)))
+            .children(stats)
             .children(pr);
         let title = match self.renaming.as_ref().filter(|r| r.session() == Some(id)) {
             Some(renaming) => self.rename_editor(renaming, cx),
