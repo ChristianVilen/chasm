@@ -97,6 +97,7 @@ pub struct WorktreeDiffs {
     pub diff: Option<DiffStat>,
     pub uncommitted: Option<DiffStat>,
     pub commits: u64,
+    pub committed_ms: Option<i64>,
     pub base: Option<String>,
 }
 

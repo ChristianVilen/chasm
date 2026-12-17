@@ -325,6 +325,7 @@ mod tests {
                 diff: None,
                 uncommitted: None,
                 commits: 0,
+                committed_ms: None,
                 pr: None,
             })
         }

@@ -610,12 +610,13 @@ impl Followed {
                 cached.target = None;
                 cached.retry_target = true;
             }
-            let stat = match stat {
+            let (stat, committed_ms) = match stat {
                 DiffRead::Ready(stat, basis) => {
+                    let committed_ms = basis.committed_ms();
                     cached.basis = Some(basis);
-                    Some(stat)
+                    (Some(stat), committed_ms)
                 }
-                _ => None,
+                _ => (None, None),
             };
             let stat3 = |s: chasm_catalog::DiffStat| DiffStat {
                 files: s.files,
@@ -627,6 +628,7 @@ impl Followed {
                 diff: stat.map(|s| stat3(s.branch)),
                 uncommitted: stat.map(|s| stat3(s.uncommitted)),
                 commits: stat.map_or(0, |s| s.commits),
+                committed_ms,
                 base: cached.target.clone(),
             });
         }
@@ -917,6 +919,7 @@ fn registered(
             diff: None,
             uncommitted: None,
             commits: 0,
+            committed_ms: None,
             pr: None,
         })
         .collect();
@@ -992,6 +995,7 @@ fn folder_worktree(row: &ProjectRow) -> WorktreeRow {
         diff: None,
         uncommitted: None,
         commits: 0,
+        committed_ms: None,
         pr: None,
     }
 }

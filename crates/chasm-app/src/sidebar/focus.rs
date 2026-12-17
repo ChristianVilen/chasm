@@ -16,7 +16,9 @@
 //!
 //! A project's cards follow the order the user arranged by dragging
 //! ([`Folds::worktrees`]), the main worktree first and the worktrees it
-//! doesn't name after those it does.
+//! doesn't name after those it does. Its quiet worktrees, which don't
+//! drag, go the most recently active first in either sorting
+//! ([`WorktreeGroup::recent_ms`]).
 //!
 //! Sorted by activity, each level puts the most recently active first: a
 //! card's lines, a tab's lines kept together; a project's cards with
@@ -29,7 +31,7 @@
 //! A snoozed agent leaves its card for the channel's Snoozed group, and an
 //! archived one leaves the list, kept apart to be restored. A
 //! project's quiet worktrees, with no tab and no line, come after the
-//! others, past the first [`QUIET_SHOWN`] behind a disclosure. A folded
+//! others, past the [`QUIET_SHOWN`] most recent behind a disclosure. A folded
 //! project keeps its cards, for its summary, but shows none.
 //!
 //! An agent's direct workers go under its line, a compact row each, when
@@ -808,7 +810,7 @@ impl<'a> FocusModel<'a> {
                     .and_then(|a| a.get(&group.id))
                     .map(Vec::as_slice);
                 super::folds::arrange(&mut worktrees, |w| (&w.path, w.main), order);
-                let (mut cards, quiet): (Vec<Card>, Vec<Card>) = worktrees
+                let (mut cards, mut quiet): (Vec<Card>, Vec<Card>) = worktrees
                     .into_iter()
                     .map(|w| {
                         let worktree = WorktreeRef {
@@ -837,6 +839,9 @@ impl<'a> FocusModel<'a> {
                         }
                     })
                     .partition(|c| !c.quiet());
+                // The most recent first, in either sorting: the user's
+                // order, kept for when they have lines again, breaks ties.
+                quiet.sort_by_key(|c| Reverse(c.group.recent_ms()));
                 // Before grouping too, which keeps the workers in their
                 // cards' order.
                 if by_activity {
@@ -1164,9 +1169,10 @@ fn tails(labels: &[&str]) -> Vec<usize> {
     cuts
 }
 
-/// The quiet worktrees shown: every one when `open` or few, else the
-/// first [`QUIET_SHOWN`], the last of them giving way to the `selected`
-/// one when it is further down.
+/// The quiet worktrees shown, from `quiet` in order, the most recent
+/// first: every one when `open` or few, else the first [`QUIET_SHOWN`],
+/// the last of them giving way to the `selected` one when it is further
+/// down.
 fn shown_quiet<'a>(
     mut quiet: Vec<Card<'a>>,
     open: bool,
@@ -1255,6 +1261,7 @@ mod tests {
             diff: None,
             uncommitted: None,
             commits: 0,
+            committed_ms: None,
             pr: None,
         })
     }
@@ -1865,6 +1872,75 @@ mod tests {
         assert_eq!(paths(&all.projects[0])[..3], ["/a", "/e", "/c"]);
     }
 
+    #[test]
+    fn quiet_worktrees_go_the_most_recent_first() {
+        let committed = |path: &str, branch: &str, ms: Option<i64>| {
+            let Row::Worktree(w) = worktree(path, Some(branch), false) else {
+                unreachable!()
+            };
+            Row::Worktree(WorktreeRow {
+                committed_ms: ms,
+                ..w
+            })
+        };
+        let mut rows = vec![project().remove(0), worktree("/a", Some("main"), true)];
+        rows.extend([
+            committed("/b", "feat", None),
+            committed("/c", "c", Some(10_000)),
+            committed("/d", "d", Some(50_000)),
+            committed("/e", "e", None),
+            // Committed long ago, worked in by a session since.
+            committed("/f", "f", Some(20_000)),
+            committed("/g", "g", Some(40_000)),
+            Row::Session(SessionSummary {
+                disposition: Some(Disposition::Archived { since_ms: 90_000 }),
+                last_activity_ms: 90_000,
+                ..summary(1, "/f", SessionStatus::Idle {})
+            }),
+        ]);
+        let m = model(&rows);
+        let v = view(vec![("/a", vec![window(1, &[term(1)])])]);
+        let build = |folds: &Folds, selected: Option<&str>, sorting: Sorting| {
+            let selected = selected.map(wt);
+            let p = FocusModel::build(
+                &m,
+                Some(&v),
+                Presentation {
+                    folds: Some(folds),
+                    selected: selected.as_ref(),
+                    sorting,
+                    ..Presentation::default()
+                },
+            )
+            .projects
+            .remove(0);
+            (paths(&p), p.quiet_hidden)
+        };
+        // The three most recent show; those with no known activity go
+        // last, in their order.
+        let folds = Folds::default();
+        let (cards, hidden) = build(&folds, None, Sorting::Manual);
+        assert_eq!(cards, ["/a", "/f", "/d", "/g"]);
+        assert_eq!(hidden, 3);
+        // An arranged order doesn't move quiet ones, nor does sorting by
+        // activity.
+        let mut arranged = Folds::default();
+        let order = ["/b", "/e", "/c"].map(String::from).to_vec();
+        arranged.worktrees.insert(ProjectId("p".into()), order);
+        assert_eq!(build(&arranged, None, Sorting::Manual).0, cards);
+        assert_eq!(build(&folds, None, Sorting::Activity(None)).0, cards);
+        // The selected one takes the last place shown, though the least
+        // recent.
+        let (cards, hidden) = build(&folds, Some("/b"), Sorting::Manual);
+        assert_eq!(cards, ["/a", "/f", "/d", "/b"]);
+        assert_eq!(hidden, 3);
+        // Opened, all of them, the most recent first.
+        let mut open = Folds::default();
+        open.toggle_quiet(&ProjectId("p".into()));
+        let (cards, _) = build(&open, None, Sorting::Manual);
+        assert_eq!(cards, ["/a", "/f", "/d", "/g", "/c", "/e", "/b"]);
+    }
+
     /// A second project, "zeta" at /z, with its main worktree.
     fn zeta() -> Vec<Row> {
         vec![
@@ -1890,6 +1966,7 @@ mod tests {
                 diff: None,
                 uncommitted: None,
                 commits: 0,
+                committed_ms: None,
                 pr: None,
             }),
         ]
@@ -2153,6 +2230,7 @@ mod tests {
                 diff: None,
                 uncommitted: None,
                 commits: 0,
+                committed_ms: None,
                 pr: None,
             }),
             session(1, "/a", SessionStatus::Idle {}),

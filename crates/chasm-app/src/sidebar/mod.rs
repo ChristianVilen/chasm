@@ -361,8 +361,6 @@ pub struct ProjectDrag {
 pub struct WorktreeDrag {
     pub worktree: WorktreeRef,
     pub name: SharedString,
-    /// It is quiet, so it lands only among its project's quiet cards.
-    pub quiet: bool,
 }
 
 /// A tab's line while it is dragged to another place in its worktree's
@@ -463,8 +461,8 @@ fn drop_target(
 }
 
 /// Makes `row` answer a dragged worktree, which can land beside `card`
-/// when it is another card of its project, as quiet as it, and nowhere
-/// else; and a tab's line, which nothing but its own card takes.
+/// when it is another card of its project, not quiet, and nowhere else;
+/// and a tab's line, which nothing but its own card takes.
 fn reorder_target(row: Div, card: Option<&Card>, cx: &Ctx) -> Div {
     let card = card.map(|c| (c.worktree.clone(), c.quiet(), c.group.main));
     let (on_worktree, on_tab) = (cx.on_event.clone(), cx.on_event.clone());
@@ -531,9 +529,7 @@ fn worktree_lands(
     after: bool,
 ) -> Option<folds::WorktreeDropAt> {
     let (worktree, quiet, main) = card.as_ref()?;
-    let fits = worktree.project == drag.worktree.project
-        && *worktree != drag.worktree
-        && *quiet == drag.quiet;
+    let fits = worktree.project == drag.worktree.project && *worktree != drag.worktree && !*quiet;
     fits.then(|| folds::WorktreeDropAt {
         worktree: worktree.clone(),
         // Nothing goes before the main worktree.
@@ -1730,13 +1726,15 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 }))
             })
     }));
-    // The main worktree stays first, so only the others drag; sorted by
-    // activity, none do.
-    let drag = (!group.main && !group.folder && !cx.props.by_activity).then(|| WorktreeDrag {
-        worktree: worktree.clone(),
-        name: SharedString::from(group.label.clone()),
-        quiet: card.quiet(),
-    });
+    // The main worktree stays first, so only the others drag; quiet ones
+    // go by recency, so they don't; sorted by activity, none do.
+    let drag =
+        (!group.main && !group.folder && !card.quiet() && !cx.props.by_activity).then(|| {
+            WorktreeDrag {
+                worktree: worktree.clone(),
+                name: SharedString::from(group.label.clone()),
+            }
+        });
     let header = match drag {
         Some(drag) => header.on_drag(drag, |drag, _, _, cx| {
             cx.new(|_| DragChip(drag.name.clone()))

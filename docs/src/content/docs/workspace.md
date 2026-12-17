@@ -43,6 +43,7 @@ Once a project has an agent or shell, it stays in the sidebar until you close it
 - Run `toggle-focus` (`⌥⌘F` on macOS, or prefix `⌃O`) to filter the sidebar to the current project only.
 - Reorder projects by dragging a project heading or running `move-project-up` / `move-project-down` (`⌥⇧⌘K` / `⌥⇧⌘J` on macOS, or repeating prefix `m u` / `m d`).
 - Reorder a project's worktrees by dragging a worktree's row among the others. The main worktree stays first, worktrees with sessions or tabs stay above quiet ones, and a new worktree goes after the ones you arranged. Chasm remembers the order across restarts.
+- Quiet worktrees, those with no sessions, tabs or other processes, follow the others with the most recently active first: by the latest of their last commit, the last activity of a session there (archived ones included) and the last shell opened there. A project shows its three most recent quiet worktrees and folds the rest under **N more quiet worktrees**; the worktree you're in always shows. Quiet worktrees don't drag, but a place you gave a worktree earlier applies again once it has a session or tab.
 - Reorder a worktree's tabs by dragging an agent or terminal row within its worktree. The tab strip and the row numbers follow.
 
 ### Sorting by activity
@@ -50,7 +51,7 @@ Once a project has an agent or shell, it stays in the sidebar until you close it
 The sort button at the sidebar's foot, beside Settings, switches between **Manual order**, the order you arranged as described above, and **By activity**. Sorted by activity, the most recently active comes first at every level:
 
 - Projects with live work, by their most recently active row. Projects you keep listed without live work follow them in your order.
-- A project's worktrees, the main checkout among them, by their most recently active row. Worktrees with no sessions or tabs stay below.
+- A project's worktrees, the main checkout among them, by their most recently active row. Quiet worktrees stay below, in the same recency order as in manual order.
 - A worktree's rows. Agents in one tab stay together.
 
 An agent counts as active when its turn starts, when it starts waiting on you and when its turn ends. Output streaming in during a turn moves nothing, so rows of working agents don't trade places. A terminal tab counts from when you opened it. While the pointer is over the sidebar's rows, they keep their order and new rows join at the end of their group; moving the pointer away sorts them again. Row numbers (`line-1`–`line-9`) follow the rows as they're shown. The tab strip keeps its own order.

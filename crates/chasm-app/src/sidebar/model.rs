@@ -123,9 +123,27 @@ pub struct WorktreeGroup {
     /// Commits from the base to HEAD.
     pub commits: u64,
     pub pr: Option<PullRequest>,
+    /// When its HEAD commit was made; see [`WorktreeRow::committed_ms`].
+    pub committed_ms: Option<i64>,
+    /// The latest activity of any session chasmd places in it, archived
+    /// ones and side chats included.
+    pub sessions_ms: Option<i64>,
     pub agents: Vec<AgentRow>,
     /// The shells created in it, wherever they `cd` to.
     pub shells: Vec<ShellRow>,
+}
+
+impl WorktreeGroup {
+    /// When work last happened in it, as far as Chasm can tell: the
+    /// latest of its HEAD commit, its sessions' activity and its shells'
+    /// creation. `None` when it knows of none.
+    pub fn recent_ms(&self) -> Option<i64> {
+        let shells = self.shells.iter().map(|s| s.created_ms).max();
+        [self.committed_ms, self.sessions_ms, shells]
+            .into_iter()
+            .flatten()
+            .max()
+    }
 }
 
 /// A shell's row: one the user created, listed in the sidebar, or a
@@ -493,6 +511,8 @@ impl SidebarModel {
                     uncommitted: w.uncommitted,
                     commits: w.commits,
                     pr: w.pr.clone(),
+                    committed_ms: w.committed_ms,
+                    sessions_ms: None,
                     agents: Vec::new(),
                     shells: Vec::new(),
                 });
@@ -538,9 +558,13 @@ impl SidebarModel {
             };
             row.project = Some(project.id.clone());
             // The worktree chasmd found the cwd in, if this project lists it.
-            let worktree = (s.worktree.as_ref())
+            let mut worktree = (s.worktree.as_ref())
                 .filter(|w| w.project == project.id)
                 .and_then(|w| project.worktrees.iter_mut().find(|t| t.path == w.path));
+            if let Some(w) = worktree.as_mut() {
+                let at = s.last_activity_ms.max(s.created_ms);
+                w.sessions_ms = w.sessions_ms.max(Some(at));
+            }
             row.worktree = worktree.as_ref().map(|w| WorktreeRef {
                 project: project.id.clone(),
                 path: w.path.clone(),
@@ -1031,6 +1055,7 @@ pub(crate) mod tests {
             diff: None,
             uncommitted: None,
             commits: 0,
+            committed_ms: None,
             pr: None,
         })
     }

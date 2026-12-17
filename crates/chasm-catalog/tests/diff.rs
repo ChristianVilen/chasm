@@ -296,3 +296,28 @@ fn both_count_apart_and_the_branch_stat_holds_the_uncommitted_work() {
     assert_eq!(got.branch, ds(3, 6, 1));
     assert_eq!(got.commits, 1);
 }
+
+#[test]
+fn the_basis_carries_when_head_was_committed() {
+    use chasm_catalog::{DiffRead, DiffRequest};
+    let sandbox = Sandbox::new();
+    let (repo, feature) = diverged(&sandbox);
+    sandbox.git(&feature, &["commit", "-q", "--allow-empty", "-m", "b"]);
+    let catalog = Catalog::load(&sandbox.tools, &repo).unwrap();
+    let requests: Vec<_> = (0..catalog.worktrees.len())
+        .map(|index| DiffRequest {
+            index,
+            target: None,
+            previous: None,
+        })
+        .collect();
+    let reads = catalog.diff_stats_for(&sandbox.tools, TIMEOUT, &requests);
+    for (read, dir) in reads.iter().zip([&repo, &feature]) {
+        let DiffRead::Ready(_, basis) = read else {
+            panic!("no stat for {}: {read:?}", dir.display());
+        };
+        let secs = sandbox.git(dir, &["show", "-s", "--format=%ct", "HEAD"]);
+        let ms = secs.trim().parse::<i64>().unwrap() * 1000;
+        assert_eq!(basis.committed_ms(), Some(ms), "{}", dir.display());
+    }
+}

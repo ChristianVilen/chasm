@@ -561,6 +561,11 @@ pub struct WorktreeRow {
     /// Commits from the base to HEAD; 0 for the main checkout.
     #[serde(default, skip_serializing_if = "no_commits")]
     pub commits: u64,
+    /// When its HEAD commit was made, its committer date, in Unix
+    /// milliseconds: read with `diff`, absent until then or when git
+    /// couldn't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_ms: Option<i64>,
     /// The branch's pull request on GitHub; absent when it has none, or
     /// chasmd can't tell (no GitHub remote, no `gh`, not signed in).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -2681,6 +2681,7 @@ mod tests {
                 diff: None,
                 uncommitted: None,
                 commits: 0,
+                committed_ms: None,
                 // feat-login has a pull request open.
                 pr: (branch == "feat-login").then(|| PullRequest {
                     number: 482,

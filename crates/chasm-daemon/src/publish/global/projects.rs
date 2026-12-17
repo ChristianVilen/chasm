@@ -96,6 +96,7 @@ impl Actor {
                 worktree.diff = old.diff;
                 worktree.uncommitted = old.uncommitted;
                 worktree.commits = old.commits;
+                worktree.committed_ms = old.committed_ms;
             }
             if old != Some(&worktree) {
                 self.index.worktrees.insert(key, worktree.clone());
@@ -194,11 +195,13 @@ impl Actor {
                 && (worktree.diff != new.diff
                     || worktree.uncommitted != new.uncommitted
                     || worktree.commits != new.commits
+                    || worktree.committed_ms != new.committed_ms
                     || worktree.base != new.base)
             {
                 worktree.diff = new.diff;
                 worktree.uncommitted = new.uncommitted;
                 worktree.commits = new.commits;
+                worktree.committed_ms = new.committed_ms;
                 worktree.base = new.base;
                 ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
             }

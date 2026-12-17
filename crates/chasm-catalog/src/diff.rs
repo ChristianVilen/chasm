@@ -65,6 +65,17 @@ pub struct DiffBasis {
     target: Option<String>,
     base: String,
     commits: u64,
+    /// When HEAD was committed, in Unix milliseconds; `None` when git
+    /// couldn't tell.
+    committed_ms: Option<i64>,
+}
+
+impl DiffBasis {
+    /// When the checkout's HEAD commit was made (its committer date), in
+    /// Unix milliseconds.
+    pub fn committed_ms(&self) -> Option<i64> {
+        self.committed_ms
+    }
 }
 
 /// One checkout's catalog index, resolved local target and reusable stat inputs.
@@ -293,6 +304,10 @@ fn diff_stat(
         parse_numstat(&out)
     };
     let branch = numstat(&base)?;
+    let committed_ms = match previous {
+        Some(basis) => basis.committed_ms,
+        None => committed_ms(tools, &worktree.path, head, deadline),
+    };
     let (uncommitted, commits) = if base == head {
         (branch, 0)
     } else if let Some(basis) = previous {
@@ -325,8 +340,23 @@ fn diff_stat(
             target: request.target.clone(),
             base,
             commits,
+            committed_ms,
         },
     ))
+}
+
+/// When `commit` was made, its committer date, in Unix milliseconds.
+fn committed_ms(tools: &Tools, dir: &Path, commit: &str, deadline: Instant) -> Option<i64> {
+    let out = git(
+        tools,
+        dir,
+        &["show", "-s", "--format=%ct", commit, "--"],
+        &[],
+        deadline,
+    )
+    .ok()?;
+    let secs: i64 = String::from_utf8_lossy(trim_newline(&out)).parse().ok()?;
+    secs.checked_mul(1000)
 }
 
 impl Catalog {
