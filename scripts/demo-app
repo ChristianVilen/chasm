@@ -23,9 +23,9 @@ Usage:
   scripts/demo-app click --state DIR X Y [right|double|triple] [cmd]
   scripts/demo-app scroll --state DIR X Y [--] DX DY
   scripts/demo-app wait-id|click-id --state DIR ID
-  scripts/demo-app opened|revealed --state DIR
+  scripts/demo-app opened|port-menus|revealed --state DIR
   scripts/demo-app update --state DIR ARG...
-  scripts/demo-app browser --state DIR URL SESSION [right|down|left|up]
+  scripts/demo-app browser --state DIR URL|picker SESSION [right|down|left|up]
   scripts/demo-app page --state DIR SESSION -- COMMAND [ARG...]
   scripts/demo-app drag --state DIR X Y X2 Y2 [hold]
   scripts/demo-app release --state DIR X Y
@@ -288,6 +288,7 @@ permission:
   scroll       Scroll by DX, DY points at X, Y, as a trackpad does; a
                negative DY shows what is further down. Put -- before
                negative deltas.
+  port-menus   Print process menu destinations as JSON [pid,start_us,action,text] rows.
   opened       Print the URLs the app was asked to open in the user's own
                application, space separated. A controlled app opens none.
   revealed     Print the paths the app was asked to reveal in the file
@@ -300,6 +301,7 @@ permission:
                the app, so on the worker for a routed demo.
   browser      Ask, as an agent's `chasm browser open` does, to show the
                local page URL beside chat SESSION, split on the given side.
+               Use picker instead of URL for the server list in a fresh split.
   page         Run `chasm browser COMMAND ARG...` as the agent of chat
                SESSION does, on the page beside it: snapshot, click, eval
                and the rest. A screenshot is left in the fixture's tmp.
@@ -366,7 +368,7 @@ orig_args=("$@")
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | revealed | update | browser | page | drag | release | paste | drop | shot | frames | back | \
+  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | update | browser | page | drag | release | paste | drop | shot | frames | back | \
     shoot | scene | undo-scene | scan | scan-shots | pause | play | __inner)
     command=$1
     shift
@@ -1134,9 +1136,9 @@ if ! $linux && [[ -z ${RROUTE_SIDE-} ]]; then
 fi
 
 case "$command" in
-  front | keys | move | click | scroll | wait-id | click-id | opened | revealed | update | drag | release | paste | drop | shot | frames | back)
+  front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | update | drag | release | paste | drop | shot | frames | back)
     case "$command:${#args[@]}" in
-      front:0 | back:0 | opened:0 | revealed:0 | update:[1-9]* | keys:[1-9]* | shot:1 | move:[23] | click:[234] | scroll:4 | drag:4 | drag:5 | release:2) ;;
+      front:0 | back:0 | opened:0 | port-menus:0 | revealed:0 | update:[1-9]* | keys:[1-9]* | shot:1 | move:[23] | click:[234] | scroll:4 | drag:4 | drag:5 | release:2) ;;
       wait-id:1 | click-id:1 | paste:1 | drop:[3-9]* | drop:[1-9][0-9]* | frames:[3-9]* | frames:[1-9][0-9]*) ;;
       *) state="" ;;
     esac
@@ -1193,7 +1195,7 @@ case "$command" in
         }
         control "$command ${args[*]}" >/dev/null
         ;;
-      opened) control opened ;;
+      opened | port-menus) control "$command" ;;
       revealed) control revealed ;;
       update) control "update ${args[*]}" ;;
       drag | release)
@@ -1278,7 +1280,9 @@ case "$command" in
     isolation "$state"
     split=()
     [[ -z ${args[2]:-} ]] || split=(--split "${args[2]}")
-    icli browser open "${args[0]}" --agent "${args[1]}" ${split[@]+"${split[@]}"}
+    url=("${args[0]}")
+    [[ ${args[0]} != picker ]] || url=()
+    icli browser open ${url[@]+"${url[@]}"} --agent "${args[1]}" ${split[@]+"${split[@]}"}
     exit
     ;;
   page)

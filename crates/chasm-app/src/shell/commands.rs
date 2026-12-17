@@ -522,7 +522,9 @@ impl Shell {
                     }
                     PaletteEvent::Port(port, ..) => {
                         let text = port.target.raw_host();
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                        if !crate::dev_control::enabled() {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                        }
                         this.toast(format!("Copied {text}"), None, cx);
                     }
                     PaletteEvent::Stop(job, ..) => {

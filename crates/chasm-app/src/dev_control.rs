@@ -376,6 +376,27 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         (Some("badge"), []) => {
             Ok(cx.update(|cx| chasm_ui::notify::badge_label(cx).unwrap_or_default()))
         }
+        (Some("port-menus"), []) => cx.update(|cx| {
+            use crate::sidebar::menu::{Pick, process_menu};
+            let mut rows = Vec::new();
+            if let Some(snapshot) = crate::resources::Latest::get(cx) {
+                for job in snapshot.jobs.iter().filter(|j| !j.ports.is_empty()) {
+                    // Inspect the menu's destinations without dispatching its actions.
+                    for item in process_menu(job, job.worktree.clone(), true, 0) {
+                        if !item.enabled {
+                            continue;
+                        }
+                        let (action, text) = match item.action {
+                            Some(Pick::Copy(text)) => ("copy", text),
+                            Some(Pick::OpenUrl(text)) => ("open", text),
+                            _ => continue,
+                        };
+                        rows.push((job.pid, job.start_us, action, text));
+                    }
+                }
+            }
+            Ok(serde_json::to_string(&rows)?)
+        }),
         (Some("opened"), []) => Ok(OPENED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

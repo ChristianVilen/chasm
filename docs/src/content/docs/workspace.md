@@ -341,8 +341,24 @@ The popover shows host CPU/memory totals and groups running processes by worktre
 
 ### Opening ports and stopping processes
 
-- **`open-port`** (command palette: **Open port…**): Lists localhost ports that processes in your worktrees are listening on. Picking a web port opens `http://localhost:<port>` in your browser; picking a non-web port copies `localhost:<port>` to the clipboard. Listening ports also appear on worktree rows and menus.
+- **`open-port`** (command palette: **Open port…**): Search listening ports by backend port or hostname. Pick a web server to open it in your system browser. Picking a known non-web port copies `localhost:<port>`. Listening ports also appear on worktree rows and menus.
 - **`stop-process`** (command palette: **Stop process…**): Lists running jobs so you can stop a process and everything it started.
+
+### Named worktree URLs
+
+Start your dev server as usual, then choose **Open port…** or right-click its sidebar port badge and choose **Copy URL**. For a verified web server you might get `http://p5173.passkey-login.lumen-0123456789abcdef0123.chasm.localhost:23456`.
+
+- `5173` is the port your server chose. Chasm doesn't allocate backend ports. Two servers still need separate listening sockets.
+- `passkey-login` and `lumen` come from the worktree directory and project. Chasm shortens and lowercases the labels, with a hash of the channel, project ID, checkout path and address family to distinguish similar names.
+- `23456` is the daemon's shared HTTP proxy port on IPv4 and IPv6 loopback. Chasm tries the same ports on restart, but a conflict can change the port.
+
+Different worktrees and services get separate browser origins. Use host-only cookies. A cookie scoped to a parent domain can cross hosts. The URL can return when another server starts at the same checkout and port, including after a branch change. Browser storage can survive that change.
+
+Chasm checks the accepting process before sending each new request upstream. When a route disappears, new requests and pending checks fail. An established stream or WebSocket can continue until it closes or the daemon stops. Discovery takes time, and requests can fail under load if the ownership check times out. On Linux this check needs access to process information in `/proc`.
+
+**If a page won't load**, try **Open localhost:…** or **Copy localhost URL** in the sidebar process menu. Your browser must resolve the named host to loopback. The proxy uses plain HTTP/1.1, one request per connection, and supports WebSocket upgrades. It preserves the named Host and Origin. Check your server's allowed hosts, redirects and live reload settings. The embedded browser uses localhost because it can't guarantee loopback resolution through redirects.
+
+Chasm uses the original address when it can't bind both loopbacks or verify a unique listener in an indexed worktree. Examples include shared sockets, forked acceptors and servers running from a directory outside the checkout. Raw URLs go directly to the port and bypass ownership checks. Treat both kinds of URL as local development addresses. Anyone who can reach the proxy and supply the hostname can try a request. Keep your server's authentication and origin checks enabled.
 
 ### Outside processes in the sidebar
 

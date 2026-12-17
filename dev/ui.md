@@ -201,6 +201,18 @@ Only controls marked with `dev_control::target` participate. See `scripts/demo-a
 
 For behaviour checks, `scripts/demo-app up --control --state DIR` routes to the Linux worker by default and returns once the app is ready; pass `--local` when you need the Mac (see [routed demos](routed-checks.md#routed-demos)). The safety rules for demos are in `AGENTS.md`.
 
+### Named worktree URLs
+
+Run `scripts/test-demo-urls` on a machine with embedded browser support.
+It starts a local hidden showcase, serves three pages from two worktrees,
+and reads the process menus with `scripts/demo-app port-menus`. Copy targets
+are checked before clipboard dispatch. The palette's open goes to the
+controlled app's URL recorder. The browser picker loads a real localhost page.
+HTTP and WebSocket clients connect directly to loopback with the advertised
+Host, so this doesn't check the system browser's DNS or proxy settings.
+The test reassigns a port while a WebSocket is open, moves a live server
+outside its checkout and tears down the fixture on exit.
+
 ## Offscreen regression tests on Cachy
 
 Run `just ui` from the Mac for the full suite, or select a scenario with
