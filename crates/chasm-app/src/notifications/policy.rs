@@ -175,21 +175,40 @@ impl SoundGate {
 }
 
 /// The Dock's count: sessions that need the user, neither snoozed nor
-/// archived, and whose agent isn't visible, as for a banner. One the user
-/// stops looking at counts again while it still needs them.
-pub fn badge_count<'a>(
-    rows: impl IntoIterator<Item = &'a Row>,
-    visible: impl Fn(SessionId) -> bool,
-) -> usize {
-    rows.into_iter()
-        .filter(|row| {
-            matches!(row, Row::Session(s)
-                if s.disposition.is_none()
-                    && s.effective_attention.as_ref()
-                        .is_some_and(|a| a.rank == AttentionRank::NeedsYou)
-                    && !visible(s.id))
-        })
-        .count()
+/// archived, whose cause the user hasn't seen. A cause is seen once its
+/// agent shows in the window while it is the effective one, and stays
+/// seen when the user looks away; a new cause counts again.
+#[derive(Debug, Default)]
+pub struct Badge {
+    /// Causes seen in this process.
+    seen: HashSet<String>,
+}
+
+impl Badge {
+    /// Counts `rows`, first taking the causes of the `visible` agents as
+    /// seen.
+    pub fn count<'a>(
+        &mut self,
+        rows: impl IntoIterator<Item = &'a Row>,
+        visible: impl Fn(SessionId) -> bool,
+    ) -> usize {
+        let needing = rows.into_iter().filter_map(|row| match row {
+            Row::Session(s) if s.disposition.is_none() => s
+                .effective_attention
+                .as_ref()
+                .filter(|a| a.rank == AttentionRank::NeedsYou)
+                .map(|a| (s.id, &a.cause_id)),
+            _ => None,
+        });
+        needing
+            .filter(|(session, cause)| {
+                if visible(*session) {
+                    self.seen.insert((*cause).clone());
+                }
+                !self.seen.contains(*cause)
+            })
+            .count()
+    }
 }
 
 #[cfg(test)]
@@ -586,18 +605,42 @@ mod tests {
                 Some(("e", AttentionReason::RateLimited { resets_at_ms: None })),
             ),
         ]);
-        assert_eq!(badge_count(rows.values(), HIDDEN), 2);
-        assert_eq!(badge_count(std::iter::empty(), HIDDEN), 0);
+        let mut badge = Badge::default();
+        assert_eq!(badge.count(rows.values(), HIDDEN), 2);
+        assert_eq!(badge.count(std::iter::empty(), HIDDEN), 0);
     }
 
     #[test]
-    fn the_badge_leaves_out_a_visible_agent_until_it_is_hidden_again() {
+    fn the_badge_leaves_out_a_cause_once_its_agent_was_visible() {
         let rows = rows([
             row(id(1), Some(("a", approval()))),
             row(id(2), Some(("b", AttentionReason::Question {}))),
         ]);
-        assert_eq!(badge_count(rows.values(), |s| s == id(2)), 1);
-        assert_eq!(badge_count(rows.values(), |_| true), 0);
-        assert_eq!(badge_count(rows.values(), HIDDEN), 2);
+        let mut badge = Badge::default();
+        assert_eq!(badge.count(rows.values(), HIDDEN), 2);
+        assert_eq!(badge.count(rows.values(), |s| s == id(2)), 1);
+        assert_eq!(badge.count(rows.values(), HIDDEN), 1, "seen counted again");
+        assert_eq!(badge.count(rows.values(), |_| true), 0);
+        assert_eq!(badge.count(rows.values(), HIDDEN), 0);
+    }
+
+    #[test]
+    fn a_new_cause_of_a_seen_session_counts_again() {
+        let mut badge = Badge::default();
+        let first = rows([row(id(1), Some(("a", AttentionReason::Question {})))]);
+        assert_eq!(badge.count(first.values(), |_| true), 0);
+        let next = rows([row(id(1), Some(("b", approval())))]);
+        assert_eq!(badge.count(next.values(), HIDDEN), 1);
+        // Back to the seen cause, as when the newer one is answered.
+        assert_eq!(badge.count(first.values(), HIDDEN), 0);
+    }
+
+    #[test]
+    fn a_visible_session_without_a_need_sees_nothing_ahead() {
+        let mut badge = Badge::default();
+        let finished = rows([row(id(1), Some(("a", AttentionReason::TurnCompleted {})))]);
+        assert_eq!(badge.count(finished.values(), |_| true), 0);
+        let asking = rows([row(id(1), Some(("b", AttentionReason::Question {})))]);
+        assert_eq!(badge.count(asking.values(), HIDDEN), 1);
     }
 }

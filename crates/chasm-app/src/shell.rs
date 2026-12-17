@@ -4488,10 +4488,11 @@ pub(crate) mod tests {
         assert!(!cx.update(|_, cx| notify::opted_in(cx)));
     }
 
-    /// An agent asking something while the user looks at it leaves the
-    /// Dock alone; it counts once the window loses focus or shows another.
+    /// An agent asking something the user has looked at leaves the Dock
+    /// alone, even after the user looks away, until it asks something new.
+    /// Showing it in a window without focus isn't looking.
     #[gpui::test]
-    fn the_dock_leaves_out_the_agent_the_user_is_looking_at(cx: &mut gpui::TestAppContext) {
+    fn the_dock_leaves_out_what_the_user_has_looked_at(cx: &mut gpui::TestAppContext) {
         use super::Selection;
         use crate::notifications::Notifier;
         use crate::shell::sidebar_view::tests::{index_events, mount};
@@ -4509,7 +4510,7 @@ pub(crate) mod tests {
         });
         // Outside the window's update, as the app attaches it.
         cx.cx.update(|cx| Notifier::attach(root, cx));
-        let asking = |n| {
+        let asking = |n, cause: &str| {
             let Row::Session(mut s) = session(n, "/w", None, SessionStatus::Blocked {}) else {
                 unreachable!()
             };
@@ -4517,7 +4518,7 @@ pub(crate) mod tests {
             s.effective_attention = Some(EffectiveAttention {
                 rank: reason.rank(),
                 reason,
-                cause_id: format!("q{n}"),
+                cause_id: cause.into(),
                 cause_ms: 1,
             });
             Row::Session(s)
@@ -4525,7 +4526,7 @@ pub(crate) mod tests {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         hub.update(cx, |hub, cx| {
             let handle = hub.handle(&Topic::Index {}).unwrap();
-            hub.apply_events(index_events(handle, true, 0, vec![asking(1)]), cx);
+            hub.apply_events(index_events(handle, true, 0, vec![asking(1, "q1")]), cx);
         });
         let badge = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
@@ -4533,28 +4534,31 @@ pub(crate) mod tests {
         };
         assert_eq!(badge(cx), Some(1));
 
-        cx.update(|window, _| window.activate_window());
         shell.update(cx, |shell, cx| {
             shell.window_visible = true;
             shell.loose = Some(Selection::Agent(id(1)));
             cx.notify();
         });
+        assert_eq!(badge(cx), Some(1), "the window without focus saw it");
+
+        cx.update(|window, _| window.activate_window());
+        shell.update(cx, |_, cx| cx.notify());
         assert_eq!(badge(cx), Some(0), "the agent in view counted");
 
         cx.deactivate_window();
-        assert_eq!(
-            badge(cx),
-            Some(1),
-            "the window without focus didn't count it"
-        );
-
+        assert_eq!(badge(cx), Some(0), "the seen question counted again");
         cx.update(|window, _| window.activate_window());
-        assert_eq!(badge(cx), Some(0));
         shell.update(cx, |shell, cx| {
             shell.loose = Some(Selection::Agent(id(2)));
             cx.notify();
         });
-        assert_eq!(badge(cx), Some(1), "the agent left didn't count again");
+        assert_eq!(badge(cx), Some(0), "the agent left counted again");
+
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 1, vec![asking(1, "q2")]), cx);
+        });
+        assert_eq!(badge(cx), Some(1), "the new question didn't count");
     }
 
     #[gpui::test]

@@ -62,6 +62,8 @@ pub struct Notifier {
     timer: Option<Task<()>>,
     /// The count last put on the Dock.
     badge: Option<usize>,
+    /// What the Dock leaves out as seen.
+    seen: policy::Badge,
     /// The `Index` snapshot bursts were gathered against.
     index_snapshot: u64,
     shell: Option<WindowHandle<Root>>,
@@ -113,6 +115,7 @@ impl Notifier {
                 sound_gate: SoundGate::default(),
                 timer: None,
                 badge: None,
+                seen: policy::Badge::default(),
                 index_snapshot: 0,
                 shell: None,
                 click: None,
@@ -246,11 +249,11 @@ impl Notifier {
         self.route_click(cx);
     }
 
-    /// Puts the count on the Dock, leaving out agents the user sees.
+    /// Puts the count on the Dock, leaving out what the user has seen.
     fn update_badge(&mut self, cx: &mut App) {
         let visible = self.visible_agents(cx);
         let count = current_rows(&self.hub, &self.index, cx).map_or(0, |rows| {
-            policy::badge_count(rows.values(), |id| visible.contains(&id))
+            (self.seen).count(rows.values(), |id| visible.contains(&id))
         });
         if self.badge != Some(count) {
             self.badge = Some(count);
