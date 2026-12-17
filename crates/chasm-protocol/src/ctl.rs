@@ -441,6 +441,10 @@ pub struct Status {
     /// works.
     #[serde(default)]
     pub keeping_awake: bool,
+    /// The `PATH` chasmd gives the terminals and agents it starts, before
+    /// a profile or an `.envrc` changes it, if it is UTF-8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub runs: Vec<RunStatus>,
     pub outbox: OutboxCounts,
 }
@@ -899,6 +903,7 @@ mod tests {
             blocked_sessions: Vec::new(),
             stopping: false,
             keeping_awake: false,
+            path: None,
             runs: vec![run(Some(ShimKind::Agent)), run(Some(ShimKind::Pty))],
             outbox: OutboxCounts::default(),
         };

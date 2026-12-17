@@ -622,6 +622,7 @@ mod tests {
             blocked_sessions: Vec::new(),
             stopping: false,
             keeping_awake: false,
+            path: None,
             runs: Vec::new(),
             outbox: ctl::OutboxCounts::default(),
         };

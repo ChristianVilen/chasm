@@ -807,6 +807,9 @@ impl Shared {
             blocked_sessions,
             stopping: st.stopping,
             keeping_awake: self.awake.held(),
+            path: std::env::var("PATH")
+                .ok()
+                .map(|path| launch::with_cli_dir(Some(&path)).unwrap_or(path)),
             runs: st.runs.values().cloned().collect(),
             outbox: counts.unwrap_or_default().into_iter().fold(
                 OutboxCounts::default(),

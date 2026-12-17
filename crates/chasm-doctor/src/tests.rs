@@ -93,12 +93,9 @@ fn fixture() {
     fs::create_dir_all(&paths.data_dir).unwrap();
     fs::write(paths.data_dir.join("app-banners-enabled"), "").unwrap();
     assert_eq!(local::notifications(&paths)[0].severity, Pass);
-    assert!(
-        offline
-            .findings
-            .iter()
-            .any(|f| f.check == "fd" && f.severity == Pass)
-    );
+    assert!(offline.findings.iter().any(|f| f.check == "fd"
+        && f.severity == Pass
+        && f.safe.value == "Found on this process PATH"));
     assert!(
         offline
             .findings
@@ -285,6 +282,7 @@ fn status() -> Status {
         blocked_sessions: vec![],
         stopping: false,
         keeping_awake: false,
+        path: None,
         runs: vec![RunStatus {
             session_id: "private-session".into(),
             run_id: "private-run".into(),
@@ -397,12 +395,12 @@ fn saturated_probe_does_not_block_independent_checks() {
         release.push(send);
         start(&tx, 0, &token, move || {
             let _ = recv.recv();
-            (vec![], None)
+            (vec![], Resolved::Nothing)
         });
     }
-    start(&tx, 0, &token, || (vec![], None));
+    start(&tx, 0, &token, || (vec![], Resolved::Nothing));
     assert!(rx.try_recv().unwrap().1.is_none());
-    start(&tx, 1, &token, || (vec![], None));
+    start(&tx, 1, &token, || (vec![], Resolved::Nothing));
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().0, 1);
     drop(release);
     for _ in 0..4 {
@@ -434,4 +432,66 @@ fn optional_timeout_and_worker_failure_are_distinct() {
     assert_eq!(unfinished(gh, true)[0].reason, Some(Reason::TimedOut));
     assert_eq!(unfinished(gh, false)[0].reason, Some(Reason::WorkerFailed));
     assert_eq!(unfinished((Tools, "git", "git"), true)[0].severity, Error);
+}
+
+#[test]
+fn tools_are_searched_on_the_daemon_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["chasm", "gh", "fdfind"] {
+        fs::write(dir.path().join(name), "").unwrap();
+        fs::set_permissions(dir.path().join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let mut paths = ChannelPaths::new(Channel::parse("doctor-path").unwrap(), home.path(), 0);
+    paths.runtime_dir = home.path().into();
+    let listener =
+        UnixListener::bind(paths.socket_path(chasm_core::daemon::SOCKET).unwrap()).unwrap();
+    let reported = format!("/nonexistent:{}", dir.path().display());
+    let server = std::thread::spawn({
+        let reported = reported.clone();
+        move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            wire::read::<ClientMsg>(&mut peer).unwrap().unwrap();
+            let Some(ClientMsg::Ctl { req, .. }) = wire::read::<ClientMsg>(&mut peer).unwrap()
+            else {
+                panic!()
+            };
+            let mut s = status();
+            s.path = Some(reported);
+            let response = Box::new(Response::Status(s));
+            wire::write(&mut peer, &ServerMsg::CtlResult { req, response }).unwrap();
+        }
+    });
+    let (rows, path) = daemon::checked_status(&paths);
+    server.join().unwrap();
+    assert_eq!(rows[0].check, "status");
+    assert_eq!(path.as_deref(), Some(reported.as_str()));
+    let search = local::Search::daemon(path);
+    let cli = &local::cli(&search)[0];
+    assert_eq!(
+        (cli.severity, cli.safe.value),
+        (Pass, "Found on the daemon PATH")
+    );
+    let tools = local::TOOLS
+        .iter()
+        .enumerate()
+        .map(|(n, &(name, ..))| (name, local::tool(n, &search).remove(0)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(tools["gh"].safe.value, "Found on the daemon PATH");
+    assert!(tools["fd"].value.ends_with("fdfind"));
+    assert_eq!(
+        (tools["fzf"].severity, tools["fzf"].safe.value),
+        (Warning, "Missing from the daemon PATH")
+    );
+    assert!(!tools["fzf"].evidence[0].contains("process"));
+}
+
+#[test]
+fn without_a_daemon_path_tools_are_searched_on_the_process_path() {
+    let search = local::Search::daemon(None);
+    let git = local::TOOLS.iter().position(|t| t.0 == "git").unwrap();
+    let row = &local::tool(git, &search)[0];
+    assert!(row.safe.value.ends_with("this process PATH"), "{row:?}");
+    assert!(row.evidence[0].contains("this process PATH was checked"));
 }

@@ -99,8 +99,16 @@ fn request(paths: &ChannelPaths, req: Request) -> io::Result<Response> {
     Session::connect_with_timeout(paths, BUDGET)?.request_with_timeout(&req, BUDGET)
 }
 pub fn status(paths: &ChannelPaths) -> Vec<Finding> {
+    checked_status(paths).0
+}
+
+/// The status rows and the `PATH` the daemon reported, if it did.
+pub(super) fn checked_status(paths: &ChannelPaths) -> (Vec<Finding>, Option<String>) {
     match request(paths, Request::Status) {
-        Ok(Response::Status(s)) => status_rows(s),
+        Ok(Response::Status(mut s)) => {
+            let path = s.path.take();
+            (status_rows(s), path)
+        }
         result => {
             let e = match result {
                 Ok(Response::Error(message)) => io::Error::other(message),
@@ -134,7 +142,7 @@ pub fn status(paths: &ChannelPaths) -> Vec<Finding> {
                         .reason(Reason::DaemonUnavailable),
                 );
             }
-            rows
+            (rows, None)
         }
     }
 }

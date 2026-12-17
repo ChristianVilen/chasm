@@ -345,16 +345,21 @@ pub(crate) fn managed_env(
     if let Some(worktree) = worktree {
         env.insert(WORKTREE_ENV.to_owned(), worktree.to_owned());
     }
-    let Some(dir) = cli_dir() else { return };
-    // No empty entry, which would search the current directory.
-    let rest = env.get("PATH").filter(|p| !p.is_empty());
-    let dirs = std::iter::once(dir).chain(rest.into_iter().flat_map(std::env::split_paths));
-    if let Some(path) = std::env::join_paths(dirs)
-        .ok()
-        .and_then(|p| p.into_string().ok())
-    {
+    if let Some(path) = with_cli_dir(env.get("PATH").map(String::as_str)) {
         env.insert("PATH".to_owned(), path);
     }
+}
+
+/// `path` with the directory of the `chasm` matching this chasmd
+/// ([`cli_dir`]) first, or `None` without a matching `chasm`.
+pub(crate) fn with_cli_dir(path: Option<&str>) -> Option<String> {
+    let dir = cli_dir()?;
+    // No empty entry, which would search the current directory.
+    let rest = path.filter(|p| !p.is_empty());
+    let dirs = std::iter::once(dir).chain(rest.into_iter().flat_map(std::env::split_paths));
+    std::env::join_paths(dirs)
+        .ok()
+        .and_then(|p| p.into_string().ok())
 }
 
 /// The directory of the `chasm` matching this chasmd: [`CLI_BIN_ENV`], or the

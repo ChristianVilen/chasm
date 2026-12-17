@@ -13,6 +13,7 @@
         "blocked_sessions": [],
         "stopping": true,
         "keeping_awake": false,
+        "path": "/opt/homebrew/bin:/usr/bin:/bin",
         "runs": [],
         "outbox": {
           "pending": 0,

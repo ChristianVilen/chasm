@@ -5,6 +5,7 @@ use chasm_core::{
 };
 use std::{
     env,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
 };
 
@@ -21,14 +22,60 @@ fn executable(path: &Path) -> bool {
     meta.is_file()
 }
 
-fn find(name: &str) -> Option<PathBuf> {
-    find_path(Path::new(&binary(name)))
+fn find_path(name: &Path) -> Option<PathBuf> {
+    find_in(&env::var_os("PATH")?, name)
 }
 
-fn find_path(name: &Path) -> Option<PathBuf> {
-    env::split_paths(&env::var_os("PATH")?)
+fn find_in(path: &OsStr, name: &Path) -> Option<PathBuf> {
+    env::split_paths(path)
         .map(|dir| dir.join(name))
         .find(|p| executable(p))
+}
+
+/// The `PATH` the CLI and tool checks search.
+#[derive(Clone, Debug)]
+pub enum Search {
+    /// The `PATH` chasmd gives its terminals, agents and popups.
+    Daemon(OsString),
+    /// This process's `PATH`, when the daemon's is unknown.
+    Process(Option<OsString>),
+}
+
+impl Search {
+    pub fn daemon(path: Option<String>) -> Self {
+        match path {
+            Some(path) => Self::Daemon(path.into()),
+            None => Self::Process(env::var_os("PATH")),
+        }
+    }
+    fn find(&self, name: &str) -> Option<PathBuf> {
+        let path = match self {
+            Self::Daemon(path) => path,
+            Self::Process(path) => path.as_ref()?,
+        };
+        find_in(path, Path::new(&binary(name)))
+    }
+    fn found(&self) -> &'static str {
+        match self {
+            Self::Daemon(_) => "Found on the daemon PATH",
+            Self::Process(_) => "Found on this process PATH",
+        }
+    }
+    fn missing(&self) -> &'static str {
+        match self {
+            Self::Daemon(_) => "Missing from the daemon PATH",
+            Self::Process(_) => "Missing from this process PATH",
+        }
+    }
+    fn evidence(&self) -> &'static str {
+        match self {
+            Self::Daemon(_) => "Only command presence was checked.",
+            Self::Process(_) => {
+                "The daemon did not report its PATH, so this process PATH was checked. \
+                 Terminals and agents may have a different PATH. Only command presence was checked."
+            }
+        }
+    }
 }
 
 pub(super) fn app_installation(caller: Option<&Path>) -> Vec<Finding> {
@@ -118,30 +165,27 @@ pub fn build(label: &'static str) -> Finding {
     .evidence(format!("{} · {}", chasm_build::BUILD_ID, env::consts::OS))
 }
 
-pub fn cli() -> Vec<Finding> {
-    vec![match find("chasm") {
-        Some(path) => row(
-            Installation,
-            "cli",
-            "CLI on PATH",
-            Pass,
-            "Found · version unchecked",
-        )
-        .detail(path.display()),
-        None => row(
-            Installation,
-            "cli",
-            "CLI on PATH",
-            Warning,
-            "Missing from this process",
-        )
-        .reason(Reason::Missing)
-        .help(
-            "Shell commands may need the full path.",
-            "Add the Chasm bin directory to your shell PATH.",
-            Action::Recheck,
-        ),
-    }]
+pub fn cli(search: &Search) -> Vec<Finding> {
+    vec![
+        match search.find("chasm") {
+            Some(path) => row(Installation, "cli", "CLI on PATH", Pass, search.found())
+                .detail(format!("{} · version unchecked", path.display())),
+            None => row(
+                Installation,
+                "cli",
+                "CLI on PATH",
+                Warning,
+                search.missing(),
+            )
+            .reason(Reason::Missing)
+            .help(
+                "Shell commands may need the full path.",
+                "Add the Chasm bin directory to your shell PATH.",
+                Action::Recheck,
+            ),
+        }
+        .evidence(search.evidence()),
+    ]
 }
 
 pub fn daemon_executable() -> Vec<Finding> {
@@ -191,44 +235,33 @@ pub const TOOLS: &[(&str, Severity, &str, &str)] = &[
         "fd",
         Warning,
         "The bundled file picker needs fd.",
-        "Install fd or fdfind on the popup PATH.",
+        "Install fd or fdfind on the daemon PATH.",
     ),
     (
         "fzf",
         Warning,
         "The bundled file picker needs fzf.",
-        "Install fzf with --freeze-right support on the popup PATH.",
+        "Install fzf with --freeze-right support on the daemon PATH.",
     ),
 ];
 
-pub fn tool(index: usize) -> Vec<Finding> {
+pub fn tool(index: usize, search: &Search) -> Vec<Finding> {
     let (name, severity, effect, fix) = TOOLS[index];
-    let found = find(name).or_else(|| if name == "fd" { find("fdfind") } else { None });
+    let found = search.find(name).or_else(|| {
+        if name == "fd" {
+            search.find("fdfind")
+        } else {
+            None
+        }
+    });
     vec![
         match found {
-            Some(p) => row(
-                Tools,
-                name,
-                name,
-                Pass,
-                if name == "fd" && p.ends_with(binary("fdfind")) {
-                    "Found fdfind in this process"
-                } else {
-                    "Found in this process"
-                },
-            )
-            .detail(p.display()),
-            None => row(
-                Tools,
-                name,
-                name,
-                severity,
-                "Missing from this process PATH",
-            )
-            .reason(Reason::Missing)
-            .help(effect, fix, Action::Recheck),
+            Some(p) => row(Tools, name, name, Pass, search.found()).detail(p.display()),
+            None => row(Tools, name, name, severity, search.missing())
+                .reason(Reason::Missing)
+                .help(effect, fix, Action::Recheck),
         }
-        .evidence("Daemon and popup environments may differ. Only command presence was checked."),
+        .evidence(search.evidence()),
     ]
 }
 

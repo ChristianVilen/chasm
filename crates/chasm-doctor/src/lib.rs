@@ -367,13 +367,28 @@ const PROBES: &[(Section, &str, &str, Probe)] = &[
 type LocalProbe = fn() -> Vec<Finding>;
 const INSTALL: &[(&str, &str, LocalProbe)] = &[
     ("app", "Desktop app", local::app),
-    ("cli", "CLI on PATH", local::cli),
     ("chasmd", "Daemon executable", local::daemon_executable),
 ];
-const TOOL_START: usize = 1 + INSTALL.len();
+/// The CLI check, then the tools: these search the daemon's `PATH`, so
+/// they start once the daemon status check has finished.
+const CLI: usize = 1 + INSTALL.len();
+const TOOL_START: usize = CLI + 1;
 const CHANNEL_START: usize = TOOL_START + local::TOOLS.len();
 const COUNT: usize = PROBES.len() + CHANNEL_START;
-type Output = (Vec<Finding>, Option<ChannelPaths>);
+const STATUS: usize = CHANNEL_START + 1;
+const _: () = assert!(matches!(
+    PROBES[STATUS - CHANNEL_START].1.as_bytes(),
+    b"status"
+));
+
+/// What a check learned that later checks use.
+enum Resolved {
+    Nothing,
+    Channel(ChannelPaths),
+    /// The `PATH` the daemon reported, if it did.
+    DaemonPath(Option<String>),
+}
+type Output = (Vec<Finding>, Resolved);
 type Sender = mpsc::Sender<(usize, Option<Output>)>;
 
 // A filesystem lookup or connect can outlive the caller's deadline.
@@ -429,7 +444,7 @@ fn channel(paths: Option<ChannelPaths>) -> Output {
                     .detail(&p.channel)
                     .evidence(p.data_dir.display()),
             ],
-            Some(p),
+            Resolved::Channel(p),
         ),
         Err(e) => (
             vec![
@@ -448,7 +463,7 @@ fn channel(paths: Option<ChannelPaths>) -> Output {
                     Action::Recheck,
                 ),
             ],
-            None,
+            Resolved::Nothing,
         ),
     }
 }
@@ -550,6 +565,7 @@ fn run_for(
                 .iter()
                 .map(|&(id, label, _)| (Installation, id, label)),
         )
+        .chain([(Installation, "cli", "CLI on PATH")])
         .chain(local::TOOLS.iter().map(|&(name, ..)| (Tools, name, name)))
         .chain(PROBES.iter().map(|&(s, id, label, _)| (s, id, label)))
         .collect::<Vec<_>>();
@@ -571,11 +587,10 @@ fn run_for(
     }
     let caller_path = chasm_config::path_from_process().filter(|p| p.is_absolute());
     for (n, &(_, _, probe)) in INSTALL.iter().enumerate() {
-        start(&tx, n + 1, cancel, move || (probe(), None));
+        start(&tx, n + 1, cancel, move || (probe(), Resolved::Nothing));
     }
-    for n in 0..local::TOOLS.len() {
-        start(&tx, n + TOOL_START, cancel, move || (local::tool(n), None));
-    }
+    let mut daemon_reported = None;
+    let mut searching = false;
     while report.completed < COUNT && !cancel.cancelled() {
         let left = deadline.saturating_duration_since(Instant::now());
         let result = rx.recv_timeout(left.min(Duration::from_millis(30)));
@@ -588,8 +603,17 @@ fn run_for(
             }
         } else {
             let Ok((i, output)) = result else { continue };
-            let (rows, resolved) = output.unwrap_or_else(|| (unfinished(checks[i], false), None));
+            let (rows, resolved) =
+                output.unwrap_or_else(|| (unfinished(checks[i], false), Resolved::Nothing));
             groups[i] = Some(rows);
+            let resolved = match resolved {
+                Resolved::Channel(p) => Some(p),
+                Resolved::DaemonPath(path) => {
+                    daemon_reported = path;
+                    None
+                }
+                Resolved::Nothing => None,
+            };
             if i == 0 {
                 for (n, &(section, id, label, probe)) in PROBES.iter().enumerate() {
                     if groups[n + CHANNEL_START].is_some() {
@@ -613,16 +637,40 @@ fn run_for(
                         };
                         let diagnostics = config.diagnostics.clone();
                         start(&tx, n + CHANNEL_START, cancel, move || {
-                            (local::config_at(&p, Some(path), &diagnostics), None)
+                            (
+                                local::config_at(&p, Some(path), &diagnostics),
+                                Resolved::Nothing,
+                            )
+                        });
+                    } else if let (Some(p), "status") = (resolved.clone(), id) {
+                        start(&tx, n + CHANNEL_START, cancel, move || {
+                            let (rows, path) = daemon::checked_status(&p);
+                            (rows, Resolved::DaemonPath(path))
                         });
                     } else if let Some(p) = resolved.clone() {
-                        start(&tx, n + CHANNEL_START, cancel, move || (probe(&p), None));
+                        start(&tx, n + CHANNEL_START, cancel, move || {
+                            (probe(&p), Resolved::Nothing)
+                        });
                     } else {
                         groups[n + CHANNEL_START] = Some(vec![
                             row(section, id, label, Skipped, "Channel unavailable")
                                 .reason(Reason::ChannelUnavailable),
                         ]);
                     }
+                }
+            }
+            if !searching && groups[STATUS].is_some() {
+                searching = true;
+                let search = local::Search::daemon(daemon_reported.take());
+                let cli = search.clone();
+                start(&tx, CLI, cancel, move || {
+                    (local::cli(&cli), Resolved::Nothing)
+                });
+                for n in 0..local::TOOLS.len() {
+                    let search = search.clone();
+                    start(&tx, n + TOOL_START, cancel, move || {
+                        (local::tool(n, &search), Resolved::Nothing)
+                    });
                 }
             }
         }
