@@ -938,6 +938,7 @@ dependencies = [
  "chasm-config",
  "chasm-core",
  "chasm-docs",
+ "chasm-doctor",
  "chasm-fake",
  "chasm-model",
  "chasm-protocol",

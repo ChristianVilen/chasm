@@ -48,6 +48,14 @@ fn printing_to_a_closed_stdout_ends_chasm_quietly() {
 }
 
 #[test]
+fn doctor_ends_quietly_on_a_closed_pipe() {
+    let c = Chasm::prepare("closed-doctor", 0);
+    for args in [&["doctor"][..], &["doctor", "--json"]] {
+        assert_quiet(&closed(c.command(args)), c.home.path(), &c.channel);
+    }
+}
+
+#[test]
 fn writing_to_a_closed_stdout_ends_chasm_quietly() {
     let chasm = Chasm::start("closed-stdout", 0);
     let out = closed(chasm.command(&["ctl", "watch", "workspace"]));

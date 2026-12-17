@@ -12,6 +12,7 @@ mod closed_stdout;
 mod config;
 mod ctl;
 mod daemon;
+mod doctor;
 mod fmt;
 mod fold;
 mod history;
@@ -58,6 +59,8 @@ enum Commands {
     /// Find, check and show the config file, `config.yaml`
     #[command(subcommand)]
     Config(config::ConfigCmd),
+    /// Check this installation and channel and print a shareable report
+    Doctor(doctor::Args),
     /// Print a guide for agents using chasm: by default the one on agents,
     /// history and terminals; `coordinator` for running work across agents,
     /// `merge` or `rebase` for working on the current branch, `worktree` for
@@ -129,6 +132,19 @@ fn docs(page: Option<&str>, search: Option<&str>) -> ExitCode {
 }
 
 fn main() -> Result<ExitCode> {
+    // The crash reporter resolves channel paths outside the probe deadline
+    // and prints private details even for panics caught by a probe.
+    if std::env::args_os().nth(1).is_some_and(|s| s == "doctor") {
+        std::panic::set_hook(Box::new(|_| {}));
+        return Ok(match std::panic::catch_unwind(run) {
+            Ok(Ok(code)) => code,
+            Ok(Err(error)) => {
+                closed_stdout::check(&error);
+                doctor::internal_error()
+            }
+            Err(_) => doctor::internal_error(),
+        });
+    }
     chasm_core::startup("chasm", chasm_build::BUILD_ID);
     closed_stdout::install();
     run().inspect_err(closed_stdout::check)
@@ -137,8 +153,18 @@ fn main() -> Result<ExitCode> {
 fn run() -> Result<ExitCode> {
     let command = Cli::try_parse()
         .unwrap_or_else(|error| {
-            if std::env::args_os().nth(1).is_some_and(|s| s == "secret") && error.use_stderr() {
-                eprintln!("usage: chasm secret request NAME --purpose PURPOSE");
+            if error.use_stderr() {
+                match std::env::args_os()
+                    .nth(1)
+                    .as_deref()
+                    .and_then(|s| s.to_str())
+                {
+                    Some("secret") => {
+                        eprintln!("usage: chasm secret request NAME --purpose PURPOSE")
+                    }
+                    Some("doctor") => eprintln!("usage: chasm doctor [--plain | --json]"),
+                    _ => error.exit(),
+                }
                 std::process::exit(2);
             }
             error.exit()
@@ -146,6 +172,9 @@ fn run() -> Result<ExitCode> {
         .command;
     if let Commands::Secret(cmd) = command {
         return Ok(secret::run(cmd));
+    }
+    if let Commands::Doctor(args) = command {
+        return doctor::run(args);
     }
     if let Commands::Skill { topic } = command {
         print!(
@@ -170,6 +199,7 @@ fn run() -> Result<ExitCode> {
     match command {
         Commands::Ctl(cmd) => ctl::run(&paths, cmd),
         Commands::Secret(_)
+        | Commands::Doctor(_)
         | Commands::Skill { .. }
         | Commands::Docs { .. }
         | Commands::Changelog(_) => {

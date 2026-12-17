@@ -102,6 +102,24 @@ Only a root's direct children count: with `~/code` as a root, `~/code/app` is li
 
 The picker also suggests repositories your agent sessions have run in and common folders, such as `~/code`, that hold repositories. Manage the roots later in **Settings → Projects and worktrees**.
 
+## Check your installation
+
+Run `chasm doctor` to check the current channel, daemon connection,
+configuration, agent CLIs, command-line tools and notifications. It leaves
+the daemon and settings unchanged. If the daemon is offline, local checks
+still run. Open Chasm and run the command again to check the connection.
+
+The report uses profile numbers and omits names, paths, credentials and raw
+errors so you can share it. For detailed local config errors, run
+`chasm config check` separately. Tool checks use the CLI's PATH, which can
+differ from the daemon's. They don't verify sign-in or permissions.
+
+Use `chasm doctor --plain` for uncolored text. Piping the report, setting
+`NO_COLOR` or setting `TERM=dumb` also disables color. For scripts,
+`chasm doctor --json` prints one object with the overall `severity` and a
+`findings` array. All formats exit with 0 for no errors (including warnings),
+1 for failed checks or 2 for incorrect usage or an internal error.
+
 ## Updating
 
 An installed release updates itself. The app checks for a new release in the background, downloads and verifies it, and offers it in the status bar with its release notes. It installs when you restart to update. Agents and terminals keep running through the restart. To stop the app from checking on its own, set `updates.check: false` in `config.yaml`.
