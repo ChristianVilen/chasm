@@ -76,6 +76,7 @@ pub(super) fn plan(
     let mut namer_asked = None;
     let plan = match action {
         Action::CreateWorktree {
+            start,
             name,
             base,
             pr,
@@ -88,6 +89,19 @@ pub(super) fn plan(
             effort,
             ..
         } => {
+            let requested = start.as_ref().map(|path| project.root.join(path));
+            let start = requested.as_deref().unwrap_or(&project.root);
+            if start != project.root
+                && (!start.is_dir()
+                    || chasm_catalog::Catalog::load(&tools, start)
+                        .map_err(|e| fail(e.to_string()))?
+                        .project
+                        .git_dir
+                        != project.git_dir)
+            {
+                return Err(fail("starting directory is outside this project".into()));
+            }
+            let config = create::config(&tools, &project, start).map_err(fail)?;
             if let Some(model) = model {
                 harness.check_model(model).map_err(&fail)?;
             }
@@ -166,8 +180,14 @@ pub(super) fn plan(
                 request.from = *from;
                 let pull = pull_request(&tools, shared.settings.hosts(), &project, selector)
                     .map_err(fail)?;
-                match chasm_worktree::pr::plan(&tools, shared.settings.hosts(), &project, &pull)
-                    .map_err(fail)?
+                match chasm_worktree::pr::plan_with_config(
+                    &tools,
+                    shared.settings.hosts(),
+                    &project,
+                    &pull,
+                    config,
+                )
+                .map_err(fail)?
                 {
                     PrPlan::Create(plan) => Plan::Create(plan),
                     PrPlan::Existing {
@@ -231,10 +251,10 @@ pub(super) fn plan(
                     branch: (!name.is_empty()).then_some(name),
                     generated: generated.as_deref(),
                     base: base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
-                    start: None,
+                    start: Some(start),
                 };
                 Plan::Create(Box::new(
-                    create::plan(&tools, &project, &req).map_err(fail)?,
+                    create::plan_with_config(&tools, &project, &req, config).map_err(fail)?,
                 ))
             }
         }

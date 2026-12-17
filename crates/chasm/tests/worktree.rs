@@ -135,10 +135,14 @@ impl Chasm {
         path
     }
 
-    fn global_config(&self, yaml: &str) {
-        let dir = self.home.path().join("xdg/workmux");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("config.yaml"), yaml).unwrap();
+    fn branch_hooks(&self, yaml: &str) {
+        let config = chasm_worktree::workmux::convert(yaml, None).unwrap();
+        for entry in std::fs::read_dir(self.repo.parent().unwrap()).unwrap() {
+            let dir = entry.unwrap().path();
+            if dir.join(".git").is_file() {
+                std::fs::write(dir.join(".chasm.yaml"), &config.project).unwrap();
+            }
+        }
     }
 
     fn rev(&self, rev: &str) -> String {
@@ -191,7 +195,7 @@ fn merge_fast_forwards_and_removes_the_worktree_and_its_branch_by_default() {
 /// Only the first merge stops at the barrier.
 const MERGE_BARRIER: &str = r#"pre_merge:
   - |
-    dir="$WM_PROJECT_ROOT/.."
+    dir="$CHASM_PROJECT_ROOT/.."
     branch=$(git branch --show-current)
     echo "$branch $(git rev-parse HEAD^)" >> "$dir/hooks"
     if [ "$branch" = first ]; then
@@ -238,7 +242,7 @@ fn merges_gate_in_order_on_the_previous_merges_tip() {
         chasm.worktree(name);
     }
     chasm.git(&chasm.repo, &["branch", "release"]);
-    chasm.global_config(MERGE_BARRIER);
+    chasm.branch_hooks(MERGE_BARRIER);
     let initial = chasm.rev("main");
     let hooks = || std::fs::read_to_string(chasm.home.path().join("hooks")).unwrap();
     let first = start_merge(&chasm, "first", 0);
@@ -276,7 +280,7 @@ fn a_failed_merge_releases_the_next_live_waiter() {
     for name in ["first", "canceled", "next"] {
         chasm.worktree(name);
     }
-    chasm.global_config(MERGE_BARRIER);
+    chasm.branch_hooks(MERGE_BARRIER);
     let initial = chasm.rev("main");
     let mut first = start_merge(&chasm, "first", 0);
     let mut canceled = start_merge(&chasm, "canceled", 1);
@@ -348,35 +352,17 @@ fn a_diverged_branch_is_rebased_unless_no_rebase() {
 }
 
 #[test]
-fn a_project_merge_strategy_beats_the_global_one_and_unsupported_ones_are_refused() {
-    let chasm = Chasm::start("unsupported");
-    chasm.global_config("merge_strategy: rebase\n");
-    std::fs::write(chasm.repo.join(".workmux.yaml"), "merge_strategy: squash\n").unwrap();
+fn explicit_rebase_overrides_project_fast_forward_only() {
+    let chasm = Chasm::start("fast");
     let path = chasm.worktree("feat");
+    chasm.commit(&chasm.repo, "other", "diverged");
+    std::fs::write(path.join(".chasm.yaml"), "worktree: {rebase: false}").unwrap();
     let main = chasm.rev("main");
     let out = chasm.run(&["worktree", "merge", "feat"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(
-        stderr(&out).contains("merge_strategy squash isn't supported"),
-        "{}",
-        text(&out)
-    );
     assert_eq!(chasm.rev("main"), main);
-    assert!(path.exists());
-
-    // A typo doesn't stop other commands; merge refuses it.
-    std::fs::write(chasm.repo.join(".workmux.yaml"), "merge_strategy: fast\n").unwrap();
-    chasm.ok(&["worktree", "list"]);
-    let out = chasm.run(&["worktree", "merge", "feat"]);
-    assert!(!out.status.success(), "{}", text(&out));
-    assert!(
-        stderr(&out).contains("merge_strategy \"fast\""),
-        "{}",
-        text(&out)
-    );
-
-    // Naming the way to land chooses it.
-    chasm.ok(&["worktree", "merge", "feat", "--no-rebase", "--keep"]);
+    assert!(stderr(&out).contains("--rebase"), "{}", text(&out));
+    chasm.ok(&["worktree", "merge", "feat", "--rebase", "--keep"]);
     assert_eq!(chasm.rev("main"), chasm.rev("feat"));
 }
 
@@ -559,12 +545,26 @@ fn remove_refuses_a_dirty_submodule_even_with_yes() {
 #[test]
 fn a_failing_pre_merge_hook_shows_its_output_and_merges_nothing() {
     let chasm = Chasm::start("hook");
-    chasm.global_config("pre_merge:\n  - echo lint says no; exit 3\n");
     let path = chasm.worktree("feat");
+    chasm.branch_hooks("pre_merge:\n  - echo lint says no; exit 3\n");
     let main = chasm.rev("main");
     let out = chasm.run(&["worktree", "merge", "feat"]);
     assert!(!out.status.success(), "{}", text(&out));
     assert!(stderr(&out).contains("lint says no"), "{}", text(&out));
     assert_eq!(chasm.rev("main"), main);
     assert!(path.exists());
+}
+
+#[test]
+fn create_from_a_file_uses_its_parent() {
+    let chasm = Chasm::start("file");
+    let out = chasm.ok(&[
+        "ctl",
+        "act",
+        "new-worktree",
+        "--project",
+        chasm.repo.join("README").to_str().unwrap(),
+        "from-file",
+    ]);
+    assert!(out.contains("from-file"), "{out}");
 }

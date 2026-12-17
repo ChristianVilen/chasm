@@ -709,6 +709,7 @@ fn skew_ui_lock_and_actions() {
     app.send(&ClientMsg::Act {
         action_id,
         action: Action::CreateWorktree {
+            start: None,
             project: chasm_protocol::ProjectId("p".into()),
             name: "w".into(),
             base: None,

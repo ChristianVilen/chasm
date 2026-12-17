@@ -60,6 +60,12 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    pub fn checkout_at(&self, cwd: &Path) -> Option<&Worktree> {
+        self.worktrees
+            .iter()
+            .filter(|w| cwd.starts_with(&w.path))
+            .max_by_key(|w| w.path.components().count())
+    }
     /// Resolves the project containing `path` (a file or directory anywhere
     /// in the repository or one of its linked worktrees) and lists its
     /// worktrees.

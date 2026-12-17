@@ -1968,15 +1968,17 @@ impl PausedMerge {
         let (root, feature) = (base.join("repo"), base.join("feature"));
         git(&root, &["init", "-q", "-b", "main"]);
         fs::write(
-            root.join(".workmux.yaml"),
-            r#"pre_merge:
-  - |
-    echo $$ > "$WM_PROJECT_ROOT/../merge.pid"
-    n=0
-    while [ ! -e "$WM_PROJECT_ROOT/../release" ] && [ $n -lt 6000 ]; do
-      sleep 0.05
-      n=$((n + 1))
-    done
+            root.join(".chasm.yaml"),
+            r#"worktree:
+  hooks:
+    pre_merge:
+      - |
+        echo $$ > "$CHASM_PROJECT_ROOT/../merge.pid"
+        n=0
+        while [ ! -e "$CHASM_PROJECT_ROOT/../release" ] && [ $n -lt 6000 ]; do
+          sleep 0.05
+          n=$((n + 1))
+        done
 "#,
         )
         .unwrap();

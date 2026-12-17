@@ -1226,6 +1226,7 @@ impl ChatView {
         let onto_pull = pull.is_some();
         let naming = name.is_empty() && !onto_pull && !prompt.is_empty();
         let action = Action::CreateWorktree {
+            start: None,
             project,
             name,
             base: (!onto_pull && !base.is_empty()).then_some(base),

@@ -134,3 +134,53 @@ fn show_annotates_each_setting_with_its_source() {
     let out = chasm_config(&file, &["show"]);
     assert!(!out.status.success());
 }
+
+#[test]
+fn import_is_exclusive_and_project_inspection_never_runs_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let run = |args: &[&str]| {
+        Command::new(chasm_bin())
+            .arg("config")
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", dir)
+            .env("CHASM_CHANNEL", "test-config")
+            .env("XDG_CONFIG_HOME", dir)
+            .env("CHASM_CONFIG", dir.join("personal"))
+            .output()
+            .unwrap()
+    };
+    let legacy = dir.join(".workmux.yaml");
+    let native = dir.join(".chasm.yaml");
+    let text = "post_create: ['touch ran', 'echo $WM_HANDLE']\nworktree_prefix: personal\n";
+    fs::write(&legacy, text).unwrap();
+    assert!(stdout(&run(&["import", "workmux"])).contains("CHASM_HANDLE"));
+    assert!(!native.exists());
+    let write = || run(&["import", "workmux", "--write"]);
+    let out = write();
+    assert!(out.status.success(), "{out:?}");
+    assert!(!fs::read_to_string(&native).unwrap().contains("personal"));
+    assert!(stdout(&run(&["show", "--project"])).contains(".chasm.yaml"));
+    assert!(run(&["check", "--project"]).status.success());
+    fs::write(&native, "ci: {notify_success: yes}").unwrap();
+    assert!(!run(&["check", "--project"]).status.success());
+    assert!(!write().status.success());
+    assert_eq!(
+        fs::read_to_string(&native).unwrap(),
+        "ci: {notify_success: yes}"
+    );
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), text);
+    fs::remove_file(&native).unwrap();
+    fs::write(legacy, "merge_strategy: squash").unwrap();
+    assert!(!write().status.success());
+    assert!(!native.exists() && !dir.join("ran").exists());
+}

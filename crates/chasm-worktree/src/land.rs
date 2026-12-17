@@ -7,7 +7,6 @@ use std::time::Instant;
 
 use chasm_catalog::{Project, Tools, Worktree};
 
-use crate::config::MergeStrategy;
 use crate::hooks::{self, StepCtx, StepError};
 use crate::{create, git, inspect, merge};
 
@@ -18,7 +17,7 @@ pub struct LandRequest<'a> {
     pub into: Option<&'a str>,
     /// Rebase it onto that branch when it lacks some of its commits, again
     /// if that branch moves while checking it; false refuses such a branch.
-    /// None rebases unless the config's `merge_strategy` is unsupported.
+    /// None follows worktree.rebase, which defaults to true.
     pub rebase: Option<bool>,
     /// Skip the `pre_merge` hooks.
     pub no_verify: bool,
@@ -78,24 +77,8 @@ impl PreparedLand {
             .branch_name()
             .ok_or_else(|| fail("HEAD is detached; there is no branch to merge"))?
             .to_owned();
-        let config = create::config(tools, project, dir).map_err(fail)?;
-        if let (None, Some(unknown)) = (request.rebase, &config.merge_strategy_unknown) {
-            return Err(fail(format!(
-                "merge_strategy {unknown:?} is none of merge, rebase and squash; fix it, or \
-                 pass --rebase or --no-rebase to choose"
-            )));
-        }
-        let rebase = match (request.rebase, config.merge_strategy) {
-            (Some(rebase), _) => rebase,
-            (None, None | Some(MergeStrategy::Rebase)) => true,
-            (None, Some(other)) => {
-                return Err(fail(format!(
-                    "merge_strategy {} isn't supported; chasm merges by fast-forward, \
-                     rebasing first unless --no-rebase; pass --rebase or --no-rebase to choose",
-                    other.name()
-                )));
-            }
-        };
+        let config = crate::config::landing(tools, dir).map_err(fail)?;
+        let rebase = request.rebase.unwrap_or(config.rebase);
         let target = target_branch(tools, project, &config, &branch, request.into).map_err(fail)?;
         if target == branch {
             return Err(fail(format!("{branch} is its own base; give --into")));
@@ -137,7 +120,7 @@ impl PreparedLand {
             branch,
             target,
             target_dir,
-            config,
+            mut config,
             rebase,
             no_verify,
         } = self;
@@ -177,7 +160,7 @@ impl PreparedLand {
                 if !rebase {
                     return Err(fail(format!(
                         "{target} has commits {branch} lacks; rebase {branch} onto it, or \
-                         merge without --no-rebase"
+                         use --rebase instead of --no-rebase"
                     )));
                 }
                 if attempt == 0 {
@@ -190,6 +173,7 @@ impl PreparedLand {
                         "{target} moved; rebased onto {short}, checking again"
                     ));
                 }
+                config = crate::config::landing(tools, dir).map_err(fail)?;
                 rebased = true;
             }
             if !no_verify {
@@ -268,16 +252,15 @@ fn pre_merge(
         true => dir.to_owned(),
         false => dir.join(&config.rel_dir),
     };
-    let cwd = if cwd.is_dir() { cwd } else { dir.to_owned() };
+    crate::config::checked(dir, &config.rel_dir).map_err(fail)?;
     let handle = dir.file_name().map(OsString::from).unwrap_or_default();
     let vars = [
-        ("WM_HANDLE", handle.clone()),
-        ("WORKMUX_HANDLE", handle),
-        ("WM_WORKTREE_PATH", dir.as_os_str().to_owned()),
-        ("WM_PROJECT_ROOT", project.root.clone().into_os_string()),
-        ("WM_CONFIG_DIR", cwd.clone().into_os_string()),
-        ("WM_BRANCH", OsString::from(branch)),
-        ("WM_TARGET_BRANCH", OsString::from(target)),
+        ("CHASM_HANDLE", handle),
+        ("CHASM_WORKTREE", dir.as_os_str().to_owned()),
+        ("CHASM_PROJECT_ROOT", project.root.clone().into_os_string()),
+        ("CHASM_CONFIG_DIR", cwd.clone().into_os_string()),
+        ("CHASM_BRANCH", OsString::from(branch)),
+        ("CHASM_TARGET_BRANCH", OsString::from(target)),
     ];
     for command in &config.pre_merge {
         hooks::run(&config.hook_shell, command, &cwd, &vars, ctx)?;
@@ -595,13 +578,7 @@ pub fn target_by(
     } else {
         &project.root
     };
-    let config = crate::config::load(&crate::config::Lookup {
-        start: dir,
-        worktree_root: dir,
-        main_root: &project.root,
-        env: &tools.env,
-    })
-    .map_err(|e| e.to_string())?;
+    let config = crate::config::landing(tools, dir)?;
     target_branch_by(tools, project, &config, branch, into, deadline).map(Some)
 }
 
@@ -640,7 +617,7 @@ pub fn rebase(
     let onto = match (onto, &branch) {
         (Some(onto), _) => onto.to_owned(),
         (None, Some(branch)) => {
-            let config = create::config(tools, project, dir).map_err(fail)?;
+            let config = crate::config::landing(tools, dir).map_err(fail)?;
             target_branch(tools, project, &config, branch, None).map_err(fail)?
         }
         (None, None) => return Err(fail("HEAD is detached; give --onto")),

@@ -1,7 +1,6 @@
-//! A worktree's lifecycle, as chasm runs it in place of workmux, reading
-//! workmux's configuration so existing projects keep working:
+//! Native project configuration and worktree lifecycle.
 //!
-//! - [`config`]: a project's `.workmux.yaml` over the global config.
+//! - [`config`]: a project's `.chasm.yaml` over channel defaults.
 //! - [`create`]: a new worktree, its files and `post_create` hooks, as a
 //!   plan of steps run one at a time.
 //! - [`naming`]: a branch name for a worktree created without one, from
@@ -49,6 +48,7 @@ pub mod remove;
 pub mod size;
 pub mod snapshot;
 pub mod trash;
+pub mod workmux;
 
 pub use create::{CreatePlan, CreateRequest, Source, Step};
 pub use git::Error as GitError;

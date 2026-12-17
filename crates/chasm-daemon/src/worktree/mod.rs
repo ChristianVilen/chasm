@@ -606,12 +606,33 @@ fn act_now(
             drop(running);
             return ack(shared, conn, action_id, result);
         }
-        Action::RetryWorktreeOp { op, attempt } => {
-            resume(shared, &running, action_id, &hash, *op, *attempt, false)
-        }
-        Action::ContinueWorktreeOp { op, attempt } => {
-            resume(shared, &running, action_id, &hash, *op, *attempt, true)
-        }
+        Action::RemoveAnyway { op, attempt } => resume(
+            shared,
+            &running,
+            action_id,
+            &hash,
+            *op,
+            *attempt,
+            store::Resume::RemoveAnyway,
+        ),
+        Action::RetryWorktreeOp { op, attempt } => resume(
+            shared,
+            &running,
+            action_id,
+            &hash,
+            *op,
+            *attempt,
+            store::Resume::Retry,
+        ),
+        Action::ContinueWorktreeOp { op, attempt } => resume(
+            shared,
+            &running,
+            action_id,
+            &hash,
+            *op,
+            *attempt,
+            store::Resume::Continue,
+        ),
         _ => {
             // Planning runs git, so it runs without the map locked.
             drop(running);
@@ -881,8 +902,7 @@ pub(crate) fn tools(shared: &Shared) -> Result<Tools, String> {
 }
 
 /// git, `gh` and worktree hooks as chasmd runs them for a project of
-/// `profile`, with its child's environment and `XDG_CONFIG_HOME`, where
-/// the global workmux configuration may be.
+/// `profile`, with its child's environment and `XDG_CONFIG_HOME`.
 /// Its git that writes worktrees' files holds `shared`'s lease.
 pub(crate) fn tools_for(shared: &Shared, profile: &Profile) -> Result<Tools, String> {
     profile_tools(profile).map(|tools| shared.leased(tools))
@@ -906,6 +926,7 @@ fn tools_with(profile: &Profile, bare: bool) -> Result<Tools, String> {
         git: "git".into(),
         env,
         lease: None,
+        worktree: Default::default(),
     })
 }
 

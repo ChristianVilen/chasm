@@ -59,6 +59,7 @@ impl Sandbox {
             git: "git".into(),
             env,
             lease: None,
+            worktree: Default::default(),
         };
         Self { dir, tools }
     }

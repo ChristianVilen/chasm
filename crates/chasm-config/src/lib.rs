@@ -195,10 +195,10 @@ pub struct Terminal {
     pub popup_scope: PopupScope,
 }
 
-/// `worktree`: chasm's own worktree settings. How worktrees are made is
-/// workmux's configuration (`.workmux.yaml`), which this never overrides.
+/// Personal policy and defaults for worktree operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worktree {
+    pub defaults: worktree::Defaults,
     /// `worktree.hook_timeout`: how long one hook of a worktree's creation
     /// or removal may run before it is stopped. Default `10m`.
     pub hook_timeout: Duration,
@@ -575,6 +575,10 @@ impl Default for Config {
                 popup_scope: PopupScope::default(),
             },
             worktree: Worktree {
+                defaults: worktree::Defaults {
+                    hook_shell: vec!["bash".into(), "-c".into()],
+                    ..Default::default()
+                },
                 hook_timeout: Duration::from_secs(10 * 60),
                 cleanup_idle_after: Duration::from_secs(14 * 86_400),
                 cleanup_disposable: Worktree::DISPOSABLE.map(String::from).to_vec(),
@@ -842,6 +846,123 @@ struct Key {
 }
 
 const KEYS: &[Key] = &[
+    Key {
+        path: "worktree.directory",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.directory", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            d.directory.clone()
+        },
+        default: "../{project}__worktrees",
+    },
+    Key {
+        path: "worktree.naming",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.naming", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            Some(if d.basename { "basename" } else { "full" }.into())
+        },
+        default: "full",
+    },
+    Key {
+        path: "worktree.prefix",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.prefix", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            Some(d.prefix.clone())
+        },
+        default: "",
+    },
+    Key {
+        path: "worktree.hook_shell",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.hook_shell", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            Some(format!("{:?}", d.hook_shell))
+        },
+        default: "[bash, -c]",
+    },
+    Key {
+        path: "worktree.main_branch",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.main_branch", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            d.main_branch.clone()
+        },
+        default: "auto",
+    },
+    Key {
+        path: "worktree.base_branch",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.base_branch", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            d.base_branch.clone()
+        },
+        default: "current branch",
+    },
+    Key {
+        path: "worktree.rebase",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.rebase", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            Some(d.rebase.unwrap_or(true).to_string())
+        },
+        default: "true",
+    },
+    Key {
+        path: "worktree.panes",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.panes", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            serde_json::to_string(&d.panes).ok()
+        },
+        default: "[]",
+    },
+    Key {
+        path: "worktree.files.copy",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.files.copy", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            Some(format!("{:?}", d.copy))
+        },
+        default: "[]",
+    },
+    Key {
+        path: "worktree.files.symlink",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.files.symlink", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            Some(format!("{:?}", d.symlink))
+        },
+        default: "[]",
+    },
+    Key {
+        path: "worktree.hooks.post_create",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.hooks.post_create", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            Some(format!("{:?}", d.post_create))
+        },
+        default: "[]",
+    },
+    Key {
+        path: "worktree.hooks.pre_merge",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.hooks.pre_merge", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            Some(format!("{:?}", d.pre_merge))
+        },
+        default: "[]",
+    },
+    Key {
+        path: "worktree.hooks.pre_remove",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.hooks.pre_remove", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            Some(format!("{:?}", d.pre_remove))
+        },
+        default: "[]",
+    },
     Key {
         path: "editor",
         set: |c, n, _| {

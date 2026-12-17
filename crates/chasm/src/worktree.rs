@@ -68,7 +68,7 @@ pub enum UserWorktree {
         project: PathBuf,
     },
     /// Merge a worktree's branch into its base branch by fast-forward,
-    /// after its `.workmux.yaml` `pre_merge` hooks pass, then remove the
+    /// after its `.chasm.yaml` `pre_merge` hooks pass, then remove the
     /// worktree, keeping a snapshot of it for 30 days, and delete its
     /// branch. Waits in order behind other merges into the same branch.
     /// Refuses uncommitted changes. Run from inside the worktree,
@@ -83,8 +83,7 @@ pub enum UserWorktree {
         into: Option<String>,
         /// Rebase the branch onto the target when it lacks the target's
         /// commits, and again if the target moves while the `pre_merge`
-        /// hooks run; the default unless `merge_strategy` names one chasm
-        /// doesn't support. A conflict leaves the target as it was
+        /// hooks run. The default unless worktree.rebase is false. A conflict leaves the target as it was
         #[arg(long)]
         rebase: bool,
         /// Merge by fast-forward only: refuse a branch that lacks the
@@ -285,7 +284,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             std::env::set_current_dir(&catalog.project.root)?;
             return crate::agent::remove_worktree(paths, worktree, opts);
         }
-        UserWorktree::List { project, json } => return list(&project, json),
+        UserWorktree::List { project, json } => return list(paths, &project, json),
         UserWorktree::Path { worktree, project } => {
             let (_, worktree) = locate(Some(&worktree), &project, true)?;
             println!("{}", worktree.path.display());
@@ -497,8 +496,9 @@ fn set_base(rev: &str, name: Option<String>, project: &std::path::Path) -> Resul
 }
 
 /// `chasm worktree list`.
-fn list(project: &std::path::Path, json: bool) -> Result<bool> {
-    let tools = chasm_catalog::Tools::inherit();
+fn list(paths: &ChannelPaths, project: &std::path::Path, json: bool) -> Result<bool> {
+    let mut tools = chasm_catalog::Tools::inherit();
+    tools.worktree = crate::config::defaults(paths).unwrap_or_default();
     let catalog = chasm_catalog::Catalog::load(&tools, project)?;
     let entries = chasm_worktree::list::list(&tools, &catalog.project, &catalog.worktrees);
     for e in entries {
@@ -540,7 +540,8 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
             .worktrees
             .iter()
             .find(|w| w.path.to_str() == Some(worktree.path.as_str()))?;
-        let tools = chasm_catalog::Tools::inherit();
+        let mut tools = chasm_catalog::Tools::inherit();
+        tools.worktree = crate::config::defaults(paths).unwrap_or_default();
         chasm_worktree::land::target(&tools, &catalog.project, located, None)
     });
     let mut chasmd = Chasmd::connect(paths)?;

@@ -322,6 +322,7 @@ fn a_folder_project_refuses_a_new_worktree_saying_why() {
     let (mut app, _index) = app_with_index(&live);
     let folder = open(&mut app, &plain);
     let result = app.act(Action::CreateWorktree {
+        start: None,
         project: folder,
         name: "feature".into(),
         base: None,

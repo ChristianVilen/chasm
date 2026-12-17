@@ -48,6 +48,10 @@ rec() { printf '%s\0' "$1" >> "$RECORD"; }
 rec "shell=$name"
 for a in "$@"; do rec "arg=$a"; done
 rec "cwd=$(pwd -P)"
+if [ -n "$CHASM_HANDLE" ]; then
+  WM_HANDLE=$CHASM_HANDLE WORKMUX_HANDLE=$CHASM_HANDLE WM_WORKTREE_PATH=$CHASM_WORKTREE WM_PROJECT_ROOT=$CHASM_PROJECT_ROOT
+  if [ -n "$CHASM_CONFIG_DIR" ]; then WM_CONFIG_DIR=$CHASM_CONFIG_DIR; fi
+fi
 for v in WM_HANDLE WORKMUX_HANDLE WM_WORKTREE_PATH WM_PROJECT_ROOT WM_CONFIG_DIR; do
   eval "set=\${$v+x} val=\${$v-}"
   [ -n "$set" ] && rec "$v=$val"
@@ -274,9 +278,10 @@ impl Side {
             git: "git".into(),
             env,
             lease: None,
+            worktree: Default::default(),
         };
         let repo = root.join("repo");
-        let side = Self {
+        let mut side = Self {
             _dir: dir,
             root,
             repo,
@@ -286,7 +291,7 @@ impl Side {
         side
     }
 
-    fn seed(&self, case: &Case) {
+    fn seed(&mut self, case: &Case) {
         if let Some(global) = &case.global {
             let shell = self.root.join("bin/global-shell");
             let text = global.replace(REAL_HOOK_SHELL, &shell.to_string_lossy());
@@ -294,6 +299,15 @@ impl Side {
                 !text.contains("hook_shell") || text.contains(&*shell.to_string_lossy()),
                 "the global hook_shell isn't the recorder"
             );
+            let global = chasm_worktree::workmux::convert(&text, None).unwrap();
+            let personal = chasm_config::parse(&global.personal, "test", &self.root)
+                .config
+                .unwrap()
+                .worktree
+                .defaults;
+            self.tools.worktree = chasm_config::worktree::parse_project(&global.project, &personal)
+                .unwrap()
+                .defaults;
             fs::create_dir_all(self.root.join("xdg/workmux")).unwrap();
             fs::write(self.root.join("xdg/workmux/config.yaml"), text).unwrap();
         }
@@ -309,6 +323,13 @@ impl Side {
         tracked.extend(case.tracked.iter().cloned());
         for (path, text) in &tracked {
             self.write(path, text);
+            if path.ends_with(".workmux.yaml") {
+                let project = chasm_worktree::workmux::convert(text, Some("claude")).unwrap();
+                self.write(
+                    &path.replace(".workmux.yaml", ".chasm.yaml"),
+                    &project.project,
+                );
+            }
         }
         self.git(&self.repo, &["add", "-A"]);
         self.git(&self.repo, &["commit", "-q", "-m", "init"]);
@@ -396,7 +417,13 @@ impl Side {
             if field == "end" {
                 calls.push(std::mem::take(&mut call));
             } else {
-                call.push(self.normalize(field));
+                call.push(
+                    self.normalize(field)
+                        .replace("$CHASM_WORKTREE", "$WM_WORKTREE_PATH")
+                        .replace("$CHASM_HANDLE", "$WM_HANDLE")
+                        .replace("$CHASM_CONFIG_DIR", "$WM_CONFIG_DIR")
+                        .replace("$CHASM_PROJECT_ROOT", "$WM_PROJECT_ROOT"),
+                );
             }
         }
         assert!(call.is_empty(), "a hook record was cut short: {call:?}");
@@ -897,16 +924,12 @@ fn real_multiline_hook() {
 // Config lookup and merging.
 
 #[test]
-fn default_shell_and_global_splices() {
+fn default_shell_and_global_defaults() {
     run(Case {
-        global: Some(
-            "post_create: [global-one]\npre_remove: [global-pre]\nfiles:\n  symlink: [.env]\n  copy: [data.db]\n"
-                .into(),
-        ),
+        global: Some("pre_remove: [global-pre]\nfiles: {copy: [data.db]}".into()),
         ..Case::new(
-            "default-shell-and-splices",
-            "post_create: [before, <global>, after]\npre_remove: [<global>, mine]\n\
-             files:\n  copy: [<global>, .envrc]\n  symlink: [history, <global>]\n",
+            "default-shell",
+            "post_create: [before, after]\nfiles: {symlink: [history]}",
         )
     });
 }
@@ -920,15 +943,9 @@ fn ran(o: &Observed, text: &str) -> bool {
 }
 
 #[test]
-fn node_lockfile_cleans_node_modules_before_removal() {
-    run(Case {
-        tracked: vec![
-            (".workmux.yaml", "post_create: [install]\n".into()),
-            ("web/pnpm-lock.yaml", "lockfileVersion: 9\n".into()),
-        ],
-        check: |phase, o| assert!(phase == "add" || ran(o, "node_modules"), "{o:#?}"),
-        ..Case::new("node-lockfile", "")
-    });
+fn conversion_never_injects_cleanup() {
+    let result = chasm_worktree::workmux::convert("post_create: [install]", None).unwrap();
+    assert!(!result.project.contains("node_modules"));
 }
 
 // Files.
@@ -1092,6 +1109,7 @@ fn removal_hooks_come_from_the_main_worktree() {
         setup: |side| {
             side.git(&side.repo, &["checkout", "-q", "-b", "topic"]);
             side.write(".workmux.yaml", "pre_remove: [theirs]\n");
+            side.write(".chasm.yaml", "worktree: {hooks: {pre_remove: [theirs]}}");
             side.git(&side.repo, &["commit", "-q", "-am", "their hooks"]);
             side.git(&side.repo, &["checkout", "-q", "main"]);
         },

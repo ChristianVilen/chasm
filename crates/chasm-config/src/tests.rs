@@ -2607,3 +2607,58 @@ fn ci_is_project_only() {
         );
     }
 }
+
+#[test]
+fn shared_project_defaults_replace_lists_per_leaf() {
+    let settings = parse(
+        "worktree: {directory: ../trees, naming: basename, files: {copy: [.env]}, hooks: {post_create: [setup]}}\nchannels: {dev-x: {worktree: {files: {symlink: [history]}, rebase: false}}}",
+    );
+    assert!(settings.diagnostics.is_empty(), "{:?}", rendered(&settings));
+    let c = settings.config.as_ref().unwrap();
+    assert!(
+        show(c, &settings)
+            .iter()
+            .any(|r| r.key == "worktree.rebase" && r.source == Source::Channel)
+    );
+    let selected=worktree::parse_project("worktree: {rebase: null, files: {copy: []}, hooks: {pre_merge: [check]}, panes: [{kind: agent}, {kind: terminal, command: claude, split: down, percent: 35, target: 0}]}",&c.worktree.defaults).unwrap();
+    assert!(!selected.keys.contains("worktree.rebase"));
+    let d = selected.defaults;
+    assert_eq!(d.rebase, Some(false));
+    assert!(d.copy.is_empty() && d.basename);
+    assert_eq!(d.symlink, ["history"]);
+    assert_eq!(d.post_create, ["setup"]);
+    assert_eq!(d.pre_merge, ["check"]);
+    assert_eq!(d.panes[1].kind, worktree::PaneKind::Terminal);
+    for invalid in [
+        "directory: trees",
+        "hook_shell: [bash]",
+        "cleanup: {}",
+        "remove_on_merge: []",
+        "rebase: true, rebase: false",
+        "panes: [{kind: agent, command: bash}]",
+        "panes: [{kind: terminal, target: 0}]",
+        "panes: [{kind: agent},{kind: agent}]",
+    ] {
+        assert!(
+            worktree::parse_project(&format!("worktree: {{{invalid}}}"), &d).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn project_input_is_bounded_and_globs_are_checked_before_planning() {
+    let project = |text: &str| worktree::parse_project(text, &Default::default());
+    for text in ["null", "~", "---", "worktree: {main_branch: inf}"] {
+        project(text).unwrap();
+    }
+    for text in [
+        "worktree: {files: {copy: ['[']}}",
+        "worktree: {files: {copy: [../secret]}}",
+        "worktree: {files: {copy: &list [a], symlink: *list}}",
+    ] {
+        assert!(project(text).is_err(), "{text}");
+    }
+    let deep = format!("{}a{}", "[".repeat(32), "]".repeat(32));
+    assert!(project(&deep).unwrap_err().contains("shallow"));
+}

@@ -385,6 +385,13 @@ fn a_merged_pull_request_at_head_is_merge_evidence() {
 /// no app shows it, and the app is told.
 #[test]
 fn a_worktree_is_removed_when_its_pull_request_merges() {
+    merged_removal(false)
+}
+#[test]
+fn automatic_removal_stops_at_a_failed_pre_remove() {
+    merged_removal(true)
+}
+fn merged_removal(fail_hook: bool) {
     let stub = tempfile::tempdir().unwrap();
     let gh = stub.path().join("gh");
     link_script(
@@ -430,7 +437,13 @@ fn a_worktree_is_removed_when_its_pull_request_merges() {
         fs::rename(stub.path().join("answer.tmp"), stub.path().join("answer")).unwrap();
     };
     pull("OPEN");
-
+    if fail_hook {
+        fs::write(
+            repo.join(".chasm.yaml"),
+            "worktree: {hooks: {pre_remove: ['exit 9']}}",
+        )
+        .unwrap();
+    }
     let mut index = Index::new(&live);
     let Response::ProjectAdded { project_id, .. } =
         live.ctl(Ctl::ProjectAdd { path: repo.clone() })
@@ -463,6 +476,17 @@ fn a_worktree_is_removed_when_its_pull_request_merges() {
     // Shown no more, it goes, and the app is told.
     index.client.showing(chasm_client::Showing::default());
     let deadline = Instant::now() + TIMEOUT;
+    if fail_hook {
+        loop {
+            if live.env.db().query_row("SELECT EXISTS(SELECT 1 FROM merge_removals WHERE state='gave_up' AND hold!='')",[],|row|row.get::<_,bool>(0)).unwrap(){
+                assert!(wt.exists());
+                assert_eq!(git(&repo,&["rev-parse","feature"]),head);
+                return
+            }
+            assert!(Instant::now() < deadline, "no failed removal");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     let removed = loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match index.events.recv_timeout(left) {

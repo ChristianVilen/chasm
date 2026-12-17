@@ -433,6 +433,12 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
                     println!("kind={kind}");
                     println!("name={name}");
                     println!("root={root}");
+                    let dir = std::path::Path::new(&root);
+                    if !dir.join(chasm_worktree::config::PROJECT_FILE).exists()
+                        && chasm_worktree::workmux::project_path(dir).is_some()
+                    {
+                        crate::config::import_hint();
+                    }
                     for worktree in worktrees {
                         println!("worktree={worktree}");
                     }

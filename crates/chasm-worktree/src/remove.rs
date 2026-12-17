@@ -36,6 +36,10 @@ pub enum RemoveStep {
     /// Inspect again and compare with the token.
     Check,
     Snapshot,
+    /// The user waived this failed hook for this removal only.
+    SkippedHook {
+        index: usize,
+    },
     Hook {
         index: usize,
         command: String,
@@ -53,6 +57,7 @@ impl RemoveStep {
     pub fn label(&self) -> String {
         match self {
             RemoveStep::Check => "Check for changes".into(),
+            RemoveStep::SkippedHook { index } => format!("Skipped pre-remove hook {}", index + 1),
             RemoveStep::Snapshot => "Snapshot".into(),
             RemoveStep::Hook { command, .. } => crate::create::Step::Hook {
                 index: 0,
@@ -155,7 +160,8 @@ pub fn plan(
     if path == project.root {
         return Err("the main worktree can't be removed".into());
     }
-    let config: Config = create::config(tools, project, &project.root)?;
+    let scope = crate::config::scope(&path)?.unwrap_or_default();
+    let config: Config = crate::config::scoped(&project.root, &scope, &tools.worktree)?.config();
     let mut steps = vec![RemoveStep::Check, RemoveStep::Snapshot];
     steps.extend(
         config
@@ -338,12 +344,15 @@ impl RemovePlan {
                     (ctx.on_line)(&format!("kept as {}", taken.reference));
                     snapshot = Some(taken);
                 }
+                RemoveStep::SkippedHook { .. } => continue,
                 RemoveStep::Hook { command, .. } => {
                     let vars = [
-                        ("WM_HANDLE", OsString::from(&self.handle)),
-                        ("WORKMUX_HANDLE", OsString::from(&self.handle)),
-                        ("WM_WORKTREE_PATH", self.path.clone().into_os_string()),
-                        ("WM_PROJECT_ROOT", self.main_root.clone().into_os_string()),
+                        ("CHASM_HANDLE", OsString::from(&self.handle)),
+                        ("CHASM_WORKTREE", self.path.clone().into_os_string()),
+                        (
+                            "CHASM_PROJECT_ROOT",
+                            self.main_root.clone().into_os_string(),
+                        ),
                     ];
                     hooks::run(&self.hook_shell, command, &self.path, &vars, ctx)
                         .map_err(|e| failed(e, &snapshot))?;

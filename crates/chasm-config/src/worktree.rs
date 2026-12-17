@@ -37,12 +37,19 @@ pub enum Split {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pane {
     pub kind: PaneKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub focus: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub zoom: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<Split>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<usize>,
 }
 
@@ -59,7 +66,7 @@ fn string(n: &Node) -> Result<String, String> {
             if !n.is_null()
                 && !(*plain
                     && (matches!(text.as_str(), "true" | "false")
-                        || text.parse::<f64>().is_ok())) =>
+                        || text.parse::<f64>().is_ok_and(f64::is_finite))) =>
         {
             Ok(text.clone())
         }
@@ -200,13 +207,33 @@ fn panes(n: &Node) -> Result<Vec<Pane>, String> {
     Ok(out)
 }
 
+fn patterns(n: &Node) -> Result<Vec<String>, String> {
+    let patterns = strings(n)?;
+    for pattern in &patterns {
+        use std::path::{Component, Path};
+        if Path::new(pattern).components().any(|c| {
+            matches!(
+                c,
+                Component::Prefix(_) | Component::RootDir | Component::ParentDir
+            )
+        }) {
+            return Err(format!(
+                "use a relative pattern inside the config directory, got {pattern:?}"
+            ));
+        }
+        glob::Pattern::new(pattern.trim_end_matches('/'))
+            .map_err(|e| format!("fix glob {pattern:?}: {e}"))?;
+    }
+    Ok(patterns)
+}
+
 pub(crate) fn set(d: &mut Defaults, path: &str, n: &Node) -> Result<(), String> {
     match path {
         "worktree.main_branch" => d.main_branch = Some(nonempty(n)?),
         "worktree.base_branch" => d.base_branch = Some(nonempty(n)?),
         "worktree.rebase" => d.rebase = Some(flag(n)?),
-        "worktree.files.copy" => d.copy = strings(n)?,
-        "worktree.files.symlink" => d.symlink = strings(n)?,
+        "worktree.files.copy" => d.copy = patterns(n)?,
+        "worktree.files.symlink" => d.symlink = patterns(n)?,
         "worktree.hooks.post_create" => d.post_create = strings(n)?,
         "worktree.hooks.pre_merge" => d.pre_merge = strings(n)?,
         "worktree.hooks.pre_remove" => d.pre_remove = strings(n)?,
@@ -233,7 +260,7 @@ pub(crate) fn set(d: &mut Defaults, path: &str, n: &Node) -> Result<(), String> 
 }
 
 pub fn parse_project(text: &str, defaults: &Defaults) -> Result<Project, String> {
-    let (root, more) = yaml::parse(text).map_err(|e| {
+    let (root, more) = yaml::parse_project(text).map_err(|e| {
         format!(
             "{}: project: {} (check YAML syntax)",
             e.line.unwrap_or(1),
@@ -247,7 +274,7 @@ pub fn parse_project(text: &str, defaults: &Defaults) -> Result<Project, String>
         defaults: defaults.clone(),
         ..Project::default()
     };
-    if let Some(node) = root {
+    if let Some(node) = root.filter(|n| !n.is_null()) {
         project.mapping("", &node)?
     }
     Ok(project)

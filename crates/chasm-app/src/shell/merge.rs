@@ -34,7 +34,7 @@ impl Shell {
             wait: false,
             worktree: worktree.clone(),
             into: None,
-            rebase: Some(true),
+            rebase: None,
             no_verify: false,
             from: None,
             remove: false,

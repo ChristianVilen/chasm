@@ -49,6 +49,8 @@ const REPOSITORY_ENV: &[&str] = &[
 /// the calling thread blocks, so hooks can be stopped as usual.
 #[derive(Clone, Debug)]
 pub struct Tools {
+    /// Personal defaults of the active channel for worktree operations.
+    pub worktree: chasm_config::worktree::Defaults,
     pub git: PathBuf,
     pub env: Vec<(OsString, OsString)>,
     /// A file the process holds a lock on, which git that writes a
@@ -64,6 +66,7 @@ impl Tools {
             git: "git".into(),
             env: std::env::vars_os().collect(),
             lease: None,
+            worktree: Default::default(),
         }
     }
 

@@ -12,6 +12,7 @@ fn tools() -> Tools {
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ],
         lease: None,
+        worktree: Default::default(),
     }
 }
 

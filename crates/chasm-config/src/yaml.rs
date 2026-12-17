@@ -398,7 +398,18 @@ pub fn within_diagnostic_limits(text: &str) -> bool {
 /// The first document of `text`, `None` if it has none. Later documents
 /// are not read; the bool says whether there were any.
 pub(crate) fn parse(text: &str) -> Result<(Option<Node>, bool), SyntaxError> {
+    parse_document(text, false)
+}
+
+pub(crate) fn parse_project(text: &str) -> Result<(Option<Node>, bool), SyntaxError> {
+    parse_document(text, true)
+}
+
+fn parse_document(text: &str, project: bool) -> Result<(Option<Node>, bool), SyntaxError> {
     let mut reader = Reader {
+        project,
+        depth: 0,
+        nodes: 0,
         events: Parser::new_from_str(text),
         anchors: HashMap::new(),
     };
@@ -423,6 +434,9 @@ pub(crate) fn parse(text: &str) -> Result<(Option<Node>, bool), SyntaxError> {
 }
 
 struct Reader<'a> {
+    project: bool,
+    depth: usize,
+    nodes: usize,
     events: Parser<'a, saphyr_parser::StrInput<'a>>,
     anchors: HashMap<usize, Node>,
 }
@@ -441,6 +455,16 @@ impl<'a> Reader<'a> {
 
     fn node(&mut self, event: Event<'a>, span: Span) -> Result<Node, SyntaxError> {
         let line = line(span.start.line());
+        if self.project {
+            self.nodes += 1;
+            if self.depth >= 16 || self.nodes > 65536 || matches!(event, Event::Alias(_)) {
+                return Err(SyntaxError {
+                    line: Some(line),
+                    message: "use a small, shallow project mapping without YAML aliases".into(),
+                });
+            }
+            self.depth += 1;
+        }
         let (node, anchor) = match event {
             Event::Scalar(text, style, anchor, _) => (
                 Node {
@@ -508,7 +532,10 @@ impl<'a> Reader<'a> {
             }
             event => return Err(unexpected(&event, span)),
         };
-        if anchor != 0 {
+        if self.project {
+            self.depth -= 1;
+        }
+        if !self.project && anchor != 0 {
             self.anchors.insert(anchor, node.clone());
         }
         Ok(node)

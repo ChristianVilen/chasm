@@ -16,11 +16,32 @@ pub enum ConfigCmd {
     /// Print the config file's path
     Path,
     /// Print the file's problems; exits 1 if any is an error
-    Check,
+    Check {
+        #[arg(long)]
+        project: bool,
+    },
     /// Print each setting in force on this channel and where it comes from
-    Show,
+    Show {
+        #[arg(long)]
+        project: bool,
+    },
+    /// Preview a migration to native project settings
+    Import {
+        #[command(subcommand)]
+        source: Import,
+    },
     /// Open the file in $VISUAL or $EDITOR, then check it
     Edit,
+}
+
+#[derive(Subcommand)]
+pub enum Import {
+    /// Translate Workmux settings without running commands
+    Workmux {
+        /// Create a missing .chasm.yaml beside the source
+        #[arg(long)]
+        write: bool,
+    },
 }
 
 struct File {
@@ -107,8 +128,17 @@ pub fn run(paths: &ChannelPaths, cmd: ConfigCmd) -> Result<bool> {
             println!("{}", file.path.display());
             Ok(true)
         }
-        ConfigCmd::Check => Ok(check(paths, &file)),
-        ConfigCmd::Show => show(paths, &file),
+        ConfigCmd::Import {
+            source: Import::Workmux { write },
+        } => import_workmux(write),
+        ConfigCmd::Check { project } => {
+            let ok = check(paths, &file);
+            if project && ok {
+                let _ = selected(&defaults(paths)?)?;
+            }
+            Ok(ok)
+        }
+        ConfigCmd::Show { project } => show(paths, &file, project),
         ConfigCmd::Edit => {
             edit(&file.path)?;
             Ok(check(paths, &file))
@@ -153,7 +183,7 @@ fn owners(paths: &ChannelPaths, config: &chasm_config::Config) {
     }
 }
 
-fn show(paths: &ChannelPaths, file: &File) -> Result<bool> {
+fn show(paths: &ChannelPaths, file: &File, project: bool) -> Result<bool> {
     let parsed = file.load(paths);
     let shown = file.path.display().to_string();
     for diagnostic in &parsed.diagnostics {
@@ -162,7 +192,27 @@ fn show(paths: &ChannelPaths, file: &File) -> Result<bool> {
     let Some(config) = &parsed.config else {
         bail!("{shown} can't be read; chasmd keeps the settings it read last");
     };
-    let mut rows = chasm_config::show(config, &parsed);
+    let mut config = config.clone();
+    let mut keys = std::collections::BTreeSet::new();
+    let mut origin = String::new();
+    let mut ci = None;
+    if project {
+        let selection = selected(&config.worktree.defaults)?;
+        config.worktree.defaults = selection.project.defaults;
+        keys = selection.project.keys;
+        if let Some(path) = selection.file {
+            origin = path.display().to_string()
+        }
+        ci = Some(selection.project.notify_success);
+    }
+    let mut rows = chasm_config::show(&config, &parsed);
+    if let Some(value) = ci {
+        rows.push(chasm_config::Shown {
+            key: "ci.notify_success".into(),
+            value: value.to_string(),
+            source: Source::Default,
+        });
+    }
     // A value such as a block scalar's command stays on its row.
     for row in &mut rows {
         if row.value.contains(char::is_control) {
@@ -173,6 +223,7 @@ fn show(paths: &ChannelPaths, file: &File) -> Result<bool> {
     let value_width = rows.iter().map(|r| r.value.len()).max().unwrap_or(0);
     for row in rows {
         let source = match row.source {
+            _ if keys.contains(row.key.as_str()) => origin.clone(),
             Source::Channel => format!("channels.{}", paths.channel),
             source => source.to_string(),
         };
@@ -204,4 +255,90 @@ fn edit(path: &Path) -> Result<()> {
         bail!("{editor} exited with {status}");
     }
     Ok(())
+}
+
+use chasm_worktree::{config as native, workmux};
+pub fn defaults(paths: &ChannelPaths) -> Result<chasm_config::worktree::Defaults> {
+    Ok(read(paths)?.1.config.unwrap().worktree.defaults)
+}
+fn checkout() -> Result<(PathBuf, PathBuf, PathBuf)> {
+    let cwd = chasm_core::os::canonicalize(".")?;
+    let catalog = chasm_catalog::Catalog::load(&chasm_catalog::Tools::inherit(), &cwd)?;
+    let root = catalog
+        .checkout_at(&cwd)
+        .context("outside checkout")?
+        .path
+        .clone();
+    Ok((cwd, root, catalog.project.root))
+}
+fn legacy(cwd: &Path, root: &Path, main: &Path) -> Option<PathBuf> {
+    workmux::find_project(cwd, root)
+        .map(|p| p.0)
+        .or_else(|| workmux::project_path(main))
+}
+pub fn import_hint() {
+    eprintln!("Workmux settings are inactive. Preview with chasm config import workmux.");
+}
+fn selected(d: &chasm_config::worktree::Defaults) -> Result<native::Selected> {
+    let (cwd, root, main) = checkout()?;
+    let selection = native::current(&cwd, &root, &main, d).map_err(anyhow::Error::msg)?;
+    if selection.file.is_none() && legacy(&cwd, &root, &main).is_some() {
+        import_hint();
+    }
+    Ok(selection)
+}
+fn import_workmux(write: bool) -> Result<bool> {
+    use std::fs;
+    use std::io::Write;
+    let (cwd, root, main) = checkout()?;
+    let mut agent = None;
+    let mut blocked = false;
+    println!(
+        "No automatic node_modules cleanup. Check referenced scripts for legacy variables. Hooks and pane commands can run without approval."
+    );
+    if let Some(path) = workmux::global_path(&chasm_catalog::Tools::inherit().env) {
+        let text = fs::read_to_string(&path)?;
+        agent = workmux::parse(&text)?.agent;
+        let global = workmux::convert(&text, None).map_err(anyhow::Error::msg)?;
+        println!(
+            "Personal config.yaml suggestions from {}\n{}",
+            path.display(),
+            global.suggested_defaults
+        );
+        for issue in global.unresolved {
+            println!("Global unresolved: {issue}");
+            blocked |= !issue.starts_with("unsupported setting");
+        }
+    }
+    let Some(path) = legacy(&cwd, &root, &main) else {
+        if write {
+            bail!("no project Workmux file")
+        }
+        return Ok(true);
+    };
+    let dest = path.with_file_name(native::PROJECT_FILE);
+    let result = workmux::convert(&fs::read_to_string(&path)?, agent.as_deref())
+        .map_err(anyhow::Error::msg)?;
+    if !result.personal.is_empty() {
+        println!("Personal config.yaml suggestion\n{}", result.personal)
+    }
+    println!(
+        "{} -> {}\n{}",
+        path.display(),
+        dest.display(),
+        result.project
+    );
+    for issue in result.unresolved {
+        println!("Unresolved: {issue}");
+        blocked = true
+    }
+    if write {
+        if blocked {
+            bail!("resolve the reported settings before writing")
+        }
+        fs::File::create_new(&dest)
+            .with_context(|| format!("cannot create {}", dest.display()))?
+            .write_all(result.project.as_bytes())?;
+    }
+    Ok(true)
 }

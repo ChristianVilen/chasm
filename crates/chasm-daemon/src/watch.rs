@@ -737,9 +737,9 @@ fn classify(path: &Path, top: &Path, linked: Option<&Linked>) -> Change {
     let mut parts = rel.components();
     match parts.next() {
         Some(Component::Normal(first)) if first == ".git" => git(parts.as_path(), true),
-        _ if [".workmux.yaml", ".workmux.yml"]
-            .iter()
-            .any(|name| rel == Path::new(name)) =>
+        _ if rel
+            .file_name()
+            .is_some_and(|name| name == chasm_worktree::config::PROJECT_FILE) =>
         {
             Change::Shared
         }
@@ -900,8 +900,7 @@ mod tests {
         assert_eq!(change("/repo/.git/worktrees/w/index"), Change::Index);
         assert_eq!(change("/repo/.git/index"), Change::None);
         for path in [
-            "/w/.workmux.yml",
-            "/w/.workmux.yaml",
+            "/w/.chasm.yaml",
             "/repo/.git/config",
             "/repo/.git/worktrees/w/config.worktree",
             "/repo/.git/worktrees/w/HEAD",

@@ -408,7 +408,7 @@ pub enum Action {
         to: QueuePlace,
     },
     /// Creates a worktree on branch `name`, as the project's
-    /// `.workmux.yaml` configures, optionally starting an agent in it. It
+    /// `.chasm.yaml` configures, optionally starting an agent in it. It
     /// runs as a worktree operation keyed by this action's ID, whose
     /// [`Row::WorktreeOp`](crate::Row::WorktreeOp) shows its steps and
     /// output. An empty `name` names the branch from `prompt` before the
@@ -440,6 +440,9 @@ pub enum Action {
     /// [`FetchReq::PullRequests`]: crate::FetchReq::PullRequests
     CreateWorktree {
         project: ProjectId,
+        /// Starting directory inside a checkout of this project.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
@@ -531,7 +534,7 @@ pub enum Action {
     /// Merges the worktree's branch into `into`, else its base, by
     /// fast-forward after the config's `pre_merge` hooks (unless
     /// `no_verify`), in the target's checkout if it has one. With `rebase`,
-    /// or without it when the config's `merge_strategy` is `rebase`, a
+    /// or when omitted and `worktree.rebase` is true (the default), a
     /// branch the target has moved past is rebased onto it first in the
     /// worktree. The worktree stays; removing it is the caller's choice.
     /// Rejected as `Busy` while another agent runs a turn in the source
@@ -570,10 +573,13 @@ pub enum Action {
     /// the step it stopped at; a removal starts again with its check. The
     /// `Ack` comes once it ends, as the operation's own would.
     ///
-    /// This and the three actions after it name the run of `op` they were
+    /// This and the four actions after it name the run of `op` they were
     /// shown, its row's [`attempt`](crate::WorktreeOpRow::attempt), and
     /// are rejected as `AlreadyResolved` once another has taken its place.
     RetryWorktreeOp { op: ActionId, attempt: ActionId },
+    /// Retry a manual removal, skipping only the failed hook recorded
+    /// for this attempt. External resources may remain.
+    RemoveAnyway { op: ActionId, attempt: ActionId },
     /// Skips the step a create stopped at and runs the rest. Rejected as
     /// `Unsupported` for a removal.
     ContinueWorktreeOp { op: ActionId, attempt: ActionId },

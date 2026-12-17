@@ -66,6 +66,21 @@ pub fn plan(
     project: &Project,
     pull: &PullHead,
 ) -> Result<PrPlan, String> {
+    plan_with_config(
+        tools,
+        hosts,
+        project,
+        pull,
+        create::config(tools, project, &project.root)?,
+    )
+}
+pub fn plan_with_config(
+    tools: &Tools,
+    hosts: &Hosts,
+    project: &Project,
+    pull: &PullHead,
+    config: crate::config::Config,
+) -> Result<PrPlan, String> {
     let root = &project.root;
     let refs = Refs::read(tools, hosts, root, REFS_TIMEOUT)?;
     let number = pull.number;
@@ -85,16 +100,17 @@ pub fn plan(
         refs.tracks(branch, head, head_ref)
             || (!fork && branch == head_ref && !refs.has_upstream(branch))
     };
-    let config = create::config(tools, project, root)?;
     let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
     // A worktree whose directory is gone isn't there to open.
     if let Some(w) = worktrees
         .iter()
         .find(|w| w.path.is_dir() && w.branch_name().is_some_and(&ours))
     {
+        let rel = crate::config::scope(&w.path)?.unwrap_or_else(|| config.rel_dir.clone());
+        let cwd = crate::config::checked(&w.path, &rel)?;
         return Ok(PrPlan::Existing {
             path: w.path.clone(),
-            working_dir: Some(w.path.join(&config.rel_dir))
+            working_dir: Some(cwd)
                 .filter(|d| d.is_dir())
                 .unwrap_or_else(|| w.path.clone()),
             branch: w.branch_name().unwrap_or_default().to_owned(),

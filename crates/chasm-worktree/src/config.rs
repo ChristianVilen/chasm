@@ -1,143 +1,9 @@
-//! workmux's configuration as chasm reads it: a project's `.workmux.yaml`
-//! merged over the global `workmux/config.yaml`, with workmux's rules.
-//!
-//! - The project file is the nearest `.workmux.yaml` (else `.workmux.yml`)
-//!   from the start directory up to the root of the worktree holding it,
-//!   else the main worktree's root. Its directory is where `files` are
-//!   taken from, and its path under that worktree's root (`rel_dir`) is
-//!   where they go, and where `post_create` runs, in a new worktree.
-//! - The global file is `$XDG_CONFIG_HOME/workmux/config.yaml` when that
-//!   variable is absolute and the file exists, else
-//!   `$HOME/.config/workmux/config.yaml`; `config.yml` stands in for a
-//!   missing `config.yaml`.
-//! - Scalars come from the project file, else the global one. The lists
-//!   `post_create`, `pre_merge`, `pre_remove`, `files.copy` and `files.symlink` from
-//!   the project replace the global ones, except that an entry
-//!   `<global>` is replaced by the global list. An absent list is not an
-//!   empty one: `post_create: []` turns the global hooks off.
-//! - With no `pre_remove` at all and a Node lockfile in the config's
-//!   directory or a directory just below it, `pre_remove` is workmux's
-//!   `node_modules` cleanup script, as is any entry
-//!   `<cleanup-node-modules>`. `hook_shell` defaults to `bash -c`.
-//!
-//! Keys chasm doesn't use are ignored. Every path and the environment
-//! (`HOME`, `XDG_CONFIG_HOME`) are passed in, never read from the process.
-
-use std::ffi::OsString;
-use std::fs;
-use std::path::{Component, Path, PathBuf};
-
+//! Project discovery and the saved scope of a linked checkout.
+use chasm_catalog::Tools;
+use chasm_config::worktree::{Defaults, Pane};
 use serde::{Deserialize, Serialize};
-
-/// The project config's file names, in the order they are looked for.
-const PROJECT_FILES: [&str; 2] = [".workmux.yaml", ".workmux.yml"];
-const GLOBAL_PLACEHOLDER: &str = "<global>";
-const CLEANUP_NODE_MODULES_PLACEHOLDER: &str = "<cleanup-node-modules>";
-/// workmux's `pre_remove` default for Node projects, verbatim.
-#[cfg(unix)]
-pub const NODE_MODULES_CLEANUP_SCRIPT: &str = include_str!("cleanup_node_modules.sh");
-/// Finish deletion before the hook's kill-on-close job goes away.
-#[cfg(windows)]
-pub const NODE_MODULES_CLEANUP_SCRIPT: &str =
-    "/usr/bin/find . -name node_modules -type d -prune -exec /usr/bin/rm -rf -- {} +";
-const NODE_LOCKFILES: [&str; 3] = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock"];
-
-/// One config file as written. Every field is optional so an absent key
-/// and an empty one stay apart through the merge.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct RawConfig {
-    pub main_branch: Option<String>,
-    pub base_branch: Option<String>,
-    pub worktree_dir: Option<String>,
-    pub worktree_naming: Option<Naming>,
-    pub worktree_prefix: Option<String>,
-    pub hook_shell: Option<Vec<String>>,
-    pub post_create: Option<Vec<String>>,
-    pub pre_merge: Option<Vec<String>>,
-    pub pre_remove: Option<Vec<String>>,
-    #[serde(default)]
-    pub files: RawFiles,
-    pub panes: Option<Vec<Pane>>,
-    pub agent: Option<String>,
-    /// As written; [`Config::merge_strategy`] says what it means.
-    pub merge_strategy: Option<String>,
-}
-
-/// How workmux merges a worktree's branch; chasm lands by fast-forward, after
-/// a rebase with `rebase`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MergeStrategy {
-    Merge,
-    Rebase,
-    Squash,
-}
-
-impl MergeStrategy {
-    pub fn parse(name: &str) -> Option<Self> {
-        match name.trim() {
-            "merge" => Some(Self::Merge),
-            "rebase" => Some(Self::Rebase),
-            "squash" => Some(Self::Squash),
-            _ => None,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Merge => "merge",
-            Self::Rebase => "rebase",
-            Self::Squash => "squash",
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct RawFiles {
-    pub copy: Option<Vec<String>>,
-    pub symlink: Option<Vec<String>>,
-}
-
-/// How a worktree's handle is derived from its branch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Naming {
-    /// The whole branch name.
-    #[default]
-    Full,
-    /// The part after the last `/`.
-    Basename,
-}
-
-/// A pane of workmux's window layout, as written.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pane {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// What it runs; `<agent>` names the configured agent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub focus: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub split: Option<Split>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub percentage: Option<u8>,
-    /// The earlier pane it splits, by index; the one before it otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<usize>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub zoom: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Split {
-    Horizontal,
-    Vertical,
-    Stacked,
-}
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 /// Files a new worktree gets from the config's directory: glob patterns
 /// relative to it.
@@ -147,41 +13,51 @@ pub struct Files {
     pub symlink: Vec<String>,
 }
 
-/// The merged configuration of a project, as one start directory sees it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Config {
     pub main_branch: Option<String>,
-    /// The default base of a new branch; `auto` means the main branch.
     pub base_branch: Option<String>,
+    pub rebase: bool,
     pub worktree_dir: Option<String>,
-    pub worktree_naming: Naming,
+    pub basename: bool,
     pub worktree_prefix: String,
-    /// The argv a hook command is appended to.
     pub hook_shell: Vec<String>,
     pub post_create: Vec<String>,
     pub pre_merge: Vec<String>,
     pub pre_remove: Vec<String>,
     pub files: Files,
-    /// The window layout a new worktree opens with; see [`crate::panes`].
-    pub panes: Option<Vec<Pane>>,
-    /// The agent `<agent>` names.
-    pub agent: Option<String>,
-    /// How `merge` lands a branch; none if neither config says.
-    pub merge_strategy: Option<MergeStrategy>,
-    /// A `merge_strategy` that names no strategy, left for `merge` to
-    /// refuse: a typo there doesn't stop any other command.
-    pub merge_strategy_unknown: Option<String>,
-    /// The directory holding the project config, or the main worktree's
-    /// root when there is none: where `files` are taken from.
+    pub panes: Vec<Pane>,
     pub config_dir: PathBuf,
-    /// `config_dir` relative to the root of the worktree it is in.
     pub rel_dir: PathBuf,
-    /// The project config file read, if any.
-    pub project_file: Option<PathBuf>,
-    /// The global config file read, if any.
-    pub global_file: Option<PathBuf>,
 }
-
+impl Selected {
+    pub fn config(self) -> Config {
+        let d = self.project.defaults;
+        Config {
+            main_branch: d.main_branch,
+            base_branch: d.base_branch,
+            rebase: d.rebase.unwrap_or(true),
+            worktree_dir: d.directory,
+            basename: d.basename,
+            worktree_prefix: d.prefix,
+            hook_shell: if d.hook_shell.is_empty() {
+                vec!["bash".into(), "-c".into()]
+            } else {
+                d.hook_shell
+            },
+            post_create: d.post_create,
+            pre_merge: d.pre_merge,
+            pre_remove: d.pre_remove,
+            files: Files {
+                copy: d.copy,
+                symlink: d.symlink,
+            },
+            panes: d.panes,
+            config_dir: self.dir,
+            rel_dir: self.relative,
+        }
+    }
+}
 #[derive(Debug)]
 pub struct ConfigError(pub String);
 
@@ -193,254 +69,17 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// Where a lookup starts and what bounds it.
-pub struct Lookup<'a> {
-    /// The directory the project config is looked for from.
-    pub start: &'a Path,
-    /// The root of the worktree holding `start`; the search stops there.
-    pub worktree_root: &'a Path,
-    /// The main worktree's root, the fallback.
-    pub main_root: &'a Path,
-    /// The environment `HOME` and `XDG_CONFIG_HOME` are read from.
-    pub env: &'a [(OsString, OsString)],
-}
-
-/// Reads and merges the configuration `lookup` names.
-pub fn load(lookup: &Lookup<'_>) -> Result<Config, ConfigError> {
-    let global_file = global_path(lookup.env);
-    let global = match &global_file {
-        Some(path) => read(path)?,
-        None => RawConfig::default(),
-    };
-    let found = find_project(lookup.start, lookup.worktree_root)
-        .or_else(|| project_path(lookup.main_root).map(|file| (file, PathBuf::new())));
-    let (project, project_file, rel_dir) = match found {
-        Some((file, rel)) => (read(&file)?, Some(file), rel),
-        None => (RawConfig::default(), None, PathBuf::new()),
-    };
-    let config_dir = match &project_file {
-        Some(file) => file.parent().unwrap_or(lookup.main_root).to_path_buf(),
-        None => lookup.main_root.to_path_buf(),
-    };
-    let mut config = merge(global, project, config_dir, rel_dir);
-    config.project_file = project_file;
-    config.global_file = global_file;
-    Ok(config)
-}
-
-/// Parses one config file's text.
-pub fn parse(text: &str) -> Result<RawConfig, ConfigError> {
-    // An empty or all-comment file is an empty config.
-    if serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
-        .map_err(|e| ConfigError(e.to_string()))?
-        .is_null()
-    {
-        return Ok(RawConfig::default());
-    }
-    let raw: RawConfig = serde_yaml_ng::from_str(text).map_err(|e| ConfigError(e.to_string()))?;
-    if let Some(panes) = &raw.panes {
-        validate_panes(panes)?;
-    }
-    if let Some(shell) = &raw.hook_shell
-        && shell.first().is_none_or(|s| s.trim().is_empty())
-    {
-        return Err(ConfigError(
-            "'hook_shell' must start with an executable".into(),
-        ));
-    }
-    Ok(raw)
-}
-
-fn read(path: &Path) -> Result<RawConfig, ConfigError> {
-    let text = fs::read_to_string(path)
-        .map_err(|e| ConfigError(format!("cannot read {}: {e}", path.display())))?;
-    parse(&text).map_err(|e| ConfigError(format!("{}: {e}", path.display())))
-}
-
-/// Merges `project` over `global` and applies the defaults, for a project
-/// config in `config_dir`, at `rel_dir` in its worktree.
-pub fn merge(
-    global: RawConfig,
-    project: RawConfig,
-    config_dir: PathBuf,
-    rel_dir: PathBuf,
-) -> Config {
-    let has_lockfile = has_node_lockfile(&config_dir);
-    let mut pre_remove = splice(global.pre_remove, project.pre_remove);
-    if pre_remove.is_none() && has_lockfile {
-        pre_remove = Some(vec![NODE_MODULES_CLEANUP_SCRIPT.to_owned()]);
-    }
-    let mut pre_remove = pre_remove.unwrap_or_default();
-    for hook in &mut pre_remove {
-        if hook.trim() == CLEANUP_NODE_MODULES_PLACEHOLDER {
-            *hook = NODE_MODULES_CLEANUP_SCRIPT.to_owned();
-        }
-    }
-    let strategy = project.merge_strategy.or(global.merge_strategy);
-    Config {
-        main_branch: project.main_branch.or(global.main_branch),
-        base_branch: project.base_branch.or(global.base_branch),
-        worktree_dir: project.worktree_dir.or(global.worktree_dir),
-        // workmux takes the project's naming only when it isn't the default.
-        worktree_naming: match project.worktree_naming {
-            Some(naming) if naming != Naming::Full => naming,
-            _ => global.worktree_naming.unwrap_or_default(),
-        },
-        worktree_prefix: project
-            .worktree_prefix
-            .or(global.worktree_prefix)
-            .unwrap_or_default(),
-        hook_shell: project
-            .hook_shell
-            .or(global.hook_shell)
-            .unwrap_or_else(|| vec!["bash".into(), "-c".into()]),
-        post_create: splice(global.post_create, project.post_create).unwrap_or_default(),
-        pre_merge: splice(global.pre_merge, project.pre_merge).unwrap_or_default(),
-        pre_remove,
-        files: Files {
-            copy: splice(global.files.copy, project.files.copy).unwrap_or_default(),
-            symlink: splice(global.files.symlink, project.files.symlink).unwrap_or_default(),
-        },
-        panes: project.panes.or(global.panes),
-        agent: project.agent.or(global.agent),
-        merge_strategy: strategy.as_deref().and_then(MergeStrategy::parse),
-        merge_strategy_unknown: strategy.filter(|s| MergeStrategy::parse(s).is_none()),
-        config_dir,
-        rel_dir,
-        project_file: None,
-        global_file: None,
-    }
-}
-
-/// The project's list, with each `<global>` replaced by the global list;
-/// the global list if the project has none.
-fn splice(global: Option<Vec<String>>, project: Option<Vec<String>>) -> Option<Vec<String>> {
-    let Some(project) = project else {
-        return global;
-    };
-    let global = global.unwrap_or_default();
-    Some(
-        project
-            .into_iter()
-            .flat_map(|item| {
-                if item == GLOBAL_PLACEHOLDER {
-                    global.clone()
-                } else {
-                    vec![item]
-                }
-            })
-            .collect(),
-    )
-}
-
 fn env_var<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsString> {
     env.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v)
 }
 
-/// The active global configuration file, in lookup precedence order.
-pub fn global_path(env: &[(OsString, OsString)]) -> Option<PathBuf> {
-    let in_dir = |dir: PathBuf| {
-        ["config.yaml", "config.yml"]
-            .iter()
-            .map(|name| dir.join("workmux").join(name))
-            .find(|p| p.is_file())
-    };
-    let xdg = env_var(env, "XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute());
-    if let Some(found) = xdg.and_then(in_dir) {
-        return Some(found);
-    }
-    env_var(env, "HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .and_then(|home| in_dir(home.join(".config")))
-}
-
-/// The active project file directly in this directory.
-pub fn project_path(dir: &Path) -> Option<PathBuf> {
-    PROJECT_FILES
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|p| p.is_file())
-}
-
-/// The nearest project config from `start` up to `root`, and its
-/// directory relative to `root`.
-fn find_project(start: &Path, root: &Path) -> Option<(PathBuf, PathBuf)> {
-    let rel = start.strip_prefix(root).ok()?;
-    let mut dir = start.to_path_buf();
-    let mut rel = rel.to_path_buf();
-    loop {
-        if let Some(file) = project_path(&dir) {
-            return Some((file, rel));
-        }
-        if dir == root || !dir.pop() {
-            return None;
-        }
-        rel.pop();
-    }
-}
-
-/// Whether `dir` or a directory just below it (not hidden, not
-/// `node_modules`) holds a Node lockfile.
-fn has_node_lockfile(dir: &Path) -> bool {
-    let has = |d: &Path| NODE_LOCKFILES.iter().any(|name| d.join(name).is_file());
-    if has(dir) {
-        return true;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        !name.starts_with('.')
-            && name != "node_modules"
-            && entry.file_type().is_ok_and(|t| t.is_dir())
-            && has(&entry.path())
-    })
-}
-
-/// workmux's checks of a pane list.
-fn validate_panes(panes: &[Pane]) -> Result<(), ConfigError> {
-    let err = |i: usize, what: &str| Err(ConfigError(format!("pane {i}: {what}")));
-    let mut zoomed = 0;
-    for (i, pane) in panes.iter().enumerate() {
-        if i == 0 && (pane.split.is_some() || pane.size.is_some() || pane.percentage.is_some()) {
-            return err(i, "the first pane can't have split, size or percentage");
-        }
-        if i > 0 && pane.split.is_none() {
-            return err(i, "every pane after the first needs a split");
-        }
-        if pane.size.is_some() && pane.percentage.is_some() {
-            return err(i, "size and percentage can't both be set");
-        }
-        if pane.percentage.is_some_and(|p| !(1..=100).contains(&p)) {
-            return err(i, "percentage must be 1 to 100");
-        }
-        if pane.split == Some(Split::Stacked) && (pane.size.is_some() || pane.percentage.is_some())
-        {
-            return err(i, "a stacked pane has no size");
-        }
-        if pane.target.is_some_and(|t| t >= i) {
-            return err(i, "target must be an earlier pane");
-        }
-        zoomed += usize::from(pane.zoom);
-    }
-    if zoomed > 1 {
-        return Err(ConfigError("at most one pane can be zoomed".into()));
-    }
-    Ok(())
-}
-
 impl Config {
-    /// The handle, a worktree's directory name, for `branch`: workmux's
+    /// The handle, a worktree's directory name, for `branch`: the configured
     /// naming and prefix, slugged.
     pub fn handle(&self, branch: &str) -> String {
-        let name = match self.worktree_naming {
-            Naming::Full => branch,
-            Naming::Basename => branch
+        let name = match self.basename {
+            false => branch,
+            true => branch
                 .trim_end_matches('/')
                 .rsplit('/')
                 .next()
@@ -470,7 +109,7 @@ impl Config {
             && expanded[open..].contains('}')
         {
             return Err(ConfigError(format!(
-                "worktree_dir {dir:?} has a placeholder other than {{project}}"
+                "worktree.directory {dir:?} has a placeholder other than {{project}}"
             )));
         }
         let path = if expanded == "~" || expanded.starts_with("~/") {
@@ -506,174 +145,83 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn merged(global: &str, project: &str) -> Config {
-        merge(
-            parse(global).unwrap(),
-            parse(project).unwrap(),
-            PathBuf::from("/nonexistent"),
-            PathBuf::new(),
-        )
+pub fn metadata(root: &Path) -> Option<PathBuf> {
+    let git = root.join(".git");
+    if !git.symlink_metadata().ok()?.is_file() {
+        return None;
     }
+    let link = std::fs::read_to_string(git).ok()?;
+    Some(
+        root.join(link.trim().strip_prefix("gitdir: ")?)
+            .join("chasm-scope"),
+    )
+}
 
-    #[test]
-    fn merge_strategy_comes_from_the_project_else_the_global_config() {
-        assert_eq!(merged("", "").merge_strategy, None);
-        let global = "merge_strategy: rebase\n";
-        assert_eq!(
-            merged(global, "").merge_strategy,
-            Some(MergeStrategy::Rebase)
-        );
-        let c = merged(global, "merge_strategy: squash\n");
-        assert_eq!(c.merge_strategy, Some(MergeStrategy::Squash));
-        // An unknown one loads, and is kept for merge to refuse.
-        let c = merged(global, "merge_strategy: fast\n");
-        assert_eq!(c.merge_strategy, None);
-        assert_eq!(c.merge_strategy_unknown.as_deref(), Some("fast"));
+pub fn scope(root: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(path) = metadata(root) else {
+        return Ok(None);
+    };
+    if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        return Err(format!("{}: expected a regular scope file", path.display()));
     }
-
-    #[test]
-    fn project_lists_replace_global_ones_unless_they_splice_them() {
-        let global = "files:\n  symlink: [a, b]\npost_create: [g1]\n";
-        let c = merged(global, "files:\n  symlink: [x, \"<global>\", y]\n");
-        assert_eq!(c.files.symlink, ["x", "a", "b", "y"]);
-        assert_eq!(c.post_create, ["g1"], "absent inherits");
-        let c = merged(global, "post_create: []\nfiles:\n  symlink: [z]\n");
-        assert!(c.post_create.is_empty(), "empty replaces");
-        assert_eq!(c.files.symlink, ["z"]);
-        let c = merged("pre_merge: [g]\n", "pre_merge: [p, \"<global>\"]\n");
-        assert_eq!(c.pre_merge, ["p", "g"]);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let rel: PathBuf =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            checked(root, &rel)?;
+            Ok(Some(rel))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
-
-    #[test]
-    fn scalars_come_from_the_project_first() {
-        let c = merged(
-            "hook_shell: [/bin/zsh, -c]\nbase_branch: dev\nworktree_naming: basename\n",
-            "base_branch: main\nworktree_naming: full\n",
-        );
-        assert_eq!(c.hook_shell, ["/bin/zsh", "-c"]);
-        assert_eq!(c.base_branch.as_deref(), Some("main"));
-        // workmux keeps the global naming when the project's is the default.
-        assert_eq!(c.worktree_naming, Naming::Basename);
-        assert_eq!(merged("", "").hook_shell, ["bash", "-c"]);
-    }
-
-    #[test]
-    fn handles_follow_workmux_naming() {
-        let c = merged("", "worktree_prefix: wt-\n");
-        assert_eq!(c.handle("feature/Auth_OAuth"), "wt-feature-auth-oauth");
-        let c = merged("worktree_naming: basename\n", "");
-        assert_eq!(c.handle("feature/auth/"), "auth");
-        assert_eq!(slugify("--a..b--"), "a-b");
-    }
-
-    #[test]
-    fn worktree_base_expands_like_workmux() {
-        let env = vec![(OsString::from("HOME"), OsString::from("/home/u"))];
-        let root = Path::new("/code/proj");
-        let base = |dir: &str| {
-            let c = merged("", &format!("worktree_dir: '{dir}'\n"));
-            c.worktree_base(root, &env)
+}
+pub fn checked(root: &Path, rel: &Path) -> Result<PathBuf, String> {
+    let mut dir = root.to_owned();
+    for part in rel.components() {
+        let Component::Normal(name) = part else {
+            return Err("invalid saved project directory".into());
         };
-        assert_eq!(
-            merged("", "").worktree_base(root, &env).unwrap(),
-            Path::new("/code/proj__worktrees")
-        );
-        assert_eq!(
-            base(".worktrees").unwrap(),
-            Path::new("/code/proj/.worktrees")
-        );
-        assert_eq!(base("../wt/{project}").unwrap(), Path::new("/code/wt/proj"));
-        assert_eq!(base("~/wt").unwrap(), Path::new("/home/u/wt"));
-        assert!(base("{nope}").is_err());
+        dir.push(name);
+        match dir.symlink_metadata() {
+            Ok(m) if !m.is_dir() => {
+                return Err(format!(
+                    "{}: expected a real directory inside the checkout",
+                    dir.display()
+                ));
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => (),
+        }
     }
-
-    #[test]
-    fn node_cleanup_is_the_default_pre_remove_and_a_placeholder() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("web")).unwrap();
-        fs::write(dir.path().join("web/pnpm-lock.yaml"), "").unwrap();
-        let with = |project: &str| {
-            merge(
-                RawConfig::default(),
-                parse(project).unwrap(),
-                dir.path().to_path_buf(),
-                PathBuf::new(),
-            )
-        };
-        assert_eq!(with("").pre_remove, [NODE_MODULES_CLEANUP_SCRIPT]);
-        assert!(with("pre_remove: []").pre_remove.is_empty());
-        assert_eq!(
-            with("pre_remove: [x, <cleanup-node-modules>]").pre_remove,
-            ["x", NODE_MODULES_CLEANUP_SCRIPT]
-        );
+    Ok(dir)
+}
+pub fn scoped(root: &Path, rel: &Path, d: &Defaults) -> Result<Selected, String> {
+    let dir = checked(root, rel)?;
+    if !rel.as_os_str().is_empty()
+        && let Some(s) = read_native(&dir, root, d)?
+    {
+        return Ok(s);
     }
-
-    #[test]
-    fn invalid_panes_are_refused() {
-        assert!(parse("panes:\n  - split: horizontal\n").is_err());
-        assert!(parse("panes:\n  - command: a\n  - command: b\n").is_err());
-        assert!(parse("hook_shell: []\n").is_err());
-        assert_eq!(parse("# nothing\n").unwrap(), RawConfig::default());
+    fallback(root, d)
+}
+pub fn landing(tools: &Tools, root: &Path) -> Result<Config, String> {
+    Ok(scoped(root, &scope(root)?.unwrap_or_default(), &tools.worktree)?.config())
+}
+/// Existing checkouts keep their saved project even when an agent starts elsewhere.
+pub fn current(
+    start: &Path,
+    checkout: &Path,
+    main: &Path,
+    d: &Defaults,
+) -> Result<Selected, String> {
+    if let Some(rel) = scope(checkout)? {
+        let selected = scoped(checkout, &rel, d)?;
+        if selected.file.is_some() {
+            return Ok(selected);
+        }
+        return fallback(main, d);
     }
-
-    #[test]
-    fn lookup_finds_the_nearest_project_file_and_the_xdg_global_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("repo");
-        let sub = root.join("apps/web");
-        fs::create_dir_all(&sub).unwrap();
-        fs::write(root.join(".workmux.yaml"), "post_create: [root]\n").unwrap();
-        fs::write(root.join("apps/.workmux.yml"), "post_create: [apps]\n").unwrap();
-        let xdg = dir.path().join("xdg");
-        fs::create_dir_all(xdg.join("workmux")).unwrap();
-        fs::write(xdg.join("workmux/config.yaml"), "hook_shell: [zsh, -c]\n").unwrap();
-        let home = dir.path().join("home");
-        fs::create_dir_all(home.join(".config/workmux")).unwrap();
-        fs::write(
-            home.join(".config/workmux/config.yaml"),
-            "hook_shell: [sh, -c]\n",
-        )
-        .unwrap();
-        let env = |xdg: &Path| {
-            vec![
-                (OsString::from("HOME"), home.clone().into_os_string()),
-                (
-                    OsString::from("XDG_CONFIG_HOME"),
-                    xdg.as_os_str().to_owned(),
-                ),
-            ]
-        };
-
-        let env1 = env(&xdg);
-        let c = load(&Lookup {
-            start: &sub,
-            worktree_root: &root,
-            main_root: &root,
-            env: &env1,
-        })
-        .unwrap();
-        assert_eq!(c.post_create, ["apps"]);
-        assert_eq!(c.rel_dir, Path::new("apps"));
-        assert_eq!(c.config_dir, root.join("apps"));
-        assert_eq!(c.hook_shell, ["zsh", "-c"]);
-
-        // A relative XDG_CONFIG_HOME is ignored.
-        let env2 = env(Path::new("rel"));
-        let c = load(&Lookup {
-            start: &root,
-            worktree_root: &root,
-            main_root: &root,
-            env: &env2,
-        })
-        .unwrap();
-        assert_eq!(c.post_create, ["root"]);
-        assert_eq!(c.rel_dir, Path::new(""));
-        assert_eq!(c.hook_shell, ["sh", "-c"]);
-    }
+    resolve(start, checkout, main, d)
 }
 
 pub const PROJECT_FILE: &str = ".chasm.yaml";
@@ -725,8 +273,11 @@ fn read_native(
     match file.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", file.display())),
-        Ok(m) if !m.is_file() => {
-            return Err(format!("{}: use a regular project file", file.display()));
+        Ok(m) if !m.is_file() || m.len() > 1024 * 1024 => {
+            return Err(format!(
+                "{}: use a regular project file up to 1 MiB",
+                file.display()
+            ));
         }
         _ => (),
     }

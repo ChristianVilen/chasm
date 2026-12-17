@@ -204,6 +204,7 @@ impl Fixture {
 
     fn create(&self, pr: &str, prompt: Option<&str>) -> Action {
         Action::CreateWorktree {
+            start: None,
             project: self.project.clone(),
             name: String::new(),
             base: None,
@@ -374,6 +375,24 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
 
     // Asked again, a pull request opens the worktree that has it: with a
     // prompt, in a new session there.
+    let pkg = fx.root.join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join(".chasm.yaml"), "").unwrap();
+    let linked = fx.path("fix");
+    let metadata = chasm_worktree::config::metadata(&linked).unwrap();
+    fs::write(&metadata, r#""pkg""#).unwrap();
+    std::os::unix::fs::symlink(&fx.dir, linked.join("pkg")).unwrap();
+    let mut reopen = fx.create("2", None);
+    if let Action::CreateWorktree { start, .. } = &mut reopen {
+        *start = Some(pkg.display().to_string())
+    }
+    assert!(matches!(
+        app.act(reopen),
+        ActResult::Rejected {
+            reason: Rejection::WorktreeFailed(_)
+        }
+    ));
+    fs::remove_file(linked.join("pkg")).unwrap();
     let (path, session, existing) = created(&app.act(fx.create("2", None)));
     assert_eq!((path, session, existing), (fx.path("fix"), None, true));
     let (path, session, existing) = created(&app.act(fx.create("3", Some("again"))));

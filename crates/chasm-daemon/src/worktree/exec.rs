@@ -378,7 +378,9 @@ pub(super) fn steps(
                     let stage = match plan.steps[step] {
                         RemoveStep::Check | RemoveStep::Recheck => WorktreeStage::Check,
                         RemoveStep::Snapshot => WorktreeStage::Snapshot,
-                        RemoveStep::Hook { .. } => WorktreeStage::Hook,
+                        RemoveStep::Hook { .. } | RemoveStep::SkippedHook { .. } => {
+                            WorktreeStage::Hook
+                        }
                         RemoveStep::Checkout | RemoveStep::Branch => WorktreeStage::Remove,
                     };
                     Outcome::Failed {

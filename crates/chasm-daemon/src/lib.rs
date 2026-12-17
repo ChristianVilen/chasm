@@ -602,6 +602,7 @@ impl Shared {
 
     /// `tools`, whose git that writes worktrees' files holds the lease.
     pub(crate) fn leased(&self, mut tools: chasm_catalog::Tools) -> chasm_catalog::Tools {
+        tools.worktree = self.settings.config().worktree.defaults.clone();
         tools.lease = self.lease.get().cloned().flatten();
         tools
     }

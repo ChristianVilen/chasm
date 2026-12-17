@@ -230,7 +230,7 @@ pub(crate) fn spawn(
             }
         };
         let tools = Tools::inherit();
-        let diffs = spawn_diffs(tools.clone(), watches, global.clone());
+        let diffs = spawn_diffs(tools.clone(), settings.clone(), watches, global.clone());
         let mut trees = super::trees::Trees::new(global.clone());
         // Each project as last listed, by common git dir.
         let mut listed: HashMap<PathBuf, Listed> = HashMap::new();
@@ -456,16 +456,18 @@ impl Snapshot {
         watches: &Arc<Watches>,
         previous: Option<&Self>,
     ) -> Self {
-        // Global files and project symlink targets can be outside the
-        // watched roots. The main checkout's config is a fallback for all.
-        let configs = chasm_worktree::config::global_path(&tools.env)
-            .into_iter()
-            .chain(
-                catalog
-                    .worktrees
-                    .iter()
-                    .filter_map(|w| chasm_worktree::config::project_path(&w.path)),
-            )
+        let configs = catalog
+            .worktrees
+            .iter()
+            .flat_map(|w| {
+                let nested = chasm_worktree::config::scope(&w.path)
+                    .ok()
+                    .flatten()
+                    .filter(|rel| !rel.as_os_str().is_empty())
+                    .map(|rel| w.path.join(rel));
+                std::iter::once(w.path.clone()).chain(nested)
+            })
+            .map(|dir| dir.join(chasm_worktree::config::PROJECT_FILE))
             .map(|path| {
                 let meta = path.metadata().ok();
                 ConfigStamp {
@@ -682,7 +684,8 @@ fn queue(followed: &mut Vec<Followed>, (project, generation, catalog): (ProjectI
 /// of one of them changes. Projects are read in the order they were first
 /// queued, each from its latest queued load.
 fn spawn_diffs(
-    tools: Tools,
+    mut tools: Tools,
+    settings: Arc<crate::config::Settings>,
     watches: Arc<Watches>,
     global: Sender<GlobalMsg>,
 ) -> Sender<(ProjectId, u64, Catalog)> {
@@ -695,6 +698,13 @@ fn spawn_diffs(
                     Ok(load) => queue(&mut followed, load),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
+                }
+            }
+            let config = settings.config();
+            if tools.worktree != config.worktree.defaults {
+                tools.worktree = config.worktree.defaults.clone();
+                for entry in &mut followed {
+                    entry.fresh = true;
                 }
             }
             watches.cleanup();
@@ -1169,9 +1179,8 @@ exec git "$@"
         }
 
         git(&root, &["branch", "external", "topic4"]);
-        let config = dir.join("external.yml");
-        std::os::unix::fs::symlink(&config, root.join(".workmux.yaml")).unwrap();
-        fs::write(root.join(".git/info/exclude"), ".workmux.yaml\n").unwrap();
+        let config = dir.join("topic4/.chasm.yaml");
+        fs::write(root.join(".git/info/exclude"), ".chasm.yaml\n").unwrap();
         let catalog = Catalog::load(&tools, &root).unwrap();
         let log = dir.join("calls");
         let wrapper = dir.join("count-git");
@@ -1277,10 +1286,23 @@ exec git "$@"
         assert!(read(entry, retry, 1)[0].diff.is_some());
 
         let retry_calls = fs::read_to_string(&log).unwrap();
-        fs::write(&config, "main_branch: main\n").unwrap();
-        read(entry, snapshot(), 1);
         let seen = watches.stamp(&counted, &path).unwrap();
-        fs::write(&config, "main_branch: external\n").unwrap();
+        fs::write(&config, "worktree: {main_branch: external}\n").unwrap();
+        // Consume the checkout event before isolating the target retry.
+        watches.ask((4, 1));
+        assert_ne!(
+            seen,
+            watches
+                .wait(
+                    &counted,
+                    &path,
+                    seen,
+                    Duration::from_secs(5),
+                    (4, 1),
+                    || false
+                )
+                .unwrap()
+        );
         entry.read_at -= REREAD;
         let config_change = entry.due(&counted, &watches).unwrap();
         assert_ne!(seen, watches.stamp(&counted, &path).unwrap());
@@ -1407,7 +1429,7 @@ exec git "$@"
         ));
         assert!(!retry_calls.contains("config --local"));
         let seen = watches.stamp(&counted, &path).unwrap();
-        fs::write(&config, "main_branch: main\n").unwrap();
+        fs::write(&config, "worktree: {main_branch: main}\n").unwrap();
         queue(&mut followed, (ProjectId("p".into()), 5, catalog.clone()));
         assert!(followed[0].due(&counted, &watches).is_some());
         assert_ne!(seen, watches.stamp(&counted, &path).unwrap());

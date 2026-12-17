@@ -147,37 +147,3 @@ pub fn watch(
         }),
     }
 }
-#[cfg(all(test, windows))]
-#[test]
-fn node_cleanup_with_only_git_cmd_and_system32() {
-    use std::{env, fs};
-    let mut tools = Tools::inherit();
-    let git_cmd = env::split_paths(&env::var_os("PATH").unwrap())
-        .find(|dir| dir.join("git.exe").is_file() && dir.ends_with("cmd"))
-        .expect("Git for Windows cmd directory");
-    let system = std::path::PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32");
-    tools.env.retain(|(k, _)| !k.eq_ignore_ascii_case("PATH"));
-    tools
-        .env
-        .push(("PATH".into(), env::join_paths([system, git_cmd]).unwrap()));
-    let dir = tempfile::tempdir().unwrap();
-    let modules = dir.path().join("some project/node_modules");
-    fs::create_dir_all(&modules).unwrap();
-    fs::write(modules.join("file"), "test").unwrap();
-    let mut ctx = StepCtx {
-        tools: &tools,
-        timeout: Duration::from_secs(20),
-        stop: &AtomicBool::new(false),
-        on_line: &mut |line| eprintln!("{line}"),
-        on_spawn: &mut |_| {},
-    };
-    run(
-        &["bash".into(), "-c".into()],
-        crate::config::NODE_MODULES_CLEANUP_SCRIPT,
-        dir.path(),
-        &[],
-        &mut ctx,
-    )
-    .unwrap();
-    assert!(!modules.exists());
-}

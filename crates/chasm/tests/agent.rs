@@ -521,8 +521,8 @@ fn list_here_and_remove_follow_the_worktree() {
 fn a_new_worktree_s_prompt_waits_out_a_failed_setup() {
     let chasm = Chasm::prepare("held", 2);
     std::fs::write(
-        chasm.repo.join(".workmux.yaml"),
-        "post_create:\n  - test -e \"$WM_PROJECT_ROOT/../ok\" || { echo installing; exit 3; }\n",
+        chasm.repo.join(".chasm.yaml"),
+        "worktree:\n  hooks:\n    post_create:\n      - test -e \"$CHASM_PROJECT_ROOT/../ok\" || { echo installing; exit 3; }\n",
     )
     .unwrap();
     for args in [

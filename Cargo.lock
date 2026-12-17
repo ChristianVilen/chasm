@@ -1041,6 +1041,7 @@ dependencies = [
 name = "chasm-catalog"
 version = "0.1.2"
 dependencies = [
+ "chasm-config",
  "chasm-core",
  "chasm-run",
  "libc",
@@ -1096,6 +1097,7 @@ dependencies = [
  "chasm-model",
  "core-foundation",
  "core-text",
+ "glob",
  "humantime",
  "libc",
  "saphyr-parser",

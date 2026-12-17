@@ -31,6 +31,8 @@ const FORMAT: &str = "1";
 /// A snapshot as its ref and trailers describe it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub scope: PathBuf,
     /// The full ref name.
     pub reference: String,
     pub oid: String,
@@ -113,6 +115,11 @@ pub fn take(
             .filter(|v| !v.is_empty() && !v.contains(['\n', '\r', '\0', '\u{1}']))
             .map(str::to_owned)
     };
+    let scope = crate::config::scope(&inspection.path)?.unwrap_or_default();
+    trailers.push_str(&format!(
+        "Chasm-Scope: {}\n",
+        serde_json::to_string(&scope).map_err(|e| e.to_string())?
+    ));
     let (reason, pr) = (clean(&why.reason), clean(&why.pr));
     if let Some(reason) = &reason {
         trailers.push_str(&format!("Chasm-Reason: {reason}\n"));
@@ -152,6 +159,7 @@ pub fn take(
             continue;
         }
         return Ok(Snapshot {
+            scope,
             reference,
             oid,
             handle: inspection.handle.clone(),
@@ -213,6 +221,10 @@ pub fn list(tools: &Tools, root: &Path) -> Result<Vec<Snapshot>, String> {
                 return None;
             }
             Some(Snapshot {
+                scope: match trailer("Scope") {
+                    Some(text) => serde_json::from_str(&text).ok()?,
+                    None => PathBuf::new(),
+                },
                 reference,
                 oid,
                 handle: trailer("Handle")?,
@@ -324,7 +336,7 @@ pub fn restore_plan(
             return Err("the snapshot's recorded HEAD or index doesn't match its parents".into());
         }
     }
-    let config = create::config(tools, project, root)?;
+    let config = crate::config::scoped(root, &snapshot.scope, &tools.worktree)?.config();
     let wanted = snapshot
         .branch
         .clone()
@@ -355,9 +367,10 @@ pub fn restore_plan(
             index_tree: snapshot.index_tree.clone(),
             work_tree: snapshot.work_tree.clone(),
         };
-        return Ok(create::build(
-            project, &branch, handle, path, source, &config, false,
-        ));
+        let mut plan = create::build(project, &branch, handle, path, source, &config, false);
+        // File sources can fall back to main while the branch keeps its scope.
+        plan.rel_dir = snapshot.scope.clone();
+        return Ok(plan);
     }
     Err(format!("no free branch name for {wanted}"))
 }

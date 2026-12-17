@@ -8,6 +8,7 @@ license.workspace = true
 # Projects, their git worktrees, and the worktrees' diff stats and pull
 # requests. Runs git and gh; owns no state.
 [dependencies]
+chasm-config={path="../chasm-config"}
 chasm-core = { path = "../chasm-core" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

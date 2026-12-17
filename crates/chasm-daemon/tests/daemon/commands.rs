@@ -7443,6 +7443,21 @@ esac
         live.ctl(Ctl::ProjectAdd { path: cwd.clone() }),
         Response::ProjectAdded { .. }
     ));
+    let main = cwd;
+    let cwd = main.with_file_name("linked");
+    for args in [
+        vec!["checkout", "-qb", "main"],
+        vec!["worktree", "add", "-q", cwd.to_str().unwrap(), "feature"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&main)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     let nested = cwd.join("nested");
     fs::create_dir(&nested).unwrap();
     let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {
@@ -7478,12 +7493,24 @@ esac
         matches!(app.fetch(watch.clone()),Ok(FetchBody::Ci{text}) if text.contains("success false"))
     );
     app.fetch(stop.clone()).unwrap();
+    fs::write(main.join(".chasm.yaml"), "ci: {notify_success: true}").unwrap();
+    assert!(
+        matches!(app.fetch(watch.clone()),Ok(FetchBody::Ci{text}) if text.contains("success true"))
+    );
+    app.fetch(stop.clone()).unwrap();
     fs::write(&root_file, "ci: {notify_success: true}").unwrap();
     fs::write(&project_file, "ci: {notify_success: [widget]}").unwrap();
     assert!(
         matches!(app.fetch(watch.clone()),Err(chasm_protocol::FetchError::Internal{message}) if message.contains("nested/.chasm.yaml:1: ci.notify_success"))
     );
     fs::write(&project_file, "ci: {notify_success: false}").unwrap();
+    let scope = chasm_worktree::config::metadata(&cwd).unwrap();
+    fs::write(&scope, r#""""#).unwrap();
+    assert!(
+        matches!(app.fetch(watch.clone()),Ok(FetchBody::Ci{text}) if text.contains("success true"))
+    );
+    app.fetch(stop.clone()).unwrap();
+    fs::remove_file(scope).unwrap();
     let mut opt_in = watch.clone();
     if let FetchReq::Ci {
         command: CiCommand::Watch { success, .. },

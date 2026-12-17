@@ -33,6 +33,7 @@ fn act_timeout(action: &Action) -> Duration {
         | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
+        | Action::RemoveAnyway { .. }
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }
         | Action::RebaseWorktree { .. }
@@ -145,9 +146,22 @@ impl<'a> Chasmd<'a> {
 
     /// Sends `action` under `id` and returns its result.
     pub fn act_with_id(&mut self, id: ActionId, action: Action) -> Result<ActResult> {
+        let retry = if let Action::RetryWorktreeOp { op, .. } = &action {
+            Some(*op)
+        } else {
+            None
+        };
+        let manual = match &action {
+            Action::RemoveWorktree {
+                policy: chasm_protocol::RemovalPolicy::Manual { .. },
+                ..
+            } => Some(id),
+            Action::RemoveAnyway { op, .. } => Some(*op),
+            _ => None,
+        };
         let timeout = act_timeout(&action);
         self.client.act_with_id(id, action);
-        self.until(
+        let result = self.until(
             Some(Instant::now() + timeout),
             &format!("result for action {id}"),
             |e| match e {
@@ -162,7 +176,17 @@ impl<'a> Chasmd<'a> {
                 }
                 _ => None,
             },
-        )
+        )?;
+        if matches!(&result,ActResult::Rejected{reason:chasm_protocol::Rejection::WorktreeFailed(f)} if matches!(f.stage,chasm_protocol::WorktreeStage::Hook|chasm_protocol::WorktreeStage::Timeout))
+            && let Some(op)=manual.or_else(||retry.filter(|op|{
+                self.index().is_ok_and(|rows|rows.iter().any(|row|matches!(row,Row::WorktreeOp(r) if r.id==*op && r.attempt==id && r.kind==chasm_protocol::WorktreeOpKind::Remove)))
+            })){
+
+            eprintln!(
+                "Retry with chasm ctl act retry-worktree-op {op} --attempt {id}\nFor manual removals only, remove anyway with chasm ctl act remove-anyway {op} --attempt {id}. External resources may remain."
+            );
+        }
+        Ok(result)
     }
 
     /// Sends `action` under `id` and prints its result as a JSON line,

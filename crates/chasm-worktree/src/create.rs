@@ -25,7 +25,7 @@ use std::path::{Component, Path, PathBuf};
 use chasm_catalog::{Project, Tools};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{self, Config, Files, Lookup};
+use crate::config::{self, Config, Files};
 use crate::git;
 use crate::hooks::{self, StepCtx, StepError};
 use crate::panes::PaneLayout;
@@ -160,13 +160,7 @@ pub fn config(tools: &Tools, project: &Project, start: &Path) -> Result<Config, 
     let worktree_root = PathBuf::from(git::text(tools, start, ["rev-parse", "--show-toplevel"])?);
     let worktree_root = chasm_core::os::canonicalize(&worktree_root).unwrap_or(worktree_root);
     let start = chasm_core::os::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
-    config::load(&Lookup {
-        start: &start,
-        worktree_root: &worktree_root,
-        main_root: &project.root,
-        env: &tools.env,
-    })
-    .map_err(|e| e.to_string())
+    Ok(config::resolve(&start, &worktree_root, &project.root, &tools.worktree)?.config())
 }
 
 /// A missing directory with an unchanged, canonical parent.
@@ -235,7 +229,18 @@ pub fn plan(
 ) -> Result<CreatePlan, String> {
     let root = &project.root;
     let start = request.start.unwrap_or(root);
-    let config = config(tools, project, start)?;
+    plan_with_config(tools, project, request, config(tools, project, start)?)
+}
+
+/// Build from the settings resolved before naming the branch.
+pub fn plan_with_config(
+    tools: &Tools,
+    project: &Project,
+    request: &CreateRequest<'_>,
+    config: Config,
+) -> Result<CreatePlan, String> {
+    let root = &project.root;
+    let start = request.start.unwrap_or(root);
     let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
     let unnamed = request.branch.is_none_or(|b| b.trim().is_empty());
     let mut temporary = false;
@@ -450,10 +455,7 @@ pub(crate) fn build(
         files: config.files.clone(),
         hook_shell: config.hook_shell.clone(),
         steps,
-        panes: config
-            .panes
-            .as_deref()
-            .and_then(|p| crate::panes::layout(p, config.agent.as_deref())),
+        panes: crate::panes::native(&config.panes),
     }
 }
 
@@ -555,11 +557,16 @@ impl CreatePlan {
             Step::Files => self.files(ctx).map_err(StepError::failed),
             Step::Hook { command, .. } => {
                 let vars = [
-                    ("WM_HANDLE", OsString::from(&self.handle)),
-                    ("WORKMUX_HANDLE", OsString::from(&self.handle)),
-                    ("WM_WORKTREE_PATH", self.path.clone().into_os_string()),
-                    ("WM_PROJECT_ROOT", self.main_root.clone().into_os_string()),
-                    ("WM_CONFIG_DIR", self.working_dir().as_os_str().to_owned()),
+                    ("CHASM_HANDLE", OsString::from(&self.handle)),
+                    ("CHASM_WORKTREE", self.path.clone().into_os_string()),
+                    (
+                        "CHASM_PROJECT_ROOT",
+                        self.main_root.clone().into_os_string(),
+                    ),
+                    (
+                        "CHASM_CONFIG_DIR",
+                        self.working_dir().as_os_str().to_owned(),
+                    ),
                 ];
                 hooks::run(&self.hook_shell, command, self.working_dir(), &vars, ctx)
             }
@@ -798,6 +805,27 @@ impl CreatePlan {
     /// The branch's config once it is checked out: a new branch's base,
     /// and a pull request's upstream and push remote.
     fn configure(&self, tools: &Tools) -> Result<(), String> {
+        if let Some(path) = config::metadata(&self.path) {
+            config::checked(&self.path, &self.rel_dir)?;
+            let common = git::text(
+                tools,
+                &self.path,
+                ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?;
+            if chasm_core::os::canonicalize(common.trim()).map_err(|e| e.to_string())?
+                != self.git_dir
+            {
+                return Err("worktree repository changed".into());
+            }
+            if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+                return Err(format!("{}: expected a regular scope file", path.display()));
+            }
+            fs::write(
+                &path,
+                serde_json::to_vec(&self.rel_dir).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
         match &self.source {
             Source::NewBranch { base, .. } => self.record_base(tools, base),
             Source::PullRequest {

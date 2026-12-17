@@ -1,5 +1,5 @@
 //! Worktree operations end to end: a real chasmd creating, removing and
-//! restoring worktrees of a disposable repository whose `.workmux.yaml`
+//! restoring worktrees of a disposable repository whose `.chasm.yaml`
 //! runs its hooks through a recording `hook_shell`.
 
 use crate::support;
@@ -24,7 +24,7 @@ use support::wait_until;
 
 /// Logs each call, then runs the command with sh.
 const RECORDER: &str = r#"#!/bin/sh
-printf '%s|%s|%s|%s|%s\n' "$(printf '%s\n' "$2" | head -n 1)" "$(pwd -P)" "$WM_HANDLE" "$WM_WORKTREE_PATH" "$WM_PROJECT_ROOT" >> "$(dirname "$0")/calls"
+printf '%s|%s|%s|%s|%s\n' "$(printf '%s\n' "$2" | head -n 1)" "$(pwd -P)" "$CHASM_HANDLE" "$CHASM_WORKTREE" "$CHASM_PROJECT_ROOT" >> "$(dirname "$0")/calls"
 exec sh -c "$2"
 "#;
 
@@ -33,23 +33,23 @@ exec sh -c "$2"
 /// timeout; every branch gets the first hook. Removing a `hold-` one
 /// waits for `release` in its second `pre_remove` hook.
 const HOOKS: &str = r#"post_create:
-  - echo "hello from $WM_HANDLE"
+  - echo "hello from $CHASM_HANDLE"
   - |
-    case "$WM_HANDLE" in
-      fail-*) test -e "$WM_PROJECT_ROOT/ok" || { echo installing; exit 3; } ;;
+    case "$CHASM_HANDLE" in
+      fail-*) test -e "$CHASM_PROJECT_ROOT/ok" || { echo installing; exit 3; } ;;
       gate-*)
-        echo $$ > "$WM_PROJECT_ROOT/../hook.pid"
+        echo $$ > "$CHASM_PROJECT_ROOT/../hook.pid"
         echo waiting
-        while [ ! -e "$WM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
+        while [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
       slow-*) echo started; sleep 60 ;;
     esac
 pre_remove:
-  - echo "removing $WM_HANDLE"
+  - echo "removing $CHASM_HANDLE"
   - |
-    case "$WM_HANDLE" in
+    case "$CHASM_HANDLE" in
       hold-*)
-        echo $$ > "$WM_PROJECT_ROOT/../remove.pid"
-        while [ ! -e "$WM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
+        echo $$ > "$CHASM_PROJECT_ROOT/../remove.pid"
+        while [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
     esac
 "#;
 
@@ -78,7 +78,7 @@ impl Fixture {
         Self::with(timeout_ms, "", &[])
     }
 
-    /// With `extra` added to the project's `.workmux.yaml`.
+    /// With `extra` added to the project's `.chasm.yaml`.
     fn with_config(timeout_ms: u64, extra: &str) -> Self {
         Self::with(timeout_ms, extra, &[])
     }
@@ -105,8 +105,10 @@ impl Fixture {
         fs::create_dir(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
         fs::write(
-            root.join(".workmux.yaml"),
-            format!("hook_shell: ['{}', -c]\n{hooks}{extra}", recorder.display()),
+            root.join(".chasm.yaml"),
+            chasm_worktree::workmux::convert(&format!("{hooks}{extra}"), None)
+                .unwrap()
+                .project,
         )
         .unwrap();
         fs::write(root.join("README"), "hello\n").unwrap();
@@ -121,7 +123,8 @@ impl Fixture {
                 (chasm_codex::launch::BIN_ENV, "/nonexistent/codex"),
             ],
             &format!(
-                "terminal: {{ shell: /bin/sh }}\nworktree: {{ hook_timeout: {timeout_ms}ms }}\n"
+                "terminal: {{ shell: /bin/sh }}\nworktree: {{ hook_timeout: {timeout_ms}ms, hook_shell: ['{}', -c] }}\n",
+                recorder.display()
             ),
         );
         let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
@@ -139,6 +142,7 @@ impl Fixture {
 
     fn create(&self, name: &str, agent: bool) -> Action {
         Action::CreateWorktree {
+            start: None,
             project: self.project.clone(),
             name: name.into(),
             base: None,
@@ -372,12 +376,8 @@ fn nested_worktree_stats_and_branch_changes_exclude_the_base_branch() {
     assert_eq!(changes.files.len(), 1);
     assert_eq!(changes.files[0].path, "worker");
 
-    // A failed config lookup falls back to main. Repairing its external
-    // symlink target need not produce a checkout event.
-    let config = fx.dir.join("external.yaml");
-    fs::write(&config, "main_branch: [\n").unwrap();
-    fs::remove_file(dir.join(".workmux.yaml")).unwrap();
-    std::os::unix::fs::symlink(&config, dir.join(".workmux.yaml")).unwrap();
+    let config = dir.join(".chasm.yaml");
+    fs::write(&config, "worktree: [").unwrap();
     let patch = |app: &mut App| {
         let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
             worktree: worker.clone(),
@@ -394,7 +394,7 @@ fn nested_worktree_stats_and_branch_changes_exclude_the_base_branch() {
         patch(&mut app),
         chasm_protocol::FilePatch::Hunks { .. }
     ));
-    fs::write(&config, "main_branch: main\n").unwrap();
+    fs::write(&config, "worktree: {main_branch: main}\n").unwrap();
     assert_eq!(patch(&mut app), chasm_protocol::FilePatch::Unchanged {});
 }
 
@@ -920,10 +920,10 @@ fn a_restart_mid_hook_stops_the_hook_and_interrupts_the_operation() {
 /// second waits for `release`, as `gate-` does.
 const LEAVING_HOOKS: &str = r#"post_create:
   - |
-    FAKE_CLAUDE_DIR="$WM_PROJECT_ROOT/../fake" "$FAKE" </dev/null >/dev/null 2>&1 &
+    FAKE_CLAUDE_DIR="$CHASM_PROJECT_ROOT/../fake" "$FAKE" </dev/null >/dev/null 2>&1 &
   - |
-    echo $$ > "$WM_PROJECT_ROOT/../hook.pid"
-    while [ ! -e "$WM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
+    echo $$ > "$CHASM_PROJECT_ROOT/../hook.pid"
+    while [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
 "#;
 
 #[test]
@@ -1147,7 +1147,7 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
     assert!(
         fx.calls()
             .iter()
-            .any(|c| c[0] == "echo \"removing $WM_HANDLE\""),
+            .any(|c| c[0] == "echo \"removing $CHASM_HANDLE\""),
         "{:?}",
         fx.calls()
     );
@@ -1176,6 +1176,7 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
 
 fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
     Action::CreateWorktree {
+        start: None,
         project: fx.project.clone(),
         name: String::new(),
         base: None,
@@ -1543,6 +1544,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
     let fx = Fixture::with_scripts(30_000, &[&script]);
     let mut app = App::new(&fx.live);
     let made = app.act(Action::CreateWorktree {
+        start: None,
         project: fx.project.clone(),
         name: "hold-agent".into(),
         base: None,
@@ -1801,6 +1803,7 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
     let fx = Fixture::with_scripts(30_000, &[&script]);
     let mut app = App::new(&fx.live);
     let made = app.act(Action::CreateWorktree {
+        start: None,
         project: fx.project.clone(),
         name: "queued".into(),
         base: None,
@@ -2631,8 +2634,8 @@ fn a_worktrees_log_lists_its_own_commits_and_changes() {
 const GATED_MERGE: &str = r#"pre_merge:
   - |
     echo merging
-    echo $$ > "$WM_PROJECT_ROOT/../merge.pid"
-    while [ ! -e "$WM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
+    echo $$ > "$CHASM_PROJECT_ROOT/../merge.pid"
+    while [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
 "#;
 
 /// A merge holds its worktree and its base's checkout while it runs: the
@@ -2882,4 +2885,75 @@ fn an_agent_mid_turn_may_rebase_its_own_worktree() {
         } => {}
         other => panic!("not rebased: {other:?}"),
     }
+}
+
+#[test]
+fn remove_anyway_is_bound_to_the_failed_manual_attempt_and_runs_later_hooks() {
+    let fx = Fixture::with_hooks(
+        30_000,
+        "pre_remove: ['echo first', 'exit 7', 'echo last']",
+        "",
+        &[],
+    );
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("manual", false)));
+    let worktree = fx.worktree("manual");
+    let token = inspect(&mut app, worktree.clone()).token.unwrap();
+    let op = chasm_client::new_action_id();
+    app.client.act_with_id(
+        op,
+        Action::RemoveWorktree {
+            worktree,
+            token,
+            delete_branch: true,
+            policy: RemovalPolicy::Manual {
+                allow_processes: false,
+            },
+        },
+    );
+    assert_eq!(failure(app.ack(op)).stage, WorktreeStage::Hook);
+    let attempt = chasm_client::new_action_id();
+    app.client
+        .act_with_id(attempt, Action::RetryWorktreeOp { op, attempt: op });
+    assert_eq!(failure(app.ack(attempt)).exit_code, Some(7));
+    assert!(matches!(
+        app.act(Action::RemoveAnyway { op, attempt: op }),
+        ActResult::Rejected {
+            reason: Rejection::AlreadyResolved {}
+        }
+    ));
+    removed(&app.act(Action::RemoveAnyway { op, attempt }));
+    assert!(!fx.path("manual").exists());
+    assert_eq!(fx.calls().iter().filter(|c| c[0] == "exit 7").count(), 2);
+    assert_eq!(
+        fx.calls().iter().filter(|c| c[0] == "echo first").count(),
+        2
+    );
+    assert!(fx.calls().iter().any(|c| c[0] == "echo last"));
+}
+
+#[test]
+fn create_uses_the_starting_directory_before_side_effects() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let nested = fx.root.join("pkg");
+    fs::create_dir(&nested).unwrap();
+    let file = nested.join(".chasm.yaml");
+    fs::write(&file,"worktree: {hooks: {post_create: ['test \"$CHASM_CONFIG_DIR\" = \"$CHASM_WORKTREE/pkg\"']}}").unwrap();
+    git(&fx.root, &["add", "-A"]);
+    git(&fx.root, &["commit", "-qm", "package"]);
+    let mut action = fx.create("scoped", false);
+    if let Action::CreateWorktree { start, .. } = &mut action {
+        *start = Some(nested.display().to_string())
+    }
+    fs::write(&file, "worktree: {prefix: bad}").unwrap();
+    let failed = failure(app.act(action.clone()));
+    assert_eq!(failed.stage, WorktreeStage::Plan);
+    assert!(!fx.path("scoped").exists() && fx.calls().is_empty());
+    git(&fx.root, &["restore", "pkg/.chasm.yaml"]);
+    created(&app.act(action));
+    assert_eq!(
+        fx.calls()[0][1],
+        fx.path("scoped").join("pkg").display().to_string()
+    );
 }

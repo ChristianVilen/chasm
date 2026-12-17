@@ -292,7 +292,14 @@ pub(super) fn new_worktree(
     } = start;
     let (text, from) = sender_text(ctx, text, detach);
     let id = chasm_client::new_action_id();
+    let cwd = chasm_core::os::canonicalize(".")?;
+    let start = ctx
+        .here()
+        .ok()
+        .filter(|w| w.project == project && cwd.starts_with(&w.path))
+        .map(|_| cwd.to_string_lossy().into_owned());
     let action = Action::CreateWorktree {
+        start,
         project,
         name,
         pr,

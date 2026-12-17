@@ -130,6 +130,7 @@ enum Stage {
 }
 
 pub struct RemoveWorktree {
+    removal_op: Option<ActionId>,
     hub: Entity<SyncHub>,
     /// The index, for the operation's row while it runs.
     index: Lease,
@@ -227,6 +228,7 @@ impl RemoveWorktree {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut this = Self {
+            removal_op: None,
             hub,
             index,
             worktree,
@@ -364,7 +366,7 @@ impl RemoveWorktree {
                 wait: false,
                 worktree: self.worktree.clone(),
                 into: None,
-                rebase: Some(true),
+                rebase: None,
                 no_verify: false,
                 from: None,
                 remove: false,
@@ -383,7 +385,9 @@ impl RemoveWorktree {
                 allow_processes: !inspection.processes.is_empty(),
             },
         };
-        self.stage = Stage::Removing(self.hub.update(cx, |hub, _| hub.act(action)));
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.removal_op = Some(id);
+        self.stage = Stage::Removing(id);
         if !self.background {
             self.background(cx);
         } else {
@@ -499,6 +503,10 @@ impl RemoveWorktree {
     /// Inspects it again where the sheet offers that: after a failure, or
     /// when it can't be removed as it is but isn't locked.
     fn check_again(&mut self, cx: &mut Context<Self>) {
+        if self.failed_hook() {
+            self.retry_hook(false, cx);
+            return;
+        }
         match &self.stage {
             Stage::Failed(..) | Stage::Unavailable(_) => self.forget_failed(cx),
             Stage::Review { inspection, .. }
@@ -687,16 +695,31 @@ impl RemoveWorktree {
 
     /// Forgets a failed removal the sheet showed. What was archived and
     /// closed stays so; the worktree stays as it is.
+    fn failed_hook(&self) -> bool {
+        matches!(&self.stage,Stage::Failed(_,f) if matches!(f.stage,WorktreeStage::Hook|WorktreeStage::Timeout))
+    }
+    fn retry_hook(&mut self, waive: bool, cx: &mut Context<Self>) {
+        let (Some(op), Stage::Failed(attempt, _)) = (self.removal_op, &self.stage) else {
+            return;
+        };
+        let attempt = *attempt;
+        let action = if waive {
+            Action::RemoveAnyway { op, attempt }
+        } else {
+            Action::RetryWorktreeOp { op, attempt }
+        };
+        self.stage = Stage::Removing(self.hub.update(cx, |hub, _| hub.act(action)));
+        cx.notify();
+    }
+
     fn forget_failed(&mut self, cx: &mut Context<Self>) {
         if let Stage::Failed(id, _) = self.stage
-            && self.op_row(id, cx).is_some()
+            && let Some(op) = self.removal_op
+            && self.op_row(op, cx).is_some_and(|row| row.attempt == id)
         {
             // The removal's own run: a retry from elsewhere replaced it.
             self.hub.update(cx, |hub, _| {
-                hub.act(Action::DismissWorktreeOp {
-                    op: id,
-                    attempt: id,
-                })
+                hub.act(Action::DismissWorktreeOp { op, attempt: id })
             });
         }
     }
@@ -801,7 +824,7 @@ impl RemoveWorktree {
 
     /// What the removal under way is doing, as the step it is at.
     fn removing_step(&self, id: ActionId, cx: &App) -> String {
-        self.op_row(id, cx).map_or_else(
+        self.op_row(self.removal_op.unwrap_or(id), cx).map_or_else(
             || "Removing…".to_owned(),
             |row| match row.steps.get(row.step as usize) {
                 Some(label) => {
@@ -1091,7 +1114,9 @@ fn column() -> gpui::Div {
 fn failure_view(failure: &WorktreeFailure) -> gpui::AnyElement {
     let what = match failure.stage {
         WorktreeStage::Settle => "Its agents and terminals didn't stop",
-        WorktreeStage::Hook | WorktreeStage::Timeout => "A pre-remove hook failed",
+        WorktreeStage::Hook | WorktreeStage::Timeout => {
+            "A pre-remove hook failed. Removing anyway skips it and may leave external resources behind."
+        }
         WorktreeStage::Stopped => "The removal was stopped",
         WorktreeStage::Interrupted => "chasmd stopped during the removal",
         WorktreeStage::Snapshot => "Keeping a snapshot of it failed",
@@ -1342,10 +1367,24 @@ impl Render for RemoveWorktree {
                     }),
             );
         } else if retry {
+            if self.failed_hook() {
+                buttons = buttons.child(
+                    button("remove-anyway", "Remove anyway", Look::Plain)
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_hook(true, cx))),
+                );
+            }
             buttons = buttons.child(
-                button("remove-again", "Check again", Look::Plain)
-                    .child(kbd("r", Look::Plain))
-                    .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
+                button(
+                    "remove-again",
+                    if self.failed_hook() {
+                        "Retry"
+                    } else {
+                        "Check again"
+                    },
+                    Look::Plain,
+                )
+                .child(kbd("r", Look::Plain))
+                .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
             );
         }
         let branch = if self.delete_branch {
@@ -1947,6 +1986,33 @@ mod tests {
         assert_eq!(
             removal(&acted(cx)).map(|(token, _)| token),
             Some("t1".into())
+        );
+    }
+
+    #[gpui::test]
+    fn only_a_failed_hook_offers_remove_anyway(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount(cx);
+        assert!(!sheet.read_with(cx, |s, _| s.failed_hook()));
+        cx.simulate_keystrokes("enter");
+        let op = acted(cx).last().unwrap().0;
+        ack(
+            op,
+            ActResult::Rejected {
+                reason: Rejection::WorktreeFailed(WorktreeFailure {
+                    stage: WorktreeStage::Hook,
+                    message: "stop".into(),
+                    output: String::new(),
+                    truncated: false,
+                    exit_code: Some(1),
+                }),
+            },
+            cx,
+        );
+        assert!(sheet.read_with(cx, |s, _| s.failed_hook()));
+        sheet.update(cx, |s, cx| s.retry_hook(true, cx));
+        assert_eq!(
+            acted(cx).last().unwrap().1,
+            Action::RemoveAnyway { op, attempt: op }
         );
     }
 

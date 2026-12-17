@@ -219,7 +219,7 @@ enum Command {
     /// Register the repository holding a path, as the app's project
     /// picker does, and print its project
     OpenProject { path: std::path::PathBuf },
-    /// Create a worktree on branch `name`, as the project's .workmux.yaml
+    /// Create a worktree on branch `name`, as the project's .chasm.yaml
     /// configures, registering the project if needed
     NewWorktree {
         /// Any path in the project's repository
@@ -272,6 +272,8 @@ enum Command {
     /// Run a failed or interrupted worktree operation again from the step
     /// it stopped at
     RetryWorktreeOp(OpRun),
+    /// Skip the failed manual pre-remove hook. External resources may remain
+    RemoveAnyway(OpRun),
     /// Skip the step a worktree creation stopped at and run the rest
     ContinueWorktreeOp(OpRun),
     /// Stop a worktree operation's running step
@@ -638,7 +640,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             wait: false,
             worktree: worktree(paths, args)?,
             into: None,
-            rebase: Some(true),
+            rebase: None,
             no_verify: false,
             from: None,
             remove: false,
@@ -698,8 +700,19 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             prompt,
             harness,
         } => {
+            let dir = if project.is_file() {
+                std::path::absolute(&project)?.parent().unwrap().to_owned()
+            } else {
+                project.clone()
+            };
+            let start = Some(
+                chasm_core::os::canonicalize(&dir)?
+                    .to_string_lossy()
+                    .into_owned(),
+            );
             let project = project_id(paths, &project)?;
             Action::CreateWorktree {
+                start,
                 project,
                 name,
                 base,
@@ -732,6 +745,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             project: project_id(paths, &project)?,
             snapshot,
         },
+        Command::RemoveAnyway(OpRun { op, attempt }) => Action::RemoveAnyway { op, attempt },
         Command::RetryWorktreeOp(OpRun { op, attempt }) => Action::RetryWorktreeOp { op, attempt },
         Command::ContinueWorktreeOp(OpRun { op, attempt }) => {
             Action::ContinueWorktreeOp { op, attempt }

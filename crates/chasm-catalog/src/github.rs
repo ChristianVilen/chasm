@@ -1327,6 +1327,7 @@ mod tests {
                 ("XDG_CONFIG_HOME".into(), tmp.path().into()),
             ],
             lease: None,
+            worktree: Default::default(),
         };
         let hosts = Hosts::default();
         let known =

@@ -179,7 +179,7 @@ enum Command {
         #[arg(long, conflicts_with = "prompt")]
         file: Option<PathBuf>,
         /// Create a worktree on this new branch for it, running the
-        /// project's .workmux.yaml hooks
+        /// project's .chasm.yaml hooks
         #[arg(long, conflicts_with = "worktree", group = "create")]
         branch: Option<String>,
         /// Create a worktree for this GitHub pull request instead (a

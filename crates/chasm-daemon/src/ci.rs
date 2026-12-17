@@ -259,23 +259,20 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
     let initial = load(&shared.db(), &id)
         .map_err(sql)?
         .map(|w| (w.generation, w.revision));
-    let cwd = std::fs::canonicalize(cwd).map_err(|e| e.to_string())?;
+    let cwd = chasm_core::os::canonicalize(cwd).map_err(|e| e.to_string())?;
     let catalog = Catalog::load(&Tools::inherit(), Path::new(&cwd)).map_err(|e| e.to_string())?;
     let path = catalog
-        .worktrees
-        .iter()
-        .filter(|w| Path::new(&cwd).starts_with(&w.path))
-        .max_by_key(|w| w.path.components().count())
+        .checkout_at(&cwd)
         .ok_or("no worktree")?
         .path
         .to_string_lossy()
         .into_owned();
     let local = branch(&path).ok_or("detached HEAD")?;
-    let selected = chasm_worktree::config::resolve(
+    let selected = chasm_worktree::config::current(
         &cwd,
         Path::new(&path),
         &catalog.project.root,
-        &Default::default(),
+        &shared.settings.config().worktree.defaults,
     )?;
     let project = shared
         .db()

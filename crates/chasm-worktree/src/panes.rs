@@ -1,20 +1,7 @@
-//! workmux's `panes:` as chasm lays them out: one tab whose first pane is
-//! `panes[0]` and whose others each split an earlier pane, as tmux would.
-//!
-//! - A pane running the agent (`<agent>`, the configured `agent`, or
-//!   `claude`, alone or with arguments) shows the worktree's chasm session.
-//!   Only the first does; a later one is a shell.
-//! - A pane with no command is a shell; any other command runs in a shell
-//!   that stays open after it ends, as in workmux's tmux pane.
-//! - `horizontal` puts the new pane right of the one it splits,
-//!   `vertical` and `stacked` below it. `percentage` is the new pane's
-//!   share; `size`, in cells, has no equivalent and halves the pane.
-//! - The pane with `focus` is selected, else the agent's, else the first;
-//!   a `zoom` pane is selected and zoomed.
+//! Native panes split earlier panes in a single tab. During Workmux import,
+//! translate legacy commands and geometry once into explicit pane kinds.
 
 use serde::{Deserialize, Serialize};
-
-use crate::config::{Pane, Split};
 
 /// What a pane shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,38 +60,25 @@ impl PaneLayout {
     }
 }
 
-/// Lays out `panes`, validated as [`crate::config::parse`] does; `agent`
-/// is the configured agent's name, if any. `None` for no panes.
-pub fn layout(panes: &[Pane], agent: Option<&str>) -> Option<PaneLayout> {
+pub fn native(panes: &[chasm_config::worktree::Pane]) -> Option<PaneLayout> {
     if panes.is_empty() {
         return None;
     }
-    let mut seen_agent = false;
+
     let mut out = Vec::with_capacity(panes.len());
     for (i, pane) in panes.iter().enumerate() {
-        let command = pane.command.as_deref().map(str::trim).unwrap_or_default();
-        let kind = if command.is_empty() {
-            PaneKind::Shell
-        } else if runs_agent(command, agent) {
-            if seen_agent {
-                PaneKind::Shell
-            } else {
-                seen_agent = true;
-                PaneKind::Agent
-            }
-        } else {
-            PaneKind::Command(command.to_owned())
+        let kind = match pane.kind {
+            chasm_config::worktree::PaneKind::Agent => PaneKind::Agent,
+            chasm_config::worktree::PaneKind::Terminal => pane
+                .command
+                .clone()
+                .map(PaneKind::Command)
+                .unwrap_or(PaneKind::Shell),
         };
-        let split = (i > 0).then(|| {
-            let share = match (pane.split, pane.percentage) {
-                (Some(Split::Stacked), _) | (_, None) => 50,
-                (_, Some(p)) => u16::from(p.clamp(1, 100)),
-            };
-            SplitOf {
-                target: pane.target.filter(|t| *t < i).unwrap_or(i - 1),
-                left_right: pane.split == Some(Split::Horizontal),
-                first_permille: (100 - share) * 10,
-            }
+        let split = (i > 0).then(|| SplitOf {
+            target: pane.target.unwrap_or(i - 1),
+            left_right: pane.split != Some(chasm_config::worktree::Split::Down),
+            first_permille: (100 - u16::from(pane.percent.unwrap_or(50))) * 10,
         });
         out.push(LayoutPane {
             kind,
@@ -124,17 +98,6 @@ pub fn layout(panes: &[Pane], agent: Option<&str>) -> Option<PaneLayout> {
     })
 }
 
-/// Whether `command` starts the agent: `<agent>`, `claude` or `agent`'s
-/// program, as its first word.
-fn runs_agent(command: &str, agent: Option<&str>) -> bool {
-    let first = command.split_whitespace().next().unwrap_or_default();
-    first == "<agent>"
-        || first == "claude"
-        || agent
-            .and_then(|a| a.split_whitespace().next())
-            .is_some_and(|a| first == a)
-}
-
 /// The shell command a [`PaneKind::Command`] pane runs: the command, then
 /// the user's login shell in its place, so the pane stays usable after it
 /// ends, as a tmux pane workmux typed it into does. The terminal runs it
@@ -147,8 +110,11 @@ pub fn interactive(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::parse;
+    use crate::workmux::parse;
 
+    fn layout(panes: &[crate::workmux::Pane], agent: Option<&str>) -> Option<PaneLayout> {
+        native(&crate::workmux::translate_panes(panes, agent, &mut vec![]))
+    }
     fn of(yaml: &str) -> PaneLayout {
         let raw = parse(yaml).unwrap();
         layout(&raw.panes.unwrap(), raw.agent.as_deref()).unwrap()
@@ -159,13 +125,12 @@ mod tests {
     fn real_configs_lay_out() {
         let global = parse(include_str!("../tests/fixtures/global.config.yaml")).unwrap();
         let merged = |project: &str| {
-            let c = crate::config::merge(
-                global.clone(),
-                parse(project).unwrap(),
-                "/nonexistent".into(),
-                Default::default(),
-            );
-            layout(&c.panes.unwrap(), c.agent.as_deref()).unwrap()
+            let c = parse(project).unwrap();
+            layout(
+                &c.panes.or(global.panes.clone()).unwrap(),
+                c.agent.as_deref().or(global.agent.as_deref()),
+            )
+            .unwrap()
         };
         assert!(merged("").is_agent_alone(), "the global agent pane");
 

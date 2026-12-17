@@ -269,6 +269,44 @@ pub(super) fn skippable(plan: &Plan, step: usize) -> bool {
     }
 }
 
+#[derive(PartialEq)]
+pub(super) enum Resume {
+    Retry,
+    Continue,
+    RemoveAnyway,
+}
+
+impl Stored {
+    fn waive_hook(&mut self) -> bool {
+        if self.state != "failed"
+            || !matches!(self.op.request.policy, Some(Policy::Manual { .. }))
+            || !matches!(
+                self.failure.as_ref().map(|f| &f.stage),
+                Some(WorktreeStage::Hook | WorktreeStage::Timeout)
+            )
+        {
+            return false;
+        }
+        let Plan::Remove(plan) = &mut self.op.plan else {
+            return false;
+        };
+        // The daemon's settle step precedes the immutable removal plan.
+        let Some(failed) = self.step.checked_sub(1) else {
+            return false;
+        };
+        if !matches!(plan.steps.get(failed), Some(RemoveStep::Hook { .. })) {
+            return false;
+        }
+        // Retain every check and the snapshot step. Earlier hooks completed.
+        for step in &mut plan.steps[..=failed] {
+            if let RemoveStep::Hook { index, .. } = step {
+                *step = RemoveStep::SkippedHook { index: *index };
+            }
+        }
+        true
+    }
+}
+
 /// Starts a failed or interrupted operation again: from the step it
 /// stopped at, or with `skip`, the one after. `attempt` is the run it
 /// was shown.
@@ -279,7 +317,7 @@ pub(super) fn resume(
     hash: &[u8],
     id: ActionId,
     attempt: ActionId,
-    skip: bool,
+    mode: Resume,
 ) -> Result<Op, ActResult> {
     if let Some(waiters) = running.get(&id) {
         let reason = match waiters.action == attempt {
@@ -313,10 +351,18 @@ pub(super) fn resume(
             Err(rejected(Rejection::WorktreeBusy {}))
         }
         // Only a step after the worktree has its files may be skipped.
-        Some(Ok(stored)) if skip && !skippable(&stored.op.plan, stored.step) => {
+        Some(Ok(stored))
+            if mode == Resume::Continue && !skippable(&stored.op.plan, stored.step) =>
+        {
             Err(rejected(Rejection::Unsupported {}))
         }
-        Some(Ok(stored)) => Ok(stored),
+        Some(Ok(mut stored)) => {
+            if mode == Resume::RemoveAnyway && !stored.waive_hook() {
+                Err(rejected(Rejection::Unsupported {}))
+            } else {
+                Ok(stored)
+            }
+        }
     };
     let stored = match stored {
         Ok(stored) => stored,
@@ -339,18 +385,18 @@ pub(super) fn resume(
     op.from = match &op.plan {
         // A removal checks the worktree against the token first.
         Plan::Remove(_) => 0,
-        Plan::Create(p) => (stored.step + usize::from(skip)).min(p.steps.len()),
+        Plan::Create(p) => (stored.step + usize::from(mode == Resume::Continue)).min(p.steps.len()),
     };
     tx.execute(
         "UPDATE worktree_ops SET state = 'running', step = ?2, failure = NULL, \
-         pending_action = ?3, pending_hash = ?4, attempt = ?3, started_at = ?5, updated_at = ?5 \
+         pending_action = ?3, pending_hash = ?4, attempt = ?3, started_at = ?5, updated_at = ?5, plan = ?6 \
          WHERE op_id = ?1",
         params![
             id.to_string(),
             op.from as i64,
             action_id.to_string(),
             hash,
-            op.started_ms
+            op.started_ms,serde_json::to_string(&op.plan).map_err(internal)?
         ],
     )
     .map_err(internal)?;

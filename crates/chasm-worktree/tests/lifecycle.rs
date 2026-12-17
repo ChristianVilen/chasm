@@ -29,7 +29,7 @@ cmd="$2"
 {
   printf 'cmd=%s\n' "$cmd"
   printf 'cwd=%s\n' "$(pwd -P)"
-  printf 'handle=%s wm=%s path=%s root=%s config=%s\n' "$WM_HANDLE" "$WORKMUX_HANDLE" "$WM_WORKTREE_PATH" "$WM_PROJECT_ROOT" "$WM_CONFIG_DIR"
+  printf 'handle=%s wm=%s path=%s root=%s config=%s\n' "$CHASM_HANDLE" "$CHASM_HANDLE" "$CHASM_WORKTREE" "$CHASM_PROJECT_ROOT" "$CHASM_CONFIG_DIR"
 } >> "$RECORD"
 exec sh -c "$cmd"
 "#;
@@ -69,7 +69,15 @@ impl Sandbox {
             ("GIT_COMMITTER_NAME".into(), "t".into()),
             ("GIT_COMMITTER_EMAIL".into(), "t@t".into()),
         ];
+        let converted = chasm_worktree::workmux::convert(workmux_yaml, None).unwrap();
+        let mut worktree = chasm_config::parse(&converted.personal, "test", &base)
+            .config
+            .unwrap()
+            .worktree
+            .defaults;
+        worktree.hook_shell = vec!["recorder".into(), "-c".into()];
         let tools = Tools {
+            worktree,
             git: "git".into(),
             env,
             lease: None,
@@ -88,11 +96,7 @@ impl Sandbox {
             "*.log\n.env\nhistory/\nnode_modules/\n",
         )
         .unwrap();
-        fs::write(
-            sb.root.join(".workmux.yaml"),
-            format!("hook_shell: [recorder, -c]\n{workmux_yaml}"),
-        )
-        .unwrap();
+        fs::write(sb.root.join(".chasm.yaml"), converted.project).unwrap();
         sb.git(&sb.root, &["add", "-A"]);
         sb.git(&sb.root, &["commit", "-q", "-m", "init"]);
         sb
@@ -1165,65 +1169,16 @@ fn the_main_worktree_cant_be_removed() {
     assert!(err.contains("main worktree"), "{err}");
 }
 
-/// The shapes of real `.workmux.yaml` files and a global config, scrubbed.
 #[test]
-fn real_config_shapes_parse_and_merge() {
-    use chasm_worktree::config::{self, Naming, Split};
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let read = |name: &str| config::parse(&fs::read_to_string(dir.join(name)).unwrap()).unwrap();
-    let global = read("global.config.yaml");
-    assert_eq!(
-        global.hook_shell.as_deref().unwrap(),
-        ["/home/user/.local/bin/workmux-hook-bash", "-c"]
-    );
-    let mut names: Vec<_> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| n.ends_with(".workmux.yaml"))
-        .collect();
-    names.sort();
-    assert!(names.len() >= 10);
-    let merged = |name: &str| {
-        config::merge(
-            global.clone(),
-            read(name),
-            PathBuf::from("/nonexistent"),
-            PathBuf::new(),
-        )
-    };
-    for name in &names {
-        let c = merged(name);
-        assert_eq!(
-            c.hook_shell[0], "/home/user/.local/bin/workmux-hook-bash",
-            "{name}"
-        );
-        assert_eq!(c.worktree_naming, Naming::Full);
+fn real_workmux_files_convert_to_valid_native_projects() {
+    for file in fs::read_dir("tests/fixtures").unwrap() {
+        let path = file.unwrap().path();
+        if path.to_string_lossy().ends_with(".workmux.yaml") {
+            let text = fs::read_to_string(path).unwrap();
+            let out = chasm_worktree::workmux::convert(&text, Some("claude")).unwrap();
+            chasm_config::worktree::parse_project(&out.project, &Default::default()).unwrap();
+        }
     }
-    let c = merged("multiline-hook.workmux.yaml");
-    assert_eq!(c.files.symlink, ["AGENTS.md", ".env", "history"]);
-    assert_eq!(c.files.copy, [".envrc"]);
-    assert_eq!(c.post_create.len(), 1);
-    assert!(c.post_create[0].starts_with("set -euo pipefail\ndirenv allow\n"));
-    let c = merged("hooks-and-pre-remove.workmux.yaml");
-    assert_eq!(c.pre_remove, ["./scripts/worktree-db drop"]);
-    assert_eq!(c.post_create.len(), 3);
-    let c = merged("empty-lists.workmux.yaml");
-    assert!(
-        c.files.copy.is_empty() && c.files.symlink.is_empty(),
-        "empty lists override the global ones"
-    );
-    let c = merged("all-comments.workmux.yaml");
-    assert_eq!(c.files.symlink.len(), 4, "the global files");
-    assert_eq!(c.panes.as_ref().unwrap().len(), 1, "the global panes");
-    let c = merged("three-panes.workmux.yaml");
-    let panes = c.panes.unwrap();
-    assert_eq!(panes.len(), 3);
-    assert_eq!(panes[1].split, Some(Split::Horizontal));
-    assert_eq!(panes[1].percentage, Some(60));
-    assert!(panes[2].focus);
-    let c = merged("nested-copy.workmux.yaml");
-    assert_eq!(c.files.copy, ["App/provider.json"]);
-    assert_eq!(c.files.symlink, ["history/"]);
 }
 
 #[test]
@@ -1423,7 +1378,11 @@ fn copying_spares_the_worktrees_git_and_never_copies_into_itself() {
     assert_eq!(head.trim(), "everything");
 
     // A link to the directory that holds the worktrees.
-    fs::write(sb.root.join(".workmux.yaml"), "files:\n  copy: [up]\n").unwrap();
+    fs::write(
+        sb.root.join(".chasm.yaml"),
+        "worktree: {files: {copy: [up]}}",
+    )
+    .unwrap();
     std::os::unix::fs::symlink("..", sb.root.join("up")).unwrap();
     let plan = create::plan(
         &sb.tools,
@@ -1588,8 +1547,7 @@ fn a_checkout_still_being_written_is_not_unlocked() {
 
 #[test]
 fn a_lock_a_hook_takes_stops_the_removal() {
-    let sb =
-        Sandbox::new("pre_remove:\n  - git worktree lock --reason mine \"$WM_WORKTREE_PATH\"\n");
+    let sb = Sandbox::new("pre_remove:\n  - git worktree lock --reason mine \"$CHASM_WORKTREE\"\n");
     let wt = sb.created("relocked");
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
     match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
@@ -1680,9 +1638,9 @@ fn a_diverged_branch_needs_a_rebase_and_hooks_see_the_rebased_tree() {
 /// A `pre_merge` hook that commits `file` to main the first time it runs.
 fn advancing_hook(file: &str) -> String {
     format!(
-        "pre_merge:\n  - 'test -f \"$WM_PROJECT_ROOT/.git/moved\" || {{ touch \
-         \"$WM_PROJECT_ROOT/.git/moved\" && echo main > \"$WM_PROJECT_ROOT/{file}\" && \
-         git -C \"$WM_PROJECT_ROOT\" add {file} && git -C \"$WM_PROJECT_ROOT\" commit -qm \
+        "pre_merge:\n  - 'test -f \"$CHASM_PROJECT_ROOT/.git/moved\" || {{ touch \
+         \"$CHASM_PROJECT_ROOT/.git/moved\" && echo main > \"$CHASM_PROJECT_ROOT/{file}\" && \
+         git -C \"$CHASM_PROJECT_ROOT\" add {file} && git -C \"$CHASM_PROJECT_ROOT\" commit -qm \
          moved; }}'\n"
     )
 }
@@ -2221,8 +2179,8 @@ fn merge_prepares_once_running_git_worktree_list_only_once() {
         .filter(|line| line.contains("rev-parse --show-toplevel"))
         .count();
     assert_eq!(
-        config_root_calls, 1,
-        "expected exactly one config lookup (`rev-parse --show-toplevel`), got:\n{calls}"
+        config_root_calls, 0,
+        "landing already knows its checkout root, got:\n{calls}"
     );
 }
 
@@ -2273,4 +2231,78 @@ fn merge_and_land_refuse_main_detached_and_missing_worktrees() {
         sb.git(&sb.root, &["rev-parse", "main"]),
         sb.git(&feat, &["rev-parse", "HEAD"])
     );
+}
+
+#[test]
+fn nested_scope_survives_branch_deletion_and_renamed_restore() {
+    let sb = Sandbox::new("post_create: [false]");
+    let nested = sb.root.join("pkg");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join(".chasm.yaml"),"worktree: {files: {copy: [.env]}, hooks: {post_create: [echo made], pre_merge: [echo landed], pre_remove: [echo cleaned]}}").unwrap();
+    fs::write(nested.join(".env"), "local").unwrap();
+    sb.git(&sb.root, &["add", "-A"]);
+    sb.git(&sb.root, &["commit", "-qm", "nested"]);
+    let project = sb.project();
+    let plan = create::plan(
+        &sb.tools,
+        &project,
+        &CreateRequest {
+            branch: Some("nested"),
+            start: Some(&nested),
+            base: None,
+            generated: None,
+        },
+    )
+    .unwrap();
+    sb.create(&plan, 0).1.unwrap();
+    let wt = &plan.path;
+    assert_eq!(fs::read_to_string(wt.join("pkg/.env")).unwrap(), "local");
+    assert!(sb.record().contains("cmd=echo made"));
+    sb.git(wt, &["commit", "--allow-empty", "-qm", "work"]);
+    fs::write(nested.join(".chasm.yaml"),"worktree: {files: {copy: [.env]}, hooks: {pre_merge: [echo refreshed], pre_remove: [echo cleaned]}}").unwrap();
+    sb.git(&sb.root, &["commit", "-qam", "updated hooks"]);
+    sb.land(wt, true, false).unwrap();
+    assert!(sb.record().contains("cmd=echo refreshed"));
+    fs::write(
+        wt.join("pkg/.chasm.yaml"),
+        "worktree: {hooks: {pre_remove: [false]}}",
+    )
+    .unwrap();
+    let found = inspect::inspect(&sb.tools, &project, wt).unwrap();
+    let kept = sb.remove(wt, found.token.as_ref().unwrap(), true).unwrap();
+    let before = sb.record();
+    assert!(before.contains("cmd=echo cleaned"));
+    sb.git(&sb.root, &["branch", "nested"]);
+    let saved = snapshot::find(&sb.tools, &sb.root, &kept.snapshot.reference).unwrap();
+    let restore = snapshot::restore_plan(&sb.tools, &project, &saved).unwrap();
+    sb.create(&restore, 0).1.unwrap();
+    assert_eq!(
+        fs::read_to_string(restore.path.join("pkg/.env")).unwrap(),
+        "local"
+    );
+    assert_eq!(before, sb.record());
+    assert_eq!(
+        chasm_worktree::config::scope(&restore.path)
+            .unwrap()
+            .unwrap(),
+        Path::new("pkg")
+    );
+}
+
+#[test]
+fn legacy_alone_is_inert_and_bad_native_settings_stop_planning() {
+    let sb = Sandbox::new("");
+    fs::remove_file(sb.root.join(".chasm.yaml")).unwrap();
+    fs::write(sb.root.join(".workmux.yaml"), "post_create: [false]").unwrap();
+    fs::write(sb.root.join("pnpm-lock.yaml"), "").unwrap();
+    let wt = sb.created("legacy");
+    let found = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    sb.remove(&wt, found.token.as_ref().unwrap(), true).unwrap();
+    assert!(sb.record().is_empty());
+    fs::write(
+        sb.root.join(".chasm.yaml"),
+        "worktree: {directory: forbidden}",
+    )
+    .unwrap();
+    assert!(create::config(&sb.tools, &sb.project(), &sb.root).is_err());
 }
