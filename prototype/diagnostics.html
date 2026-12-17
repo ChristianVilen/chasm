@@ -46,9 +46,6 @@ kbd { font: 10.5px var(--ui); border: 1px solid var(--border); border-radius: 4p
 .xbtn { width: 28px; height: 28px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
 .xbtn:hover { background: var(--hover); color: var(--text); }
 .dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--c, var(--faint)); }
-.spin { width: 13px; height: 13px; flex: none; border-radius: 50%; border: 1.6px solid var(--edge); border-top-color: var(--accent); animation: spin .7s linear infinite; }
-.pend { width: 5px; height: 5px; margin: 0 4px; flex: none; border-radius: 50%; background: var(--edge); }
-@keyframes spin { to { transform: rotate(360deg); } }
 
 /* Sidebar */
 .side { width: 248px; flex: none; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--border); }
@@ -97,7 +94,6 @@ kbd { font: 10.5px var(--ui); border: 1px solid var(--border); border-radius: 4p
 .dstate:hover { background: var(--hover); color: var(--text); }
 .ibtn { position: relative; width: 28px; height: 26px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
 .ibtn:hover, .ibtn.on { background: var(--hover); color: var(--text); }
-.ibtn .bdg { position: absolute; top: -2px; right: -3px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--c); color: #16171a; font: 700 9.5px/14px var(--ui); box-shadow: 0 0 0 2px var(--panel); }
 
 /* Panes */
 .main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -135,7 +131,7 @@ kbd { font: 10.5px var(--ui); border: 1px solid var(--border); border-radius: 4p
 
 /* Diagnostics */
 .dscroll { flex: 1; min-height: 0; overflow-y: auto; }
-.dwrap { max-width: 780px; margin: 0 auto; padding: 16px 22px 28px; display: flex; flex-direction: column; gap: 8px; }
+.dwrap { max-width: 780px; margin: 0 auto; padding: 16px 22px; display: flex; flex-direction: column; gap: 8px; }
 .verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
 .vic { width: 32px; height: 32px; flex: none; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
 .vtx { flex: 1 1 260px; min-width: 0; } .vt { font-size: 14px; font-weight: 600; color: var(--strong); } .vd { font-size: 12px; color: var(--muted); }
@@ -143,7 +139,6 @@ kbd { font: 10.5px var(--ui); border: 1px solid var(--border); border-radius: 4p
 .cnt { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); } .cnt b { font: 600 12.5px var(--mono); color: var(--text); } .cnt.z b { color: var(--faint); }
 .pbar { height: 2px; margin: -2px 2px 0; border-radius: 1px; background: var(--border); overflow: hidden; opacity: 0; } .pbar.on { opacity: 1; }
 .pbar i { display: block; height: 100%; background: var(--accent); }
-.dsub { display: flex; align-items: center; padding: 6px 2px 0; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
 .lnk { color: var(--accent); font-size: 11.5px; } .lnk:hover { text-decoration: underline; }
 .dg { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); overflow: hidden; }
 .dg.bad { border-color: var(--edge); }
@@ -155,16 +150,7 @@ kbd { font: 10.5px var(--ui); border: 1px solid var(--border); border-radius: 4p
 .si { display: flex; flex: none; width: 15px; justify-content: center; }
 .si.ok { color: var(--run); } .si.warn { color: var(--wait); } .si.fail { color: var(--fail); } .si.info { color: var(--accent); } .si.skip { color: var(--faint); }
 .gbody { border-top: 1px solid var(--border); padding: 4px 12px 4px 31px; display: flex; flex-direction: column; }
-.ckl { display: flex; align-items: center; gap: 9px; min-height: 28px; }
-.ckn { width: 150px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ckv { flex: 1; min-width: 0; font: 11.5px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ck.skip .ckn, .ck.pend .ckn { color: var(--muted); } .ck.skip .ckv, .ck.pend .ckv, .ck.run .ckv { color: var(--faint); font-family: var(--ui); }
-.ck.fail .ckv { color: var(--fail); } .ck.warn .ckv { color: var(--wait); }
-.tag { flex: none; font-size: 10.5px; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--faint); }
 .ckd { margin: 2px 0 9px 24px; padding: 9px 11px; display: flex; flex-direction: column; gap: 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--well); }
-.dl { display: flex; gap: 10px; }
-.dk { width: 46px; flex: none; padding-top: 2px; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
-.dv { flex: 1; min-width: 0; font-size: 12.5px; color: var(--soft); }
 .acts { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 7px; }
 .abtn { height: 24px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 6px; background: var(--panel2); color: var(--text); font-size: 12px; font-weight: 500; }
 .abtn:hover:not(:disabled) { background: var(--sel); }
@@ -191,7 +177,27 @@ kbd { font: 10.5px var(--ui); border: 1px solid var(--border); border-radius: 4p
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
 
 @media (max-width: 900px) { .side { width: 208px; } .dstat { display: none; } .sethead .schan { display: none; } }
-@media (max-width: 680px) { .side { display: none; } .setnav { width: 44px; } .setnav span { display: none; } .ckn { width: 104px; } .dwrap { padding: 12px; } .counts { flex-wrap: wrap; } .sethead .sstat { display: none; } }
+@media (max-width: 680px) { .side { display: none; } .setnav { width: 44px; } .setnav span { display: none; } .dwrap { padding: 12px; } .counts { flex-wrap: wrap; } .sethead .sstat { display: none; } }
+
+.counts { flex-wrap:wrap; gap:4px; padding:2px 0 }
+.cnt { padding:5px 9px; border:1px solid transparent; border-radius:6px; font-size:12px }
+.cnt:hover, .cnt[aria-pressed=true] { background:var(--panel2); color:var(--text); border-color:var(--edge) }
+.finding + .finding { border-top:1px solid var(--border) }
+.finding .ghead { height:auto; min-height:38px; padding-block:7px }
+.finding .ghead strong { font-weight:500; flex:1 }
+.finding .ghead small { color:var(--muted); font-size:12px }
+.finding .ckd { margin:0 12px 12px 34px; background:none; border:none; padding:0; color:var(--text2); font-size:12.5px }
+.finding .acts { margin:2px 0 0; flex-wrap:wrap }
+.finding .abtn { height:26px }
+.finding .hint, .offline { color:var(--muted); font-size:12px }
+.offline { display:flex; gap:7px 16px; flex-wrap:wrap }
+.offline span { display:flex; align-items:center; gap:5px }
+.feedback { color:var(--wait); font-size:12px; padding:6px 0 }
+.toast { left:auto; right:16px; transform:translateY(8px) }
+.toast.on { transform:none }
+.win.stale .side .dot { background:var(--faint) }
+button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
+@media(prefers-reduced-motion: reduce) { * { animation:none!important; transition:none!important } }
 </style>
 </head>
 <body>
@@ -264,7 +270,7 @@ const I = {
   rows: '<path d="M4 6h16M4 12h16M4 18h10"/>'
 };
 const ic = (n, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${I[n]}</svg>`;
-const sic = st => st === 'run' ? '<i class="spin"></i>' : st === 'pend' ? '<span class="si"><i class="pend"></i></span>' : `<span class="si ${st}">${ic(st, 15)}</span>`;
+const sic = st => `<span class="si ${st}">${ic(st, 15)}</span>`;
 const COLOR = { ok: 'var(--run)', warn: 'var(--wait)', fail: 'var(--fail)', info: 'var(--accent)', skip: 'var(--faint)', running: 'var(--run)', approval: 'var(--wait)', done: 'var(--done)' };
 
 /* ---------- synthetic data ---------- */
@@ -298,6 +304,7 @@ const ISSUES = { issues: ['proto', 'shims', 'cfg', 'harness', 'gh', 'fzf', 'noti
 const S = { scenario: 'issues', os: 'mac', page: 'panes', fixed: new Set(), open: {}, run: null, busy: null, notif: true,
   channel: 'stable', profile: 'personal', agent: 'a1', fold: {}, closed: {}, pm: false, sec: 'general', over: null, pi: 0 };
 let timer, toastTimer, fixTimer;
+Object.assign(S, { filter:'attention', details:{}, checked:new Date(), feedback:{}, inventory:false });
 const has = id => ISSUES[S.scenario].includes(id) && !S.fixed.has(id);
 const osName = () => S.os === 'mac' ? 'macOS 15.2 arm64' : 'Linux 6.8 x86_64';
 
@@ -309,64 +316,67 @@ function groups() {
   const quiet = skip('Not checked · notifications are off', 'skipped, notifications off');
   return [
     { id: 'install', t: 'Installation', ic: 'box', c: [
-      { n: 'Channel', s: 'ok', v: S.channel },
-      { n: 'Build', s: 'ok', v: `${VERSION} (${BUILD}) · ${osName()}` },
-      { n: 'CLI on PATH', s: 'ok', v: 'chasm · same build as the app', r: 'same build as app' },
+      { n: 'Channel', rn: 'Channel', s: 'ok', v: S.channel },
+      { n: 'Build', rn: 'Build', s: 'ok', v: `${VERSION} (${BUILD}) · ${osName()}` },
+      { n: 'CLI on PATH', rn: 'CLI on PATH', s: 'ok', v: 'chasm · same build as the app', r: 'same build as app' },
       mac && (S.fixed.has('agent')
-        ? { n: 'LaunchAgent', s: 'ok', v: 'Loaded · daemon starts at login', r: 'loaded' }
-        : { n: 'LaunchAgent', s: 'info', tag: 'Optional', v: 'Not installed', why: 'The daemon starts when you open Chasm instead of at login. Nothing is broken.',
+        ? { n: 'LaunchAgent', rn: 'LaunchAgent', s: 'ok', v: 'Loaded · daemon starts at login', r: 'loaded' }
+        : { n: 'LaunchAgent', rn: 'LaunchAgent', s: 'info', tag: 'Optional', v: 'Not installed', why: 'The daemon starts when you open Chasm instead of at login. Nothing is broken.',
             fix: { opt: 1, text: 'Install it to start the daemon at login.', label: 'Install LaunchAgent', id: 'agent', done: 'Simulated: LaunchAgent installed' } })
     ].filter(Boolean) },
     { id: 'daemon', t: 'Daemon', ic: 'cpu', c: [
-      down ? { n: 'Process', s: 'fail', v: 'No response on the local socket', r: 'no response', why: "Agents can't start, and running sessions stop reporting status to the sidebar.",
+      { n: 'Daemon executable', rn: 'Daemon executable', s:'ok', v:'Found', r:'found' },
+      { n: 'Runtime directory', rn: 'Runtime directory', s:'ok', v:'Accessible', r:'accessible' },
+      { n: 'Socket permissions', rn: 'Socket permissions', s:'ok', v:'Owner only', r:'owner only' },
+      down ? { n: 'Process', rn: 'Process', s: 'fail', v: 'Last exit 12 seconds ago', r: S.feedback['daemon.Process'] ? 'connection refused, start timed out' : 'connection refused', why: "Agents can't start, and running sessions stop reporting status to the sidebar.",
                fix: { text: 'Start the daemon. Sessions that are still alive reattach on their own.', label: 'Start daemon', cmd: 'chasm ctl start', id: 'down', all: 1, done: 'Simulated: daemon started' } }
-           : { n: 'Process', s: 'ok', v: 'Running · pid 4127 · up 3h 12m', r: 'running' },
-      { n: 'Protocol', ...(down ? offline : has('proto')
-        ? { s: 'warn', v: '112 · older daemon build', why: 'The daemon still runs the previous build. The protocol is compatible, but daemon fixes from the update are pending.',
-            fix: { text: 'Restart the daemon. Attached sessions keep running and reattach.', label: 'Restart daemon', cmd: 'chasm ctl restart', id: 'proto', done: 'Simulated: daemon restarted on the current build' } }
-        : { s: 'ok', v: '112 on both sides' }) },
-      { n: 'Scheduler', ...(down ? offline : { s: 'ok', v: 'Enabled', r: 'enabled' }) },
-      { n: 'Live shims', ...(down ? offline : has('shims')
-        ? { s: 'info', v: '5 attached · 2 from build 0.9.3', why: 'Shims from an older build keep working. They pick up the current build the next time their session restarts. No action needed.' }
+           : { n: 'Process', rn: 'Process', s: 'ok', v: 'Running · pid 4127 · up 3h 12m', r: 'running' },
+      { n: 'Protocol', rn: 'Protocol', ...(down ? offline : has('proto')
+        ? { s: 'warn', v: '112 · older daemon build', r:'112, older build', why: 'The daemon still runs the previous build. The protocol is compatible, but daemon fixes from the update are pending.',
+            fix: { text: 'Restart the daemon. Attached sessions keep running and reattach.', label: 'Restart daemon', id: 'proto', done: 'Simulated: daemon restarted on the current build' } }
+        : { s: 'ok', v: '112 on both sides', r:'112, compatible' }) },
+      { n: 'Scheduler', rn: 'Scheduler', ...(down ? offline : { s: 'ok', v: 'Enabled', r: 'enabled' }) },
+      { n: 'Live shims', rn: 'Live shims', ...(down ? offline : has('shims')
+        ? { s: 'info', v: '5 attached · 2 from build 0.9.3', r:'5 attached, 2 older', why: 'Shims from an older build keep working. They pick up the current build the next time their session restarts. No action needed.' }
         : { s: 'ok', v: '5 attached · all on the current build' }) }
     ] },
     { id: 'config', t: 'Configuration', ic: 'file', c: [
-      { n: 'Config file', s: 'ok', v: `${CONFIG} · parsed`, r: 'found, parsed' },
-      has('cfg') ? { n: 'Validation', s: 'warn', v: '1 unknown key', r: '1 unknown key (name withheld)', why: "`notifcations` on line 14 isn't a known key, so it is ignored and its settings fall back to defaults. Did you mean `notifications`?",
-                     fix: { text: 'Rename the key in the config file. Chasm reloads the file on save.', label: 'Rename to notifications', id: 'cfg', done: 'Simulated: key renamed, config reloaded' } }
-                 : { n: 'Validation', s: 'ok', v: 'All keys and values are valid' },
-      { n: 'Profiles', s: 'ok', v: `${PROFILES.length} defined · default is Personal`, r: `${PROFILES.length} defined` }
+      { n: 'Config file', rn: 'Config file', s: 'ok', v: `${CONFIG} · parsed`, r: 'found, parsed' },
+      has('cfg') ? { n: 'Validation', rn: 'Validation', s: 'warn', v: '1 unknown key', r: '1 unknown key (name withheld)', why: "`notifcations` on line 14 isn't a known key, so it is ignored and its settings fall back to defaults. Did you mean `notifications`?",
+                     fix: { text: 'Rename the key in the config file. Chasm reloads the file on save.', label: 'Open config at line 14', id: 'cfg', done: 'Simulated: key renamed, config reloaded' } }
+                 : { n: 'Validation', rn: 'Validation', s: 'ok', v: 'All keys and values are valid' },
+      { n: 'Profiles', rn: 'Profiles', s: 'ok', v: `${PROFILES.length} defined · default is Personal`, r: `${PROFILES.length} defined` }
     ] },
     { id: 'harness', t: 'Harnesses', ic: 'term', c: PROFILES.map((p, i) => ({ n: p.name, rn: `Profile ${i + 1}`, ...(down
         ? skip('Not checked · the daemon reports harnesses and it is offline', 'skipped, daemon offline')
         : p.id === 'work' && has('harness')
-          ? { s: 'fail', v: `${p.h} · unavailable to the daemon`, r: `${p.h} unavailable`, why: `The ${p.name} profile cannot start Codex. Other harnesses may still work.`,
+          ? { s: 'fail', v: `The daemon couldn’t launch ${p.h}`, r: `${p.h} unavailable`, why: `The ${p.name} profile uses a separate environment.`,
               fix: { text: 'Check the profile directory and make sure the daemon can find Codex. Then recheck.', label: 'Recheck', id: 'harness', done: `Simulated: ${p.h} found by the daemon` } }
-          : { s: 'ok', v: `${p.h} · available` }) })) },
+          : { s: 'ok', v: `${p.h} · available`, r:`${p.h} available` }) })) },
     { id: 'tools', t: 'Tools', ic: 'tool', c: [
-      { n: 'git', s: 'ok', v: '2.47.1' },
-      has('gh') ? { n: 'gh', s: 'warn', v: '2.63.0 · not signed in', why: "Pull request status, review state and merge badges don't appear on agents.",
+      { n: 'git', rn: 'git', s: 'ok', v: '2.47.1', r:'2.47.1' },
+      has('gh') ? { n: 'gh', rn: 'gh', s: 'warn', v: '2.63.0 · not signed in', r:'signed out', why: "Pull request status, review state and merge badges don't appear on agents.",
                     fix: { text: 'Sign in from a terminal, then recheck.', label: 'Recheck', cmd: 'gh auth login', id: 'gh', done: 'Simulated: gh is signed in' } }
-                : { n: 'gh', s: 'ok', v: '2.63.0 · signed in' },
-      { n: 'fd', s: 'ok', v: mac ? 'fd 10.2.0' : 'fdfind 9.0.0 · found under its Debian name' },
-      has('fzf') ? { n: 'fzf', s: 'warn', v: 'Not found', why: 'The bundled file picker cannot open.',
+                : { n: 'gh', rn: 'gh', s: 'ok', v: '2.63.0 · signed in', r:'signed in' },
+      { n: 'fd', rn: 'fd', s: 'ok', v: mac ? 'fd 10.2.0' : 'fdfind 9.0.0 · found under its Debian name' },
+      has('fzf') ? { n: 'fzf', rn: 'fzf', s: 'warn', v: 'Not found', r:'not found', why: 'The bundled file picker cannot open.',
                      fix: { text: 'Install fzf with --freeze-right support, then recheck.', label: 'Recheck', cmd: `${pm} fzf`, id: 'fzf', done: 'Simulated: fzf 0.56.3 found' } }
-                 : { n: 'fzf', s: 'ok', v: '0.56.3' }
+                 : { n: 'fzf', rn: 'fzf', s: 'ok', v: '0.56.3' }
     ] },
     { id: 'notif', t: 'Notifications', ic: 'bell', c: [
-      S.notif ? { n: 'Opt-in', s: 'ok', v: 'On in Settings', r: 'on' }
-              : { n: 'Opt-in', s: 'info', tag: 'Optional', v: 'Off in Settings', r: 'off', why: 'You chose not to get desktop notifications. Approval requests still show in the sidebar.',
-                  fix: { opt: 1, text: 'Turn them on to hear when an agent needs approval or finishes.', label: 'Turn on', run: () => S.notif = true, done: 'Notifications turned on' } },
+      S.notif ? { n: 'Opt-in', rn: 'Opt-in', s: 'ok', v: 'On in Settings', r: 'on' }
+              : { n: 'Opt-in', rn: 'Opt-in', s: 'info', tag: 'Optional', v: 'Off in Settings', r: 'off', why: 'You chose not to get desktop notifications. Approval requests still show in the sidebar.',
+                  fix: { opt: 1, text: 'Turn them on to see when an agent needs approval or finishes.', label: 'Turn on', run: () => S.notif = true, done: 'Notifications turned on' } },
       ...(mac ? [
-        { n: 'macOS permission', ...(!S.notif ? quiet : has('notif')
-          ? { s: 'warn', v: 'Denied in System Settings', r: 'denied', why: "macOS drops every alert, so you won't hear when an agent needs approval or finishes.",
+        { n: 'macOS permission', rn: 'macOS permission', ...(!S.notif ? quiet : has('notif')
+          ? { s: 'warn', v: 'Denied in System Settings', r: 'denied', why: "macOS drops every alert, so you won't see when an agent needs approval or finishes.",
               fix: { text: 'Allow notifications for Chasm under System Settings › Notifications.', label: 'Open System Settings', id: 'notif', done: 'Simulated: permission allowed' } }
           : { s: 'ok', v: 'Allowed' }) },
-        { n: 'Alert style', ...(!S.notif ? quiet : has('notif') ? skip('Not checked · needs permission first', 'skipped, no permission')
+        { n: 'Alert style', rn: 'Alert style', ...(!S.notif ? quiet : has('notif') ? skip('Not checked · needs permission first', 'skipped, no permission')
           : has('banner') ? { s: 'info', tag: 'Optional', v: 'Banners off', why: 'Alerts go straight to Notification Center without appearing on screen. That is a valid choice. Sounds and badges still work.' }
           : { s: 'ok', v: 'Banners' }) }
       ] : [
-        { n: 'Notification service', ...(!S.notif ? quiet : has('notif')
+        { n: 'Notification service', rn: 'Notification service', ...(!S.notif ? quiet : has('notif')
           ? { s: 'warn', v: 'No service on the session bus', r: 'no service', why: 'Nothing is listening on `org.freedesktop.Notifications`, so alerts are dropped silently.',
               fix: { text: 'Start a notification daemon such as dunst or mako, then recheck.', label: 'Recheck', id: 'notif', done: 'Simulated: notification service found' } }
           : { s: 'ok', v: 'dunst 1.11 · org.freedesktop.Notifications', r: 'present' }) }
@@ -374,28 +384,48 @@ function groups() {
     ] }
   ];
 }
-const tally = cs => cs.reduce((k, c) => (k[c.live]++, k), { ok: 0, warn: 0, fail: 0, info: 0, skip: 0, run: 0, pend: 0 });
-/* overlays run progress onto the checks: live = real status, 'run' or 'pend' */
-function view(final) {
-  const gs = groups().sort((a, b) => Number(b.c.some(c => c.s === 'fail')) - Number(a.c.some(c => c.s === 'fail'))); let n = 0;
-  gs.forEach((g, gi) => {
-    g.c.forEach((c, ci) => { c.key = gi + '.' + ci; const i = n++;
-      c.live = final || S.run == null || i < S.run ? c.s : i === S.run ? 'run' : 'pend';
-      if (!final && S.busy === c.key) c.live = 'run'; });
-    g.k = tally(g.c); g.bad = g.k.fail + g.k.warn > 0; g.isOpen = S.open[g.id] ?? g.bad;
-  });
+const tally = cs => cs.reduce((k, c) => (k[c.s]++, k), { ok: 0, warn: 0, fail: 0, info: 0, skip: 0 });
+
+const labels = {
+  down:'Local socket refused the connection', proto:'Daemon running an older build',
+  cfg:'Unknown key in config.yaml', harness:'Codex unavailable in Work',
+  gh:'GitHub CLI signed out', fzf:'File picker needs fzf',
+  agent:'Start daemon at login'
+};
+function view() {
+  const gs = groups();
+  for (const g of gs) {
+    for (const c of g.c) {
+      c.key = g.id + '.' + c.n;
+      c.group = g.t;
+      c.title = c.fix?.id === 'notif' ? (S.os === 'mac' ? 'macOS notifications denied' : 'Notification service unavailable')
+        : labels[c.fix?.id] || `${c.n} · ${c.v}`;
+    }
+    g.k = tally(g.c);
+  }
   const all = gs.flatMap(g => g.c);
-  return { gs, all, n, k: tally(all) };
+  return {gs, all, n:all.length, k:tally(all)};
 }
 const sum = k => [[k.fail, 'fail', pl(k.fail, 'problem')], [k.warn, 'warn', pl(k.warn, 'warning')], [k.ok, '', k.ok + ' passed'], [k.info, '', pl(k.info, 'note')], [k.skip, '', k.skip + ' skipped']]
   .filter(x => x[0]).map(x => `<span class="${x[1]}">${x[2]}</span>`).join('<i>·</i>');
 
 function reportText() {
-  const { gs, k } = view(true), TAG = { ok: 'ok', warn: 'warn', fail: 'FAIL', info: 'note', skip: 'skip' };
-  const L = ['Chasm diagnostics', `chasm ${VERSION} (${BUILD}) · ${S.channel} · ${osName()}`,
-    `${pl(k.fail, 'problem')}, ${pl(k.warn, 'warning')}, ${k.ok} passed, ${pl(k.info, 'note')}, ${k.skip} skipped`];
-  gs.forEach(g => { L.push('', `[${g.t}]`); g.c.forEach(c => L.push(`${TAG[c.s].padEnd(5)} ${c.rn || c.n}: ${c.r || c.v}`)); });
-  return L.join('\n');
+  const {gs,n} = view();
+  const report = ['Chasm diagnostics',`chasm ${VERSION} (${BUILD}) · ${S.channel} · ${osName()}`,
+    S.run == null ? `Checked ${S.checked.toISOString()}` : `Partial · ${S.run}/${n} completed · ${new Date().toISOString()}`];
+  let index = 0;
+  for (const g of gs) {
+    report.push('',`[${g.t}]`);
+    for (const c of g.c) {
+      const i = index++;
+      if (S.run != null && i >= S.run) {
+        report.push(i === S.run ? 'checking' : 'pending');
+        continue;
+      }
+      report.push(`${c.s.padEnd(5)} ${c.rn ?? 'Check'}${c.r ? ' · '+c.r : ''}`);
+    }
+  }
+  return report.join('\n');
 }
 
 /* ---------- render ---------- */
@@ -404,7 +434,7 @@ function banner() {
   if (has('harness')) return { c: 'var(--wait)', i: 'warn', t: "Codex unavailable in Work.", d: "Check the profile and daemon environment." };
 }
 function renderSide() {
-  const mac = S.os === 'mac', prof = PROFILES.find(p => p.id === S.profile), { k } = view(true), bad = k.fail + k.warn;
+  const mac = S.os === 'mac', prof = PROFILES.find(p => p.id === S.profile);
   const waiting = id => PROJECTS.filter(p => p.p === id).flatMap(p => p.agents).filter(a => a.s === 'approval').length;
   const away = PROFILES.some(p => p.id !== S.profile && waiting(p.id));
   const mine = PROJECTS.filter(p => p.p === S.profile); let num = 0;
@@ -432,8 +462,7 @@ function renderSide() {
         + (S.closed[p.id] ? p.closed.map(t => `<div class="closed">${esc(t)}</div>`).join('') : '')}`; }).join('')
       : '<div class="empty">No projects in this profile yet. Start an agent with the + button.</div>'}</div>
     <div class="status">
-      <button class="dstate" data-act="diag" title="Open Diagnostics"><i class="dot" style="--c:${has('down') ? 'var(--fail)' : 'var(--run)'}"></i>${has('down') ? 'Daemon offline' : 'Daemon running'}</button>
-      <button class="ibtn ${S.page === 'diag' ? 'on' : ''}" data-act="diag" title="Diagnostics">${ic('pulse', 15)}${bad ? `<span class="bdg" style="--c:${k.fail ? 'var(--fail)' : 'var(--wait)'}">${bad}</span>` : ''}</button>
+      <button class="dstate" data-act="diag" title="Open Diagnostics"><i class="dot" style="--c:${has('down') ? 'var(--fail)' : 'var(--run)'}"></i>${has('down') ? 'Offline · stale statuses' : 'Daemon running'}</button>
       <button class="ibtn ${S.page === 'settings' ? 'on' : ''}" data-act="settings" title="Settings">${ic('set', 15)}</button>
     </div>`;
 }
@@ -441,17 +470,17 @@ function renderPanes() {
   const b = banner(), a = PROJECTS.flatMap(p => p.agents).find(a => a.id === S.agent);
   $('#panes').innerHTML = `
     ${b ? `<div class="fbar" style="--c:${b.c}">${ic(b.i, 15)}<span class="ft"><b>${b.t}</b>${b.d}</span><button class="tbtn" data-act="diag">${ic('pulse', 13)}Diagnose</button></div>` : ''}
-    ${a ? `<div class="phd"><b>${esc(a.t)}</b><code>${a.br}</code><span class="sp"></span><span class="pill" style="--c:${COLOR[a.s]}"><i class="dot"></i>${STATE_LABEL[a.s]}</span></div>
+    ${a ? `<div class="phd"><b>${esc(a.t)}</b><code>${a.br}</code><span class="sp"></span><span class="pill" style="--c:${COLOR[a.s]}"><i class="dot"></i>${has('down') ? 'Last known · ' : ''}${STATE_LABEL[a.s]}</span></div>
       <div class="plog mono">${LOG[a.s].map(esc).join('\n')}</div>
-      ${a.s === 'approval' ? `<div class="appr"><span>Wants to run <code>cargo test -p chasm-diagnostics</code></span><span class="sp"></span><button class="tbtn" data-act="decide" data-v="done">Deny</button><button class="tbtn pri" data-act="decide" data-v="running">Allow</button></div>` : ''}`
+      ${!has('down') && a.s === 'approval' ? `<div class="appr"><span>Wants to run <code>cargo test -p chasm-diagnostics</code></span><span class="sp"></span><button class="tbtn" data-act="decide" data-v="done">Deny</button><button class="tbtn pri" data-act="decide" data-v="running">Allow</button></div>` : ''}`
       : `<div class="empty" style="padding:28px">No agent selected.</div>`}`;
 }
 function renderSet() {
-  const mac = S.os === 'mac', { k } = view(true), bad = k.fail + k.warn;
+  const mac = S.os === 'mac', { k } = view(), bad = k.fail + k.warn;
   const row = (t, d, ctl) => `<div class="srow"><div class="sl"><b>${t}</b><span>${d}</span></div>${ctl}</div>`;
   const tog = (act, on) => `<button class="tog ${on ? 'on' : ''}" data-act="${act}" role="switch" aria-checked="${on}"><i></i></button>`;
   $('#sHead').innerHTML = `<h1>Settings</h1><button class="spath mono" data-act="cmd" data-v="${CONFIG}" data-m="Config path copied" title="Copy path">${CONFIG}</button>
-    <span class="schan">channel <b>${S.channel}</b></span><span class="sp"></span><button class="xbtn" data-act="panes" title="Close (Esc)">${ic('x', 15)}</button>`;
+    <span class="schan">channel <b>${S.channel}</b></span><span class="sp"></span><button class="xbtn" data-act="panes" title="Close">${ic('x', 15)}</button>`;
   $('#sNav').innerHTML = [['general', 'rows', 'General'], ['notifications', 'bell', 'Notifications'], ['diagnostics', 'pulse', 'Diagnostics']].map(([id, i, t]) =>
     `<button class="${S.sec === id ? 'on' : ''}" data-act="sec" data-v="${id}" title="${t}">${ic(i)}<span>${t}</span>${id === 'diagnostics' && bad ? `<b class="n" style="--c:${k.fail ? 'var(--fail)' : 'var(--wait)'}">${bad}</b>` : ''}</button>`).join('');
   $('#sMain').innerHTML = {
@@ -460,75 +489,156 @@ function renderSet() {
       + (mac ? row('Start daemon at login', 'Installs a LaunchAgent for this channel. Optional.', tog('login', S.fixed.has('agent'))) : ''),
     notifications: row('Desktop notifications', 'Alert when an agent needs approval or finishes. Off by default. Diagnostics treats off as a choice, not a problem.', tog('notif', S.notif)),
     diagnostics: row('Diagnostics', 'Checks installation, daemon, config, harnesses, tools and notifications. Everything runs on this machine.',
-        `<button class="tbtn pri" data-act="diag">${ic('pulse', 13)}Run diagnostics</button>`)
+        `<button class="tbtn pri" data-act="diag">${ic('pulse', 13)}Open diagnostics</button>`)
       + row('Current state', `<span class="sum">${sum(k)}</span>`, '')
       + row('Other ways in', `Command palette: type “doctor”. Failure banners also carry a Diagnose button.`, `<button class="tbtn" data-act="pal">Open palette</button>`)
   }[S.sec];
 }
 function renderDiag() {
-  const { gs, n, k } = view(), running = S.run != null, done = n - k.pend - k.run, locked = running || S.busy;
-  const allOpen = gs.every(g => g.isOpen);
-  $('#dHead').innerHTML = `<h1>Diagnostics</h1><span class="schan">${S.os === 'mac' ? 'macOS' : 'Linux'} · <b>${S.channel} ${VERSION}</b></span>
-    <span class="sstat">${running ? `Checking ${Math.min(done + 1, n)} of ${n}` : 'Checked just now'}</span><span class="sp"></span>
-    <button class="tbtn" data-act="report" ${running ? 'disabled' : ''}>${ic('copy', 13)}Copy report</button>
-    <button class="tbtn pri" data-act="run" ${locked ? 'disabled' : ''}>${ic('redo', 13)}${running ? 'Running…' : 'Run again'}</button>
-    <button class="xbtn" data-act="panes" title="Close (Esc)">${ic('x', 15)}</button>`;
-  const v = running ? { c: 'var(--accent)', i: 'pulse', t: 'Running checks…', d: `${done} of ${n} finished. Results appear as each check completes.` }
-    : k.fail ? { c: 'var(--fail)', i: 'fail', t: `${pl(k.fail, 'problem')} need${k.fail === 1 ? 's' : ''} attention`, d: "Check the expanded results below for next steps." }
-    : k.warn ? { c: 'var(--wait)', i: 'warn', t: `${pl(k.warn, 'warning')}, nothing blocking`, d: 'Agents can run. Some features are reduced until these are fixed.' }
-    : { c: 'var(--run)', i: 'ok', t: 'Everything checks out', d: `${k.ok} checks passed${k.info ? ` · ${pl(k.info, 'optional note')}` : ''}.` };
-  const cnt = (s, label) => `<span class="cnt ${k[s] ? '' : 'z'}"><i class="dot" style="--c:${k[s] ? COLOR[s] : 'var(--edge)'}"></i><b>${k[s]}</b>${label}</span>`;
-  const check = c => {
-    const st = c.live, live = st === c.s, f = c.fix;
-    const detail = live && (c.why || f) && st !== 'ok' && st !== 'skip';
-    return `<div class="ck ${st}">
-      <div class="ckl">${sic(st)}<span class="ckn">${esc(c.n)}</span><span class="ckv">${st === 'run' ? 'Checking…' : st === 'pend' ? 'Queued' : esc(c.v)}</span>
-        ${live && (st === 'skip' || st === 'info') ? `<span class="tag">${st === 'skip' ? 'Skipped' : c.tag || 'Info'}</span>` : ''}</div>
-      ${detail ? `<div class="ckd">
-        ${c.why ? `<div class="dl"><span class="dk">${st === 'info' ? 'Note' : 'Effect'}</span><span class="dv">${md(c.why)}</span></div>` : ''}
-        ${f ? `<div class="dl"><span class="dk">${f.opt ? 'Option' : 'Fix'}</span><span class="dv">${md(f.text)}<div class="acts">
-          <button class="abtn" data-act="fix" data-k="${c.key}" ${locked ? 'disabled' : ''}>${f.label}</button>
-          ${f.cmd ? `<button class="cmd" data-act="cmd" data-v="${esc(f.cmd)}" title="Copy command"><code>${esc(f.cmd)}</code>${ic('copy', 12)}</button>` : ''}</div></span></div>` : ''}
-      </div>` : ''}</div>`;
-  };
+  const {gs, all, n, k} = view();
+  const running = S.run != null, locked = running || S.busy;
+  const attention = [...all.filter(c=>c.s==='fail'), ...all.filter(c=>c.s==='warn')];
+  const visible = S.filter === 'attention' ? attention : all.filter(c=>c.s===S.filter);
+  const first = attention[0];
+  const status = first?.s || 'ok';
+  const focus = document.activeElement;
+  const restore = $('#pgDiag').contains(focus) && focus.dataset.act;
+  $('#dHead').innerHTML = `<h1>Diagnostics</h1><span class="schan">${osName().split(' ')[0]} · <b>${S.channel} ${VERSION}</b></span>
+    <span class="sstat" id="progress">${running ? `Checking ${S.run+1} of ${n}` : 'Checked '+S.checked.toLocaleTimeString()}</span><span class="sp"></span>
+    <button class="tbtn" data-act="report">${ic('copy',13)}Copy report</button>
+    <button class="tbtn pri" data-act="run" ${S.busy ? 'disabled' : ''}>${ic(running?'x':'redo',13)}${running?'Cancel':'Run again'}</button>
+    <button class="xbtn" data-act="panes" title="Close">${ic('x',15)}</button>`;
+  function filter(id,count,label) {
+    return `<button class="cnt" data-act="filter" data-v="${id}" aria-pressed="${S.filter===id}">
+      ${COLOR[id]?`<i class="dot" style="--c:${COLOR[id]}"></i>`:''}<b>${count}</b>${label}</button>`;
+  }
+  function finding(c) {
+    const f = c.fix, open = S.details[c.key] ?? c.s==='fail';
+    const details = c.why || f;
+    const action = f ? `<div class="acts">
+      <button class="abtn" data-act="fix" data-k="${c.key}" ${locked?'disabled':''}>${S.busy===c.key?'Checking…':S.feedback[c.key]?'Try again':f.label}</button>
+      ${f.cmd?`<button class="cmd" data-act="cmd" data-v="${esc(f.cmd)}" title="Copy command"><code>${esc(f.cmd)}</code>${ic('copy',12)}</button>`:''}
+      </div>`:'';
+    return `<div class="finding">
+      <button class="ghead" data-act="detail" data-k="${c.key}" ${details?`aria-expanded="${open}"`:'disabled'}>
+        ${sic(c.s)}<strong>${esc(c.title)}</strong><small>${c.group}</small>
+        <span class="cv ${open?'o':''}">${details?ic('chev',12):''}</span>
+      </button>
+      ${open && details ? `<div class="ckd">
+        ${c.s==='fail' && has('down')?`<div class="offline">${gs.find(g=>g.id==='daemon').c.slice(0,3).map(x=>`<span>${sic('ok')}${x.n}</span>`).join('')}</div>`:''}
+        <div>${esc(c.v)}. ${md(c.why||'')}</div>
+        ${f?`<div class="hint">${md(f.text)}</div>`:''}
+        ${S.feedback[c.key]?`<div class="feedback" role="alert">${S.feedback[c.key]}</div>`:''}${action}
+      </div>`:''}
+    </div>`;
+  }
+  function group(g) {
+    return `<div class="dg"><button class="ghead" data-act="tog" data-v="${g.id}" aria-expanded="${!!S.open[g.id]}">
+      <span class="cv ${S.open[g.id]?'o':''}">${ic('chev',12)}</span>${ic(g.ic,15)}<span class="gt">${g.t}</span><span class="sum">${sum(g.k)}</span>
+      </button>${S.open[g.id]?`<div class="gbody">${g.c.map(finding).join('')}</div>`:''}</div>`;
+  }
+  const title = has('down') ? 'Daemon offline · local checks only' : k.fail ? '1 profile needs attention' : k.warn ? 'Agents can run with warnings' : 'Everything checks out';
+  const description = has('down') ? `${k.skip} checks skipped. Reconnecting will recheck the scheduler, live shims and harnesses.`
+    : k.fail ? 'Codex is unavailable in Work. Personal and Sandbox are ready.'
+    : k.warn ? pl(k.warn,'warning')+' to review.' : `${k.ok} passed · ${pl(k.info,'optional note')} · ${k.skip} skipped`;
   $('#dBody').innerHTML = `
-    <div class="verdict" style="--c:${v.c}"><div class="vic">${running ? '<i class="spin"></i>' : ic(v.i, 18)}</div>
-      <div class="vtx"><div class="vt">${v.t}</div><div class="vd">${v.d}</div></div>
-      <div class="counts">${cnt('fail', k.fail === 1 ? 'problem' : 'problems')}${cnt('warn', k.warn === 1 ? 'warning' : 'warnings')}${cnt('ok', 'passed')}${k.info ? cnt('info', k.info === 1 ? 'note' : 'notes') : ''}${cnt('skip', 'skipped')}</div></div>
-    <div class="pbar ${running ? 'on' : ''}"><i style="width:${done / n * 100}%"></i></div>
-    <div class="dsub"><span>${gs.length} groups · ${n} checks</span><span class="sp"></span><button class="lnk" data-act="expand">${allOpen ? 'Collapse all' : 'Expand all'}</button></div>
-    ${gs.map(g => { const K = g.k, queued = K.pend === g.c.length;
-      const st = K.run ? 'run' : queued ? 'pend' : K.fail ? 'fail' : K.warn ? 'warn' : K.ok ? 'ok' : K.info ? 'info' : 'skip';
-      return `<div class="dg ${g.bad ? 'bad' : ''}">
-        <button class="ghead" data-act="tog" data-v="${g.id}" aria-expanded="${g.isOpen}"><span class="cv ${g.isOpen ? 'o' : ''}">${ic('chev', 12)}</span><span class="gic">${ic(g.ic, 15)}</span>
-          <span class="gt">${g.t}</span><span class="sum">${queued ? 'Queued' : sum(K) || 'Checking…'}</span>${sic(st)}</button>
-        ${g.isOpen ? `<div class="gbody">${g.c.map(check).join('')}</div>` : ''}</div>`; }).join('')}`;
+    <div class="verdict" style="--c:${COLOR[status]}"><div class="vic">${ic(status,18)}</div>
+      <div class="vtx"><div class="vt">${title}</div><div class="vd">${running?'Showing the previous results while checks run.':description}</div></div></div>
+    ${running?`<div class="pbar on"><i style="width:${S.run/n*100}%"></i></div>`:''}
+    <div class="counts">${filter('attention',attention.length,'to review')}${filter('fail',k.fail,k.fail===1?'problem':'problems')}${filter('warn',k.warn,k.warn===1?'warning':'warnings')}${filter('ok',k.ok,'passed')}${filter('info',k.info,k.info===1?'note':'notes')}${filter('skip',k.skip,'skipped')}</div>
+    ${visible.length?`<div class="dg">${visible.map(finding).join('')}</div>`:`<div class="vd">${S.filter==='attention'?'No problems or warnings.':'No checks match this filter.'}</div>`}
+    <button class="ghead" data-act="inventory" aria-expanded="${S.inventory}"><span class="cv ${S.inventory?'o':''}">${ic('chev',13)}</span>All checks (${n})<span class="sp"></span><small class="vd">${gs.length} groups</small></button>
+    ${S.inventory?gs.map(group).join(''):''}`;
+  if (restore) {
+    const target = Array.from($('#pgDiag').querySelectorAll('[data-act]')).find(el=>el.dataset.act===restore && el.dataset.k===focus.dataset.k && el.dataset.v===focus.dataset.v);
+    target?.focus({preventScroll:true});
+  }
 }
 function render() {
   document.querySelectorAll('.proto [data-k]').forEach(b => b.classList.toggle('on', S[b.dataset.k] === b.dataset.v));
   $('#pgSet').classList.toggle('on', S.page === 'settings'); $('#pgDiag').classList.toggle('on', S.page === 'diag');
+  $('#win').classList.toggle('stale',has('down'));
   renderSide(); renderPanes(); renderSet(); renderDiag();
 }
 
 /* ---------- behaviour ---------- */
-function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2400); }
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 5000); }
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); return true; }
   catch { const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.append(t); t.select(); const ok = document.execCommand('copy'); t.remove(); return ok; }
 }
 function go(page) { S.page = page; S.pm = false; render(); }
+
 function run() {
-  clearTimeout(timer); S.open = {}; S.busy = null; S.run = 0; render();
-  const n = view().n;
-  const step = () => { if (++S.run >= n) { S.run = null; render(); return; } renderDiag(); timer = setTimeout(step, 70 + Math.random() * 130); };
-  timer = setTimeout(step, 280);
+  clearTimeout(timer);
+  if (S.run!=null) {
+    S.run=null;
+    renderDiag();
+    return toast('Canceled. Previous results kept.');
+  }
+  S.run=0;
+  renderDiag();
+  const n=view().n;
+  function step() {
+    if (++S.run>=n) {
+      S.run=null;
+      S.checked=new Date();
+      return render();
+    }
+    $('#progress').textContent=`Checking ${S.run+1} of ${n}`;
+    $('.pbar i').style.width=`${S.run/n*100}%`;
+    timer=setTimeout(step,150);
+  }
+  timer=setTimeout(step,150);
 }
-function openDiag(doRun = true) { S.page = 'diag'; S.pm = false; doRun ? run() : render(); }
-function closeOver() { S.over = null; $('#over').innerHTML = ''; }
+function openDiag() { go('diag'); }
+function confirmFix(c) {
+  const config=c.fix.id==='cfg';
+  rememberFocus();
+  S.over='confirm';
+  $('#over').innerHTML=`<div class="scrim" data-act="scrim"><div class="sheet" role="dialog" aria-modal="true">
+    <div class="shd"><b>${config?'config.yaml · line 14':'Restart daemon?'}</b></div>
+    <div class="snote">${config?'Review the simulated edit. Saving reloads the configuration.':'Five attached shims keep running. Agent controls will pause while the app reconnects.'}</div>
+    ${config?'<pre>14  <span style="color:var(--fail)">− notifcations:</span>\n    <span style="color:var(--run)">+ notifications:</span>\n15    sound:\n16      finished: Ping</pre>':''}
+    <div class="sft"><span class="sp"></span><button class="tbtn" data-act="close">Cancel</button><button class="tbtn pri" data-act="apply" data-k="${c.key}">${config?'Save simulated edit':'Restart daemon'}</button></div></div></div>`;
+  $('#over [data-act=close]').focus();
+}
+function applyFix(key) {
+  const c=view().all.find(row=>row.key===key);
+  if (!c?.fix || S.busy || S.run!=null) return;
+  const f=c.fix;
+  S.busy=key;
+  renderDiag();
+  fixTimer=setTimeout(()=>{
+    S.busy=null;
+    const failure={
+      down:'Start timed out after 5 seconds. The socket still refuses connections. Retry or copy the report for support.',
+      harness:'Codex is still unavailable. Check the executable in the Work profile before retrying.'
+    }[f.id];
+    if (failure && !S.feedback[key]) {
+      S.feedback[key]=failure;
+      return renderDiag();
+    }
+    delete S.feedback[key];
+    if(f.run) f.run(); else S.fixed.add(f.id);
+    S.checked=new Date();
+    render();
+    toast(f.done);
+    if(f.all || f.id==='proto') run();
+  },800);
+}
+function closeOver() {
+  S.over = null;
+  $('#over').innerHTML = '';
+  S.returnFocus?.focus({preventScroll:true});
+}
+function rememberFocus() {
+  if (!S.over) S.returnFocus = document.activeElement;
+}
 
 const CMDS = [
-  { id: 'diag', t: 'Run Diagnostics', k: 'doctor health check troubleshoot', ic: 'pulse', run: () => openDiag() },
-  { id: 'report', t: 'Copy Diagnostics Report', k: 'doctor report support', ic: 'copy', run: () => { clearTimeout(timer); S.run = null; openDiag(false); openReport(); } },
+  { id: 'diag', t: 'Open Diagnostics', k: 'doctor health check troubleshoot', ic: 'pulse', run: () => openDiag() },
+  { id: 'report', t: 'Copy Diagnostics Report', k: 'doctor report support', ic: 'copy', run: () => { openReport(); } },
   { id: 'settings', t: 'Open Settings', k: 'preferences config', ic: 'set', run: () => go('settings') },
   { id: 'new', t: 'New Agent', k: 'start spawn', ic: 'plus', run: () => A.newag() },
   { id: 'agents', t: 'Show Agents', k: 'panes close back', ic: 'rows', run: () => go('panes') }
@@ -544,6 +654,7 @@ function palList() {
     <span class="al">${c.alias ? `alias <code>${c.alias}</code>` : c.id === 'diag' ? '<code>doctor</code>' : ''}</span></button>`).join('') : '<div class="pnone">No matching commands</div>';
 }
 function openPal() {
+  rememberFocus();
   S.over = 'pal'; S.pi = 0; S.pm = false; renderSide();
   $('#over').innerHTML = `<div class="scrim" data-act="scrim"><div class="pal"><input id="palIn" placeholder="Type a command…" autocomplete="off" spellcheck="false" aria-label="Command">
     <div class="plist" id="palList"></div><div class="pfoot"><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>↵</kbd> run</span><span><kbd>Esc</kbd> close</span></div></div></div>`;
@@ -551,28 +662,40 @@ function openPal() {
 }
 function runCmd(id) { closeOver(); CMDS.find(c => c.id === id).run(); }
 function openReport() {
+  rememberFocus();
   const text = reportText(); S.over = 'report';
   $('#over').innerHTML = `<div class="scrim" data-act="scrim"><div class="sheet" role="dialog" aria-label="Copy report">
-    <div class="shd"><b>Copy report</b><button class="xbtn" data-act="close" title="Close">${ic('x', 15)}</button></div>
+    <div class="shd"><b>${S.run==null?'Copy report':'Copy partial report'}</b><button class="xbtn" data-act="close" title="Close">${ic('x', 15)}</button></div>
     <div class="snote">${ic('shield', 15)}<span>This is exactly what gets copied. Profile names, file paths, config key names, process IDs and raw error output are left out.</span></div>
     <pre>${esc(text)}</pre>
     <div class="sft"><span class="dim">${text.split('\n').length} lines · plain text</span><span class="sp"></span><button class="tbtn" data-act="close">Cancel</button><button class="tbtn pri" data-act="docopy">${ic('copy', 13)}Copy to clipboard</button></div></div></div>`;
+  $('#over [data-act=docopy]').focus();
 }
 
 const A = {
-  proto(el) { clearTimeout(fixTimer); S[el.dataset.k] = el.dataset.v; S.fixed.clear(); S.notif = true; S.open = {}; clearTimeout(timer); S.run = S.busy = null; S.page === 'diag' ? run() : render(); },
-  diag: () => openDiag(), settings: () => go('settings'), panes: () => go('panes'), pal: () => openPal(), run: () => run(), report: () => openReport(), close: () => closeOver(),
+  proto(el) { clearTimeout(fixTimer); S[el.dataset.k] = el.dataset.v; S.fixed.clear(); S.notif = true; S.open = {}; clearTimeout(timer); S.run = S.busy = null; Object.assign(S,{feedback:{},filter:'attention',inventory:false,details:{},checked:new Date()}); $('.dscroll').scrollTop=0; render(); },
+  diag(el) {
+    if (el.closest('.fbar')) {
+      S.filter='attention';
+      S.details={};
+      $('.dscroll').scrollTop=0;
+    }
+    openDiag();
+  }, settings: () => go('settings'), panes: () => go('panes'), pal: () => openPal(), run: () => run(), report: () => openReport(), close: () => closeOver(),
   scrim(el, e) { if (e.target === el) closeOver(); },
   cmdrun: el => runCmd(el.dataset.v),
-  docopy(el) { copy($('#over pre').textContent).then(ok => { if (!ok) return toast('Copy failed. Select the report and copy manually.'); el.innerHTML = ic('check', 13) + 'Copied'; toast('Report copied to clipboard'); setTimeout(() => S.over === 'report' && closeOver(), 900); }); },
+  docopy(el) { copy($('#over pre').textContent).then(ok => { if (!ok) { $('#over .snote').textContent='Copy failed. Select the report and copy manually.'; return; } el.innerHTML = ic('check', 13) + 'Copied'; toast('Report copied to clipboard'); setTimeout(() => S.over === 'report' && closeOver(), 900); }); },
   cmd(el) { copy(el.dataset.v).then(ok => toast(ok ? el.dataset.m || 'Command copied' : 'Copy failed')); },
-  tog(el) { const g = view().gs.find(g => g.id === el.dataset.v); S.open[g.id] = !g.isOpen; renderDiag(); },
-  expand() { const { gs } = view(), open = !gs.every(g => g.isOpen); gs.forEach(g => S.open[g.id] = open); renderDiag(); },
+  filter(el) { S.filter=el.dataset.v; renderDiag(); },
+  inventory() { S.inventory=!S.inventory; renderDiag(); },
+  detail(el) { S.details[el.dataset.k]=el.getAttribute('aria-expanded')!=='true'; renderDiag(); },
+  tog(el) { S.open[el.dataset.v]=!S.open[el.dataset.v]; renderDiag(); },
   fix(el) {
-    const [gi, ci] = el.dataset.k.split('.'), g = view().gs[gi], c = g.c[ci], f = c.fix;
-    S.open[g.id] = true; S.busy = c.key; renderDiag();
-    fixTimer = setTimeout(() => { S.busy = null; f.run ? f.run() : S.fixed.add(f.id); toast(f.done); f.all ? run() : render(); }, 800);
+    const c=view().all.find(row=>row.key===el.dataset.k);
+    if(['proto','cfg'].includes(c.fix.id)) return confirmFix(c);
+    applyFix(c.key);
   },
+  apply(el) { closeOver(); applyFix(el.dataset.k); },
   pm() { S.pm = !S.pm; renderSide(); },
   prof(el) { S.profile = el.dataset.v; S.pm = false; S.agent = PROJECTS.filter(p => p.p === S.profile).flatMap(p => p.agents)[0]?.id ?? null; render(); },
   proj(el) { S.fold[el.dataset.v] = !S.fold[el.dataset.v]; renderSide(); },
@@ -599,6 +722,13 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('input', e => { if (e.target.id === 'palIn') { S.pi = 0; palList(); } });
 document.addEventListener('keydown', e => {
+  if (S.over && e.key === 'Tab') {
+    const controls = [...document.querySelectorAll('#over input, #over button')];
+    const index = controls.indexOf(document.activeElement);
+    e.preventDefault();
+    controls[(index + (e.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
+    return;
+  }
   const mod = e.metaKey || e.ctrlKey;
   if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); return S.over === 'pal' ? closeOver() : openPal(); }
   if (mod && e.key === ',') { e.preventDefault(); closeOver(); return go('settings'); }
