@@ -199,13 +199,14 @@ impl Session {
         self.exchange_inner(request, Some(std::time::Instant::now() + budget))
     }
 
-    /// Take one Index snapshot without reconnecting or starting chasmd.
-    pub fn index(mut self, budget: Duration) -> io::Result<chasm_protocol::TopicSnapshot> {
+    /// Take one snapshot without reconnecting or starting chasmd.
+    pub fn snapshot(
+        mut self,
+        topic: chasm_protocol::Topic,
+        budget: Duration,
+    ) -> io::Result<chasm_protocol::TopicSnapshot> {
         let sub = chasm_protocol::SubId(1);
-        self.send(&ClientMsg::Subscribe {
-            sub,
-            topic: chasm_protocol::Topic::Index {},
-        })?;
+        self.send(&ClientMsg::Subscribe { sub, topic })?;
         let mut reader = Wait(&mut self.reader, std::time::Instant::now() + budget);
         loop {
             match wire::read::<ServerMsg>(&mut reader).map_err(wire::io_error)? {

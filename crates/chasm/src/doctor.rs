@@ -4,7 +4,7 @@ use std::{
     process::ExitCode,
 };
 
-use chasm_doctor::{Cancellation, Reason, SafeFinding, SafeReport, Severity};
+use chasm_doctor::{Reason, SafeFinding, SafeReport, Severity};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -22,16 +22,14 @@ pub fn internal_error() -> ExitCode {
 }
 
 pub fn run(args: Args) -> anyhow::Result<ExitCode> {
-    let report = chasm_doctor::run(None, &Cancellation::default(), |_| {}).safe();
+    let report = chasm_doctor::run_cli();
     let Some(severity) = report.severity else {
         return Ok(internal_error());
     };
-    // Unavailable services are ordinary findings. Only the engine's worker
-    // failure has this value, shared by spawn failures and caught panics.
     let internal = report
         .findings
         .iter()
-        .any(|f| f.reason == Some(Reason::Unavailable) && f.value == "Check unavailable");
+        .any(|f| f.reason == Some(Reason::WorkerFailed));
     let mut out = io::stdout().lock();
     if args.json {
         serde_json::to_writer(&mut out, &report).map_err(io::Error::from)?;

@@ -63,6 +63,24 @@ fn fixture() {
     assert_eq!(partial.state, State::Cancelled);
     assert_eq!(partial.safe().severity, None);
     assert!(partial.completed < partial.total);
+    let mut updates = vec![];
+    let expired = run_for(
+        Some(paths.clone()),
+        &Cancellation::default(),
+        |r| updates.push(r.completed),
+        "Caller version",
+        Duration::ZERO,
+    );
+    assert_eq!(updates, [COUNT]);
+    assert_eq!(
+        expired
+            .findings
+            .iter()
+            .filter(|f| f.reason == Some(Reason::TimedOut))
+            .count(),
+        COUNT
+    );
+    assert_eq!(expired.findings[0].check, "build");
     let offline = run(Some(paths.clone()), &Cancellation::default(), |_| {});
     assert!(
         offline
@@ -99,6 +117,22 @@ fn fixture() {
         .find(|f| f.check == "chasmd")
         .unwrap()
         .severity;
+    fs::File::create(&config)
+        .unwrap()
+        .set_len(1024 * 1024 + 1)
+        .unwrap();
+    let large = local::config(&paths);
+    assert_eq!(large[0].severity, Error);
+    assert!(large[0].value.contains("limit"));
+    let mut aliases = String::from("a: &a0 [1]\n");
+    for i in 1..20 {
+        let prev = i - 1;
+        aliases.push_str(&format!("b{i}: &a{i} [*a{prev}, *a{prev}]\n"));
+    }
+    for text in [aliases, format!("{}{}", "[".repeat(60), "]".repeat(60))] {
+        fs::write(&config, text).unwrap();
+        assert_eq!(local::config(&paths)[0].reason, Some(Reason::Unavailable));
+    }
     fs::remove_file(&config).unwrap();
     assert!(
         Command::new("/usr/bin/mkfifo")
@@ -119,7 +153,7 @@ fn fixture() {
     let socket = paths.socket_path(chasm_core::daemon::SOCKET).unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
     let server = std::thread::spawn(move || {
-        for _ in 0..3 {
+        for _ in 0..4 {
             let (mut peer, _) = listener.accept().unwrap();
             assert!(matches!(
                 wire::read::<ClientMsg>(&mut peer).unwrap(),
@@ -142,6 +176,29 @@ fn fixture() {
                         }),
                         _ => panic!(),
                     }),
+                },
+                ClientMsg::Subscribe {
+                    sub,
+                    topic: chasm_protocol::Topic::Workspace {},
+                } => ServerMsg::Snapshot {
+                    sub,
+                    seq: 1,
+                    body: TopicSnapshot::Workspace {
+                        config: Some(Box::new(
+                            serde_json::from_value(serde_json::json!({
+                                "path": "/private-daemon/config.yaml", "text_size": 14,
+                                "terminal_font": chasm_config::TerminalFont::default(),
+                                "interaction": chasm_protocol::Interaction::default(),
+                                "notification_sounds": chasm_config::NotificationSounds::default()
+                            }))
+                            .unwrap(),
+                        )),
+                        ui_state: None,
+                        display: None,
+                        profile: None,
+                        sidebar_projects: vec![],
+                        rows: vec![],
+                    },
                 },
                 ClientMsg::Subscribe { sub, .. } => ServerMsg::Snapshot {
                     sub,
@@ -182,6 +239,14 @@ fn fixture() {
         "{r:?}"
     );
     server.join().unwrap();
+    assert!(r.findings.iter().any(|f| f.check == "daemon_config"
+        && f.config_source == Some(ConfigSource::Daemon)
+        && f.severity == Warning));
+    assert!(
+        r.findings
+            .iter()
+            .any(|f| f.check == "validation" && f.config_source == Some(ConfigSource::Caller))
+    );
     assert_eq!(r.section_severity(Harnesses), Some(Warning));
     assert!(
         r.findings
@@ -342,4 +407,30 @@ fn saturated_probe_does_not_block_independent_checks() {
     for _ in 0..4 {
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
     }
+}
+
+#[test]
+fn app_presence_is_independent_of_notifications() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("Private.app/Contents/MacOS");
+    fs::create_dir_all(&bin).unwrap();
+    let caller = bin.join("chasm");
+    let missing = local::app_installation(Some(&caller));
+    assert_eq!(missing[0].severity, Warning);
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), bin.join("chasm-app")).unwrap();
+    fs::write(bin.join("../Info.plist"), "").unwrap();
+    let found = local::app_installation(Some(&caller));
+    assert_eq!(found[0].severity, Pass);
+    if cfg!(target_os = "macos") {
+        assert_eq!((missing[1].severity, found[1].severity), (Warning, Pass));
+    }
+}
+
+#[test]
+fn optional_timeout_and_worker_failure_are_distinct() {
+    let gh = (Tools, "gh", "gh");
+    assert_eq!(unfinished(gh, true)[0].severity, Warning);
+    assert_eq!(unfinished(gh, true)[0].reason, Some(Reason::TimedOut));
+    assert_eq!(unfinished(gh, false)[0].reason, Some(Reason::WorkerFailed));
+    assert_eq!(unfinished((Tools, "git", "git"), true)[0].severity, Error);
 }

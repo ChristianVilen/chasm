@@ -339,6 +339,62 @@ fn strip_inline_comment(val: &str) -> &str {
     val
 }
 
+/// Preflight a diagnostic parse without constructing or cloning subtrees.
+/// Charge scalar bytes and a fixed cost per node, including each copy made
+/// for an anchor or alias. Let the normal parser report syntax errors.
+pub fn within_diagnostic_limits(text: &str) -> bool {
+    const MAX_COST: usize = 4 * 1024 * 1024;
+    const MAX_DEPTH: usize = 32;
+    let mut anchors = HashMap::new();
+    let mut stack = Vec::new();
+    let mut total = 0;
+    for event in Parser::new_from_str(text) {
+        let Ok((event, _)) = event else { break };
+        let (anchor, cost, depth) = match event {
+            Event::DocumentEnd => break,
+            Event::MappingStart(id, _) | Event::SequenceStart(id, _) => {
+                if stack.len() >= MAX_DEPTH {
+                    return false;
+                }
+                stack.push((id, 128usize, 1usize));
+                total += 128;
+                if total > MAX_COST {
+                    return false;
+                }
+                continue;
+            }
+            Event::MappingEnd | Event::SequenceEnd => {
+                let Some(node) = stack.pop() else { break };
+                node
+            }
+            Event::Scalar(text, _, id, _) => {
+                total += 128 + text.len();
+                (id, 128 + text.len(), 1)
+            }
+            Event::Alias(id) => {
+                let Some(&(cost, depth)) = anchors.get(&id) else {
+                    break;
+                };
+                total += cost;
+                (0, cost, depth)
+            }
+            _ => continue,
+        };
+        if anchor != 0 {
+            total += cost;
+            anchors.insert(anchor, (cost, depth));
+        }
+        if total > MAX_COST || stack.len() + depth > MAX_DEPTH {
+            return false;
+        }
+        if let Some((_, parent_cost, parent_depth)) = stack.last_mut() {
+            *parent_cost += cost;
+            *parent_depth = (*parent_depth).max(depth + 1);
+        }
+    }
+    true
+}
+
 /// The first document of `text`, `None` if it has none. Later documents
 /// are not read; the bool says whether there were any.
 pub(crate) fn parse(text: &str) -> Result<(Option<Node>, bool), SyntaxError> {

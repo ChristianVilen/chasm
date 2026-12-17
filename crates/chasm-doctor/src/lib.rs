@@ -65,6 +65,7 @@ pub enum Reason {
     Refused,
     Incompatible,
     TimedOut,
+    WorkerFailed,
     Unavailable,
     Invalid,
     ChannelUnavailable,
@@ -81,8 +82,17 @@ pub enum Action {
     Recheck,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigSource {
+    Caller,
+    Daemon,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SafeFinding {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_source: Option<ConfigSource>,
     pub check: &'static str,
     pub section: Section,
     pub label: &'static str,
@@ -127,6 +137,13 @@ fn row(
         value: value.into(),
         evidence: vec![],
         safe: SafeFinding {
+            config_source: match section {
+                Configuration if matches!(check, "config" | "validation" | "defined") => {
+                    Some(ConfigSource::Caller)
+                }
+                Configuration | Harnesses => Some(ConfigSource::Daemon),
+                _ => None,
+            },
             check,
             section,
             label,
@@ -270,12 +287,19 @@ impl Cancellation {
 }
 
 const BUDGET: Duration = Duration::from_secs(3);
+const RUN_BUDGET: Duration = BUDGET.saturating_add(Duration::from_millis(250));
 type Probe = fn(&ChannelPaths) -> Vec<Finding>;
 use Section::*;
 const PROBES: &[(Section, &str, &str, Probe)] = &[
     (Daemon, "socket", "Runtime socket", daemon::socket),
     (Daemon, "status", "Daemon status", daemon::status),
-    (Configuration, "config", "Config file", local::config),
+    (Configuration, "config", "Caller config", local::config),
+    (
+        Configuration,
+        "daemon_config",
+        "Daemon config",
+        daemon::config,
+    ),
     (
         Configuration,
         "profiles",
@@ -293,7 +317,15 @@ const PROBES: &[(Section, &str, &str, Probe)] = &[
     (Installation, "launch", "LaunchAgent", local::launch),
 ];
 
-const COUNT: usize = PROBES.len() + 3;
+type LocalProbe = fn() -> Vec<Finding>;
+const INSTALL: &[(&str, &str, LocalProbe)] = &[
+    ("app", "Desktop app", local::app),
+    ("cli", "CLI on PATH", local::cli),
+    ("chasmd", "Daemon executable", local::daemon_executable),
+];
+const TOOL_START: usize = 1 + INSTALL.len();
+const CHANNEL_START: usize = TOOL_START + local::TOOLS.len();
+const COUNT: usize = PROBES.len() + CHANNEL_START;
 type Output = (Vec<Finding>, Option<ChannelPaths>);
 type Sender = mpsc::Sender<(usize, Option<Output>)>;
 
@@ -374,12 +406,58 @@ fn channel(paths: Option<ChannelPaths>) -> Output {
     }
 }
 
-/// Resolve the current channel unless the caller already has its paths.
+fn unfinished(
+    (section, id, label): (Section, &'static str, &'static str),
+    timed_out: bool,
+) -> Vec<Finding> {
+    let severity = if matches!(id, "channel" | "status" | "config" | "chasmd" | "git") {
+        Error
+    } else {
+        Warning
+    };
+    let (value, reason) = if timed_out {
+        ("Timed out", Reason::TimedOut)
+    } else {
+        ("Check unavailable", Reason::WorkerFailed)
+    };
+    vec![
+        row(section, id, label, severity, value)
+            .reason(reason)
+            .help(
+                "The check did not finish.",
+                "Retry when the system responds.",
+                Action::Retry,
+            ),
+    ]
+}
+
+/// Run from the desktop app. Resolve the current channel unless the caller already has its paths.
 /// Progress contains only finished groups. The final snapshot is returned.
 pub fn run(
     paths: Option<ChannelPaths>,
     cancel: &Cancellation,
+    progress: impl FnMut(&Report),
+) -> Report {
+    run_for(paths, cancel, progress, "Running app version", RUN_BUDGET)
+}
+
+pub fn run_cli() -> SafeReport {
+    run_for(
+        None,
+        &Cancellation::default(),
+        |_| {},
+        "Running CLI version",
+        RUN_BUDGET,
+    )
+    .safe()
+}
+
+fn run_for(
+    paths: Option<ChannelPaths>,
+    cancel: &Cancellation,
     mut progress: impl FnMut(&Report),
+    version_label: &'static str,
+    budget: Duration,
 ) -> Report {
     let mut report = Report {
         timestamp_ms: SystemTime::now()
@@ -391,72 +469,59 @@ pub fn run(
         completed: 0,
         total: COUNT,
     };
-    let checks = [
-        (Installation, "channel", "Channel"),
-        (Installation, "install", "Installation"),
-        (Tools, "tools", "Commands"),
-    ]
-    .into_iter()
-    .chain(PROBES.iter().map(|&(s, id, label, _)| (s, id, label)))
-    .collect::<Vec<_>>();
+    let checks = [(Installation, "channel", "Channel")]
+        .into_iter()
+        .chain(
+            INSTALL
+                .iter()
+                .map(|&(id, label, _)| (Installation, id, label)),
+        )
+        .chain(local::TOOLS.iter().map(|&(name, ..)| (Tools, name, name)))
+        .chain(PROBES.iter().map(|&(s, id, label, _)| (s, id, label)))
+        .collect::<Vec<_>>();
     let mut groups: [Option<Vec<Finding>>; COUNT] = std::array::from_fn(|_| None);
     let (tx, rx) = mpsc::channel();
-    let deadline = Instant::now() + BUDGET + Duration::from_millis(250);
+    let deadline = Instant::now() + budget;
     start(&tx, 0, cancel, move || channel(paths));
-    start(&tx, 1, cancel, || (local::installation(), None));
-    start(&tx, 2, cancel, || (local::tools(), None));
+    let build = local::build(version_label);
+    for (n, &(_, _, probe)) in INSTALL.iter().enumerate() {
+        start(&tx, n + 1, cancel, move || (probe(), None));
+    }
+    for n in 0..local::TOOLS.len() {
+        start(&tx, n + TOOL_START, cancel, move || (local::tool(n), None));
+    }
     while report.completed < COUNT && !cancel.cancelled() {
         let left = deadline.saturating_duration_since(Instant::now());
         let result = rx.recv_timeout(left.min(Duration::from_millis(30)));
         if cancel.cancelled() {
             break;
         }
-        let timed_out = result.is_err();
-        if timed_out && Instant::now() < deadline {
-            continue;
-        }
-        let (i, output) =
-            result.unwrap_or_else(|_| (groups.iter().position(Option::is_none).unwrap(), None));
-        let (section, id, label) = checks[i];
-        let (rows, resolved) = output.unwrap_or_else(|| {
-            let severity = if matches!(id, "channel" | "status" | "config" | "install" | "tools") {
-                Error
-            } else {
-                Warning
-            };
-            let (value, reason) = if timed_out {
-                ("Timed out", Reason::TimedOut)
-            } else {
-                ("Check unavailable", Reason::Unavailable)
-            };
-            (
-                vec![
-                    row(section, id, label, severity, value)
-                        .reason(reason)
-                        .help(
-                            "The check did not finish.",
-                            "Retry when the system responds.",
-                            Action::Retry,
-                        ),
-                ],
-                None,
-            )
-        });
-        groups[i] = Some(rows);
-        if i == 0 {
-            for (n, &(section, id, label, probe)) in PROBES.iter().enumerate() {
-                if let Some(p) = resolved.clone() {
-                    start(&tx, n + 3, cancel, move || (probe(&p), None));
-                } else {
-                    groups[n + 3] = Some(vec![
-                        row(section, id, label, Skipped, "Channel unavailable")
-                            .reason(Reason::ChannelUnavailable),
-                    ]);
+        if Instant::now() >= deadline {
+            for (group, &check) in groups.iter_mut().zip(&checks) {
+                group.get_or_insert_with(|| unfinished(check, true));
+            }
+        } else {
+            let Ok((i, output)) = result else { continue };
+            let (rows, resolved) = output.unwrap_or_else(|| (unfinished(checks[i], false), None));
+            groups[i] = Some(rows);
+            if i == 0 {
+                for (n, &(section, id, label, probe)) in PROBES.iter().enumerate() {
+                    if let Some(p) = resolved.clone() {
+                        start(&tx, n + CHANNEL_START, cancel, move || (probe(&p), None));
+                    } else {
+                        groups[n + CHANNEL_START] = Some(vec![
+                            row(section, id, label, Skipped, "Channel unavailable")
+                                .reason(Reason::ChannelUnavailable),
+                        ]);
+                    }
                 }
             }
         }
         report.completed = groups.iter().flatten().count();
-        report.findings = groups.iter().flatten().flatten().cloned().collect();
+        report.findings = std::iter::once(&build)
+            .chain(groups.iter().flatten().flatten())
+            .cloned()
+            .collect();
         report.findings.sort_by_key(|f| f.section);
         progress(&report);
     }

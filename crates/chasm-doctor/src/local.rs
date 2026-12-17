@@ -22,29 +22,110 @@ fn executable(path: &Path) -> bool {
 }
 
 fn find(name: &str) -> Option<PathBuf> {
+    find_path(Path::new(&binary(name)))
+}
+
+fn find_path(name: &Path) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
-        .map(|dir| dir.join(binary(name)))
+        .map(|dir| dir.join(name))
         .find(|p| executable(p))
 }
 
-pub fn installation() -> Vec<Finding> {
+pub(super) fn app_installation(caller: Option<&Path>) -> Vec<Finding> {
+    let Some(caller) = caller else {
+        return vec![
+            row(
+                Installation,
+                "app",
+                "Desktop app",
+                Skipped,
+                "Caller location unknown",
+            )
+            .reason(Reason::Unavailable),
+        ];
+    };
+    let app = caller.with_file_name(binary("chasm-app"));
     let mut rows = vec![
-        row(
-            Installation,
-            "build",
-            "Build",
-            Pass,
-            env!("CARGO_PKG_VERSION"),
-        )
-        .detail(format!("{} · {}", chasm_build::BUILD_ID, env::consts::OS)),
+        if executable(&app) {
+            row(
+                Installation,
+                "app",
+                "Desktop app",
+                Pass,
+                "Executable in caller directory",
+            )
+        } else {
+            row(
+                Installation,
+                "app",
+                "Desktop app",
+                Warning,
+                "No executable beside caller",
+            )
+            .reason(Reason::Missing)
+            .help(
+                "The app may be installed elsewhere.",
+                "Check that the app and CLI were installed together.",
+                Action::Recheck,
+            )
+        }
+        .evidence(app.display()),
     ];
-    rows.push(match find("chasm") {
+    if cfg!(target_os = "macos") {
+        rows.push(match chasm_core::channel::bundle_of(caller) {
+            Some(bundle) if bundle.join("Contents/Info.plist").is_file() => row(
+                Installation,
+                "bundle",
+                "App bundle",
+                Pass,
+                "Bundle metadata present",
+            ),
+            Some(_) => row(
+                Installation,
+                "bundle",
+                "App bundle",
+                Warning,
+                "Bundle metadata missing",
+            )
+            .reason(Reason::Missing),
+            None => row(
+                Installation,
+                "bundle",
+                "App bundle",
+                Info,
+                "Caller outside bundle",
+            ),
+        });
+    }
+    rows
+}
+
+pub fn app() -> Vec<Finding> {
+    let caller = chasm_core::executable()
+        .and_then(chasm_core::os::canonicalize)
+        .ok();
+    app_installation(caller.as_deref())
+}
+
+pub fn build(label: &'static str) -> Finding {
+    row(
+        Installation,
+        "build",
+        label,
+        Pass,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .evidence(format!("{} · {}", chasm_build::BUILD_ID, env::consts::OS))
+}
+
+pub fn cli() -> Vec<Finding> {
+    vec![match find("chasm") {
         Some(path) => row(
             Installation,
             "cli",
             "CLI on PATH",
             Pass,
-            "Found in this process",
+            "Found · version unchecked",
         )
         .detail(path.display()),
         None => row(
@@ -60,72 +141,70 @@ pub fn installation() -> Vec<Finding> {
             "Add the Chasm bin directory to your shell PATH.",
             Action::Recheck,
         ),
-    });
-    rows.push(
-        match chasmd_bin().map(|p| {
-            if p.parent() == Some(Path::new(""))
-                && let Some(name) = p.to_str()
-            {
-                find(name).unwrap_or(p)
-            } else {
-                p
-            }
-        }) {
-            Ok(p) if executable(&p) => {
-                row(Installation, "chasmd", "Daemon executable", Pass, "Found").detail(p.display())
-            }
-            result => row(
-                Installation,
-                "chasmd",
-                "Daemon executable",
-                Error,
-                "Missing or not executable",
-            )
-            .evidence(match result {
-                Ok(p) => p.display().to_string(),
-                Err(e) => e.to_string(),
-            })
-            .reason(Reason::Missing)
-            .help(
-                "Chasm may be unable to start its daemon.",
-                "Check CHASMD_BIN or reinstall Chasm with its matching chasmd.",
-                Action::Recheck,
-            ),
-        },
-    );
-    rows
+    }]
 }
 
-pub fn tools() -> Vec<Finding> {
-    [
-        (
-            "git",
+pub fn daemon_executable() -> Vec<Finding> {
+    vec![match chasmd_bin().map_err(|e| e.to_string()).and_then(|p| {
+        if p.parent() == Some(Path::new("")) {
+            find_path(&p).ok_or_else(|| p.display().to_string())
+        } else if executable(&p) {
+            Ok(p)
+        } else {
+            Err(p.display().to_string())
+        }
+    }) {
+        Ok(p) => {
+            row(Installation, "chasmd", "Daemon executable", Pass, "Found").detail(p.display())
+        }
+        Err(e) => row(
+            Installation,
+            "chasmd",
+            "Daemon executable",
             Error,
-            "Git worktrees require git.",
-            "Install git and check the daemon PATH.",
+            "Missing or not executable",
+        )
+        .evidence(e)
+        .reason(Reason::Missing)
+        .help(
+            "Chasm may be unable to start its daemon.",
+            "Check CHASMD_BIN or reinstall Chasm with its matching chasmd.",
+            Action::Recheck,
         ),
-        (
-            "gh",
-            Warning,
-            "GitHub pull request status may be unavailable.",
-            "Install gh on the daemon PATH for GitHub integration.",
-        ),
-        (
-            "fd",
-            Warning,
-            "The bundled file picker needs fd.",
-            "Install fd or fdfind on the popup PATH.",
-        ),
-        (
-            "fzf",
-            Warning,
-            "The bundled file picker needs fzf.",
-            "Install fzf with --freeze-right support on the popup PATH.",
-        ),
-    ]
-    .into_iter()
-    .map(|(name, severity, effect, fix)| {
-        let found = find(name).or_else(|| if name == "fd" { find("fdfind") } else { None });
+    }]
+}
+
+pub const TOOLS: &[(&str, Severity, &str, &str)] = &[
+    (
+        "git",
+        Error,
+        "Git worktrees require git.",
+        "Install git and check the daemon PATH.",
+    ),
+    (
+        "gh",
+        Warning,
+        "GitHub pull request status may be unavailable.",
+        "Install gh on the daemon PATH for GitHub integration.",
+    ),
+    (
+        "fd",
+        Warning,
+        "The bundled file picker needs fd.",
+        "Install fd or fdfind on the popup PATH.",
+    ),
+    (
+        "fzf",
+        Warning,
+        "The bundled file picker needs fzf.",
+        "Install fzf with --freeze-right support on the popup PATH.",
+    ),
+];
+
+pub fn tool(index: usize) -> Vec<Finding> {
+    let (name, severity, effect, fix) = TOOLS[index];
+    let found = find(name).or_else(|| if name == "fd" { find("fdfind") } else { None });
+    vec![
         match found {
             Some(p) => row(
                 Tools,
@@ -149,9 +228,8 @@ pub fn tools() -> Vec<Finding> {
             .reason(Reason::Missing)
             .help(effect, fix, Action::Recheck),
         }
-        .evidence("Daemon and popup environments may differ. Only command presence was checked.")
-    })
-    .collect()
+        .evidence("Daemon and popup environments may differ. Only command presence was checked."),
+    ]
 }
 
 pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
@@ -160,7 +238,7 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
             row(
                 Configuration,
                 "config",
-                "Config file",
+                "Caller config",
                 Error,
                 "Home unavailable",
             )
@@ -172,35 +250,62 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
             ),
         ];
     };
-    let absent = match path.metadata() {
-        Ok(meta) if !meta.is_file() => {
-            return vec![
-                row(
-                    Configuration,
-                    "config",
-                    "Config file",
-                    Error,
-                    "Expected a regular file",
-                )
+    use std::io::{ErrorKind, Read};
+    let failure = |value| {
+        vec![
+            row(Configuration, "config", "Caller config", Error, value)
                 .reason(Reason::Invalid)
-                .evidence(path.display())
                 .help(
-                    "Settings cannot be read safely.",
-                    "Point CHASM_CONFIG at a regular YAML file.",
+                    "Caller settings could not be validated.",
+                    "Check CHASM_CONFIG, file size and read permissions.",
                     Action::Recheck,
                 ),
-            ];
-        }
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        _ => false,
+        ]
     };
-    let parsed = chasm_config::load(&path, paths.channel.as_str(), &home);
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let mut text = String::new();
+    let absent = match path.metadata() {
+        Ok(meta) if !meta.is_file() => return failure("Expected a regular file"),
+        Ok(meta) if meta.len() > MAX_BYTES => return failure("File exceeds 1 MiB check limit"),
+        Ok(_) => {
+            let Ok(file) = std::fs::File::open(&path) else {
+                return failure("Cannot open file");
+            };
+            if file.take(MAX_BYTES + 1).read_to_string(&mut text).is_err() {
+                return failure("Cannot read UTF-8 file");
+            }
+            if text.len() as u64 > MAX_BYTES {
+                return failure("File exceeds 1 MiB check limit");
+            }
+            false
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => true,
+        Err(_) => return failure("Cannot inspect file"),
+    };
+    if !chasm_config::within_diagnostic_limits(&text) {
+        return vec![
+            row(
+                Configuration,
+                "config",
+                "Caller config",
+                Warning,
+                "YAML exceeds check limits",
+            )
+            .reason(Reason::Unavailable)
+            .help(
+                "Caller validation skipped.",
+                "Check YAML nesting and alias expansion.",
+                Action::Recheck,
+            ),
+        ];
+    }
+    let parsed = chasm_config::parse(&text, paths.channel.as_str(), &home);
     let mut rows = vec![
         if parsed.config.is_none() {
             row(
                 Configuration,
                 "config",
-                "Config file",
+                "Caller config",
                 Info,
                 "Not applied · see validation",
             )
@@ -208,12 +313,12 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
             row(
                 Configuration,
                 "config",
-                "Config file",
+                "Caller config",
                 Info,
                 "No file · defaults",
             )
         } else {
-            row(Configuration, "config", "Config file", Pass, "Read")
+            row(Configuration, "config", "Caller config", Pass, "Read")
         }
         .evidence(path.display()),
     ];
@@ -221,7 +326,7 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
         rows.push(row(
             Configuration,
             "validation",
-            "Validation",
+            "Caller validation",
             Pass,
             "No diagnostics",
         ))
@@ -232,7 +337,7 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
         let mut r = row(
             Configuration,
             "validation",
-            "Validation",
+            "Caller validation",
             if error { Error } else { Warning },
             if error {
                 "Configuration error"
@@ -257,7 +362,7 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
         *index += 1;
         r.safe.line = d.line;
         if let Some(line) = d.line {
-            r.label = format!("Validation · line {line}");
+            r.label = format!("Caller validation · line {line}");
         }
         rows.push(r);
     }
@@ -266,7 +371,7 @@ pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
             row(
                 Configuration,
                 "defined",
-                "Configured profiles",
+                "Caller profiles",
                 Pass,
                 if c.profiles.is_some() {
                     "Defined"

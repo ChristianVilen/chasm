@@ -38,7 +38,7 @@ pub mod ghostty;
 mod hidden;
 pub use chasm_model::config::keys;
 pub use chasm_model::config::popups;
-pub use yaml::flat_mapping as yaml_flat_mapping;
+pub use yaml::{flat_mapping as yaml_flat_mapping, within_diagnostic_limits};
 mod profiles;
 mod sections;
 mod show;

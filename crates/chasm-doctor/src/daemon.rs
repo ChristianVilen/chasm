@@ -228,6 +228,87 @@ fn unavailable(section: Section, id: &'static str, label: &'static str, e: io::E
         )
 }
 
+fn snapshot(paths: &ChannelPaths, topic: chasm_protocol::Topic) -> io::Result<TopicSnapshot> {
+    Session::connect_with_timeout(paths, BUDGET)?.snapshot(topic, BUDGET)
+}
+
+pub fn config(paths: &ChannelPaths) -> Vec<Finding> {
+    let snapshot = snapshot(paths, chasm_protocol::Topic::Workspace {});
+    let Ok(TopicSnapshot::Workspace {
+        config: Some(config),
+        ..
+    }) = snapshot
+    else {
+        return vec![unavailable(
+            Configuration,
+            "daemon_config",
+            "Daemon config",
+            snapshot
+                .err()
+                .unwrap_or_else(|| io::Error::other("No workspace config")),
+        )];
+    };
+    let mut rows = vec![config_location(
+        chasm_config::path_from_process().as_deref(),
+        &config.path,
+    )];
+    if !config.diagnostics.is_empty() {
+        let severity = if config
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == chasm_config::Severity::Error)
+        {
+            Error
+        } else {
+            Warning
+        };
+        rows.push(
+            row(
+                Configuration,
+                "daemon_validation",
+                "Daemon validation",
+                severity,
+                "Diagnostics at last read",
+            )
+            .count(config.diagnostics.len())
+            .reason(Reason::Invalid)
+            .help(
+                "The daemon may retain previous settings or use defaults.",
+                "Review the daemon's config in Chasm.",
+                Action::OpenConfig,
+            ),
+        );
+    }
+    rows
+}
+
+fn config_location(caller: Option<&std::path::Path>, daemon: &str) -> Finding {
+    let daemon = std::path::Path::new(daemon);
+    let location = |severity, value| {
+        row(
+            Configuration,
+            "daemon_config",
+            "Daemon config",
+            severity,
+            value,
+        )
+    };
+    let Some(caller) = caller.filter(|p| {
+        p.is_absolute() && daemon.is_absolute() && !daemon.to_string_lossy().contains('\u{fffd}')
+    }) else {
+        return location(Skipped, "Cannot compare paths").reason(Reason::Unavailable);
+    };
+    if caller == daemon {
+        location(Pass, "Same path as caller")
+    } else {
+        location(Warning, "Different path from caller").help(
+            "Caller validation may describe a different file.",
+            "Compare CHASM_CONFIG and home directories in both environments.",
+            Action::Recheck,
+        )
+    }
+}
+
 pub fn profiles(paths: &ChannelPaths) -> Vec<Finding> {
     vec![match request(paths, Request::Profiles) {
         Ok(Response::Profiles(p)) if p.unknown.is_empty() => {
@@ -273,7 +354,7 @@ pub fn profiles(paths: &ChannelPaths) -> Vec<Finding> {
 }
 
 pub fn index(paths: &ChannelPaths) -> Vec<Finding> {
-    match Session::connect_with_timeout(paths, BUDGET).and_then(|s| s.index(BUDGET)) {
+    match snapshot(paths, chasm_protocol::Topic::Index {}) {
         Ok(TopicSnapshot::Index { rows }) => {
             for r in rows {
                 if let Row::Daemon(d) = r {
@@ -336,7 +417,7 @@ fn harnesses(profile: Option<(&str, &str)>, number: usize, items: Vec<HarnessRow
             )
             .help(
                 "This profile cannot start agents.",
-                "Enable a harness and install its command on the daemon PATH.",
+                "Check the profile, its environment and enabled harness commands.",
                 Action::OpenConfig,
             )
         });
@@ -346,6 +427,19 @@ fn harnesses(profile: Option<(&str, &str)>, number: usize, items: Vec<HarnessRow
         let key = h.harness.as_str();
         rows.push(match h.availability {
             Availability::Ready {} => row(Harnesses, key, name, Pass, "Ready according to daemon"),
+            Availability::Missing { path } if path.is_empty() => row(
+                Harnesses,
+                key,
+                name,
+                Info,
+                "Start check failed · cause unknown",
+            )
+            .reason(Reason::Unavailable)
+            .help(
+                "This profile cannot start this harness.",
+                "Check profile settings, the launch environment and any command override.",
+                Action::OpenConfig,
+            ),
             Availability::Missing { path } => {
                 row(Harnesses, key, name, Info, "Optional command missing")
                     .reason(Reason::Missing)
@@ -374,4 +468,21 @@ fn harnesses(profile: Option<(&str, &str)>, number: usize, items: Vec<HarnessRow
         f.safe.profile = Some(number);
     }
     rows
+}
+
+#[test]
+fn missing_without_search_path_does_not_diagnose_path() {
+    let rows = harnesses(
+        None,
+        1,
+        vec![HarnessRow {
+            harness: chasm_protocol::Harness::Codex,
+            availability: Availability::Missing {
+                path: String::new(),
+            },
+        }],
+    );
+    assert_eq!(rows[1].reason, Some(Reason::Unavailable));
+    assert!(rows[1].remedy.unwrap().contains("override"));
+    assert!(rows.iter().all(|r| !r.remedy.unwrap().contains("PATH")));
 }
