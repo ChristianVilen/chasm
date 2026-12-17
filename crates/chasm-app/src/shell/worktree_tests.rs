@@ -945,3 +945,117 @@ fn script_shortcuts_and_palette_capture_the_same_placed_chat(cx: &mut TestAppCon
         assert_eq!(shell.place.as_ref().unwrap().pane, id(22))
     });
 }
+
+/// A click on a stat in an agent's header opens the changes panel on that
+/// agent's worktree at the scope the stat counts, for a worktree nested in
+/// the main checkout and for the main checkout itself.
+#[gpui::test]
+fn header_stats_open_their_scope_in_the_changes_panel(cx: &mut TestAppContext) {
+    use chasm_protocol::{ChangeScope, DiffStat};
+    cx.update(crate::changes::init);
+    let (shell, cx) = mount(cx);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let stat = |files, added, deleted| {
+        Some(DiffStat {
+            files,
+            added,
+            deleted,
+        })
+    };
+    let with_stats = |row: Row, diff, uncommitted, base: Option<&str>| match row {
+        Row::Worktree(w) => Row::Worktree(chasm_protocol::WorktreeRow {
+            diff,
+            uncommitted,
+            base: base.map(Into::into),
+            commits: 2,
+            ..w
+        }),
+        row => panic!("not a worktree: {row:?}"),
+    };
+    let nested = "/repo/.worktrees/topic";
+    // Placed as chasmd places them.
+    let in_worktree = |n, path: &str| match session(n, path, Some("p"), SessionStatus::Idle {}) {
+        Row::Session(s) => of(
+            "work",
+            Row::Session(chasm_protocol::SessionSummary {
+                worktree: Some(WorktreeRef {
+                    project: ProjectId("p".into()),
+                    path: path.into(),
+                }),
+                ..s
+            }),
+        ),
+        row => row,
+    };
+    let rows = vec![
+        Row::Daemon(DaemonRow {
+            profiles: vec![profile_row("work", "Work")],
+            phase: DaemonPhase::Ready {},
+            harnesses: vec![],
+            usage: vec![],
+            plugin_problem: None,
+        }),
+        of("work", project("p", "Repo", "/repo")),
+        with_stats(
+            worktree("p", "/repo", Some("main"), true),
+            stat(1, 4, 0),
+            stat(1, 4, 0),
+            None,
+        ),
+        with_stats(
+            worktree("p", nested, Some("topic"), false),
+            stat(5, 80, 2),
+            stat(1, 3, 1),
+            Some("main"),
+        ),
+        in_worktree(0, nested),
+        in_worktree(1, "/repo"),
+    ];
+    let selected = Row::WorkspaceSelection(WorkspaceSelection {
+        rev: LayoutRev(1),
+        worktree: Some(repo()),
+    });
+    let workspace = workspace_events_for_profile(cx, 0, vec![selected], Some("work".into()));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, true, 0, rows), cx);
+        hub.apply_events(workspace, cx);
+    });
+    cx.run_until_parked();
+
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
+        let at = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("the header shows {id}"))
+            .center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut VisualTestContext| {
+        let panel = shell
+            .read_with(cx, |s, _| s.shown_changes().cloned())
+            .expect("the changes panel is open");
+        panel.read_with(cx, |p, _| {
+            let (worktree, scope) = p.shown();
+            (worktree.cloned(), scope.clone())
+        })
+    };
+    let topic = WorktreeRef {
+        project: ProjectId("p".into()),
+        path: nested.into(),
+    };
+
+    navigate(&shell, cx, 0);
+    click(cx, "header-branch-/repo/.worktrees/topic");
+    assert_eq!(shown(cx), (Some(topic.clone()), ChangeScope::Branch {}));
+    click(cx, "header-uncommitted-/repo/.worktrees/topic");
+    assert_eq!(shown(cx), (Some(topic), ChangeScope::Uncommitted {}));
+
+    // The main checkout's branch stat is its uncommitted one, so it shows
+    // only that.
+    shell.update(cx, |s, cx| s.close_changes(cx));
+    navigate(&shell, cx, 1);
+    assert!(cx.debug_bounds("header-branch-/repo").is_none());
+    click(cx, "header-uncommitted-/repo");
+    assert_eq!(shown(cx), (Some(repo()), ChangeScope::Uncommitted {}));
+}

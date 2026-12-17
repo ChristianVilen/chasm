@@ -205,13 +205,18 @@ pub(super) fn view(
 ) -> Option<Stateful<Div>> {
     let on_event = cx.on_event.clone();
     let worktree = worktree.clone();
-    linked(group, cx.props.width - chrome, move |scope, window, cx| {
-        on_event(
-            SidebarEvent::OpenChanges(worktree.clone(), scope),
-            window,
-            cx,
-        )
-    })
+    linked(
+        group,
+        cx.props.width - chrome,
+        "",
+        move |scope, window, cx| {
+            on_event(
+                SidebarEvent::OpenChanges(worktree.clone(), scope),
+                window,
+                cx,
+            )
+        },
+    )
 }
 
 /// The stats of `group` with room for all of them, as a pane's header
@@ -221,18 +226,22 @@ pub(crate) fn header(
     group: &WorktreeGroup,
     open: impl Fn(ChangeScope, &mut Window, &mut App) + Clone + 'static,
 ) -> Option<Stateful<Div>> {
-    linked(group, f32::INFINITY, open)
+    linked(group, f32::INFINITY, "header-", open)
 }
 
+/// [`build`]'s stats, clickable, their ids led by `prefix`.
 fn linked(
     group: &WorktreeGroup,
     width: f32,
+    prefix: &str,
     open: impl Fn(ChangeScope, &mut Window, &mut App) + Clone + 'static,
 ) -> Option<Stateful<Div>> {
     let tip = SharedString::from(tooltip(group)?);
     let row = build(group, width, |id, scope, body| {
         let open = open.clone();
-        body.id(SharedString::from(id))
+        let id = format!("{prefix}{id}");
+        body.id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
             .cursor_pointer()
             .px(style::space::S2)
             .mx(-style::space::S2)

@@ -1454,10 +1454,11 @@ impl Shell {
                 let (_, group) = self.model.worktree(at)?;
                 let shell = cx.entity().downgrade();
                 let at = at.clone();
-                sidebar::stats::header(group, move |scope, _, cx| {
-                    let event = SidebarEvent::OpenChanges(at.clone(), scope);
+                sidebar::stats::header(group, move |scope, window, cx| {
                     shell
-                        .update(cx, |shell, cx| shell.sidebar_event(event, cx))
+                        .update(cx, |shell, cx| {
+                            shell.open_changes_at(at.clone(), scope, window, cx)
+                        })
                         .ok();
                 })
             })

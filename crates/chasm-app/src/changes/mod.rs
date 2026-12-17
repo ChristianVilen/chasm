@@ -913,6 +913,12 @@ impl ChangesView {
         self.set_scope(scope, cx);
     }
 
+    /// The worktree shown and the scope of its changes.
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> (Option<&WorktreeRef>, &ChangeScope) {
+        (self.worktree.as_ref(), &self.scope)
+    }
+
     /// Switches between the uncommitted changes and the branch's.
     fn toggle_scope(&mut self, cx: &mut Context<Self>) {
         if self.viewing.is_some() {

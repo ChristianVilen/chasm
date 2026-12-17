@@ -1049,8 +1049,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.close_page(cx);
-        // The panel follows the selection.
-        self.select_worktree(worktree, cx);
+        // The panel follows the selection. A worktree already in view, as
+        // a pane header's is, stays as it is shown, loose or placed.
+        if self.selected_worktree().as_ref() != Some(&worktree) {
+            self.select_worktree(worktree, cx);
+        }
         if !self.changes.as_ref().is_some_and(|c| c.open) {
             self.toggle_changes(window, cx);
         }
