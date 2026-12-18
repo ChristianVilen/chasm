@@ -1042,24 +1042,10 @@ fn an_agent_started_inside_an_agent_names_it_as_its_parent() {
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done first"]);
     let parent = chasm.sessions().lines().next().unwrap().to_owned();
     for (args, address) in [
-        (
-            &["agent", "new", "--wait", "--timeout", "60s", "done a"][..],
-            "proj/2",
-        ),
+        (&["agent", "new", "done a"][..], "proj/2"),
         (
             &[
-                "agent",
-                "new",
-                "--branch",
-                "kid",
-                "--model",
-                "opus",
-                "--effort",
-                "low",
-                "--wait",
-                "--timeout",
-                "60s",
-                "done b",
+                "agent", "new", "--branch", "kid", "--model", "opus", "--effort", "low", "done b",
             ][..],
             "kid",
         ),
@@ -1070,6 +1056,9 @@ fn an_agent_started_inside_an_agent_names_it_as_its_parent() {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        // Wait outside the parent session: the previous agent's automatic
+        // report to the parent would otherwise cut the wait short.
+        chasm.ok(&["agent", "wait", address, "--timeout", "60s"]);
         let read = chasm.ok(&["agent", "read", address]);
         assert!(read.contains("\nparent: proj/1\n"), "{read}");
         let json = chasm.ok(&["agent", "read", address, "--json"]);
