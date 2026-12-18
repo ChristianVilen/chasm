@@ -3739,9 +3739,12 @@ impl Shell {
                 .w(relative(0.45))
                 .min_w(style::r(320.))
                 .h_full()
+                .flex()
+                .flex_col()
                 .border_l_1()
                 .border_color(style::border())
-                .child(changes.clone()),
+                .children(self.changes_title_row())
+                .child(div().flex_1().min_h_0().child(changes.clone())),
         )
     }
 
@@ -3872,10 +3875,7 @@ impl Shell {
                 popup,
                 drag: self.drag.clone(),
                 lead: self.title_lead(cx),
-                trail: self
-                    .controls
-                    .render_trailing(Actions::close_window)
-                    .map(IntoElement::into_any_element),
+                trail: self.main_trail().map(IntoElement::into_any_element),
                 title_bar: self.strip_is_title_bar(),
             },
             move |event, window, cx| {

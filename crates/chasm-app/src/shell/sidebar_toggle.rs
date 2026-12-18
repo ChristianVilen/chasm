@@ -98,7 +98,7 @@ impl Shell {
     /// to move the window by, then those buttons.
     pub(super) fn title_row(&self, cx: &mut Context<Self>) -> Option<Div> {
         let lead = self.title_lead(cx);
-        let trail = self.controls.render_trailing(Actions::close_window);
+        let trail = self.main_trail();
         if lead.is_none() && trail.is_none() {
             return None;
         }
@@ -110,6 +110,31 @@ impl Shell {
                 .children(lead)
                 .child(self.drag.area("title-space").flex_1().h_full())
                 .children(trail),
+        )
+    }
+
+    /// The window's buttons at the right end of the main area's top row;
+    /// none while the changes panel beside it holds them at the window's
+    /// right edge.
+    pub(super) fn main_trail(&self) -> Option<Div> {
+        if self.shown_changes().is_some() && !self.changes_maximised() {
+            return None;
+        }
+        self.controls.render_trailing(Actions::close_window)
+    }
+
+    /// The top row of the changes panel beside the main area, while the
+    /// window's buttons sit at the right: room to move the window by,
+    /// then those buttons.
+    pub(super) fn changes_title_row(&self) -> Option<Div> {
+        let trail = self.controls.render_trailing(Actions::close_window)?;
+        Some(
+            div()
+                .flex_none()
+                .h(px(titlebar::ROW_HEIGHT))
+                .flex()
+                .child(self.drag.area("changes-title-space").flex_1().h_full())
+                .child(trail),
         )
     }
 
