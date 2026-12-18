@@ -579,7 +579,16 @@ pub(crate) fn url_handoff(url: &BrowserAuth, _cx: &gpui::App) -> bool {
         NSURL::URLWithString(&NSString::from_str(url.as_str()))
             .is_some_and(|url| simulate || NSWorkspace::sharedWorkspace().openURL(&url))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        // The opener runs off the UI thread and reports a failure as a
+        // shell notice that never includes the URL.
+        if !simulate {
+            crate::shell::open_url(url.as_str(), _cx);
+        }
+        true
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         // The headless platform has no browser handler.
         let _ = url;
