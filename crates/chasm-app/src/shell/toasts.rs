@@ -74,6 +74,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// Says `text` in the toast `id` in place, if it still shows, else
+    /// in a new one; returns the toast's id.
+    pub(super) fn toast_in_place(
+        &mut self,
+        id: Option<u64>,
+        text: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = (self.toasts.toasts).replace(id, text, Instant::now());
+        self.arm_toasts(cx);
+        cx.notify();
+        id
+    }
+
     /// Waits for the toasts' next change.
     fn arm_toasts(&mut self, cx: &mut Context<Self>) {
         let Some(at) = self.toasts.toasts.wake() else {

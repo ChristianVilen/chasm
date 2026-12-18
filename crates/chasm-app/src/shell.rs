@@ -49,6 +49,7 @@ mod split;
 mod subagent_tests;
 mod support;
 mod terminal_links;
+mod themes;
 mod toasts;
 #[cfg(test)]
 mod view_file_tests;
@@ -484,6 +485,8 @@ pub struct Shell {
     hint: Option<(SharedString, Task<()>)>,
     /// What routine actions did, for a few seconds each.
     toasts: ToastStack,
+    /// `next-theme` and `previous-theme`'s toast and unsaved step.
+    theme_steps: themes::ThemeSteps,
     /// Where ⌃F Space last went.
     traversal: Option<traversal::Cursor>,
     prefix: Prefix,
@@ -933,6 +936,7 @@ impl Shell {
             changes: None,
             hint: None,
             toasts: ToastStack::default(),
+            theme_steps: themes::ThemeSteps::default(),
             traversal: None,
             prefix: Prefix::new(prefix_focus),
             armed_over: None,

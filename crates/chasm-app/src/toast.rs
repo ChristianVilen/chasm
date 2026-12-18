@@ -106,6 +106,29 @@ impl<A> Toasts<A> {
         id
     }
 
+    /// Puts `text` on the toast `id` and gives it its time anew, if it
+    /// still shows; else shows `text` as [`Self::push`] does. Returns the
+    /// toast's id.
+    pub fn replace(&mut self, id: Option<u64>, text: impl Into<SharedString>, now: Instant) -> u64
+    where
+        A: PartialEq,
+    {
+        let text = text.into();
+        let held = self.held;
+        let live = self
+            .live_mut()
+            .find(|t| Some(t.id) == id && t.action.is_none());
+        match live {
+            Some(t) => {
+                t.text = text;
+                t.left = SHOWN;
+                t.since = (!held).then_some(now);
+                t.id
+            }
+            None => self.push(text, None, now),
+        }
+    }
+
     /// Notes the pointer coming onto the stack, which stops every toast's
     /// time, or leaving it, which starts it again.
     pub fn hold(&mut self, held: bool, now: Instant) {

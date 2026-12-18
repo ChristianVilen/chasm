@@ -325,6 +325,13 @@ ui:
 
 Choose a theme in **Settings → Appearance** or edit `config.yaml`. Changes apply live across open windows and mounted terminals without restarting the app or shells (newly opened or reattached terminals pick up the current theme automatically); terminal color queries use the new theme's defaults for ANSI colors 0–15 (OSC 4) and foreground, background, and cursor colors (OSC 10/11/12).
 
+#### Trying themes
+
+- **`select-theme`** (`<prefix> t`, command palette: **Select theme…**, or **Preview…** beside Theme in Settings): lists the built-in themes, dark ones first, with the theme showing marked and highlighted. The highlighted theme shows across the app and its terminals as you move with `↑`/`↓` or type to filter. `Enter` keeps it and saves it as `ui.theme`. `Esc` or clicking outside the list goes back to the theme you had, including `ui.theme: system`.
+- **`next-theme`** and **`previous-theme`** (no default keys): step through the built-in themes in the same order, wrapping at either end, and show a toast such as `Theme: Tokyo Night (5 of 21)`. The theme you stop on is saved as `ui.theme` after a second and a half without another step. Stepping from `ui.theme: system` starts from the theme the OS appearance shows.
+
+With `terminal.theme: ghostty`, terminals keep Ghostty's colors while you try themes.
+
 ### Notification sounds
 
 The app plays notification sounds itself, so they don't depend on banners. Sounds play with banners off (**Turn On/Off Notification Banners** in the app menu or command palette), with banners refused in System Settings, and with the app's **Play sound for notifications** switch off. Banners never carry a sound of their own.

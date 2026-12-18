@@ -159,6 +159,14 @@ pub enum Cmd {
     OpenPort,
     /// Lists the jobs, runaways first, to stop one.
     StopProcess,
+    /// Lists the built-in themes, showing each as it is highlighted, to
+    /// keep one.
+    SelectTheme,
+    /// Shows the next or previous built-in theme in the picker's order,
+    /// wrapping, and keeps it once the steps pause.
+    StepTheme {
+        forward: bool,
+    },
     /// Shows the changes panel over the tabs, or back beside them.
     MaximiseChanges,
     /// Asks for the name of a project's new worktree.
@@ -442,6 +450,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["toggle-focus"], &["⌃O"], "focus on this project"),
             row(&["remove-worktree"], &["⌃X"], "remove worktree…"),
             row(&["clean-up-worktrees"], &["⌃W"], "clean up worktrees…"),
+            row(&["select-theme"], &["t"], "select theme…"),
         ],
     ),
 ];
@@ -2085,7 +2094,7 @@ mod tests {
             "shift-tab",
             "shift-c",
             "shift-x",
-            "t",
+            "y",
             "cmd-c",
             "ctrl-c",
             "alt-h",

@@ -48,6 +48,7 @@ mod switcher;
 mod sync;
 mod tabs;
 mod text_size;
+mod themes;
 mod titlebar;
 mod toast;
 mod tooltip;

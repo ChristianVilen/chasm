@@ -12,8 +12,9 @@
 //!
 //! "Open port…" lists the ports Chasm's processes and the others in its
 //! worktrees listen on instead, to open or copy one; "Stop process…" lists
-//! the jobs, runaways first and then by memory, to stop one. Esc goes back
-//! to the commands.
+//! the jobs, runaways first and then by memory, to stop one; "Select
+//! theme…" lists the built-in themes and shows each as it is highlighted
+//! ([`crate::themes`]). Esc goes back to the commands.
 //!
 //! What is listed, how a query matches and how the rows are laid out don't
 //! need GPUI; the shell says which commands can't run and acts on the one
@@ -26,7 +27,9 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*,
 };
 
+use chasm_config::ThemeId;
 use chasm_editor::{Editor, EditorEvent};
+use chasm_ui::theme::Preview;
 
 use crate::chooser::{self, Complete, Confirm, Dismiss, Next, Previous};
 use crate::icons::Icon;
@@ -658,6 +661,24 @@ const SPECS: &[Spec] = &[
         Group::App,
         "kill job command runaway memory cpu end",
     ),
+    spec(
+        "select-theme",
+        "Select theme…",
+        Group::View,
+        "colour color scheme appearance dark light preview try",
+    ),
+    spec(
+        "next-theme",
+        "Next theme",
+        Group::View,
+        "colour color scheme appearance cycle",
+    ),
+    spec(
+        "previous-theme",
+        "Previous theme",
+        Group::View,
+        "colour color scheme appearance cycle",
+    ),
     toggle(
         "toggle-focus",
         "Focus on this project",
@@ -1182,6 +1203,23 @@ pub fn job_lines(jobs: &[JobItem], query: &str) -> Vec<usize> {
         .collect()
 }
 
+/// The themes listed for `query`, by index: those whose name, config
+/// name or polarity every term starts a word of.
+pub fn theme_lines(themes: &[ThemeId], query: &str) -> Vec<usize> {
+    (0..themes.len())
+        .filter(|at| {
+            let id = themes[*at];
+            let text = format!(
+                "{} {} {}",
+                id.label(),
+                id.as_str().replace('-', " "),
+                crate::themes::polarity(id)
+            );
+            words_match(&text, query)
+        })
+        .collect()
+}
+
 /// What the palette lists instead of the commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum List {
@@ -1189,6 +1227,8 @@ pub enum List {
     Ports,
     /// "Stop process…"'s jobs.
     Jobs,
+    /// "Select theme…"'s built-in themes.
+    Themes,
 }
 
 /// What ended the palette, with the key that did, if one did: it is
@@ -1200,6 +1240,8 @@ pub enum PaletteEvent {
     Port(PortItem, Option<&'static str>, bool),
     /// A job of "Stop process…", likewise.
     Stop(JobItem, Option<&'static str>, bool),
+    /// The theme "Select theme…" keeps, likewise. It stays shown.
+    Theme(ThemeId, Option<&'static str>, bool),
     Dismissed(Option<&'static str>),
 }
 
@@ -1208,8 +1250,15 @@ pub struct Palette {
     items: Vec<Item>,
     ports: Vec<PortItem>,
     jobs: Vec<JobItem>,
-    /// It lists [`Self::ports`] or [`Self::jobs`] rather than the
-    /// commands, by index.
+    /// The built-in themes in [`crate::themes::order`].
+    themes: Vec<ThemeId>,
+    /// The theme shown when the themes were listed, which is marked.
+    theme_shown: ThemeId,
+    /// While the themes are listed, what was previewed before: ending
+    /// the list without keeping one puts it back.
+    trial: Option<Option<Preview>>,
+    /// It lists [`Self::ports`], [`Self::jobs`] or [`Self::themes`]
+    /// rather than the commands, by index.
     listing: Option<(List, Vec<usize>)>,
     /// It opened on that list, so Esc closes it.
     straight: bool,
@@ -1227,6 +1276,7 @@ pub struct Palette {
     scroll: ScrollHandle,
     focus: FocusHandle,
     _edits: Subscription,
+    _release: Subscription,
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -1254,11 +1304,16 @@ impl Palette {
             }
         });
         window.focus(&query.read(cx).focus_handle(cx), cx);
+        // However it goes, a theme tried and not kept goes with it.
+        let release = cx.on_release(|this, cx| this.end_trial(cx));
         let mut this = Self {
             origin,
             items,
             ports,
             jobs,
+            themes: crate::themes::order(),
+            theme_shown: chasm_ui::theme::resolved(cx),
+            trial: None,
             listing: None,
             straight: false,
             recent,
@@ -1272,6 +1327,7 @@ impl Palette {
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _edits: edits,
+            _release: release,
         };
         this.lines = lines(&this.items, "", &this.recent);
         this.selected = this.first_item();
@@ -1308,12 +1364,22 @@ impl Palette {
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text().to_owned();
         if let Some((list, listed)) = &mut self.listing {
+            let was = listed.get(self.selected).copied();
             *listed = match list {
                 List::Ports => port_lines(&self.ports, &query),
                 List::Jobs => job_lines(&self.jobs, &query),
+                List::Themes => theme_lines(&self.themes, &query),
             };
-            self.selected = 0;
+            // The theme shown stays highlighted while it is listed.
+            self.selected = match list {
+                List::Themes => was
+                    .or_else(|| self.themes.iter().position(|t| *t == self.theme_shown))
+                    .and_then(|was| listed.iter().position(|i| *i == was))
+                    .unwrap_or(0),
+                _ => 0,
+            };
             self.lines.clear();
+            self.preview_selected(cx);
         } else {
             self.lines = lines(&self.items, &query, &self.recent);
             self.selected = self.first_item();
@@ -1331,10 +1397,40 @@ impl Palette {
 
     /// Lists `list`, or the commands again, with nothing typed.
     pub fn show(&mut self, list: Option<List>, cx: &mut Context<Self>) {
+        if list == Some(List::Themes) {
+            if self.trial.is_none() {
+                self.trial = Some(chasm_ui::theme::preview(cx));
+                self.theme_shown = chasm_ui::theme::resolved(cx);
+            }
+        } else {
+            self.end_trial(cx);
+        }
         self.listing = list.map(|l| (l, Vec::new()));
         self.refused = None;
         self.query.update(cx, |q, cx| q.set_text("", cx));
         self.refilter(cx);
+    }
+
+    /// Shows the highlighted theme while the themes are listed.
+    fn preview_selected(&self, cx: &mut gpui::App) {
+        let Some((List::Themes, listed)) = &self.listing else {
+            return;
+        };
+        if self.trial.is_none() {
+            return;
+        }
+        if let Some(i) = listed.get(self.selected) {
+            let id = self.themes[*i];
+            chasm_ui::theme::set_preview(Some(Preview { id, saving: false }), cx);
+        }
+    }
+
+    /// Puts back what showed before the themes were listed, if one was
+    /// tried and not kept.
+    fn end_trial(&mut self, cx: &mut gpui::App) {
+        if let Some(before) = self.trial.take() {
+            chasm_ui::theme::set_preview(before, cx);
+        }
     }
 
     /// The list shown, if not the commands.
@@ -1354,6 +1450,11 @@ impl Palette {
         cx.emit(match list {
             List::Ports => PaletteEvent::Port(self.ports[i].clone(), key, from_commands),
             List::Jobs => PaletteEvent::Stop(self.jobs[i].clone(), key, from_commands),
+            List::Themes => {
+                // Kept: it stays shown.
+                self.trial = None;
+                PaletteEvent::Theme(self.themes[i], key, from_commands)
+            }
         });
     }
 
@@ -1369,6 +1470,7 @@ impl Palette {
                 let n = listed.len() as isize;
                 self.selected = (self.selected as isize + by).rem_euclid(n) as usize;
                 self.scroll_to_selected();
+                self.preview_selected(cx);
                 cx.notify();
             }
             return;
@@ -1406,6 +1508,7 @@ impl Palette {
         match item.run {
             Run::Cmd(Cmd::OpenPort) => return self.show(Some(List::Ports), cx),
             Run::Cmd(Cmd::StopProcess) => return self.show(Some(List::Jobs), cx),
+            Run::Cmd(Cmd::SelectTheme) => return self.show(Some(List::Themes), cx),
             _ => {}
         }
         cx.emit(PaletteEvent::Chose(item, key));
@@ -1667,6 +1770,58 @@ impl Palette {
             )
     }
 
+    /// A theme's row: its name, and a check on the one shown when the
+    /// themes were listed.
+    fn theme_row(&self, at: usize, id: ThemeId, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let selected = at == self.selected;
+        let shown = id == self.theme_shown;
+        div()
+            .id(("palette-theme", at))
+            .flex_none()
+            .h(style::r(32.))
+            .px(style::r(10.))
+            .flex()
+            .items_center()
+            .gap(style::r(10.))
+            .rounded(style::radius::R7)
+            .cursor_pointer()
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.selected = at;
+                    this.choose_listed(at, None, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .ty(style::ty::UI)
+                    .text_color(style::text())
+                    .child(id.label()),
+            )
+            .when(shown, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(style::r(4.))
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child(
+                            crate::icons::icon(Icon::Check, style::icon::I12)
+                                .text_color(style::faint()),
+                        )
+                        .child("current"),
+                )
+            })
+    }
+
     /// What Enter does to the highlighted row.
     fn enter_does(&self) -> &'static str {
         let Some((list, listed)) = &self.listing else {
@@ -1674,6 +1829,7 @@ impl Palette {
         };
         match (list, listed.get(self.selected).copied()) {
             (List::Jobs, _) => "stop",
+            (List::Themes, _) => "keep",
             (List::Ports, Some(i)) if !self.ports[i].target.can_open() => "copy",
             (List::Ports, _) => "open",
         }
@@ -1696,6 +1852,7 @@ impl Palette {
                 }
             }
             List::Jobs => format!("Stops {} and what it started", self.jobs[i].command),
+            List::Themes => format!("Saves ui.theme: {}", self.themes[i].as_str()),
         };
         div().min_w_0().truncate().child(SharedString::from(text))
     }
@@ -1743,6 +1900,19 @@ fn key_tip(item: &Item, prefix: &str, file: &str) -> String {
     lines.join("\n")
 }
 
+/// A section's name over its rows.
+fn list_header(name: &'static str) -> gpui::Div {
+    div()
+        .flex_none()
+        .px(style::r(10.))
+        .pt(style::r(8.))
+        .pb(style::r(3.))
+        .ty(style::ty::CAPTION)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(style::muted())
+        .child(name)
+}
+
 /// A key's cap, outlined in the accent when the config file set it.
 fn keycap(label: SharedString, mine: bool) -> impl IntoElement {
     div()
@@ -1768,16 +1938,7 @@ impl Palette {
             .iter()
             .enumerate()
             .map(|(at, line)| match line {
-                Line::Header(name) => div()
-                    .flex_none()
-                    .px(style::r(10.))
-                    .pt(style::r(8.))
-                    .pb(style::r(3.))
-                    .ty(style::ty::CAPTION)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(style::muted())
-                    .child(*name)
-                    .into_any_element(),
+                Line::Header(name) => list_header(name).into_any_element(),
                 Line::Item {
                     item,
                     highlight,
@@ -1800,6 +1961,21 @@ impl Render for Palette {
             Some((List::Jobs, listed)) => (listed.iter().enumerate())
                 .map(|(at, i)| self.job_row(at, &self.jobs[*i], cx).into_any_element())
                 .collect(),
+            Some((List::Themes, listed)) => (listed.iter().enumerate())
+                .map(|(at, i)| {
+                    // A polarity's name over its first theme, in the
+                    // row's element so rows and elements count alike.
+                    let id = self.themes[*i];
+                    let first = at == 0 || self.themes[listed[at - 1]].is_dark() != id.is_dark();
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .when(first, |d| d.child(list_header(crate::themes::polarity(id))))
+                        .child(self.theme_row(at, id, cx))
+                        .into_any_element()
+                })
+                .collect(),
             None => self.command_rows(cx),
         };
         let none = rows.is_empty();
@@ -1807,6 +1983,7 @@ impl Render for Palette {
         let placeholder = match list {
             Some(List::Ports) => "Open a port",
             Some(List::Jobs) => "Stop a process",
+            Some(List::Themes) => "Select a theme",
             None => "Run a command",
         };
         self.query
@@ -1860,6 +2037,7 @@ impl Render for Palette {
                                                 "Nothing Chasm can stop is running."
                                             }
                                             Some(List::Jobs) => "No process matches.",
+                                            Some(List::Themes) => "No theme matches.",
                                             None => "No matching command.",
                                         }),
                                 )
@@ -1922,13 +2100,17 @@ impl Render for Palette {
             if this.listing.is_some() && !this.straight {
                 this.show(None, cx)
             } else {
+                this.end_trial(cx);
                 cx.emit(PaletteEvent::Dismissed(Some("escape")))
             }
         }))
         .on_action(cx.listener(|_, _: &Complete, _, _| {}))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed(None))),
+            cx.listener(|this, _, _, cx| {
+                this.end_trial(cx);
+                cx.emit(PaletteEvent::Dismissed(None))
+            }),
         )
     }
 }

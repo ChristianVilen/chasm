@@ -43,6 +43,8 @@ impl Shell {
             | Cmd::ToggleSidebar
             | Cmd::CheckForUpdates
             | Cmd::WhatsNew
+            | Cmd::SelectTheme
+            | Cmd::StepTheme { .. }
             | Cmd::ShowKeys => return None,
             Cmd::LastProfile if !self.all.multi() => return why("There is only one profile."),
             Cmd::LastProfile if self.last_profile().is_none() => {
@@ -525,6 +527,7 @@ impl Shell {
                 let (PaletteEvent::Chose(_, key)
                 | PaletteEvent::Port(_, key, _)
                 | PaletteEvent::Stop(_, key, _)
+                | PaletteEvent::Theme(_, key, _)
                 | PaletteEvent::Dismissed(key)) = event;
                 // The key that ended it is still down: its repeats aren't
                 // for what gets focus next.
@@ -539,7 +542,10 @@ impl Shell {
                 match (back, event) {
                     (
                         Some(handle),
-                        PaletteEvent::Chose(..) | PaletteEvent::Port(..) | PaletteEvent::Stop(..),
+                        PaletteEvent::Chose(..)
+                        | PaletteEvent::Port(..)
+                        | PaletteEvent::Stop(..)
+                        | PaletteEvent::Theme(..),
                     ) => window.focus(&handle, cx),
                     (Some(handle), PaletteEvent::Dismissed(_)) => this.refocus = Some(handle),
                     (None, _) => this.focus_selected = true,
@@ -551,6 +557,9 @@ impl Shell {
                     }
                     PaletteEvent::Stop(_, _, true) => {
                         palette::remember(&mut this.palette_recent, "stop-process")
+                    }
+                    PaletteEvent::Theme(_, _, true) => {
+                        palette::remember(&mut this.palette_recent, "select-theme")
                     }
                     _ => {}
                 }
@@ -575,6 +584,7 @@ impl Shell {
                     PaletteEvent::Stop(job, ..) => {
                         this.stop_job(job.pid, job.start_us, job.command.clone(), cx)
                     }
+                    PaletteEvent::Theme(id, ..) => this.keep_theme(*id, cx),
                     PaletteEvent::Dismissed(_) => {}
                 }
                 this.mark_seen();

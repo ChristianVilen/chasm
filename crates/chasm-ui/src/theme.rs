@@ -29,9 +29,12 @@ pub struct Theme {
     /// Theme chosen when [`Self::setting`] is [`ThemeSetting::System`] and the
     /// OS is in dark mode.
     pub dark_theme: ThemeId,
-    /// The active built-in theme resolved from `setting`, `system_dark`,
-    /// `light_theme`, and `dark_theme`.
+    /// The active built-in theme: [`Self::preview`]'s, else the one
+    /// resolved from `setting`, `system_dark`, `light_theme`, and
+    /// `dark_theme`.
     pub resolved: ThemeId,
+    /// A theme shown in place of the configured one while it is tried.
+    pub preview: Option<Preview>,
     /// Monotonically incremented only when [`Self::resolved`] or the
     /// terminal colours in force change.
     pub color_revision: u64,
@@ -58,6 +61,16 @@ pub struct Theme {
 }
 
 impl Global for Theme {}
+
+/// A theme shown in place of the configured one, which config updates
+/// leave alone until the config names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub id: ThemeId,
+    /// A write of `ui.theme: id` is on its way: the preview gives way
+    /// once the config names that theme.
+    pub saving: bool,
+}
 
 impl Drop for Theme {
     fn drop(&mut self) {
@@ -141,6 +154,7 @@ pub fn init(cx: &mut App) {
         light_theme,
         dark_theme,
         resolved,
+        preview: None,
         color_revision: 0,
         terminal_colors: None,
         terminal_active: None,
@@ -204,30 +218,17 @@ fn apply_resolved(
     cx: &mut App,
 ) {
     let old = get(cx);
+    let preview = old
+        .preview
+        .filter(|p| !(p.saving && setting == ThemeSetting::Fixed(p.id)));
     if old.setting == setting
         && old.light_theme == light_theme
         && old.dark_theme == dark_theme
         && old.system_dark == system_dark
+        && old.preview == preview
     {
         return;
     }
-
-    let next_resolved = setting.resolve(system_dark, light_theme, dark_theme);
-    let colors_changed = old.resolved != next_resolved;
-    let next_colors = colors_changed.then(|| {
-        let next_scheme = scheme::get(next_resolved);
-        let next_palette = Palette::from_scheme(next_scheme);
-        let next_revision = old
-            .color_revision
-            .checked_add(1)
-            .expect("theme color revision overflow");
-        (next_scheme, next_palette, next_revision)
-    });
-
-    if let Some((next_scheme, _, _)) = next_colors {
-        crate::tokens::color::set_current(next_scheme);
-    }
-
     {
         let theme = cx.global_mut::<Theme>();
         theme.setting = setting;
@@ -235,13 +236,53 @@ fn apply_resolved(
         theme.dark_theme = dark_theme;
         theme.system_dark = system_dark;
         theme.dark = system_dark;
-        if let Some((_, next_palette, next_revision)) = next_colors {
-            theme.resolved = next_resolved;
-            theme.palette = next_palette;
-            theme.color_revision = next_revision;
-        }
+        theme.preview = preview;
     }
+    re_resolve(cx);
+}
 
+/// The theme shown in place of the configured one, if one is tried.
+pub fn preview(cx: &App) -> Option<Preview> {
+    cx.try_global::<Theme>().and_then(|t| t.preview)
+}
+
+/// Shows `preview`'s theme in place of the configured one, or the
+/// configured one again; nothing before [`init`]. A saving preview of the
+/// theme the config already names isn't needed, so it ends at once.
+pub fn set_preview(preview: Option<Preview>, cx: &mut App) {
+    if !cx.has_global::<Theme>() {
+        return;
+    }
+    let setting = get(cx).setting;
+    let preview = preview.filter(|p| !(p.saving && setting == ThemeSetting::Fixed(p.id)));
+    if get(cx).preview == preview {
+        return;
+    }
+    cx.global_mut::<Theme>().preview = preview;
+    re_resolve(cx);
+}
+
+/// Puts the theme [`Theme`]'s fields resolve to in force, redrawing every
+/// window if its colours or the terminal's change.
+fn re_resolve(cx: &mut App) {
+    let old = get(cx);
+    let next_resolved = match old.preview {
+        Some(p) => p.id,
+        None => (old.setting).resolve(old.system_dark, old.light_theme, old.dark_theme),
+    };
+    let colors_changed = old.resolved != next_resolved;
+    if colors_changed {
+        let next_scheme = scheme::get(next_resolved);
+        let next_revision = old
+            .color_revision
+            .checked_add(1)
+            .expect("theme color revision overflow");
+        crate::tokens::color::set_current(next_scheme);
+        let theme = cx.global_mut::<Theme>();
+        theme.resolved = next_resolved;
+        theme.palette = Palette::from_scheme(next_scheme);
+        theme.color_revision = next_revision;
+    }
     if sync_terminal(cx) || colors_changed {
         cx.refresh_windows();
     }
@@ -528,6 +569,45 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("menu-panel").is_none(), "the menu stayed");
         assert!(focused(cx), "focus didn't come back");
+    }
+
+    #[gpui::test]
+    fn a_preview_shows_over_the_config_until_a_saved_one_is_named(cx: &mut gpui::TestAppContext) {
+        cx.update(init);
+        cx.update(|cx| {
+            let (light, dark) = (ThemeId::CatppuccinLatte, ThemeId::Default);
+            set_system_dark(false, cx);
+            set_theme_config(ThemeSetting::System, light, dark, cx);
+            assert_eq!(resolved(cx), light);
+            let shown = |id| Some(Preview { id, saving: false });
+            let saving = |id| Some(Preview { id, saving: true });
+
+            set_preview(shown(ThemeId::Nord), cx);
+            assert_eq!(resolved(cx), ThemeId::Nord);
+            assert_eq!(crate::tokens::color::current().id, ThemeId::Nord);
+            // Config updates, the same or not, leave a tried theme shown.
+            set_theme_config(ThemeSetting::System, light, dark, cx);
+            set_theme_config(ThemeSetting::Fixed(ThemeId::Nord), light, dark, cx);
+            assert_eq!(resolved(cx), ThemeId::Nord);
+            assert_eq!(preview(cx), shown(ThemeId::Nord));
+            set_theme_config(ThemeSetting::System, light, dark, cx);
+            // Ending it shows the config's theme again, following the OS.
+            set_preview(None, cx);
+            assert_eq!(resolved(cx), light);
+            assert!(follows_system(cx));
+
+            // A saving one stays over a config that doesn't name it yet,
+            // and gives way to the one that does.
+            set_preview(saving(ThemeId::Dracula), cx);
+            set_theme_config(ThemeSetting::System, light, dark, cx);
+            assert_eq!(resolved(cx), ThemeId::Dracula);
+            set_theme_config(ThemeSetting::Fixed(ThemeId::Dracula), light, dark, cx);
+            assert_eq!(preview(cx), None);
+            assert_eq!(resolved(cx), ThemeId::Dracula);
+            // Saving the theme in force needs no preview.
+            set_preview(saving(ThemeId::Dracula), cx);
+            assert_eq!(preview(cx), None);
+        });
     }
 
     #[gpui::test]

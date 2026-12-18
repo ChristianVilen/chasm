@@ -45,6 +45,9 @@ pub enum SettingsEvent {
     /// Asks for the config file in the editor, at a line if one is known.
     OpenConfig(Option<u32>),
     Diagnostics,
+    /// Asks for the theme picker, which shows each theme as it is
+    /// highlighted.
+    SelectTheme,
     Close,
 }
 
@@ -1515,6 +1518,21 @@ impl SettingsPage {
                             .tooltip(move |_, cx| crate::tooltip::text(why, cx))
                             .child(icon(Icon::Lock, style::icon::I12).text_color(style::faint()))
                     }))
+                    .when(key == "ui.theme" && locked.is_none(), |d| {
+                        d.child(
+                            button("settings-preview-themes", "Preview…")
+                                .tooltip(|_, cx| {
+                                    crate::tooltip::command(
+                                        "Try each theme before keeping one",
+                                        crate::prefix::Cmd::SelectTheme,
+                                        cx,
+                                    )
+                                })
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SelectTheme)),
+                                ),
+                        )
+                    })
                     .child(self.control(row, setting, locked.is_some(), cx)),
             )
     }

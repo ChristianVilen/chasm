@@ -295,6 +295,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "show-processes",
     "open-port",
     "stop-process",
+    "select-theme",
+    "next-theme",
+    "previous-theme",
     "maximise-changes",
     "new-worktree",
     "open-config",
@@ -472,6 +475,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("ctrl-w", "clean-up-worktrees"),
     ("ctrl-m", "merge-and-remove-worktree"),
     (":", "command-palette"),
+    ("t", "select-theme"),
 ];
 
 /// Linux and Windows reserve these chords even in a terminal. Plain Ctrl letters,

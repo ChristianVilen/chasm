@@ -134,6 +134,8 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::ShowProcesses
         | Cmd::OpenPort
         | Cmd::StopProcess
+        | Cmd::SelectTheme
+        | Cmd::StepTheme { .. }
         | Cmd::Find
         | Cmd::FindNext
         | Cmd::FindPrev
@@ -319,6 +321,13 @@ impl Shell {
             Cmd::SwitchProfile => return self.toggle_switcher(window, cx),
             Cmd::OpenPort => return self.open_palette(Some(List::Ports), window, cx),
             Cmd::StopProcess => return self.open_palette(Some(List::Jobs), window, cx),
+            Cmd::SelectTheme => {
+                // A step not yet written is the theme the picker starts
+                // from, and stays if the picker is left.
+                self.save_stepped_theme(cx);
+                return self.open_palette(Some(List::Themes), window, cx);
+            }
+            Cmd::StepTheme { forward } => return self.step_theme(forward, cx),
             Cmd::OpenConfig => return self.open_config(None, cx),
             Cmd::CheckForUpdates | Cmd::WhatsNew => {
                 if let Some(updates) = crate::updates::Updates::try_global(cx) {
@@ -953,6 +962,7 @@ impl Shell {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Diagnostics => this.open_diagnostics(window, cx),
+                SettingsEvent::SelectTheme => this.run(Cmd::SelectTheme, window, cx),
                 SettingsEvent::OpenConfig(line) => this.open_config(*line, cx),
                 SettingsEvent::Close => this.close_page(cx),
             },
