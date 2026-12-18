@@ -35,8 +35,9 @@ use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, KeyBinding, ListAlignment, ListState, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Subscription, Task, Window, actions, div, list, prelude::*, px,
+    Focusable, FontWeight, KeyBinding, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, Subscription, Task, Window, actions, div, list,
+    prelude::*, px,
 };
 use markup::Document;
 
@@ -96,6 +97,24 @@ fn key(hit: &HistoryHit) -> Key {
 enum Line {
     Heading(SharedString),
     Hit(usize),
+}
+
+/// What a [`Line`] drew, so a later layout can tell which rows changed.
+#[derive(Clone, Debug, PartialEq)]
+enum Drawn {
+    Heading(SharedString),
+    Hit(Box<HistoryHit>),
+}
+
+/// The part of `old` that has to be replaced to become `new`, and how many
+/// items replace it. What both ends share stays.
+fn changed<T: PartialEq>(old: &[T], new: &[T]) -> (std::ops::Range<usize>, usize) {
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = (old[head..].iter().rev())
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (head..old.len() - tail, new.len() - head - tail)
 }
 
 /// Which filter's menu is open.
@@ -246,6 +265,8 @@ pub struct HistoryBrowser {
     forgotten: HashSet<Key>,
     hits: Vec<HistoryHit>,
     lines: Vec<Line>,
+    /// What `lines` drew, row for row.
+    drawn: Vec<Drawn>,
     list: ListState,
     bounce: Rc<RefCell<Bounce>>,
     next: Option<HistoryCursor>,
@@ -384,6 +405,7 @@ impl HistoryBrowser {
             forgotten: HashSet::new(),
             hits: Vec::new(),
             lines: Vec::new(),
+            drawn: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             bounce: Rc::default(),
             next: None,
@@ -675,14 +697,18 @@ impl HistoryBrowser {
         // The same rows asked again while the index reads keep their place.
         let fresh = self.shown != self.asked;
         self.shown = self.asked.clone();
-        self.lines = self.lines();
-        self.list.reset(self.lines.len());
         if fresh {
+            self.lines = self.lines();
+            self.drawn = self.drawn(&self.lines);
+            self.list.reset(self.lines.len());
             self.list.scroll_to_reveal_item(0);
+        } else {
+            self.arrange();
         }
         let kept = (self.selected.as_ref()).filter(|k| self.hits.iter().any(|h| key(h) == **k));
         match kept.cloned() {
-            Some(k) => self.reveal(&k),
+            Some(k) if fresh => self.reveal(&k),
+            Some(_) => {}
             None => self.select(self.hits.first().map(key), cx),
         }
         if std::mem::take(&mut self.confirm_pending) {
@@ -728,11 +754,20 @@ impl HistoryBrowser {
     /// stay as they were so the list keeps its place.
     fn arrange(&mut self) {
         let lines = self.lines();
-        let same = (self.lines.iter().zip(&lines))
-            .take_while(|(a, b)| a == b)
-            .count();
-        self.list.splice(same..self.lines.len(), lines.len() - same);
+        let drawn = self.drawn(&lines);
+        let (old, count) = changed(&self.drawn, &drawn);
+        self.list.splice(old, count);
         self.lines = lines;
+        self.drawn = drawn;
+    }
+
+    fn drawn(&self, lines: &[Line]) -> Vec<Drawn> {
+        (lines.iter())
+            .map(|l| match l {
+                Line::Heading(label) => Drawn::Heading(label.clone()),
+                Line::Hit(at) => Drawn::Hit(Box::new(self.hits[*at].clone())),
+            })
+            .collect()
     }
 
     /// The hits in the order the list shows them.
@@ -808,6 +843,26 @@ impl HistoryBrowser {
         });
         if let Some(line) = line {
             self.list.scroll_to_reveal_item(line);
+        }
+    }
+
+    /// Lays the list out from scratch with the selected row at its top. The
+    /// rows aren't measured yet, so only an offset can place them.
+    fn regroup(&mut self) {
+        self.lines = self.lines();
+        self.drawn = self.drawn(&self.lines);
+        self.list.reset(self.lines.len());
+        let top = (self.selected.as_ref()).and_then(|k| {
+            self.lines.iter().position(|l| match l {
+                Line::Hit(at) => key(&self.hits[*at]) == *k,
+                Line::Heading(_) => false,
+            })
+        });
+        if let Some(item_ix) = top {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
         }
     }
 
@@ -1418,11 +1473,7 @@ impl HistoryBrowser {
                     this.keep_keys(window, cx);
                     if this.group != g {
                         this.group = g;
-                        this.lines = this.lines();
-                        this.list.reset(this.lines.len());
-                        if let Some(k) = this.selected.clone() {
-                            this.reveal(&k);
-                        }
+                        this.regroup();
                         cx.notify();
                     }
                 }))
@@ -2427,6 +2478,58 @@ mod tests {
         view.read_with(cx, |view, _| assert_eq!(view.filters.count(), 1));
         view.update(cx, |view, cx| view.pick(Pick::Tools, cx));
         assert!(!hidden(&sent));
+    }
+
+    #[test]
+    fn changed_rows_are_the_part_between_what_both_ends_share() {
+        assert_eq!(changed(&[1, 2, 3], &[1, 2, 3]), (3..3, 0));
+        assert_eq!(changed::<i32>(&[], &[]), (0..0, 0));
+        assert_eq!(changed(&[1, 2], &[1, 2, 3, 4]), (2..2, 2));
+        assert_eq!(changed(&[3, 4], &[1, 2, 3, 4]), (0..0, 2));
+        assert_eq!(changed(&[1, 4], &[1, 2, 3, 4]), (1..1, 2));
+        assert_eq!(changed(&[1, 2, 3, 4], &[1, 4]), (1..3, 0));
+        assert_eq!(changed(&[1, 2, 3], &[1, 9, 3]), (1..2, 1));
+        assert_eq!(changed(&[1, 2], &[3, 4, 5]), (0..2, 3));
+        assert_eq!(changed(&[1, 1], &[1, 1, 1]), (2..2, 1));
+    }
+
+    #[gpui::test]
+    fn the_same_query_asked_again_keeps_the_scroll_place(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        answer(&view, last(&sent).0, page(0..30, false), cx);
+        view.read_with(cx, |view, _| {
+            view.list.scroll_to(ListOffset {
+                item_ix: 10,
+                offset_in_item: px(0.),
+            });
+        });
+        view.update(cx, |view, cx| view.ask(cx));
+        answer(&view, last(&sent).0, page(0..34, false), cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.list.item_count(), view.lines.len());
+            assert_eq!(view.list.logical_scroll_top().item_ix, 10);
+        });
+    }
+
+    #[gpui::test]
+    fn regrouping_puts_the_selected_row_at_the_top(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        answer(&view, last(&sent).0, page(0..30, false), cx);
+        view.update(cx, |view, cx| {
+            view.select(Some(key(&hit(12))), cx);
+            view.group = Group::Project;
+            view.regroup();
+        });
+        view.read_with(cx, |view, _| {
+            let at = view
+                .lines
+                .iter()
+                .position(|l| matches!(l, Line::Hit(at) if view.hits[*at].native_id == "s12"))
+                .unwrap();
+            assert_eq!(view.list.item_count(), view.lines.len());
+            assert_eq!(view.list.logical_scroll_top().item_ix, at);
+            assert_eq!(view.list.logical_scroll_top().offset_in_item, px(0.));
+        });
     }
 
     #[gpui::test]
