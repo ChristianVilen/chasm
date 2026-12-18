@@ -1171,6 +1171,7 @@ fn peeks(live: &Live, sessions: &[SessionId]) -> Vec<Result<FetchBody, FetchErro
                 session,
                 tail: 0,
                 preview: true,
+                before: None,
             })
         })
         .collect();

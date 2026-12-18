@@ -1,0 +1,349 @@
+//! Links to a turn of the chat, `@session:<id>#<turn>`: the right-click
+//! menu of a prompt or reply copies one, and a chip of one, clicked in
+//! another chat, shows this one scrolled to the turn.
+//!
+//! A turn is numbered as [`chasm_model::SessionMention`] says: by its
+//! prompt's place among the main conversation's prompts, as the minimap
+//! counts them, those on pages not loaded yet included. Until those are
+//! listed, a row has no number and its menu doesn't open.
+
+use chasm_model::{ItemBody, ScopeId, SessionMention};
+use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, MouseButton, MouseDownEvent, Pixels, Point, Window,
+    div, prelude::*,
+};
+
+use super::ChatView;
+use super::model::RowKey;
+use super::session_mention::Excerpts;
+
+/// The menu of a prompt or reply, open at a point, with the link it
+/// copies.
+pub(super) struct LinkMenu {
+    at: Point<Pixels>,
+    link: SessionMention,
+}
+
+/// The menu's only item.
+const COPY_LINK: &str = "Copy message link";
+
+/// Asks the shell to say a message link was copied.
+#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = chat, no_json)]
+pub struct MessageLinkCopied;
+
+impl ChatView {
+    /// The turn of row `ix` of the transcript, counting from 1, if it is
+    /// a prompt or a reply of the main conversation and the prompts before
+    /// it are all counted.
+    pub(super) fn turn_at(&self, ix: usize, cx: &App) -> Option<u32> {
+        let row = self.rows.get(ix)?;
+        let (RowKey::Item(ScopeId::Main {}, id) | RowKey::Part(ScopeId::Main {}, id, _)) = &row.key
+        else {
+            return None;
+        };
+        let view = self.view(self.hub.read(cx), &ScopeId::Main {})?;
+        let body = &view.get(id)?.item.body;
+        if !matches!(
+            body,
+            ItemBody::UserMessage { .. } | ItemBody::AssistantText { .. }
+        ) || !self.minimap.counted(view.older)
+        {
+            return None;
+        }
+        let before = self.minimap.prompts.partition_point(|&p| p <= ix);
+        u32::try_from(self.minimap.earlier.len() + before)
+            .ok()
+            .filter(|n| *n > 0)
+    }
+
+    /// The start of the prompt of `turn`, counting from 1, as the
+    /// minimap knows it.
+    fn turn_excerpt(&self, turn: u32, cx: &App) -> Option<String> {
+        let k = (turn as usize).checked_sub(1)?;
+        let earlier = &self.minimap.earlier;
+        if let Some(p) = earlier.get(k) {
+            return Some(p.text.clone());
+        }
+        let row = *self.minimap.prompts.get(k - earlier.len())?;
+        let RowKey::Item(_, id) = &self.rows.get(row)?.key else {
+            return None;
+        };
+        let view = self.view(self.hub.read(cx), &ScopeId::Main {})?;
+        match &view.get(id)?.item.body {
+            ItemBody::UserMessage {
+                text, attachments, ..
+            } => Some(chasm_model::async_questions::shown_with(text, attachments).into_owned()),
+            _ => None,
+        }
+    }
+
+    /// Row `ix` of the transcript, with the menu of a prompt or reply on a
+    /// right-click.
+    pub(super) fn linkable_row(
+        &self,
+        ix: usize,
+        row: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let linkable = matches!(
+            self.rows.get(ix).map(|r| &r.key),
+            Some(RowKey::Item(ScopeId::Main {}, _) | RowKey::Part(ScopeId::Main {}, _, _))
+        );
+        if !linkable || self.mode != super::Mode::Active {
+            return row;
+        }
+        div()
+            .w_full()
+            .debug_selector(move || format!("message-row-{ix}"))
+            .child(row)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event, window, cx| {
+                    this.link_menu_at(ix, event, window, cx)
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// Opens the menu of the prompt or reply on row `ix` where `event`
+    /// pressed, unless the selection's menu opens there.
+    fn link_menu_at(
+        &mut self,
+        ix: usize,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quote_menu_takes(event.position, cx) {
+            return;
+        }
+        let Some(turn) = self.turn_at(ix, cx) else {
+            return;
+        };
+        cx.stop_propagation();
+        self.link_menu = Some(LinkMenu {
+            at: event.position,
+            link: SessionMention::turn(self.session, turn),
+        });
+        cx.notify();
+    }
+
+    /// The menu of a prompt or reply, while open.
+    pub(super) fn render_link_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.link_menu.as_ref()?;
+        let items = [MenuItem::action(COPY_LINK, ())];
+        let pick = cx.entity().downgrade();
+        let dismiss = pick.clone();
+        Some(
+            anchored_menu(menu_panel(
+                &items,
+                move |(), window, cx| {
+                    pick.update(cx, |this, cx| this.copy_message_link(window, cx))
+                        .ok();
+                },
+                move |_, cx| {
+                    dismiss
+                        .update(cx, |this, cx| {
+                            this.link_menu = None;
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            ))
+            .id("message-link-menu")
+            .position(menu.at)
+            .priority(2)
+            .into_any_element(),
+        )
+    }
+
+    /// Copies the open menu's link, and notes the start of its turn's
+    /// prompt for the chip it makes.
+    fn copy_message_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.link_menu.take() else {
+            return;
+        };
+        let link = menu.link;
+        if let Some(turn) = link.turn
+            && let Some(excerpt) = self.turn_excerpt(turn, cx)
+        {
+            Excerpts::tell(link.session, turn, excerpt, cx);
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
+        window.dispatch_action(Box::new(MessageLinkCopied), cx);
+        cx.notify();
+    }
+
+    /// Scrolls to `turn`, counting from 1, once the transcript has loaded
+    /// and its prompts are counted.
+    pub(crate) fn go_to_turn(&mut self, turn: u32, cx: &mut Context<Self>) {
+        self.minimap.turn = Some(turn);
+        self.invalidate(cx);
+    }
+
+    /// Goes on with [`Self::go_to_turn`]: to the turn once the prompts are
+    /// counted; nowhere if the chat has no such turn.
+    pub(super) fn resume_turn(&mut self, cx: &mut Context<Self>) {
+        let Some(turn) = self.minimap.turn else {
+            return;
+        };
+        let older = match self.view(self.hub.read(cx), &ScopeId::Main {}) {
+            Some(view) => view.older,
+            None => return,
+        };
+        if !self.minimap.counted(older) {
+            return;
+        }
+        self.minimap.turn = None;
+        let k = (turn as usize).saturating_sub(1);
+        if turn > 0 && k < self.minimap.len() {
+            self.go_to_prompt(k, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{ChasmSource, ItemBody, ItemId, ItemStatus, PromptSource};
+    use chasm_protocol::{FetchBody, PromptSummary, TimelinePos, TimelineRow};
+    use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    use super::super::find::tests::{frames, in_view, prompt, serve, turns};
+    use super::super::tests::{live, mount_split, reply, serve_live, session};
+    use super::*;
+
+    /// A prompt a recurring heartbeat sent, at `pos`.
+    fn wake(pos: u64, run: u32) -> TimelineRow {
+        let mut row = prompt(pos, &format!("Wake {run}"));
+        if let ItemBody::UserMessage { source, .. } = &mut row.item.body {
+            *source = Some(PromptSource::Chasm {
+                reason: ChasmSource::Heartbeat {
+                    id: "hb1".into(),
+                    name: Some("ci".into()),
+                    once: false,
+                    run,
+                },
+            });
+        }
+        row
+    }
+
+    /// The rows of the main transcript that draw the item at `pos`.
+    fn rows_of(chat: &Entity<ChatView>, pos: u64, cx: &mut VisualTestContext) -> Vec<usize> {
+        let ids = [ItemId::user(&format!("i{pos}")), reply_id(pos)];
+        chat.read_with(cx, |c, _| {
+            (c.rows.iter().enumerate())
+                .filter(|(_, r)| match &r.key {
+                    RowKey::Item(ScopeId::Main {}, id) | RowKey::Part(ScopeId::Main {}, id, _) => {
+                        ids.contains(id)
+                    }
+                    _ => false,
+                })
+                .map(|(ix, _)| ix)
+                .collect()
+        })
+    }
+
+    fn reply_id(pos: u64) -> ItemId {
+        reply(pos, "", ItemStatus::Complete).item.id
+    }
+
+    fn turn_at(chat: &Entity<ChatView>, ix: usize, cx: &mut VisualTestContext) -> Option<u32> {
+        chat.read_with(cx, |c, cx| c.turn_at(ix, cx))
+    }
+
+    /// The earlier page's prompts, as chasmd lists them: turns `0..n` of
+    /// [`turns`].
+    fn listed(n: u64) -> Vec<PromptSummary> {
+        (0..n)
+            .map(|t| PromptSummary {
+                id: ItemId::user(&format!("i{}", t * 2)),
+                pos: TimelinePos(t * 2),
+                text: format!("Question {t}"),
+                at_ms: 0,
+                reply_ms: None,
+                attachments: Vec::new(),
+                rewindable: false,
+            })
+            .collect()
+    }
+
+    /// A turn is its prompt's place among all the session's prompts: those
+    /// on pages not loaded count once chasmd lists them, and a reply, in
+    /// each of its parts, is in its prompt's turn. A heartbeat's wake is a
+    /// turn as any prompt is.
+    #[gpui::test]
+    fn a_rows_turn_counts_every_prompt_before_it(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut rows = turns(10, 13, &[]);
+        rows.push(wake(26, 1));
+        rows.push(reply(27, "Still green.", ItemStatus::Complete));
+        rows.push(prompt(28, "And now?"));
+        serve(cx, rows, Some(20));
+        frames(cx);
+        let chat = chats[0].clone();
+        let question_10 = rows_of(&chat, 20, cx)[0];
+        // Until the earlier prompts are counted, no row has a turn.
+        assert_eq!(turn_at(&chat, question_10, cx), None);
+        let (req, _) = chat.read_with(cx, |c, _| c.minimap.asking().zip(Some(())).unwrap());
+        let body = Ok(FetchBody::SessionPrompts {
+            prompts: listed(10),
+        });
+        chat.update(cx, |c, cx| {
+            c.earlier_listed(&crate::sync::Fetched { req, body }, cx)
+        });
+        frames(cx);
+        assert_eq!(turn_at(&chat, question_10, cx), Some(11));
+        // The reply's parts are rows of their own, all in its turn.
+        let answer_10 = rows_of(&chat, 21, cx);
+        assert!(answer_10.len() > 1, "{answer_10:?}");
+        for ix in answer_10 {
+            assert_eq!(turn_at(&chat, ix, cx), Some(11));
+        }
+        assert_eq!(turn_at(&chat, rows_of(&chat, 26, cx)[0], cx), Some(14));
+        assert_eq!(turn_at(&chat, rows_of(&chat, 27, cx)[0], cx), Some(14));
+        assert_eq!(turn_at(&chat, rows_of(&chat, 28, cx)[0], cx), Some(15));
+        // Their count is the minimap's.
+        assert_eq!(chat.read_with(cx, |c, _| c.minimap.len()), 15);
+    }
+
+    /// A right-click on a reply copies the link to its turn; a jump to
+    /// that turn shows its prompt.
+    #[gpui::test]
+    fn a_replys_menu_copies_its_turns_link_and_a_jump_shows_it(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        serve(cx, turns(0, 30, &[]), None);
+        frames(cx);
+        let chat = chats[0].clone();
+        let none = Modifiers::none();
+        let last_reply = rows_of(&chat, 59, cx)[0];
+        let at = cx
+            .debug_bounds(format!("message-row-{last_reply}").leak())
+            .expect("the reply is painted")
+            .center();
+        cx.simulate_mouse_down(at, MouseButton::Right, none);
+        cx.simulate_mouse_up(at, MouseButton::Right, none);
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.link_menu.is_some()));
+        let item = cx.debug_bounds("menu-item-0").unwrap();
+        cx.simulate_click(item.center(), none);
+        frames(cx);
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied, Some(format!("@session:{}#30", session(1))));
+        assert!(chat.read_with(cx, |c, _| c.link_menu.is_none()));
+        // Its chip's tooltip has the start of the turn's prompt.
+        let excerpt = cx.update(|_, cx| Excerpts::of(session(1), 30, cx));
+        assert_eq!(excerpt.as_deref(), Some("Question 29"));
+
+        let question_2 = rows_of(&chat, 4, cx)[0];
+        assert!(!in_view(&chat, question_2, cx));
+        chat.update(cx, |c, cx| c.go_to_turn(3, cx));
+        frames(cx);
+        assert!(in_view(&chat, question_2, cx));
+        assert!(chat.read_with(cx, |c, _| c.minimap.turn.is_none()));
+    }
+}

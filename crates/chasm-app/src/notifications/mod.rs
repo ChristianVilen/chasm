@@ -415,6 +415,7 @@ impl Notifier {
                 session: banner.session,
                 tail: 0,
                 preview: true,
+                before: None,
             };
             self.hub.update(cx, |hub, _| {
                 hub.fetch_then(what, this.clone(), move |this, _, body, cx| {

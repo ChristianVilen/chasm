@@ -1,7 +1,14 @@
 //! A mention of another chasm session in a prompt, `@session:<id>` with
-//! the session's whole ID, and how a title made of a prompt names it: by
+//! the session's whole ID, or of one turn of its conversation,
+//! `@session:<id>#<turn>`, and how a title made of a prompt names it: by
 //! the mentioned session's title, quoted, as a reader would.
+//!
+//! A turn is a prompt of the session's main conversation and what
+//! followed it until the next prompt, numbered from 1 in the order the
+//! session's timeline holds its prompts: the chat's own count, which
+//! `chasm agent read <id>#<turn>` reads by.
 
+use std::fmt;
 use std::ops::Range;
 
 use crate::SessionId;
@@ -16,20 +23,85 @@ pub const MENTION_TRAILING: &[char] = &[',', ';', ':', '!', '?', ')', ']', '}', 
 /// in, in characters before its ellipsis.
 const TITLE_MAX: usize = 40;
 
+/// What separates a mentioned session's ID from the turn it names.
+pub const TURN_MARK: char = '#';
+
+/// What a mention names: a session, or one turn of its conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SessionMention {
+    pub session: SessionId,
+    /// The turn, counting from 1.
+    pub turn: Option<u32>,
+}
+
+impl SessionMention {
+    /// `turn` of `session`.
+    pub fn turn(session: SessionId, turn: u32) -> Self {
+        Self {
+            session,
+            turn: Some(turn),
+        }
+    }
+
+    /// The mention without its `@`, `session:<id>` or
+    /// `session:<id>#<turn>`, or an address `chasm agent read` takes,
+    /// `<id>#<turn>`: a whole ID in its canonical spelling and a turn
+    /// counting from 1, written without leading zeros.
+    pub fn parse(word: &str) -> Option<Self> {
+        let word = word.strip_prefix(&SESSION_PREFIX[1..]).unwrap_or(word);
+        let (id, turn) = match word.split_once(TURN_MARK) {
+            Some((id, turn)) => (id, Some(parse_turn(turn)?)),
+            None => (word, None),
+        };
+        Some(Self {
+            session: id.parse().ok()?,
+            turn,
+        })
+    }
+}
+
+/// `address` split into what comes before a turn written after it,
+/// `<address>#<turn>`, and the turn; `None` when it ends in no turn.
+pub fn split_turn(address: &str) -> Option<(&str, u32)> {
+    let (address, turn) = address.rsplit_once(TURN_MARK)?;
+    Some((address, parse_turn(turn)?))
+}
+
+/// `@session:<id>`, or `@session:<id>#<turn>`.
+impl fmt::Display for SessionMention {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{SESSION_PREFIX}{}", self.session)?;
+        match self.turn {
+            Some(turn) => write!(f, "{TURN_MARK}{turn}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A turn as a mention writes it: digits, from 1, no leading zero.
+fn parse_turn(text: &str) -> Option<u32> {
+    if text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// How a prompt mentions `session`: `@session:<id>`.
 pub fn session_mention(session: SessionId) -> String {
     format!("{SESSION_PREFIX}{session}")
 }
 
-/// The session `word`, a mention without its `@`, names: `session:` and
-/// a whole ID in its canonical spelling, nothing else.
-pub fn mentioned_session(word: &str) -> Option<SessionId> {
-    word.strip_prefix(&SESSION_PREFIX[1..])?.parse().ok()
+/// What `word`, a mention without its `@`, names: `session:`, a whole ID
+/// in its canonical spelling, and maybe `#` and a turn; nothing else.
+pub fn mentioned_session(word: &str) -> Option<SessionMention> {
+    word.strip_prefix(&SESSION_PREFIX[1..])?;
+    SessionMention::parse(word)
 }
 
-/// The mentions of sessions in `text`, where each is, in order. A mention
-/// starts a word and may be followed by [`MENTION_TRAILING`] punctuation.
-pub fn session_mentions(text: &str) -> Vec<(Range<usize>, SessionId)> {
+/// The mentions of sessions and their turns in `text`, where each is, in
+/// order. A mention starts a word and may be followed by
+/// [`MENTION_TRAILING`] punctuation.
+pub fn session_mentions(text: &str) -> Vec<(Range<usize>, SessionMention)> {
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(found) = text[at..].find(SESSION_PREFIX) {
@@ -54,14 +126,18 @@ pub fn session_mentions(text: &str) -> Vec<(Range<usize>, SessionId)> {
 
 /// How a title names a mentioned session: its title, `title`, quoted and
 /// cut to [`TITLE_MAX`] characters; one without a title, or unknown, by
-/// the start of its ID.
-pub fn mentioned_title(session: SessionId, title: Option<&str>) -> String {
-    match title.map(str::trim).filter(|t| !t.is_empty()) {
+/// the start of its ID. A turn of it reads as `turn <n> of` that.
+pub fn mentioned_title(mention: SessionMention, title: Option<&str>) -> String {
+    let session = match title.map(str::trim).filter(|t| !t.is_empty()) {
         Some(title) => format!("“{}”", crate::shorten(title, TITLE_MAX)),
         None => {
-            let id = session.to_string();
+            let id = mention.session.to_string();
             format!("session {}", &id[..8])
         }
+    };
+    match mention.turn {
+        Some(turn) => format!("turn {turn} of {session}"),
+        None => session,
     }
 }
 
@@ -83,9 +159,10 @@ pub fn with_session_titles_mapped(
     // `text` after it.
     let mut moved = Vec::with_capacity(mentions.len());
     let mut at = 0;
-    for (range, id) in mentions {
+    for (range, mention) in mentions {
         out.push_str(&text[at..range.start]);
-        out.push_str(&mentioned_title(id, title_of(id).as_deref()));
+        let title = title_of(mention.session);
+        out.push_str(&mentioned_title(mention, title.as_deref()));
         at = range.end;
         moved.push((range, out.len() as isize - at as isize));
     }
@@ -122,14 +199,61 @@ mod tests {
     #[test]
     fn mentions_are_whole_ids_starting_a_word() {
         let text = format!("ask @session:{A}, then x@session:{B} and @session:{B}/x.");
+        let whole = |s| SessionMention {
+            session: id(s),
+            turn: None,
+        };
         assert_eq!(
             session_mentions(&text),
-            [(4..4 + SESSION_PREFIX.len() + 26, id(A))]
+            [(4..4 + SESSION_PREFIX.len() + 26, whole(A))]
         );
         let lower = A.to_ascii_lowercase();
         assert!(session_mentions(&format!("@session:{lower}")).is_empty());
         assert!(session_mentions("@session:01JQ5N2Z").is_empty());
-        assert_eq!(session_mentions(&format!("@session:{B}"))[0].1, id(B));
+        assert_eq!(session_mentions(&format!("@session:{B}"))[0].1, whole(B));
+    }
+
+    #[test]
+    fn a_turn_follows_the_id_after_a_hash() {
+        let text = format!("see @session:{A}#12. and @session:{B}#3");
+        let found: Vec<_> = (session_mentions(&text).into_iter())
+            .map(|(r, m)| (text[r].to_owned(), m))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (format!("@session:{A}#12"), SessionMention::turn(id(A), 12)),
+                (format!("@session:{B}#3"), SessionMention::turn(id(B), 3)),
+            ]
+        );
+        for bad in ["#", "#0", "#012", "#-1", "#1x", "#1#2", "#99999999999"] {
+            assert!(
+                session_mentions(&format!("@session:{A}{bad}")).is_empty(),
+                "{bad}"
+            );
+        }
+        let mention = SessionMention::turn(id(A), 7);
+        assert_eq!(mention.to_string(), format!("@session:{A}#7"));
+        assert_eq!(
+            SessionMention::parse(&mention.to_string()[1..]),
+            Some(mention)
+        );
+        // As `chasm agent read` takes it, without the prefix.
+        assert_eq!(SessionMention::parse(&format!("{A}#7")), Some(mention));
+        assert_eq!(mentioned_session(&format!("{A}#7")), None);
+        assert_eq!(split_turn("feature-x#3"), Some(("feature-x", 3)));
+        assert_eq!(split_turn("feature-x"), None);
+        assert_eq!(split_turn("feature-x#03"), None);
+    }
+
+    #[test]
+    fn a_mentioned_turn_reads_as_the_turn_of_its_session() {
+        let text = format!("as in @session:{A}#4, and @session:{B}#12");
+        let titled = |s: SessionId| (s == id(A)).then(|| "list the files".to_owned());
+        assert_eq!(
+            with_session_titles(&text, titled),
+            "as in turn 4 of “list the files”, and turn 12 of session 01M9WR91"
+        );
     }
 
     #[test]

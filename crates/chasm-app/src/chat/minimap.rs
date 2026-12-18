@@ -183,6 +183,9 @@ pub(super) struct Minimap {
     listed: Option<PageCursor>,
     /// The earlier prompt a jump loads pages until.
     jump: Option<ItemId>,
+    /// The turn, counting from 1, a jump goes to once the prompts are
+    /// counted ([`ChatView::go_to_turn`]).
+    pub turn: Option<u32>,
     /// The count of prompts the preview and the list were shown with.
     count: usize,
     /// The tick under the pointer, of a chat short enough for previews.
@@ -243,6 +246,15 @@ impl Minimap {
 
     fn long(&self) -> bool {
         self.len() > MAX_TICKS
+    }
+
+    /// Whether every prompt is counted: [`Self::earlier`] lists those on
+    /// pages before `older`, the page the transcript loads next, if any.
+    pub(super) fn counted(&self, older: Option<PageCursor>) -> bool {
+        older.is_none_or(|older| {
+            self.listed
+                .is_some_and(|c| c.epoch == older.epoch && older.before <= c.before)
+        })
     }
 }
 
@@ -480,6 +492,7 @@ impl ChatView {
         self.minimap.earlier = prompts.clone();
         self.list_earlier(cx);
         self.minimap.recount();
+        self.resume_turn(cx);
         self.refresh_rewind(cx);
         cx.notify();
     }

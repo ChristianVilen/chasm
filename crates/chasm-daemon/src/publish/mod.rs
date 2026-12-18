@@ -1477,10 +1477,15 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
             session,
             tail,
             preview,
+            before,
         } => {
             session_fetch(
                 session,
-                SessionFetch::Read(SessionRead::Peek { tail, preview }),
+                SessionFetch::Read(SessionRead::Peek {
+                    tail,
+                    preview,
+                    before,
+                }),
             );
         }
         FetchReq::SessionPrompts { session, before } => {

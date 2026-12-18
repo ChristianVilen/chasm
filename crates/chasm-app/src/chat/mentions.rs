@@ -1,13 +1,14 @@
 //! What a prompt names, without GPUI: its command, `/name` as its first
 //! word, and its mentions, `@path`, `@"a path"`, `@agent-name`,
-//! `@session:<id>` or `@worktree:{…}` starting a word. The composer and
+//! `@session:<id>`, `@session:<id>#<turn>` or `@worktree:{…}` starting a
+//! word. The composer and
 //! transcript draw these as chips or pills.
 
 use std::ops::Range;
 
 pub use chasm_model::SESSION_PREFIX;
 use chasm_model::mentioned_session as session_id;
-use chasm_model::{AgentCommand, CommandKind, Harness, SessionId, WorktreeMention};
+use chasm_model::{AgentCommand, CommandKind, Harness, SessionMention, WorktreeMention};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Token {
@@ -17,8 +18,9 @@ pub enum Token {
     Agent(String),
     /// `@path` or `@"path"`, as typed: relative to the session's directory.
     Path(String),
-    /// `@session:<id>`, another Chasm session, by its whole ID.
-    Session(SessionId),
+    /// `@session:<id>`, another Chasm session, by its whole ID, or
+    /// `@session:<id>#<turn>`, one turn of its conversation.
+    Session(SessionMention),
     Worktree(WorktreeMention),
 }
 
@@ -236,13 +238,20 @@ mod tests {
     #[test]
     fn a_session_is_mentioned_by_its_whole_id() {
         const ID: &str = "01JQ5N2Z8X6Y7W3V4T5S6R7Q8P";
-        let id: SessionId = ID.parse().unwrap();
+        let id: chasm_model::SessionId = ID.parse().unwrap();
+        let whole = SessionMention {
+            session: id,
+            turn: None,
+        };
         assert_eq!(chasm_model::session_mention(id), format!("@session:{ID}"));
         assert_eq!(
-            found(&format!("ask @session:{ID}, then @session:{ID}.")),
+            found(&format!("ask @session:{ID}, then @session:{ID}#12.")),
             [
-                (&*format!("@session:{ID}"), Token::Session(id)),
-                (&*format!("@session:{ID}"), Token::Session(id)),
+                (&*format!("@session:{ID}"), Token::Session(whole)),
+                (
+                    &*format!("@session:{ID}#12"),
+                    Token::Session(SessionMention::turn(id, 12))
+                ),
             ]
         );
         // Anything else after `session:` is a path: a short or lowercase
@@ -252,6 +261,8 @@ mod tests {
             "@session:01JQ5N2Z".to_owned(),
             format!("@session:{lower}"),
             format!("@session:{ID}/x"),
+            format!("@session:{ID}#0"),
+            format!("@session:{ID}#"),
             "@session:".to_owned(),
         ] {
             assert!(matches!(found(&text)[..], [(_, Token::Path(_))]), "{text}");
@@ -266,6 +277,7 @@ mod tests {
             )]
         );
         assert!(needs_quotes(&format!("session:{ID}")));
+        assert!(needs_quotes(&format!("session:{ID}#2")));
         assert!(!needs_quotes("session:notes.md"));
     }
 

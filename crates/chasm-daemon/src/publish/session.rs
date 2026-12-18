@@ -395,9 +395,19 @@ pub(crate) enum SessionFetch {
 
 /// Read-only session fetches answered directly by [`SessionPub`].
 pub(crate) enum SessionRead {
-    Peek { tail: u32, preview: bool },
-    ItemContent { item: ItemId, offset: u64, max: u32 },
-    SessionPrompts { before: TimelinePos },
+    Peek {
+        tail: u32,
+        preview: bool,
+        before: Option<TimelinePos>,
+    },
+    ItemContent {
+        item: ItemId,
+        offset: u64,
+        max: u32,
+    },
+    SessionPrompts {
+        before: TimelinePos,
+    },
 }
 
 pub struct SessionPub {
@@ -1265,8 +1275,8 @@ impl SessionPub {
         spool: Spool,
     ) {
         let body = match what {
-            SessionRead::Peek { tail, .. } => self
-                .peek(items, live, tail)
+            SessionRead::Peek { tail, before, .. } => self
+                .peek(items, live, tail, before)
                 .map_err(|message| FetchError::Internal { message }),
             SessionRead::ItemContent { item, offset, max } => {
                 item_content(&mut self.outputs, items, spool, &item, offset, max)
@@ -1280,18 +1290,21 @@ impl SessionPub {
 }
 
 impl SessionPub {
-    /// The last `tail` main-scope rows, and with `live` the preview.
+    /// The last `tail` main-scope rows, those before `before` if given,
+    /// and with `live` the preview.
     fn peek(
         &self,
         items: &Items,
         live: Option<&LiveState>,
         tail: u32,
+        before: Option<TimelinePos>,
     ) -> Result<FetchBody, String> {
         let rows = if tail == 0 {
             Vec::new()
         } else {
             let limit = tail.min(MAX_TAIL) as usize;
-            let (rows, _) = items.window(&ScopeId::Main {}, None, limit, SNAPSHOT_BYTES)?;
+            let before = before.map(|b| ItemSeq(b.0));
+            let (rows, _) = items.window(&ScopeId::Main {}, before, limit, SNAPSHOT_BYTES)?;
             rows.into_iter().map(|clipped| self.row(clipped)).collect()
         };
         Ok(FetchBody::Peek {

@@ -213,6 +213,17 @@ impl ChatView {
         })
     }
 
+    /// Whether a right-click at `at` opens the selection's menu: the
+    /// selection can be quoted and `at` is on it.
+    pub(super) fn quote_menu_takes(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(quoted) = self.quoted(cx) else {
+            return false;
+        };
+        let selection = self.selection.read(cx);
+        let rects = selected_rects(selection.selection_rects(), quoted.first, quoted.last);
+        rects.iter().any(|(_, r)| r.contains(&at))
+    }
+
     /// Quotes the selection into the draft. Whether there was one to quote.
     pub(super) fn quote_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(quoted) = self.quoted(cx) else {
@@ -265,15 +276,13 @@ impl ChatView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.quote_menu_takes(event.position, cx) {
+            return;
+        }
         let Some(quoted) = self.quoted(cx) else {
             return;
         };
-        let selection = self.selection.read(cx);
-        let rects = selected_rects(selection.selection_rects(), quoted.first, quoted.last);
-        if !rects.iter().any(|(_, r)| r.contains(&event.position)) {
-            return;
-        }
-        let copy = selection.selected_text();
+        let copy = self.selection.read(cx).selected_text();
         cx.stop_propagation();
         self.quote.menu = Some(Menu {
             at: event.position,

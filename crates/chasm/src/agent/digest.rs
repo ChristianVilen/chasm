@@ -303,28 +303,81 @@ fn turns_text(out: &mut String, agents: &Agents, all: &[Turn<'_>], shown: Shown)
                 continue;
             }
         };
-        match turn.prompt {
-            Some(Item {
-                body: ItemBody::UserMessage { text, source, .. },
-                ..
-            }) => {
-                match source {
-                    Some(PromptSource::Agent { session, .. }) => {
-                        let from = agents.name(*session);
-                        let _ = writeln!(out, "prompt (from agent {from}):");
-                    }
-                    Some(PromptSource::Chasm { .. }) => out.push_str("prompt (from chasm):\n"),
-                    None => out.push_str("prompt:\n"),
-                }
-                indent(out, text);
-            }
-            _ => out.push_str("(no prompt)\n"),
-        }
-        turn_items(out, &turn.items, shown.tools);
+        turn_body(out, agents, turn, shown.tools);
     }
     if folded {
         out.push_str("\n(runs of heartbeat wakes are folded: --heartbeats shows each)\n");
     }
+}
+
+/// A turn as `read` prints it: its prompt, who sent it, then
+/// [`turn_items`].
+fn turn_body(out: &mut String, agents: &Agents, turn: &Turn<'_>, tools: bool) {
+    match turn.prompt {
+        Some(Item {
+            body: ItemBody::UserMessage { text, source, .. },
+            ..
+        }) => {
+            match source {
+                Some(PromptSource::Agent { session, .. }) => {
+                    let from = agents.name(*session);
+                    let _ = writeln!(out, "prompt (from agent {from}):");
+                }
+                Some(PromptSource::Chasm { .. }) => out.push_str("prompt (from chasm):\n"),
+                None => out.push_str("prompt:\n"),
+            }
+            indent(out, text);
+        }
+        _ => out.push_str("(no prompt)\n"),
+    }
+    turn_items(out, &turn.items, tools);
+}
+
+/// Turn `n` of `total` of `agent`, `rows` its prompt and what followed
+/// it, as `read <agent>#<n>` prints it: a line naming it, the session's
+/// title, then the turn as `read` prints one.
+pub fn turn_text(
+    agents: &Agents,
+    agent: &Agent,
+    (n, total): (u32, usize),
+    rows: &[TimelineRow],
+    tools: bool,
+    now_ms: i64,
+) -> String {
+    let mut out = String::new();
+    let _ = write!(out, "{}: turn {n} of {total}", agent.address);
+    if let Some(at) = rows.first().map(|r| r.item.at_ms) {
+        let _ = write!(out, ", {} ago", age(now_ms - at));
+    }
+    out.push('\n');
+    if let Some(title) = &agent.summary.title {
+        let _ = writeln!(out, "title: {title}");
+    }
+    out.push('\n');
+    match turns(rows).first() {
+        Some(turn) => turn_body(&mut out, agents, turn, tools),
+        None => out.push_str("(no prompt)\n"),
+    }
+    out
+}
+
+/// Turn `n` of `total` of `agent`, `rows` its prompt and what followed
+/// it, as `read <agent>#<n> --json` prints it.
+pub fn turn_json(agent: &Agent, (n, total): (u32, usize), rows: &[TimelineRow]) -> Value {
+    let all = turns(rows);
+    let turn = all.first().map(|turn| {
+        let mut value = turn_value(turn);
+        value["n"] = n.into();
+        value["at_ms"] = turn.prompt.map(|p| p.at_ms).into();
+        value
+    });
+    json!({
+        "agent": agent.address,
+        "session": agent.id().to_string(),
+        "title": agent.summary.title,
+        "total_turns": total,
+        "turn": turn,
+    })
 }
 
 /// A turn's items after its prompt: its reply, the reports of subagents
@@ -500,73 +553,71 @@ pub fn json(
 ) -> Value {
     let all = turns(rows);
     let shown = &all[all.len().saturating_sub(n.max(1))..];
-    let turns: Vec<Value> = shown
-        .iter()
-        .map(|turn| {
-            let prompt = turn.prompt.and_then(|p| match &p.body {
-                ItemBody::UserMessage { text, source, .. } => Some(json!({
-                    "text": text,
-                    "from": source.as_ref().and_then(PromptSource::session),
-                    "by_chasm": matches!(source, Some(PromptSource::Chasm { .. })),
-                    "heartbeat": beat(turn).map(|b| json!({
-                        "name": b.name,
-                        "key": b.key,
-                        "run": b.run,
-                    })),
-                })),
-                _ => None,
-            });
-            let reply: Vec<&str> = turn
-                .items
-                .iter()
-                .filter_map(|i| match &i.body {
-                    ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => {
-                        Some(text.as_str())
-                    }
-                    _ => None,
-                })
-                .collect();
-            let reports: Vec<Value> = turn
-                .items
-                .iter()
-                .filter_map(|i| match &i.body {
-                    ItemBody::SubagentReport {
-                        title,
-                        outcome,
-                        text,
-                        ..
-                    } => Some(json!({
-                        "title": title,
-                        "outcome": outcome_word(*outcome),
-                        "text": text,
-                    })),
-                    _ => None,
-                })
-                .collect();
-            let tools: Vec<String> = turn
-                .items
-                .iter()
-                .filter(|i| {
-                    matches!(
-                        i.body,
-                        ItemBody::ToolCall { .. } | ItemBody::Subagent { .. }
-                    )
-                })
-                .map(|i| tool_line(i))
-                .collect();
-            json!({
-                "prompt": prompt,
-                "reply": reply.join("\n\n"),
-                "reports": reports,
-                "tools": tools,
-            })
-        })
-        .collect();
+    let turns: Vec<Value> = shown.iter().map(turn_value).collect();
     json!({
         "agent": summary_json(agent, now_ms, live.map(|l| &l.state)),
         "requests": live.map(|l| &l.state.open_requests),
         "queued": live.map_or(0, |l| l.queued.len()),
         "turns": turns,
+    })
+}
+
+/// A turn as `read --json` prints it.
+fn turn_value(turn: &Turn<'_>) -> Value {
+    let prompt = turn.prompt.and_then(|p| match &p.body {
+        ItemBody::UserMessage { text, source, .. } => Some(json!({
+            "text": text,
+            "from": source.as_ref().and_then(PromptSource::session),
+            "by_chasm": matches!(source, Some(PromptSource::Chasm { .. })),
+            "heartbeat": beat(turn).map(|b| json!({
+                "name": b.name,
+                "key": b.key,
+                "run": b.run,
+            })),
+        })),
+        _ => None,
+    });
+    let reply: Vec<&str> = turn
+        .items
+        .iter()
+        .filter_map(|i| match &i.body {
+            ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let reports: Vec<Value> = turn
+        .items
+        .iter()
+        .filter_map(|i| match &i.body {
+            ItemBody::SubagentReport {
+                title,
+                outcome,
+                text,
+                ..
+            } => Some(json!({
+                "title": title,
+                "outcome": outcome_word(*outcome),
+                "text": text,
+            })),
+            _ => None,
+        })
+        .collect();
+    let tools: Vec<String> = turn
+        .items
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.body,
+                ItemBody::ToolCall { .. } | ItemBody::Subagent { .. }
+            )
+        })
+        .map(|i| tool_line(i))
+        .collect();
+    json!({
+        "prompt": prompt,
+        "reply": reply.join("\n\n"),
+        "reports": reports,
+        "tools": tools,
     })
 }
 

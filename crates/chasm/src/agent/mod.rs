@@ -16,7 +16,7 @@ use chasm_core::clock::now_ms;
 use chasm_model::{Harness, SessionId};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchReq, LiveSnapshot, Rejection, SendMode,
-    TimelineRow, Topic, TopicSnapshot, WorktreeRef,
+    TimelinePos, TimelineRow, Topic, TopicSnapshot, WorktreeRef,
 };
 use clap::{Args, Subcommand};
 
@@ -107,7 +107,10 @@ enum Command {
     },
     /// Print an agent's status, open requests, latest prompt and reply,
     /// without tool calls unless --tools. A run of heartbeat wakes before
-    /// the latest turn folds into one entry. Marks nothing seen
+    /// the latest turn folds into one entry. `<agent>#<n>`, as a prompt's
+    /// `@session:<id>#<n>` names it, prints turn n alone: its prompt and
+    /// reply, counting turns from 1 as the app's chat does. Marks nothing
+    /// seen
     Read {
         agent: String,
         /// How many of the latest turns to show; a folded run of heartbeat
@@ -409,12 +412,83 @@ impl<'a> Ctx<'a> {
             session,
             tail,
             preview: false,
+            before: None,
         })? {
             Ok(FetchBody::Peek { rows, .. }) => Ok(rows),
             Ok(other) => bail!(crate::unexpected("fetch result", other)),
             Err(FetchError::NotFound {}) => bail!("no session {session}"),
             Err(e) => bail!("cannot read session {session}: {e:?}"),
         }
+    }
+
+    /// Prints turn `n`, counting from 1, of `agent`'s main conversation:
+    /// its prompt and what followed until the next prompt.
+    fn print_turn(&mut self, agent: &Agent, n: u32, tools: bool, json: bool) -> Result<()> {
+        let session = agent.id();
+        let prompts = match self.chasmd.fetch(FetchReq::SessionPrompts {
+            session,
+            before: TimelinePos(i64::MAX as u64),
+        })? {
+            Ok(FetchBody::SessionPrompts { prompts }) => prompts,
+            Ok(other) => bail!(crate::unexpected("fetch result", other)),
+            Err(FetchError::NotFound {}) => bail!("no session {session}"),
+            Err(e) => bail!("cannot read session {session}: {e:?}"),
+        };
+        let total = prompts.len();
+        let Some(start) = (n as usize).checked_sub(1).and_then(|k| prompts.get(k)) else {
+            bail!("{} has no turn {n}: it has {total}", agent.address);
+        };
+        let end = prompts.get(n as usize).map(|p| p.pos);
+        let rows = self.rows_between(session, start.pos, end)?;
+        if json {
+            println!("{}", digest::turn_json(agent, (n, total), &rows));
+        } else {
+            let now = now_ms();
+            let text = digest::turn_text(&self.agents, agent, (n, total), &rows, tools, now);
+            print!("{text}");
+        }
+        Ok(())
+    }
+
+    /// The session's main-scope rows from `start` up to `end`, or to its
+    /// last if `None`, a page at a time from the end.
+    fn rows_between(
+        &mut self,
+        session: SessionId,
+        start: TimelinePos,
+        end: Option<TimelinePos>,
+    ) -> Result<Vec<TimelineRow>> {
+        /// Rows per fetch: as many as chasmd answers at once.
+        const PAGE: u32 = 2000;
+        let mut pages = Vec::new();
+        let mut before = end;
+        loop {
+            let page = match self.chasmd.fetch(FetchReq::Peek {
+                session,
+                tail: PAGE,
+                preview: false,
+                before,
+            })? {
+                Ok(FetchBody::Peek { rows, .. }) => rows,
+                Ok(other) => bail!(crate::unexpected("fetch result", other)),
+                Err(FetchError::NotFound {}) => bail!("no session {session}"),
+                Err(e) => bail!("cannot read session {session}: {e:?}"),
+            };
+            let Some(first) = page.first().map(|r| r.pos) else {
+                break;
+            };
+            pages.push(page);
+            if first <= start {
+                break;
+            }
+            before = Some(first);
+        }
+        Ok(pages
+            .into_iter()
+            .rev()
+            .flatten()
+            .filter(|r| r.pos >= start)
+            .collect())
     }
 
     /// Sends `action`, failing with its rejection.
@@ -502,6 +576,11 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             heartbeats,
             json,
         } => {
+            if let Some((address, turn)) = chasm_model::split_turn(&agent) {
+                let agent = ctx.resolve(address)?;
+                ctx.print_turn(&agent, turn, tools, json)?;
+                return Ok(ExitCode::SUCCESS);
+            }
             let agent = ctx.resolve(&agent)?;
             let shown = digest::Shown {
                 turns,

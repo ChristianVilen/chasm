@@ -1572,7 +1572,7 @@ impl Actor {
                 (e.facts.display_title()).is_some_and(|t| {
                     chasm_model::session_mentions(&t)
                         .iter()
-                        .any(|(_, m)| *m == id)
+                        .any(|(_, m)| m.session == id)
                 })
             })
             .map(|(other, _)| *other)

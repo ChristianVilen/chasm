@@ -71,6 +71,50 @@ fn new_then_send_wait_prints_the_reply_and_exits_done() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
 
+/// `read <agent>#<n>`, or a prompt's mention `@session:<id>#<n>`, prints
+/// turn n alone, counting from 1; a turn the agent hasn't had fails.
+#[test]
+fn read_with_a_turn_prints_that_turn_alone() {
+    let chasm = Chasm::start("read-turn", 1);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done first"]);
+    for prompt in ["done second", "done third"] {
+        let args = [
+            "agent",
+            "send",
+            "proj",
+            "--wait",
+            "--timeout",
+            "60s",
+            prompt,
+        ];
+        chasm.ok(&args);
+    }
+    let second = chasm.ok(&["agent", "read", "proj#2"]);
+    assert!(second.starts_with("proj: turn 2 of 3, "), "{second}");
+    assert!(second.contains("prompt:\n  done second\n"), "{second}");
+    assert!(second.contains("reply:"), "{second}");
+    assert_eq!(second.matches("prompt:").count(), 1, "{second}");
+    assert!(!second.contains("done third"), "{second}");
+
+    let id = &ids(&chasm)[0];
+    let first = chasm.ok(&["agent", "read", &format!("@session:{id}#1")]);
+    assert!(first.contains("prompt:\n  done first\n"), "{first}");
+    assert_eq!(first.matches("prompt:").count(), 1, "{first}");
+    let json = chasm.ok(&["agent", "read", &format!("{id}#3"), "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["total_turns"], 3);
+    assert_eq!(json["turn"]["n"], 3);
+    assert_eq!(json["turn"]["prompt"]["text"], "done third");
+
+    let out = chasm.run(&["agent", "read", "proj#4"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("proj has no turn 4: it has 3"),
+        "{}",
+        text(&out)
+    );
+}
+
 #[test]
 fn archive_and_undo_by_action_id_survive_a_restart() {
     let chasm = Chasm::start("archive", 0);

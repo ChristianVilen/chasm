@@ -133,11 +133,13 @@ fn sqlite_connections_stay_bounded_as_sessions_grow() {
                     session,
                     tail: 20,
                     preview: false,
+                    before: None,
                 },
                 FetchReq::Peek {
                     session,
                     tail: 5,
                     preview: true,
+                    before: None,
                 },
             ]
         })

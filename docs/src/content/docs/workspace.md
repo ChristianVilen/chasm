@@ -65,6 +65,14 @@ Sorted by activity, dragging worktrees and tabs in the sidebar is off; your manu
 
 The agent receives the project name, branch and absolute path. A detached worktree shows its directory name and sends `null` for the branch. To refer to a conversation instead, use the same shortcut on a session row.
 
+### Linking to a message
+
+Right-click a prompt or a reply in a chat and choose **Copy message link**. Paste the link into another session's composer to refer to that turn of the conversation: the prompt and the reply that followed it. The link reads `@session:<id>#<turn>`, where turns count the session's prompts from 1, a heartbeat's wake included. A link to a reply names the turn of the prompt it answers.
+
+The pasted link shows as a chip with the session's title and the turn number. Hover it to see the start of the turn's prompt. Click it in a sent prompt to open the session scrolled to that turn. The agent reads the turn with `chasm agent read <id>#<turn>`.
+
+Turn numbers follow the conversation the chat shows. Rewinding a session to before a turn renumbers the turns after it, so an older link may then name a different turn.
+
 ### Hiding the sidebar
 
 Hide the sidebar to give its width to your tabs and a browser preview, and show it again, with `toggle-sidebar`: `⌃⌘S` or **View › Toggle Sidebar** on macOS, `Ctrl+Shift+X` on Linux, prefix `⌃S`, the command palette, or the sidebar button at the top left, beside the window controls. While the sidebar is hidden, the tab strip moves to the window's left edge and the button stays at its start to show the sidebar again. Chasm remembers whether the sidebar is hidden across restarts.

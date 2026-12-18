@@ -1048,6 +1048,29 @@ fn a_claude_session_handed_over_to_pi_carries_its_conversation() {
         .map(|(_, text)| text)
         .collect();
     assert_eq!(users, ["The secret word is heron. Run the tests.", typed]);
+    // So a mention's turn counts the prompts it shows, as the chat and
+    // `chasm agent read <id>#<n>` do: the typed prompt is turn 2, though
+    // the agent's own transcript opens with it.
+    let Ok(FetchBody::SessionPrompts { prompts }) = app.fetch(FetchReq::SessionPrompts {
+        session,
+        before: chasm_protocol::TimelinePos(i64::MAX as u64),
+    }) else {
+        panic!("no prompts");
+    };
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1].text, typed);
+    // The rows before a position are those of the turns before it.
+    let Ok(FetchBody::Peek { rows, .. }) = app.fetch(FetchReq::Peek {
+        session,
+        tail: 100,
+        preview: false,
+        before: Some(prompts[1].pos),
+    }) else {
+        panic!("no rows");
+    };
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|r| r.pos < prompts[1].pos), "{rows:?}");
+    assert_eq!(rows[0].pos, prompts[0].pos);
     // Carried once: the next prompt goes without it.
     let carried: i64 = live
         .env

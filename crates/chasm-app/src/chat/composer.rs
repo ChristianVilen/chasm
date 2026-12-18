@@ -515,8 +515,12 @@ impl ChatView {
             return;
         };
         // A mention that is a chip, the caret at its edge, isn't being
-        // completed.
-        let chipped = found.kind == Kind::File && menu.typing != Some(found.range.start);
+        // completed, nor is a whole session mention, which names no file.
+        let text = editor.text();
+        let chipped = found.kind == Kind::File
+            && (menu.typing != Some(found.range.start)
+                || chasm_model::mentioned_session(&text[found.range.start + 1..found.range.end])
+                    .is_some());
         if chipped || menu.dismissed == Some((found.kind, found.range.start)) {
             self.close_menu(cx);
             return;

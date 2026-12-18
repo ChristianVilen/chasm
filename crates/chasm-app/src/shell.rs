@@ -379,6 +379,9 @@ pub struct Shell {
     /// A session's subagent to open once that session's chat is the
     /// selected one; showing anything else drops it.
     pending_subagent: Option<crate::subagents::OpenSubagent>,
+    /// A mentioned session's turn, counting from 1, its chat scrolls to
+    /// once it is the selected one.
+    pending_turn: Option<(SessionId, u32)>,
     /// Forms dismissed before a creation result identifies its session.
     dismissed_worktree_forms: HashMap<ActionId, HashSet<SessionId>>,
     /// A `ForkSession` waiting for its session, to show it, and the chat
@@ -843,6 +846,7 @@ impl Shell {
             worktree_retry: None,
             pending_worktree_forms: HashSet::new(),
             pending_subagent: None,
+            pending_turn: None,
             dismissed_worktree_forms: HashMap::new(),
             forking: None,
             handing_over: None,
@@ -1713,6 +1717,9 @@ impl Shell {
         {
             self.pending_subagent = None;
         }
+        if (self.pending_turn).is_some_and(|(session, _)| selection != Selection::Agent(session)) {
+            self.pending_turn = None;
+        }
         // Another profile's shows once the window shows that profile.
         if self.jump_elsewhere(selection, cx) || self.switch_pending() {
             return;
@@ -2521,6 +2528,31 @@ impl Shell {
         self.show(Selection::Agent(session), cx);
         self.open_pending_subagent(cx);
         cx.notify();
+    }
+
+    /// Shows the session `mention` names, scrolled to the turn it names.
+    fn show_mentioned(&mut self, mention: chasm_model::SessionMention, cx: &mut Context<Self>) {
+        self.pending_turn = mention.turn.map(|turn| (mention.session, turn));
+        self.show(Selection::Agent(mention.session), cx);
+        self.open_pending_turn(cx);
+        cx.notify();
+    }
+
+    fn open_pending_turn(&mut self, cx: &mut Context<Self>) {
+        let Some((session, turn)) = self.pending_turn else {
+            return;
+        };
+        if self.panes_covered() || self.selected() != Some(Selection::Agent(session)) {
+            return;
+        }
+        let Some(chat) = self.selected_chat().cloned() else {
+            return;
+        };
+        if chat.read(cx).session() != session {
+            return;
+        }
+        self.pending_turn = None;
+        chat.update(cx, |chat, cx| chat.go_to_turn(turn, cx));
     }
 
     fn open_pending_subagent(&mut self, cx: &mut Context<Self>) {
@@ -4161,6 +4193,7 @@ impl Shell {
         self.reconcile_panes(window, cx);
         self.open_pending_worktree_form(cx);
         self.open_pending_subagent(cx);
+        self.open_pending_turn(cx);
         self.flush_insert(window, cx);
         self.park_hidden(cx);
         // What shows now is seen, once the overlays and panes settled.
@@ -4287,7 +4320,12 @@ impl Shell {
             )
             .on_action(
                 cx.listener(|this, show: &crate::chat::ShowMentionedSession, _, cx| {
-                    this.show(Selection::Agent(show.0), cx);
+                    this.show_mentioned(show.0, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::chat::MessageLinkCopied, _, cx| {
+                    this.toast("Message link copied", None, cx);
                 }),
             )
             .on_action(

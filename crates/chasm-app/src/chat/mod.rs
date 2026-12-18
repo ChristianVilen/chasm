@@ -44,6 +44,7 @@ mod markdown;
 pub(crate) mod markup;
 mod mcp;
 mod mentions;
+mod message_link;
 mod meta;
 pub mod minimap;
 pub mod model;
@@ -379,6 +380,7 @@ pub struct ChatView {
     shown: Rc<Shown>,
     /// The button and menu that quote the selection into the draft.
     quote: quote::QuoteUi,
+    link_menu: Option<message_link::LinkMenu>,
     /// Where the blank session starts, if not where it is.
     launch: launch::Launch,
     /// The goal sent from the draft and its text, until chasmd answers.
@@ -395,6 +397,7 @@ pub use file_links::{EditFile, OpenFile, ViewFile};
 pub(crate) use file_links::{open_externally, opens_externally};
 pub use file_mention::{MentionMenu, OpenMentioned};
 pub use launch::{WorktreeChosen, WorktreeStarted};
+pub use message_link::MessageLinkCopied;
 pub use session_mention::ShowMentionedSession;
 pub use side_chat::SideChatRequested;
 pub use subagent_pane::PaneWidth;
@@ -602,6 +605,15 @@ impl ChatView {
             cx.notify();
         })
         .detach();
+        // The start of a mentioned turn's prompt came, for its tooltip.
+        let excerpts = session_mention::Excerpts::global(cx);
+        cx.observe(&excerpts, |this, _, cx| {
+            if (this.editor.read(cx).text()).contains(mentions::SESSION_PREFIX) {
+                this.paint_mentions(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         // Marked seen when the window becomes active, or shows, again.
         cx.observe_window_activation(window, |this, window, cx| this.window_changed(window, cx))
             .detach();
@@ -781,6 +793,7 @@ impl ChatView {
             reveal_well: Rc::default(),
             shown: Rc::default(),
             quote: quote::QuoteUi::default(),
+            link_menu: None,
             launch: launch::Launch::default(),
             goal_sent: None,
         };
@@ -1736,6 +1749,7 @@ impl ChatView {
         self.minimap.set_prompts(prompts);
         self.refresh_rewind(cx);
         self.resume_jump(window, cx);
+        self.resume_turn(cx);
         self.refresh_find(cx);
         // A first match in a new page or live edit can open a run
         // during render. Its calls need another projection to appear.
@@ -2231,6 +2245,7 @@ impl Render for ChatView {
                 self.list.clone(),
                 cx.processor(|this, ix: usize, window, cx| {
                     let row = this.render_row(ix, window, cx);
+                    let row = this.linkable_row(ix, row, cx);
                     let row = this.rewinding_row(ix, row);
                     this.noting_shown(ix, row)
                 }),
@@ -2255,6 +2270,7 @@ impl Render for ChatView {
             .bg(fade_background);
         let (quote_canvas, quote_button) = self.render_quote(cx);
         let quote_menu = self.render_quote_menu(cx);
+        let link_menu = self.render_link_menu(cx);
         let opacity = self.opacity(cx);
         // A session that never ran says where it runs instead.
         let body = match self.blank_caption(cx) {
@@ -2288,6 +2304,7 @@ impl Render for ChatView {
                 .children(self.new_pill(cx))
                 .children(quote_button)
                 .children(quote_menu)
+                .children(link_menu)
                 // The rewind dock's timeline stands for it meanwhile.
                 .children(
                     (!self.rewinding())
@@ -6251,6 +6268,23 @@ pub(crate) mod tests {
             shown[0].icon.as_deref(),
             Some(crate::icons::Icon::Warn.path())
         );
+    }
+
+    #[gpui::test]
+    fn a_pasted_message_link_is_a_chip_and_opens_no_file_menu(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        let other = crate::sidebar::model::tests::id(9);
+        let link = chasm_model::SessionMention::turn(other, 2).to_string();
+        chat.update_in(cx, |chat, window, cx| {
+            chat.editor
+                .update(cx, |e, cx| e.paste_text(&link, window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&chat, cx), link);
+        assert!(!chat.read_with(cx, |chat, _| chat.completing.showing()));
+        let shown = editor_chips(&chat, cx);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].range, 0..link.len());
     }
 
     #[gpui::test]

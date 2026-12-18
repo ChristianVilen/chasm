@@ -15,6 +15,7 @@ pub fn run(paths: &ChannelPaths, session: &str) -> Result<bool> {
         session,
         tail: 0,
         preview: true,
+        before: None,
     };
     match Chasmd::connect(paths)?.fetch(what)? {
         Ok(FetchBody::Peek {

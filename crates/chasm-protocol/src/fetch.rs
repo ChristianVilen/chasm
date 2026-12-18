@@ -54,13 +54,16 @@ pub enum FetchReq {
         offset: u64,
         max: u32,
     },
-    /// The last `tail` main-scope rows of a session, and with `preview` a
-    /// [`PeekPreview`] of it. A preview needs no rows: send `tail: 0`.
+    /// The last `tail` main-scope rows of a session, those before
+    /// `before` if given, and with `preview` a [`PeekPreview`] of it. A
+    /// preview needs no rows: send `tail: 0`.
     Peek {
         session: SessionId,
         tail: u32,
         #[serde(default, skip_serializing_if = "is_false")]
         preview: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<TimelinePos>,
     },
     /// The main-scope prompts of `session` before `before`, oldest first:
     /// those on pages a subscription hasn't loaded, for its chat's list of

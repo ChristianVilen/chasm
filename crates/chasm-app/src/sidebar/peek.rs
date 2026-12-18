@@ -281,6 +281,7 @@ impl HoverPeek {
             session,
             tail: 0,
             preview: true,
+            before: None,
         };
         let req = (self.fetch)(what, cx);
         self.dwell.sent(generation, req);
