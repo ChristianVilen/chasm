@@ -143,7 +143,7 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     runJavaScriptAlertPanelWithMessage:(NSString *)message
                       initiatedByFrame:(WKFrameInfo *)frame
                      completionHandler:(void (^)(void))done {
-    uint32_t id = [self wait:^(NSString *text, NSArray<NSURL *> *urls) {
+    uint32_t id = [self wait:^(__unused NSString *text, __unused NSArray<NSURL *> *urls) {
       done();
     }];
     self.ask(id, 0, message.UTF8String ?: "", "");
@@ -153,7 +153,7 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     runJavaScriptConfirmPanelWithMessage:(NSString *)message
                         initiatedByFrame:(WKFrameInfo *)frame
                        completionHandler:(void (^)(BOOL))done {
-    uint32_t id = [self wait:^(NSString *text, NSArray<NSURL *> *urls) {
+    uint32_t id = [self wait:^(NSString *text, __unused NSArray<NSURL *> *urls) {
       done(text != nil);
     }];
     self.ask(id, 1, message.UTF8String ?: "", "");
@@ -164,7 +164,7 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
                               defaultText:(NSString *)initial
                          initiatedByFrame:(WKFrameInfo *)frame
                         completionHandler:(void (^)(NSString *))done {
-    uint32_t id = [self wait:^(NSString *text, NSArray<NSURL *> *urls) {
+    uint32_t id = [self wait:^(NSString *text, __unused NSArray<NSURL *> *urls) {
       done(text);
     }];
     self.ask(id, 2, message.UTF8String ?: "", initial.UTF8String ?: "");
@@ -174,7 +174,7 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
               initiatedByFrame:(WKFrameInfo *)frame
              completionHandler:(void (^)(NSArray<NSURL *> *))done {
-    uint32_t id = [self wait:^(NSString *text, NSArray<NSURL *> *urls) {
+    uint32_t id = [self wait:^(__unused NSString *text, NSArray<NSURL *> *urls) {
       done(urls.count ? urls : nil);
     }];
     self.pick(id, parameters.allowsMultipleSelection, parameters.allowsDirectories);
