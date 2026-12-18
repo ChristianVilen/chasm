@@ -2,6 +2,68 @@
 
 ## Unreleased
 
+- New: Link to a specific prompt or reply from another chat with Copy message link. Click the link to jump to that turn, or let an agent read it.
+- New: Copy a session link from the sidebar, a tab, History or the command palette and paste it into another chat.
+- New: Rename projects in the sidebar without changing their folders, worktree paths or URLs. Clear the name to restore the folder name. ([#3](https://github.com/raine/chasm/issues/3))
+- New: Search sessions by their generated or custom titles. Matching names and prompts rank above incidental matches in replies.
+- New: Shift-click or Option-click (Alt-click on Linux) to select several sidebar sessions and archive, snooze or mark them read together. A project’s menu can archive all its finished sessions.
+- New: Drag tabs to reorder them and middle-click to close them.
+- New: Preview all 21 built-in themes live in the theme picker, or cycle through them with the next-theme and previous-theme commands.
+- New: Choose the animation and color of working indicators in Settings → Appearance, with live previews.
+- New: Pick attachments with the composer’s paperclip button or Attach files… in the command palette.
+- New: Preview images, videos and pasted text as tiles in the composer.
+- New: Retry a failed turn with Try again, including its attachments. Recognized provider errors show a short explanation with the full message available to copy.
+- New: Click a diff line in chat to open the file at that line in Changes, or ⌘-click (Ctrl-click on Linux) to open it in your editor.
+- New: Copy a blockquote from a reply as Markdown without the quote markers.
+- New: Use `/pr` or Create pull request… in the worktree menu to have an agent prepare a GitHub pull request and ask for confirmation before pushing.
+- New: Rebase, merge or change a worktree’s base from its sidebar menu.
+- New: Open a session in a split, fork it, hand it over or stop its turn from the sidebar.
+- New: Run `chasm open [PATH]` to start Chasm if needed and open a folder as a project. Omitting the path opens the current folder.
+- New: Navigate back and forward in the browser pane. Links that open new windows load local pages in the pane and external pages in your system browser.
+- New: The browser pane shows JavaScript dialogs and opens the system file chooser for file inputs.
+- New: Reload, focus the address bar and close the browser pane with keyboard shortcuts. Bind `toggle-browser` to show or hide it.
+- New: Right-click a terminal to copy, paste, select all, clear, find, split or close. Clear requires a terminal started after the update.
+- New: On Linux, selecting text copies it to the primary selection. Middle-click or Shift+Insert pastes it in terminals and text fields. ([#2](https://github.com/raine/chasm/issues/2))
+- New: Move deleted History transcripts to the desktop Trash on Linux.
+- New: Turn notification banners on or off in Settings → Notifications and see when the system has blocked them.
+- New: Open logs, crash reports and the data folder or copy support information from the command palette and the macOS Help menu.
+- New: The macOS menu bar lists common commands and their shortcuts under File, Edit, View, Session, Window and Help.
+- New: Undo an archive, snooze or removal of browser notes with ⌘Z (Ctrl+Z on Linux) outside a text field while the Undo toast is visible.
+- Changed: Workers asked by another agent to merge now remove their worktree by default unless told to keep it. User-requested merges still keep it by default.
+- UX: Chasm remembers the window’s size, position and display across restarts and updates. Wayland restores size and maximized state.
+- UX: Closing the last window on macOS keeps Chasm running for notifications, sounds and the Dock badge. Click the Dock icon to reopen it.
+- UX: Linux window buttons follow the desktop’s configured layout where Chasm draws its own title bar.
+- UX: Notification banners disappear once you’ve seen the agent or shell they refer to.
+- UX: Page Up and Page Down scroll the chat from the composer, or page through an open completion menu.
+- UX: ⌘Y opens History on macOS.
+- UX: Sending a prompt to a snoozed session wakes it. The sidebar highlights the snoozed session you’re viewing even when the group is collapsed.
+- UX: Tables in replies give more room to long cells, can expand to the pane’s width and switch to cards in narrow panes.
+- UX: Agents are prompted to explain the context in chat before asking a short question.
+- UX: Worker merge reports tell the parent agent what landed and who merged it.
+- UX: Context menus show icons for common actions, and agents have a distinct robot icon.
+- UX: Copying pasted text or a diff in chat shows confirmation.
+- Perf: Lower GPU use while agents work, especially with subagents running in an open chat.
+- Perf: Faster searches and smoother whole-file viewing in Changes.
+- Fix: Linux agents, terminals, popups, scripts and hooks inherit the desktop session and display environment, so graphical tools and clipboard commands work. ([#1](https://github.com/raine/chasm/issues/1))
+- Fix: Worktree removal stops when it would lose a nested Git repository or local submodule commits that a snapshot can’t preserve.
+- Fix: A failed worktree cleanup no longer prevents moving a project.
+- Fix: A slow checkpoint at the start of a turn no longer leaves Git processes running past its deadline.
+- Fix: `chasm worktree merge` can proceed while an agent in the target checkout waits for a question or approval.
+- Fix: Workers retain their merge report across failed merge attempts, and reports wait for worktree removal to finish.
+- Fix: Parent agents stop receiving requests for questions you’ve taken over answering in a worker’s chat.
+- Fix: Rewind to a prompt sent during a running turn. Chasm restores the preceding turn boundary and carries the conversation up to that prompt into the next turn.
+- Fix: History keeps your scroll position when indexing refreshes the list.
+- Fix: Launching Chasm again brings the running app forward, even when two launches happen in quick succession.
+- Fix: Automatic update checks recover after a system clock change.
+- Fix: Antigravity quota checks no longer start MCP servers every minute, which could keep the display awake.
+- Fix: New Antigravity chats list commands and skills before the first turn, and subagents show their progress ticks.
+- Fix: MCP sign-in links open in the default browser on Linux.
+- Fix: X11 panels and window switchers show Chasm’s app icon.
+- Fix: Browser dialogs handled during agent commands are reported to you and the agent. Pages opened by an agent no longer launch the system browser.
+- Fix: Multiline shell commands stay on one line in status labels, process lists and the subagent dock.
+- Fix: Inline images in replies no longer leave large gaps, and images too large to preview fall back to links.
+- Fix: Tables render line breaks and long inline code correctly.
+
 ## v0.1.3 (2026-12-18)
 
 - New: Give each worktree’s dev servers a readable URL such as `http://login.lumen.localhost:23456`. Open or copy it from the sidebar, or search by hostname in the command palette.
