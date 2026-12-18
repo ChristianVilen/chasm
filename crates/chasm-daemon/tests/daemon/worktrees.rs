@@ -2994,8 +2994,8 @@ fn a_worktree_merges_into_its_base_and_stays() {
 }
 
 /// A worktree's base is set to another local branch, which rebase then
-/// targets; a branch that doesn't exist and the branch itself are refused
-/// and leave the base as it was.
+/// targets; a branch that doesn't exist, a revision that isn't a branch's
+/// name and the branch itself are refused and leave the base as it was.
 #[test]
 fn a_worktree_s_base_changes_to_another_branch() {
     let fx = Fixture::new(30_000);
@@ -3012,7 +3012,7 @@ fn a_worktree_s_base_changes_to_another_branch() {
         other => panic!("base not set: {other:?}"),
     }
     assert_eq!(git(&fx.root, &key), "develop");
-    for refused in ["nowhere", "topic"] {
+    for refused in ["nowhere", "develop~0", "develop@{0}", "topic", "topic~0"] {
         match app.act(set(refused)) {
             ActResult::Rejected {
                 reason: Rejection::WorktreeFailed(_),

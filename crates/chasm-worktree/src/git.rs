@@ -314,7 +314,8 @@ pub fn local_branches(tools: &Tools, dir: &Path) -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
-/// Whether local branch `branch` exists.
+/// Whether local branch `branch` exists: a branch of exactly that name,
+/// not any revision `refs/heads/{branch}` resolves to, such as `main~1`.
 pub fn branch_exists(tools: &Tools, dir: &Path, branch: &str) -> Result<bool, Error> {
     branch_exists_by(tools, dir, branch, None)
 }
@@ -329,7 +330,7 @@ pub(crate) fn branch_exists_by(
         tools,
         dir,
         [
-            "rev-parse",
+            "show-ref",
             "--verify",
             "--quiet",
             &format!("refs/heads/{branch}"),
