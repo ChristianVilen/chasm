@@ -2112,7 +2112,7 @@ pub fn process_tip(
 /// whatever chasmd sent, so a status line that names it stays one line
 /// tall.
 pub(crate) fn background(row: &AgentRow) -> Option<String> {
-    (row.background.as_ref()).map(|cmd| cmd.split_whitespace().collect::<Vec<_>>().join(" "))
+    (row.background.as_deref()).map(chasm_model::one_line)
 }
 
 /// What keeps an idle agent's process up, as a clause: its subagents at

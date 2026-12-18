@@ -46,7 +46,7 @@ pub(super) fn row_title(agent: &Subagent) -> Option<String> {
 }
 
 /// What `agent` is doing this second, as words and, where it waits on a
-/// command, that command's first line: "Waiting for you to allow",
+/// command, that command on one line ([`chasm_model::command_line`]): "Waiting for you to allow",
 /// `cargo test`. `asks` is the open request attributed to it.
 pub(super) fn doing(agent: &Subagent, asks: Option<&OpenRequest>) -> (String, Option<String>) {
     match agent.phase {
@@ -55,8 +55,9 @@ pub(super) fn doing(agent: &Subagent, asks: Option<&OpenRequest>) -> (String, Op
             let command = asks.and_then(|open| match &open.req {
                 Request::Approval { tool, input, .. } => Some(
                     (input.get("command").and_then(|c| c.as_str()))
-                        .and_then(|c| c.lines().find(|l| !l.trim().is_empty()))
-                        .map_or_else(|| tool.clone(), |l| l.trim().to_owned()),
+                        .map(chasm_model::command_line)
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or_else(|| tool.clone()),
                 ),
                 _ => None,
             });
@@ -278,6 +279,8 @@ impl ChatView {
             .items_center()
             .gap(style::space::S8)
             .h(style::height::H30)
+            // Nothing in a row paints over its neighbours.
+            .overflow_hidden()
             .pl(style::space::S12)
             .pr(style::space::S10)
             .border_t_1()
@@ -308,8 +311,7 @@ impl ChatView {
                     })
                     .min_w(style::r(72.))
                     .max_w(gpui::relative(1. / 3.))
-                    .overflow_hidden()
-                    .text_ellipsis()
+                    .truncate()
                     .text_color(style::text())
                     .child(SharedString::from(title))
             }))
@@ -353,19 +355,12 @@ impl ChatView {
                     .overflow_hidden()
                     .ty(style::ty::CAPTION)
                     .text_color(if waits { style::wait() } else { style::muted() })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(SharedString::from(words)),
-                    )
+                    .child(div().min_w_0().truncate().child(SharedString::from(words)))
                     .children(command.map(|c| {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
+                            .truncate()
                             .ty(style::ty::CAPTION.mono())
                             .text_color(style::soft())
                             .child(SharedString::from(c))
@@ -557,6 +552,23 @@ mod tests {
         let starting = one(State::Starting);
         let agents = crate::subagents::subagents(Some(&starting.live), &starting.rows);
         assert_eq!(doing(&agents[0], None), ("Starting up".into(), None));
+    }
+
+    #[test]
+    fn a_multi_line_command_or_title_shows_on_one_line() {
+        let mut scene = one(State::NeedsApproval);
+        let heredoc = "cd /tmp/aud && python3 -I - <<'E'\nimport json,re\nE";
+        let Request::Approval { input, .. } = &mut scene.live.open_requests[0].req else {
+            unreachable!()
+        };
+        *input = serde_json::json!({ "command": heredoc });
+        scene.live.tasks[0].description = "Audit the\nlogs".into();
+        let agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
+        assert_eq!(
+            doing(&agents[0], scene.live.open_requests.first()).1,
+            Some("cd /tmp/aud && python3 -I - <<'E' …".into())
+        );
+        assert_eq!(row_title(&agents[0]).as_deref(), Some("Audit the logs"));
     }
 
     #[test]

@@ -34,7 +34,7 @@ impl SubagentSummary {
     pub fn of(task: &TaskState, live: &LiveState) -> Self {
         Self {
             task: task.id.clone(),
-            title: task.description.clone(),
+            title: chasm_model::one_line(&task.description),
             model: task.model.clone(),
             needs_approval: live.subagent_waits(&task.id),
             started_ms: task.started_ms,

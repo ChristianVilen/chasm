@@ -331,10 +331,9 @@ impl Subagent {
         ]
         .into_iter()
         .flatten()
-        .map(str::trim)
+        .map(chasm_model::one_line)
         .find(|t| !t.is_empty())
-        .unwrap_or_default()
-        .to_owned();
+        .unwrap_or_default();
         // A resolved model wins wherever it is told; a requested one only
         // fills a model nobody has named.
         fn named(m: Option<&str>) -> Option<&str> {

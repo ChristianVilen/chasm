@@ -727,10 +727,13 @@ impl TaskProgress {
         *self == Self::default()
     }
 
-    /// Takes what `newer` tells, its activity cut to
-    /// [`TASK_ACTIVITY_MAX`]; what it leaves out stays.
+    /// Takes what `newer` tells, its activity on one line as
+    /// [`command_line`] shows it, as an activity may name a command of
+    /// several lines, and cut to [`TASK_ACTIVITY_MAX`]; what it leaves
+    /// out stays.
     pub fn merge(&mut self, newer: Self) {
-        if let Some(mut activity) = newer.activity {
+        if let Some(activity) = newer.activity {
+            let mut activity = command_line(&activity);
             activity.truncate(activity.floor_char_boundary(TASK_ACTIVITY_MAX));
             self.activity = Some(activity);
         }
@@ -993,6 +996,12 @@ pub fn command_line(text: &str) -> String {
         1 => line.to_string(),
         _ => format!("{line} …"),
     }
+}
+
+/// `text` on one line: its runs of whitespace, line breaks among them,
+/// folded into single spaces, and trimmed.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl TaskState {
@@ -1323,6 +1332,30 @@ mod task_label_tests {
         );
         assert_eq!(label("# only a comment"), "# only a comment");
         assert_eq!(label("# a comment\n# another"), "# a comment …");
+    }
+
+    #[test]
+    fn one_line_folds_line_breaks_into_spaces() {
+        assert_eq!(one_line("  Review the\n  lexer\r\n"), "Review the lexer");
+        assert_eq!(one_line(""), "");
+    }
+
+    #[test]
+    fn a_progress_activity_naming_a_multi_line_command_is_kept_on_one_line() {
+        let mut progress = TaskProgress::default();
+        progress.merge(TaskProgress {
+            activity: Some("Running cd /tmp/aud && python3 -I - <<'E'\nimport json\nE".into()),
+            ..TaskProgress::default()
+        });
+        assert_eq!(
+            progress.activity.as_deref(),
+            Some("Running cd /tmp/aud && python3 -I - <<'E' …")
+        );
+        progress.merge(TaskProgress {
+            activity: Some("Reading dock.rs".into()),
+            ..TaskProgress::default()
+        });
+        assert_eq!(progress.activity.as_deref(), Some("Reading dock.rs"));
     }
 }
 
