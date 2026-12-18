@@ -78,6 +78,9 @@ impl Channel {
         // Capture the path even for chasmd, which inherits CHASM_CHANNEL.
         let exe = crate::executable().ok();
         let env = std::env::var_os(CHANNEL_ENV);
+        let invoked = cfg!(debug_assertions)
+            .then(|| exe.as_deref().map(invoked_path))
+            .flatten();
         #[cfg(target_os = "linux")]
         if let Some(exe) = &exe {
             // The exchange can win even before main. Never use a displaced
@@ -94,7 +97,7 @@ impl Channel {
                 ));
             }
             if env.is_some() {
-                return resolve(env, None, build_default(Some(exe)));
+                return resolve(env, None, build_default(invoked.as_deref()));
             }
             let path = exe.with_file_name(".chasm-channel");
             match fs::read_to_string(&path) {
@@ -107,7 +110,7 @@ impl Channel {
             }
         }
         let plist = exe.as_deref().and_then(bundle_info_plist);
-        resolve(env, plist.as_deref(), build_default(exe.as_deref()))
+        resolve(env, plist.as_deref(), build_default(invoked.as_deref()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -136,6 +139,49 @@ fn build_default(exe: Option<&Path>) -> BuildDefault<'_> {
     }
 }
 
+/// The path this process's executable was started by, unresolved, when
+/// it still names `exe` and lies under a `target` directory; otherwise
+/// `exe`. Linux's `current_exe` resolves symlinks, which would hide the
+/// checkout when a build cache links the `target` directory into it, so
+/// this takes the path given to `execve` (`AT_EXECFN`). It is checked
+/// against `exe` so a replaced file or a changed working directory cannot
+/// misname the checkout, and a link to the binary itself from outside any
+/// `target` directory still resolves to where the binary was built. Other
+/// systems' `current_exe` already keeps the invoked path.
+fn invoked_path(exe: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = exec_fn() {
+        return same_file_or(&path, exe);
+    }
+    exe.to_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn exec_fn() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: getauxval only reads the process's auxiliary vector.
+    let ptr = unsafe { libc::getauxval(libc::AT_EXECFN) } as *const libc::c_char;
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: AT_EXECFN points at the NUL-terminated path the kernel copied
+    // onto the initial stack, which lives as long as the process.
+    let bytes = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes();
+    std::path::absolute(std::ffi::OsStr::from_bytes(bytes)).ok()
+}
+
+/// `candidate` if it lies under a `target` directory and names the same
+/// file as `exe`, else `exe`.
+#[cfg(unix)]
+fn same_file_or(candidate: &Path, exe: &Path) -> PathBuf {
+    let id = |path: &Path| fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+    if checkout_above(candidate).is_some() && id(candidate).is_some_and(|a| id(exe) == Some(a)) {
+        candidate.to_owned()
+    } else {
+        exe.to_owned()
+    }
+}
+
 /// The checkout a debug executable belongs to: the basename of the parent
 /// of the nearest `target` directory above it. Cargo builds into
 /// `<checkout>/target` and the scripts that copy debug binaries keep them
@@ -144,21 +190,28 @@ fn build_default(exe: Option<&Path>) -> BuildDefault<'_> {
 /// directory, the executable's directory is named and hashed, so binaries in
 /// other directories never share a channel.
 fn checkout_of(exe: &Path) -> String {
+    if let Some(checkout) = checkout_above(exe) {
+        return checkout;
+    }
     let exe = logical_absolute(exe);
     let Some(dir) = exe.parent() else {
         return String::new();
     };
-    if let Some(checkout) = dir
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let hash = fnv1a32(dir.as_os_str().as_encoded_bytes());
+    format!("{name}-{hash:08x}")
+}
+
+/// The basename of the parent of the nearest `target` directory above
+/// `exe`, from the path alone.
+fn checkout_above(exe: &Path) -> Option<String> {
+    let exe = logical_absolute(exe);
+    exe.parent()?
         .ancestors()
         .find(|dir| dir.file_name().is_some_and(|name| name == "target"))
         .and_then(Path::parent)
         .and_then(Path::file_name)
-    {
-        return checkout.to_string_lossy().into_owned();
-    }
-    let name = dir.file_name().unwrap_or_default().to_string_lossy();
-    let hash = fnv1a32(dir.as_os_str().as_encoded_bytes());
-    format!("{name}-{hash:08x}")
+        .map(|checkout| checkout.to_string_lossy().into_owned())
 }
 
 fn resolve(
@@ -654,6 +707,74 @@ mod tests {
             .to_str()
             .unwrap();
         assert_eq!(Channel::current(), Ok(dev_channel(checkout)));
+    }
+
+    /// A build cache may keep the target directory elsewhere and link it
+    /// into the checkout; the linked path still names the checkout.
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_target_dir_still_names_the_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("store");
+        fs::create_dir_all(store.join("debug")).unwrap();
+        let checkout = tmp.path().join("scaffold");
+        fs::create_dir(&checkout).unwrap();
+        std::os::unix::fs::symlink(&store, checkout.join("target")).unwrap();
+        fs::write(store.join("debug/chasm"), "").unwrap();
+        fs::write(store.join("debug/other"), "").unwrap();
+        let resolved = fs::canonicalize(store.join("debug/chasm")).unwrap();
+        let linked = checkout.join("target/debug/chasm");
+
+        let picked = same_file_or(&linked, &resolved);
+        assert_eq!(picked, linked);
+        assert_eq!(checkout_of(&picked), "scaffold");
+        // A path naming another file, or none, is not trusted.
+        for other in ["target/debug/other", "target/debug/missing"] {
+            assert_eq!(same_file_or(&checkout.join(other), &resolved), resolved);
+        }
+        // Nor is a link to the binary from outside any `target` directory.
+        let bin = tmp.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink(&linked, bin.join("chasm")).unwrap();
+        assert_eq!(same_file_or(&bin.join("chasm"), &resolved), resolved);
+    }
+
+    /// End to end: run this test binary through a symlinked target
+    /// directory and check the channel it resolves.
+    #[cfg(unix)]
+    #[test]
+    fn current_names_the_checkout_through_a_symlinked_target_dir() {
+        const PROBE: &str = "CHASM_TEST_PRINT_CHANNEL";
+        if std::env::var_os(PROBE).is_some() {
+            println!("channel={}", Channel::current().unwrap());
+            return;
+        }
+        if !cfg!(debug_assertions) || std::env::var_os(CHANNEL_ENV).is_some() {
+            return;
+        }
+        let exe = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("store");
+        fs::create_dir_all(store.join("debug")).unwrap();
+        let checkout = tmp.path().join("scaffold");
+        fs::create_dir(&checkout).unwrap();
+        std::os::unix::fs::symlink(&store, checkout.join("target")).unwrap();
+        // A link to the binary keeps the store on the resolved path.
+        std::os::unix::fs::symlink(&exe, store.join("debug/probe")).unwrap();
+        let output = std::process::Command::new(checkout.join("target/debug/probe"))
+            .args([
+                "--exact",
+                "channel::tests::current_names_the_checkout_through_a_symlinked_target_dir",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PROBE, "1")
+            .env_remove(CHANNEL_ENV)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("channel=dev-scaffold\n"), "{stdout}");
     }
 
     #[test]
