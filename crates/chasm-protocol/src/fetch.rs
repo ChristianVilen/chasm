@@ -493,6 +493,11 @@ pub struct RewindPreview {
     /// conversation kept: its next prompt carries that, as context.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub context: bool,
+    /// The prompt joined a turn already running: the agent goes back to
+    /// before that turn, and its next prompt carries the turn up to the
+    /// prompt, as context.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined_turn: bool,
 }
 
 /// Whether a rewind can restore the files, and what it would change.

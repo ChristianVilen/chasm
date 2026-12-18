@@ -1613,7 +1613,7 @@ fn a_steer_joins_the_turn_codex_runs() {
         session,
         mode: chasm_model::ApprovalMode::Ask,
     }));
-    let steer_action = send_as(&mut app, session, "Make it teal.", SendMode::Steer);
+    send_as(&mut app, session, "Make it teal.", SendMode::Steer);
     wait_turn(&live, &session_id, RunSeq(1), 2);
     let writes = written(&live, &session_id, "1");
     let steer = writes
@@ -1660,18 +1660,90 @@ fn a_steer_joins_the_turn_codex_runs() {
     assert!(instructions.starts_with(&format!("Be brief.\n\n{}\n", chasm_daemon::skill::HINT)));
     assert!(instructions.contains("request_user_input_async"));
     assert!(instructions.contains("end your turn"));
+}
 
-    // Nor can a rewind go back into Codex's turn, to before the steer.
-    let refused = app.act(Action::Rewind {
+/// A prompt steered into a running Codex turn can be rewound to: Codex
+/// can only go back to where a turn starts, so the new run forks the thread
+/// before the turn the steer joined, and the next prompt carries that turn
+/// up to the steer.
+#[test]
+fn a_rewind_to_a_steer_forks_codex_before_its_turn_and_carries_the_turn() {
+    use chasm_protocol::{FetchBody, FetchReq};
+    const STEER_THREAD: &str = "01a24def-bd19-7ba1-b239-cfdfe316bbf7";
+    const STEER_TURN: &str = "01a24e00-0000-7000-8000-000000000001";
+    let live = Live::codex(&[scripts("steer").remove(0), forked_run()]);
+    let file = live
+        .codex_home()
+        .join("sessions/2026/12/07")
+        .join(format!("rollout-2026-12-07T02-40-00-{STEER_THREAD}.jsonl"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{}\n").unwrap();
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Pick a colour.");
+    wait_until("Codex to name its turn", || {
+        live.live_state(&id).native_turn.is_some()
+    });
+    let steer = send_as(&mut app, session, "Make it teal.", SendMode::Steer);
+    wait_turn(&live, &id, RunSeq(1), 2);
+    let to = chasm_model::ItemId::for_action(steer);
+    let Ok(FetchBody::RewindPreview { preview }) = app.fetch(FetchReq::RewindPreview {
         session,
-        to: chasm_model::ItemId::for_action(steer_action),
+        to: to.clone(),
+    }) else {
+        panic!("no preview");
+    };
+    assert_eq!(preview.refused, None, "{preview:?}");
+    assert!(preview.joined_turn && !preview.context, "{preview:?}");
+    let rewind = app.act(Action::Rewind {
+        session,
+        to,
         files: false,
     });
     assert!(
-        matches!(&refused, ActResult::Rejected { reason: Rejection::CannotRewind { reason } }
-            if reason.contains("joined it")),
-        "{refused:?}"
+        matches!(rewind, ActResult::Done { .. }),
+        "{rewind:?}\n{}",
+        live.log()
     );
+    wait_until("the rewound run to end", || {
+        matches!(live.live_state(&id).run, RunState::Ended { .. })
+    });
+    let typed = "Which colour?";
+    let action = || Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: typed.into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    };
+    let mut sent = app.act(action());
+    while sent
+        == (ActResult::Rejected {
+            reason: Rejection::StopPending {},
+        })
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        sent = app.act(action());
+    }
+    assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+    wait_turn(&live, &id, RunSeq(2), 1);
+    let writes = written(&live, &id, "2");
+    let fork = writes
+        .iter()
+        .find(|w| w["method"] == "thread/fork")
+        .expect("a fork");
+    assert_eq!(fork["params"]["threadId"], STEER_THREAD);
+    assert_eq!(fork["params"]["beforeTurnId"], STEER_TURN);
+    let start = writes.iter().find(|w| w["method"] == "turn/start").unwrap();
+    let input = start["params"]["input"].to_string();
+    assert!(input.contains("<earlier-conversation>"), "{input}");
+    assert!(input.contains("partway through a turn"), "{input}");
+    assert!(input.contains("User: Pick a colour."), "{input}");
+    assert!(!input.contains("Make it teal."), "{input}");
+    assert!(input.contains(typed), "{input}");
 }
 
 /// An agent prompted by another reports to it when its turn ends: the

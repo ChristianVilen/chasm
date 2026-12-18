@@ -821,7 +821,7 @@ impl Rewind {
         col.child(
             consequence(
                 "Agent",
-                note(&agent_line(self.agent, preview.context), style::muted()).truncate(),
+                note(&agent_line(self.agent, preview), style::muted()).truncate(),
             )
             .debug_selector(|| "rewind-agent".into()),
         )
@@ -940,8 +940,14 @@ fn removed_line(after: usize) -> String {
 /// How `agent` goes on from before the prompt: in its own session as it
 /// was then, or, where it can't go back into one, in a new session that
 /// gets the conversation kept as `context`.
-fn agent_line(agent: &str, context: bool) -> String {
-    match context {
+fn agent_line(agent: &str, preview: &RewindPreview) -> String {
+    if preview.joined_turn {
+        return format!(
+            "{agent} goes back to before the turn this prompt joined; your next prompt \
+             carries that turn up to here."
+        );
+    }
+    match preview.context {
         true => {
             format!("{agent} starts a new session; your next prompt carries the conversation kept.")
         }
@@ -1185,6 +1191,7 @@ mod tests {
             },
             tasks: Vec::new(),
             context: false,
+            joined_turn: false,
         }
     }
 
@@ -1712,12 +1719,25 @@ mod tests {
     #[test]
     fn the_agent_line_says_how_it_goes_on() {
         assert_eq!(
-            agent_line("Claude Code", false),
+            agent_line("Claude Code", &preview(None)),
             "Claude Code continues from before this prompt, with no memory of what goes."
         );
+        let afresh = RewindPreview {
+            context: true,
+            ..preview(None)
+        };
         assert_eq!(
-            agent_line("Pi", true),
+            agent_line("Pi", &afresh),
             "Pi starts a new session; your next prompt carries the conversation kept."
+        );
+        let joined = RewindPreview {
+            joined_turn: true,
+            ..preview(None)
+        };
+        assert_eq!(
+            agent_line("Codex", &joined),
+            "Codex goes back to before the turn this prompt joined; your next prompt \
+             carries that turn up to here."
         );
     }
 

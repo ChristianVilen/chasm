@@ -893,26 +893,6 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
         user_texts(&live.timeline(&session_id)),
         ["first", "steer", "queued one", "queued two"]
     );
-    // The steer landed in a running turn: there is nothing before it to
-    // go back to.
-    let steer = live
-        .timeline(&session_id)
-        .into_iter()
-        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "steer"))
-        .map(|(_, i)| i.id)
-        .unwrap();
-    let Ok(FetchBody::RewindPreview { preview }) =
-        app.fetch(FetchReq::RewindPreview { session, to: steer })
-    else {
-        panic!("no preview");
-    };
-    assert_eq!(
-        preview.refused.as_deref(),
-        Some(
-            "that prompt was sent while a turn was running, and joined it; \
-             rewind to the prompt that started that turn instead"
-        )
-    );
     // Written prompts leave Live: the transcript has them.
     app.wait("the queue and outbox to empty", |app| {
         app.live(handle)
@@ -1787,6 +1767,155 @@ fn a_fork_continues_from_a_reply_and_leaves_the_source() {
         ),
         "{refused:?}"
     );
+}
+
+/// A prompt steered into a running turn can be rewound to: Claude goes
+/// back to before the turn it joined, and the next prompt carries that turn
+/// up to the steer, and nothing before it. Undone, the steer is back.
+#[test]
+fn a_rewind_to_a_steer_forks_claude_before_its_turn_and_carries_the_turn() {
+    const FORKED: &str = "9b1e7c2d-0a4f-4c3e-8e21-5d7a3f6b0c18";
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let transcript = format!("$FAKE_CLAUDE_DIR/projects/-p/{SID}.jsonl");
+    let entry = |kind: &str, uuid: &str, parent: &str| {
+        let parent = match parent {
+            "" => "null".to_owned(),
+            p => format!("\"{p}\""),
+        };
+        format!(
+            "### append {transcript} {{\"type\":\"{kind}\",\"sessionId\":\"{SID}\",\
+             \"uuid\":\"{uuid}\",\"parentUuid\":{parent}}}\n"
+        )
+    };
+    let mut first = String::new();
+    first += &format!(">>> {}\n", user_line(&u(1), "before"));
+    first += &format!("{}\n{}\n", system_init(), replay(&u(1), "before"));
+    first += &entry("user", &u(1), "");
+    first += &entry("assistant", "msg_1-u", &u(1));
+    first += &format!("{}\n{}\n", assistant("msg_1", "did before"), result());
+    first += &format!(">>> {}\n", user_line(&u(2), "start"));
+    first += &format!("{}\n", replay(&u(2), "start"));
+    first += &entry("user", &u(2), "msg_1-u");
+    first += &format!("{}\n", assistant("msg_2", "working on start"));
+    first += &entry("assistant", "msg_2-u", &u(2));
+    first += &format!(">>> {}\n", user_line(&u(3), "steer"));
+    first += &format!("{}\n", replay(&u(3), "steer"));
+    first += &entry("user", &u(3), "msg_2-u");
+    first += &format!("{}\n{}\n", assistant("msg_3", "steered"), result());
+    first += "### eof\n";
+    let forked = |line: String| line.replace(SID, FORKED);
+    let fork = format!(
+        "### args --resume {SID} --fork-session --resume-session-at msg_1-u\n\
+         ### prompt {}\n{}\n{}\n{}\n{}\n### eof\n",
+        u(4),
+        forked(system_init()),
+        forked(replay(&u(4), "again")),
+        forked(assistant("msg_4", "again done")),
+        forked(result()),
+    );
+    let live = Live::new(&[&first, &fork]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    let idle_after = |n: u32| {
+        let state = live.live_state(&id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+    };
+    assert_eq!(
+        app.act(send(session, "before", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the first turn to end", || idle_after(1));
+    assert_eq!(app.act(send(session, "start", SendMode::Queue)), done(None));
+    wait_until("the second turn to work", || {
+        live.timeline(&id).iter().any(|(_, i)| {
+            matches!(&i.body, ItemBody::AssistantText { text, .. } if text == "working on start")
+        })
+    });
+    assert_eq!(app.act(send(session, "steer", SendMode::Steer)), done(None));
+    wait_until("the steered turn to end", || idle_after(2));
+    let steer = live
+        .timeline(&id)
+        .into_iter()
+        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "steer"))
+        .map(|(_, i)| i.id)
+        .unwrap();
+
+    let Ok(FetchBody::RewindPreview { preview }) = app.fetch(FetchReq::RewindPreview {
+        session,
+        to: steer.clone(),
+    }) else {
+        panic!("no preview");
+    };
+    assert_eq!(preview.refused, None, "{preview:?}");
+    assert_eq!(preview.prompts, 1, "{preview:?}");
+    assert!(preview.joined_turn && !preview.context, "{preview:?}");
+
+    let rewind_to_steer = || Action::Rewind {
+        session,
+        to: steer.clone(),
+        files: false,
+    };
+    let rewind = chasm_client::new_action_id();
+    assert_eq!(app.act_as(rewind, rewind_to_steer()), done(None));
+    wait_until("the rewind to show", || {
+        user_texts(&live.timeline(&id)) == ["before", "start"]
+    });
+    assert_eq!(draft_text(&live, &id), "steer");
+    // Undone: the steer is back, and out of the draft.
+    assert_eq!(app.act(Action::UndoRewind { session, rewind }), done(None));
+    wait_until("the undo to show", || {
+        user_texts(&live.timeline(&id)) == ["before", "start", "steer"]
+    });
+    assert_eq!(draft_text(&live, &id), "");
+
+    // Taken once the first rewind's stop of the run lands, as the app
+    // retries.
+    let mut again = app.act(rewind_to_steer());
+    while again == rejected(Rejection::StopPending {}) {
+        std::thread::sleep(Duration::from_millis(50));
+        again = app.act(rewind_to_steer());
+    }
+    assert_eq!(again, done(None));
+    wait_until("the rewind to show again", || {
+        user_texts(&live.timeline(&id)) == ["before", "start"]
+    });
+    let mut sent = app.act(send(session, "again", SendMode::Queue));
+    while sent == rejected(Rejection::StopPending {}) {
+        std::thread::sleep(Duration::from_millis(50));
+        sent = app.act(send(session, "again", SendMode::Queue));
+    }
+    assert_eq!(sent, done(None));
+    wait_until("the forked turn to end", || {
+        user_texts(&live.timeline(&id)) == ["before", "start", "again"]
+            && live.live_state(&id).turn == TurnState::Idle {}
+    });
+    assert_eq!(
+        live.live_state(&id).provider_session.as_deref(),
+        Some(FORKED)
+    );
+    // The fork has the turn before; the prompt carries the turn the steer
+    // joined, up to it.
+    let run = live
+        .env
+        .db()
+        .query_row(
+            "SELECT current_run FROM sessions WHERE session_id = ?1",
+            [&id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap();
+    let prompt = accepted(&live, &id, &run)
+        .into_iter()
+        .map(|(_, payload)| String::from_utf8(payload).unwrap())
+        .find(|p| p.contains("again"))
+        .unwrap();
+    assert!(prompt.contains("<earlier-conversation>"), "{prompt}");
+    assert!(prompt.contains("partway through a turn"), "{prompt}");
+    assert!(prompt.contains("User: start"), "{prompt}");
+    assert!(prompt.contains("Assistant: working on start"), "{prompt}");
+    assert!(!prompt.contains("User: before"), "{prompt}");
+    assert!(!prompt.contains("steered"), "{prompt}");
 }
 
 /// The script of a run playing turns `prompts`, numbered from `first`,

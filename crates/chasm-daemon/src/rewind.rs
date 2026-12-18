@@ -56,13 +56,17 @@ pub(crate) struct Row {
     pub files: RewoundFiles,
     pub top: Option<String>,
     pub undo_ref: Option<String>,
-    /// The agent starts afresh, owed the conversation kept.
+    /// The agent is owed the conversation kept: it starts afresh, or goes
+    /// back to before the turn its prompt joined.
     pub catch_up: bool,
+    /// The prompt the catch-up starts at, the one that started the turn
+    /// the rewind's prompt joined; `None` carries all of it.
+    pub carry_from: Option<ActionId>,
     pub created_at: i64,
 }
 
 const COLUMNS: &str = "action_id, prompt_text, cut_run, cut_seq, after_run, provider, resume_at, \
-                       continued_by, files, top, undo_ref, created_at, catch_up";
+                       continued_by, files, top, undo_ref, created_at, catch_up, carry_from";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     let bad = |what: &str| rusqlite::Error::InvalidColumnName(what.to_owned());
@@ -84,6 +88,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         undo_ref: r.get(10)?,
         created_at: r.get(11)?,
         catch_up: r.get(12)?,
+        carry_from: (r.get::<_, Option<String>>(13)?)
+            .map(|a| a.parse().map_err(|_| bad("carry_from")))
+            .transpose()?,
     })
 }
 
@@ -237,13 +244,16 @@ pub(crate) struct Target {
     pub prompts: u32,
     /// Those of them chasm sent.
     pub discarded: Vec<ActionId>,
-    /// The agent starts afresh, owed the conversation before the prompt.
+    /// The agent is owed the conversation before the prompt, from
+    /// `carry_from` on if set.
     pub catch_up: bool,
+    pub carry_from: Option<ActionId>,
     pub live: LiveState,
 }
 
 /// Why a prompt steered into a running turn can't be rewound to by an
-/// agent that forks at turn boundaries.
+/// agent that forks at turn boundaries, when chasm didn't send the prompt
+/// that started that turn.
 const STEERED: &str = "that prompt was sent while a turn was running, and joined it; \
      rewind to the prompt that started that turn instead";
 
@@ -257,6 +267,93 @@ struct Sent {
     status: String,
     run: Option<String>,
     intent: Option<String>,
+}
+
+/// What `session`'s `prompts` row of `prompt` records.
+fn sent(shared: &Shared, session: &str, prompt: ActionId) -> Result<Option<Sent>, Rejection> {
+    shared
+        .db()
+        .query_row(
+            "SELECT text, attachments, wait_turn IS NOT NULL, status, run, intent_id FROM prompts \
+             WHERE action_id = ?1 AND session_id = ?2",
+            params![prompt.to_string(), session],
+            |r| {
+                Ok(Sent {
+                    text: r.get(0)?,
+                    attachments: r.get(1)?,
+                    started_turn: r.get(2)?,
+                    status: r.get(3)?,
+                    run: r.get(4)?,
+                    intent: r.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| Rejection::Internal {
+            message: e.to_string(),
+        })
+}
+
+/// The `obs_seq` and bytes of the write of intent `intent` to `run` that
+/// the shim accepted.
+fn written(
+    shared: &Shared,
+    session: &str,
+    run: RunSeq,
+    intent: &str,
+) -> Result<(u64, Vec<u8>), Rejection> {
+    let internal = |message: String| Rejection::Internal { message };
+    // The outbox retains the request ID even after clearing its payload.
+    // A pruned intent can still have a prompt with attachments.
+    let req_id = crate::outbox::get(&shared.db(), intent)
+        .map_err(|e| internal(e.to_string()))?
+        .map_or_else(|| crate::outbox::req_id(intent), |row| row.req_id);
+    accepted(shared, session, run, req_id)
+        .map_err(internal)?
+        .ok_or_else(|| Rejection::CannotRewind {
+            reason: "the run has no record of the prompt's write".to_owned(),
+        })
+}
+
+/// The prompt that started the turn the prompt after `before` joined: the
+/// latest of them chasm sent to an idle agent, passing over others that
+/// joined it too. Its place in `before`, action, run and write.
+fn starter(
+    shared: &Shared,
+    session: &str,
+    before: &[chasm_model::Item],
+) -> Result<(usize, ActionId, RunSeq, Vec<u8>), Rejection> {
+    let cannot = || Rejection::CannotRewind {
+        reason: STEERED.to_owned(),
+    };
+    for (at, item) in before.iter().enumerate().rev() {
+        let ItemBody::UserMessage { action, .. } = &item.body else {
+            continue;
+        };
+        let action = action.ok_or_else(cannot)?;
+        let Some(Sent {
+            started_turn,
+            status,
+            run,
+            intent,
+            ..
+        }) = sent(shared, session, action)?
+        else {
+            return Err(cannot());
+        };
+        if !started_turn {
+            continue;
+        }
+        let (Some(run), Some(intent), "dispatched") = (run, intent, status.as_str()) else {
+            return Err(cannot());
+        };
+        let run = parse_run(&run).ok_or_else(|| Rejection::Internal {
+            message: format!("bad run {run}"),
+        })?;
+        let (_, payload) = written(shared, session, run, &intent)?;
+        return Ok((at, action, run, payload));
+    }
+    Err(cannot())
 }
 
 /// The prompt `to` of `session` and how its agent continues from before
@@ -314,25 +411,6 @@ pub(crate) fn target(
             _ => None,
         })
         .collect();
-    let sent = shared
-        .db()
-        .query_row(
-            "SELECT text, attachments, wait_turn IS NOT NULL, status, run, intent_id FROM prompts \
-             WHERE action_id = ?1 AND session_id = ?2",
-            params![prompt.to_string(), id],
-            |r| {
-                Ok(Sent {
-                    text: r.get(0)?,
-                    attachments: r.get(1)?,
-                    started_turn: r.get(2)?,
-                    status: r.get(3)?,
-                    run: r.get(4)?,
-                    intent: r.get(5)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(|e| internal(e.to_string()))?;
     let Some(Sent {
         text,
         attachments,
@@ -340,7 +418,7 @@ pub(crate) fn target(
         status,
         run: Some(run),
         intent: Some(intent),
-    }) = sent
+    }) = sent(shared, &id, *prompt)?
     else {
         return Err(cannot("chasm has no record of sending that prompt"));
     };
@@ -350,44 +428,52 @@ pub(crate) fn target(
     if text.is_empty() && attachments.is_empty() {
         return Err(cannot("the text of that prompt has been pruned"));
     }
-    // A native fork needs a turn boundary. An agent starting afresh
-    // gets its history from the timeline cut at the accepted write,
-    // even for a steer the agent cleared on interrupt.
     if status != "dispatched" {
         return Err(cannot("that prompt didn't start a turn"));
     }
-    if !started_turn && !driver.rewinds_afresh() {
-        return Err(cannot(STEERED));
-    }
     let cut_run = parse_run(&run).ok_or_else(|| internal(format!("bad run {run}")))?;
-    // The outbox retains the request ID even after clearing its payload.
-    // A pruned intent can still have a prompt with attachments.
-    let req_id = crate::outbox::get(&shared.db(), &intent)
-        .map_err(|e| internal(e.to_string()))?
-        .map_or_else(|| crate::outbox::req_id(&intent), |row| row.req_id);
-    let (cut_seq, payload) = accepted(shared, &id, cut_run, req_id)
-        .map_err(internal)?
-        .ok_or_else(|| cannot("the run has no record of the prompt's write"))?;
+    let (cut_seq, payload) = written(shared, &id, cut_run, &intent)?;
     let provider = live
         .provider_session
         .clone()
         .ok_or_else(|| cannot("the agent never named its session"))?;
+    // A native fork needs a turn boundary: from a prompt that joined a
+    // running turn, the agent goes back to before the prompt that started
+    // it, and is owed that turn up to the prompt. An agent starting afresh
+    // gets its history from the timeline cut at the accepted write, even
+    // for a steer the agent cleared on interrupt.
+    let joined = match started_turn || driver.rewinds_afresh() {
+        true => None,
+        false => Some(starter(shared, &id, &items[..at])?),
+    };
+    let fork_at = match &joined {
+        Some((_, action, run, payload)) => crate::harness::Prompt {
+            action: *action,
+            run: *run,
+            payload,
+        },
+        None => crate::harness::Prompt {
+            action: *prompt,
+            run: cut_run,
+            payload: &payload,
+        },
+    };
     let resume_at = driver
-        .rewind_point(
-            shared,
-            &id,
-            &provider,
-            &crate::harness::Prompt {
-                action: *prompt,
-                run: cut_run,
-                payload: &payload,
-            },
-        )
+        .rewind_point(shared, &id, &provider, &fork_at)
         .map_err(|reason| Rejection::CannotRewind { reason })?;
-    // Afresh, the agent has none of the conversation kept: a handed over
-    // session's, say, rewound to its first prompt.
-    let catch_up = (driver.rewinds_afresh() || resume_at.is_none())
-        && crate::carry::has_conversation(&items[..at]);
+    let (catch_up, carry_from) = match (&joined, &resume_at) {
+        (Some((from, action, ..)), Some(_)) => (
+            crate::carry::has_conversation(&items[*from..at]),
+            Some(*action),
+        ),
+        // Afresh, the agent has none of the conversation kept: a handed
+        // over session's, say, rewound to its first prompt.
+        _ => (
+            (driver.rewinds_afresh() || resume_at.is_none())
+                && crate::carry::has_conversation(&items[..at]),
+            None,
+        ),
+    };
     Ok(Target {
         prompt: *prompt,
         text,
@@ -399,6 +485,7 @@ pub(crate) fn target(
         prompts,
         discarded,
         catch_up,
+        carry_from,
         live,
     })
 }
@@ -599,6 +686,8 @@ pub(crate) struct Plan {
     resume_at: Option<String>,
     discarded: Vec<ActionId>,
     catch_up: bool,
+    #[serde(default)]
+    carry_from: Option<ActionId>,
 }
 
 impl Plan {
@@ -614,6 +703,7 @@ impl Plan {
             resume_at: t.resume_at.clone(),
             discarded: t.discarded.clone(),
             catch_up: t.catch_up,
+            carry_from: t.carry_from,
         }
     }
 }
@@ -644,8 +734,8 @@ pub(crate) fn record(
     tx.execute(
         "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
          cut_run, cut_seq, after_run, provider, resume_at, files, top, undo_ref, created_at, \
-         catch_up, discarded) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         catch_up, discarded, carry_from) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             action.to_string(),
             session,
@@ -662,6 +752,7 @@ pub(crate) fn record(
             now,
             plan.catch_up,
             serde_json::to_string(&plan.discarded).expect("ids encode"),
+            plan.carry_from.map(|a| a.to_string()),
         ],
     )?;
     crate::command::draft_prepend(tx, session, &plan.text, &plan.attachments).map(drop)
@@ -1550,6 +1641,7 @@ pub(crate) fn preview(
                 },
                 tasks: Vec::new(),
                 context: false,
+                joined_turn: false,
             });
         }
     };
@@ -1588,7 +1680,8 @@ pub(crate) fn preview(
             .filter(|t| t.status == TaskStatus::Running)
             .map(|t| t.description.clone())
             .collect(),
-        context: target.catch_up,
+        context: target.catch_up && target.carry_from.is_none(),
+        joined_turn: target.catch_up && target.carry_from.is_some(),
     })
 }
 
@@ -1630,6 +1723,7 @@ mod tests {
             top: None,
             undo_ref: None,
             catch_up: false,
+            carry_from: None,
             created_at: 0,
         }
     }

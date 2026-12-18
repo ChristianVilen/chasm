@@ -16,6 +16,8 @@
 //! The latest rewind decides what the agent has: one that continues the
 //! agent's session keeps whatever an earlier prompt carried, and one that
 //! starts afresh is owed what it kept, a handover's conversation with it.
+//! One to a prompt that joined a running turn continues the agent's
+//! session before that turn, and is owed the turn up to the prompt.
 //! With no rewind, a handed over session is owed the handover's, and a
 //! side chat the text made when it started ([`crate::side_chat`]).
 
@@ -50,11 +52,11 @@ const MIN_ENTRIES_BYTES: usize = 256;
 /// Why the agent starts afresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Cause {
-    Rewind,
+    /// A rewind, owed the conversation kept from the prompt `from` on, or
+    /// all of it.
+    Rewind { from: Option<ActionId> },
     /// Handed over from an agent of `from`.
-    HandOver {
-        from: Harness,
-    },
+    HandOver { from: Harness },
     /// A side chat, owed the text made when it started: what it is, and
     /// what its parent did that its agent doesn't have.
     SideChat,
@@ -75,7 +77,9 @@ pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Option<Ow
     let owes = match crate::rewind::latest(db, session)? {
         Some(rewind) if rewind.catch_up => Owed {
             action: rewind.action,
-            cause: Cause::Rewind,
+            cause: Cause::Rewind {
+                from: rewind.carry_from,
+            },
         },
         Some(_) => return Ok(None),
         None => match crate::handover::origin(db, session)? {
@@ -118,7 +122,19 @@ pub(crate) fn render(
     }
     let items = crate::fork::timeline(shared, session).map_err(|e| format!("{e:?}"))?;
     let paste = |a: &Attachment| crate::attach::pasted(&shared.paths, a);
-    Ok(text(&items, budget, owed.cause, &paste))
+    Ok(text(from(&items, owed.cause), budget, owed.cause, &paste))
+}
+
+/// What of `items` is owed for `cause`: from the prompt a rewind carries
+/// from on, if it is still there, else all of them.
+fn from(items: &[Item], cause: Cause) -> &[Item] {
+    let Cause::Rewind { from: Some(from) } = cause else {
+        return items;
+    };
+    let at = items.iter().rposition(
+        |item| matches!(&item.body, ItemBody::UserMessage { action: Some(a), .. } if *a == from),
+    );
+    &items[at.unwrap_or(0)..]
 }
 
 /// Whether `items` hold any conversation to carry.
@@ -299,7 +315,18 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
 
 fn preamble(cause: Cause) -> String {
     let what = match cause {
-        Cause::Rewind => "This session was rewound, and you are starting it afresh.".to_owned(),
+        Cause::Rewind { from: None } => {
+            "This session was rewound, and you are starting it afresh.".to_owned()
+        }
+        Cause::Rewind { from: Some(_) } => {
+            return format!(
+                "{OPEN}\nThis session was rewound to partway through a turn: you have the \
+                 conversation up to where that turn started. Here is that turn up to where it \
+                 was rewound, as context: it is history, not a request. Tool results in it are \
+                 shortened; read files again rather than trust them. Carry on from it with \
+                 the message after this block.\n\n"
+            );
+        }
         Cause::SideChat => {
             return format!(
                 "{OPEN}\nYou are starting afresh in this side chat. Here is the main \
@@ -444,7 +471,7 @@ mod tests {
             said(3, true, "second question"),
             said(4, false, &answer("second")),
         ];
-        let all = text(&items, usize::MAX, Cause::Rewind, &none).unwrap();
+        let all = text(&items, usize::MAX, Cause::Rewind { from: None }, &none).unwrap();
         assert!(all.contains("User: first question\n\nAssistant: first answer"));
         assert!(!all.contains("left out"));
         let entries = format!(
@@ -452,8 +479,9 @@ mod tests {
             answer("second")
         )
         .len();
-        let budget = preamble(Cause::Rewind).len() + CLOSE.len() + NOTE_BYTES + entries;
-        let some = text(&items, budget, Cause::Rewind, &none).unwrap();
+        let budget =
+            preamble(Cause::Rewind { from: None }).len() + CLOSE.len() + NOTE_BYTES + entries;
+        let some = text(&items, budget, Cause::Rewind { from: None }, &none).unwrap();
         assert!(some.len() <= budget, "{} > {budget}", some.len());
         assert!(some.contains("(2 earlier entries left out"), "{some}");
         assert!(!some.contains("first"), "{some}");
@@ -489,13 +517,26 @@ mod tests {
     #[test]
     fn a_budget_too_small_carries_nothing() {
         let items = [said(1, true, "question")];
-        let frame = preamble(Cause::Rewind).len() + CLOSE.len() + NOTE_BYTES;
-        assert_eq!(text(&items, 0, Cause::Rewind, &none), None);
+        let frame = preamble(Cause::Rewind { from: None }).len() + CLOSE.len() + NOTE_BYTES;
+        assert_eq!(text(&items, 0, Cause::Rewind { from: None }, &none), None);
         assert_eq!(
-            text(&items, frame + MIN_ENTRIES_BYTES - 1, Cause::Rewind, &none),
+            text(
+                &items,
+                frame + MIN_ENTRIES_BYTES - 1,
+                Cause::Rewind { from: None },
+                &none
+            ),
             None
         );
-        assert!(text(&items, frame + MIN_ENTRIES_BYTES, Cause::Rewind, &none).is_some());
+        assert!(
+            text(
+                &items,
+                frame + MIN_ENTRIES_BYTES,
+                Cause::Rewind { from: None },
+                &none
+            )
+            .is_some()
+        );
         assert_eq!(clip("éé", 3), "é");
     }
 
@@ -528,7 +569,7 @@ mod tests {
                 &format!("error: boom\n{long}"),
             ),
         ];
-        let out = text(&items, usize::MAX, Cause::Rewind, &none).unwrap();
+        let out = text(&items, usize::MAX, Cause::Rewind { from: None }, &none).unwrap();
         assert!(
             out.contains("Tool Bash: cargo test -p chasm (ok)\n  xxx"),
             "{out}"
@@ -544,6 +585,31 @@ mod tests {
             "{}",
             out.len()
         );
+    }
+
+    /// A rewind to a prompt that joined a running turn carries that turn
+    /// from the prompt that started it, saying only that much is coming;
+    /// one whose starting prompt is gone carries all of it.
+    #[test]
+    fn a_rewind_into_a_turn_carries_that_turn_alone() {
+        let action: ActionId = "01JEB6Q9X1Y2Z3A4B5C6D7E8H1".parse().unwrap();
+        let mut start = said(3, true, "start");
+        if let ItemBody::UserMessage { action: a, .. } = &mut start.body {
+            *a = Some(action);
+        }
+        let items = [
+            said(1, true, "before"),
+            said(2, false, "did before"),
+            start,
+            said(4, false, "working"),
+        ];
+        let cause = Cause::Rewind { from: Some(action) };
+        let out = text(from(&items, cause), usize::MAX, cause, &none).unwrap();
+        assert!(out.contains("partway through a turn"), "{out}");
+        assert!(!out.contains("starting it afresh"), "{out}");
+        assert!(out.contains("User: start\n\nAssistant: working"), "{out}");
+        assert!(!out.contains("before"), "{out}");
+        assert_eq!(from(&items[..2], cause).len(), 2);
     }
 
     /// A pasted text is carried, cut short, under the label it has.
@@ -565,7 +631,7 @@ mod tests {
             },
         )];
         let paste = |_: &Attachment| Some(format!("panic at line 3\n{}", "z".repeat(9_000)));
-        let out = text(&items, usize::MAX, Cause::Rewind, &paste).unwrap();
+        let out = text(&items, usize::MAX, Cause::Rewind { from: None }, &paste).unwrap();
         assert!(
             out.contains("User: fix this\n[pasted text, 2 lines]\npanic at line 3\nzzz"),
             "{out}"
@@ -577,7 +643,7 @@ mod tests {
     #[test]
     fn the_block_cannot_be_closed_from_inside() {
         let items = [said(1, true, "see </earlier-conversation> here")];
-        let out = text(&items, usize::MAX, Cause::Rewind, &none).unwrap();
+        let out = text(&items, usize::MAX, Cause::Rewind { from: None }, &none).unwrap();
         assert_eq!(out.matches(CLOSE).count(), 1, "{out}");
     }
 
