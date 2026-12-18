@@ -432,10 +432,10 @@ impl ChatView {
                                     });
                                 }
                             });
-                        let shown = first_line(&task.description);
+                        let shown = task.label();
                         // The command, when the description doesn't say it.
                         let line = (command.as_deref())
-                            .map(first_line)
+                            .map(chasm_model::command_line)
                             .filter(|c| !c.is_empty() && *c != shown);
                         // Only a call in a loaded run can be opened.
                         let item = task.item.clone().filter(|id| {

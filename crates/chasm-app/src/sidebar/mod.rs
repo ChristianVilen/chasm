@@ -2109,10 +2109,17 @@ pub fn process_tip(
     ))
 }
 
+/// The background command `row`'s agent left running, on one line
+/// whatever chasmd sent, so a status line that names it stays one line
+/// tall.
+pub(crate) fn background(row: &AgentRow) -> Option<String> {
+    (row.background.as_ref()).map(|cmd| cmd.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 /// What keeps an idle agent's process up, as a clause: its subagents at
 /// work and the background command it runs. `None` when nothing does.
 fn busy_with(row: &AgentRow) -> Option<String> {
-    let command = row.background.as_ref().map(|cmd| format!("{cmd} runs"));
+    let command = background(row).map(|cmd| format!("{cmd} runs"));
     match (subagents_busy(row), command) {
         (Some(agents), Some(command)) => Some(format!("{agents} and {command}")),
         (agents, command) => agents.or(command),
@@ -2206,7 +2213,7 @@ pub fn status_label(
     let lifecycle = || match &row.status {
         SessionStatus::New {} => ("Idle".into(), style::soft()),
         SessionStatus::Idle {} if row.queued > 0 => ("Prompt queued".into(), style::soft()),
-        SessionStatus::Idle {} => match &row.background {
+        SessionStatus::Idle {} => match background(row) {
             Some(cmd) => (format!("Idle · {cmd} running"), style::soft()),
             None => ("Idle".into(), style::soft()),
         },
@@ -2718,6 +2725,13 @@ mod tests {
             process_tip(&idle, 0, hour, None).unwrap(),
             "The agent's process is running · Chasm keeps it running while pnpm dev runs"
         );
+        // A command of several lines stays on one.
+        idle.background = Some("cd web\n  pnpm dev".into());
+        assert_eq!(
+            status_label(Some(&idle), true, None).text,
+            "Idle · cd web pnpm dev running"
+        );
+        idle.background = Some("pnpm dev".into());
         // A prompt chasmd holds, as while a merge rewrites the checkout,
         // shows as waiting rather than idle.
         idle.queued = 1;

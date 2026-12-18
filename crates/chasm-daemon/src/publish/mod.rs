@@ -478,8 +478,9 @@ pub(crate) fn clock(live: &LiveState, at_ms: i64) -> Option<TurnClock> {
 
 /// The background task that keeps the process of `live`'s running run up
 /// while no turn runs, as idle stops spare it: a command first, else any
-/// of the agent's own. Not a subagent, which [`SubagentSummary::all`]
-/// tells of, nor a subagent's own task.
+/// of the agent's own, on one line ([`TaskState::label`]). Not a
+/// subagent, which [`SubagentSummary::all`] tells of, nor a subagent's
+/// own task.
 fn background(live: &LiveState) -> Option<String> {
     if !matches!(live.run, RunState::Running { .. }) || !matches!(live.turn, TurnState::Idle {}) {
         return None;
@@ -487,7 +488,7 @@ fn background(live: &LiveState) -> Option<String> {
     let mut running = live.own_background_tasks();
     let first = running.clone().next()?;
     let task = running.find(|t| t.kind == TaskKind::Bash).unwrap_or(first);
-    Some(task.description.clone())
+    Some(task.label())
 }
 
 /// When the machine last booted, in Unix milliseconds.
@@ -1741,10 +1742,12 @@ mod tests {
         live.tasks.pop();
 
         // A command beside it is the background, as it is without one.
-        live.tasks.push(task("sh", TaskKind::Bash, "pnpm dev"));
+        // It shows on one line.
+        live.tasks
+            .push(task("sh", TaskKind::Bash, "# serve\npnpm dev"));
         live.tasks.push(task("b1", TaskKind::Subagent, "review"));
         let both = facts(&live);
-        assert_eq!(both.background.as_deref(), Some("pnpm dev"));
+        assert_eq!(both.background.as_deref(), Some("pnpm dev …"));
         let titles: Vec<_> = both.subagents.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["explore", "review"]);
         assert!(!alone.same_state(&both));

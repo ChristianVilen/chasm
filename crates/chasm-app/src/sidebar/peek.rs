@@ -517,7 +517,7 @@ fn call(row: &AgentRow, detail: Option<String>) -> Option<AnyElement> {
 /// background command that keep it running.
 fn process_call(row: &AgentRow, off: Option<String>) -> Option<AnyElement> {
     let text = off.or_else(|| {
-        let command = (row.background.as_ref()).map(|cmd| format!("{cmd} is still running"));
+        let command = super::background(row).map(|cmd| format!("{cmd} is still running"));
         match (super::subagents_busy(row), command) {
             (Some(agents), Some(command)) => Some(format!("{agents}; {command}")),
             (agents, command) => agents.or(command),

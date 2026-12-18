@@ -158,7 +158,7 @@ pub struct SessionSummary {
     #[serde(default)]
     pub queued: u32,
     /// What the first background command its agent left running runs,
-    /// while its process is up and no turn runs. Never a subagent:
+    /// on one line, while its process is up and no turn runs. Never a subagent:
     /// those are [`Self::subagents`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,

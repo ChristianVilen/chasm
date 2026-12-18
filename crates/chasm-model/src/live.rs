@@ -973,7 +973,33 @@ impl StepTape {
     }
 }
 
+/// `text`, a command or what describes one, on one line: its first line
+/// that isn't a shell comment, trimmed, with `…` for the lines left out.
+pub fn command_line(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let Some(&first) = lines.first() else {
+        return String::new();
+    };
+    let line = lines.iter().find(|l| !l.starts_with('#')).unwrap_or(&first);
+    match lines.len() {
+        1 => line.to_string(),
+        _ => format!("{line} …"),
+    }
+}
+
 impl TaskState {
+    /// The task on one line, as a status line names it: its description
+    /// as [`command_line`] shows it. A harness's own description of a
+    /// command is a line; a command with no description is described by
+    /// itself.
+    pub fn label(&self) -> String {
+        command_line(&self.description)
+    }
+
     /// Whether it is a subagent the agent launched itself: a
     /// [`TaskKind::Subagent`] that is no subagent's own
     /// ([`Self::parent`]). A subagent's own subagents are left to its
@@ -1262,6 +1288,37 @@ impl Default for RunState {
 impl Default for TurnState {
     fn default() -> Self {
         TurnState::Idle {}
+    }
+}
+
+#[cfg(test)]
+mod task_label_tests {
+    use super::*;
+
+    fn label(description: &str) -> String {
+        TaskState::started(TaskId("t".into()), TaskKind::Bash, description).label()
+    }
+
+    #[test]
+    fn a_one_line_description_is_its_label() {
+        assert_eq!(label("Sleep for 300 seconds"), "Sleep for 300 seconds");
+        assert_eq!(label("  cargo test\n"), "cargo test");
+        assert_eq!(label(""), "");
+    }
+
+    #[test]
+    fn a_multi_line_command_shows_its_first_line_and_an_ellipsis() {
+        assert_eq!(label("cd /repo\r\n\ngit status"), "cd /repo …");
+    }
+
+    #[test]
+    fn a_command_led_by_comments_shows_its_first_command() {
+        assert_eq!(
+            label("#!/usr/bin/env bash\n# usage: edit.sh leaf|core N\ncd $HOME/aven\nmake"),
+            "cd $HOME/aven …"
+        );
+        assert_eq!(label("# only a comment"), "# only a comment");
+        assert_eq!(label("# a comment\n# another"), "# a comment …");
     }
 }
 
