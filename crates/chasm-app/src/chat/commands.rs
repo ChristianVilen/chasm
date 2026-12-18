@@ -157,6 +157,11 @@ impl ChatView {
         })
     }
 
+    /// Whether the session's state has come and shows no turn running.
+    pub fn turn_over(&self, cx: &App) -> bool {
+        (self.live_ref(cx)).is_some_and(|live| Turn::of(Some(live)).running.is_none())
+    }
+
     /// Stops the running turn, as the composer's Stop does.
     pub fn stop_turn(&mut self, cx: &mut Context<Self>) {
         self.interrupt(cx);

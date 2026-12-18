@@ -4,8 +4,6 @@
 //! changing a worktree's base from a list of its project's branches, and
 //! asking a worktree's agent to open a pull request.
 
-use std::time::Instant;
-
 use chasm_protocol::layout::{Axis, Beside, PaneEdit, Ratio, Side};
 
 use super::*;
@@ -13,13 +11,16 @@ use crate::prefix::Cmd;
 
 /// How long a menu's command waits for its session's chat to be ready
 /// before giving up with the reason it can't run.
-const PENDING: Duration = Duration::from_secs(5);
+pub(super) const PENDING: Duration = Duration::from_secs(5);
 
 /// A command from a session's menu, waiting for its chat to be shown.
 pub(super) struct PendingCmd {
     session: SessionId,
     cmd: Cmd,
-    since: Instant,
+    /// Tells this command from later ones when its time runs out.
+    key: u64,
+    /// Why it couldn't run yet, said when it gives up.
+    why: &'static str,
 }
 
 impl PendingCmd {
@@ -83,12 +84,33 @@ impl Shell {
             return;
         }
         self.show(Selection::Agent(session), cx);
+        self.pending_cmds += 1;
+        let key = self.pending_cmds;
         self.pending_cmd = Some(PendingCmd {
             session,
             cmd,
-            since: Instant::now(),
+            key,
+            why: "Its chat didn't open.",
         });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PENDING).await;
+            this.update(cx, |this, cx| {
+                if (this.pending_cmd.as_ref()).is_some_and(|p| p.key == key) {
+                    this.give_up_pending_cmd(cx);
+                }
+            })
+        })
+        .detach();
         cx.notify();
+    }
+
+    /// Drops the menu's command waiting for its session, saying why it
+    /// couldn't run.
+    fn give_up_pending_cmd(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.pending_cmd.take() {
+            self.notice = Some(Notice::Failed(pending.why.to_owned()));
+            cx.notify();
+        }
     }
 
     fn run_on_chat(
@@ -118,13 +140,13 @@ impl Shell {
     }
 
     /// Runs the menu's command waiting for its session once that
-    /// session's chat is the selected one and can take it, or gives up
-    /// after a while, saying why.
+    /// session's chat is the selected one and can take it. Stop turn gives
+    /// up once the chat shows the turn over, so it never stops a later one.
     pub(super) fn run_pending_cmd(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = &self.pending_cmd else {
             return;
         };
-        let (session, cmd, since) = (pending.session, pending.cmd, pending.since);
+        let (session, cmd) = (pending.session, pending.cmd);
         if self.panes_covered() || self.selected() != Some(Selection::Agent(session)) {
             return;
         }
@@ -136,12 +158,14 @@ impl Shell {
         }
         match self.run_on_chat(session, cmd, &chat, cx) {
             Ok(()) => self.pending_cmd = None,
-            Err(why) if since.elapsed() >= PENDING => {
-                self.pending_cmd = None;
-                self.notice = Some(Notice::Failed(why.to_owned()));
-                cx.notify();
+            Err(why) => {
+                if let Some(pending) = &mut self.pending_cmd {
+                    pending.why = why;
+                }
+                if cmd == Cmd::StopTurn && chat.read(cx).turn_over(cx) {
+                    self.give_up_pending_cmd(cx);
+                }
             }
-            Err(_) => {}
         }
     }
 

@@ -26,6 +26,8 @@ mod keys;
 mod marks;
 #[cfg(test)]
 mod menu_bar_tests;
+#[cfg(test)]
+mod menu_command_tests;
 mod menu_commands;
 pub(crate) mod merge;
 mod navigation;
@@ -408,6 +410,9 @@ pub struct Shell {
     /// A session menu's command waiting for that session's chat to be the
     /// selected one; showing anything else drops it.
     pending_cmd: Option<menu_commands::PendingCmd>,
+    /// Session menu commands that have waited for their chat, counting
+    /// the one waiting.
+    pending_cmds: u64,
     /// The branches listed, or asked for, for a worktree's Change base.
     base_branches: Option<menu_commands::BaseBranches>,
     /// Forms dismissed before a creation result identifies its session.
@@ -888,6 +893,7 @@ impl Shell {
             pending_subagent: None,
             pending_turn: None,
             pending_cmd: None,
+            pending_cmds: 0,
             base_branches: None,
             dismissed_worktree_forms: HashMap::new(),
             forking: None,
@@ -5098,12 +5104,17 @@ pub(crate) mod tests {
 
     /// Serve newly opened chats so the shell can send its next action.
     pub(super) fn serve_chats(cx: &mut VisualTestContext) {
+        serve_chats_with(cx, crate::chat::tests::live(1, ""));
+    }
+
+    /// [`serve_chats`], each session in the state `live`.
+    pub(super) fn serve_chats_with(cx: &mut VisualTestContext, live: chasm_protocol::LiveSnapshot) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let stale = hub.update(cx, |hub, _| hub.stale());
         let events = (stale.into_iter().enumerate()).flat_map(|(n, (handle, topic))| {
             let body = match topic {
                 Topic::Live { .. } => TopicSnapshot::Live {
-                    live: Box::new(crate::chat::tests::live(1, "")),
+                    live: Box::new(live.clone()),
                 },
                 Topic::Timeline { .. } => TopicSnapshot::Timeline {
                     rows: Vec::new(),
