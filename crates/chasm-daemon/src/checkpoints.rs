@@ -676,7 +676,11 @@ mod tests {
         let outcome = capture(&tools, "s", "p", &dir, Duration::from_millis(500));
         assert!(started.elapsed() < Duration::from_secs(5));
         match outcome {
-            Err(Unavailable::Failed { message, .. }) => assert_eq!(message, SLOW),
+            // The git subprocess and the caller race to report the same deadline.
+            Err(Unavailable::Failed { message, .. }) => assert!(
+                message == SLOW || message == "git diff --name-only --diff-filter=U took too long",
+                "{message}"
+            ),
             other => panic!("{other:?}"),
         }
         // The capture ended, its git killed, and let go of the worktree.
