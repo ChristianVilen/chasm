@@ -320,7 +320,7 @@ impl Core {
 
     /// Drops the primary screen's scrollback and the rows above the
     /// cursor, so the cursor's row becomes the top one, as a terminal's
-    /// Clear does. A synchronized update in progress ends first. The
+    /// Clear does. A saved cursor moves up with it. A synchronized update in progress ends first. The
     /// alternate screen is left as it is: its program draws by position
     /// and would lose track of the screen.
     pub fn clear(&mut self, out: &mut Vec<Output>) {
@@ -334,6 +334,9 @@ impl Core {
             let screen = Line(grid.screen_lines() as i32);
             grid.scroll_up(&(Line(0)..screen), above);
             grid.cursor.point.line -= above;
+            // A saved cursor moves with its row, to the top if its row went.
+            let saved = &mut grid.saved_cursor.point.line;
+            *saved = (*saved - above).max(Line(0));
         }
         grid.clear_history();
         self.settle(out);
@@ -930,6 +933,26 @@ mod tests {
         feed(&mut core, b"\x1b[?1049h\r\nx");
         core.clear(&mut Vec::new());
         assert_eq!(core.term().grid()[Line(1)][Column(0)].c, 'x');
+    }
+
+    #[test]
+    fn clear_moves_a_saved_cursor_with_its_row() {
+        let mut core = Core::new(10, 4);
+        feed(&mut core, b"1\r\n2\r\n$ \x1b7ls");
+        core.clear(&mut Vec::new());
+        feed(&mut core, b"\x1b8X");
+        let grid = core.term().grid();
+        let row: String = (0..3).map(|c| grid[Line(0)][Column(c)].c).collect();
+        assert_eq!(row, "$ X");
+        // One saved on a row the clear dropped restores to the top row.
+        let mut core = Core::new(10, 4);
+        feed(&mut core, b"\x1b7\r\n\r\n$ ");
+        core.clear(&mut Vec::new());
+        feed(&mut core, b"\x1b8");
+        assert_eq!(
+            core.term().grid().cursor.point,
+            Point::new(Line(0), Column(0))
+        );
     }
 
     #[test]
