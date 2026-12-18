@@ -255,6 +255,8 @@ fn open_window(
         window_min_size: Some(window_state::MIN_SIZE),
         #[cfg(target_os = "linux")]
         app_id: Some(linux::APP_ID.into()),
+        #[cfg(target_os = "linux")]
+        icon: linux::window_icon(),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(title.clone()),
             appears_transparent: cfg!(target_os = "macos"),

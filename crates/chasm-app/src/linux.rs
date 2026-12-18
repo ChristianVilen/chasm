@@ -1,11 +1,25 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{App, AssetSource, GraphicalEnvironment, WindowingModes, WindowingRequest};
 
 /// Wayland app ID and X11 WM_CLASS, shared with the desktop entry and icon.
 pub const APP_ID: &str = "fi.zendit.chasm";
+
+/// The app icon for X11's `_NET_WM_ICON`, which panels and window switchers
+/// show for a window when no desktop entry matches it. Wayland ignores it
+/// and finds the icon through `APP_ID`'s desktop entry.
+pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
+    static ICON: LazyLock<Option<Arc<image::RgbaImage>>> = LazyLock::new(|| {
+        let png = include_bytes!("../../../assets/icon/chasm-128.png");
+        image::load_from_memory_with_format(png, image::ImageFormat::Png)
+            .ok()
+            .map(|icon| Arc::new(icon.into_rgba8()))
+    });
+    ICON.clone()
+}
 
 fn display_diagnostic(env: &GraphicalEnvironment) -> Result<&'static str> {
     match env.guess_compositor() {
@@ -62,6 +76,12 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_icon_decodes() {
+        let icon = window_icon().unwrap();
+        assert_eq!(icon.dimensions(), (128, 128));
+    }
 
     #[test]
     fn a_desktop_launch_needs_at_least_one_nonempty_display_name() {

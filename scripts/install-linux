@@ -25,6 +25,9 @@ APP_ID = "fi.zendit.chasm"
 # License notices, installed beside the programs. An install from a
 # checkout goes without THIRD_PARTY_LICENSES when cargo-about is missing.
 NOTICES = ("LICENSE", "THIRD_PARTY_LICENSES")
+# Rendered copies of chasm.svg for the hicolor sizes, for launchers and
+# docks that don't draw SVG icons.
+ICONS = {"chasm-128.png": "128x128", "chasm-256.png": "256x256"}
 
 
 def desktop(app, channel, identity):
@@ -78,7 +81,7 @@ def replace(new, app):
 
 
 def stage(sources, new, channel, links, entry):
-    for name in (*PROGRAMS, *(n for n in NOTICES if n in sources), "chasm.svg"):
+    for name in (*PROGRAMS, *(n for n in NOTICES if n in sources), "chasm.svg", *ICONS):
         src = sources[name]
         info = src.lstat()
         if not stat.S_ISREG(info.st_mode) or not info.st_size:
@@ -90,6 +93,9 @@ def stage(sources, new, channel, links, entry):
         target.chmod(0o755 if name in PROGRAMS else 0o644)
     if ET.parse(new / "chasm.svg").getroot().tag != "{http://www.w3.org/2000/svg}svg":
         raise ValueError("invalid chasm.svg")
+    for name in ICONS:
+        if not (new / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError(f"invalid {name}")
     (new / ".chasm-channel").write_text(channel + "\n")
     (new / ".chasm-links").write_text(links)
     (new / "chasm.desktop").write_text(entry)
@@ -144,7 +150,8 @@ def check_helper(new, build, env):
     raise ValueError(f"{HELPER} --version failed ({result.returncode}): {why}")
 
 
-FILES = {*PROGRAMS, *NOTICES, ".chasm-channel", ".chasm-links", "chasm.desktop", "chasm.svg"}
+FILES = {*PROGRAMS, *NOTICES, *ICONS, ".chasm-channel", ".chasm-links", "chasm.desktop",
+         "chasm.svg"}
 
 
 def check_owned(app, channel, manifest):
@@ -171,6 +178,28 @@ def unlink(link, target):
         link.unlink()
 
 
+def refresh(data):
+    """Tells desktop caches about changed entries and icons. Best effort:
+    the files are in place either way, and most desktops notice them."""
+    hicolor = data / "icons/hicolor"
+    try:
+        os.utime(hicolor)
+    except OSError:
+        pass
+    # Only refresh caches that exist. A new one would go stale for every
+    # other program that changes these directories without refreshing it.
+    applications = data / "applications"
+    commands = {applications / "mimeinfo.cache": ["update-desktop-database", "-q", applications],
+                hicolor / "icon-theme.cache": ["gtk-update-icon-cache", "-q", "-t", "-f", hicolor]}
+    for cache, command in commands.items():
+        if cache.is_file() and shutil.which(command[0]):
+            try:
+                subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+
 def install(args):
     channel = args.channel
     if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,47}", channel):
@@ -189,6 +218,11 @@ def install(args):
         (data / "applications").resolve() / f"{identity}.desktop": app / "chasm.desktop",
         (data / "icons/hicolor/scalable/apps").resolve() / f"{identity}.svg": app / "chasm.svg",
     }
+    # .chasm-links records only the links above, the ones the updater
+    # reads. The PNG icons' links follow from the same data home.
+    manifest = json.dumps([str(link) for link in links])
+    links.update(((data / f"icons/hicolor/{size}/apps").resolve() / f"{identity}.png", app / name)
+                 for name, size in ICONS.items())
     for path in (app, *links):
         if not path.is_absolute() or not str(path).isprintable() or ":" in str(path):
             raise ValueError(f"unsupported installation path: {path!r}")
@@ -196,7 +230,6 @@ def install(args):
             raise ValueError(f"cannot install inside another chasm installation: {path}")
     if any(link == app or app in link.parents or link in app.parents for link in links):
         raise ValueError("installation and links overlap")
-    manifest = json.dumps([str(link) for link in links])
     if not args.uninstall:
         app.parent.mkdir(parents=True, exist_ok=True)
     lock = os.open(app.parent, os.O_DIRECTORY) if app.parent.exists() else None
@@ -217,6 +250,7 @@ def install(args):
                 unlink(link, target)
             if existing:
                 discard(app)
+            refresh(data)
             print(f"Uninstalled {app}. Kept channel data and settings.")
             return
 
@@ -227,6 +261,7 @@ def install(args):
                                             text=True).splitlines()
             sources = {Path(p).name: Path(p) for p in paths}
             sources["chasm.svg"] = root / "assets/icon/chasm.svg"
+            sources.update((name, root / "assets/icon" / name) for name in ICONS)
             notices = subprocess.check_output([source / "bundle-files", "--notice-files"],
                                               text=True).splitlines()
             sources.update((Path(p).name, Path(p)) for p in notices)
@@ -239,7 +274,8 @@ def install(args):
                                  "development files and rebuild")
             sources[HELPER] = Path(found.stdout.strip())
         else:
-            sources = {name: source / name for name in (*PROGRAMS, *NOTICES, "chasm.svg")}
+            sources = {name: source / name
+                       for name in (*PROGRAMS, *NOTICES, "chasm.svg", *ICONS)}
         new = Path(tempfile.mkdtemp(dir=app.parent, prefix=".chasm-stage-"))
         created = []
         published = False
@@ -271,6 +307,7 @@ def install(args):
                 discard(old)
             except (OSError, ValueError) as error:
                 print(f"Kept previous tree at {old}: {error}", file=sys.stderr)
+        refresh(data)
         print(f"Installed {app}. Quit and reopen chasm to use the new build.")
         if unloadable:
             print(f"Browser pages won't show: {HELPER} can't load {unloadable}. Install "

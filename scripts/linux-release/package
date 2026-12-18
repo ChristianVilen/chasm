@@ -20,7 +20,7 @@ done <"$stage/files"
 helper=$(/target/release/chasm-app --print-webkit-helper)
 install -m755 "$helper" "$tree/chasm-webkit"
 install -m755 scripts/install-linux "$tree/install"
-install -m644 assets/icon/chasm.svg "$tree/"
+install -m644 assets/icon/chasm.svg assets/icon/chasm-128.png assets/icon/chasm-256.png "$tree/"
 # scripts/release-linux generates THIRD_PARTY_LICENSES outside the builder.
 install -m644 LICENSE /notices/THIRD_PARTY_LICENSES "$tree/"
 install -m644 dev/linux-install.md "$tree/README.md"

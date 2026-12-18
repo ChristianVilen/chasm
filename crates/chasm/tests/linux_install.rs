@@ -25,7 +25,9 @@ fn installed_daemon_finds_new_companions_after_exchange() {
     fs::create_dir_all(&bin).unwrap();
     fs::rename(home.join("claude"), bin.join("claude")).unwrap();
     fs::copy(root.join("scripts/install-linux"), source.join("install")).unwrap();
-    fs::copy(root.join("assets/icon/chasm.svg"), source.join("chasm.svg")).unwrap();
+    for icon in ["chasm.svg", "chasm-128.png", "chasm-256.png"] {
+        fs::copy(root.join("assets/icon").join(icon), source.join(icon)).unwrap();
+    }
     for notice in ["LICENSE", "THIRD_PARTY_LICENSES"] {
         fs::write(source.join(notice), "notice\n").unwrap();
     }

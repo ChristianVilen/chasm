@@ -4,6 +4,7 @@
 import ctypes
 import errno
 import hashlib
+import json
 import os
 from pathlib import Path
 import runpy
@@ -39,6 +40,10 @@ with tempfile.TemporaryDirectory() as tmp:
     settings.write_text("keep")
     shutil.copy(script, tree / "install")
     shutil.copy(root / "assets/icon/chasm.svg", tree)
+    for name in installer["ICONS"]:
+        shutil.copy(root / "assets/icon" / name, tree)
+    pngs = {data / f"icons/hicolor/{size}/apps/fi.zendit.chasm.canary.png": name
+            for name, size in installer["ICONS"].items()}
     for name in installer["NOTICES"]:
         (tree / name).write_text(f"{name} notice\n")
     for name in installer["PROGRAMS"]:
@@ -75,6 +80,25 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--bin-dir", app, channel="nested", ok=False)
     assert command.resolve() == app / "chasm"
     assert icon.read_bytes() == (tree / "chasm.svg").read_bytes()
+    for png, name in pngs.items():
+        assert png.read_bytes() == (tree / name).read_bytes()
+    # The updater reads the recorded links and expects exactly these three.
+    assert json.loads((app / ".chasm-links").read_text()) == [str(command), str(entry), str(icon)]
+    # A tree installed without the PNG icons gains them on upgrade, and an
+    # existing icon cache learns of them.
+    for png, name in pngs.items():
+        png.unlink()
+        (app / name).unlink()
+    cache = data / "icons/hicolor/icon-theme.cache"
+    refresh = shutil.which("gtk-update-icon-cache", path="/usr/bin:/bin")
+    if refresh:
+        subprocess.run([refresh, "-q", "-t", "-f", cache.parent], check=True)
+        os.utime(cache, (0, 0))
+    run()
+    if refresh:
+        assert cache.stat().st_mtime > 0 and b"fi.zendit.chasm.canary" in cache.read_bytes()
+    for png, name in pngs.items():
+        assert png.resolve() == app / name
     for name in installer["NOTICES"]:
         assert (app / name).read_bytes() == (tree / name).read_bytes()
     assert f'Exec="{app}/chasm-app"' in entry.read_text()
@@ -128,7 +152,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(ok=False, why="chasm-webkit is not the page helper built with this chasm-app")
     build_helper(working)
     assert app.stat().st_ino == before
-    for link in (command, icon, entry):
+    for link in (command, icon, entry, *pngs):
         target = os.readlink(link)
         link.unlink()
         link.symlink_to(home / "unrelated")
@@ -162,7 +186,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--uninstall", channel="fresh")
     build_helper(working)
     run("--uninstall")
-    assert not any(os.path.lexists(p) for p in (app, command, entry, icon))
+    assert not any(os.path.lexists(p) for p in (app, command, entry, icon, *pngs))
     assert (bin_dir / "chasm-other").is_file()
     shutil.rmtree(dest)
     run("--uninstall", channel="other")
