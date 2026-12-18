@@ -9,7 +9,7 @@ use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, DragMoveEvent, FontWeight, KeyBinding, MouseButton,
-    MouseDownEvent, MouseUpEvent, SharedString, Stateful, Window, actions, div, prelude::*, px,
+    MouseDownEvent, SharedString, Stateful, Window, actions, div, prelude::*, px,
 };
 
 use crate::icons::{Icon, icon};
@@ -299,9 +299,11 @@ fn tab_element(
             .into_any_element(),
     };
     let name = match editor {
-        // Clicks in the editor are its own, not the tab's.
+        // Clicks in the editor are its own, not the tab's: a middle one
+        // pastes there rather than closing the tab.
         Some(editor) => div()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .w(style::r(130.))
             .px(style::r(5.))
             .py(px(1.))
@@ -443,16 +445,15 @@ fn tab_element(
                 on_menu(TabEvent::Menu(id, event.position), window, cx);
             },
         )
-        // A middle click closes it as its x does; the press itself does
-        // nothing, as a browser's tab does.
-        .on_mouse_down(MouseButton::Middle, |_, window, cx| {
-            cx.stop_propagation();
-            window.prevent_default();
-        })
+        // A middle click, pressed and released on it, closes it as its x
+        // does; the press itself does nothing, as a browser's tab does.
+        .on_mouse_down(MouseButton::Middle, |_, window, _| window.prevent_default())
         .when(can_act, |d| {
-            d.on_mouse_up(MouseButton::Middle, move |_: &MouseUpEvent, window, cx| {
-                cx.stop_propagation();
-                on_middle(TabEvent::Close(id, middle_shown.clone()), window, cx)
+            d.on_aux_click(move |event: &ClickEvent, window, cx| {
+                if event.is_middle_click() {
+                    cx.stop_propagation();
+                    on_middle(TabEvent::Close(id, middle_shown.clone()), window, cx)
+                }
             })
         })
         // Dragged, it moves in the strip; not while its name is edited.
@@ -526,7 +527,8 @@ mod tests {
         }
     }
 
-    struct Strip(Rc<RefCell<Vec<TabEvent>>>);
+    /// The strip's events, and the tab whose name is being edited.
+    struct Strip(Rc<RefCell<Vec<TabEvent>>>, Option<u8>);
 
     impl Render for Strip {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -549,7 +551,10 @@ mod tests {
                 drop: None,
                 shell_target: None,
                 can_act: true,
-                renaming: None,
+                renaming: self.1.map(|n| {
+                    let editor = div().debug_selector(|| "rename-editor".into()).h(px(14.));
+                    (w(n), editor.into_any_element())
+                }),
                 popup: None,
                 drag: titlebar::Drag::default(),
                 lead: None,
@@ -566,10 +571,17 @@ mod tests {
     fn strip(
         cx: &mut TestAppContext,
     ) -> (Rc<RefCell<Vec<TabEvent>>>, &mut gpui::VisualTestContext) {
+        strip_renaming(cx, None)
+    }
+
+    fn strip_renaming(
+        cx: &mut TestAppContext,
+        renaming: Option<u8>,
+    ) -> (Rc<RefCell<Vec<TabEvent>>>, &mut gpui::VisualTestContext) {
         let events = Rc::new(RefCell::new(Vec::new()));
         let (_, cx) = cx.add_window_view({
             let events = events.clone();
-            |_, _| Strip(events)
+            move |_, _| Strip(events, renaming)
         });
         cx.run_until_parked();
         (events, cx)
@@ -588,6 +600,27 @@ mod tests {
         cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(*events.borrow(), [TabEvent::Close(w(2), vec![])]);
+    }
+
+    #[gpui::test]
+    fn middle_press_on_one_tab_and_release_on_another_closes_neither(cx: &mut TestAppContext) {
+        let (events, cx) = strip(cx);
+        let (from, to) = (bounds(cx, 1).center(), bounds(cx, 2).center());
+        cx.simulate_mouse_down(from, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Middle, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), []);
+    }
+
+    #[gpui::test]
+    fn middle_click_in_the_rename_editor_keeps_the_tab(cx: &mut TestAppContext) {
+        let (events, cx) = strip_renaming(cx, Some(2));
+        let at = cx.debug_bounds("rename-editor").unwrap().center();
+        cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), []);
     }
 
     #[gpui::test]
