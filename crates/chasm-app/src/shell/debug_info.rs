@@ -1,5 +1,6 @@
-//! Copying a session's debug info: what chasmd knows of it for a bug
-//! report, as `chasm ctl session info` prints it.
+//! Copying a session's link, `@session:<id>`, which a composer shows as
+//! the session's chip, and its debug info: what chasmd knows of it for a
+//! bug report, as `chasm ctl session info` prints it.
 
 use chasm_model::SessionId;
 use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq};
@@ -8,6 +9,13 @@ use gpui::{ClipboardItem, Context};
 use super::Shell;
 
 impl Shell {
+    /// Copies `session`'s link, to paste into another chat.
+    pub(super) fn copy_session_link(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let link = chasm_model::session_mention(session);
+        cx.write_to_clipboard(ClipboardItem::new_string(link));
+        self.toast("Session link copied", None, cx);
+    }
+
     /// Asks chasmd for `session`'s debug info, to copy once it answers.
     pub(super) fn copy_debug_info(&mut self, session: SessionId, cx: &mut Context<Self>) {
         if !self.hub.read(cx).state().can_act() {

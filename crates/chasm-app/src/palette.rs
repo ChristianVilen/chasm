@@ -394,6 +394,12 @@ const SPECS: &[Spec] = &[
         "title name agent",
     ),
     spec(
+        "copy-session-link",
+        "Copy session link",
+        Group::Agents,
+        "mention chip reference paste id",
+    ),
+    spec(
         "copy-debug-info",
         "Copy session debug info",
         Group::Agents,

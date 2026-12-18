@@ -285,6 +285,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "merge-and-remove-worktree",
     "copy-branch-name",
     "rename-session",
+    "copy-session-link",
     "copy-debug-info",
     "reopen-side-chat",
     "toggle-focus",

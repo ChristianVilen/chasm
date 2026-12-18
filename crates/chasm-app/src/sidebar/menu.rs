@@ -33,6 +33,8 @@ pub enum Pick {
     HandOver(SessionId, Harness),
     /// Edits the session's name in its pane's header.
     Rename(SessionId),
+    /// Copies the session's link, `@session:<id>`, to paste into a chat.
+    CopySessionLink(SessionId),
     /// Copies what chasmd knows of the session for a bug report.
     CopyDebugInfo(SessionId),
     /// Shows the side chat beside its parent again.
@@ -323,6 +325,8 @@ pub fn session_menu<Tz: TimeZone>(
         None => item("Rename", None, Pick::Rename(id)),
         Some(why) => disabled("Rename", Some(why.into()), Pick::Rename(id)),
     });
+    // The link is the session's ID, so it needs nothing of chasmd.
+    items.push(item("Copy session link", None, Pick::CopySessionLink(id)));
     let copy = Pick::CopyDebugInfo(id);
     items.push(match cx.can_act {
         true => item("Copy debug info", None, copy),
@@ -1699,6 +1703,7 @@ pub(crate) mod tests {
             items,
             [
                 "Rename",
+                "Copy session link",
                 "Copy debug info",
                 "In 3 hours (17:30)",
                 "This evening (19:00)",
@@ -1796,12 +1801,21 @@ pub(crate) mod tests {
             },
         ] {
             let items = session_menu(&idle, cx, &AgentProcess::default(), &now());
-            // Copying what chasmd knows waits for nothing but chasmd.
+            // Copying what chasmd knows waits for nothing but chasmd, and
+            // copying the link for nothing at all.
             let copy = |i: &&MenuItem<Pick>| i.label == "Copy debug info";
-            assert!(items.iter().filter(|i| !copy(i)).all(|i| !i.enabled));
+            let link = |i: &&MenuItem<Pick>| i.label == "Copy session link";
+            assert!(
+                (items.iter())
+                    .filter(|i| !copy(i) && !link(i))
+                    .all(|i| !i.enabled)
+            );
             assert_eq!(items.iter().find(copy).unwrap().enabled, cx.can_act);
+            let link = items.iter().find(link).unwrap();
+            assert!(link.enabled);
+            assert_eq!(link.action, Some(Pick::CopySessionLink(idle.id)));
             // Disabled items stay items, not separators.
-            assert_eq!(shown(&items).len(), 10);
+            assert_eq!(shown(&items).len(), 11);
         }
     }
 

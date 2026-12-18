@@ -88,6 +88,17 @@ impl Shell {
                 return (self.job_items(cx).is_empty())
                     .then(|| "Nothing Chasm can stop is running.".into());
             }
+            // The link is the session's ID, so it needs nothing of chasmd.
+            Cmd::CopySessionLink => {
+                return match self.selected() {
+                    Some(crate::workspace::Selection::Agent(id))
+                        if self.model.agent(id).is_some() =>
+                    {
+                        None
+                    }
+                    _ => why("No session is shown."),
+                };
+            }
             Cmd::CopyDebugInfo if !self.hub.read(cx).state().can_act() => {
                 return why("chasmd isn't connected; it knows the session's details.");
             }

@@ -134,6 +134,9 @@ pub enum Cmd {
     /// Edits the shown session's name in its pane's header, as its menu's
     /// "Rename" does.
     RenameSession,
+    /// Copies the shown session's link, `@session:<id>`, as its menu's
+    /// "Copy session link" does.
+    CopySessionLink,
     /// Copies what chasmd knows of the shown session for a bug report, as
     /// its menu's "Copy debug info" does.
     CopyDebugInfo,

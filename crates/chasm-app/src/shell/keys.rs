@@ -349,6 +349,11 @@ impl Shell {
                     self.start_session_rename(session, cx);
                 }
             }
+            Cmd::CopySessionLink => {
+                if let Some(Selection::Agent(session)) = self.selected() {
+                    self.copy_session_link(session, cx);
+                }
+            }
             Cmd::CopyDebugInfo => {
                 if let Some(Selection::Agent(session)) = self.selected() {
                     self.copy_debug_info(session, cx);
@@ -852,6 +857,7 @@ impl Shell {
                 }
                 HistoryEvent::Fork(hit) => this.fork_hit(hit, cx),
                 HistoryEvent::OpenWorktree(worktree) => this.select_worktree(worktree.clone(), cx),
+                HistoryEvent::CopyLink(session) => this.copy_session_link(*session, cx),
                 HistoryEvent::Delete(hit) => {
                     this.pending_sheet = Some(PendingSheet::DeleteHistory(hit.clone()));
                     cx.notify();

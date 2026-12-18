@@ -564,6 +564,7 @@ impl Cmd {
             "merge-and-remove-worktree" => MergeAndRemoveWorktree,
             "copy-branch-name" => CopyBranchName,
             "rename-session" => RenameSession,
+            "copy-session-link" => CopySessionLink,
             "copy-debug-info" => CopyDebugInfo,
             "reopen-side-chat" => ReopenSideChat,
             "toggle-focus" => ToggleFocus,

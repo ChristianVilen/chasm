@@ -28,7 +28,7 @@ use chasm_markup_view::SelectBody;
 use chasm_model::ItemStatus;
 use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
-    HistoryMessage, ProjectId, WorktreeRef,
+    HistoryMessage, ProjectId, SessionId, WorktreeRef,
 };
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
@@ -71,6 +71,8 @@ pub enum HistoryEvent {
     Recover(ProjectId, Box<HistoryHit>),
     Fork(Box<HistoryHit>),
     OpenWorktree(WorktreeRef),
+    /// Asks to copy the chasm session's link.
+    CopyLink(SessionId),
     /// Asks to delete the session.
     Delete(Box<HistoryHit>),
     Close,
@@ -125,6 +127,7 @@ enum RowPick {
     Continue,
     Fork,
     OpenWorktree,
+    CopyLink,
     CopyId,
     CopyResume,
     Reveal,
@@ -990,6 +993,11 @@ impl HistoryBrowser {
                     cx.emit(HistoryEvent::OpenWorktree(w));
                 }
             }
+            RowPick::CopyLink => {
+                if let Some(session) = hit.session.or(hit.archived) {
+                    cx.emit(HistoryEvent::CopyLink(session));
+                }
+            }
             RowPick::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(hit.native_id)),
             RowPick::CopyResume => {
                 cx.write_to_clipboard(ClipboardItem::new_string(hit.resume_command.clone()))
@@ -1063,6 +1071,14 @@ impl HistoryBrowser {
                 self.worktree(hit).is_some(),
             ),
             MenuItem::separator(),
+            // A chasm session's link; a transcript chasm never ran has none.
+            entry(
+                "Copy session link",
+                None,
+                RowPick::CopyLink,
+                hit.session.or(hit.archived).is_some(),
+            ),
+            // The harness's own ID, as its resume command takes it.
             entry("Copy session ID", None, RowPick::CopyId, true),
             entry("Copy resume command", None, RowPick::CopyResume, true),
             entry(
@@ -2908,6 +2924,18 @@ mod tests {
             let items = view.row_items(&live);
             assert_eq!(items[0].label.as_ref(), "Show");
             assert!(!items.last().unwrap().enabled);
+            // Only a session Chasm ran, archived or not, has a link.
+            let link = |items: &[MenuItem<RowPick>]| {
+                let item = items.iter().find(|i| i.label == "Copy session link");
+                item.unwrap().enabled
+            };
+            assert!(link(&items));
+            assert!(!link(&view.row_items(&hit(3))));
+            let archived = HistoryHit {
+                archived: live.session,
+                ..hit(3)
+            };
+            assert!(link(&view.row_items(&archived)));
         });
         view.update(cx, |view, cx| {
             view.hits[1].session = Some(format!("{:026}", 1).parse().unwrap());
