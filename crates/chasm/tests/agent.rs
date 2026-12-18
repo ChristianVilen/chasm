@@ -1199,7 +1199,7 @@ fn a_merge_outside_an_agent_can_land_while_an_agent_works_in_the_base() {
 }
 
 #[test]
-fn a_worker_merges_while_unrelated_agents_and_coordinators_work_in_the_base() {
+fn a_worker_merges_while_agents_in_the_base_work_or_wait_on_requests() {
     let chasm = Chasm::start("merge-nested", 4);
     chasm.ok(&["agent", "new", "work"]);
     let boss = ids(&chasm)[0].clone();
@@ -1259,16 +1259,18 @@ fn a_worker_merges_while_unrelated_agents_and_coordinators_work_in_the_base() {
     // Leave an unrelated agent working in the base through the fast-forward.
     chasm.ok(&["agent", "new", "work"]);
 
-    // A coordinator's open request still blocks the merge.
-    let out = chasm.run(&["agent", "send", &boss, "--interrupt", "--wait", "approval"]);
+    // An open request in the source blocks rewriting its branch.
+    let out = chasm.run(&["agent", "send", &middle, "--wait", "approval"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     let out = merge();
     assert!(!out.status.success(), "{}", text(&out));
-    // It names the coordinator and the base's checkout.
-    let said = text(&out);
-    assert!(said.contains("proj/1 in "), "{said}");
-    assert!(said.contains("/proj waits on a request"), "{said}");
-    chasm.ok(&["agent", "send", &boss, "--interrupt", "work"]);
+    let said = format!("kid/1 in {} waits on a request", path.display());
+    assert!(text(&out).contains(&said), "{}", text(&out));
+    chasm.ok(&["agent", "send", &middle, "--interrupt", "--wait", "done"]);
+
+    // A coordinator's open question in the base doesn't block the merge.
+    let out = chasm.run(&["agent", "send", &boss, "--interrupt", "--wait", "question"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
 
     let out = merge();
     assert!(out.status.success(), "{}", text(&out));

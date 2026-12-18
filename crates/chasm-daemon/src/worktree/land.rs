@@ -205,20 +205,21 @@ pub(super) enum CheckoutRole {
     MergeTarget,
 }
 
-/// A running turn only blocks rewriting its own branch. Open requests
-/// from other agents block changes to either checkout.
+/// Refuses rewriting the branch checked out at `path` while an agent
+/// there but `from` runs a turn or waits on a request. A merge's target
+/// checkout isn't checked: a fast-forward only moves its files forward,
+/// the same under an agent waiting on a question or an approval as under
+/// one running a turn.
 pub(super) fn agents_busy(
     shared: &Shared,
     path: &Path,
     from: Option<SessionId>,
-    role: CheckoutRole,
 ) -> Result<(), ActResult> {
     let agents = crate::removal::chasm_in(shared, path)
         .map_err(|e| check_failed(e, None))?
         .agents;
     for agent in agents.into_iter().filter(|a| Some(a.session) != from) {
         let reason = match agent.state {
-            WorktreeAgentState::Working {} if matches!(role, CheckoutRole::MergeTarget) => continue,
             WorktreeAgentState::Working {} => BusyReason::Turn {},
             WorktreeAgentState::Waiting {} => BusyReason::Request {},
             WorktreeAgentState::Idle {} => continue,
@@ -243,7 +244,7 @@ pub(super) fn rewritable(
     from: Option<SessionId>,
 ) -> Result<(Catalog, chasm_catalog::Worktree, Tools), ActResult> {
     let path = Path::new(&worktree.path);
-    agents_busy(shared, path, from, CheckoutRole::Source)?;
+    agents_busy(shared, path, from)?;
     let catalog = match catalog_of(shared, &worktree.project, None) {
         Ok(Some(catalog)) => catalog,
         Ok(None) => return Err(rejected(Rejection::NotFound {})),
@@ -385,7 +386,8 @@ pub(super) fn merge(
         Ok(found) => found,
         Err(result) => return result,
     };
-    // The fast-forward changes the target's checkout under its agents too.
+    // The fast-forward changes the target's checkout too. Its agents,
+    // working or waiting on a request, don't stop it.
     let base_dir = (catalog.worktrees.iter())
         .find(|w| base.is_some() && w.branch_name() == base.as_deref())
         .map(|w| w.path.clone());
@@ -393,9 +395,6 @@ pub(super) fn merge(
         // Its rebase or conflict isn't the merge's to abort.
         if let Err(reason) = hold.add(&dir, CheckoutRole::MergeTarget) {
             return rejected(reason);
-        }
-        if let Err(result) = agents_busy(shared, &dir, from, CheckoutRole::MergeTarget) {
-            return result;
         }
     }
     if hold.wait.is_some_and(Conn::is_closed) {
