@@ -5,9 +5,9 @@
 //! a run a background, so inline code can't be smaller, padded or bordered
 //! like on GitHub and Slack. [`InlineText`] shapes each [`Segment`] at its own
 //! size, breaks lines itself (after spaces and hyphens, around emoji, at
-//! `\n`, and inside words too long for a line), puts every part of a line on
-//! one baseline and draws chips around boxed segments, cut open where they
-//! wrap.
+//! `\n`, and inside words too long for a line, at their `_`, `/`, `.` or
+//! `::` where it can), puts every part of a line on one baseline and draws
+//! chips around boxed segments, cut open where they wrap.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -1326,35 +1326,71 @@ fn break_offsets(text: &str) -> Vec<usize> {
     out
 }
 
-/// Cuts a word too wide for a line into parts that fit, between
+/// Cuts a word too wide for a line into parts that fit: after the last
+/// [`soft_break`] that fits, a `.` only when no other does, or else between
 /// characters.
 fn cut_word(items: &[Item], word: Word, wrap: Pixels) -> Vec<Word> {
+    // A word cut before comes back in parts; each piece's soft breaks are
+    // found across its whole text.
+    let mut joined = Word::new();
+    for (piece, range) in word {
+        match joined.last_mut() {
+            Some((last, prev)) if *last == piece && prev.end == range.start => prev.end = range.end,
+            _ => joined.push((piece, range)),
+        }
+    }
     let mut parts = vec![Word::new()];
     let mut x = px(0.);
-    for (piece, range) in word {
+    for (piece, range) in joined {
         let item = &items[piece];
         if range.start == 0 {
             x += item.lead;
         }
+        let text = item.text;
         let mut start = range.start;
-        for (offset, c) in item.text[range.clone()].char_indices() {
+        // The last soft break in this part and the line's width up to it:
+        // one after a `.`, which parts a name from its extension, and any
+        // other.
+        let mut soft: [Option<(usize, Pixels)>; 2] = [None, None];
+        let (mut before_that, mut prev) = (None, None);
+        for (offset, c) in text[range.clone()].char_indices() {
             let at = range.start + offset;
             let end = at + c.len_utf8();
             let mut width = item.width(&(at..end));
-            if end == item.text.len() {
+            if end == text.len() {
                 width += item.trail;
             }
             // Spaces hang past the line end instead of starting a line.
             if c != ' ' && x + width > wrap && x > px(0.) {
-                if at > start {
-                    parts.last_mut().unwrap().push((piece, start..at));
+                match soft[1].or(soft[0]) {
+                    Some((cut, before)) => {
+                        parts.last_mut().unwrap().push((piece, start..cut));
+                        x -= before;
+                        start = cut;
+                        // A `.` past an other break moves to the new line.
+                        for slot in &mut soft {
+                            *slot = slot
+                                .filter(|&(at, _)| at > cut)
+                                .map(|(at, w)| (at, w - before));
+                        }
+                    }
+                    None => {
+                        if at > start {
+                            parts.last_mut().unwrap().push((piece, start..at));
+                        }
+                        start = at;
+                        soft = [None, None];
+                        // A chip's lead moves with its first character.
+                        x = if at == 0 { item.lead } else { px(0.) };
+                    }
                 }
                 parts.push(Word::new());
-                start = at;
-                // A chip's lead moves with its first character.
-                x = if at == 0 { item.lead } else { px(0.) };
+            }
+            if at > start && prev.is_some_and(|p| soft_break(before_that, p, c)) {
+                soft[usize::from(prev != Some('.'))] = Some((at, x));
             }
             x += width;
+            (before_that, prev) = (prev, Some(c));
         }
         if start < range.end {
             parts.last_mut().unwrap().push((piece, start..range.end));
@@ -1362,6 +1398,20 @@ fn cut_word(items: &[Item], word: Word, wrap: Pixels) -> Vec<Word> {
     }
     parts.retain(|part| !part.is_empty());
     parts
+}
+
+/// Whether an overlong word is better cut between `before` and `c`, which
+/// `before_that` precedes: after `_`, `/`, `.`, `-`, `\`, `::`, `,`, `=` or
+/// `&` when another character follows, and between a name and `(`, `[` or
+/// `{`. These part identifiers, paths, URLs and calls.
+fn soft_break(before_that: Option<char>, before: char, c: char) -> bool {
+    let joins = |c: char| matches!(c, '_' | '/' | '.' | '-' | '\\' | ':');
+    let after = match before {
+        ':' => before_that == Some(':') && !joins(c),
+        '_' | '/' | '.' | '-' | '\\' | ',' | '=' | '&' => !joins(c),
+        _ => false,
+    };
+    after || (matches!(c, '(' | '[' | '{') && before.is_alphanumeric())
 }
 
 /// Shows the tooltip of the part of `action` at `bounds` once the pointer
@@ -1845,6 +1895,48 @@ mod tests {
         let items = [item("abcdef gh")];
         let lines = layout_lines(&items, 0, Some(px(3.)), true);
         assert_eq!(texts(&items, &lines), ["abc", "def ", "gh"]);
+    }
+
+    #[test]
+    fn cuts_overlong_code_at_its_joints_first() {
+        let cut = |text: &str, wrap: f32| {
+            let items = [item(text)];
+            texts(&items, &layout_lines(&items, 0, Some(px(wrap)), true))
+        };
+        assert_eq!(
+            cut("DBUS_SESSION_BUS_ADDRESS", 18.),
+            ["DBUS_SESSION_BUS_", "ADDRESS"]
+        );
+        assert_eq!(
+            cut("src/chat/markdown.rs", 10.),
+            ["src/chat/", "markdown.", "rs"]
+        );
+        // A `.` gives way to another break that fits.
+        assert_eq!(
+            cut("terminal/src/pointer.rs", 21.),
+            ["terminal/src/", "pointer.rs"]
+        );
+        assert_eq!(cut("ab/cdefgh.ijklmn", 10.), ["ab/", "cdefgh.", "ijklmn"]);
+        assert_eq!(
+            cut("App::write_to_primary", 12.),
+            ["App::write_", "to_primary"]
+        );
+        assert_eq!(cut("a-b--c", 4.), ["a-", "b--c"]);
+        assert_eq!(cut("call(arg_one)", 9.), ["call", "(arg_one)"]);
+        // A part with no joint that fits is cut between characters.
+        assert_eq!(cut("ab_cdefghij", 4.), ["ab_", "cdef", "ghij"]);
+        assert_eq!(cut("abcdefgh_ij", 5.), ["abcde", "fgh_", "ij"]);
+        // A chip's edges count on its first and last line.
+        let mut chip = item("one_two");
+        chip.lead = px(2.);
+        chip.trail = px(2.);
+        let items = [chip];
+        let lines = layout_lines(&items, 0, Some(px(7.)), true);
+        assert_eq!(texts(&items, &lines), ["one_", "two"]);
+        assert_eq!(
+            lines.iter().map(|l| l.width).collect::<Vec<_>>(),
+            [px(6.), px(5.)]
+        );
     }
 
     #[test]

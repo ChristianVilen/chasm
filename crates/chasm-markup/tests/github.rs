@@ -3,7 +3,7 @@
 mod common;
 
 use common::outline;
-use markup::github;
+use markup::{Block, github};
 
 fn snapshot(markdown: &str) -> String {
     outline(&github::parse(markdown))
@@ -188,6 +188,32 @@ fn tables() {
         "| Left | Center | Right | None |\n|:-----|:------:|------:|------|\n\
          | `a\\|b` | **c** | 3 | |\n| ragged |\n"
     ));
+}
+
+#[test]
+fn br_tags_break_lines_only_in_table_cells() {
+    let Block::Table(table) = &github::parse(
+        "| a |\n|---|\n| one<br>two<br/>three<BR />four `x<br>y` **b<br>c** <b>d</b> |\n",
+    )
+    .blocks[0] else {
+        panic!("not a table");
+    };
+    let cell: Vec<(&str, bool)> = table.rows[0][0]
+        .iter()
+        .map(|s| (&*s.text, s.style.code))
+        .collect();
+    assert_eq!(
+        cell,
+        [
+            ("one\ntwo\nthree\nfour ", false),
+            ("x<br>y", true),
+            (" ", false),
+            ("b\nc", false),
+            (" <b>d</b>", false),
+        ]
+    );
+    // Elsewhere a `<br>` is HTML shown as written.
+    assert_eq!(snapshot("one<br>two\n"), "paragraph\n  \"one<br>two\"\n");
 }
 
 #[test]

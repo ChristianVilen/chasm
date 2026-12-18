@@ -471,6 +471,10 @@ impl<'s> Walk<'s> {
                     push_span(out, &code.literal, code_style, link);
                 }
                 NodeValue::HtmlInline(html) if !self.prompt && is_html_comment(html) => {}
+                // A table row is one line, so a cell breaks lines with `<br>`.
+                NodeValue::HtmlInline(html) if is_line_break_tag(html) && in_table_cell(node) => {
+                    push_span(out, "\n", style, link);
+                }
                 NodeValue::HtmlInline(html) => {
                     push_span(out, html, style, link);
                 }
@@ -655,6 +659,20 @@ fn alignment(alignment: &TableAlignment) -> Alignment {
 fn is_top_level<'a>(node: &'a AstNode<'a>) -> bool {
     node.parent()
         .is_some_and(|p| matches!(p.data().value, NodeValue::Document))
+}
+
+/// `<br>`, `<br/>` or `<br />`, in any case.
+fn is_line_break_tag(html: &str) -> bool {
+    let Some(name) = html.strip_prefix('<').and_then(|t| t.strip_suffix('>')) else {
+        return false;
+    };
+    let name = name.strip_suffix('/').unwrap_or(name).trim_end();
+    name.eq_ignore_ascii_case("br")
+}
+
+fn in_table_cell<'a>(node: &'a AstNode<'a>) -> bool {
+    node.ancestors()
+        .any(|n| matches!(n.data().value, NodeValue::TableCell))
 }
 
 fn is_html_comment(html: &str) -> bool {
