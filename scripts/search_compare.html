@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Session search · Chasm</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font:
+        13px -apple-system,
+        BlinkMacSystemFont,
+        system-ui,
+        sans-serif;
+      background: #141519;
+      color: #ececf1;
+      --line: #303039;
+      --dim: #a1a1b0;
+      --accent: #b4a4ff;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0 auto;
+      max-width: 1220px;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: #141519;
+      padding: 18px 16px 0;
+    }
+    .bar,
+    nav,
+    .info,
+    .foot {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: 16px;
+      letter-spacing: -0.3px;
+      font-weight: 600;
+      flex: 1;
+    }
+    button,
+    input {
+      color: inherit;
+      font: inherit;
+    }
+    button {
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: #1f2027;
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #292a34;
+    }
+    button:disabled {
+      opacity: 0.55;
+    }
+    label,
+    #status,
+    .info,
+    .foot,
+    small {
+      font-size: 12px;
+      color: var(--dim);
+    }
+    label {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+    }
+    input[type='checkbox'] {
+      accent-color: var(--accent);
+    }
+    input[type='search'] {
+      width: 100%;
+      margin: 16px 0 8px;
+      padding: 12px 14px;
+      font-size: 16px;
+      border: 1px solid #494957;
+      border-radius: 10px;
+      background: #20212a;
+      color: white;
+    }
+    :focus-visible {
+      outline: 2px solid #a491f7;
+      outline-offset: 1px;
+    }
+    #status {
+      min-height: 16px;
+    }
+    nav,
+    main {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0;
+    }
+    nav {
+      margin: 10px -16px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    nav div {
+      padding: 10px 16px 12px;
+    }
+    h2 {
+      font-size: 15px;
+      line-height: 1.55;
+      color: var(--accent);
+      font-weight: 600;
+    }
+    h2 span {
+      font-weight: 400;
+      color: var(--dim);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .neon {
+      --accent: #64d7c1;
+      border-left: 1px solid var(--line);
+    }
+    .hit {
+      position: relative;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      text-align: left;
+      background: none;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      padding: 13px 15px 13px 10px;
+      min-width: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .hit:hover,
+    .hit.peer {
+      background: #24252f;
+    }
+    .hit.selected {
+      background: #252632;
+      box-shadow: inset 3px 0 var(--accent);
+    }
+    .num {
+      width: 22px;
+      text-align: right;
+      font-size: 12px;
+      color: var(--dim);
+      font-variant-numeric: tabular-nums;
+      padding-top: 2px;
+      flex-shrink: 0;
+    }
+    .body {
+      flex: 1;
+      min-width: 0;
+    }
+    .title,
+    .snippet {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+      line-height: 1.45;
+    }
+    .title {
+      font-weight: 550;
+      font-size: 14px;
+    }
+    .snippet {
+      margin-top: 5px;
+      color: #bbbbc8;
+    }
+    .info {
+      margin-top: 5px;
+      gap: 6px;
+    }
+    .place {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .live,
+    .reason {
+      color: var(--accent);
+    }
+    .foot {
+      margin-top: 8px;
+      justify-content: space-between;
+      font-size: 11px;
+    }
+    mark {
+      color: inherit;
+      background: #76633c99;
+      border-radius: 2px;
+    }
+    dialog {
+      width: min(610px, 92vw);
+      border: 1px solid #464852;
+      border-radius: 14px;
+      padding: 20px;
+      background: #20212a;
+      color: inherit;
+      overflow-wrap: anywhere;
+    }
+    dialog::backdrop {
+      background: #09090caa;
+    }
+    dialog h2 {
+      flex: 1;
+    }
+    dialog p {
+      line-height: 1.5;
+      margin: 12px 0;
+      white-space: pre-wrap;
+    }
+    dialog small {
+      display: block;
+      margin: 10px 0;
+    }
+    #empty {
+      padding: 50px 5px;
+      text-align: center;
+      color: var(--dim);
+    }
+    @media (max-width: 680px) {
+      header {
+        padding: 12px 10px 0;
+      }
+      nav {
+        margin: 8px -10px 0;
+      }
+      nav div {
+        padding: 7px 10px;
+      }
+      .bar {
+        gap: 5px;
+      }
+      .hit {
+        padding: 10px 8px;
+        gap: 5px;
+      }
+      .num {
+        width: auto;
+      }
+      .foot {
+        flex-wrap: wrap;
+        gap: 3px;
+      }
+      .title {
+        font-size: 13px;
+        -webkit-line-clamp: 3;
+      }
+      small,
+      label,
+      .info,
+      #status {
+        font-size: 11px;
+      }
+    }
+  </style>
+  <header>
+    <div class="bar">
+      <h1>Session search</h1>
+      <label><input id="opened" type="checkbox" />Open only</label
+      ><button id="refresh" title="Rebuild the snapshot from Chasm">Refresh</button>
+    </div>
+    <input
+      type="search"
+      autofocus
+      id="query"
+      placeholder="Search names, projects and messages…"
+      aria-label="Search sessions"
+      autocomplete="off"
+      spellcheck="false"
+      maxlength="256"
+    />
+    <div id="status" role="status">Loading sessions…</div>
+    <nav>
+      <div>
+        <h2>Opus <span id="opus"></span></h2>
+        <small>Name and prompt priority</small>
+      </div>
+      <div class="neon">
+        <h2>Neon <span id="neon"></span></h2>
+        <small>Name, BM25 and recency</small>
+      </div>
+    </nav>
+  </header>
+  <main></main>
+  <div id="empty" hidden>No matches in this snapshot.</div>
+  <dialog>
+    <div class="bar">
+      <h2></h2>
+      <button id="close">Close</button>
+    </div>
+    <small></small>
+    <div id="details"></div>
+  </dialog>
+  <script>
+    const $ = (s) => document.querySelector(s),
+      query = $('#query'),
+      main = $('main'),
+      dialog = $('dialog');
+    const key = location.hash.slice(1);
+    let data,
+      version = 0,
+      timer,
+      column = 0,
+      rank = 0,
+      refreshing = false,
+      pendingEnter = false;
+    const kinds = ['opus', 'neon'];
+    function element(tag, cls, text = '') {
+      const e = document.createElement(tag);
+      e.className = cls;
+      e.textContent = text;
+      return e;
+    }
+    function highlight(target, text) {
+      const words = new Set(data.words);
+      for (const part of text.split(/([\p{L}\p{N}\p{M}]+)/u)) {
+        const lower = part.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+        if (
+          words.has(lower) ||
+          (!/\s$/.test(query.value) && data.words.length && lower.startsWith(data.words.at(-1)))
+        ) {
+          target.append(element('mark', '', part));
+        } else target.append(part);
+      }
+    }
+    function age(ms) {
+      const mins = Math.max(0, Math.floor((Date.now() - ms) / 60000));
+      return mins < 1
+        ? 'now'
+        : mins < 60
+          ? mins + 'm'
+          : mins < 1440
+            ? Math.floor(mins / 60) + 'h'
+            : Math.floor(mins / 1440) + 'd';
+    }
+    function otherRank(col, id) {
+      const position = data.rows[id][kinds[col]];
+      return position ? '#' + position : '—';
+    }
+    function preview(hit) {
+      const r = data.rows[hit.id];
+      $('dialog h2').textContent = r.title || 'Untitled';
+      $('dialog small').textContent = [
+        'Opus ' + otherRank(0, r.id),
+        'Neon ' + otherRank(1, r.id),
+        r.place,
+        r.harness,
+        r.state,
+        new Date(r.last).toLocaleString(),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const details = $('#details');
+      details.replaceChildren();
+      for (const [caption, copy] of [
+        ['Matching message', r.snippet],
+        ['First prompt', r.first],
+      ]) {
+        if (!copy || (caption === 'First prompt' && r.snippet === copy)) continue;
+        const p = element('p', '');
+        highlight(p, copy);
+        details.append(element('small', '', caption), p);
+      }
+      dialog.showModal();
+    }
+    function card(hit, col, i) {
+      const r = data.rows[hit.id],
+        btn = element('button', 'hit' + (col ? ' neon' : ''));
+      btn.dataset.id = hit.id;
+      btn.dataset.col = col;
+      btn.dataset.rank = i;
+      const body = element('div', 'body'),
+        title = element('div', 'title');
+      highlight(title, r.title || 'Untitled');
+      const info = element('div', 'info');
+      if (r.state === 'open') info.append(element('span', 'live', 'Open'));
+      const place = element('span', 'place');
+      highlight(place, r.place || r.harness);
+      info.append(place, element('span', '', age(r.last)));
+      body.append(title, info);
+      if (r.snippet) {
+        const snippet = element('div', 'snippet');
+        highlight(snippet, r.snippet);
+        body.append(snippet);
+      }
+      const foot = element('div', 'foot');
+      foot.append(
+        element('span', 'reason', hit.reason),
+        element('span', '', (col ? 'Opus ' : 'Neon ') + otherRank(1 - col, r.id)),
+      );
+      body.append(foot);
+      btn.append(element('span', 'num', i + 1), body);
+      btn.onclick = () => {
+        column = col;
+        rank = i;
+        select();
+        preview(hit);
+      };
+      btn.onmouseenter = () =>
+        main.querySelectorAll('[data-id="' + r.id + '"]').forEach((el) => el.classList.add('peer'));
+      btn.onmouseleave = () => main.querySelectorAll('.peer').forEach((el) => el.classList.remove('peer'));
+      return btn;
+    }
+    function select(scroll = false) {
+      main.querySelector('.selected')?.classList.remove('selected');
+      const el = main.querySelector('[data-col="' + column + '"][data-rank="' + rank + '"]');
+      if (!el) return;
+      el.classList.add('selected');
+      if (scroll) {
+        const top = el.getBoundingClientRect().top,
+          bottom = el.getBoundingClientRect().bottom;
+        if (top < $('header').offsetHeight) window.scrollBy(0, top - $('header').offsetHeight);
+        else if (bottom > innerHeight) window.scrollBy(0, bottom - innerHeight);
+      }
+    }
+    function render() {
+      main.replaceChildren();
+      for (const k of kinds) {
+        const {hits, total} = data[k];
+        $('#' + k).textContent = (hits.length < total ? hits.length + ' of ' : '') + total.toLocaleString();
+      }
+      const n = Math.max(data.opus.hits.length, data.neon.hits.length);
+      $('#empty').hidden = !!n;
+      for (let i = 0; i < n; i++)
+        kinds.forEach((k, c) => {
+          const hit = data[k].hits[i];
+          main.append(hit ? card(hit, c, i) : element('div', ''));
+        });
+      const time = new Date(data.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      $('#status').textContent =
+        data.size.toLocaleString() +
+        ' sessions · ' +
+        time +
+        ' snapshot · ↑↓ select · Tab switch · Enter preview';
+      rank = 0;
+      if (!data[kinds[column]].hits.length) column = 1 - column;
+      select();
+      window.scrollTo(0, 0);
+      if (pendingEnter && n && document.activeElement === query) preview(data[kinds[column]].hits[0]);
+      pendingEnter = false;
+    }
+    async function search(refresh = false) {
+      clearTimeout(timer);
+      const id = ++version;
+      data = null;
+      if (refresh) refreshing = true;
+      $('#refresh').disabled = refreshing;
+      $('#status').textContent = refreshing ? 'Refreshing history…' : 'Searching…';
+      main.inert = true;
+      const text = query.value;
+      try {
+        const response = await fetch(refresh ? '/refresh' : '/search', {
+          method: 'POST',
+          headers: { 'X-Compare': key, 'X-Open': String($('#opened').checked) },
+          body: text,
+        });
+        if (!response.ok) throw Error();
+        const result = await response.json();
+        if (id === version) {
+          data = result;
+          render();
+        }
+      } catch {
+        if (id === version) {
+          main.replaceChildren();
+          for (const k of kinds) $('#' + k).textContent = '';
+          $('#empty').hidden = true;
+          $('#status').textContent = 'Search failed. Check the comparison terminal and try Refresh.';
+        }
+      } finally {
+        if (refresh) {
+          refreshing = false;
+          $('#refresh').disabled = false;
+          if (id !== version) schedule();
+        }
+        if (id === version) main.inert = false;
+      }
+    }
+    function schedule() {
+      version++;
+      pendingEnter = false;
+      data = null;
+      main.inert = true;
+      clearTimeout(timer);
+      if (refreshing) return;
+      timer = setTimeout(() => search(), 110);
+    }
+    query.oninput = schedule;
+    $('#opened').onchange = () => {
+      schedule();
+      query.focus();
+    };
+    $('#refresh').onclick = () => {
+      search(true);
+      query.focus();
+    };
+    $('#close').onclick = () => dialog.close();
+    dialog.onclose = () => query.focus();
+    query.onkeydown = (e) => {
+      if (e.isComposing) return;
+      if (!data) {
+        pendingEnter = e.key === 'Enter';
+        return;
+      }
+      if (e.key === 'Tab' && !e.shiftKey && data[kinds[1 - column]].hits.length) column = 1 - column;
+      else if (e.key === 'ArrowDown') rank++;
+      else if (e.key === 'ArrowUp') rank--;
+      else if (e.key === 'Enter') {
+        const hit = data[kinds[column]].hits[rank];
+        if (hit) preview(hit);
+        return;
+      } else return;
+      e.preventDefault();
+      rank = Math.max(0, Math.min(rank, data[kinds[column]].hits.length - 1));
+      select(true);
+    };
+    search();
+  </script>
+</html>
