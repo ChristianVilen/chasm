@@ -59,7 +59,11 @@ def main():
     sub = blocked(command)
     if sub is None:
         return 0
-    print(f"Plain `cargo {sub}` is blocked in this repository. {REASON[sub]}", file=sys.stderr)
+    print(
+        f"Plain `cargo {sub}` is blocked in this repository, so nothing in this "
+        f"command ran, including any other commands chained with it. {REASON[sub]}",
+        file=sys.stderr,
+    )
     return 2
 
 
