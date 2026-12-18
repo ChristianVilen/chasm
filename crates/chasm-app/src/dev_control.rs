@@ -35,6 +35,11 @@
 //!   and answers its bounds in points: `x= y= width= height=`.
 //!   `click-id ID` also moves to its center and clicks there if the ID
 //!   still has those bounds after hover.
+//! - `close` closes the window as its close button does, saving drafts
+//!   first; `windows` answers `count=<open windows>`; `reopen` opens the
+//!   window again as clicking the Dock icon does, if none is open, and
+//!   answers what `info` does once it was drawn. Requests go to whichever
+//!   shell window is open.
 //! - `badge` answers the Dock badge's label, empty for none.
 //! - `opened` answers the URLs the app was asked to open in the user's own
 //!   application, oldest first, space separated. Under dev control it
@@ -252,8 +257,12 @@ pub fn start(paths: &ChannelPaths, window: AnyWindowHandle, cx: &mut App) -> Res
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(TICK).await;
+            // The app may outlive its window and open another.
+            let Some(window) = current(cx) else {
+                continue;
+            };
             match window.update(cx, |_, window, _| ordered_in(window)) {
-                Err(_) => break,
+                Err(_) => {}
                 Ok(Ok(false)) => {
                     let _ = request_frame(window, cx);
                 }
@@ -265,6 +274,7 @@ pub fn start(paths: &ChannelPaths, window: AnyWindowHandle, cx: &mut App) -> Res
     // One request at a time, in order.
     cx.spawn(async move |cx| {
         while let Ok((line, reply)) = incoming.recv().await {
+            let window = current(cx).unwrap_or(window);
             let answer = match run(&line, window, cx).await {
                 Ok(fields) => format!("ok {fields}"),
                 Err(err) => format!("error {err:#}").replace('\n', " "),
@@ -277,9 +287,28 @@ pub fn start(paths: &ChannelPaths, window: AnyWindowHandle, cx: &mut App) -> Res
     Ok(())
 }
 
+/// The shell's window, if one is open.
+fn current(cx: &mut AsyncApp) -> Option<AnyWindowHandle> {
+    cx.update(|cx| crate::app_window::current(cx).map(Into::into))
+}
+
 async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
     let mut words = line.split_whitespace();
     match (words.next(), words.collect::<Vec<_>>().as_slice()) {
+        (Some("close"), []) => {
+            window.update(cx, |_, window, cx| {
+                crate::actions::Actions::close_window(window, cx)
+            })?;
+            Ok(String::new())
+        }
+        (Some("reopen"), []) => {
+            let window = cx
+                .update(crate::app_window::show)
+                .ok_or_else(|| anyhow!("no window opened"))?;
+            drawn(window.into(), cx).await?;
+            info(window.into(), cx)
+        }
+        (Some("windows"), []) => Ok(format!("count={}", cx.update(|cx| cx.windows().len()))),
         (Some("front"), rest) => {
             let usage = "usage: front [WxH] [passthrough] [corner]";
             let (mut content, mut passthrough, mut corner) = (None, false, false);

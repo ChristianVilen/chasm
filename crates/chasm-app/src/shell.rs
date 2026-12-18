@@ -4424,7 +4424,7 @@ impl Shell {
                 }
             }))
             .on_key_down(cx.listener(Self::unclaimed_esc))
-            .on_action(|_: &Quit, window, cx| Actions::close_window(window, cx))
+            .on_action(|_: &Quit, window, cx| crate::app_window::quit(window, cx))
             .relative()
             .size_full()
             .flex()
@@ -4615,6 +4615,76 @@ pub(crate) mod tests {
         cx.cx.update(Notifier::toggle);
         assert_eq!(click(cx, "test", 1), Some(Selection::Agent(id(2))));
         assert!(!cx.update(|_, cx| notify::opted_in(cx)));
+    }
+
+    /// With the window closed the notifier lets go of it, and a banner
+    /// click opens a new window and shows its agent there.
+    #[gpui::test]
+    fn a_banner_click_with_no_window_opens_one_at_its_agent(cx: &mut gpui::TestAppContext) {
+        use super::{Root, Selection};
+        use crate::notifications::Notifier;
+        use crate::shell::sidebar_view::tests::{index_events, mount};
+        use crate::sidebar::model::tests::{id, session};
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_ui::notify::{self, Tag};
+        use gpui::AppContext as _;
+
+        let (_, vcx) = mount(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
+        let root = vcx.update(|window, cx| {
+            notify::init(cx);
+            Notifier::init(&paths, cx);
+            window.window_handle().downcast::<Root>().unwrap()
+        });
+        vcx.cx.update(|cx| {
+            Notifier::attach(root, cx);
+            let paths = paths.clone();
+            crate::app_window::init(
+                move |cx| {
+                    let paths = paths.clone();
+                    let window = cx.open_window(Default::default(), |window, cx| {
+                        cx.new(|cx| Root::new(paths, window, cx))
+                    })?;
+                    Notifier::attach(window, cx);
+                    Ok(window)
+                },
+                cx,
+            );
+        });
+        let hub = vcx.update(|_, cx| SyncHub::global(cx));
+        let workspace = workspace_events(vcx, 0, vec![]);
+        hub.update(vcx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            let rows =
+                [1, 2].map(|n| session(n, "/w", None, chasm_protocol::SessionStatus::New {}));
+            hub.apply_events(index_events(handle, true, 0, rows.into()), cx);
+            hub.apply_events(workspace, cx);
+        });
+        vcx.run_until_parked();
+        #[cfg(target_os = "linux")]
+        {
+            vcx.cx.update(Notifier::toggle);
+            vcx.run_until_parked();
+            vcx.cx.simulate_prompt_answer("Turn On");
+            vcx.run_until_parked();
+        }
+
+        vcx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(cx.update(|cx| crate::app_window::current(cx)).is_none());
+
+        let tag = Tag::new("test", id(2).to_string()).unwrap();
+        cx.update(|cx| Notifier::on_click(tag, None, cx));
+        cx.run_until_parked();
+        let reopened = cx
+            .update(|cx| crate::app_window::current(cx))
+            .expect("a window opened");
+        assert_ne!(reopened, root);
+        let selected = reopened
+            .update(cx, |root, _, cx| root.shell().read(cx).selected())
+            .unwrap();
+        assert_eq!(selected, Some(Selection::Agent(id(2))));
     }
 
     /// An agent asking something the user has looked at leaves the Dock

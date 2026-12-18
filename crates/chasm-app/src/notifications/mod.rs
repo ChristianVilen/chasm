@@ -27,7 +27,8 @@ use chasm_protocol::{FetchBody, FetchReq, Key, PeekPreview, Row, Topic};
 use chasm_ui::notify::{self, Content, PostOutcome, Status, Tag};
 use chasm_ui::sound;
 use gpui::{
-    App, AppContext as _, Context, Entity, Global, PromptLevel, Task, WindowHandle, actions,
+    App, AppContext as _, Context, Entity, Global, PromptLevel, Subscription, Task, WindowHandle,
+    WindowId, actions,
 };
 use policy::{Banner, Policy, SoundGate};
 
@@ -67,7 +68,10 @@ pub struct Notifier {
     posted: policy::Posted,
     /// The `Index` snapshot bursts were gathered against.
     index_snapshot: u64,
+    /// The shell's window, while one is open.
     shell: Option<WindowHandle<Root>>,
+    /// Following what [`Self::shell`] shows and whether it's active.
+    shell_watch: Vec<Subscription>,
     /// A clicked banner's agent or shell, until the views can show it.
     click: Option<Selection>,
     /// A banner was clicked before the window was there to bring forward.
@@ -120,6 +124,7 @@ impl Notifier {
                 posted: policy::Posted::default(),
                 index_snapshot: 0,
                 shell: None,
+                shell_watch: Vec::new(),
                 click: None,
                 raise: None,
             }
@@ -181,29 +186,45 @@ impl Notifier {
             Self::raise_window(window, token, cx);
         }
         // Permission may have changed in System Settings meanwhile.
-        window
+        let watch = window
             .update(cx, |root, window, cx| {
                 // What the window shows, and whether it's key, changes
                 // what the Dock counts.
                 let shell = root.shell().clone();
                 notifier.update(cx, |_, cx| {
-                    cx.observe(&shell, |this, _, cx| this.update_badge(cx))
-                        .detach();
-                    cx.observe_window_activation(window, |this, window, cx| {
-                        if window.is_window_active() {
-                            if this.enabled {
-                                notify::refresh(cx).detach();
+                    vec![
+                        cx.observe(&shell, |this, _, cx| this.update_badge(cx)),
+                        cx.observe_window_activation(window, |this, window, cx| {
+                            if window.is_window_active() {
+                                if this.enabled {
+                                    notify::refresh(cx).detach();
+                                }
+                                this.dismiss_stale(cx);
                             }
-                            this.dismiss_stale(cx);
-                        }
-                    })
-                    .detach();
+                        }),
+                    ]
                 })
             })
-            .ok();
+            .unwrap_or_default();
+        notifier.update(cx, |this, _| this.shell_watch = watch);
         notifier.update(cx, |this, cx| {
             this.update_badge(cx);
             this.route_click(cx);
+        });
+    }
+
+    /// Lets go of the main window once it closed: what it showed is no
+    /// longer seen, and a click opens a new one.
+    pub fn window_closed(id: WindowId, cx: &mut App) {
+        let Some(notifier) = cx.try_global::<GlobalNotifier>().map(|g| g.0.clone()) else {
+            return;
+        };
+        notifier.update(cx, |this, cx| {
+            if this.shell.is_some_and(|shell| shell.window_id() == id) {
+                this.shell = None;
+                this.shell_watch.clear();
+                this.update_badge(cx);
+            }
         });
     }
 
@@ -522,8 +543,12 @@ impl Notifier {
         if let Some(shell) = self.shell {
             Self::raise_window(shell, token, cx);
         } else {
-            cx.defer(|cx| cx.activate(true));
+            // The window comes up, attaches and is raised with the token.
             self.raise = Some(token);
+            cx.defer(|cx| {
+                cx.activate(true);
+                crate::app_window::show(cx);
+            });
         }
         self.route_click(cx);
     }

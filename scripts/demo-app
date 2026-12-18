@@ -24,6 +24,7 @@ Usage:
   scripts/demo-app scroll --state DIR X Y [--] DX DY
   scripts/demo-app wait-id|click-id --state DIR ID
   scripts/demo-app opened|port-menus|revealed --state DIR
+  scripts/demo-app close|reopen|windows --state DIR
   scripts/demo-app update --state DIR ARG...
   scripts/demo-app browser --state DIR URL|picker SESSION [right|down|left|up]
   scripts/demo-app page --state DIR SESSION -- COMMAND [ARG...]
@@ -292,6 +293,10 @@ permission:
   port-menus   Print process menu destinations as JSON [pid,start_us,action,text] rows.
   opened       Print the URLs the app was asked to open in the user's own
                application, space separated. A controlled app opens none.
+  close        Close the window as its close button does. On macOS the app
+               keeps running without it; elsewhere it quits.
+  reopen       Open the window again, as clicking the Dock icon does.
+  windows      Print how many windows are open (count=N).
   revealed     Print the paths the app was asked to reveal in the file
                manager, space separated. A controlled app reveals none.
   update       Read or drive the app's updater, and print its state
@@ -369,7 +374,7 @@ orig_args=("$@")
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | update | browser | page | drag | release | paste | drop | shot | frames | back | \
+  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | close | reopen | windows | update | browser | page | drag | release | paste | drop | shot | frames | back | \
     shoot | scene | undo-scene | scan | scan-shots | pause | play | __inner)
     command=$1
     shift
@@ -1155,9 +1160,9 @@ if ! $linux && [[ -z ${RROUTE_SIDE-} ]]; then
 fi
 
 case "$command" in
-  front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | update | drag | release | paste | drop | shot | frames | back)
+  front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | close | reopen | windows | update | drag | release | paste | drop | shot | frames | back)
     case "$command:${#args[@]}" in
-      front:0 | back:0 | opened:0 | port-menus:0 | revealed:0 | update:[1-9]* | keys:[1-9]* | shot:1 | move:[23] | click:[234] | scroll:4 | drag:4 | drag:5 | release:2) ;;
+      front:0 | back:0 | opened:0 | port-menus:0 | revealed:0 | close:0 | reopen:0 | windows:0 | update:[1-9]* | keys:[1-9]* | shot:1 | move:[23] | click:[234] | scroll:4 | drag:4 | drag:5 | release:2) ;;
       wait-id:1 | click-id:1 | paste:1 | drop:[3-9]* | drop:[1-9][0-9]* | frames:[3-9]* | frames:[1-9][0-9]*) ;;
       *) state="" ;;
     esac
@@ -1214,7 +1219,8 @@ case "$command" in
         }
         control "$command ${args[*]}" >/dev/null
         ;;
-      opened | port-menus) control "$command" ;;
+      opened | port-menus | reopen | windows) control "$command" ;;
+      close) control close >/dev/null ;;
       revealed) control revealed ;;
       update) control "update ${args[*]}" ;;
       drag | release)

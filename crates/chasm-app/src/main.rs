@@ -1,4 +1,5 @@
 mod actions;
+mod app_window;
 #[cfg(target_os = "linux")]
 mod browser_engine;
 mod changes;
@@ -182,50 +183,12 @@ fn run_shell() -> Result<()> {
         actions::Actions::init(cx);
         updates::Updates::init(&paths.data_dir, cx);
         notifications::Notifier::init(&paths, cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            #[cfg(target_os = "linux")]
-            app_id: Some(linux::APP_ID.into()),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(title),
-                appears_transparent: cfg!(target_os = "macos"),
-                #[cfg(target_os = "macos")]
-                traffic_light_position: Some(titlebar::traffic_light_position()),
-                #[cfg(not(target_os = "macos"))]
-                traffic_light_position: None,
-            }),
-            #[cfg(target_os = "macos")]
-            app_owns_titlebar_drag: true,
-            // Under control, the window never shows on the user's
-            // screen and never takes the keyboard; dev control draws
-            // it and takes its pictures (`dev_control`).
-            focus: !controlled,
-            show: !controlled,
-            // A controlled window never has the keyboard; with
-            // `dev_control::UNTHROTTLED` it draws as often as an
-            // active one, for measuring.
-            inactive_frame_interval: if dev_control::unthrottled() {
-                None
-            } else {
-                WindowOptions::default().inactive_frame_interval
-            },
-            ..Default::default()
+        let open = {
+            let paths = paths.clone();
+            move |cx: &mut App| open_window(&paths, &title, controlled, cx)
         };
-        let window = cx.open_window(options, |window, cx| {
-            #[cfg(target_os = "macos")]
-            macos::trim_occluded_drawables(window, cx);
-            // Drafts are saved before the window goes.
-            window.on_window_should_close(cx, actions::Actions::window_should_close);
-            cx.new(|cx| shell::Root::new(paths.clone(), window, cx))
-        })?;
-        notifications::Notifier::attach(window, cx);
+        let window = open(cx)?;
+        app_window::init(open, cx);
         Ok((paths, window.into()))
     };
 
@@ -247,6 +210,12 @@ fn run_shell() -> Result<()> {
         // An agent's app: no Dock icon, no menu bar, never the active app.
         app = app.with_windowing(gpui::WindowingRequest::Headless);
     }
+    // Clicking the Dock icon with no window open.
+    app.on_reopen(|cx| {
+        if app_window::show(cx).is_some() {
+            cx.activate(true);
+        }
+    });
     app.run(move |cx| {
         let (paths, window) = open_shell(cx).expect("open window");
         if !controlled {
@@ -258,6 +227,54 @@ fn run_shell() -> Result<()> {
         }
     });
     Ok(())
+}
+
+/// Opens a shell window and gives it to the notifier.
+fn open_window(
+    paths: &ChannelPaths,
+    title: &SharedString,
+    controlled: bool,
+    cx: &mut App,
+) -> Result<gpui::WindowHandle<shell::Root>> {
+    let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        #[cfg(target_os = "linux")]
+        app_id: Some(linux::APP_ID.into()),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.clone()),
+            appears_transparent: cfg!(target_os = "macos"),
+            #[cfg(target_os = "macos")]
+            traffic_light_position: Some(titlebar::traffic_light_position()),
+            #[cfg(not(target_os = "macos"))]
+            traffic_light_position: None,
+        }),
+        #[cfg(target_os = "macos")]
+        app_owns_titlebar_drag: true,
+        // Under control, the window never shows on the user's
+        // screen and never takes the keyboard; dev control draws
+        // it and takes its pictures (`dev_control`).
+        focus: !controlled,
+        show: !controlled,
+        // A controlled window never has the keyboard; with
+        // `dev_control::UNTHROTTLED` it draws as often as an
+        // active one, for measuring.
+        inactive_frame_interval: if dev_control::unthrottled() {
+            None
+        } else {
+            WindowOptions::default().inactive_frame_interval
+        },
+        ..Default::default()
+    };
+    let window = cx.open_window(options, |window, cx| {
+        #[cfg(target_os = "macos")]
+        macos::trim_occluded_drawables(window, cx);
+        // Drafts are saved before the window goes.
+        window.on_window_should_close(cx, actions::Actions::window_should_close);
+        cx.new(|cx| shell::Root::new(paths.clone(), window, cx))
+    })?;
+    notifications::Notifier::attach(window, cx);
+    Ok(window)
 }
 
 #[cfg(test)]
