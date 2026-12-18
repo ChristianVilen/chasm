@@ -419,3 +419,140 @@ fn terminal_pane_opens_with_preconfigured_theme_and_without_theme_global(cx: &mu
     );
     assert_eq!(next_theme_or_paste(&mut socket), theme_event(&latte));
 }
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
+    use chasm_shim_protocol::{Button, MouseKind};
+    use gpui::{ClipboardItem, Modifiers, MouseButton, point, px};
+
+    cx.update(chasm_ui::theme::init);
+    cx.update(crate::bind_keys);
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ChannelPaths::new(
+        Channel::parse("test-primary").unwrap(),
+        tmp.path(),
+        u32::MAX,
+    );
+    let id = format!("{:026}", 4).parse().unwrap();
+    let run = RunSeq(1);
+    let (viewer, mut socket) = attach(Target::new(&paths, id, run));
+    let mut viewer = Some(viewer);
+
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        TerminalPane::with_viewer(
+            paths.clone(),
+            id,
+            run,
+            viewer.take().unwrap(),
+            gpui::Task::ready(()),
+            window,
+            cx,
+        )
+    });
+    pane.update(cx, TerminalPane::pump);
+    feed_screen_with_find_hit(&pane, cx);
+    cx.run_until_parked();
+
+    let next_input = |socket: &mut IpcStream| loop {
+        match read_msg(socket).unwrap().unwrap() {
+            Request::Input(
+                event @ (InputEvent::Paste(_) | InputEvent::Mouse { .. } | InputEvent::Key { .. }),
+            ) => return event,
+            Request::Input(InputEvent::Focus(_) | InputEvent::Theme { .. })
+            | Request::Frames { .. }
+            | Request::Resize { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+
+    cx.update(|_, cx| {
+        cx.write_to_primary(ClipboardItem::new_string("from-primary".into()));
+        cx.write_to_clipboard(ClipboardItem::new_string("from-clipboard".into()));
+    });
+
+    // Middle click focuses the unfocused pane and pastes PRIMARY.
+    let click_at = point(px(20.), px(20.));
+    cx.update(|window, cx| {
+        assert!(!pane.read(cx).focus_handle(cx).is_focused(window));
+    });
+    cx.simulate_mouse_down(click_at, MouseButton::Middle, Modifiers::none());
+    cx.simulate_mouse_up(click_at, MouseButton::Middle, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(pane.read(cx).focus_handle(cx).is_focused(window));
+    });
+    assert_eq!(
+        next_input(&mut socket),
+        InputEvent::Paste("from-primary".into())
+    );
+
+    // Shift+Insert pastes PRIMARY while regular Paste still pastes CLIPBOARD.
+    cx.simulate_keystrokes("shift-insert");
+    cx.run_until_parked();
+    assert_eq!(
+        next_input(&mut socket),
+        InputEvent::Paste("from-primary".into())
+    );
+
+    cx.simulate_keystrokes(crate::PASTE_KEY);
+    cx.run_until_parked();
+    assert_eq!(
+        next_input(&mut socket),
+        InputEvent::Paste("from-clipboard".into())
+    );
+
+    // With mouse reporting active, plain middle click forwards to PTY while Shift+middle click pastes PRIMARY.
+    let mut core = Core::new(16, 2);
+    core.feed(b"\x1b[?1000hhello", &mut Vec::new());
+    let frame = ClientFrames::new(Features::EMPTY)
+        .frame(&Snapshot::of(&mut core), || 2)
+        .unwrap();
+    let view = pane.read_with(cx, |pane, _| pane.view.clone());
+    view.update(cx, |view, cx| view.apply_frame(&frame, cx).unwrap());
+    cx.run_until_parked();
+
+    cx.simulate_mouse_down(click_at, MouseButton::Middle, Modifiers::none());
+    cx.simulate_mouse_up(click_at, MouseButton::Middle, Modifiers::none());
+    cx.run_until_parked();
+    assert!(matches!(
+        next_input(&mut socket),
+        InputEvent::Mouse {
+            button: Button::Middle,
+            kind: MouseKind::Press,
+            ..
+        }
+    ));
+    assert!(matches!(
+        next_input(&mut socket),
+        InputEvent::Mouse {
+            button: Button::Middle,
+            kind: MouseKind::Release,
+            ..
+        }
+    ));
+
+    cx.simulate_mouse_down(click_at, MouseButton::Middle, Modifiers::shift());
+    cx.simulate_mouse_up(click_at, MouseButton::Middle, Modifiers::shift());
+    cx.run_until_parked();
+    assert_eq!(
+        next_input(&mut socket),
+        InputEvent::Paste("from-primary".into())
+    );
+
+    // Exited pane ignores both middle-click and Shift+Insert primary pastes.
+    pane.update(cx, |pane, _| {
+        pane.status = Status::Exited {
+            status: Some(0),
+            signal: None,
+        };
+    });
+    cx.simulate_mouse_down(click_at, MouseButton::Middle, Modifiers::shift());
+    cx.simulate_mouse_up(click_at, MouseButton::Middle, Modifiers::shift());
+    cx.simulate_keystrokes("shift-insert");
+    cx.run_until_parked();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    assert!(read_msg::<Request>(&mut socket).is_err());
+}

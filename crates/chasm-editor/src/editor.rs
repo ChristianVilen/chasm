@@ -37,6 +37,51 @@ pub fn take_clipboard(cx: &mut App) -> Option<ClipboardItem> {
         .flatten()
         .or_else(|| cx.read_from_clipboard())
 }
+
+/// Monotonic token tracking the latest in-app PRIMARY selection so an
+/// asynchronous scrollback copy never overwrites a newer selection.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[derive(Default)]
+struct PrimaryGeneration(u64);
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+impl gpui::Global for PrimaryGeneration {}
+
+/// Reads non-empty text from the Linux/FreeBSD PRIMARY selection.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn read_primary_text(cx: &App) -> Option<String> {
+    cx.read_from_primary()
+        .and_then(|item| item.text())
+        .filter(|text| !text.is_empty())
+}
+
+/// Reserves a PRIMARY selection generation for a selection finishing now.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn reserve_primary_generation(cx: &mut App) -> u64 {
+    let state = cx.default_global::<PrimaryGeneration>();
+    state.0 = state.0.wrapping_add(1);
+    state.0
+}
+
+/// Writes non-empty `text` to the Linux/FreeBSD PRIMARY selection.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn write_primary_text(cx: &mut App, text: impl Into<String>) {
+    let text = text.into();
+    if !text.is_empty() {
+        let _ = reserve_primary_generation(cx);
+        cx.write_to_primary(ClipboardItem::new_string(text));
+    }
+}
+
+/// Writes non-empty `text` to PRIMARY only if `generation` is still the latest
+/// reserved in-app PRIMARY selection.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn write_primary_text_if_current(cx: &mut App, generation: u64, text: impl Into<String>) {
+    let text = text.into();
+    if !text.is_empty() && cx.default_global::<PrimaryGeneration>().0 == generation {
+        cx.write_to_primary(ClipboardItem::new_string(text));
+    }
+}
 use crate::buffer::{Affinity, Buffer, Selection, offset_from_utf16, offset_to_utf16};
 use crate::chips::{self, Chip};
 use crate::element::{EditorElement, Layout};
@@ -89,6 +134,9 @@ actions!(
         DismissMenu,
     ]
 );
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+actions!(editor, [PastePrimary]);
 
 const KEY_CONTEXT: &str = "Editor";
 /// Binds the platform text-editing shortcuts. Call once at startup.
@@ -223,6 +271,8 @@ fn ctrl_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-x", Cut, ctx),
         KeyBinding::new("ctrl-v", Paste, ctx),
         KeyBinding::new("ctrl-shift-v", PasteAsText, ctx),
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        KeyBinding::new("shift-insert", PastePrimary, ctx),
         // A terminal needs Ctrl+Z for suspend and Ctrl+Y for yank.
         KeyBinding::new("ctrl-z", Undo, ctx),
         KeyBinding::new("ctrl-shift-z", Redo, ctx),
@@ -965,6 +1015,9 @@ impl Editor {
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.selecting = false;
+        self.focusing_press = false;
+        self.pressed_chip = None;
         self.buffer.select_all();
         self.after_change(Some(window), false, cx);
     }
@@ -1025,6 +1078,16 @@ impl Editor {
                 self.paste_text(&text, window, cx);
             }
             _ => self.paste(&Paste, window, cx),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn paste_primary(&mut self, _: &PastePrimary, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        if let Some(text) = read_primary_text(cx) {
+            self.paste_text(&text, window, cx);
         }
     }
 
@@ -1123,6 +1186,40 @@ impl Editor {
         }
         self.selecting = true;
         self.after_change(Some(window), false, cx);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn on_middle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focusing_press = false;
+        self.selecting = false;
+        self.pressed_chip = None;
+        self.close_context_menu(cx);
+        window.focus(&self.focus_handle, cx);
+        cx.stop_propagation();
+        if self.read_only {
+            return;
+        }
+        let Some((offset, affinity)) = self.hit(event.position) else {
+            return;
+        };
+        let Some(text) = read_primary_text(cx) else {
+            return;
+        };
+        let mut selection = Selection {
+            anchor: offset,
+            head: offset,
+            affinity,
+        };
+        if self.current_chips().is_some() {
+            selection = chips::snap(&self.chip_ranges(), selection, self.reported_head);
+        }
+        self.buffer.set_selection(selection);
+        self.paste_text(&text, window, cx);
     }
 
     /// Opens the context menu. As in AppKit, a right-click outside the
@@ -1339,6 +1436,13 @@ impl Editor {
         }
         if self.selecting {
             self.selecting = false;
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            {
+                let text = self.buffer.selected_text();
+                if !text.is_empty() {
+                    write_primary_text(cx, text);
+                }
+            }
             if let Some((range, bounds)) = self.pressed_chip.take()
                 && bounds.contains(&event.position)
                 && self.selected_range().is_empty()
@@ -1538,7 +1642,7 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let context_menu = self.render_context_menu(window, cx);
         let chip_tips = self.chip_tips();
-        div()
+        let el = div()
             .id("editor")
             .relative()
             .size_full()
@@ -1668,15 +1772,19 @@ impl Render for Editor {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_action(cx.listener(Self::dismiss_menu))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .when(!self.style.fit_content, |editor| {
-                editor.on_scroll(cx.listener(Self::on_scroll))
-            })
-            .child(EditorElement {
-                editor: cx.entity(),
-            })
-            .children(chip_tips)
-            .children(context_menu)
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up));
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let el = el
+            .on_action(cx.listener(Self::paste_primary))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down));
+        el.when(!self.style.fit_content, |editor| {
+            editor.on_scroll(cx.listener(Self::on_scroll))
+        })
+        .child(EditorElement {
+            editor: cx.entity(),
+        })
+        .children(chip_tips)
+        .children(context_menu)
     }
 }
 

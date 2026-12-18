@@ -136,3 +136,247 @@ fn a_key_names_the_editor_action_it_runs() {
     assert_eq!(action("ctrl-f"), Some(Right.name()));
     assert_eq!(action("ctrl-t"), None);
 }
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+fn mouse_selection_writes_primary_without_clobbering_on_select_all(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+
+    cx.update(init);
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("hello world", cx));
+    cx.run_until_parked();
+
+    let primary = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| cx.read_from_primary().and_then(|item| item.text()))
+    };
+    let clipboard = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    };
+    let pos_at = |offset: usize, cx: &mut gpui::VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            let rect = editor
+                .layout
+                .as_ref()
+                .expect("editor laid out")
+                .caret_bounds(offset, Affinity::Downstream);
+            rect.center()
+        })
+    };
+
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("clipboard-kept".into()));
+    });
+
+    // Drag selects "hello" and writes PRIMARY without touching CLIPBOARD.
+    let p0 = pos_at(0, cx);
+    let p5 = pos_at(5, cx);
+    cx.simulate_mouse_down(p0, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(p5, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(p5, MouseButton::Left, Modifiers::none());
+    assert_eq!(editor.read_with(cx, |e, _| e.selected_range()), 0..5);
+    assert_eq!(primary(cx).as_deref(), Some("hello"));
+    assert_eq!(clipboard(cx).as_deref(), Some("clipboard-kept"));
+
+    // Shift-click extends selection to "hello wo" and updates PRIMARY.
+    let p8 = pos_at(8, cx);
+    cx.simulate_mouse_down(p8, MouseButton::Left, Modifiers::shift());
+    cx.simulate_mouse_up(p8, MouseButton::Left, Modifiers::shift());
+    assert_eq!(primary(cx).as_deref(), Some("hello wo"));
+
+    // Double-click selects word "world" and updates PRIMARY.
+    let p7 = pos_at(7, cx);
+    cx.simulate_mouse_down(p7, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(p7, MouseButton::Left, Modifiers::none());
+    // Plain click (empty selection) leaves PRIMARY untouched.
+    assert_eq!(primary(cx).as_deref(), Some("hello wo"));
+    editor.update_in(cx, |editor, window, cx| {
+        editor.on_mouse_down(
+            &MouseDownEvent {
+                button: MouseButton::Left,
+                position: p7,
+                modifiers: Modifiers::none(),
+                click_count: 2,
+                first_mouse: false,
+            },
+            window,
+            cx,
+        );
+        editor.on_mouse_up(
+            &MouseUpEvent {
+                button: MouseButton::Left,
+                position: p7,
+                modifiers: Modifiers::none(),
+                click_count: 2,
+            },
+            window,
+            cx,
+        );
+    });
+    assert_eq!(primary(cx).as_deref(), Some("world"));
+
+    // Triple-click selects the full line and updates PRIMARY.
+    editor.update_in(cx, |editor, window, cx| {
+        editor.on_mouse_down(
+            &MouseDownEvent {
+                button: MouseButton::Left,
+                position: p7,
+                modifiers: Modifiers::none(),
+                click_count: 3,
+                first_mouse: false,
+            },
+            window,
+            cx,
+        );
+        editor.on_mouse_up(
+            &MouseUpEvent {
+                button: MouseButton::Left,
+                position: p7,
+                modifiers: Modifiers::none(),
+                click_count: 3,
+            },
+            window,
+            cx,
+        );
+    });
+    assert_eq!(primary(cx).as_deref(), Some("hello world"));
+
+    // Programmatic SelectAll (Ctrl+A) must NOT clobber PRIMARY, even mid-drag.
+    cx.update(|_, cx| {
+        write_primary_text(cx, "kept-primary");
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    assert_eq!(editor.read_with(cx, |e, _| e.selected_range()), 0..11);
+    assert_eq!(primary(cx).as_deref(), Some("kept-primary"));
+    cx.simulate_mouse_down(p0, MouseButton::Left, Modifiers::none());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_mouse_up(p0, MouseButton::Left, Modifiers::none());
+    assert_eq!(editor.read_with(cx, |e, _| e.selected_range()), 0..11);
+    assert_eq!(primary(cx).as_deref(), Some("kept-primary"));
+
+    // Unfocused select_all_on_focus_click (e.g. browser address bar) must NOT clobber PRIMARY.
+    cx.update(|window, cx| {
+        window.blur(cx);
+        cx.write_to_primary(ClipboardItem::new_string("user-primary".into()));
+    });
+    editor.update(cx, |editor, _| editor.set_select_all_on_focus_click(true));
+    cx.simulate_mouse_down(p5, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(p5, MouseButton::Left, Modifiers::none());
+    assert_eq!(editor.read_with(cx, |e, _| e.selected_range()), 0..11);
+    assert_eq!(primary(cx).as_deref(), Some("user-primary"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+fn middle_click_and_shift_insert_paste_primary(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+
+    cx.update(init);
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("hello world", cx));
+    cx.run_until_parked();
+
+    let pos_at = |offset: usize, cx: &mut gpui::VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .layout
+                .as_ref()
+                .expect("editor laid out")
+                .caret_bounds(offset, Affinity::Downstream)
+                .center()
+        })
+    };
+
+    // Unfocused editor with select_all_on_focus_click + existing selection:
+    // middle click focuses, skips select_all_on_focus_click, collapses selection to click pos, and pastes PRIMARY.
+    editor.update(cx, |editor, cx| {
+        editor.set_select_all_on_focus_click(true);
+        editor.select_range(0..5, cx);
+    });
+    cx.update(|window, cx| {
+        window.blur(cx);
+        cx.write_to_primary(ClipboardItem::new_string("!".into()));
+        cx.write_to_clipboard(ClipboardItem::new_string("CLIP".into()));
+    });
+    let p5 = pos_at(5, cx);
+    cx.simulate_mouse_down(p5, MouseButton::Middle, Modifiers::none());
+    cx.simulate_mouse_up(p5, MouseButton::Middle, Modifiers::none());
+    cx.update(|window, cx| {
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+    });
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.text().to_owned()),
+        "hello! world"
+    );
+    assert_eq!(editor.read_with(cx, |e, _| e.selected_range()), 6..6);
+
+    // Shift+Insert pastes PRIMARY at current selection (replacing selected text).
+    editor.update(cx, |editor, cx| editor.select_range(7..12, cx));
+    cx.update(|_, cx| {
+        cx.write_to_primary(ClipboardItem::new_string("linux".into()));
+    });
+    cx.simulate_keystrokes("shift-insert");
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.text().to_owned()),
+        "hello! linux"
+    );
+
+    // Read-only editor focuses on middle click and ignores both middle-click and Shift+Insert pastes.
+    editor.update(cx, |editor, cx| editor.set_read_only(true, cx));
+    cx.update(|window, cx| window.blur(cx));
+    let p0 = pos_at(0, cx);
+    cx.simulate_mouse_down(p0, MouseButton::Middle, Modifiers::none());
+    cx.simulate_mouse_up(p0, MouseButton::Middle, Modifiers::none());
+    cx.update(|window, cx| {
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+    });
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.text().to_owned()),
+        "hello! linux"
+    );
+    cx.simulate_keystrokes("shift-insert");
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.text().to_owned()),
+        "hello! linux"
+    );
+
+    // Empty PRIMARY middle-click focuses without changing text or selection.
+    editor.update(cx, |editor, cx| {
+        editor.set_read_only(false, cx);
+        editor.select_range(0..5, cx);
+    });
+    cx.update(|window, cx| {
+        window.blur(cx);
+        cx.write_to_primary(ClipboardItem::new_string(String::new()));
+    });
+    cx.simulate_mouse_down(p0, MouseButton::Middle, Modifiers::none());
+    cx.simulate_mouse_up(p0, MouseButton::Middle, Modifiers::none());
+    cx.update(|window, cx| {
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+    });
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.text().to_owned()),
+        "hello! linux"
+    );
+    assert_eq!(editor.read_with(cx, |e, _| e.selected_range()), 0..5);
+
+    // Middle-click before layout returns early without clobbering existing selection.
+    cx.update(|_, cx| write_primary_text(cx, "SHOULD_NOT_PASTE"));
+    editor.update_in(cx, |editor, window, cx| {
+        editor.layout = None;
+        editor.on_middle_mouse_down(
+            &MouseDownEvent {
+                button: MouseButton::Middle,
+                position: p0,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            },
+            window,
+            cx,
+        );
+    });
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.text().to_owned()),
+        "hello! linux"
+    );
+    assert_eq!(editor.read_with(cx, |e, _| e.selected_range()), 0..5);
+}

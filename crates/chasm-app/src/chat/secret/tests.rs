@@ -257,3 +257,77 @@ fn suspension_and_disconnect_clear_even_a_retained_field(cx: &mut gpui::TestAppC
     field.read_with(cx, |f, _| assert!(f.value.is_empty() && !f.enabled));
     assert_eq!(text(&chat, cx), "public draft");
 }
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+fn primary_selection_pastes_into_secret_and_never_leaks_out(cx: &mut gpui::TestAppContext) {
+    let (chat, field, cx) = show(cx);
+    let at = cx.debug_bounds("secret-field").unwrap().center();
+
+    // Middle click focuses an unfocused field and pastes PRIMARY.
+    cx.update(|window, cx| {
+        window.blur(cx);
+        cx.write_to_primary(gpui::ClipboardItem::new_string("prim-token".into()));
+    });
+    cx.simulate_mouse_down(at, MouseButton::Middle, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Middle, gpui::Modifiers::none());
+    frames(cx);
+    cx.update(|window, cx| assert!(chat.read(cx).secret_focused(window, cx)));
+    field.read_with(cx, |f, _| assert_eq!(f.value, "prim-token"));
+
+    // Shift+Insert replaces the current selection from PRIMARY.
+    cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+    cx.update(|_, cx| {
+        cx.write_to_primary(gpui::ClipboardItem::new_string("new-secret".into()));
+    });
+    cx.simulate_keystrokes("shift-insert");
+    frames(cx);
+    field.read_with(cx, |f, _| assert_eq!(f.value, "new-secret"));
+
+    // Invalid PRIMARY text sets validation error without clobbering the value.
+    cx.update(|_, cx| {
+        cx.write_to_primary(gpui::ClipboardItem::new_string("bad\nsecret".into()));
+    });
+    cx.simulate_keystrokes("shift-insert");
+    frames(cx);
+    field.read_with(cx, |f, _| {
+        assert_eq!(f.value, "new-secret");
+        assert!(!f.valid());
+    });
+
+    // Selecting, copying, or cutting in the secret field NEVER writes the secret to PRIMARY.
+    cx.update(|_, cx| {
+        cx.write_to_primary(gpui::ClipboardItem::new_string("outside-primary".into()));
+    });
+    for keys in [
+        chasm_editor::secondary!("a"),
+        chasm_editor::secondary!("c"),
+        chasm_editor::secondary!("x"),
+    ] {
+        cx.simulate_keystrokes(keys);
+    }
+    cx.simulate_click(at, gpui::Modifiers::none());
+    frames(cx);
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_primary().and_then(|i| i.text()).as_deref(),
+            Some("outside-primary")
+        );
+    });
+
+    // Disabled field ignores primary paste.
+    field.update(cx, |f, _| {
+        f.take();
+    });
+    cx.update(|_, cx| {
+        cx.write_to_primary(gpui::ClipboardItem::new_string("should-not-paste".into()));
+    });
+    cx.simulate_mouse_down(at, MouseButton::Middle, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Middle, gpui::Modifiers::none());
+    cx.simulate_keystrokes("shift-insert");
+    frames(cx);
+    field.read_with(cx, |f, _| {
+        assert!(f.value.is_empty());
+        assert!(f.error.is_none());
+    });
+}

@@ -373,6 +373,8 @@ impl TextSelection {
     fn mouse_up(&mut self, cx: &mut Context<Self>) {
         let made = self.dragging.take().is_some();
         if made && self.range().is_some() {
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            editor::write_primary_text(cx, self.selected_text());
             cx.emit(SelectionFinished {
                 clicks: self.clicks,
             });
@@ -725,10 +727,7 @@ impl TextSelection {
         let (Some(first), Some(last)) = (first, last) else {
             return;
         };
-        self.anchor = Some(first);
-        self.head = Some(last);
-        cx.emit(SelectionChanged);
-        cx.notify();
+        self.select(first, last, cx);
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
@@ -1066,5 +1065,172 @@ mod tests {
         assert_eq!(word_at(text, 6), 6..6);
         assert_eq!(&text[word_at(text, text.len())], "fact");
         assert_eq!(word_at("", 0), 0..0);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[gpui::test]
+    fn mouse_selection_writes_primary_and_select_all_does_not(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(TextSelection::new);
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(120.), px(20.)));
+        let register = |cx: &mut gpui::VisualTestContext| {
+            state.update(cx, |s, _| {
+                s.register(
+                    (0, 0),
+                    "hello world".into(),
+                    bounds,
+                    bounds,
+                    Rc::new(|p| ((f32::from(p.x) / 10.).round() as usize).min(11)),
+                );
+            });
+        };
+        let primary = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| cx.read_from_primary().and_then(|item| item.text()))
+        };
+        let clipboard = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        };
+
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("clipboard-kept".into()));
+        });
+        register(cx);
+
+        // Mouse drag writes PRIMARY without touching CLIPBOARD.
+        cx.update(|window, cx| {
+            state.update(cx, |s, cx| {
+                s.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point(px(0.), px(10.)),
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                s.mouse_drag(point(px(50.), px(10.)), cx);
+                s.mouse_up(cx);
+            });
+        });
+        assert_eq!(primary(cx).as_deref(), Some("hello"));
+        assert_eq!(clipboard(cx).as_deref(), Some("clipboard-kept"));
+
+        // Double-click word writes PRIMARY.
+        cx.update(|window, cx| {
+            state.update(cx, |s, cx| {
+                s.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point(px(70.), px(10.)),
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 2,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                s.mouse_up(cx);
+            });
+        });
+        assert_eq!(primary(cx).as_deref(), Some("world"));
+
+        // Triple-click paragraph writes PRIMARY.
+        cx.update(|window, cx| {
+            state.update(cx, |s, cx| {
+                s.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point(px(20.), px(10.)),
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 3,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                s.mouse_up(cx);
+            });
+        });
+        assert_eq!(primary(cx).as_deref(), Some("hello world"));
+
+        // Plain click (empty selection) leaves PRIMARY intact.
+        cx.update(|window, cx| {
+            state.update(cx, |s, cx| {
+                s.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point(px(20.), px(10.)),
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                s.mouse_up(cx);
+            });
+        });
+        assert_eq!(primary(cx).as_deref(), Some("hello world"));
+
+        // Shift-click extends selection and updates PRIMARY.
+        cx.update(|window, cx| {
+            state.update(cx, |s, cx| {
+                s.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point(px(0.), px(10.)),
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                s.mouse_up(cx);
+                s.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point(px(80.), px(10.)),
+                        modifiers: gpui::Modifiers::shift(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                s.mouse_up(cx);
+            });
+        });
+        assert_eq!(primary(cx).as_deref(), Some("hello wo"));
+
+        // SelectAllText must NOT clobber PRIMARY, even mid-drag.
+        cx.update(|_, cx| {
+            editor::write_primary_text(cx, "user-primary");
+        });
+        state.update(cx, |s, cx| s.select_all(cx));
+        assert_eq!(state.read_with(cx, |s, _| s.selected_text()), "hello world");
+        assert_eq!(primary(cx).as_deref(), Some("user-primary"));
+
+        cx.update(|window, cx| {
+            state.update(cx, |s, cx| {
+                s.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point(px(0.), px(10.)),
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                s.select_all(cx);
+                s.mouse_up(cx);
+            });
+        });
+        assert_eq!(state.read_with(cx, |s, _| s.selected_text()), "hello world");
+        assert_eq!(primary(cx).as_deref(), Some("user-primary"));
     }
 }

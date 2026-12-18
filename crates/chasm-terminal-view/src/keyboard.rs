@@ -42,6 +42,15 @@ actions!(
     ]
 );
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+actions!(
+    terminal,
+    [
+        /// Pastes text from the primary selection, bracketed when the program asks for it.
+        PastePrimary
+    ]
+);
+
 /// Clipboard shortcut in a terminal pane.
 pub const PASTE_KEY: &str = chasm_editor::by_platform!("cmd-v", "ctrl-shift-v");
 const COPY_KEY: &str = chasm_editor::by_platform!("cmd-c", "ctrl-shift-c");
@@ -51,6 +60,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(PASTE_KEY, Paste, Some(KEY_CONTEXT)),
         KeyBinding::new(COPY_KEY, Copy, Some(KEY_CONTEXT)),
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        KeyBinding::new("shift-insert", PastePrimary, Some(KEY_CONTEXT)),
     ]);
     crate::find::bind_keys(cx);
 }

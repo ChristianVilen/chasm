@@ -46,7 +46,7 @@ use crate::keyboard::{KEY_CONTEXT, mods};
 use crate::links::{self, Link, Target};
 use crate::pane::TerminalSettings;
 use crate::selection::{Mode, Point as SelectionPoint, Selection};
-use crate::view::{TerminalView, ViewRequest};
+use crate::view::{CopyTargets, TerminalView, ViewRequest};
 
 actions!(
     terminal,
@@ -495,6 +495,11 @@ impl TerminalView {
             cx.notify();
             return true;
         }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if event.button == MouseButton::Middle {
+            cx.emit(ViewRequest::PastePrimary);
+            return true;
+        }
         if event.button != MouseButton::Left {
             return false;
         }
@@ -528,7 +533,7 @@ impl TerminalView {
             }
             _ => {
                 self.selection = Some(Selection::new(mode, at, hit.col, cols, rows));
-                self.copy = None;
+                self.copy.clear_for_new_selection();
             }
         }
         self.pointer.gesture = Gesture::Select;
@@ -618,10 +623,12 @@ impl TerminalView {
                 self.set_autoscroll(0, cx);
                 match &self.selection {
                     Some(s) if s.is_empty() => self.clear_selection(),
-                    Some(_) if TerminalSettings::get(cx).copy_on_select => {
-                        self.copy(cx);
+                    Some(_) => {
+                        let targets =
+                            CopyTargets::selection(TerminalSettings::get(cx).copy_on_select);
+                        self.copy_to(targets, cx);
                     }
-                    _ => {}
+                    None => {}
                 }
                 cx.notify();
             }
@@ -1079,5 +1086,129 @@ mod tests {
         // Exited, or kept local: the wheel scrolls history.
         let all = Modes::ALTERNATE_SCROLL | Modes::MOUSE_CLICK;
         assert_eq!(wheel_route(false, modes(all), true), Route::History);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn primary(cx: &mut TestAppContext) -> Option<String> {
+        cx.update(|cx| cx.read_from_primary().and_then(|item| item.text()))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[gpui::test]
+    fn mouse_selection_writes_primary_even_when_copy_on_select_is_off(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(TerminalSettings {
+                copy_on_select: false,
+                ..TerminalSettings::default()
+            });
+            cx.write_to_clipboard(ClipboardItem::new_string("clipboard-kept".into()));
+        });
+        let (view, g) = view_of(b"one two three four five", cx);
+
+        // Drag writes PRIMARY without clobbering CLIPBOARD.
+        let (_, clip) = select(&view, &g, (0, 0), (3, 0), Modifiers::default(), cx);
+        assert_eq!(clip.as_deref(), Some("clipboard-kept"));
+        assert_eq!(primary(cx).as_deref(), Some("one"));
+
+        // Double-click word and triple-click line write PRIMARY without clobbering CLIPBOARD.
+        let m = Modifiers::default();
+        for (clicks, expected) in [(2, "three"), (3, "one two three four five")] {
+            view.update(cx, |v, cx| {
+                v.mouse_down(&down(at(&g, 9, 0), clicks, m), &g, cx);
+                v.mouse_up(&up(at(&g, 9, 0), clicks, m), &g, cx);
+            });
+            assert_eq!(primary(cx).as_deref(), Some(expected));
+            assert_eq!(clipboard(cx).as_deref(), Some("clipboard-kept"));
+        }
+
+        // Shift-click extend writes PRIMARY without clobbering CLIPBOARD.
+        select(&view, &g, (0, 0), (3, 0), m, cx);
+        assert_eq!(primary(cx).as_deref(), Some("one"));
+        let shift = Modifiers::shift();
+        view.update(cx, |v, cx| {
+            v.mouse_down(&down(at(&g, 7, 0), 1, shift), &g, cx);
+            v.mouse_up(&up(at(&g, 7, 0), 1, shift), &g, cx);
+        });
+        assert_eq!(primary(cx).as_deref(), Some("one two"));
+        assert_eq!(clipboard(cx).as_deref(), Some("clipboard-kept"));
+
+        // Plain click clears selection and leaves PRIMARY untouched.
+        select(&view, &g, (1, 0), (1, 0), m, cx);
+        assert_eq!(primary(cx).as_deref(), Some("one two"));
+        assert_eq!(clipboard(cx).as_deref(), Some("clipboard-kept"));
+
+        // With copy_on_select enabled, mouse selection writes both PRIMARY and CLIPBOARD.
+        cx.update(|cx| {
+            cx.set_global(TerminalSettings {
+                copy_on_select: true,
+                ..TerminalSettings::default()
+            });
+        });
+        let (_, clip) = select(&view, &g, (4, 0), (7, 0), m, cx);
+        assert_eq!(primary(cx).as_deref(), Some("two"));
+        assert_eq!(clip.as_deref(), Some("two"));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[gpui::test]
+    fn middle_click_pastes_primary_or_forwards_when_mouse_reporting(cx: &mut TestAppContext) {
+        let middle_down = |position, modifiers| MouseDownEvent {
+            button: MouseButton::Middle,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        let middle_up = |position, modifiers| MouseUpEvent {
+            button: MouseButton::Middle,
+            position,
+            modifiers,
+            click_count: 1,
+        };
+
+        // Normal mode: middle click requests PastePrimary.
+        let (view, g) = view_of(b"hello world", cx);
+        let mut requests = cx.events(&view);
+        let handled = view.update(cx, |v, cx| {
+            v.mouse_down(&middle_down(at(&g, 2, 0), Modifiers::default()), &g, cx)
+        });
+        assert!(handled);
+        assert_eq!(requests.try_recv().unwrap(), ViewRequest::PastePrimary);
+        view.update(cx, |v, cx| {
+            v.mouse_up(&middle_up(at(&g, 2, 0), Modifiers::default()), &g, cx)
+        });
+        assert!(requests.try_recv().is_err());
+
+        // Mouse reporting active: plain middle click forwards to PTY; Shift/Alt override pastes PRIMARY.
+        let (view, g) = view_of(b"\x1b[?1000hhello world", cx);
+        let mut requests = cx.events(&view);
+        view.update(cx, |v, cx| {
+            assert!(v.mouse_down(&middle_down(at(&g, 2, 0), Modifiers::default()), &g, cx));
+            v.mouse_up(&middle_up(at(&g, 2, 0), Modifiers::default()), &g, cx);
+        });
+        assert!(matches!(
+            requests.try_recv().unwrap(),
+            ViewRequest::Input(InputEvent::Mouse {
+                button: Button::Middle,
+                kind: MouseKind::Press,
+                ..
+            })
+        ));
+        assert!(matches!(
+            requests.try_recv().unwrap(),
+            ViewRequest::Input(InputEvent::Mouse {
+                button: Button::Middle,
+                kind: MouseKind::Release,
+                ..
+            })
+        ));
+
+        for modifiers in [Modifiers::shift(), Modifiers::alt()] {
+            let handled = view.update(cx, |v, cx| {
+                v.mouse_down(&middle_down(at(&g, 2, 0), modifiers), &g, cx)
+            });
+            assert!(handled);
+            assert_eq!(requests.try_recv().unwrap(), ViewRequest::PastePrimary);
+        }
     }
 }

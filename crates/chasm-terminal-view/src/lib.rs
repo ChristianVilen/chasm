@@ -31,6 +31,8 @@ pub use find::{
     CloseFind, FIND_CONTEXT, Find, FindKeys, FindNewer, FindOlder, ToggleCase, ToggleRegex,
 };
 pub use geometry::{CellGeometry, FontMetrics};
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub use keyboard::PastePrimary;
 pub use keyboard::{KEY_CONTEXT, PASTE_KEY, Paste, bind_keys, key_events};
 pub use links::{Target as LinkTarget, openable, split_citation};
 pub use pane::{START_GRACE, TerminalPane, TerminalPaneEvent, TerminalSettings};

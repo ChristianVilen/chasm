@@ -98,6 +98,15 @@ impl Field {
         self.error = None;
         std::mem::take(&mut self.value)
     }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn paste_primary(&mut self, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return;
+        }
+        if let Some(text) = chasm_editor::read_primary_text(cx) {
+            self.replace(None, &text, false, cx);
+        }
+    }
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.enabled {
             window.prevent_default();
@@ -118,6 +127,10 @@ impl Field {
                 } else {
                     self.error = Some("Paste a nonempty text value.");
                 }
+            }
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            "insert" if key.modifiers == gpui::Modifiers::shift() => {
+                self.paste_primary(cx);
             }
             "c" | "x" | "z" | "y" if shortcut => {}
             "enter" | "tab" => {}
@@ -255,7 +268,7 @@ impl Render for Field {
         let focused = focus.is_focused(window);
         let range = self.selection();
         let len = self.len();
-        div()
+        let el = div()
             .id("secret-field")
             .debug_selector(|| "secret-field".into())
             .key_context("Secret")
@@ -285,8 +298,18 @@ impl Render for Field {
                     cx.stop_propagation();
                     cx.notify();
                 }),
-            )
-            .on_key_down(cx.listener(Self::key))
+            );
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let el = el.on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                cx.stop_propagation();
+                this.paste_primary(cx);
+                cx.notify();
+            }),
+        );
+        el.on_key_down(cx.listener(Self::key))
             .child(
                 canvas(
                     |_, _, _| (),

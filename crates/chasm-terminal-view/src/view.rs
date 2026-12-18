@@ -46,6 +46,150 @@ pub enum ViewRequest {
     /// Right click on a link: offer to open or copy `uri`, at `at` in the
     /// window.
     LinkMenu { uri: String, at: Point<Pixels> },
+    /// Middle click in local mode: paste the primary selection.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    PastePrimary,
+}
+
+/// Which selection buffer(s) a copy writes once its rows are available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CopyTargets {
+    pub(crate) clipboard: bool,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(crate) primary: bool,
+}
+
+impl CopyTargets {
+    pub(crate) const CLIPBOARD: Self = Self {
+        clipboard: true,
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        primary: false,
+    };
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(crate) const fn selection(copy_on_select: bool) -> Self {
+        Self {
+            clipboard: copy_on_select,
+            primary: true,
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    pub(crate) const fn selection(copy_on_select: bool) -> Self {
+        Self {
+            clipboard: copy_on_select,
+        }
+    }
+
+    fn any(self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            self.clipboard || self.primary
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        {
+            self.clipboard
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[derive(Debug)]
+struct PendingPrimary {
+    text: CopyText,
+    generation: u64,
+}
+
+/// Pending copies waiting for history rows, tracked independently per target
+/// so a PRIMARY selection never cancels an explicit CLIPBOARD copy.
+#[derive(Debug, Default)]
+pub(crate) struct PendingCopies {
+    clipboard: Option<CopyText>,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    primary: Option<PendingPrimary>,
+}
+
+impl PendingCopies {
+    fn is_empty(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            self.clipboard.is_none() && self.primary.is_none()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        {
+            self.clipboard.is_none()
+        }
+    }
+
+    fn clear(&mut self) {
+        self.clipboard = None;
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            self.primary = None;
+        }
+    }
+
+    /// Clears state superseded when a new mouse selection starts.
+    pub(crate) fn clear_for_new_selection(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            self.primary = None;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        {
+            self.clipboard = None;
+        }
+    }
+
+    /// The next missing line range to fetch from history.
+    fn next_lines_left(&self) -> Option<Range<u64>> {
+        let clip = self.clipboard.as_ref().and_then(CopyText::lines_left);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            clip.or_else(|| self.primary.as_ref().and_then(|p| p.text.lines_left()))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        {
+            clip
+        }
+    }
+
+    /// Bounding range of all pending copy lines to keep pinned in cache.
+    fn pinned_lines(&self) -> Option<Range<u64>> {
+        let clip = self.clipboard.as_ref().and_then(CopyText::lines_left);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            let prim = self.primary.as_ref().and_then(|p| p.text.lines_left());
+            match (clip, prim) {
+                (Some(a), Some(b)) => Some(a.start.min(b.start)..a.end.max(b.end)),
+                (a, b) => a.or(b),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        {
+            clip
+        }
+    }
+
+    fn drop_evicted(&mut self, scroll: &Scrollback, screen: &Screen) {
+        if self
+            .clipboard
+            .as_ref()
+            .and_then(CopyText::lines_left)
+            .is_some_and(|left| !scroll.exists(screen, LineId::Primary(left.start)))
+        {
+            self.clipboard = None;
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if self
+            .primary
+            .as_ref()
+            .and_then(|p| p.text.lines_left())
+            .is_some_and(|left| !scroll.exists(screen, LineId::Primary(left.start)))
+        {
+            self.primary = None;
+        }
+    }
 }
 
 /// Says where a ⌘-click on a link goes, for its hint, given whether
@@ -155,8 +299,8 @@ pub struct TerminalView {
     pub(crate) scroll: Scrollback,
     pub(crate) selection: Option<Selection>,
     pub(crate) pointer: Pointer,
-    /// A copy waiting for history rows of the selection.
-    pub(crate) copy: Option<CopyText>,
+    /// Pending copies waiting for history rows of the selection.
+    pub(crate) copy: PendingCopies,
     /// What decided the rows the grid was last prepared from.
     prepared: Option<Slots>,
     /// Graphemes the last prepare shaped that no view had shaped.
@@ -207,7 +351,7 @@ impl TerminalView {
             selection: None,
             pointer: Pointer::default(),
             link_router: None,
-            copy: None,
+            copy: PendingCopies::default(),
             prepared: None,
             shaped: 0,
             takes_input: true,
@@ -334,7 +478,7 @@ impl TerminalView {
         };
         // A copy holds the rows it has yet to take; a selection alone
         // holds none, its rows being fetched again to copy.
-        let pin = self.copy.as_ref().and_then(CopyText::lines_left);
+        let pin = self.copy.pinned_lines();
         let synced = self.scroll.sync(screen, pages, changed, pin);
         // A selection starting on a row the shim no longer has can't be
         // copied; a copy goes on while the rows it has yet to take are
@@ -343,29 +487,23 @@ impl TerminalView {
             .selection
             .as_ref()
             .is_some_and(|s| !self.scroll.exists(screen, s.start.line));
-        let copy_gone = self
-            .copy
-            .as_ref()
-            .and_then(CopyText::lines_left)
-            .is_some_and(|left| !self.scroll.exists(screen, LineId::Primary(left.start)));
+        self.copy.drop_evicted(&self.scroll, screen);
         if synced.renumbered {
             self.cancel_pointer(cx);
             self.clear_selection();
+            self.copy.clear();
         }
         if gone {
             self.selection = None;
-        }
-        if copy_gone {
-            self.copy = None;
         }
         if synced.rows_arrived || synced.renumbered || gone {
             cx.notify();
         }
         // The rows the copy has taken go.
-        if self.copy.is_some() {
+        if !self.copy.is_empty() {
             self.finish_copy(cx);
             if let Some(screen) = &self.screen {
-                let pin = self.copy.as_ref().and_then(CopyText::lines_left);
+                let pin = self.copy.pinned_lines();
                 self.scroll.evict(screen, pin);
             }
         }
@@ -376,7 +514,7 @@ impl TerminalView {
         let Some(screen) = &self.screen else {
             return;
         };
-        let must = self.copy.as_ref().and_then(CopyText::lines_left);
+        let must = self.copy.next_lines_left();
         self.scroll
             .request(screen, must, |from, count| viewer.get_rows(from, count));
     }
@@ -388,7 +526,7 @@ impl TerminalView {
     pub fn park(&mut self) {
         self.grid.clear();
         self.shaped_with = None;
-        if self.copy.is_none() {
+        if self.copy.is_empty() {
             self.scroll.trim();
         }
     }
@@ -408,31 +546,63 @@ impl TerminalView {
 
     /// Copies the selection to the clipboard, once its rows are fetched.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
+        self.copy_to(CopyTargets::CLIPBOARD, cx);
+    }
+
+    /// Copies the selection to `targets`, once its rows are fetched.
+    pub(crate) fn copy_to(&mut self, targets: CopyTargets, cx: &mut Context<Self>) {
+        if !targets.any() {
+            return;
+        }
         let Some(selection) = self.selection.clone().filter(|s| !s.is_empty()) else {
             return;
         };
-        self.copy = Some(CopyText::new(selection));
+        if targets.clipboard {
+            self.copy.clipboard = Some(CopyText::new(selection.clone()));
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if targets.primary {
+            let generation = chasm_editor::reserve_primary_generation(cx);
+            self.copy.primary = Some(PendingPrimary {
+                text: CopyText::new(selection),
+                generation,
+            });
+        }
         if !self.finish_copy(cx) {
             cx.emit(ViewRequest::History);
         }
     }
 
-    /// Takes the rows a pending copy can, and writes it once it has them
-    /// all. Returns whether done.
+    /// Takes the rows each pending copy can, and writes it once it has them
+    /// all. Returns whether no pending copies remain.
     fn finish_copy(&mut self, cx: &mut Context<Self>) -> bool {
-        let (Some(screen), Some(copy)) = (&self.screen, &mut self.copy) else {
-            self.copy = None;
+        let Some(screen) = &self.screen else {
+            self.copy.clear();
             return true;
         };
         let cols = usize::from(screen.size.0);
         let scroll = &self.scroll;
-        if !copy.advance(cols, |line| scroll.row(screen, line).map(|(row, _)| row)) {
-            return false;
-        }
-        if let Some(copy) = self.copy.take() {
+        let clip_done = self.copy.clipboard.as_mut().is_some_and(|copy| {
+            copy.advance(cols, |line| scroll.row(screen, line).map(|(r, _)| r))
+        });
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let primary_done = self.copy.primary.as_mut().is_some_and(|pending| {
+            pending
+                .text
+                .advance(cols, |line| scroll.row(screen, line).map(|(r, _)| r))
+        });
+        if clip_done && let Some(copy) = self.copy.clipboard.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(copy.into_text()));
         }
-        true
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if primary_done && let Some(pending) = self.copy.primary.take() {
+            chasm_editor::write_primary_text_if_current(
+                cx,
+                pending.generation,
+                pending.text.into_text(),
+            );
+        }
+        self.copy.is_empty()
     }
 
     /// The primary line on the view's last row; past every line while it
@@ -511,7 +681,7 @@ impl TerminalView {
 
     pub(crate) fn clear_selection(&mut self) {
         self.selection = None;
-        self.copy = None;
+        self.copy.clear_for_new_selection();
     }
 
     /// A displayed row: its name, cells and link table.
@@ -860,4 +1030,174 @@ fn text_run(text: &str, font: Font) -> TextRun {
 
 fn is_private_use(c: char) -> bool {
     matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}')
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+mod tests {
+    use chasm_shim::frames::{ClientFrames, Snapshot};
+    use chasm_shim::vt::Core;
+    use chasm_shim_protocol::{Cell, Color, Features, Width};
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::*;
+    use crate::selection::{Mode, Point as SelectionPoint};
+
+    fn make_row(text: &str) -> Row {
+        let mut cells: Vec<Cell> = text
+            .chars()
+            .map(|c| Cell {
+                text: c.to_string().into(),
+                width: Width::Single,
+                fg: Color::fg(),
+                bg: Color::bg(),
+                underline: None,
+                flags: 0,
+                link: None,
+            })
+            .collect();
+        cells.resize(
+            20,
+            Cell {
+                text: " ".into(),
+                width: Width::Single,
+                fg: Color::fg(),
+                bg: Color::bg(),
+                underline: None,
+                flags: 0,
+                link: None,
+            },
+        );
+        Row {
+            wrapped: false,
+            cells,
+        }
+    }
+
+    fn view_with_scrollback(
+        cx: &mut TestAppContext,
+    ) -> (gpui::Entity<TerminalView>, u64, u64, Option<u64>) {
+        let mut core = Core::new(20, 4);
+        core.feed(
+            b"line0\r\nline1\r\nline2\r\nline3\r\nline4\r\nline5",
+            &mut Vec::new(),
+        );
+        let frame = ClientFrames::new(Features::EMPTY)
+            .frame(&Snapshot::of(&mut core), || 1)
+            .unwrap();
+        let view = cx.new(|cx| {
+            let mut view = TerminalView::empty(cx);
+            view.apply_frame(&frame, cx).unwrap();
+            view
+        });
+        let (first_live, evicted_before, history_gen) = view.read_with(cx, |v, _| {
+            let screen = v.screen().unwrap();
+            assert!(screen.history_len >= 2);
+            (
+                screen.history_start + screen.history_len,
+                screen.history_start,
+                screen.history_gen,
+            )
+        });
+        (view, first_live, evicted_before, history_gen)
+    }
+
+    fn select_range(start_line: u64, end_line: u64, end_col: usize) -> Selection {
+        let start = SelectionPoint {
+            line: LineId::Primary(start_line),
+            col: 0,
+        };
+        let end = SelectionPoint {
+            line: LineId::Primary(end_line),
+            col: end_col,
+        };
+        let mut sel = Selection::new(Mode::Cells, start, 0, 20, |_| None);
+        sel.extend(end, end_col.saturating_sub(1), 20, |_| None);
+        sel
+    }
+
+    #[gpui::test]
+    fn async_scrollback_keeps_clipboard_and_primary_independent(cx: &mut TestAppContext) {
+        let (view, first_live, evicted_before, history_gen) = view_with_scrollback(cx);
+        let mut requests = cx.events(&view);
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("clipboard-kept".into()));
+        });
+
+        // PRIMARY-only scrollback copy never clobbers CLIPBOARD.
+        view.update(cx, |v, cx| {
+            v.selection = Some(select_range(first_live - 1, first_live, 5));
+            v.copy_to(CopyTargets::selection(false), cx);
+        });
+        assert_eq!(requests.try_recv().unwrap(), ViewRequest::History);
+        let page = HistoryPage {
+            from_abs_line: first_live - 1,
+            evicted_before,
+            rows: vec![make_row("hist1")],
+            history_gen,
+            links: Vec::new(),
+        };
+        view.update(cx, |v, cx| v.sync_scroll(vec![page], false, cx));
+        assert_eq!(
+            cx.update(|cx| chasm_editor::read_primary_text(cx))
+                .as_deref(),
+            Some("hist1\nline2")
+        );
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+            Some("clipboard-kept")
+        );
+
+        // Explicit CLIPBOARD copy of selection A, then Shift-click extend to selection B (PRIMARY only)
+        // before history arrives: both targets receive their own selection.
+        let (view2, first_live, evicted_before, history_gen) = view_with_scrollback(cx);
+        view2.update(cx, |v, cx| {
+            v.selection = Some(select_range(first_live - 1, first_live, 5));
+            v.copy(cx);
+            v.selection = Some(select_range(first_live - 2, first_live, 5));
+            v.copy_to(CopyTargets::selection(false), cx);
+        });
+        let page = HistoryPage {
+            from_abs_line: first_live - 2,
+            evicted_before,
+            rows: vec![make_row("hist0"), make_row("hist1")],
+            history_gen,
+            links: Vec::new(),
+        };
+        view2.update(cx, |v, cx| v.sync_scroll(vec![page], false, cx));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+            Some("hist1\nline2")
+        );
+        assert_eq!(
+            cx.update(|cx| chasm_editor::read_primary_text(cx))
+                .as_deref(),
+            Some("hist0\nhist1\nline2")
+        );
+    }
+
+    #[gpui::test]
+    fn delayed_scrollback_primary_copy_does_not_clobber_newer_selection(cx: &mut TestAppContext) {
+        let (view, first_live, evicted_before, history_gen) = view_with_scrollback(cx);
+        view.update(cx, |v, cx| {
+            v.selection = Some(select_range(first_live - 1, first_live, 5));
+            v.copy_to(CopyTargets::selection(false), cx);
+        });
+
+        // A newer PRIMARY selection occurs elsewhere in Chasm before history arrives.
+        cx.update(|cx| chasm_editor::write_primary_text(cx, "newer-selection"));
+
+        let page = HistoryPage {
+            from_abs_line: first_live - 1,
+            evicted_before,
+            rows: vec![make_row("stale-hist")],
+            history_gen,
+            links: Vec::new(),
+        };
+        view.update(cx, |v, cx| v.sync_scroll(vec![page], false, cx));
+        assert_eq!(
+            cx.update(|cx| chasm_editor::read_primary_text(cx))
+                .as_deref(),
+            Some("newer-selection")
+        );
+    }
 }

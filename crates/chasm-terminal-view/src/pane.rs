@@ -42,6 +42,8 @@ use crate::element::TerminalElement;
 use crate::find::FindBar;
 use crate::geometry::CellGeometry;
 use crate::ime::{Preedit, ime_layer};
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use crate::keyboard::PastePrimary;
 use crate::keyboard::{KEY_CONTEXT, KeyDown, Keyboard, Paste, fit};
 use crate::pointer;
 use crate::theme::TerminalTheme;
@@ -419,6 +421,8 @@ impl TerminalPane {
                 uri: uri.clone(),
                 at: *at,
             }),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            ViewRequest::PastePrimary => self.paste_primary_selection(cx),
         }
     }
 
@@ -728,6 +732,21 @@ impl TerminalPane {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn paste_primary(&mut self, _: &PastePrimary, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_primary_selection(cx);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn paste_primary_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.takes_input() {
+            return;
+        }
+        if let Some(text) = chasm_editor::read_primary_text(cx) {
+            self.paste_text(text, cx);
+        }
+    }
+
     /// Pastes `text`, as ⌘V does: bracketed when the program asked for
     /// it, without touching the clipboard.
     pub fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
@@ -874,7 +893,10 @@ impl Render for TerminalPane {
             .key_context(KEY_CONTEXT)
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
-            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste));
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let terminal = terminal.on_action(cx.listener(Self::paste_primary));
+        let terminal = terminal
             .on_drag_move(paste::file_drag)
             .on_drop(cx.listener(Self::drop_paths))
             .on_action(cx.listener(Self::open_find))
