@@ -61,6 +61,7 @@ mod rows;
 mod secret;
 pub(crate) use rows::{context_row, context_text, tool_arg};
 pub mod output_view;
+mod pasted_view;
 mod session_mention;
 mod settings;
 mod setup;
@@ -334,11 +335,10 @@ pub struct ChatView {
     reports_expanded: HashSet<ItemId>,
     /// What the agent pane keeps of its own between frames.
     agent_pane: subagent_pane::State,
-    /// The composer's pasted text shown under its chip.
-    draft_pasted: Option<attachments::TextPreview>,
-    /// The selection and the scroll of the composer's open pasted text.
-    draft_pasted_selection: Entity<TextSelection>,
-    draft_pasted_scroll: ScrollHandle,
+    /// The composer's pasted texts as read for their tiles, by blob.
+    draft_texts: HashMap<chasm_model::BlobId, attachments::TextPreview>,
+    /// The composer's pasted text shown whole over the window, while one is.
+    pasted_view: Option<pasted_view::PastedView>,
     /// The chips the draft lost or had replaced by a step of the
     /// composer's undo history, by that step's mark: undoing the step
     /// brings the chip back. Marks count up from 0.
@@ -650,14 +650,6 @@ impl ChatView {
         // Its highlight is painted from the selection, which changes
         // without the chat otherwise drawing again.
         cx.observe(&selection, |_, _, cx| cx.notify()).detach();
-        let draft_pasted_scroll = ScrollHandle::new();
-        let draft_pasted_selection = cx.new(|cx| {
-            let mut selection = TextSelection::new(cx);
-            selection.set_scroller(Some(Scroller::Handle(draft_pasted_scroll.clone())));
-            selection
-        });
-        cx.observe(&draft_pasted_selection, |_, _, cx| cx.notify())
-            .detach();
         quote::QuoteUi::watch(&selection, |chat| &mut chat.quote, cx);
         // What find found (`mark.fm`), and the match it is at (`.cur`).
         selection.update(cx, |s, _| {
@@ -773,9 +765,8 @@ impl ChatView {
             agents_folded: false,
             reports_expanded: HashSet::new(),
             agent_pane: subagent_pane::State::new(cx),
-            draft_pasted: None,
-            draft_pasted_selection,
-            draft_pasted_scroll,
+            draft_texts: HashMap::new(),
+            pasted_view: None,
             converted: HashMap::new(),
             picked_chip: None,
             fresh_paste: false,
@@ -934,6 +925,7 @@ impl ChatView {
             || self.find_focused(window, cx)
             || self.viewer_focused(window)
             || self.output_focused(window, cx)
+            || self.pasted_focused(window, cx)
             || self.marking.open.is_some()
     }
 
@@ -2233,6 +2225,8 @@ impl Render for ChatView {
         // Before the rows: a call that is gone closes its view, which the
         // wells under it go by.
         let output_view = self.render_output(window, cx);
+        let pasted_view = self.render_pasted(window, cx);
+        self.keep_draft_texts(cx);
         self.sync_rewinding(window, cx);
         let end = style::r(32.);
         self.settle_pill(cx);
@@ -2329,6 +2323,7 @@ impl Render for ChatView {
                     .or_else(|| self.other_account_banner()),
             )
             .child(div().flex_1().min_h_0().child(body))
+            .children(pasted_view)
             .children(self.provider_wait_line(cx))
             .children(self.setup_card(cx));
         // Of no height, right above the composer.
@@ -5077,6 +5072,90 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("left backspace left delete");
         assert_eq!(chips(&chat, cx), [two]);
         assert_eq!(picked(&chat, cx), Some(0));
+    }
+
+    #[gpui::test]
+    fn the_pick_goes_through_the_attachments_as_they_show(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let (_home, paths) = store(cx);
+        let clip = chasm_model::Attachment::Video {
+            path: "/tmp/clip.mp4".into(),
+            bytes: 10,
+            duration_ms: None,
+            poster: None,
+        };
+        let pasted = attachments::import(&paths, attachments::Pending::Text("one".into())).unwrap();
+        chat.update(cx, |chat, cx| {
+            let session = chat.session;
+            let list = vec![clip.clone(), pasted.clone()];
+            chat.actions
+                .update(cx, |a, cx| a.set_attachments(session, list, cx));
+        });
+        // The video without a still is a chip, after the pasted text's
+        // tile, so it is the last on screen and Backspace picks it first.
+        let shown = chat.read_with(cx, |chat, cx| chat.on_screen(cx));
+        assert_eq!(shown, [pasted.clone(), clip.clone()]);
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(picked(&chat, cx), Some(1));
+        cx.simulate_keystrokes("left");
+        assert_eq!(picked(&chat, cx), Some(0));
+        cx.simulate_keystrokes("right backspace");
+        assert_eq!(chips(&chat, cx), std::slice::from_ref(&pasted));
+        assert_eq!(picked(&chat, cx), Some(0));
+        // Undone, it comes back where it was in the draft.
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(chips(&chat, cx), [clip, pasted]);
+    }
+
+    #[gpui::test]
+    fn a_pasted_text_s_tile_opens_it_whole_to_copy_or_insert(cx: &mut TestAppContext) {
+        use find::tests::frames;
+
+        let (chat, cx) = asked(cx, live(1, ""));
+        let (_home, paths) = store(cx);
+        let pasted =
+            attachments::import(&paths, attachments::Pending::Text("one\ntwo".into())).unwrap();
+        cx.simulate_input("see ");
+        chat.update(cx, |chat, cx| {
+            let session = chat.session;
+            (chat.actions).update(cx, |a, cx| {
+                a.set_attachments(session, vec![pasted.clone()], cx)
+            });
+        });
+        frames(cx);
+        let click = |selector: &'static str, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.simulate_click(at, gpui::Modifiers::none());
+            frames(cx);
+        };
+        let open =
+            |cx: &mut VisualTestContext| chat.read_with(cx, |chat, _| chat.pasted_view.is_some());
+
+        click("attachment-0", cx);
+        assert!(open(cx));
+        assert!(cx.debug_bounds("pasted-view").is_some());
+        let lines = chat.read_with(cx, |chat, _| chat.pasted_view_lines());
+        assert_eq!(lines, ["one", "two"]);
+        // It no longer opens inside the composer.
+        assert_eq!(text(&chat, cx), "see ");
+        cx.simulate_keystrokes("escape");
+        assert!(!open(cx));
+        assert_eq!(chips(&chat, cx), std::slice::from_ref(&pasted));
+
+        click("attachment-0", cx);
+        click("pasted-copy", cx);
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied.as_deref(), Some("one\ntwo"));
+        assert!(open(cx));
+        click("pasted-insert", cx);
+        assert!(!open(cx));
+        assert_eq!(text(&chat, cx), "see one\ntwo");
+        assert!(chips(&chat, cx).is_empty());
+        // Undone, the tile is back.
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(chips(&chat, cx), [pasted]);
     }
 
     #[gpui::test]

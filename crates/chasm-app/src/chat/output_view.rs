@@ -71,6 +71,7 @@ const FIND_CONTEXT: &str = "ChatOutputFind";
 /// after [`chasm_editor::init`].
 pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", CloseOutput, Some(CONTEXT))]);
+    super::pasted_view::bind_keys(cx);
     chasm_ui::find_bar::bind_keys(cx, FIND_CONTEXT, FindNext, FindPrevious, CloseOutput);
     let text = Some(TEXT_CONTEXT);
     cx.bind_keys([
@@ -92,11 +93,11 @@ const MARGIN_TOP: gpui::Rems = style::r(44.);
 /// The most lines of a command shown before it scrolls.
 const COMMAND_LINES: f32 = 6.;
 /// How many lines an arrow key moves the output.
-const KEY_LINES: f32 = 3.;
+pub(super) const KEY_LINES: f32 = 3.;
 /// The lines kept above a match scrolled to.
 const FOUND_ABOVE: usize = 3;
 /// The width of a digit of a line's number, as the changes panel's.
-const DIGIT: f32 = 7.25;
+pub(super) const DIGIT: f32 = 7.25;
 
 /// Where the view shows its output first.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -180,7 +181,7 @@ struct Shown {
 }
 
 /// The lines of `text`, without the carriage returns that end them.
-fn lines_of(text: &str) -> Vec<SharedString> {
+pub(super) fn lines_of(text: &str) -> Vec<SharedString> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -232,7 +233,7 @@ impl ChatView {
     /// Something of the chat's is shown over the whole window, and has the
     /// keys and the wheel: nothing under it takes either.
     pub(super) fn overlaid(&self) -> bool {
-        self.viewer.is_some() || self.output_view.is_some()
+        self.viewer.is_some() || self.output_view.is_some() || self.pasted_view.is_some()
     }
 
     /// The output view is open and has the keys: its text or its find
@@ -266,6 +267,7 @@ impl ChatView {
         };
         self.dismiss_viewer(window, cx);
         self.dismiss_output(window, cx);
+        self.dismiss_pasted(window, cx);
         let line = style::ty::CAPTION.code().line.to_pixels(window.rem_size());
         let start = match self.wells.get(&(key.clone(), Well::Output)) {
             Some(well) => {
@@ -611,8 +613,7 @@ impl ChatView {
     /// Moves the output `screens` of its view down, or up if negative.
     fn page_output(&mut self, screens: f32, cx: &mut Context<Self>) {
         if let Some(view) = &self.output_view {
-            let height = view.list.viewport_bounds().size.height;
-            view.list.scroll_by(height * screens);
+            page(&view.list, screens);
             cx.notify();
         }
     }
@@ -620,8 +621,7 @@ impl ChatView {
     /// Moves the output `lines` down, or up if negative.
     fn step_output(&mut self, lines: f32, window: &Window, cx: &mut Context<Self>) {
         if let Some(view) = &self.output_view {
-            let line = style::ty::CAPTION.code().line.to_pixels(window.rem_size());
-            view.list.scroll_by(line * lines);
+            step(&view.list, lines, window);
             cx.notify();
         }
     }
@@ -629,11 +629,7 @@ impl ChatView {
     /// Shows the output's start, or its end.
     fn end_output(&mut self, bottom: bool, cx: &mut Context<Self>) {
         if let Some(view) = &self.output_view {
-            if bottom {
-                view.list.set_follow_mode(FollowMode::Tail);
-            } else {
-                view.list.scroll_to(ListOffset::default());
-            }
+            to_end(&view.list, bottom);
             cx.notify();
         }
     }
@@ -745,21 +741,7 @@ impl ChatView {
                 .into_any_element(),
         };
 
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .role(gpui::Role::Button)
-                .aria_label(label)
-                .flex_none()
-                .size(style::height::H24)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(style::radius::R5)
-                .cursor_pointer()
-                .hover(|s| s.bg(style::hover()))
-        };
+        let button = head_button;
         let copy_output = {
             let (id, full, preview) = (item.clone(), shown.full.clone(), shown.preview.clone());
             self.copy_control(
@@ -782,17 +764,7 @@ impl ChatView {
             )
         });
         let view = self.output_view.as_ref()?;
-        let head = div()
-            .flex_none()
-            .h(style::height::H32)
-            .flex()
-            .items_center()
-            .gap(style::space::S8)
-            .pl(style::space::S12)
-            .pr(style::space::S6)
-            .bg(style::panel())
-            .border_b_1()
-            .border_color(style::border())
+        let head = head()
             .children(slot)
             .child(rows::tool_name_box().child(SharedString::from(shown.title.clone())))
             .child(
@@ -809,13 +781,7 @@ impl ChatView {
                     .child(status),
             )
             .child(copy_output)
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(1.))
-                    .h(style::height::H16)
-                    .bg(style::border()),
-            )
+            .child(head_rule())
             .child(
                 button("output-find", "Find in the output")
                     .child(icon(Icon::Search, style::icon::I12).text_color(style::muted()))
@@ -1007,25 +973,12 @@ impl ChatView {
             None => None,
         };
 
-        let panel = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .rounded(style::radius::R8)
-            .border_1()
-            .border_color(style::border())
-            .bg(style::well())
-            .shadow(style::modal_shadow())
-            .overflow_hidden()
-            // A press on the view is not one beside it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let panel = panel()
             .child(head)
             .children(command)
             .child(output)
             .children(foot);
 
-        let viewport = window.viewport_size();
-        let appears: SharedString = "tool-output-view".into();
         let overlay = div()
             .id("tool-output-view")
             .debug_selector(|| "tool-output-view".to_owned())
@@ -1043,26 +996,116 @@ impl ChatView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.dismiss_output(window, cx)),
             )
-            .occlude()
-            .w(viewport.width)
-            .h(viewport.height)
-            .px(MARGIN)
-            .pt(MARGIN_TOP)
-            .pb(MARGIN)
-            .bg(style::lightbox_scrim())
-            .child(panel)
-            .child(Hover::appearance(appears.clone()));
-        Some(
-            // Over the whole window, whichever pane the chat is in.
-            deferred(
-                anchored()
-                    .position(point(px(0.), px(0.)))
-                    .child(Hover::appearing(overlay, &appears)),
-            )
-            .with_priority(3)
-            .into_any_element(),
-        )
+            .child(panel);
+        Some(over_window(overlay, "tool-output-view".into(), window))
     }
+}
+
+/// Moves the lines of `list` `screens` of it down, or up if negative.
+pub(super) fn page(list: &ListState, screens: f32) {
+    let height = list.viewport_bounds().size.height;
+    list.scroll_by(height * screens);
+}
+
+/// Moves the lines of `list`, in the code caption role, `lines` down, or
+/// up if negative.
+pub(super) fn step(list: &ListState, lines: f32, window: &Window) {
+    let line = style::ty::CAPTION.code().line.to_pixels(window.rem_size());
+    list.scroll_by(line * lines);
+}
+
+/// Shows the start of `list`, or its end.
+pub(super) fn to_end(list: &ListState, bottom: bool) {
+    if bottom {
+        list.set_follow_mode(FollowMode::Tail);
+    } else {
+        list.scroll_to(ListOffset::default());
+    }
+}
+
+/// A view of the chat's over the whole window, as the output view is:
+/// `overlay`, which holds its [`panel`], on a scrim that leaves room at the
+/// window's edges, fading in. A press on the scrim reaches `overlay`.
+pub(super) fn over_window(
+    overlay: gpui::Stateful<gpui::Div>,
+    appears: SharedString,
+    window: &Window,
+) -> AnyElement {
+    let viewport = window.viewport_size();
+    let overlay = overlay
+        .occlude()
+        .w(viewport.width)
+        .h(viewport.height)
+        .px(MARGIN)
+        .pt(MARGIN_TOP)
+        .pb(MARGIN)
+        .bg(style::lightbox_scrim())
+        .child(Hover::appearance(appears.clone()));
+    // Over the whole window, whichever pane the chat is in.
+    deferred(
+        anchored()
+            .position(point(px(0.), px(0.)))
+            .child(Hover::appearing(overlay, &appears)),
+    )
+    .with_priority(3)
+    .into_any_element()
+}
+
+/// The panel of a view [`over_window`], which a press on doesn't close.
+pub(super) fn panel() -> gpui::Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .rounded(style::radius::R8)
+        .border_1()
+        .border_color(style::border())
+        .bg(style::well())
+        .shadow(style::modal_shadow())
+        .overflow_hidden()
+        // A press on the view is not one beside it.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// The header bar of a view's [`panel`].
+pub(super) fn head() -> gpui::Div {
+    div()
+        .flex_none()
+        .h(style::height::H32)
+        .flex()
+        .items_center()
+        .gap(style::space::S8)
+        .pl(style::space::S12)
+        .pr(style::space::S6)
+        .bg(style::panel())
+        .border_b_1()
+        .border_color(style::border())
+}
+
+/// A rule between groups of a [`head`]'s buttons.
+pub(super) fn head_rule() -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(1.))
+        .h(style::height::H16)
+        .bg(style::border())
+}
+
+/// A glyph button of a [`head`], named `label` for assistive tech.
+pub(super) fn head_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .flex_none()
+        .size(style::height::H24)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R5)
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
 }
 
 #[cfg(test)]

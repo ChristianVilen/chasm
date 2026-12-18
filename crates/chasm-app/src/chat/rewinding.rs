@@ -67,6 +67,7 @@ impl ChatView {
         // Nothing of the chat's stays open over or beside the choice.
         self.dismiss_viewer(window, cx);
         self.dismiss_output(window, cx);
+        self.dismiss_pasted(window, cx);
         self.close_find(&super::find::CloseFind, window, cx);
         self.quote.close();
         let restore = window.focused(cx);

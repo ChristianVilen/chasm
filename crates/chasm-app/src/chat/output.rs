@@ -198,6 +198,8 @@ pub(super) enum CopyOf {
     Layout(ItemId, usize),
     /// The path of a file its turn's files card lists.
     Path(chasm_model::TurnId, String),
+    /// A pasted text, whole.
+    Pasted(chasm_model::BlobId),
 }
 
 /// How the last copy asked went, shown on its button.
@@ -264,7 +266,8 @@ impl ChatView {
             | CopyOf::Reply(_)
             | CopyOf::Prompt(_)
             | CopyOf::Layout(..)
-            | CopyOf::Path(..) => text,
+            | CopyOf::Path(..)
+            | CopyOf::Pasted(_) => text,
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.settle_copy(of, Copying::Copied, COPIED_SHOWN, cx);

@@ -289,6 +289,57 @@ pub mod color {
         }
     }
 
+    /// Captions and controls drawn straight over a picture or a video's
+    /// frame. Nothing says what colour lies under them, so every scheme
+    /// draws them alike: white ink on translucent black.
+    pub mod over_picture {
+        use gpui::Rgba;
+
+        const fn black(a: f32) -> Rgba {
+            Rgba {
+                r: 0.,
+                g: 0.,
+                b: 0.,
+                a,
+            }
+        }
+
+        const fn white(a: f32) -> Rgba {
+            Rgba {
+                r: 1.,
+                g: 1.,
+                b: 1.,
+                a,
+            }
+        }
+
+        /// Behind a control or caption on a picture, and where a caption's
+        /// gradient ends (`#000a`).
+        pub const fn scrim() -> Rgba {
+            black(0.667)
+        }
+
+        /// A control's scrim under the pointer (`#000d`).
+        pub const fn scrim_hover() -> Rgba {
+            black(0.8)
+        }
+
+        /// Where a caption's gradient starts: the scrim's black, clear.
+        pub const fn clear() -> Rgba {
+            black(0.)
+        }
+
+        /// Text and glyphs on a scrim.
+        pub const fn ink() -> Rgba {
+            white(1.)
+        }
+
+        /// Secondary text on a scrim (`#fffb`).
+        pub const fn ink_soft() -> Rgba {
+            white(0.733)
+        }
+    }
+
     /// Highlighted code tokens.
     pub mod syntax {
         use gpui::Rgba;

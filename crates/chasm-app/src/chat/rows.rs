@@ -1535,7 +1535,6 @@ impl ChatView {
                     blob,
                     &shown,
                     text,
-                    None,
                 )
                 .into_any_element(),
             );
@@ -3910,6 +3909,7 @@ impl ChatView {
             CopyOf::Prompt(_) => "Copy the prompt",
             CopyOf::Layout(..) => "Copy the layout as JSON",
             CopyOf::Path(..) => "Copy path",
+            CopyOf::Pasted(_) => "Copy the whole text",
         };
         div()
             .id(id)

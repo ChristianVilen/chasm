@@ -215,8 +215,13 @@ const PASTE_AS_TEXT: &str = "shift-cmd-v";
 #[cfg(not(target_os = "macos"))]
 const PASTE_AS_TEXT: &str = "ctrl-shift-v";
 
-/// How tall the composer's open pasted text grows before it scrolls.
-const DRAFT_PASTED_MAX: f32 = 200.;
+/// How tall the composer's attachments grow before they scroll: two rows
+/// of tiles, the row gap and the padding above them.
+const ATTACHMENTS_MAX: f32 = 2. * attachments::tiles::HEIGHT + ATTACHMENTS_GAP + ATTACHMENTS_TOP;
+/// The least they shrink to in a short pane: a row of tiles.
+const ATTACHMENTS_MIN: f32 = attachments::tiles::HEIGHT + ATTACHMENTS_TOP;
+const ATTACHMENTS_GAP: f32 = 6.;
+const ATTACHMENTS_TOP: f32 = 10.;
 
 impl Completing {
     /// Whether the menu shows: with choices, or once it is known there
@@ -1130,14 +1135,23 @@ impl ChatView {
         }
     }
 
-    /// The picked chip's index, while it still shows.
+    /// The picked chip's place on screen, while it still shows.
     pub(super) fn picked(&self, cx: &App) -> Option<usize> {
         self.picked_chip
             .filter(|ix| *ix < self.shown_attachments(cx).len())
     }
 
-    /// Picks the last chip if the caret is at the start of the text, for
-    /// the next Backspace to remove. Whether it took the key.
+    /// What the composer has attached, in the order it shows: the tiles,
+    /// then the chips.
+    pub(super) fn on_screen(&self, cx: &App) -> Vec<Attachment> {
+        let list = self.shown_attachments(cx);
+        (attachments::tiles::screen_order(&list).into_iter())
+            .map(|ix| list[ix].clone())
+            .collect()
+    }
+
+    /// Picks the last chip on screen if the caret is at the start of the
+    /// text, for the next Backspace to remove. Whether it took the key.
     fn pick_chip(&mut self, cx: &mut Context<Self>) -> bool {
         let editor = self.editor.read(cx);
         let at_start = editor.extra_selections().is_empty()
@@ -1166,17 +1180,18 @@ impl ChatView {
     /// left. Removing one from the draft is an undo step that brings it
     /// back.
     fn remove_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let list = self.shown_attachments(cx);
+        let list = self.on_screen(cx);
         let Some((ix, attachment)) = self.picked(cx).map(|ix| (ix, list[ix].clone())) else {
             self.picked_chip = None;
             return;
         };
         if self.answering.is_none() {
-            if self.draft_pasted.as_ref().map(|p| &p.blob) == attachment.blob() {
-                self.draft_pasted = None;
-            }
+            // Undoing puts it back where it was in the draft.
+            let at = (self.shown_attachments(cx).iter())
+                .position(|a| *a == attachment)
+                .unwrap_or(ix);
             let mark = self.converted.len() as u64;
-            (self.converted).insert(mark, Converted::Removed(attachment.clone(), ix));
+            (self.converted).insert(mark, Converted::Removed(attachment.clone(), at));
             self.editor
                 .update(cx, |e, cx| e.paste_text_marked("", mark, window, cx));
         }
@@ -1207,9 +1222,6 @@ impl ChatView {
         let Some(text) = attachments::pasted_text(blob, cx) else {
             return;
         };
-        if self.draft_pasted.as_ref().is_some_and(|p| &p.blob == blob) {
-            self.draft_pasted = None;
-        }
         let mark = self.converted.len() as u64;
         (self.converted).insert(mark, Converted::Removed(attachment.clone(), ix));
         let handle = self.editor.read(cx).focus_handle(cx);
@@ -1311,7 +1323,7 @@ impl ChatView {
 
     /// What the composer has attached: to the own answer it edits, or to
     /// the follow-up draft.
-    fn shown_attachments(&self, cx: &App) -> Vec<Attachment> {
+    pub(super) fn shown_attachments(&self, cx: &App) -> Vec<Attachment> {
         match &self.answering {
             Some((request, qi)) => (self.forms.get(request))
                 .and_then(|f| f.own.get(*qi))
@@ -1346,98 +1358,108 @@ impl ChatView {
         }
     }
 
-    /// The chips of what the composer has attached, removable.
-    fn chips(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Keeps the composer's pasted texts read for their tiles, and only
+    /// those.
+    pub(super) fn keep_draft_texts(&mut self, cx: &mut Context<Self>) {
         let list = self.shown_attachments(cx);
+        let blobs: Vec<_> = (list.iter())
+            .filter_map(|a| match a {
+                Attachment::Text { blob, .. } => Some(blob),
+                _ => None,
+            })
+            .collect();
+        self.draft_texts.retain(|blob, _| blobs.contains(&blob));
+        for blob in blobs {
+            if !self.draft_texts.contains_key(blob) {
+                let preview = attachments::open_text(blob, cx);
+                self.draft_texts.insert(blob.clone(), preview);
+            }
+        }
+    }
+
+    /// The tiles and chips of what the composer has attached, removable.
+    fn chips(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let list = self.on_screen(cx);
         let importing = self.composer_importing(cx);
         if list.is_empty() && !importing {
             return None;
         }
         let chat = cx.entity().downgrade();
-        let open = self
-            .draft_pasted
-            .as_ref()
-            .filter(|p| list.iter().any(|a| a.blob() == Some(&p.blob)));
         let picked = self.picked(cx);
-        let mut chips: Vec<_> = list
-            .iter()
-            .enumerate()
+        let editing = self.mode == Mode::Active && self.answering.is_none();
+        let tiled = list.iter().any(attachments::tiles::tiled);
+        let mut chips: Vec<_> = (list.iter().enumerate())
             .map(|(ix, a)| {
-                let (opener, editor, chat) = (chat.clone(), chat.clone(), chat.clone());
-                let (blob, attachment) = (a.blob().cloned(), a.clone());
-                let (edited, opened) = (a.clone(), a.clone());
-                let markup = (self.answering.is_none() && a.is_image()).then(|| self.marked(a));
-                attachments::chip(
-                    ix,
-                    a,
-                    open.is_some_and(|p| a.blob() == Some(&p.blob)),
-                    picked == Some(ix),
-                    markup,
-                    move |window, cx| {
-                        opener
-                            .update(cx, |this, cx| match &blob {
-                                _ if opened.is_image() => this.open_markup(&opened, window, cx),
-                                Some(blob) => this.toggle_draft_pasted(blob, cx),
-                                None => {}
-                            })
-                            .ok();
-                    },
-                    move |window, cx| {
-                        editor
-                            .update(cx, |this, cx| this.edit_as_text(&edited, window, cx))
-                            .ok();
-                    },
-                    move |cx| {
+                let remove = {
+                    let (chat, attachment) = (chat.clone(), a.clone());
+                    move |cx: &mut App| {
                         chat.update(cx, |this, cx| this.detach(&attachment, cx))
                             .ok();
-                    },
-                    window,
-                    cx,
-                )
+                    }
+                };
+                let open = {
+                    let (chat, attachment) = (chat.clone(), a.clone());
+                    move |window: &mut Window, cx: &mut App| {
+                        chat.update(cx, |this, cx| match &attachment {
+                            Attachment::Text { .. } => this.open_pasted(&attachment, window, cx),
+                            _ => this.open_markup(&attachment, window, cx),
+                        })
+                        .ok();
+                    }
+                };
+                match a {
+                    Attachment::Text {
+                        blob, bytes, lines, ..
+                    } => {
+                        let pasted = (self.draft_texts.get(blob))
+                            .map_or(attachments::Pasted::Loading, |p| p.shown(cx));
+                        let on_edit = editing.then(|| {
+                            let (chat, attachment) = (chat.clone(), a.clone());
+                            Box::new(move |window: &mut Window, cx: &mut App| {
+                                chat.update(cx, |this, cx| {
+                                    this.edit_as_text(&attachment, window, cx)
+                                })
+                                .ok();
+                            }) as attachments::OnEdit
+                        });
+                        attachments::tiles::text_tile(
+                            ix,
+                            *bytes,
+                            *lines,
+                            &pasted,
+                            picked == Some(ix),
+                            open,
+                            on_edit,
+                            remove,
+                        )
+                    }
+                    _ if attachments::tiles::tiled(a) => {
+                        let markup =
+                            (self.answering.is_none() && a.is_image()).then(|| self.marked(a));
+                        attachments::tiles::tile(
+                            ix,
+                            a,
+                            picked == Some(ix),
+                            markup,
+                            open,
+                            remove,
+                            window,
+                            cx,
+                        )
+                    }
+                    _ => attachments::chip(ix, a, picked == Some(ix), remove, window, cx),
+                }
                 .into_any_element()
             })
             .collect();
-        // Until the paste's chip comes, it is what is attaching.
+        // Until the paste's tile comes, it is what is attaching.
         let fresh = self.fresh_paste
             && self.answering.is_none()
-            && (importing || matches!(list.last(), Some(Attachment::Text { .. })));
-        let panel = open.map(|preview| {
-            let blob = &preview.blob;
-            let on_edit =
-                (list.iter().find(|a| a.blob() == Some(blob)).cloned()).map(|attachment| {
-                    let chat = chat.clone();
-                    Box::new(move |window: &mut Window, cx: &mut App| {
-                        chat.update(cx, |this, cx| this.edit_as_text(&attachment, window, cx))
-                            .ok();
-                    }) as attachments::OnEdit
-                });
-            let shown = preview.shown(cx);
-            let select = chasm_ui::selectable::Select {
-                state: self.draft_pasted_selection.clone(),
-                key: (0, 0),
-                color: chasm_ui::theme::Palette::current().selection,
-                registry: None,
-            };
-            let body = chasm_ui::selectable::area(&self.draft_pasted_selection, cx)
-                .id("draft-pasted")
-                .max_h(style::r(DRAFT_PASTED_MAX))
-                .overflow_y_scroll()
-                .track_scroll(&self.draft_pasted_scroll)
-                .child(attachments::pasted_body(&shown, Some(select)))
-                .child(chasm_ui::scroll_edges::scroll_edges(
-                    &self.draft_pasted_scroll,
+            && (importing
+                || matches!(
+                    self.shown_attachments(cx).last(),
+                    Some(Attachment::Text { .. })
                 ));
-            div()
-                .px(style::r(10.))
-                .pt(style::space::S6)
-                .child(attachments::pasted_panel(
-                    "draft-pasted-copy".into(),
-                    blob,
-                    &shown,
-                    body.into_any_element(),
-                    on_edit,
-                ))
-        });
         if importing {
             chips.push(attachments::attaching().into_any_element());
         }
@@ -1456,33 +1478,25 @@ impl ChatView {
                     .into_any_element(),
             );
         }
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(style::space::S6)
-                        .px(style::r(10.))
-                        .pt(style::r(10.))
-                        .children(chips),
-                )
-                .children(panel)
-                .into_any_element(),
-        )
-    }
-
-    /// Opens pasted text `blob` of the draft under its chip, or closes it.
-    fn toggle_draft_pasted(&mut self, blob: &chasm_model::BlobId, cx: &mut Context<Self>) {
-        self.draft_pasted = match self.draft_pasted.as_ref().is_some_and(|p| &p.blob == blob) {
-            true => None,
-            false => Some(attachments::open_text(blob, cx)),
-        };
-        self.draft_pasted_scroll.set_offset(gpui::Point::default());
-        (self.draft_pasted_selection).update(cx, |s, cx| s.reset(cx));
-        cx.notify();
+        let area = div()
+            .id("composer-attachments")
+            .flex()
+            .flex_wrap()
+            // The one-line chips sit on the tiles' foot.
+            .items_end()
+            .gap(style::r(ATTACHMENTS_GAP))
+            .px(style::r(10.))
+            .pt(style::r(ATTACHMENTS_TOP))
+            // Two rows of tiles show, or one where the pane is short; more
+            // scroll.
+            .map(|area| match tiled {
+                true => area.flex_shrink(1.).min_h(style::r(ATTACHMENTS_MIN)),
+                false => area.flex_none(),
+            })
+            .max_h(style::r(ATTACHMENTS_MAX))
+            .overflow_y_scroll()
+            .children(chips);
+        Some(chasm_ui::scroll_edges::shaded(area).into_any_element())
     }
 
     pub(super) fn draft_text(&self, cx: &App) -> String {
@@ -1642,7 +1656,6 @@ impl ChatView {
         self.answering = target;
         self.picked_chip = None;
         self.close_menu(cx);
-        self.draft_pasted = None;
         self.stash_open = false;
         let (text, caret) = match &self.answering {
             Some((request, qi)) => (
@@ -2035,6 +2048,7 @@ impl ChatView {
         };
         let editor_box = composer_box(
             div()
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .children(
@@ -2128,7 +2142,7 @@ impl ChatView {
             }))
             .on_action(cx.listener(|this, _: &MarkUpPickedChip, window, cx| {
                 let picked = this.picked(cx).filter(|_| this.answering.is_none());
-                match picked.and_then(|ix| this.shown_attachments(cx).get(ix).cloned()) {
+                match picked.and_then(|ix| this.on_screen(cx).get(ix).cloned()) {
                     Some(a) if a.is_image() => this.open_markup(&a, window, cx),
                     _ => cx.propagate(),
                 }
@@ -2196,7 +2210,10 @@ impl ChatView {
                     cx.propagate();
                 }
             }))
-            .flex_none()
+            // In a short pane it gives up room to its content, and its
+            // attachments give way, down to a row.
+            .flex_shrink(1.)
+            .min_h_0()
             .w_full()
             .flex()
             .flex_col()
@@ -2208,11 +2225,12 @@ impl ChatView {
             .child(
                 div()
                     .w_full()
+                    .min_h_0()
                     .max_w(style::column::MAX_WIDTH)
                     .flex()
                     .flex_col()
                     .children(self.set_aside_tab(cx).or_else(|| self.stash_tab(cx)))
-                    .child(editor_box),
+                    .child(editor_box.min_h_0()),
             )
             .into_any_element()
     }

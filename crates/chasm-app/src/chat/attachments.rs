@@ -1,7 +1,8 @@
 //! A prompt's attachments in the app: taking pasted and dropped images and
 //! large pastes into the channel's attachment store and videos by path,
-//! the composer's chips for them, the sent images' and videos' thumbnails
-//! in the transcript, and a pasted text's contents under its chip.
+//! the composer's tiles and chips for them, the sent images' and videos'
+//! thumbnails in the transcript, and a sent pasted text's contents under
+//! its chip.
 //!
 //! Images and pasted texts are read from the store off the main thread;
 //! the windows draw again as each arrives. Read images are kept up to
@@ -10,6 +11,7 @@
 pub(crate) mod images;
 mod import_image;
 mod png_rows;
+pub(super) mod tiles;
 pub(crate) mod video;
 
 /// A local media preview read off the main thread for a chat row.
@@ -491,7 +493,7 @@ pub fn with_summary(text: &str, attachments: &[Attachment]) -> String {
     }
 }
 
-fn thousands(n: u32) -> String {
+pub(super) fn thousands(n: u32) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -707,19 +709,12 @@ fn opener(open: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// What Edit as text does.
+/// What Insert as text does.
 pub type OnEdit = Box<dyn Fn(&mut gpui::Window, &mut App)>;
 
-/// A pasted text's contents under its chip: a header with Copy, and Edit
-/// as text if `on_edit` is given, over `body`, whose text is
-/// [`pasted_body`]. One whose file is gone says so.
-pub fn pasted_panel(
-    id: SharedString,
-    blob: &BlobId,
-    pasted: &Pasted,
-    body: AnyElement,
-    on_edit: Option<OnEdit>,
-) -> Div {
+/// A sent pasted text's contents under its chip: a header with Copy over
+/// `body`, whose text is [`pasted_body`]. One whose file is gone says so.
+pub fn pasted_panel(id: SharedString, blob: &BlobId, pasted: &Pasted, body: AnyElement) -> Div {
     let blob = blob.clone();
     let shown = pasted.shown();
     let button = |id: ElementId, label: &'static str| {
@@ -735,14 +730,6 @@ pub fn pasted_panel(
             .hover(|s| s.bg(style::hover()).text_color(style::text()))
             .child(label)
     };
-    let edit = on_edit.filter(|_| shown.is_some()).map(|on_edit| {
-        button(ElementId::NamedInteger(id.clone(), 1), "Edit as text").on_click(
-            move |_, window, cx| {
-                cx.stop_propagation();
-                on_edit(window, cx)
-            },
-        )
-    });
     let copy = button(ElementId::NamedInteger(id.clone(), 0), "Copy").on_click(move |_, _, cx| {
         cx.stop_propagation();
         copy_pasted(&blob, cx)
@@ -758,7 +745,6 @@ pub fn pasted_panel(
         .text_color(style::faint())
         .child("Pasted text")
         .child(div().flex_1())
-        .children(edit)
         .children(shown.is_some().then_some(copy));
     let cut = shown.is_some_and(|s| s.cut);
     div()
@@ -847,60 +833,36 @@ fn sent_chip(id: ElementId, bytes: u64, lines: u32, open: bool) -> Stateful<Div>
         .child(opener(open))
 }
 
-/// A composer chip (`.chip`) for `a`, its × removing it, ringed if
-/// `picked` for a key to remove. A pasted text's opens its contents on a
-/// click, `open` if they show, and its pencil puts it into the message as
-/// text. An image's, where `markup` is given, opens it to mark up on a
-/// click and by its pencil, which shows how many marks it was given.
-#[allow(clippy::too_many_arguments)]
+/// A composer chip (`.chip`) for `a`, what has no picture to show as a
+/// [`tiles`] tile: a video without a still. Its × removes it, a click
+/// opens the video, and it is ringed if `picked` for a key to remove.
 pub fn chip(
     id: usize,
     a: &Attachment,
-    open: bool,
     picked: bool,
-    markup: Option<Option<usize>>,
-    on_open: impl Fn(&mut gpui::Window, &mut App) + 'static,
-    on_edit: impl Fn(&mut gpui::Window, &mut App) + 'static,
     on_remove: impl Fn(&mut App) + 'static,
     window: &Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    let (lead, title, detail): (AnyElement, String, String) = match a {
+    let detail = match a {
         Attachment::Image {
             width,
             height,
             bytes,
-            name,
             ..
-        } => (
-            div()
-                .flex_none()
-                .child(picture(a, 18., 18., style::radius::R3, window, cx))
-                .into_any_element(),
-            name.clone().unwrap_or_else(|| "Image".to_owned()),
-            format!("{width}×{height} · {}", crate::fmt::bytes(*bytes)),
-        ),
-        Attachment::Text { bytes, lines, .. } => text_parts(*bytes, *lines),
+        } => format!("{width}×{height} · {}", crate::fmt::bytes(*bytes)),
+        Attachment::Text { bytes, lines, .. } => text_parts(*bytes, *lines).2,
         Attachment::Video {
             bytes, duration_ms, ..
-        } => (
-            div()
-                .flex_none()
-                .child(picture(a, 18., 18., style::radius::R3, window, cx))
-                .into_any_element(),
-            a.label(),
-            video::detail(*duration_ms, *bytes),
-        ),
+        } => video::detail(*duration_ms, *bytes),
     };
-    let text = matches!(a, Attachment::Text { .. });
-    let markup = markup.filter(|_| a.is_image());
-    let on_open = std::rc::Rc::new(on_open);
     let video = match a {
         Attachment::Video { path, .. } => Some(SharedString::from(path.clone())),
         _ => None,
     };
     div()
         .id(("attachment", id))
+        .debug_selector(move || format!("attachment-{id}"))
         .flex_none()
         .max_w(style::r(260.))
         .h(style::height::H26)
@@ -920,14 +882,18 @@ pub fn chip(
                 .bg(style::mix(style::accent(), 0.14, style::panel()))
                 .text_color(style::text())
         })
-        .child(lead)
+        .child(
+            div()
+                .flex_none()
+                .child(picture(a, 18., 18., style::radius::R3, window, cx)),
+        )
         .child(
             div()
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .child(SharedString::from(title)),
+                .child(SharedString::from(a.label())),
         )
         .child(
             div()
@@ -935,62 +901,6 @@ pub fn chip(
                 .text_color(style::faint())
                 .child(SharedString::from(detail)),
         )
-        .when(text, |chip| {
-            chip.cursor_pointer()
-                .hover(|s| s.bg(style::panel2()))
-                .child(div().flex_none().child(opener(open)))
-                .on_click({
-                    let on_open = on_open.clone();
-                    move |_, window, cx| on_open(window, cx)
-                })
-                .child(
-                    div()
-                        .id(("attachment-edit", id))
-                        .flex_none()
-                        .p(style::r(3.))
-                        .rounded(style::radius::R4)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(style::panel2()))
-                        .child(icon(Icon::Pencil, style::icon::I11).text_color(style::muted()))
-                        .tooltip(|_, cx| crate::tooltip::text("Edit as text", cx))
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            on_edit(window, cx)
-                        }),
-                )
-        })
-        .when_some(markup, |chip, marks| {
-            let on_pencil = on_open.clone();
-            let tip: SharedString = match marks {
-                None => "Mark up".into(),
-                Some(1) => "Marked up · 1 mark".into(),
-                Some(n) => format!("Marked up · {n} marks").into(),
-            };
-            chip.cursor_pointer()
-                .hover(|s| s.bg(style::panel2()))
-                .on_click(move |_, window, cx| on_open(window, cx))
-                .child(
-                    div()
-                        .id(("attachment-markup", id))
-                        .debug_selector(move || format!("attachment-markup-{id}"))
-                        .flex_none()
-                        .p(style::r(3.))
-                        .rounded(style::radius::R4)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(style::panel2()))
-                        .child(
-                            icon(Icon::Pencil, style::icon::I11).text_color(match marks {
-                                Some(_) => style::accent(),
-                                None => style::muted(),
-                            }),
-                        )
-                        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            on_pencil(window, cx)
-                        }),
-                )
-        })
         .when_some(video, |chip, path| {
             let tip = path.clone();
             chip.cursor_pointer()
@@ -1001,6 +911,7 @@ pub fn chip(
         .child(
             div()
                 .id(("attachment-remove", id))
+                .debug_selector(move || format!("attachment-remove-{id}"))
                 .flex_none()
                 .p(style::r(3.))
                 .rounded(style::radius::R4)
@@ -1208,9 +1119,6 @@ pub(super) fn video_card(
             )
             .child(div().flex_none().text_color(style::faint()).child(detail));
     };
-    // Translucent black pills and white ink sit directly over arbitrary video
-    // frames, so they stay theme-independent for legibility on both light and
-    // dark UI themes.
     let play = div()
         .absolute()
         .inset_0()
@@ -1221,11 +1129,11 @@ pub(super) fn video_card(
             div()
                 .size(style::r(28.))
                 .rounded_full()
-                .bg(gpui::rgba(0x0000_0099))
+                .bg(style::over_picture::scrim())
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(Icon::Play, style::icon::I12).text_color(gpui::white())),
+                .child(icon(Icon::Play, style::icon::I12).text_color(style::over_picture::ink())),
         );
     let caption = div()
         .absolute()
@@ -1240,8 +1148,8 @@ pub(super) fn video_card(
                 .min_w_0()
                 .px(style::r(5.))
                 .rounded(style::radius::R4)
-                .bg(gpui::rgba(0x0000_0099))
-                .text_color(gpui::white())
+                .bg(style::over_picture::scrim())
+                .text_color(style::over_picture::ink())
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -1253,8 +1161,8 @@ pub(super) fn video_card(
                 .flex_none()
                 .px(style::r(5.))
                 .rounded(style::radius::R4)
-                .bg(gpui::rgba(0x0000_0099))
-                .text_color(gpui::white())
+                .bg(style::over_picture::scrim())
+                .text_color(style::over_picture::ink())
                 .child(detail),
         );
     div()

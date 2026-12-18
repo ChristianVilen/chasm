@@ -142,19 +142,49 @@ pub(super) fn thumbnail(a: &Attachment, window: &Window, cx: &mut App) -> Option
     let Attachment::Image { width, height, .. } = a else {
         return None;
     };
+    let (w, h) = thumbnail_size(*width, *height);
+    cover(a, w, h, window, cx)
+}
+
+/// Image `a`'s picture with the pixels to fill a box of `w`×`h` design
+/// pixels and be cropped to it.
+pub(super) fn cover(
+    a: &Attachment,
+    w: f32,
+    h: f32,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let Attachment::Image { width, height, .. } = a else {
+        return None;
+    };
     // Round up to a device scale tier so small zoom changes reuse the bitmap.
     let scale = (f32::from(style::r(1.).to_pixels(window.rem_size())) * window.scale_factor())
         .ceil()
         .max(1.);
-    let (w, h) = thumbnail_size(*width, *height);
-    // ObjectFit::Cover also fills the minimum short side of a panoramic image.
-    let ratio = (w / (*width).max(1) as f32).max(h / (*height).max(1) as f32);
-    let factor = (ratio * scale).min(1.);
-    let bounds = (
-        ((*width as f32 * factor).round() as u32).max(1),
-        ((*height as f32 * factor).round() as u32).max(1),
-    );
-    for_bounds(a, bounds, cx)
+    for_bounds(a, cover_bounds((*width, *height), (w, h), scale), cx)
+}
+
+/// The most pixels decoded for a box, as a multiple of the device pixels
+/// it covers.
+const COVER_AREA: f32 = 4.;
+
+/// The size to decode an image of `size` pixels at to fill a box of `box_`
+/// design pixels at `scale` device pixels each: no larger than the image,
+/// its short side filling the box's, since `ObjectFit::Cover` crops the
+/// long one. A picture far longer than the box is shaped would decode
+/// mostly to be cropped away, so it gets at most [`COVER_AREA`] times the
+/// box's pixels, and fills it a little softer.
+fn cover_bounds(size: (u32, u32), box_: (f32, f32), scale: f32) -> Size {
+    let (width, height) = (size.0.max(1) as f32, size.1.max(1) as f32);
+    let (w, h) = (box_.0 * scale, box_.1 * scale);
+    let fill = (w / width).max(h / height);
+    let cap = (COVER_AREA * w * h / (width * height)).sqrt();
+    let factor = fill.min(cap).min(1.);
+    (
+        ((width * factor).round() as u32).max(1),
+        ((height * factor).round() as u32).max(1),
+    )
 }
 
 pub(super) fn for_bounds(a: &Attachment, bounds: Size, cx: &mut App) -> Option<Arc<RenderImage>> {
@@ -395,6 +425,22 @@ mod tests {
             }
         }
         actual
+    }
+
+    #[test]
+    fn a_cover_decodes_what_fills_its_box_within_a_cap() {
+        // A landscape picture fills a 3:2 box at 2x by its height.
+        assert_eq!(cover_bounds((1568, 882), (150., 100.), 2.), (356, 200));
+        // A portrait one by its width.
+        assert_eq!(cover_bounds((882, 1568), (150., 100.), 2.), (300, 533));
+        // A small one decodes as it is.
+        assert_eq!(cover_bounds((120, 80), (150., 100.), 2.), (120, 80));
+        // A strip mostly cropped away gets at most four boxes' pixels.
+        let (w, h) = cover_bounds((3200, 420), (150., 100.), 2.);
+        assert!(w * h <= 4 * 300 * 200, "{w}x{h}");
+        assert!(h >= 160, "{w}x{h} is too soft");
+        let (w, h) = cover_bounds((1568, 60), (150., 100.), 2.);
+        assert_eq!((w, h), (1568, 60), "a strip short of the box decodes whole");
     }
 
     #[gpui::test]

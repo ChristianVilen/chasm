@@ -395,6 +395,7 @@ impl ChatView {
         // Not behind the image viewer or the output view.
         self.dismiss_viewer(window, cx);
         self.dismiss_output(window, cx);
+        self.dismiss_pasted(window, cx);
         if self.find.is_none() {
             let mut find = Find::new(cx);
             find.restore = window.focused(cx);
