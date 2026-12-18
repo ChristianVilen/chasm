@@ -114,6 +114,9 @@ fn launch(paths: &ChannelPaths) -> Result<()> {
         .env_remove(chasm_core::daemon::RUN_TOKEN_ENV)
         .env_remove(chasm_core::SESSION_ENV)
         .env_remove(chasm_core::WORKTREE_ENV)
+        // Where a desktop launcher starts it, not in the opened folder,
+        // which the app would keep in use for as long as it runs.
+        .current_dir(chasm_core::os::home_dir().unwrap_or_else(|| paths.data_dir.clone()))
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);

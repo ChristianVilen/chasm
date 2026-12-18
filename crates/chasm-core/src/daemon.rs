@@ -198,6 +198,9 @@ pub fn spawn_chasmd(paths: &ChannelPaths) -> io::Result<Child> {
         .env_remove(RUN_TOKEN_ENV)
         // Not launchd's: losing the lock race exits ALREADY_RUNNING.
         .env_remove(LAUNCH_AGENT_ENV)
+        // Not the caller's directory, which chasmd would keep in use for
+        // as long as it runs.
+        .current_dir(&paths.data_dir)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
