@@ -632,6 +632,7 @@ pub(crate) fn inspection(
         ignored: found.ignored,
         conflicted: found.conflicted,
         submodules: found.submodules,
+        nested: found.nested,
         unpushed: found
             .unpushed
             .into_iter()
@@ -965,7 +966,7 @@ pub(crate) fn changes_before_stop(
         return Err("it has no commit yet, so it couldn't be restored".into());
     }
     let Some(now_token) = &now.token else {
-        return Ok(chasm_worktree::remove::unkept(&now.submodules));
+        return Ok(chasm_worktree::remove::unkept(&now.submodules, &now.nested));
     };
     let now_token = RemoveToken::decode(now_token)?;
     let mut changes = Vec::new();

@@ -49,15 +49,15 @@ pub(super) fn review(
             i.conflicted.join(", ")
         );
     }
-    if !i.submodules.is_empty() {
+    if !i.submodules.is_empty() || !i.nested.is_empty() {
         let _ = writeln!(
             text,
             "{}",
-            chasm_worktree::remove::submodules_unkept(&i.submodules)
+            chasm_worktree::remove::unkept(&i.submodules, &i.nested).join("; ")
         );
     }
     match risky {
-        false if !i.conflicted.is_empty() || !i.submodules.is_empty() => {}
+        false if !i.conflicted.is_empty() || !i.submodules.is_empty() || !i.nested.is_empty() => {}
         false => {
             let lead = match impact.ignored {
                 Some(_) => "no local changes",

@@ -50,6 +50,11 @@ pub struct Inspection {
     /// which a snapshot can't keep: it records only the commit each is at.
     #[serde(default)]
     pub submodules: Vec<String>,
+    /// Git repositories inside it that nothing tracks as a submodule, which
+    /// a snapshot can't keep: it records only the commit each is at, not
+    /// its files.
+    #[serde(default)]
+    pub nested: Vec<String>,
     /// Commits on HEAD that no remote-tracking branch, tag or other local
     /// branch has, newest first, at most [`LISTED_COMMITS`]: those only
     /// its branch keeps, or on a detached HEAD those no branch keeps.
@@ -174,6 +179,11 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
     let head = git::maybe(tools, &path, ["rev-parse", "--verify", "--quiet", "HEAD"])?;
     let mut status = status(tools, &path, true, true)?;
     status.ignored.retain(|p| !leaves_nothing(&path, p));
+    for sub in local_submodules(tools, &path)? {
+        if !status.submodules.contains(&sub) {
+            status.submodules.push(sub);
+        }
+    }
     let interrupted =
         head.is_some() && interrupted(tools, &path, worktree.locked.as_deref(), &status)?;
     let (unpushed, unpushed_count) = match &head {
@@ -197,6 +207,11 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         true => Some(crate::checkpoint::Scratch::new(tools, &path)?.trees(tools)?),
         false => None,
     };
+    let nested = match &trees {
+        Some((_, work_tree)) => nested_repos(tools, &path, work_tree, head.as_deref())?,
+        None => Vec::new(),
+    };
+    let trees = trees.filter(|_| nested.is_empty());
     let (processes, processes_complete) = procs::working_in(&path);
     let token = trees.map(|(index_tree, work_tree)| Token {
         path: path.clone(),
@@ -224,6 +239,7 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         ignored: status.ignored,
         conflicted: status.conflicted,
         submodules: status.submodules,
+        nested,
         unpushed,
         unpushed_count,
         upstream,
@@ -242,6 +258,9 @@ pub struct Light {
     /// As [`Inspection::ignored`].
     pub ignored: Vec<String>,
     pub conflicted: Vec<String>,
+    /// Submodules whose commits only this worktree has, which removing it
+    /// loses without any change showing in its status.
+    pub local_submodules: Vec<String>,
     /// As [`Inspection::unpushed_count`]; 0 unless counted.
     pub unpushed_count: u64,
     /// As [`Inspection::interrupted`].
@@ -284,6 +303,7 @@ pub fn light(
         untracked: status.untracked,
         ignored: status.ignored,
         conflicted: status.conflicted,
+        local_submodules: local_submodules(tools, path)?,
         unpushed_count,
         interrupted,
     })
@@ -420,6 +440,132 @@ fn dirty_submodule(record: &str) -> bool {
         let sub = sub.as_bytes();
         sub.len() == 4 && sub[0] == b'S' && (sub[2] == b'M' || sub[3] == b'U')
     })
+}
+
+/// The paths of `git ls-tree -r -z` or `ls-files -s -z` `out` that are
+/// gitlinks (mode 160000).
+fn gitlinks(out: &[u8]) -> Vec<String> {
+    out.split(|&b| b == 0)
+        .filter(|e| e.starts_with(b"160000 "))
+        .filter_map(|e| {
+            let at = e.iter().position(|&b| b == b'\t')?;
+            Some(String::from_utf8_lossy(&e[at + 1..]).into_owned())
+        })
+        .collect()
+}
+
+/// Git repositories in the files of `work_tree` that HEAD doesn't track
+/// as gitlinks: `git add` records only the commit each is at, so their
+/// files would be lost.
+fn nested_repos(
+    tools: &Tools,
+    path: &Path,
+    work_tree: &str,
+    head: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let now = gitlinks(&git::run(
+        tools,
+        path,
+        ["ls-tree", "-r", "-z", "--full-tree", work_tree],
+    )?);
+    if now.is_empty() {
+        return Ok(now);
+    }
+    let tracked = match head {
+        Some(head) => gitlinks(&git::run(
+            tools,
+            path,
+            ["ls-tree", "-r", "-z", "--full-tree", head],
+        )?),
+        None => Vec::new(),
+    };
+    Ok(now.into_iter().filter(|p| !tracked.contains(p)).collect())
+}
+
+/// The populated submodules of the linked worktree at `path` whose own
+/// repository lives only in it, or in the files of it, and holds commits
+/// that the submodule's remotes and the main repository's copy of it lack:
+/// removing the worktree deletes them, whether or not its status shows
+/// the submodule's commit as changed.
+fn local_submodules(tools: &Tools, path: &Path) -> Result<Vec<String>, String> {
+    let abs = |arg: &str| -> Result<PathBuf, String> {
+        Ok(PathBuf::from(git::text(
+            tools,
+            path,
+            ["rev-parse", "--path-format=absolute", arg],
+        )?))
+    };
+    let admin = abs("--absolute-git-dir")?;
+    let common = abs("--git-common-dir")?;
+    if admin == common {
+        return Ok(Vec::new());
+    }
+    let index = git::run(tools, path, ["ls-files", "--stage", "-z"])?;
+    let mut local = Vec::new();
+    for sub in gitlinks(&index) {
+        let dir = path.join(&sub);
+        if fs::symlink_metadata(dir.join(".git")).is_err() {
+            continue;
+        }
+        let Some(gitdir) = git::maybe(
+            tools,
+            &dir,
+            ["rev-parse", "--path-format=absolute", "--absolute-git-dir"],
+        )?
+        .map(PathBuf::from) else {
+            continue;
+        };
+        let gitdir = chasm_core::os::canonicalize(&gitdir).unwrap_or(gitdir);
+        let admin = chasm_core::os::canonicalize(&admin).unwrap_or(admin.clone());
+        let common = chasm_core::os::canonicalize(&common).unwrap_or(common.clone());
+        if !(gitdir.starts_with(&admin) || !gitdir.starts_with(&common)) {
+            continue;
+        }
+        // The copy the main repository keeps under the same name.
+        let kept = gitdir
+            .strip_prefix(admin.join("modules"))
+            .ok()
+            .map(|name| common.join("modules").join(name))
+            .filter(|dir| dir.exists());
+        let only_here = git::text(
+            tools,
+            &dir,
+            [
+                "rev-list",
+                "--max-count=64",
+                "HEAD",
+                "--branches",
+                "--not",
+                "--remotes",
+                "--tags",
+            ],
+        )?;
+        let mut lost = false;
+        for oid in only_here.lines() {
+            let there = match &kept {
+                Some(kept) => git::maybe(
+                    tools,
+                    kept,
+                    [
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        &format!("{oid}^{{commit}}"),
+                    ],
+                )?
+                .is_some(),
+                None => false,
+            };
+            if !there {
+                lost = true;
+                break;
+            }
+        }
+        if lost {
+            local.push(sub);
+        }
+    }
+    Ok(local)
 }
 
 /// How old an index lock is before it is taken as left by a git that

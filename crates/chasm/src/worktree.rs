@@ -612,8 +612,9 @@ fn remove_merged(
         Some(other) => bail!(crate::unexpected("fetch result", other)),
         None => return Ok(false),
     };
-    if !inspection.submodules.is_empty() {
-        let why = chasm_worktree::remove::submodules_unkept(&inspection.submodules);
+    if !inspection.submodules.is_empty() || !inspection.nested.is_empty() {
+        let why =
+            chasm_worktree::remove::unkept(&inspection.submodules, &inspection.nested).join("; ");
         eprintln!("chasm: merged, but not removed; {why}");
         return Ok(false);
     }
@@ -934,8 +935,10 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
                 None => return Ok(false),
             };
             eprintln!("{}", serde_json::to_string_pretty(&inspection)?);
-            if !inspection.submodules.is_empty() {
-                let why = chasm_worktree::remove::submodules_unkept(&inspection.submodules);
+            if !inspection.submodules.is_empty() || !inspection.nested.is_empty() {
+                let why =
+                    chasm_worktree::remove::unkept(&inspection.submodules, &inspection.nested)
+                        .join("; ");
                 eprintln!("chasm: not removed; {why}");
                 return Ok(false);
             }

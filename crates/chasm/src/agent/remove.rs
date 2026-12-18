@@ -53,10 +53,10 @@ pub(super) fn run(ctx: &mut Ctx<'_>, worktree: WorktreeRef, opts: RemoveOpts) ->
     if let Some(why) = inspection.locked.as_ref().filter(|_| !inspection.unlocks()) {
         bail!("git has {name} locked, so it isn't removed: {why}");
     }
-    if !inspection.submodules.is_empty() {
+    if !inspection.submodules.is_empty() || !inspection.nested.is_empty() {
         bail!(
             "{name} isn't removed: {}",
-            chasm_worktree::remove::submodules_unkept(&inspection.submodules)
+            chasm_worktree::remove::unkept(&inspection.submodules, &inspection.nested).join("; ")
         );
     }
     let Some(token) = inspection.token.clone() else {

@@ -2038,6 +2038,69 @@ fn with_submodule(sb: &Sandbox, branch: &str) -> PathBuf {
 }
 
 #[test]
+fn an_untracked_nested_repository_stops_the_removal() {
+    let sb = Sandbox::new("");
+    let wt = sb.created("nested");
+    let clean = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    let inner = wt.join("inner");
+    fs::create_dir(&inner).unwrap();
+    sb.git(&inner, &["init", "-q", "-b", "main"]);
+    fs::write(inner.join("a.txt"), "mine\n").unwrap();
+    sb.git(&inner, &["add", "-A"]);
+    sb.git(&inner, &["commit", "-q", "-m", "inner"]);
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert_eq!(shown.nested, ["inner"]);
+    assert!(shown.token.is_none(), "a snapshot can't keep its files");
+    match sb.remove(&wt, clean.token.as_ref().unwrap(), false) {
+        Err(RemoveError::Changed { changes, .. }) => {
+            assert_eq!(changes.len(), 1, "{changes:?}");
+            assert!(
+                changes[0].contains("nested git repository inner"),
+                "{changes:?}"
+            );
+            assert!(!changes[0].contains("has changes"), "{changes:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(inner.join("a.txt").exists());
+}
+
+fn commit_in_submodule(sb: &Sandbox, wt: &Path) {
+    let lib = wt.join("lib");
+    fs::write(lib.join("lib.txt"), "v2\n").unwrap();
+    sb.git(&lib, &["add", "-A"]);
+    sb.git(&lib, &["commit", "-q", "-m", "local"]);
+}
+
+#[test]
+fn a_submodule_commit_only_the_worktree_has_stops_the_removal() {
+    let sb = Sandbox::new("");
+    // Uncommitted bump of the pointer.
+    let wt = with_submodule(&sb, "bumped");
+    let clean = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert!(clean.submodules.is_empty());
+    commit_in_submodule(&sb, &wt);
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert_eq!(shown.submodules, ["lib"]);
+    assert!(shown.token.is_none());
+    assert!(matches!(
+        sb.remove(&wt, clean.token.as_ref().unwrap(), false),
+        Err(RemoveError::Changed { .. })
+    ));
+
+    // The bump committed: the status is empty, the commit still only here.
+    sb.git(&wt, &["add", "lib"]);
+    sb.git(&wt, &["commit", "-q", "-m", "bump lib"]);
+    let status = sb.git(&wt, &["status", "--porcelain=v2"]);
+    assert!(status.trim().is_empty(), "{status}");
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert_eq!(shown.submodules, ["lib"]);
+    assert!(shown.token.is_none());
+    let light = inspect::light(&sb.tools, &wt, Some("bumped"), None, false).unwrap();
+    assert_eq!(light.local_submodules, ["lib"]);
+}
+
+#[test]
 fn a_submodule_with_changes_stops_the_removal_before_and_after_pre_remove() {
     let sb = Sandbox::new("");
     for (branch, file) in [("edited", "lib.txt"), ("untracked", "new.txt")] {

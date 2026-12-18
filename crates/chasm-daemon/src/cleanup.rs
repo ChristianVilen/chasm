@@ -408,7 +408,7 @@ fn light(
     let facts = Facts {
         head,
         locked: locked.filter(|_| !found.unlocks(locked)),
-        changed: found.changed.len(),
+        changed: found.changed.len() + found.local_submodules.len(),
         untracked: found.untracked.len(),
         conflicted: found.conflicted.len(),
         ignored: &found.ignored,

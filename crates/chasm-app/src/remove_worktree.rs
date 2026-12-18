@@ -911,6 +911,16 @@ impl RemoveWorktree {
                 style::fail(),
             ));
         }
+        if !inspection.nested.is_empty() {
+            c = c.child(note(
+                &format!(
+                    "Git repositories {} aren't tracked, so a snapshot can't keep their files; \
+                     move them out or add them as submodules first.",
+                    inspection.nested.join(", ")
+                ),
+                style::fail(),
+            ));
+        }
         if let Some(merge) = inspection.merge.as_ref().filter(|m| m.merged_differs())
             && let Some(pr) = &merge.pr
         {
@@ -921,7 +931,9 @@ impl RemoveWorktree {
         }
         // "Nothing to lose" isn't said of a checkout with what a snapshot
         // can't keep.
-        let unkept = !inspection.conflicted.is_empty() || !inspection.submodules.is_empty();
+        let unkept = !inspection.conflicted.is_empty()
+            || !inspection.submodules.is_empty()
+            || !inspection.nested.is_empty();
         let merging = self.merging();
         let delete_branch = self.loses_branch();
         if !unkept || inspection.impact(delete_branch).risky() {

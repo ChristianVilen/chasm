@@ -69,7 +69,10 @@ pub fn take(
     now_ms: i64,
 ) -> Result<Snapshot, String> {
     let token =
-        (inspection.token.as_ref()).ok_or("it has merge conflicts, which a snapshot can't keep")?;
+        (inspection.token.as_ref()).ok_or_else(|| match inspection.conflicted.is_empty() {
+            true => crate::remove::unkept(&inspection.submodules, &inspection.nested).join("; "),
+            false => "it has merge conflicts, which a snapshot can't keep".to_owned(),
+        })?;
     let commit = |tree: &str, parents: &[&str], message: &str| -> Result<String, String> {
         let mut cmd = git::command(tools, root);
         let date = format!("@{} +0000", now_ms.div_euclid(1000));

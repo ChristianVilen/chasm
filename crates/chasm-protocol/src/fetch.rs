@@ -615,6 +615,11 @@ pub struct WorktreeInspection {
     /// at: it isn't removed until they are committed or discarded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub submodules: Vec<String>,
+    /// Git repositories inside it that nothing tracks as a submodule,
+    /// whose files a snapshot can't keep: it isn't removed until they are
+    /// moved out or added as submodules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested: Vec<String>,
     /// Commits on HEAD that no remote-tracking branch, tag or other local
     /// branch has, newest first; at most a few, of `unpushed_count`. With
     /// a branch, only deleting it loses them.

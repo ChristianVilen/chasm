@@ -301,7 +301,7 @@ impl RemovePlan {
                         .map_err(|e| failed(StepError::failed(e), &None))?;
                     let mut changes = match &now.token {
                         Some(now) => token.changes(now),
-                        None => unkept(&now.submodules),
+                        None => unkept(&now.submodules, &now.nested),
                     };
                     if self.complete_scan && !now.processes_complete {
                         changes.push(SCAN_INCOMPLETE.to_owned());
@@ -363,7 +363,7 @@ impl RemovePlan {
                         .map_err(|e| failed(StepError::failed(e), &snapshot))?;
                     let Some(now_token) = now.token.clone() else {
                         return Err(RemoveError::Changed {
-                            changes: unkept(&now.submodules),
+                            changes: unkept(&now.submodules, &now.nested),
                             inspection: Box::new(now),
                             snapshot: snapshot.map(Box::new),
                         });
@@ -588,13 +588,35 @@ pub fn submodules_unkept(paths: &[String]) -> String {
     )
 }
 
-/// What keeps an inspection with dirty `submodules` from having a token,
-/// as changes: those submodules, else merge conflicts.
-pub fn unkept(submodules: &[String]) -> Vec<String> {
-    match submodules.is_empty() {
-        true => vec![CONFLICTED.to_owned()],
-        false => vec![submodules_unkept(submodules)],
+/// Why the `paths` of git repositories nothing tracks stop a removal.
+pub fn nested_unkept(paths: &[String]) -> String {
+    let (noun, verb) = match paths.len() {
+        1 => ("repository", "isn't"),
+        _ => ("repositories", "aren't"),
+    };
+    format!(
+        "nested git {noun} {} {verb} tracked, and a snapshot can't keep its files; move {} out or add {} as a submodule first",
+        paths.join(", "),
+        if paths.len() == 1 { "it" } else { "them" },
+        if paths.len() == 1 { "it" } else { "them" },
+    )
+}
+
+/// What keeps an inspection with dirty `submodules` or `nested`
+/// repositories from having a token, as changes: those, else merge
+/// conflicts.
+pub fn unkept(submodules: &[String], nested: &[String]) -> Vec<String> {
+    let mut why = Vec::new();
+    if !submodules.is_empty() {
+        why.push(submodules_unkept(submodules));
     }
+    if !nested.is_empty() {
+        why.push(nested_unkept(nested));
+    }
+    if why.is_empty() {
+        why.push(CONFLICTED.to_owned());
+    }
+    why
 }
 
 fn regex_escape(text: &str) -> String {
