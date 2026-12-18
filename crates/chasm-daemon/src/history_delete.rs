@@ -220,7 +220,12 @@ fn trash_native(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {}", path.display(), e.localizedDescription()))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
+fn trash_native(path: &Path) -> Result<(), String> {
+    crate::freedesktop_trash::trash(path)
+}
+
+#[cfg(not(unix))]
 fn trash_native(path: &Path) -> Result<(), String> {
     Err(format!(
         "{}: moving files to the Trash isn't supported here",

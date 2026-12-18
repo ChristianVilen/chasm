@@ -46,6 +46,8 @@ pub mod disposition;
 pub mod fold;
 pub(crate) mod folder;
 pub(crate) mod fork;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod freedesktop_trash;
 mod git_lease;
 pub(crate) mod handover;
 mod harness;
