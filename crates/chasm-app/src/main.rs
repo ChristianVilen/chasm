@@ -23,6 +23,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod markdown_demo;
+mod menu_bar;
 mod notifications;
 mod open_in;
 mod palette;
@@ -175,6 +176,7 @@ fn run_shell() -> Result<()> {
         // Every key binding: the editor's first, so the app's win in its
         // context.
         shell::init(cx);
+        menu_bar::init(cx);
         chat::attachments::init(paths.clone(), cx);
         sync::SyncHub::init(paths.clone(), cx);
         actions::Actions::init(cx);

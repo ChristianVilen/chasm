@@ -27,12 +27,11 @@ use chasm_protocol::{FetchBody, FetchReq, Key, PeekPreview, Row, Topic};
 use chasm_ui::notify::{self, Content, PostOutcome, Status, Tag};
 use chasm_ui::sound;
 use gpui::{
-    App, AppContext as _, Context, Entity, Global, Menu, MenuItem, PromptLevel, Task, WindowHandle,
-    actions,
+    App, AppContext as _, Context, Entity, Global, PromptLevel, Task, WindowHandle, actions,
 };
 use policy::{Banner, Policy, SoundGate};
 
-use crate::shell::{Quit, Root};
+use crate::shell::Root;
 use crate::sync::{AttentionEdge, AttentionEdges, Lease, SyncHub};
 use crate::workspace::Selection;
 
@@ -202,37 +201,9 @@ impl Notifier {
         });
     }
 
+    /// Shows banners as on or off in the app menu.
     fn set_menus(&self, cx: &mut App) {
-        #[cfg(unix)]
-        let toggle = if self.enabled {
-            MenuItem::action("Turn Off Notification Banners", DisableBanners)
-        } else {
-            MenuItem::action("Turn On Notification Banners…", EnableBanners)
-        };
-        cx.set_menus([
-            Menu {
-                name: "Chasm".into(),
-                items: vec![
-                    MenuItem::action("Check for Updates…", crate::updates::CheckForUpdates),
-                    MenuItem::action("What's New", crate::updates::WhatsNew),
-                    MenuItem::separator(),
-                    #[cfg(unix)]
-                    toggle,
-                    #[cfg(unix)]
-                    MenuItem::separator(),
-                    MenuItem::action("Quit", Quit),
-                ],
-                disabled: false,
-            },
-            Menu {
-                name: "View".into(),
-                items: vec![MenuItem::action(
-                    "Toggle Sidebar",
-                    crate::prefix::Run(crate::prefix::Cmd::ToggleSidebar),
-                )],
-                disabled: false,
-            },
-        ]);
+        crate::menu_bar::set_banners(cfg!(unix).then_some(self.enabled), cx);
     }
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {

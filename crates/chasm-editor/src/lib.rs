@@ -11,9 +11,9 @@ pub(crate) mod timing;
 
 pub use chips::Chip;
 pub use editor::{
-    ChipTip, ClipboardOverride, ContextMenuItem, ContextMenuRenderer, DeleteToLineStart,
-    DismissMenu, Editor, EditorEvent, EditorStyle, PasteAsText, Redo, Right, Undo, action_for,
-    init, take_clipboard,
+    ChipTip, ClipboardOverride, ContextMenuItem, ContextMenuRenderer, Copy, Cut, Delete,
+    DeleteToLineStart, DismissMenu, Editor, EditorEvent, EditorStyle, Paste, PasteAsText, Redo,
+    Right, SelectAll, Undo, action_for, init, take_clipboard,
 };
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub use editor::{

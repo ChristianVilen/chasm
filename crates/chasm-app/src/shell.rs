@@ -23,6 +23,8 @@ pub(crate) use desktop::open_url;
 mod former;
 mod keys;
 mod marks;
+#[cfg(test)]
+mod menu_bar_tests;
 pub(crate) mod merge;
 mod navigation;
 mod open_close;
@@ -82,6 +84,7 @@ use crate::close_project::{CloseEvent, CloseProject};
 use crate::history::delete::{DeleteEvent, DeleteHistory};
 use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::keymap::Keymap;
+use crate::menu_bar::{Command, SessionCommand};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
 use crate::remove_worktree::{
     MergeFirst, RecentlyRemoved, RemoveEvent, RemoveWorktree, RestoreEvent,
@@ -4290,6 +4293,7 @@ impl Shell {
         };
         let toasts = self.toast_stack(window, cx);
         let (pane, toasts) = self.browser_split(pane, toasts, !resources.is_empty(), cx);
+        let menu_commands = !self.overlays_panes() && !self.prefix.is_armed();
         self.drag
             .follow(div())
             .key_context("Shell")
@@ -4303,6 +4307,20 @@ impl Shell {
                 }
                 this.run(*cmd, window, cx)
             }))
+            // The menu bar's commands, which dim while an overlay holds
+            // the keys, and its session's without a session shown.
+            .when(menu_commands, |el| {
+                el.on_action(cx.listener(|this, Command(cmd): &Command, window, cx| {
+                    this.run(*cmd, window, cx)
+                }))
+            })
+            .when(menu_commands && self.shown_agent().is_ok(), |el| {
+                el.on_action(cx.listener(
+                    |this, SessionCommand(cmd): &SessionCommand, window, cx| {
+                        this.run(*cmd, window, cx)
+                    },
+                ))
+            })
             .on_action(cx.listener(|this, _: &TextLarger, w, cx| this.step_size(Some(true), w, cx)))
             .on_action(
                 cx.listener(|this, _: &TextSmaller, w, cx| this.step_size(Some(false), w, cx)),

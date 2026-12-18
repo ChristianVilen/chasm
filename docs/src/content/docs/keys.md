@@ -49,6 +49,7 @@ Elsewhere `⌘R` restarts the app. A key you bind to a command in `keys.direct` 
 - `show-keys` (`⌘/` on macOS, `Ctrl+Shift+I` on Linux): opens the shortcut card showing your effective direct and prefix bindings.
 - `command-palette` (`⇧⌘P` on macOS, `Ctrl+Shift+P` on Linux, or `<prefix> :`): lists every command and personal script alongside the shortcuts that work in the current pane.
 - `<prefix> ?`: opens the prefix shortcut card while keeping the prefix armed so you can press the key you looked up right away (unless you bind `?` to something else).
+- The macOS menu bar (File, Edit, View, Session, Window and Help) lists the common commands, each with the direct key that runs it in your keymap, including your `keys.direct` changes. A command with only a prefix key shows no key there. The Session menu acts on the shown session and is dimmed when no session is shown. Commands are also dimmed while the command palette, a sheet, a rename or the armed prefix has the keyboard. Help's search field finds any menu command by name.
 
 ## Rebinding keys
 

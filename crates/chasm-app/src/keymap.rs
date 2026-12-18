@@ -326,10 +326,16 @@ impl Keymap {
     /// How the first direct chord that runs `cmd` is shown, a ⌘ one
     /// before the rest; `None` when only the prefix or no key runs it.
     pub fn direct_shortcut(&self, cmd: Cmd) -> Option<String> {
+        self.menu_key(cmd).map(display_key)
+    }
+
+    /// The first direct chord that runs `cmd`, a ⌘ one before the rest,
+    /// as written: the key its menu item shows.
+    pub fn menu_key(&self, cmd: Cmd) -> Option<&str> {
         let direct = || self.direct.iter().filter(|(_, c, _)| *c == cmd);
         let (key, _, _) = (direct().find(|(k, _, _)| parse_key(k).is_ok_and(|k| k.cmd)))
             .or_else(|| direct().next())?;
-        Some(display_key(key))
+        Some(key)
     }
 
     fn prefixed(&self, cmd: Cmd) -> Option<String> {
@@ -845,6 +851,12 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
             bind(cx, key, ArmPrefix, ctx);
         }
     }
+
+    // The keys the menu bar shows, which GPUI reads from the bindings.
+    for (key, action) in crate::menu_bar::shortcuts(keymap) {
+        bind_boxed(cx, &key, action, crate::menu_bar::KEY_CONTEXT);
+    }
+    crate::menu_bar::refresh(cx);
 }
 
 /// How a prefix key is named in the bar: `⌃F`.
