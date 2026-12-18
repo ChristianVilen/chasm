@@ -114,7 +114,8 @@ impl Shell {
                     .into_iter()
                     .map(|id| (id, sidebar::model::agent_name(self.model.agent(id))))
                     .collect();
-                Actions::global(cx).update(cx, |a, cx| a.archive_group(sessions, cx));
+                Actions::global(cx)
+                    .update(cx, |a, cx| a.focus_group(sessions, FocusOp::Archive, cx));
             }
             Recovery::Recreate(worktree, branch) => {
                 self.bring_back(

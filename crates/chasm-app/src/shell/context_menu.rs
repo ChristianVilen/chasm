@@ -32,6 +32,12 @@ impl Shell {
                     &menu.opened,
                 ))
             }
+            MenuTarget::Sessions(ids) => {
+                let rows: Vec<&sidebar::model::AgentRow> = (ids.iter())
+                    .filter_map(|id| self.model.agent(*id).filter(|r| !r.archived()))
+                    .collect();
+                (!rows.is_empty()).then(|| menu::chosen_menu(&rows, ctx, &menu.opened))
+            }
             MenuTarget::Process { pid, start_us } => {
                 let jobs = crate::resources::Latest::get(cx)?;
                 let job = jobs
@@ -109,7 +115,12 @@ impl Shell {
                 let at = listed.projects.iter().position(|p| p.group.id == *id)?;
                 let ends = (at == 0, at + 1 == listed.projects.len());
                 let empty = listed.projects[at].empty && closing.summary().is_none();
-                Some(menu::with_listing(items, id, empty, ends))
+                let finished = (self.model.agents())
+                    .filter(|r| r.project.as_ref() == Some(id) && menu::finished(r, ctx(r.id)))
+                    .map(|r| r.id)
+                    .collect();
+                let items = menu::with_listing(items, id, empty, ends);
+                Some(menu::with_finished(items, finished, can_act))
             }
             MenuTarget::Elsewhere(project) => {
                 // The list belongs to the focused project's pill, and
@@ -208,6 +219,7 @@ impl Shell {
                     let (target, at) = this.menu.take().map(|m| (m.target, m.at)).unzip();
                     match pick_ {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
+                        menu::Pick::ActAll(sessions, op) => this.focus_act_all(sessions, op, cx),
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
                         menu::Pick::Sort(sort) => this.set_sidebar_sort(sort, cx),
                         menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),

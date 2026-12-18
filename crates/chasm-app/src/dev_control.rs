@@ -491,6 +491,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                 Some((&"cmd", rest)) if verb != "click-id" => {
                     (rest, cx.update(|cx| Modifiers::secondary_key(cx)))
                 }
+                Some((&"shift", rest)) if verb != "click-id" => (rest, Modifiers::shift()),
+                Some((&"alt", rest)) if verb != "click-id" => (rest, Modifiers::alt()),
                 _ => (rest, Modifiers::default()),
             };
             let mut target = None;
@@ -507,7 +509,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                 ("click", [x, y, "double"]) => (parse_point(x, y)?, Some(MouseButton::Left), 2),
                 ("click", [x, y, "triple"]) => (parse_point(x, y)?, Some(MouseButton::Left), 3),
                 _ => bail!(
-                    "usage: move X Y [cmd], click X Y [right|middle|double|triple] [cmd], or click-id ID"
+                    "usage: move X Y [cmd|shift|alt], click X Y [right|middle|double|triple] [cmd|shift|alt], or click-id ID"
                 ),
             };
             inside(window, at, cx)?;

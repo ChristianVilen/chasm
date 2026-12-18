@@ -154,6 +154,8 @@ impl SortChoice {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SidebarEvent {
     Select(Selection),
+    /// A ⇧- or ⌥-click on a session's line, which chooses it with others.
+    Choose(SessionId, ChooseBy),
     /// A ⌘-click on a session's line: a mention of it in the composer
     /// typed into, else the shown chat's.
     Mention(SessionId),
@@ -229,6 +231,15 @@ pub enum SidebarEvent {
     CancelRename,
 }
 
+/// How a click chooses a session's line with others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChooseBy {
+    /// ⌥ (Alt off macOS): adds the line, or drops it.
+    Toggle,
+    /// ⇧: the lines from the last chosen to this one.
+    Range,
+}
+
 /// A merge or removal of a worktree, as the worktree's line shows it
 /// while it runs and once it stops short.
 #[derive(Clone, Debug, PartialEq)]
@@ -271,6 +282,8 @@ pub enum Mark {
 pub struct Props<'a> {
     pub loaded: bool,
     pub selected: Option<Selection>,
+    /// The sessions whose lines are chosen together.
+    pub chosen: &'a [SessionId],
     /// The worktree in view.
     pub worktree: Option<&'a WorktreeRef>,
     /// Shells can be created and closed.
@@ -1391,26 +1404,36 @@ fn menu_button(id: SessionId, cx: &Ctx) -> Stateful<Div> {
 }
 
 /// What a click on a line showing `selection` asks for: the line, or,
-/// with ⌘ (Ctrl off macOS) held, a mention of its session.
+/// with ⌘ (Ctrl off macOS) held, a mention of its session; with ⇧ or ⌥
+/// (Alt off macOS), choosing its session with others.
 pub(super) fn clicked(selection: Selection, event: &ClickEvent, cx: &App) -> SidebarEvent {
+    let keys = event.modifiers();
     match selection {
-        Selection::Agent(id) if event.modifiers().secondary(cx) => SidebarEvent::Mention(id),
+        Selection::Agent(id) if keys.secondary(cx) => SidebarEvent::Mention(id),
+        Selection::Agent(id) if keys.shift => SidebarEvent::Choose(id, ChooseBy::Range),
+        Selection::Agent(id) if keys.alt => SidebarEvent::Choose(id, ChooseBy::Toggle),
         selection => SidebarEvent::Select(selection),
     }
 }
 
-/// A right click on a session's row opens its menu there.
+/// A right click on a session's row opens its menu there; on one of
+/// the lines chosen together, the menu that acts on them all.
 fn on_right_click(row: Stateful<Div>, id: SessionId, cx: &Ctx) -> Stateful<Div> {
     if !cx.props.can_act {
         return row;
     }
     let on_open = cx.on_event.clone();
+    let chosen = cx.props.chosen;
+    let target = match chosen.len() > 1 && chosen.contains(&id) {
+        true => menu::MenuTarget::Sessions(chosen.to_vec()),
+        false => menu::MenuTarget::Session(id),
+    };
     row.on_mouse_down(
         MouseButton::Right,
         move |event: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
             on_open(
-                SidebarEvent::OpenMenu(menu::MenuTarget::Session(id), event.position),
+                SidebarEvent::OpenMenu(target.clone(), event.position),
                 window,
                 cx,
             )

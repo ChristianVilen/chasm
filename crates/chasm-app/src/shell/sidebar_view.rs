@@ -47,6 +47,8 @@ pub(super) struct SidebarInputs {
     pub folds: Folds,
     pub loaded: bool,
     pub selected: Option<Selection>,
+    /// The sessions whose lines are chosen together.
+    pub chosen: Vec<SessionId>,
     pub worktree: Option<WorktreeRef>,
     pub can_act: bool,
     /// The shells' marks other than none.
@@ -662,6 +664,7 @@ impl Shell {
             folds: self.folds.clone(),
             loaded: self.loaded,
             selected: self.selected(),
+            chosen: self.chosen.ids().to_vec(),
             worktree: self.shown_worktree().cloned(),
             can_act: self.hub.read(cx).state().can_act(),
             marks,
@@ -982,6 +985,7 @@ impl Rows {
         let props = sidebar::Props {
             loaded: inputs.loaded,
             selected: inputs.selected,
+            chosen: &inputs.chosen,
             worktree: inputs.worktree.as_ref(),
             can_act: inputs.can_act,
             mark: &mark,

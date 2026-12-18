@@ -8,6 +8,7 @@
 
 mod banners;
 mod browser;
+mod chosen;
 mod command_popup;
 mod commands;
 mod config_banner;
@@ -581,6 +582,9 @@ pub struct Shell {
     debug_info: Option<chasm_protocol::FetchId>,
     /// Sessions restored here, shown once the Index has them back.
     restoring: HashSet<SessionId>,
+    /// The sessions whose lines are chosen together, for a menu that acts
+    /// on them all; see [`chosen`].
+    chosen: chosen::Chosen,
     /// Focus to give back once rendered.
     refocus: Option<FocusHandle>,
     /// The sidebar and the layer turning its spinners, created by the
@@ -970,6 +974,7 @@ impl Shell {
             menus_opened: 0,
             debug_info: None,
             restoring: HashSet::new(),
+            chosen: Default::default(),
             refocus: None,
             sidebar: None,
             peekable: Peekable::default(),
@@ -2012,7 +2017,11 @@ impl Shell {
 
     fn sidebar_event(&mut self, event: SidebarEvent, cx: &mut Context<Self>) {
         match event {
-            SidebarEvent::Select(selection) => self.show(selection, cx),
+            SidebarEvent::Select(selection) => {
+                self.chosen.clear();
+                self.show(selection, cx)
+            }
+            SidebarEvent::Choose(session, how) => self.choose(session, how, cx),
             SidebarEvent::OpenSubagent(open) => self.open_subagent(open, cx),
             SidebarEvent::SelectWorktree(worktree) => self.select_worktree(worktree, cx),
             SidebarEvent::NewAgentIn(worktree) => {
@@ -2107,6 +2116,11 @@ impl Shell {
                 cx.notify();
             }
             SidebarEvent::OpenMenu(target, at) => {
+                // The lines chosen, as the sidebar lists them now.
+                let target = match target {
+                    MenuTarget::Sessions(_) => MenuTarget::Sessions(self.chosen_listed(cx)),
+                    target => target,
+                };
                 // The press that opens it closed it.
                 if chasm_ui::menu::closed_by(&target, at, cx) {
                     return;
@@ -2390,6 +2404,16 @@ impl Shell {
             self.restoring.insert(session);
         }
         Actions::global(cx).update(cx, |a, cx| a.focus_act(session, title, op, cx));
+    }
+
+    /// Does `op` to each session as one batch, which one undo undoes, and
+    /// lets go of the lines chosen.
+    fn focus_act_all(&mut self, sessions: Vec<SessionId>, op: FocusOp, cx: &mut Context<Self>) {
+        let sessions = (sessions.into_iter())
+            .map(|id| (id, sidebar::model::agent_name(self.model.agent(id))))
+            .collect();
+        self.chosen.clear();
+        Actions::global(cx).update(cx, |a, cx| a.focus_group(sessions, op, cx));
     }
 
     /// Starts a session continuing `session`'s conversation from its reply

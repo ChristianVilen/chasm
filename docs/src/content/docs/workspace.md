@@ -48,6 +48,18 @@ Once a project has an agent or shell, it stays in the sidebar until you close it
 - Reorder a worktree's tabs by dragging an agent or terminal row within its worktree, or by dragging a tab along the tab strip. The tab strip and the row numbers follow. The strip's empty space still moves the window.
 - Middle-click a tab in the strip to close it, as its × does.
 
+### Acting on several sessions
+
+To act on several agents at once, choose their rows in the sidebar:
+
+- Shift-click a session row to choose the rows from the one shown (or the last one you chose) to the one clicked.
+- ⌥-click a row (Alt-click on Linux) to add it to the rows chosen, or take it out.
+- Click a row normally or press Esc to stop choosing.
+
+Right-click a chosen row for a menu that acts on all of them: **Mark N as read**, **Snooze N until…** and **Archive N sessions**. Rows that can't be archived now, because they're working or waiting on you, are skipped, and the menu says how many. One **Undo** in the toast, or ⌘Z (Ctrl+Z on Linux) outside a text field, restores the whole batch.
+
+A project heading's menu has **Archive finished sessions**, which archives every agent in the project whose last turn completed and that isn't working, waiting on you or snoozed. It's undone the same way.
+
 ### Sorting by activity
 
 The sort button at the sidebar's foot, beside Settings, switches between **Manual order**, the order you arranged as described above, and **By activity**. Sorted by activity, projects keep the order you arranged, and within each project the most recently active comes first:

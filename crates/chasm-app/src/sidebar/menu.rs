@@ -25,6 +25,8 @@ use crate::style;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Act(SessionId, FocusOp),
+    /// Does that to each session, as one batch that one undo undoes.
+    ActAll(Vec<SessionId>, FocusOp),
     /// Orders the sidebar so.
     Sort(chasm_model::config::SidebarSort),
     /// Opens the session.
@@ -140,6 +142,8 @@ pub enum OpenIn {
 pub enum MenuTarget {
     /// An agent's line or snoozed row.
     Session(SessionId),
+    /// The lines of sessions chosen together, in the sidebar's order.
+    Sessions(Vec<SessionId>),
     /// The archived sessions.
     Archived,
     /// The agents of a folded project that need the user.
@@ -499,6 +503,117 @@ pub fn session_menu<Tz: TimeZone>(
         Some(why) => disabled("Archive", Some(why.into()), Pick::Act(id, FocusOp::Archive)),
     };
     items.push(marked(archive, Icon::Archive));
+    items
+}
+
+/// The menu of sessions chosen together: mark read, snooze or archive
+/// each that its own menu would offer that for now. An archive skips
+/// those that can't go, and says so.
+pub fn chosen_menu<Tz: TimeZone>(
+    rows: &[&AgentRow],
+    cx: impl Fn(SessionId) -> MenuCtx,
+    now: &DateTime<Tz>,
+) -> Vec<MenuItem<Pick>> {
+    let n = rows.len();
+    let ready: Vec<SessionId> = (rows.iter())
+        .filter(|r| cx(r.id).unavailable().is_none())
+        .map(|r| r.id)
+        .collect();
+    let all = |op: FocusOp| Pick::ActAll(ready.clone(), op);
+    let entry = |label: String, detail: Option<String>, op: FocusOp| match ready.is_empty() {
+        false => item(label, detail, all(op)),
+        true => disabled(label, Some("chasmd isn't available".into()), all(op)),
+    };
+    let mut items = vec![heading(format!("{n} sessions"))];
+    let unread: Vec<SessionId> = (rows.iter())
+        .filter(|r| ready.contains(&r.id) && read_op(r) == Some(FocusOp::MarkRead))
+        .map(|r| r.id)
+        .collect();
+    if !unread.is_empty() {
+        let label = format!("Mark {} as read", unread.len());
+        items.push(item(label, None, Pick::ActAll(unread, FocusOp::MarkRead)));
+        items.push(separator());
+    }
+    items.push(heading(format!("Snooze {n} until")));
+    items.extend(presets(now).into_iter().map(|p| {
+        let until = SnoozeUntil::Deadline { at_ms: p.at_ms };
+        entry(p.label.into(), Some(p.when), FocusOp::Snooze(until))
+    }));
+    items.push(entry(
+        "Until it needs you".into(),
+        None,
+        FocusOp::Snooze(SnoozeUntil::UntilNeeded {}),
+    ));
+    items.push(separator());
+    let (go, stay): (Vec<&&AgentRow>, Vec<&&AgentRow>) =
+        rows.iter().partition(|r| can_archive(r, cx(r.id)));
+    let ids: Vec<SessionId> = go.iter().map(|r| r.id).collect();
+    let why = stay.first().and_then(|r| archive_why(r, cx(r.id)));
+    let pick = Pick::ActAll(ids.clone(), FocusOp::Archive);
+    items.push(marked(
+        match (ids.len(), why) {
+            (0, why) => disabled(format!("Archive {n} sessions"), why.map(Into::into), pick),
+            (k, Some(why)) => item(
+                format!("Archive {k} of {n}"),
+                Some(format!("{} {why}", stay.len())),
+                pick,
+            ),
+            (k, None) => item(format!("Archive {k} sessions"), None, pick),
+        },
+        Icon::Archive,
+    ));
+    items
+}
+
+/// Whether `row` is done with its work as far as the user goes: its last
+/// turn completed, nothing of it runs or waits on the user, and it can be
+/// archived. Not one set aside.
+pub fn finished(row: &AgentRow, cx: MenuCtx) -> bool {
+    let done = row
+        .effective
+        .as_ref()
+        .is_none_or(|e| matches!(e.reason, chasm_protocol::AttentionReason::TurnCompleted {}));
+    row.disposition.is_none()
+        && row.completed
+        && done
+        && !row.last_turn_failed
+        && row.queued == 0
+        && row.subagents.is_empty()
+        && row.setup.is_none()
+        && can_archive(row, cx)
+}
+
+/// Adds to a project's menu, before its close, the archive of its
+/// `finished` sessions as one batch.
+pub fn with_finished(
+    mut items: Vec<MenuItem<Pick>>,
+    finished: Vec<SessionId>,
+    can_act: bool,
+) -> Vec<MenuItem<Pick>> {
+    let label = "Archive finished sessions";
+    let detail = match finished.len() {
+        1 => "1 session".to_owned(),
+        n => format!("{n} sessions"),
+    };
+    let entry = match (can_act, finished.is_empty()) {
+        (false, _) => disabled(
+            label,
+            Some("chasmd isn't available".into()),
+            Pick::ActAll(finished, FocusOp::Archive),
+        ),
+        (true, true) => disabled(
+            label,
+            Some("none finished".into()),
+            Pick::ActAll(finished, FocusOp::Archive),
+        ),
+        (true, false) => item(
+            label,
+            Some(detail),
+            Pick::ActAll(finished, FocusOp::Archive),
+        ),
+    };
+    let at = items.len().saturating_sub(1);
+    items.insert(at, marked(entry, Icon::Archive));
     items
 }
 
@@ -2184,6 +2299,80 @@ pub(crate) mod tests {
         assert!(shown(&items).contains(&"Wake".to_owned()));
         let wake = items.iter().find(|i| i.label.as_ref() == "Wake").unwrap();
         assert_eq!(wake.action, Some(Pick::Act(snoozed.id, FocusOp::Wake)));
+    }
+
+    #[test]
+    fn a_chosen_menu_acts_on_each_session_that_can_and_says_what_it_skips() {
+        let id =
+            |n: u16| -> SessionId { format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap() };
+        let unread = AgentRow {
+            id: id(1),
+            completed: true,
+            effective: Some(chasm_protocol::EffectiveAttention {
+                rank: AttentionRank::FinishedUnread,
+                reason: chasm_protocol::AttentionReason::TurnCompleted {},
+                cause_id: "turn".into(),
+                cause_ms: 0,
+            }),
+            ..row(SessionStatus::Idle {})
+        };
+        let read = AgentRow {
+            id: id(2),
+            completed: true,
+            ..row(SessionStatus::Idle {})
+        };
+        let working = AgentRow {
+            id: id(3),
+            ..row(SessionStatus::Working {})
+        };
+        let items = chosen_menu(&[&unread, &read, &working], |_| ctx(), &now());
+        assert_eq!(items[0].label.as_ref(), "3 sessions");
+        assert_eq!(
+            items[1].action,
+            Some(Pick::ActAll(vec![id(1)], FocusOp::MarkRead))
+        );
+        assert_eq!(items[1].label.as_ref(), "Mark 1 as read");
+        assert!(items.iter().any(|i| i.label.as_ref() == "Snooze 3 until"));
+        let archive = items.last().unwrap();
+        assert_eq!(archive.label.as_ref(), "Archive 2 of 3");
+        assert_eq!(archive.detail.as_deref(), Some("1 turn running"));
+        assert_eq!(
+            archive.action,
+            Some(Pick::ActAll(vec![id(1), id(2)], FocusOp::Archive))
+        );
+        assert!(finished(&unread, ctx()) && finished(&read, ctx()));
+        assert!(!finished(&working, ctx()));
+        let offline = chosen_menu(&[&read, &working], |_| MenuCtx::default(), &now());
+        assert!(
+            offline
+                .iter()
+                .filter(|i| i.action.is_some())
+                .all(|i| !i.enabled)
+        );
+    }
+
+    #[test]
+    fn a_project_archives_its_finished_sessions_before_its_close() {
+        let pid = ProjectId("p".into());
+        let closing = super::super::close::Closing::default();
+        let items = || project_menu(acme(&pid), &closing, true, FocusItem::Focus, &[]);
+        let last_two =
+            |items: Vec<MenuItem<Pick>>| shown(&items)[shown(&items).len() - 2..].to_vec();
+        assert_eq!(
+            last_two(with_finished(
+                items(),
+                vec![row(SessionStatus::Idle {}).id],
+                true
+            )),
+            [
+                "Archive finished sessions (1 session)",
+                "-Close project (nothing to close)"
+            ]
+        );
+        assert_eq!(
+            last_two(with_finished(items(), Vec::new(), true))[0],
+            "-Archive finished sessions (none finished)"
+        );
     }
 
     #[test]

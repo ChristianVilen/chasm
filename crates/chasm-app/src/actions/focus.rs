@@ -113,14 +113,14 @@ impl UndoOffer {
         self.entries.iter().any(|e| e.undo == token)
     }
     pub fn text(&self) -> String {
-        if self.entries.len() > 1 {
-            return format!("Archived {} sessions", self.entries.len());
-        }
         let done = match self.token() {
             Undo::Snooze(_) => "Snoozed",
             Undo::Archive(_) => "Archived",
         };
-        format!("{done} “{}”", self.entries[0].title)
+        match self.entries.as_slice() {
+            [one] => format!("{done} “{}”", one.title),
+            all => format!("{done} {} sessions", all.len()),
+        }
     }
 }
 
@@ -231,11 +231,13 @@ impl FocusActions {
         true
     }
 
-    /// Each archive waits for its own draft and keeps its own undo token.
-    pub fn archive_group(&mut self, sessions: Vec<(SessionId, String)>) {
+    /// Asks for `op` on each session as one batch. Each waits for its own
+    /// draft and keeps its own undo token; a snooze or archive offers one
+    /// undo for every session it went through for, once all are answered.
+    pub fn group(&mut self, sessions: Vec<(SessionId, String)>, op: FocusOp) {
         let batch = chasm_client::new_action_id();
         for (session, title) in sessions {
-            if self.start(session, title, FocusOp::Archive) {
+            if self.start(session, title, op) {
                 self.pending.get_mut(&session).expect("started").batch = Some(batch);
             }
         }
@@ -326,9 +328,13 @@ impl FocusActions {
             expires: now + UNDO_WINDOW,
             undoing: false,
         };
+        let offered = |this: &mut Self, next: UndoOffer| match batch {
+            Some(batch) => (this.collecting.entry(batch).or_default()).extend(next.entries),
+            None => this.undo = Some(next),
+        };
         match (op, result) {
             (FocusOp::Snooze(_), ActResult::Done { .. }) => {
-                self.undo = Some(offer(Undo::Snooze(id)));
+                offered(self, offer(Undo::Snooze(id)));
             }
             // A blank tab's untouched session went instead: nothing to undo.
             (
@@ -341,15 +347,7 @@ impl FocusActions {
                 self.forget_undo(session, None);
             }
             (FocusOp::Archive, ActResult::Done { .. }) => {
-                let next = offer(Undo::Archive(id));
-                if let Some(batch) = batch {
-                    self.collecting
-                        .entry(batch)
-                        .or_default()
-                        .extend(next.entries);
-                } else {
-                    self.undo = Some(next);
-                }
+                offered(self, offer(Undo::Archive(id)));
             }
             (FocusOp::Undo(undo), ActResult::Done { .. }) => {
                 self.forget_undo(session, Some(undo));
@@ -467,11 +465,14 @@ mod tests {
         let mut f = FocusActions::default();
         let mut sent = Sent::default();
         let now = Instant::now();
-        f.archive_group(vec![
-            (sid(1), "a".into()),
-            (sid(2), "b".into()),
-            (sid(3), "c".into()),
-        ]);
+        f.group(
+            vec![
+                (sid(1), "a".into()),
+                (sid(2), "b".into()),
+                (sid(3), "c".into()),
+            ],
+            FocusOp::Archive,
+        );
         advance(&mut f, &mut sent, Readiness::Ready);
         for (id, _) in &sent.0[..2] {
             f.acked(*id, &done(), now);
@@ -496,7 +497,10 @@ mod tests {
             let mut f = FocusActions::default();
             let mut sent = Sent::default();
             let now = Instant::now();
-            f.archive_group(vec![(sid(1), "a".into()), (sid(2), "b".into())]);
+            f.group(
+                vec![(sid(1), "a".into()), (sid(2), "b".into())],
+                FocusOp::Archive,
+            );
             advance(&mut f, &mut sent, Readiness::Ready);
             f.acked(sent.0[0].0, &done(), now);
             assert!(f.undo_offer().is_none());

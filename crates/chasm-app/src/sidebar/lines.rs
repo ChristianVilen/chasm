@@ -312,7 +312,11 @@ pub(super) fn agent_line(
             )
         })
         .flatten();
-    let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected);
+    let chosen = cx.props.chosen.contains(&a.id);
+    let frame = line_frame(
+        SharedString::from(format!("agent-{}", a.id)),
+        selected || chosen,
+    );
     let frame = match row {
         Some(_) => on_right_click(frame, a.id, cx),
         None => frame,

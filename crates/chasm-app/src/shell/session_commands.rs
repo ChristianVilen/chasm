@@ -283,6 +283,9 @@ impl Shell {
         if event.keystroke.key != "escape" || self.holds_focus() {
             return;
         }
+        if self.unchoose(cx) {
+            return;
+        }
         let Some(chat) = self.selected_chat().cloned() else {
             return;
         };

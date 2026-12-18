@@ -564,9 +564,16 @@ impl Actions {
         cx.notify();
     }
 
-    pub fn archive_group(&mut self, sessions: Vec<(SessionId, String)>, cx: &mut Context<Self>) {
+    /// Asks for `op` on each session as one batch, which one undo undoes;
+    /// see [`FocusActions::group`].
+    pub fn focus_group(
+        &mut self,
+        sessions: Vec<(SessionId, String)>,
+        op: FocusOp,
+        cx: &mut Context<Self>,
+    ) {
         if self.can_act(cx) {
-            self.focus.archive_group(sessions);
+            self.focus.group(sessions, op);
             self.poll(cx);
             cx.notify();
         }
