@@ -1657,7 +1657,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         strip
             .child(launch(
                 "new-agent",
-                Icon::Plus,
+                Icon::Agent,
                 "New agent here",
                 SidebarEvent::NewAgentIn(worktree.clone()),
             ))

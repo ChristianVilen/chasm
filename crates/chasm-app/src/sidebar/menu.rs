@@ -774,7 +774,7 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
             Icon::Agent,
         ),
         marked(
-            startable("New terminal", Pick::NewShellIn(worktree.clone())),
+            startable("New shell", Pick::NewShellIn(worktree.clone())),
             Icon::Terminal,
         ),
         separator(),
@@ -1892,7 +1892,7 @@ pub(crate) mod tests {
             )),
             [
                 "New agent",
-                "New terminal",
+                "New shell",
                 "Open in editor",
                 crate::open_in::REVEAL,
                 "Copy path",
@@ -1962,7 +1962,7 @@ pub(crate) mod tests {
             )),
             [
                 "New agent",
-                "New terminal",
+                "New shell",
                 "Open in editor",
                 crate::open_in::REVEAL,
                 "Copy path",
@@ -2132,7 +2132,7 @@ pub(crate) mod tests {
             iconed(&worktree),
             [
                 "New agent",
-                "New terminal",
+                "New shell",
                 "Create pull request…",
                 "Remove worktree…"
             ]
