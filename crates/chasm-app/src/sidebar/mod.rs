@@ -2358,6 +2358,11 @@ pub(crate) fn detail(row: &AgentRow) -> Option<String> {
         }
         AttentionReason::SetupStopped { message: None } => "Setup interrupted".into(),
         AttentionReason::TurnFailed { message }
+            if let Some(label) = crate::chat::error_label::error_label(message) =>
+        {
+            label
+        }
+        AttentionReason::TurnFailed { message }
         | AttentionReason::SpawnFailed { message }
         | AttentionReason::SetupStopped {
             message: Some(message),

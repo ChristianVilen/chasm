@@ -236,6 +236,8 @@ An unnamed session displays its first prompt until a title is available. Precede
 
 A failed turn counts toward **Needs you** until you view the chat in the active window. The red failure icon stays visible. Open questions and approval requests still need an answer.
 
+The transcript names a provider error it recognizes briefly, such as `Error · API overloaded (529)`. The sidebar and notification banners use the same label. Hover the label to see the agent's full message, or click **Copy** to copy it. Other errors show the agent's message as written. While the agent is idle and the error is the last item in the transcript, **Try again** sends the failed prompt again with its attachments. It appears only when the composer is empty.
+
 - **Archive** (`archive-session`, **Ctrl+Cmd+A** on macOS, prefix **Ctrl+A**, or `chasm agent archive <agent> [--force]`): stops the agent run and removes the session from the active list and attention queue without deleting its history. Prompts still queued for it move to its stashed drafts. Bring it back with `restore-session` or `chasm agent restore <agent>`.
 - **Snooze** (`snooze-session`): hides a session from the attention queue until a chosen deadline, `wake-session`, a prompt you send it, or a new urgent event (such as a new approval request or failure) that was not open when you snoozed it. A prompt from another agent or a heartbeat leaves the snooze in place.
 

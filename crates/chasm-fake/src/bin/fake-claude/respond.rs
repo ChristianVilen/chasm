@@ -812,7 +812,7 @@ impl<W: Write> Agent<'_, W> {
             }
             "fail" => self.result(json!({
                 "is_error": true,
-                "result": "API Error: 500 {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"}}",
+                "result": "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"},\"request_id\":\"req_011CVfake\"}",
                 "terminal_reason": "completed",
             })),
             "interrupt" => {

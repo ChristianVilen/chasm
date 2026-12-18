@@ -200,6 +200,8 @@ pub(super) enum CopyOf {
     Path(chasm_model::TurnId, String),
     /// A pasted text, whole.
     Pasted(chasm_model::BlobId),
+    /// A turn's error message, whole.
+    Error(ItemId),
 }
 
 /// How the last copy asked went, shown on its button.
@@ -267,7 +269,8 @@ impl ChatView {
             | CopyOf::Prompt(_)
             | CopyOf::Layout(..)
             | CopyOf::Path(..)
-            | CopyOf::Pasted(_) => text,
+            | CopyOf::Pasted(_)
+            | CopyOf::Error(_) => text,
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.settle_copy(of, Copying::Copied, COPIED_SHOWN, cx);

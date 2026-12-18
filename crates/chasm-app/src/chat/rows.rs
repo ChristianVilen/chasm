@@ -447,6 +447,9 @@ impl ChatView {
                 notice: Notice::SignedOut {},
             } => self.signed_out(&item.id, cx),
             ItemBody::Notice {
+                notice: Notice::Error { message },
+            } => self.render_error(key, &item.id, message, ix, cx),
+            ItemBody::Notice {
                 notice: notice @ Notice::Rewound { rewind, .. },
             } => {
                 let rules = member
@@ -1070,7 +1073,99 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// The prompt the agent refused at `notice` for being signed out, while
+    /// A turn's error: a short label for an error of a known shape, with
+    /// the whole message in its tooltip and copied by its Copy, and Try
+    /// again while the error ends the transcript.
+    fn render_error(
+        &self,
+        key: &RowKey,
+        notice: &chasm_model::ItemId,
+        message: &str,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = super::error_label::error_label(message);
+        let text = format!("Error · {}", label.as_deref().unwrap_or(message));
+        let can_act = self.mode == super::Mode::Active && self.hub.read(cx).state().can_act();
+        let again =
+            (self.retry_failed(notice, cx))
+                .filter(|_| can_act)
+                .map(|(text, attachments)| {
+                    ui::text_button("retry", "Try again", true).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.retry(&text, attachments.clone(), cx)
+                        }),
+                    )
+                });
+        let group = group_name("error", key);
+        let copy = label.is_some().then(|| {
+            let (of, whole) = (CopyOf::Error(notice.clone()), message.to_owned());
+            let idle = self.copying(&of).is_none();
+            let copied = of.clone();
+            self.copy_control(
+                "copy-error",
+                "Copy",
+                of,
+                move |this, cx| this.copied(copied.clone(), whole.clone(), cx),
+                cx,
+            )
+            .when(idle, |d| Hover::revealed(d, &group))
+        });
+        let actions = (copy.is_some() || again.is_some()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
+                .children(again)
+                .children(copy)
+                .into_any_element()
+        });
+        let tip = label.map(|_| SharedString::from(message.to_owned()));
+        div()
+            .group(group.clone())
+            .child(Hover::probe(group))
+            .child(divider(
+                text,
+                style::fail(),
+                None,
+                actions,
+                self.select_at(ix, 0),
+                tip,
+                false,
+            ))
+            .into_any_element()
+    }
+
+    /// The prompt to send again for the failed turn whose error is
+    /// `notice`: while the agent is idle and nothing follows the error.
+    fn retry_failed(
+        &self,
+        notice: &chasm_model::ItemId,
+        cx: &App,
+    ) -> Option<(String, Vec<chasm_model::Attachment>)> {
+        let idle = matches!(
+            self.live_ref(cx).map(|l| &l.state.turn),
+            Some(chasm_model::TurnState::Idle {})
+        );
+        if !idle {
+            return None;
+        }
+        let hub = self.hub.read(cx);
+        let view = self.view(hub, &ScopeId::Main {})?;
+        // A turn's diff, drawn with its files card, may come after.
+        let last = view.rows.values().rev().find(|r| {
+            !matches!(
+                r.item.body,
+                ItemBody::TurnDiff { .. } | ItemBody::SkillInstructions { .. }
+            )
+        })?;
+        if last.item.id != *notice {
+            return None;
+        }
+        self.retry_prompt(notice, cx)
+    }
+
+    /// The prompt the agent refused at `notice`, while
     /// no prompt followed it and the composer is empty.
     fn retry_prompt(
         &self,
@@ -1106,9 +1201,9 @@ impl ChatView {
         attachments: Vec<chasm_model::Attachment>,
         cx: &mut Context<Self>,
     ) {
+        // The draft goes as it is, not through the editor: an edit there
+        // reaches the draft after the send and would put the prompt back.
         let session = self.session;
-        self.editor
-            .update(cx, |editor, cx| editor.set_text(text, cx));
         self.actions.update(cx, |a, cx| {
             a.edited(session, text, cx);
             a.set_attachments(session, attachments, cx);
@@ -3910,6 +4005,7 @@ impl ChatView {
             CopyOf::Layout(..) => "Copy the layout as JSON",
             CopyOf::Path(..) => "Copy path",
             CopyOf::Pasted(_) => "Copy the whole text",
+            CopyOf::Error(_) => "Copy the whole error",
         };
         div()
             .id(id)

@@ -29,6 +29,7 @@ pub(crate) mod completion;
 pub mod composer;
 pub(crate) mod diff;
 mod dock;
+pub(crate) mod error_label;
 mod facts;
 pub(crate) mod file_links;
 pub mod file_mention;

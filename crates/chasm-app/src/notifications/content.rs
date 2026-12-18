@@ -88,7 +88,10 @@ fn body(row: &SessionSummary, reason: &AttentionReason, preview: Option<&PeekPre
             with("Needs you in Chasm", Some(&format!("{subtype} request")))
         }
         AttentionReason::RateLimited { .. } => "Hit a rate limit".to_owned(),
-        AttentionReason::TurnFailed { message } => with("Turn failed", Some(message)),
+        AttentionReason::TurnFailed { message } => {
+            let label = crate::chat::error_label::error_label(message);
+            with("Turn failed", Some(label.as_deref().unwrap_or(message)))
+        }
         AttentionReason::SignedOut {} => "Signed out: sign in to continue".to_owned(),
         AttentionReason::SpawnFailed { message } => with("Failed to start", Some(message)),
         AttentionReason::RunLost { .. } => "Stopped unexpectedly".to_owned(),
@@ -358,6 +361,12 @@ mod tests {
                     message: "API error:\n  overloaded".into(),
                 },
                 "Turn failed: API error: overloaded",
+            ),
+            (
+                AttentionReason::TurnFailed {
+                    message: r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#.into(),
+                },
+                "Turn failed: API overloaded (529)",
             ),
             (
                 AttentionReason::SpawnFailed {
