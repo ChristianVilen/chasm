@@ -53,16 +53,30 @@ pub const SHIM_BIN_ENV: &str = "CHASM_SHIM_BIN";
 pub const CLI_BIN_ENV: &str = "CHASM_CLI_BIN";
 pub use chasm_core::{SESSION_ENV, WORKTREE_ENV};
 /// Variables every child takes from chasmd's environment, besides `LC_*`:
-/// what a shell session, git, ssh and an agent's network settings need,
-/// and the demo's clock, which the shim stamps output with. A
-/// child also takes the variables its `provider` filter of [`child_env`]
-/// admits. Anything else chasmd has, such as the variables of the terminal
-/// or agent session it was started from, stays out.
+/// what a shell session, git, ssh, Linux display and desktop session tools
+/// (excluding `WAYLAND_SOCKET`, a pre-opened fd that cannot survive the
+/// daemon), and an agent's network settings need, plus the demo's clock,
+/// which the shim stamps output with. A child also takes the variables its
+/// `provider` filter of [`child_env`] admits. Anything else chasmd has,
+/// such as the variables of the terminal or agent session it was started
+/// from, stays out.
 const INHERITED: &[&str] = &[
     #[cfg(target_os = "linux")]
     "XDG_DATA_HOME",
     #[cfg(target_os = "linux")]
     "XDG_RUNTIME_DIR",
+    #[cfg(target_os = "linux")]
+    "WAYLAND_DISPLAY",
+    #[cfg(target_os = "linux")]
+    "DISPLAY",
+    #[cfg(target_os = "linux")]
+    "XAUTHORITY",
+    #[cfg(target_os = "linux")]
+    "XDG_SESSION_TYPE",
+    #[cfg(target_os = "linux")]
+    "XDG_CURRENT_DESKTOP",
+    #[cfg(target_os = "linux")]
+    "DBUS_SESSION_BUS_ADDRESS",
     "HOME",
     "USER",
     "LOGNAME",
@@ -156,7 +170,8 @@ pub(crate) fn shell_inherits(key: &str) -> bool {
 /// the agent runs in no terminal multiplexer pane whose status workmux
 /// hooks could set.
 /// Variables chasmd doesn't take are skipped whatever their encoding; one
-/// it takes that isn't UTF-8 is an error, except optional XDG roots.
+/// it takes that isn't UTF-8 is an error, except optional Linux XDG and
+/// display/session variables.
 pub(crate) fn child_env(
     profile: &Profile,
     run_token: Option<&str>,
@@ -217,7 +232,17 @@ pub(crate) fn child_env(
             continue;
         }
         if cfg!(target_os = "linux")
-            && matches!(key, "XDG_DATA_HOME" | "XDG_RUNTIME_DIR")
+            && matches!(
+                key,
+                "XDG_DATA_HOME"
+                    | "XDG_RUNTIME_DIR"
+                    | "WAYLAND_DISPLAY"
+                    | "DISPLAY"
+                    | "XAUTHORITY"
+                    | "XDG_SESSION_TYPE"
+                    | "XDG_CURRENT_DESKTOP"
+                    | "DBUS_SESSION_BUS_ADDRESS"
+            )
             && value.to_str().is_none()
         {
             continue;
@@ -1038,6 +1063,63 @@ mod tests {
         assert_eq!(env["WORKMUX_DISABLE_SET_WINDOW_STATUS"], "1");
         let path = [(OsString::from("PATH"), latin1())];
         assert!(child_env(&Profile::implicit(), Some("tok"), path, shell_inherits).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_display_and_session_vars_are_inherited_only_on_linux() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let display_vars = [
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("DISPLAY", ":0"),
+            ("XAUTHORITY", "/run/user/1000/xauth"),
+            ("XDG_SESSION_TYPE", "wayland"),
+            ("XDG_CURRENT_DESKTOP", "Hyprland"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+        ];
+        let parent: Vec<_> = display_vars
+            .iter()
+            .copied()
+            .chain([("WAYLAND_SOCKET", "3")])
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+            .collect();
+
+        let env = child_env(&Profile::implicit(), None, parent.clone(), |_| false).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let configured =
+            Profile::configured(crate::profile::tests::profile("work", home.path(), true));
+        let configured_env = child_env(&configured, None, parent, shell_inherits).unwrap();
+        for env in [&env, &configured_env] {
+            assert!(!env.contains_key("WAYLAND_SOCKET"));
+            for (key, value) in display_vars {
+                if cfg!(target_os = "linux") {
+                    assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
+                } else {
+                    assert!(!env.contains_key(key), "{key}");
+                }
+            }
+        }
+        assert!(!inherits("WAYLAND_SOCKET"));
+        for (key, _) in display_vars {
+            assert_eq!(inherits(key), cfg!(target_os = "linux"), "{key}");
+        }
+
+        let latin1 = || OsString::from_vec(vec![0xe9]);
+        let invalid: Vec<_> = display_vars
+            .iter()
+            .map(|(k, _)| (OsString::from(k), latin1()))
+            .chain([
+                (OsString::from("XDG_DATA_HOME"), latin1()),
+                (OsString::from("XDG_RUNTIME_DIR"), latin1()),
+            ])
+            .collect();
+        let skipped = child_env(&Profile::implicit(), None, invalid, |_| false).unwrap();
+        for (key, _) in display_vars {
+            assert!(!skipped.contains_key(key), "{key}");
+        }
+        assert!(!skipped.contains_key("XDG_DATA_HOME"));
+        assert!(!skipped.contains_key("XDG_RUNTIME_DIR"));
     }
 
     #[test]

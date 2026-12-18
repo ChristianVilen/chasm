@@ -418,7 +418,7 @@ Modifiers accept `ctrl`/`control`, `alt`/`option`, `shift`, `cmd`/`super`/`win`,
 
 See [How profiles isolate accounts](/profiles/#how-profiles-isolate-accounts) and [Configuring profiles](/profiles/#configuring-profiles) for setup guides and CLI commands.
 
-Without a `profiles` section, Chasm runs a single implicit profile (`default`) whose children inherit `chasmd`'s environment. When `profiles` is present, each child receives its profile's harness directories and `env`, and `chasmd` strips its own login and API credentials.
+Without a `profiles` section, Chasm runs a single implicit profile (`default`) whose children inherit `chasmd`'s allowlisted base environment plus its harness login and API variables (see [Inherited by children](/configuration/#inherited-by-children)). When `profiles` is present, each child receives its profile's harness directories and `env`, and `chasmd` strips its own login and API credentials.
 
 - Each profile is validated all-or-nothing: a profile with any error (including an unknown key) is omitted rather than half-applied. If every profile has an error, no profiles are active—chasm does not fall back to the implicit profile.
 - Duplicate profile IDs keep the first definition and report an error.
@@ -497,6 +497,20 @@ history:
 | `VISUAL`, `EDITOR` | Used in order by `chasm config edit` (falling back to `vi`), and as the editor fallback when `editor` is unset in `config.yaml` and the command names a known editor. |
 | `CHASM_NO_UPDATE_CHECK` | When set, the app doesn't check for updates in the background, as with `updates.check: false`. |
 | `CHASM_FILE_PICKER_FD_FLAGS` | Replaces `fd`'s default flags in `chasm-file-picker` (see [File picker](/popups/#file-picker)). |
+
+### Inherited by children
+
+`chasmd` builds each child's environment (agents, terminals, custom popups, personal scripts, and worktree hooks) from an allowlist rather than passing its entire environment, so ambient variables from the terminal or session that started `chasmd` stay out:
+
+| Group | Variables |
+| --- | --- |
+| Shell and locale | `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `TMPDIR`, `LANG`, `LC_*`, `TZ` |
+| SSH, proxies, and TLS | `SSH_AUTH_SOCK`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `http_proxy`, `https_proxy`, `no_proxy`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` |
+| Linux display and session | `XDG_DATA_HOME`, `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`, `DISPLAY`, `XAUTHORITY`, `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `DBUS_SESSION_BUS_ADDRESS` (`WAYLAND_SOCKET` is excluded because it refers to a pre-opened file descriptor) |
+
+With the implicit profile, children also inherit harness login and API variables from `chasmd`. With `profiles` configured, profile harness directories and `profiles.<id>.env` replace those credentials instead. When `agents.direnv` is enabled, `direnv` exports are layered on top.
+
+`chasmd` snapshots these inherited variables when it starts and passes them to children for the rest of its lifetime. If you restart a Linux Wayland compositor or X11 display server (or replace `SSH_AUTH_SOCK`), run `chasm ctl restart` so `chasmd` picks up the updated display and session variables.
 
 ### Set on agents, terminals and scripts
 
