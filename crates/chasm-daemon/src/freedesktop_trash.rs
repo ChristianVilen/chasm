@@ -4,9 +4,10 @@
 //! A file on the same filesystem as the home trash
 //! (`$XDG_DATA_HOME/Trash`) goes there. Any other goes to its mount's
 //! `.Trash/$uid` when the administrator set up a sticky, non-symlink
-//! `.Trash`, else to `.Trash-$uid`. Each trashed file gets an
-//! `info/NAME.trashinfo` with its original path and deletion time, created
-//! before the file moves so a unique name is claimed atomically.
+//! `.Trash` and that directory is the user's, else to `.Trash-$uid`. Each
+//! trashed file gets an `info/NAME.trashinfo` with its original path and
+//! deletion time, created before the file moves so a unique name is
+//! claimed atomically.
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
@@ -21,12 +22,19 @@ pub(crate) fn trash(path: &Path) -> Result<(), String> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(format!("{}: can't move this to the Trash", path.display()));
     };
+    // Through its real directories, so a linked directory on the way
+    // doesn't hide where its mount starts.
+    let parent = fs::canonicalize(parent).map_err(fail)?;
+    let path = parent.join(name);
+    let parent = parent.as_path();
     let dev = parent.metadata().map_err(fail)?.dev();
     let (trash, topdir) = match home_trash() {
         Some(home) if dev_of(&home) == Some(dev) => (home, None),
         _ => {
             let top = topdir(parent, dev);
-            (top_trash(&top).map_err(fail)?, Some(top))
+            // SAFETY: getuid has no preconditions.
+            let uid = unsafe { libc::getuid() };
+            (top_trash(&top, uid).map_err(fail)?, Some(top))
         }
     };
     let files = trash.join("files");
@@ -68,7 +76,9 @@ pub(crate) fn trash(path: &Path) -> Result<(), String> {
         };
         let to = files.join(&entry);
         if to.symlink_metadata().is_ok() {
-            // An entry without its info file; leave both be.
+            // An entry without its info file; leave it be.
+            drop(file);
+            let _ = fs::remove_file(&info_file);
             continue;
         }
         let moved = file
@@ -121,8 +131,7 @@ fn topdir(dir: &Path, dev: u64) -> PathBuf {
 }
 
 /// The trash of the user on the filesystem mounted at `top`.
-fn top_trash(top: &Path) -> io::Result<PathBuf> {
-    let uid = unsafe { libc::getuid() };
+fn top_trash(top: &Path, uid: u32) -> io::Result<PathBuf> {
     let shared = top.join(".Trash");
     let sticky = (shared.symlink_metadata()).is_ok_and(|m| m.is_dir() && m.mode() & 0o1000 != 0);
     if sticky {
@@ -130,9 +139,10 @@ fn top_trash(top: &Path) -> io::Result<PathBuf> {
         let ok = DirBuilder::new().mode(0o700).create(&mine);
         let usable = match ok {
             Ok(()) => true,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                mine.symlink_metadata().is_ok_and(|m| m.is_dir())
-            }
+            // Anyone can make it in the sticky `.Trash`.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => mine
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && m.uid() == uid),
             Err(_) => false,
         };
         if usable {
@@ -222,5 +232,91 @@ mod tests {
         assert!(info.starts_with("[Trash Info]\n"), "{info}");
         assert!(info.contains(&expected), "{info}");
         assert!(info.contains("DeletionDate="), "{info}");
+    }
+
+    #[test]
+    fn a_name_taken_in_files_leaves_no_info_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let trash_dir = data.join("Trash");
+        fs::create_dir_all(trash_dir.join("files/s.jsonl")).unwrap();
+        let victim = tmp.path().join("s.jsonl");
+        fs::write(&victim, "one").unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
+        trash(&victim).unwrap();
+        assert_eq!(
+            fs::read_to_string(trash_dir.join("files/s 2.jsonl")).unwrap(),
+            "one"
+        );
+        assert!(trash_dir.join("info/s 2.jsonl.trashinfo").is_file());
+        assert!(!trash_dir.join("info/s.jsonl.trashinfo").exists());
+    }
+
+    #[test]
+    fn a_shared_trash_entry_of_another_owner_is_not_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = tempfile::tempdir().unwrap();
+        let shared = top.path().join(".Trash");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+        // SAFETY: getuid has no preconditions.
+        let mine = unsafe { libc::getuid() };
+        assert_eq!(
+            top_trash(top.path(), mine).unwrap(),
+            shared.join(mine.to_string())
+        );
+        // Anyone may make a directory in the sticky .Trash, named after
+        // another user: that user's files must not go there.
+        let other = mine + 1;
+        fs::create_dir(shared.join(other.to_string())).unwrap();
+        assert_eq!(
+            top_trash(top.path(), other).unwrap(),
+            top.path().join(format!(".Trash-{other}"))
+        );
+    }
+
+    #[test]
+    fn a_file_reached_through_a_link_goes_to_its_mounts_trash() {
+        // Needs a filesystem other than the temporary directory's.
+        let shm = Path::new("/dev/shm");
+        let tmp = tempfile::tempdir().unwrap();
+        if dev_of(shm).is_none() || dev_of(shm) == dev_of(tmp.path()) {
+            return;
+        }
+        let other = tempfile::tempdir_in(shm).unwrap();
+        let real = other.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("s.jsonl"), "one").unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("XDG_DATA_HOME", tmp.path().join("data")) };
+        trash(&link.join("s.jsonl")).unwrap();
+        assert!(!real.join("s.jsonl").exists());
+        // SAFETY: getuid has no preconditions.
+        let trash_dir = top_trash(shm, unsafe { libc::getuid() }).unwrap();
+        assert!(
+            !real
+                .join(format!(".Trash-{}", unsafe { libc::getuid() }))
+                .exists()
+        );
+        let entry = (1..)
+            .map(|n| match n {
+                1 => "s.jsonl".to_owned(),
+                n => numbered("s.jsonl", n),
+            })
+            .find(|e| {
+                fs::read_to_string(trash_dir.join("info").join(format!("{e}.trashinfo"))).is_ok_and(
+                    |i| i.contains(&escape(&real.strip_prefix(shm).unwrap().join("s.jsonl"))),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(trash_dir.join("files").join(&entry)).unwrap(),
+            "one"
+        );
+        fs::remove_file(trash_dir.join("files").join(&entry)).unwrap();
+        fs::remove_file(trash_dir.join("info").join(format!("{entry}.trashinfo"))).unwrap();
     }
 }
