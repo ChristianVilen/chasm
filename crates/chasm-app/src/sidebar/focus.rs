@@ -72,6 +72,9 @@ pub struct Presentation<'a> {
     pub folds: Option<&'a Folds>,
     /// The worktree in view: shown even when quiet past the first few.
     pub selected: Option<&'a WorktreeRef>,
+    /// The agent or shell in view: a snoozed session's row shows under
+    /// the Snoozed group's heading even while the group is closed.
+    pub showing: Option<Selection>,
     /// The worktrees processes Chasm didn't start run in, whose lines
     /// show them: never quiet.
     pub strays: &'a [WorktreeRef],
@@ -171,6 +174,9 @@ pub struct FocusModel<'a> {
     pub snoozed: Vec<&'a AgentRow>,
     /// The Snoozed group shows its sessions, not only their count.
     pub snoozed_open: bool,
+    /// The snoozed session in view, by its place in `snoozed`: its row
+    /// shows while the group is closed.
+    pub snoozed_showing: Option<usize>,
     /// Archived sessions, the latest archived first.
     pub archived: Vec<&'a AgentRow>,
     /// Focus mode is on and lists only the project in view.
@@ -968,10 +974,14 @@ impl<'a> FocusModel<'a> {
             };
             (std::cmp::Reverse(since), a.id)
         });
+        let snoozed_showing = snoozed
+            .iter()
+            .position(|a| shown.showing == Some(Selection::Agent(a.id)));
         let mut focus = Self {
             projects,
             other: unbound.remove(&Bucket::Other).unwrap_or_default(),
             snoozed,
+            snoozed_showing,
             snoozed_open: shown.folds.is_some_and(|f| f.snoozed_open),
             archived,
             focused: focused.is_some(),
@@ -1018,15 +1028,22 @@ impl<'a> FocusModel<'a> {
             .chain(&self.other)
     }
 
-    /// Where line navigation stops, in order: the lines shown, then the
-    /// sessions of the Snoozed group while it shows them.
-    pub fn stops(&self) -> impl Iterator<Item = Stop<'_, 'a>> {
-        let snoozed = if self.snoozed_open {
-            &self.snoozed[..]
-        } else {
-            &[]
+    /// The snoozed sessions whose rows show, by their place in
+    /// `snoozed`: every one while the group is open, else the one in
+    /// view, if it is snoozed.
+    pub fn shown_snoozed(&self) -> impl Iterator<Item = (usize, &'a AgentRow)> + '_ {
+        let range = match (self.snoozed_open, self.snoozed_showing) {
+            (true, _) => 0..self.snoozed.len(),
+            (false, Some(n)) => n..n + 1,
+            (false, None) => 0..0,
         };
-        (self.shown().map(Stop::Line)).chain(snoozed.iter().map(|a| Stop::Snoozed(a)))
+        range.map(|n| (n, self.snoozed[n]))
+    }
+
+    /// Where line navigation stops, in order: the lines shown, then the
+    /// snoozed sessions whose rows show.
+    pub fn stops(&self) -> impl Iterator<Item = Stop<'_, 'a>> {
+        (self.shown().map(Stop::Line)).chain(self.shown_snoozed().map(|(_, a)| Stop::Snoozed(a)))
     }
 
     /// What the line numbered `number` selects, if one is.
@@ -2137,6 +2154,72 @@ mod tests {
         assert_eq!(stops(&f), agents);
         assert!(f.stops().nth(1).unwrap().shows(agents[1]));
         assert_eq!(f.numbered(2), None);
+    }
+
+    #[test]
+    fn shows_the_snoozed_session_in_view_while_the_group_is_closed() {
+        use crate::sidebar::{Edge, Item, ItemKey, item_showing, items};
+        let mut rows = project();
+        rows.extend([
+            session(1, "/a", SessionStatus::Idle {}),
+            snooze(2, "/a", 30),
+            snooze(3, "/a", 10),
+        ]);
+        let m = model(&rows);
+        let v = view(vec![(
+            "/a",
+            vec![window(1, &[agent(1)]), window(2, &[agent(2)])],
+        )]);
+        let build = |showing: u16, snoozed_open: bool| {
+            let folds = Folds {
+                snoozed_open,
+                ..Folds::default()
+            };
+            let shown = Presentation {
+                folds: Some(&folds),
+                showing: Some(Selection::Agent(sid(showing))),
+                ..Presentation::default()
+            };
+            let f = FocusModel::build(&m, Some(&v), shown);
+            let snoozed: Vec<_> = f.shown_snoozed().map(|(n, a)| (n, a.id)).collect();
+            let stops: Vec<_> = f.stops().map(|s| s.selection()).collect();
+            let (keys, items): (Vec<ItemKey>, Vec<Item>) = items(&f).into_iter().unzip();
+            let at = item_showing(&f, &items, Selection::Agent(sid(showing)));
+            (snoozed, stops, items, at, keys)
+        };
+        let a = |n| Selection::Agent(sid(n));
+
+        // Closed, the session in view alone shows under the heading,
+        // selected and where line navigation stops.
+        let (snoozed, stops, items, at, keys) = build(2, false);
+        assert_eq!(snoozed, [(1, sid(2))]);
+        assert_eq!(stops, [a(1), a(2)]);
+        let last = items.len() - 1;
+        assert_eq!(
+            items[last],
+            Item::Snoozed {
+                n: 1,
+                edge: Edge {
+                    first: true,
+                    last: true
+                }
+            }
+        );
+        assert_eq!(items[last - 1], Item::SnoozedHeading);
+        assert_eq!(at, Some(last));
+        assert_eq!(keys[last], ItemKey::Snoozed(sid(2)));
+
+        // A session in view that isn't snoozed leaves the group closed.
+        let (snoozed, stops, items, _, _) = build(1, false);
+        assert!(snoozed.is_empty());
+        assert_eq!(stops, [a(1)]);
+        assert_eq!(items.last(), Some(&Item::SnoozedHeading));
+
+        // Open, the group shows every session as before.
+        let (snoozed, stops, _, at, _) = build(2, true);
+        assert_eq!(snoozed, [(0, sid(3)), (1, sid(2))]);
+        assert_eq!(stops, [a(1), a(3), a(2)]);
+        assert!(at.is_some());
     }
 
     fn archive(n: u16, status: SessionStatus, since_ms: i64) -> Row {

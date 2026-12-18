@@ -167,6 +167,7 @@ struct Sources {
     worktree: Option<WorktreeRef>,
     strays: crate::resources::StrayShape,
     order: SidebarOrder,
+    snoozed_showing: Option<SessionId>,
 }
 
 self_cell::self_cell!(
@@ -179,15 +180,16 @@ self_cell::self_cell!(
     }
 );
 
-/// The `Index` and `Workspace` revision, folds, worktree in view and
-/// worktrees with processes Chasm didn't start that what the sidebar lists
-/// is found from.
+/// The `Index` and `Workspace` revision, folds, worktree in view,
+/// worktrees with processes Chasm didn't start, order, and snoozed
+/// session in view that what the sidebar lists is found from.
 type ListKey = (
     u64,
     Folds,
     Option<WorktreeRef>,
     crate::resources::StrayShape,
     SidebarOrder,
+    Option<SessionId>,
 );
 
 /// What the sidebar lists, and the list's rows for it.
@@ -370,11 +372,13 @@ impl SidebarView {
             worktree: key.2.clone(),
             strays: key.3.clone(),
             order: key.4.clone(),
+            snoozed_showing: key.5,
         };
         let listing = Listing::new(sources, |s| {
             let shown = Presentation {
                 folds: Some(&s.folds),
                 selected: s.worktree.as_ref(),
+                showing: s.snoozed_showing.map(Selection::Agent),
                 strays: &s.strays.0,
                 removed: &s.strays.1,
                 order: s.view.as_ref().map_or(&[], |v| &v.sidebar_projects),
@@ -443,6 +447,7 @@ impl Shell {
         let shown = Presentation {
             folds: Some(&self.folds),
             selected: self.shown_worktree(),
+            showing: self.selected(),
             strays: &self.stray_shape.0,
             removed: &self.stray_shape.1,
             order: view.map_or(&[], |v| &v.sidebar_projects),
@@ -543,7 +548,17 @@ impl Shell {
             self.shown_worktree().cloned(),
             self.stray_shape.clone(),
             self.sidebar_order(),
+            self.snoozed_showing(),
         )
+    }
+
+    /// The session in view if it is snoozed, which the sidebar shows
+    /// under the Snoozed group's heading even while the group is closed.
+    fn snoozed_showing(&self) -> Option<SessionId> {
+        match self.selected()? {
+            Selection::Agent(id) => self.model.agent(id).filter(|a| a.snoozed()).map(|a| a.id),
+            Selection::Terminal(_) => None,
+        }
     }
 
     /// The shells' marks other than none, in order.
@@ -644,6 +659,18 @@ impl Render for SidebarView {
         let inputs = shell.sidebar_inputs(cx);
         let key = shell.list_key();
         if self.listed.as_ref().is_none_or(|l| l.key != key) {
+            // A snoozed session coming into view shows its row under the
+            // closed group's heading, at the list's end: scroll to it.
+            let was = self.listed.as_ref().and_then(|l| l.key.5);
+            if let Some(id) = key.5.filter(|id| was != Some(*id) && !key.1.snoozed_open)
+                && self.reveal.is_none()
+            {
+                self.reveal = Some(Revealing {
+                    line: sidebar::Reveal::new(Selection::Agent(id)),
+                    item: 0,
+                    tries: 0,
+                });
+            }
             self.relist(key, shell, cx);
         }
         let Some(listed) = &self.listed else {

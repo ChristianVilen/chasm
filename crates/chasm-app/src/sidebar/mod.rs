@@ -692,7 +692,8 @@ pub enum Item {
     /// The lines outside every project.
     Other,
     SnoozedHeading,
-    /// The `n`th snoozed session, while they show.
+    /// The `n`th snoozed session, while it shows: see
+    /// [`FocusModel::shown_snoozed`].
     Snoozed {
         n: usize,
         edge: Edge,
@@ -794,11 +795,9 @@ pub fn items(focus: &FocusModel) -> Vec<(ItemKey, Item)> {
     }
     if !focus.snoozed.is_empty() {
         items.push((ItemKey::SnoozedHeading, Item::SnoozedHeading));
-        if focus.snoozed_open {
-            let n = focus.snoozed.len();
-            for ((k, row), edge) in focus.snoozed.iter().enumerate().zip(edges(n)) {
-                items.push((ItemKey::Snoozed(row.id), Item::Snoozed { n: k, edge }));
-            }
+        let shown: Vec<_> = focus.shown_snoozed().collect();
+        for ((k, row), edge) in shown.iter().zip(edges(shown.len())) {
+            items.push((ItemKey::Snoozed(row.id), Item::Snoozed { n: *k, edge }));
         }
     }
     items
