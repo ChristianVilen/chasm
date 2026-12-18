@@ -3,6 +3,7 @@
 // Children start through spawn (see clippy.toml), except in tests.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+pub mod app_instance;
 pub mod attachments;
 pub mod channel;
 pub mod clock;

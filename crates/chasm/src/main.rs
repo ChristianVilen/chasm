@@ -18,6 +18,7 @@ mod fold;
 mod history;
 mod launch_agent;
 mod layout;
+mod open;
 mod pane;
 mod peek;
 mod search;
@@ -36,6 +37,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Open a directory in the app as a project, starting the app if it
+    /// isn't running and bringing it to the front if it is
+    Open(open::Args),
     /// Request a temporary credential file from the current chat
     #[command(subcommand)]
     Secret(secret::Command),
@@ -197,6 +201,10 @@ fn run() -> Result<ExitCode> {
     }
     let paths = ChannelPaths::current()?;
     match command {
+        Commands::Open(args) => {
+            open::run(&paths, args)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Ctl(cmd) => ctl::run(&paths, cmd),
         Commands::Secret(_)
         | Commands::Doctor(_)

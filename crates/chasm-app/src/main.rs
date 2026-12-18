@@ -18,6 +18,7 @@ mod history_hit;
 mod icons;
 mod image_clipboard;
 mod image_stage;
+mod instance;
 mod keymap;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -153,6 +154,10 @@ fn run_shell() -> Result<()> {
     chasm_core::fds::raise_limit_logged("chasm-app");
     let paths = ChannelPaths::current()?;
     paths.ensure_runtime_dir()?;
+    // The channel's app is already running: it shows its window instead.
+    if chasm_core::app_instance::show_running(&paths).unwrap_or(false) {
+        return Ok(());
+    }
     // The window menu and Mission Control show the title; any channel but
     // stable is named there too.
     let title: SharedString = if paths.channel.as_str() != "stable" {
@@ -185,6 +190,7 @@ fn run_shell() -> Result<()> {
         updates::Updates::init(&paths.data_dir, cx);
         notifications::Notifier::init(&paths, cx);
         window_state::init(&paths.data_dir, cx);
+        instance::listen(&paths, cx);
         let open = {
             let paths = paths.clone();
             move |cx: &mut App| open_window(&paths, &title, controlled, cx)

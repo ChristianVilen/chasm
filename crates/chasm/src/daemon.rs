@@ -484,6 +484,11 @@ pub(crate) fn start(paths: &ChannelPaths) -> Result<()> {
     start_with(paths, true)
 }
 
+/// [`start`], quietly.
+pub(crate) fn ensure_started(paths: &ChannelPaths) -> Result<()> {
+    start_with(paths, false)
+}
+
 /// [`start`], printing chasmd's status at the end if `report`.
 fn start_with(paths: &ChannelPaths, report: bool) -> Result<()> {
     let deadline = Instant::now() + START_TIMEOUT;

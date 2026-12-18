@@ -14,7 +14,7 @@ use chasm_model::{ActionId, DividerId, PaneId, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{
     Axis, Binding, LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placement, Ratio, Side,
 };
-use chasm_protocol::{Action, Row, Topic, TopicSnapshot, WorktreeRef};
+use chasm_protocol::{ActResult, Action, Rejection, Row, Topic, TopicSnapshot, WorktreeRef};
 use clap::{Args, Subcommand};
 
 use crate::act::{self, WorktreeArgs};
@@ -382,6 +382,60 @@ pub fn run(paths: &ChannelPaths, layout: Layout) -> Result<bool> {
     let action = make(LayoutTarget { worktree, base_rev })?;
     let id = edit.action_id.unwrap_or_else(chasm_client::new_action_id);
     chasmd.send(id, Action::Layout(action))
+}
+
+/// Shows `worktree` in the app as its project picker opens one: a new
+/// shell tab, started in `cwd` or the worktree's root, if it has no tabs,
+/// and the worktree selected. A project with no tabs or sessions isn't
+/// listed, so the shell is what puts it in the sidebar.
+pub fn open_worktree(
+    paths: &ChannelPaths,
+    worktree: WorktreeRef,
+    cwd: Option<String>,
+) -> Result<()> {
+    let mut chasmd = Chasmd::connect(paths)?;
+    let (_, rows) = snapshot(&mut chasmd)?;
+    let layout = rows.into_iter().find_map(|row| match row {
+        Row::WorktreeLayout(l) if l.worktree == worktree => Some(l),
+        _ => None,
+    });
+    if layout.as_ref().is_none_or(|l| l.windows.is_empty()) {
+        let action = LayoutAction::Place {
+            target: LayoutTarget {
+                worktree: worktree.clone(),
+                base_rev: layout.map(|l| l.rev),
+            },
+            resource: PlaceResource::Shell { cwd },
+            at: Placement::NewTab {
+                name: None,
+                activate: true,
+            },
+        };
+        if let ActResult::Rejected { reason } = chasmd.act(Action::Layout(action))? {
+            bail!("couldn't open a shell in {}: {reason:?}", worktree.path);
+        }
+    }
+    // The selection can change between reading its revision and acting.
+    for _ in 0..3 {
+        let base_rev = current_rev(&mut chasmd, &worktree, true)?;
+        let action = LayoutAction::SelectWorktree {
+            worktree: worktree.clone(),
+            base_rev,
+        };
+        match chasmd.act(Action::Layout(action))? {
+            ActResult::Rejected {
+                reason: Rejection::LayoutConflict { .. },
+            } => continue,
+            ActResult::Rejected { reason } => {
+                bail!("couldn't select {}: {reason:?}", worktree.path)
+            }
+            ActResult::Done { .. } => return Ok(()),
+        }
+    }
+    bail!(
+        "couldn't select {}: the selection kept changing",
+        worktree.path
+    )
 }
 
 /// The current revision of `worktree`'s layout, or of the selection.

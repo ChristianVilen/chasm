@@ -38,7 +38,7 @@ On x64 Windows, run this in PowerShell:
 irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
 ```
 
-Open Chasm from the Start menu or run `chasm` in a new terminal. The Windows preview supports agents, terminals and signed updates. The executables lack an Authenticode signature, so Windows may warn or block them. See [Windows installation](docs/src/content/docs/install.md#windows).
+Open Chasm from the Start menu, or run `chasm open` in a new terminal to open the app with the current folder as a project. The Windows preview supports agents, terminals and signed updates. The executables lack an Authenticode signature, so Windows may warn or block them. See [Windows installation](docs/src/content/docs/install.md#windows).
 
 ## Docs
 

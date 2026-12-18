@@ -15,7 +15,7 @@ Chasm requires x64 Windows 10 version 1809 or later. Install Git for Windows and
 irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
 ```
 
-The [installer](https://github.com/raine/chasm/blob/main/install.ps1) checks the archive's SHA-256 checksum and installs into `%LOCALAPPDATA%\Programs\Chasm` without administrator rights. Open Chasm from the Start menu or run `chasm` in a new terminal. Set `$env:CHASM_INSTALL_DIR` to choose another folder or `$env:CHASM_VERSION` to select a release.
+The [installer](https://github.com/raine/chasm/blob/main/install.ps1) checks the archive's SHA-256 checksum and installs into `%LOCALAPPDATA%\Programs\Chasm` without administrator rights. Open Chasm from the Start menu, or run `chasm open` in a new terminal to open the app with the current folder as a project. Set `$env:CHASM_INSTALL_DIR` to choose another folder or `$env:CHASM_VERSION` to select a release.
 
 Windows may warn about or block the executables because they have no Authenticode signature. The app and CLI verify updates against Chasm's signed manifest.
 
@@ -101,6 +101,8 @@ Click **Open project…** in the sidebar, or press `⇧⌘I` (on Linux, the pref
 Only a root's direct children count: with `~/code` as a root, `~/code/app` is listed but `~/code/clients/app` isn't. Add `~/code/clients` as a root too, or open the repository by its path.
 
 The picker also suggests repositories your agent sessions have run in and common folders, such as `~/code`, that hold repositories. Manage the roots later in **Settings → Projects and worktrees**.
+
+From a terminal, `chasm open` opens the current folder as a project, and `chasm open ~/src/app` opens that one, with a shell in it if nothing is open there yet. It starts Chasm if it isn't running and brings it to the front if it is.
 
 ## Check your installation
 

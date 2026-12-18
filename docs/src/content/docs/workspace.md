@@ -27,6 +27,7 @@ Besides git repositories, Chasm supports two non-git project types:
 You can also register or create projects from the CLI:
 
 ```sh
+chasm open ~/path/to/repo-or-folder               # open it in the app, starting the app if needed
 chasm ctl project add ~/path/to/repo-or-folder    # register a git repo, folder project or ~ as Home
 chasm ctl project new my-app                      # create a new git project with an empty initial commit
 chasm ctl project new my-app --root ~/work        # choose which root when several project_roots exist

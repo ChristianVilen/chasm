@@ -12,8 +12,10 @@ use crate::dev_control;
 /// install holds the new build, and returns once it runs. A bundle opens
 /// through LaunchServices as a new instance (`open -n`), which returns
 /// once the app has launched; a bare executable, as `cargo run` starts,
-/// runs again with this process's arguments and environment.
+/// runs again with this process's arguments and environment. This app
+/// first gives up its single-instance socket, which the new one takes.
 pub fn spawn() -> Result<()> {
+    crate::instance::release();
     let exe = chasm_core::executable().context("find this app's executable")?;
     match chasm_core::channel::bundle_of(&exe) {
         Some(bundle) => {
