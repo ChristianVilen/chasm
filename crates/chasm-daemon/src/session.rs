@@ -139,6 +139,8 @@ pub(crate) struct Snapshot {
     /// The last reply of its latest turn an agent's prompt could start,
     /// as its report would carry it.
     pub reply: Option<String>,
+    /// The first turn ID of that turn, which a steer doesn't change.
+    pub turn: Option<chasm_model::TurnId>,
 }
 
 enum Msg {
@@ -1313,6 +1315,7 @@ impl Actor {
                         live,
                         control: self.projector().pending_control(),
                         reply: self.projector().report().reply().map(str::to_owned),
+                        turn: self.projector().report().first(),
                     }
                 });
                 let _ = reply.send(live);

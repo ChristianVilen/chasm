@@ -49,4 +49,6 @@ agents, closes its terminals and deletes its branch. Chasm keeps a snapshot
 for 30 days and automatically reports the merge to your parent agent.
 Removal stops you mid-command, so before running a removing merge, write
 your report as a message: what was wrong, what changed, and what you
-verified with the results. Chasm forwards that message in the merge report.
+verified with the results. Chasm forwards the message you wrote before your
+first merge attempt in the merge report, and your last message after it if
+you retried.

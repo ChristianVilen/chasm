@@ -55,7 +55,8 @@ reads and status checks after messages.
   merged into main at a05b2a0 (2 commits); worktree removed`. Removal stops
   the worker, so this automatic report is its last word: it names the
   session that merged, lists the commits and carries the message the worker
-  wrote before merging. A refused merge has no separate report.
+  wrote before its first merge attempt, then its last message if it retried.
+  A refused merge has no separate report.
 - Leave source edits to the owner. No routine coordinator diff review,
   approval turn or repeat checks. Use `chasm agent send <agent> "<text>"`
   for follow-ups. It steers a running turn. Add `--report` when the agent

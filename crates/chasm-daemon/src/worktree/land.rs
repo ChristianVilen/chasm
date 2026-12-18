@@ -16,6 +16,12 @@ pub(crate) fn land(
     else {
         unreachable!("routed by its kind")
     };
+    if let Action::MergeWorktree {
+        from: Some(worker), ..
+    } = action
+    {
+        crate::report::attempted(shared, *worker);
+    }
     let mut hold = Hold {
         shared,
         action: action_id,

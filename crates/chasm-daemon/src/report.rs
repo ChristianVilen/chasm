@@ -50,10 +50,12 @@
 //! ([`merged`]) once the removal that follows it ends ([`removed`]), or
 //! after [`REMOVAL_WAIT`] without one. The report names that agent's
 //! session, as a worktree may have had several, lists the subjects of the
-//! commits merged, and carries the worker's last reply from the turn that
-//! ran the merge: the report it wrote before the removal stopped it. A
-//! merge that keeps the worktree, or whose removal is refused, leaves the
-//! worker running, so its own turn-end report carries that reply and the
+//! commits merged, and carries the report the worker wrote in the turn that
+//! ran the merge: its last reply before the turn's first merge attempt that
+//! chasm saw. A failed attempt doesn't replace it: the worker's last reply
+//! after it, if it wrote one, follows it, marked as later. A merge that
+//! keeps the worktree, or whose removal is refused, leaves the worker
+//! running, so its own turn-end report carries its replies and the
 //! merge's report doesn't. A refused merge isn't reported: the worker is
 //! still running, and its turn-end report says how it dealt with it.
 //!
@@ -135,6 +137,11 @@ impl Turn {
                 .optional()
                 .is_ok_and(|agent| agent.is_none()),
         })
+    }
+
+    /// Its first turn ID, which a steer doesn't change.
+    pub fn first(&self) -> Option<TurnId> {
+        self.first
     }
 
     /// Its last reply so far, as its report would carry it.
@@ -389,10 +396,16 @@ pub fn text(what: &What, name: &str, id: &str) -> Option<String> {
 /// `reply`, cut to [`MAX_REPLY`] bytes at a character boundary with a
 /// pointer to the rest.
 fn cut(reply: &str, read: &str) -> String {
-    if reply.len() <= MAX_REPLY {
+    cut_to(reply, MAX_REPLY, read)
+}
+
+/// `reply`, cut to `max` bytes at a character boundary with a pointer to
+/// the rest.
+fn cut_to(reply: &str, max: usize, read: &str) -> String {
+    if reply.len() <= max {
         return reply.to_owned();
     }
-    let mut end = MAX_REPLY;
+    let mut end = max;
     while !reply.is_char_boundary(end) {
         end -= 1;
     }
@@ -419,14 +432,35 @@ struct Pending {
     merged: String,
     /// The subjects of the commits the target gained, oldest first.
     subjects: Vec<String>,
-    /// The worker's last reply in the turn that ran the merge, if that
-    /// turn was running and had one.
+    /// The worker's report: its last reply in the turn that ran the merge
+    /// from before that turn's first merge attempt, if that turn was
+    /// running and had one.
     reply: Option<String>,
+    /// Its last reply in that turn since, if it differs.
+    later: Option<String>,
 }
 
-/// The merges waiting on their worktrees' removals, by worktree.
+/// The merges waiting on their worktrees' removals, and the reply each
+/// agent's turn had at its first merge attempt.
 #[derive(Default)]
-pub(crate) struct Merges(Mutex<HashMap<PathBuf, Pending>>);
+pub(crate) struct Merges {
+    /// By worktree.
+    pending: Mutex<HashMap<PathBuf, Pending>>,
+    /// By agent: the turn, by its first ID, and its last reply then.
+    first: Mutex<HashMap<SessionId, (TurnId, Option<String>)>>,
+}
+
+/// Notes that `worker` asked for a merge: the first it asked for in its
+/// running turn keeps that turn's last reply so far as its report.
+pub(crate) fn attempted(shared: &Shared, worker: SessionId) {
+    let Some((turn, reply)) = running(shared, worker) else {
+        return;
+    };
+    let mut first = shared.merges.first.lock().unwrap();
+    if first.get(&worker).is_none_or(|(seen, _)| *seen != turn) {
+        first.insert(worker, (turn, reply));
+    }
+}
 
 /// The worktree at `path`, as both a merge and a removal name it.
 fn checkout(path: &Path) -> PathBuf {
@@ -491,6 +525,14 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
         ),
         (true, None) => format!("{name} merged into {into} at {at}"),
     };
+    // Read now: the removal ends the turn, and the reply with it.
+    let (reply, later) = match remove.then(|| running(shared, worker)).flatten() {
+        Some(now) => {
+            let first = shared.merges.first.lock().unwrap().get(&worker).cloned();
+            carried(first, now)
+        }
+        None => (None, None),
+    };
     let pending = Pending {
         action,
         worker,
@@ -498,14 +540,19 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
         name,
         merged,
         subjects,
-        // Read now: the removal ends the turn, and the reply with it.
-        reply: remove.then(|| running_reply(shared, worker)).flatten(),
+        reply,
+        later,
     };
     if !remove {
         return send_merge(shared, pending, "its worktree stays");
     }
     let key = checkout(path);
-    shared.merges.0.lock().unwrap().insert(key.clone(), pending);
+    shared
+        .merges
+        .pending
+        .lock()
+        .unwrap()
+        .insert(key.clone(), pending);
     let weak = Arc::downgrade(shared);
     let _ = thread::Builder::new()
         .name("chasmd-merge-report".into())
@@ -514,7 +561,7 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
             let Some(shared) = weak.upgrade() else {
                 return;
             };
-            let mut merges = shared.merges.0.lock().unwrap();
+            let mut merges = shared.merges.pending.lock().unwrap();
             if merges.get(&key).is_some_and(|p| p.action == action) {
                 let pending = merges.remove(&key).expect("present");
                 drop(merges);
@@ -526,7 +573,13 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
 /// Completes the report of a merge waiting on the removal of the worktree
 /// at `path`, which ended with `result`.
 pub(crate) fn removed(shared: &Arc<Shared>, path: &Path, result: &ActResult) {
-    let Some(mut pending) = shared.merges.0.lock().unwrap().remove(&checkout(path)) else {
+    let Some(mut pending) = shared
+        .merges
+        .pending
+        .lock()
+        .unwrap()
+        .remove(&checkout(path))
+    else {
         return;
     };
     let how = match result {
@@ -548,18 +601,38 @@ pub(crate) fn removed(shared: &Arc<Shared>, path: &Path, result: &ActResult) {
         ActResult::Rejected { reason } => {
             // The worker runs on, and its turn-end report has its reply.
             pending.reply = None;
+            pending.later = None;
             format!("its worktree wasn't removed: {}", refusal(reason))
         }
     };
     send_merge(shared, pending, &how);
 }
 
-/// The last reply of `worker`'s turn, if one is running.
-fn running_reply(shared: &Shared, worker: SessionId) -> Option<String> {
+/// What a merge's report carries of the turn `now` (its first ID and last
+/// reply) whose merge was done, `first` being the turn and reply recorded at
+/// the agent's first merge attempt: the reply from before that attempt, if
+/// it was in this turn, and the last one if it differs.
+fn carried(
+    first: Option<(TurnId, Option<String>)>,
+    now: (TurnId, Option<String>),
+) -> (Option<String>, Option<String>) {
+    let (turn, last) = now;
+    match first {
+        Some((seen, report)) if seen == turn => {
+            let later = last.filter(|last| report.as_ref() != Some(last));
+            (report, later)
+        }
+        _ => (last, None),
+    }
+}
+
+/// The first ID and last reply of `worker`'s turn, if one is running.
+fn running(shared: &Shared, worker: SessionId) -> Option<(TurnId, Option<String>)> {
     let snapshot = shared.engine().snapshot(&worker.to_string()).ok()?;
-    matches!(snapshot.live.turn, TurnState::Running { .. })
-        .then_some(snapshot.reply)
-        .flatten()
+    if !matches!(snapshot.live.turn, TurnState::Running { .. }) {
+        return None;
+    }
+    Some((snapshot.turn?, snapshot.reply))
 }
 
 /// Sends `pending`'s report, `how` saying what became of the worktree.
@@ -588,13 +661,33 @@ fn merge_text(pending: &Pending, how: &str) -> String {
             text.push_str(&format!("\n- and {more} more"));
         }
     }
+    let read = format!("chasm agent read {id}");
+    let mut room = MAX_REPLY;
     if let Some(reply) = &pending.reply {
-        let read = format!("chasm agent read {id}");
-        text.push_str("\n\nIts last message before the merge:\n\n");
-        text.push_str(&cut(reply, &read));
+        let first = if pending.later.is_some() {
+            "its first merge attempt"
+        } else {
+            "the merge"
+        };
+        text.push_str(&format!("\n\nIts last message before {first}:\n\n"));
+        let reply = cut_to(reply, MAX_REPLY, &read);
+        room = room.saturating_sub(reply.len());
+        text.push_str(&reply);
+    }
+    if let Some(later) = &pending.later {
+        text.push_str("\n\nIts last message, written after its first merge attempt:\n\n");
+        // The report comes first: what follows gets what room it left.
+        text.push_str(&match room {
+            ..MIN_LATER => format!("(left out; read it with: {read})"),
+            _ => cut_to(later, room, &read),
+        });
     }
     text
 }
+
+/// The least room left by a merge's report that its later message is cut
+/// to rather than left out.
+const MIN_LATER: usize = 256;
 
 /// Sends `text`, the report of the merge `action`, to `parent` on a thread
 /// of its own, so the action's caller isn't kept waiting.
@@ -1350,7 +1443,98 @@ mod tests {
             merged: "kid merged into main at abc1234 (2 commits)".into(),
             subjects: subjects.iter().map(|s| (*s).to_owned()).collect(),
             reply: reply.map(str::to_owned),
+            later: None,
         }
+    }
+
+    fn some(text: &str) -> Option<String> {
+        Some(text.to_owned())
+    }
+
+    /// One attempt: the reply before it is the report, and nothing came
+    /// after it.
+    #[test]
+    fn a_merge_done_at_its_first_attempt_carries_the_reply_before_it() {
+        let report = some("Fixed a; tests pass.");
+        assert_eq!(
+            carried(Some((turn(1), report.clone())), (turn(1), report.clone())),
+            (report.clone(), None)
+        );
+        // No attempt recorded, as for a merge asked for outside chasm's view.
+        assert_eq!(carried(None, (turn(1), report.clone())), (report, None));
+    }
+
+    /// A failed attempt and the worker's words while it fixed it don't
+    /// replace the report it wrote before the first attempt.
+    #[test]
+    fn a_merge_retried_carries_the_report_from_before_its_first_attempt() {
+        let (report, later) = carried(
+            Some((turn(1), some("Fixed a; tests pass."))),
+            (turn(1), some("Keeping main's text and adding mine.")),
+        );
+        assert_eq!(report.as_deref(), Some("Fixed a; tests pass."));
+        assert_eq!(
+            later.as_deref(),
+            Some("Keeping main's text and adding mine.")
+        );
+        let mut retried = pending(&["fix a"], report.as_deref());
+        retried.later = later;
+        assert!(merge_text(&retried, "worktree removed").ends_with(
+            "Its last message before its first merge attempt:\n\nFixed a; tests pass.\n\n\
+             Its last message, written after its first merge attempt:\n\n\
+             Keeping main's text and adding mine."
+        ));
+        // An attempt in an earlier turn is not this turn's.
+        assert_eq!(
+            carried(Some((turn(1), some("old"))), (turn(2), some("new"))),
+            (some("new"), None)
+        );
+    }
+
+    /// With nothing written before its first attempt, the worker's later
+    /// words are carried, labelled as later.
+    #[test]
+    fn a_merge_with_no_reply_before_its_first_attempt_carries_the_later_one() {
+        let (report, later) = carried(Some((turn(1), None)), (turn(1), some("Resolved it.")));
+        assert_eq!(
+            (report.as_deref(), later.as_deref()),
+            (None, Some("Resolved it."))
+        );
+        let mut retried = pending(&[], None);
+        retried.later = later;
+        let text = merge_text(&retried, "worktree removed");
+        assert!(text.ends_with(
+            "; worktree removed.\n\n\
+             Its last message, written after its first merge attempt:\n\nResolved it."
+        ));
+        assert!(!text.contains("before"));
+        assert_eq!(
+            carried(Some((turn(1), None)), (turn(1), None)),
+            (None, None)
+        );
+    }
+
+    /// The report keeps its room; the later message is cut, or left out,
+    /// to fit.
+    #[test]
+    fn a_merge_report_cuts_the_later_message_first() {
+        let read = "chasm agent read 01M9JANFQK";
+        let mut both = pending(&[], Some(&"r".repeat(MAX_REPLY - 1000)));
+        both.later = some(&"l".repeat(2000));
+        let text = merge_text(&both, "worktree removed");
+        assert!(text.contains(&"r".repeat(MAX_REPLY - 1000)));
+        assert!(text.contains(&format!(
+            "{}…\n\n(cut short; the rest: {read})",
+            "l".repeat(1000)
+        )));
+        assert!(!text.contains(&"l".repeat(1001)));
+
+        let mut full = pending(&[], Some(&"r".repeat(MAX_REPLY)));
+        full.later = some("later words");
+        let text = merge_text(&full, "worktree removed");
+        assert!(text.contains(&"r".repeat(MAX_REPLY)));
+        assert!(text.ends_with(&format!("(left out; read it with: {read})")));
+        assert!(text.len() < MAX_REPLY + 500);
     }
 
     /// names the session that merged, as a worktree may have had several
