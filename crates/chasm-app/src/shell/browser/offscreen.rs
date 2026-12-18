@@ -15,7 +15,7 @@ use gpui::{
 
 use super::capture::{self, Frame};
 use super::{Browser, Event, Mode, Rect};
-use crate::browser_engine::{Button, Engine, Modifiers, Pointer};
+use crate::browser_engine::{Button, Engine, Modifiers, Nav, Pointer};
 use crate::dev_control::maybe_target;
 use gpui::prelude::*;
 use gpui::{Div, Pixels, Point, Size, Stateful, div, px};
@@ -70,11 +70,27 @@ impl Host {
             }
         })
         .detach();
+        let (nav_tx, nav) = async_channel::unbounded();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(nav) = nav.recv().await {
+                let event = match nav {
+                    Nav::History { back, forward } => Event::History { back, forward },
+                    Nav::Open(url) => Event::Open(url),
+                };
+                if this
+                    .update_in(cx, |b, window, cx| b.hear(event, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         cx.on_blur(&focus, window, |b, _, _| b.host.return_focus())
             .detach();
         Rc::new(Self {
-            engine: Engine::new(status_tx, frames_tx),
+            engine: Engine::new(status_tx, frames_tx, nav_tx),
             focus,
             shown: Cell::new(false),
             keys: Cell::new(false),
@@ -86,6 +102,11 @@ impl Host {
 
     pub fn load(&self, address: Option<&chasm_protocol::BrowserUrl>) {
         self.engine.load(address)
+    }
+
+    /// Goes one page back in the page's history, or forward.
+    pub fn go(&self, forward: bool) {
+        self.engine.go(forward)
     }
 
     /// The address of the page that is loaded, once one is.

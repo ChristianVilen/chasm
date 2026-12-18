@@ -108,6 +108,8 @@ pub struct Keymap {
     direct: Vec<(String, Cmd, Option<u32>)>,
     /// The built-in keys without the prefix, with their commands' names.
     default_direct: Vec<(String, &'static str)>,
+    /// The keys the config's file binds without the prefix, canonical.
+    file_direct: Vec<String>,
     /// What each key of the composer's text field does: a command of
     /// `keys.composer`, or `None` to give the key back to the editor.
     composer: Vec<(String, Option<&'static str>)>,
@@ -217,6 +219,7 @@ impl Keymap {
             defaults: config.keys.default_prefix(),
             direct,
             default_direct: config.keys.default_direct(),
+            file_direct: config.keys.direct.keys().map(|k| canonical(k)).collect(),
             composer,
             lost: lost_keys(&config.keys),
             calls,
@@ -305,6 +308,16 @@ impl Keymap {
             .is_some_and(|k| canonical(k) == key)
             || Keystroke::parse_with_os(&key, KEY_OS)
                 .is_ok_and(|stroke| self.direct_command(&stroke).is_some())
+    }
+
+    /// Whether the config's file itself binds `key` without the prefix,
+    /// to a command or to `none`, or makes it the prefix key.
+    pub fn file_binds(&self, key: &str) -> bool {
+        let key = canonical(key);
+        self.prefix_key
+            .as_deref()
+            .is_some_and(|k| canonical(k) == key)
+            || self.file_direct.contains(&key)
     }
 
     pub fn direct_command(&self, keystroke: &Keystroke) -> Option<Cmd> {
@@ -841,7 +854,7 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
         }
     }
 
-    crate::shell::bind_browser_keys(|key| keymap.takes(key), cx);
+    crate::shell::bind_browser_keys(|key| keymap.takes(key), |key| keymap.file_binds(key), cx);
 
     // The prefix key, in editors too. Without one, ⌃F and the rest are the
     // editor's and the terminals' again.

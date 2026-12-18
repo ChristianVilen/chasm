@@ -17,8 +17,11 @@ unsafe extern "C" {
         ctx: *const c_void,
         status: unsafe extern "C" fn(*const c_void, *const c_char),
         focused: unsafe extern "C" fn(*const c_void),
+        history: unsafe extern "C" fn(*const c_void, bool, bool),
+        open: unsafe extern "C" fn(*const c_void, *const c_char),
         console: *const c_char,
     ) -> *mut c_void;
+    fn chasm_browser_go(web: *mut c_void, forward: bool);
     fn chasm_browser_drop(web: *mut c_void);
     fn chasm_browser_load(web: *mut c_void, address: *const c_char);
     fn chasm_browser_url(web: *mut c_void, buf: *mut c_char, len: usize) -> bool;
@@ -63,6 +66,21 @@ unsafe extern "C" fn focused(ctx: *const c_void) {
     // SAFETY: as for `status`.
     let tx = unsafe { &*ctx.cast::<Events>() };
     let _ = tx.try_send(Event::Focused);
+}
+
+unsafe extern "C" fn history(ctx: *const c_void, back: bool, forward: bool) {
+    // SAFETY: as for `status`.
+    let tx = unsafe { &*ctx.cast::<Events>() };
+    let _ = tx.try_send(Event::History { back, forward });
+}
+
+unsafe extern "C" fn open(ctx: *const c_void, url: *const c_char) {
+    // SAFETY: as for `status`, with a NUL-terminated address it owns.
+    let tx = unsafe { &*ctx.cast::<Events>() };
+    let url = unsafe { CStr::from_ptr(url) }
+        .to_string_lossy()
+        .into_owned();
+    let _ = tx.try_send(Event::Open(url));
 }
 
 unsafe extern "C" fn receive(
@@ -128,12 +146,21 @@ impl Host {
                     ptr::from_ref(&*self.events).cast(),
                     status,
                     focused,
+                    history,
+                    open,
                     concat!(include_str!("console.js"), "\0").as_ptr().cast(),
                 )
             }
         });
         // SAFETY: all calls borrow the live retained view and copy strings immediately.
         unsafe { chasm_browser_load(*web, address.map_or(ptr::null(), CStr::as_ptr)) }
+    }
+
+    /// Goes one page back in the page's history, or forward.
+    pub fn go(&self, forward: bool) {
+        let Some(&web) = self.web.get() else { return };
+        // SAFETY: Host owns the view.
+        unsafe { chasm_browser_go(web, forward) }
     }
 
     /// The address of the page that is loaded, once one is.

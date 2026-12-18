@@ -6,11 +6,14 @@
 //! (points) scale (`f64` pixels per point), `H`, `F` focused, `P` kind
 //! button modifiers x y, `K` down keyval modifiers, `W` modifiers x y dx
 //! dy, `A` (a frame was taken), `Z` id script, `E` id world script (world 1
-//! for the page's, 0 for chasm's) and `C` script (run in the page's world as
-//! each document starts). From it: `R` (ready), `S` some text, `U` url
-//! (empty for none), `I` width height (points) width height (pixels)
-//! pixels, `Z` id width height (pixels) layout-length layout pixels (zero
-//! width on failure), `E` id ok text and `X` text (it couldn't start).
+//! for the page's, 0 for chasm's), `C` script (run in the page's world as
+//! each document starts) and `G` forward (1 to go forward in the page's
+//! history, 0 back). From it: `R` (ready), `S` some text, `U` url (empty
+//! for none), `I` width height (points) width height (pixels) pixels, `Z`
+//! id width height (pixels) layout-length layout pixels (zero width on
+//! failure), `E` id ok text, `N` back forward (whether the history has a
+//! page before and after), `O` url (the page asked for it in a new window)
+//! and `X` text (it couldn't start).
 use std::io::{self, Read};
 
 use super::{Bitmap, Capture, Frame, Modifiers, read_exact_or_end};
@@ -51,6 +54,7 @@ pub(super) enum Command<'a> {
         body: &'a str,
     },
     Console(&'a str),
+    Go(bool),
 }
 
 impl Command<'_> {
@@ -109,6 +113,7 @@ impl Command<'_> {
                 b.push(b'C');
                 b.extend_from_slice(script.as_bytes());
             }
+            Command::Go(forward) => b.extend_from_slice(&[b'G', forward.into()]),
         }
         let len = (b.len() - 4) as u32;
         b[..4].copy_from_slice(&len.to_le_bytes());
@@ -123,6 +128,8 @@ pub(super) enum Message {
     Frame(Frame),
     Frozen(u32, Option<Capture>),
     Answer(u32, Result<String, String>),
+    History { back: bool, forward: bool },
+    Open(String),
 }
 
 fn invalid(what: &str) -> io::Error {
@@ -235,6 +242,14 @@ pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
             let text = text(f.0)?.unwrap_or_default();
             Message::Answer(id, if ok { Ok(text) } else { Err(text) })
         }
+        b'N' => {
+            let flags = f.take(2)?;
+            Message::History {
+                back: flags[0] != 0,
+                forward: flags[1] != 0,
+            }
+        }
+        b'O' => Message::Open(text(f.0)?.ok_or_else(|| invalid("url"))?),
         b'X' => {
             let reason = text(f.0)?.unwrap_or_default();
             return Err(io::Error::other(reason));

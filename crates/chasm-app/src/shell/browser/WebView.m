@@ -20,6 +20,8 @@ typedef void (*Status)(void *, const char *);
 typedef void (*Focused)(void *);
 typedef void (*Receive)(void *, const void *, size_t, size_t, const char *);
 typedef void (*Answer)(void *, bool, const char *);
+typedef void (*History)(void *, bool, bool);
+typedef void (*Open)(void *, const char *);
 
 @interface ChasmBrowser : WKWebView <WKNavigationDelegate, WKUIDelegate>
 @property NSUInteger generation;
@@ -27,6 +29,8 @@ typedef void (*Answer)(void *, bool, const char *);
 @property BOOL blocked;
 @property(copy) void (^status)(const char *);
 @property(copy) void (^focused)(void);
+@property(copy) void (^history)(bool, bool);
+@property(copy) void (^open)(const char *);
 // Take the keys back once shown again, as they were before it hid.
 @property BOOL focusWhenShown;
 // Keep the keys, and the page's focus, but pass what is typed to GPUI.
@@ -42,6 +46,13 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
 - (void)webView:(WKWebView *)web
     decidePolicyForNavigationAction:(WKNavigationAction *)action
                     decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
+    // A new window's navigation goes on to createWebViewWithConfiguration,
+    // which hands its address to chasm instead.
+    if (!action.targetFrame) {
+        decide(action.shouldPerformDownload ? WKNavigationActionPolicyCancel
+                                            : WKNavigationActionPolicyAllow);
+        return;
+    }
     BOOL allow = action.targetFrame && allowed(action.request.URL, action.targetFrame.mainFrame) &&
                  !action.shouldPerformDownload;
     decide(allow ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
@@ -98,6 +109,24 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     decide(WKPermissionDecisionDeny);
 }
 
+// No window opens: chasm shows the address here or in the system browser.
+- (WKWebView *)webView:(WKWebView *)web
+    createWebViewWithConfiguration:(WKWebViewConfiguration *)config
+               forNavigationAction:(WKNavigationAction *)action
+                    windowFeatures:(WKWindowFeatures *)features {
+    const char *url = action.request.URL.absoluteString.UTF8String;
+    if (url && *url)
+        self.open(url);
+    return nil;
+}
+
+- (void)observeValueForKeyPath:(NSString *)path
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+    self.history(self.canGoBack, self.canGoForward);
+}
+
 // A click into the page takes the keys natively, out of GPUI's sight.
 - (BOOL)becomeFirstResponder {
     BOOL became = [super becomeFirstResponder];
@@ -135,7 +164,8 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
 // Rust owns one retained view. Delegates and the status callback are detached
 // before its event channel is dropped.
 // `console` runs in the page's world as each of its documents starts.
-void *chasm_browser_new(void *context, Status status, Focused focused, const char *console) {
+void *chasm_browser_new(void *context, Status status, Focused focused, History history, Open open,
+                        const char *console) {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
@@ -155,6 +185,14 @@ void *chasm_browser_new(void *context, Status status, Focused focused, const cha
     web.focused = ^{
       focused(context);
     };
+    web.history = ^(bool back, bool forward) {
+      history(context, back, forward);
+    };
+    web.open = ^(const char *url) {
+      open(context, url);
+    };
+    [web addObserver:web forKeyPath:@"canGoBack" options:0 context:NULL];
+    [web addObserver:web forKeyPath:@"canGoForward" options:0 context:NULL];
     web.hidden = YES;
     return (__bridge_retained void *)web;
 }
@@ -198,6 +236,14 @@ void chasm_browser_drop(void *owned) {
     };
     web.focused = ^{
     };
+    [web removeObserver:web forKeyPath:@"canGoBack"];
+    [web removeObserver:web forKeyPath:@"canGoForward"];
+    web.history = ^(bool back, bool forward) {
+      (void)back, (void)forward;
+    };
+    web.open = ^(const char *url) {
+      (void)url;
+    };
     [web stopLoading];
     [web removeFromSuperview];
 }
@@ -238,6 +284,18 @@ void chasm_browser_load(ChasmBrowser *web, const char *address) {
         web.pendingAddress = url;
         [web loadRequest:[NSURLRequest requestWithURL:url]];
     }
+}
+
+// Goes one page back in the page's history, or forward, giving up an
+// address still on its way.
+void chasm_browser_go(ChasmBrowser *web, bool forward) {
+    if (forward ? !web.canGoForward : !web.canGoBack)
+        return;
+    web.pendingAddress = nil;
+    if (forward)
+        [web goForward];
+    else
+        [web goBack];
 }
 
 static void deliver(NSImage *image, NSString *layout, void *token, Receive receive) {

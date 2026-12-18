@@ -143,6 +143,16 @@ pub(crate) enum Pointer {
     Leave,
 }
 
+/// What the page did to its history or asked to open, as `WebView.m`
+/// reports it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Nav {
+    /// Whether the page's history has a page before this one, and after.
+    History { back: bool, forward: bool },
+    /// The page asked for this address in a new window.
+    Open(String),
+}
+
 /// The local page `text` names, reading a bare `host:port` as HTTP.
 pub(crate) fn address(text: &str) -> Option<BrowserUrl> {
     let text = text.trim();
@@ -161,6 +171,7 @@ pub(crate) fn address(text: &str) -> Option<BrowserUrl> {
 pub(crate) struct Engine {
     status: async_channel::Sender<Option<String>>,
     frames: async_channel::Sender<()>,
+    nav: async_channel::Sender<Nav>,
     process: RefCell<Option<Process>>,
     /// The last address `load` was given.
     address: RefCell<Option<BrowserUrl>>,
@@ -171,14 +182,17 @@ pub(crate) struct Engine {
 impl Engine {
     /// `status` gets what `WebView.m` reports: `Some(LOADING)` as a page
     /// starts, `None` once it has loaded, or a line of trouble. `frames`
-    /// gets a nudge when `take_frame` has a new frame.
+    /// gets a nudge when `take_frame` has a new frame, and `nav` what the
+    /// page did to its history or asked to open.
     pub fn new(
         status: async_channel::Sender<Option<String>>,
         frames: async_channel::Sender<()>,
+        nav: async_channel::Sender<Nav>,
     ) -> Self {
         Self {
             status,
             frames,
+            nav,
             process: RefCell::new(None),
             address: RefCell::new(None),
             shown: Cell::new(None),
@@ -209,15 +223,16 @@ impl Engine {
         else {
             return;
         };
-        let process = match Process::spawn(self.status.clone(), self.frames.clone()) {
-            Ok(process) => process,
-            Err(e) => {
-                let _ = self
-                    .status
-                    .force_send(Some(format!("Cannot start the page: {e}.")));
-                return;
-            }
-        };
+        let process =
+            match Process::spawn(self.status.clone(), self.frames.clone(), self.nav.clone()) {
+                Ok(process) => process,
+                Err(e) => {
+                    let _ = self
+                        .status
+                        .force_send(Some(format!("Cannot start the page: {e}.")));
+                    return;
+                }
+            };
         if let Some((w, h, scale)) = self.shown.get() {
             process.send(Cmd::Show(w, h, scale.into()));
         }
@@ -227,6 +242,11 @@ impl Engine {
         process.send(Cmd::Console(include_str!("../shell/browser/console.js")));
         process.send(Cmd::Load(Some(target.as_str())));
         *self.process.borrow_mut() = Some(process);
+    }
+
+    /// Goes one page back in the page's history, or forward.
+    pub fn go(&self, forward: bool) {
+        self.send(Cmd::Go(forward));
     }
 
     /// The last local address the page showed, once it has shown one.
@@ -421,6 +441,7 @@ impl Process {
     fn spawn(
         status: async_channel::Sender<Option<String>>,
         frames: async_channel::Sender<()>,
+        nav: async_channel::Sender<Nav>,
     ) -> io::Result<Self> {
         let helper = helper_path()?;
         let dir = Runtime::create()?;
@@ -467,6 +488,7 @@ impl Process {
             shared: shared.clone(),
             status,
             frames,
+            nav,
             stderr,
         };
         std::thread::Builder::new()
@@ -595,6 +617,7 @@ struct Reader {
     shared: Arc<Shared>,
     status: async_channel::Sender<Option<String>>,
     frames: async_channel::Sender<()>,
+    nav: async_channel::Sender<Nav>,
     stderr: std::fs::File,
 }
 
@@ -644,6 +667,12 @@ impl Reader {
                 let _ = self.status.force_send(status);
             }
             Message::Url(url) => self.shared.state.lock().unwrap().url = url,
+            Message::History { back, forward } => {
+                let _ = self.nav.force_send(Nav::History { back, forward });
+            }
+            Message::Open(url) => {
+                let _ = self.nav.force_send(Nav::Open(url));
+            }
             Message::Frame(frame) => {
                 self.shared.state.lock().unwrap().frame = Some(frame);
                 // The helper sends a frame only after the last was taken

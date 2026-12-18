@@ -102,6 +102,19 @@ fn browser_engine_messages_decode_and_reject_bad_input() {
     };
     assert_eq!(s, "Loading…");
     assert!(matches!(protocol::decode(b"U"), Ok(Message::Url(None))));
+    assert!(matches!(
+        protocol::decode(b"N\x01\x00"),
+        Ok(Message::History {
+            back: true,
+            forward: false
+        })
+    ));
+    assert!(protocol::decode(b"N\x01").is_err(), "short history");
+    let Ok(Message::Open(url)) = protocol::decode(b"Ohttps://example.test/") else {
+        panic!("open")
+    };
+    assert_eq!(url, "https://example.test/");
+    assert!(protocol::decode(b"O").is_err(), "open with no address");
     let err = protocol::decode(b"Xbroadwayd exited").err().unwrap();
     assert_eq!(
         (err.kind(), err.to_string()),
@@ -163,6 +176,7 @@ fn browser_engine_commands_are_length_prefixed() {
         Cmd::Freeze(5, "x").encode(),
         [6, 0, 0, 0, b'Z', 5, 0, 0, 0, b'x']
     );
+    assert_eq!(Cmd::Go(true).encode(), [2, 0, 0, 0, b'G', 1]);
     for c in [Cmd::Hide, Cmd::Ack, Cmd::Focus(true)] {
         assert_eq!(c.encode()[0] as usize, c.encode().len() - 4);
     }
@@ -175,7 +189,7 @@ fn browser_engine_without_a_helper_reports_why() {
     }
     let (status, rx) = async_channel::unbounded();
     let (frames, _frames) = async_channel::unbounded();
-    let engine = Engine::new(status, frames);
+    let engine = Engine::new(status, frames, async_channel::unbounded().0);
     engine.load(address("localhost:1").as_ref());
     assert!(!engine.has_page());
     let message = rx.try_recv().unwrap().unwrap();
@@ -354,8 +368,22 @@ for (let i = 0; i < 20; i++) {
 for (const b of [one, two]) b.onclick = () => b.style.background = "rgb(255, 128, 0)";
 </script></body></html>"#;
 
-    /// Serves `STILL` at `/still`, `STORE` at `/store`, `FINE` at `/fine`
-    /// and `PAGE` at anything else on a loopback port.
+    /// Links and a button that open pages in new windows, local and not,
+    /// and a window opened as it loads, which no click asked for.
+    const OPEN: &str = r#"<!doctype html><html><body style="margin:0;background:rgb(0,255,0)">
+<a target="_blank" href="/still" style="position:absolute;left:0;top:0;width:100px;
+   height:40px;display:block;background:rgb(0,0,255)"></a>
+<a target="_blank" href="https://example.test/x" style="position:absolute;left:0;top:50px;
+   width:100px;height:40px;display:block;background:rgb(255,0,0)"></a>
+<button id="win" style="position:absolute;left:0;top:100px;width:100px;height:40px;
+   border:0;background:rgb(255,255,0)"></button>
+<script>
+window.open("/store");
+win.onclick = () => window.open("/fine");
+</script></body></html>"#;
+
+    /// Serves `STILL` at `/still`, `STORE` at `/store`, `FINE` at `/fine`,
+    /// `OPEN` at `/open` and `PAGE` at anything else on a loopback port.
     fn serve() -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -371,6 +399,8 @@ for (const b of [one, two]) b.onclick = () => b.style.background = "rgb(255, 128
                     STILL
                 } else if request.starts_with("GET /fine ") {
                     FINE
+                } else if request.starts_with("GET /open ") {
+                    OPEN
                 } else {
                     PAGE
                 };
@@ -389,17 +419,39 @@ for (const b of [one, two]) b.onclick = () => b.style.background = "rgb(255, 128
         engine: Engine,
         status: async_channel::Receiver<Option<String>>,
         seen: Vec<Option<String>>,
+        nav: async_channel::Receiver<Nav>,
+        navs: Vec<Nav>,
     }
 
     impl Harness {
         fn new() -> Self {
             let (status_tx, status) = async_channel::unbounded();
             let (frames, _) = async_channel::unbounded();
+            let (nav_tx, nav) = async_channel::unbounded();
             Self {
-                engine: Engine::new(status_tx, frames),
+                engine: Engine::new(status_tx, frames, nav_tx),
                 status,
                 seen: Vec::new(),
+                nav,
+                navs: Vec::new(),
             }
+        }
+
+        /// Waits for `want` among what the page did to its history or
+        /// asked to open, after what was seen before.
+        fn wait_nav(&mut self, want: Nav) {
+            let start = Instant::now();
+            while start.elapsed() < WAIT {
+                while let Ok(nav) = self.nav.try_recv() {
+                    let hit = nav == want;
+                    self.navs.push(nav);
+                    if hit {
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no {want:?}, saw {:?}", self.navs);
         }
 
         fn wait_status(&mut self, want: Option<&str>) {
@@ -853,6 +905,53 @@ for (const b of [one, two]) b.onclick = () => b.style.background = "rgb(255, 128
         h.engine.show(200, 100, 1.);
         h.wait_status(None);
         h.wait_frame("the unfocused page", |b| near(b, 150, 50, GREEN));
+    }
+
+    #[test]
+    fn browser_engine_goes_back_and_forward_and_hands_over_new_windows() {
+        let port = serve();
+        let open = address(&format!("127.0.0.1:{port}/open")).unwrap();
+        let still = address(&format!("127.0.0.1:{port}/still")).unwrap();
+        let mut h = Harness::new();
+        h.engine.load(Some(&open));
+        h.engine.show(200, 200, 1.);
+        h.wait_status(None);
+        h.wait_frame("the page of links", |b| near(b, 150, 50, GREEN));
+
+        // Each click hands its address over, and the page stays.
+        h.click(50., 20.);
+        h.wait_nav(Nav::Open(format!("http://127.0.0.1:{port}/still")));
+        h.click(50., 70.);
+        h.wait_nav(Nav::Open("https://example.test/x".into()));
+        h.click(50., 120.);
+        h.wait_nav(Nav::Open(format!("http://127.0.0.1:{port}/fine")));
+        // The window opened as the page loaded, with no click, isn't.
+        let store = format!("http://127.0.0.1:{port}/store");
+        assert!(!h.navs.contains(&Nav::Open(store)), "{:?}", h.navs);
+        assert_eq!(h.engine.url().as_deref(), Some(open.as_str()));
+
+        // Another page makes one to go back to, and back makes one to go
+        // forward to.
+        h.engine.load(Some(&still));
+        h.wait_status(None);
+        h.wait_nav(Nav::History {
+            back: true,
+            forward: false,
+        });
+        h.engine.go(false);
+        h.wait_nav(Nav::History {
+            back: false,
+            forward: true,
+        });
+        h.wait_status(None);
+        assert_eq!(h.engine.url().as_deref(), Some(open.as_str()));
+        h.engine.go(true);
+        h.wait_nav(Nav::History {
+            back: true,
+            forward: false,
+        });
+        h.wait_status(None);
+        assert_eq!(h.engine.url().as_deref(), Some(still.as_str()));
     }
 
     #[test]

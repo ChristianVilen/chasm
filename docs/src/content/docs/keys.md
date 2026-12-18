@@ -40,9 +40,11 @@ While the browser pane has the keyboard, in its page or its address bar, it take
 | --- | --- | --- |
 | `⌘R` | `Ctrl+R`, `F5` | Reload the page |
 | `⌘L` | `Ctrl+L` | Select the address |
+| `⌘[` | `Alt+←` | Go back to the previous page |
+| `⌘]` | `Alt+→` | Go forward |
 | `⌘W` | `Ctrl+Shift+W` | Close the browser pane (`close-pane`), asking first if notes are kept |
 
-Elsewhere `⌘R` restarts the app. A key you bind to a command in `keys.direct` runs that command in the browser too. `toggle-browser` opens or hides the local page beside the selected chat, as the globe in the chat's header does; it has no default key, so run it from the command palette or bind one.
+Elsewhere `⌘R` restarts the app and `⌘[` / `⌘]` move back and forward through chats. A key you bind to a command in `keys.direct` runs that command in the browser too. `toggle-browser` opens or hides the local page beside the selected chat, as the globe in the chat's header does; it has no default key, so run it from the command palette or bind one.
 
 ### Discovering keys in the app
 

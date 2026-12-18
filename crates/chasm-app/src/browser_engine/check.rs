@@ -41,7 +41,7 @@ pub(crate) fn check() -> Result<()> {
     let url = address(&format!("127.0.0.1:{}/", serve()?)).context("loopback address")?;
     let (status_tx, status) = async_channel::unbounded();
     let (frames, _frames) = async_channel::unbounded();
-    let engine = Engine::new(status_tx, frames);
+    let engine = Engine::new(status_tx, frames, async_channel::unbounded().0);
     engine.show(WIDTH, HEIGHT, SCALE as f32);
     engine.load(Some(&url));
 

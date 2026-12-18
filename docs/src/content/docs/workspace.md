@@ -132,7 +132,7 @@ Use direct shortcuts, prefix keys or the command palette to arrange panes (see [
 
 ### Browser previews
 
-A chat can show a local web page beside it in a browser split, which only opens loopback addresses such as `http://localhost:5173`. Run `chasm browser open 5173` (or a full `http://127.0.0.1:…` URL) from the chat's agent, or from a terminal with `--agent`. The split appears when you view that chat. To mark part of the page and send a note about it, see [Annotating a browser page](/keys/#annotating-a-browser-page).
+A chat can show a local web page beside it in a browser split, which only opens loopback addresses such as `http://localhost:5173`. Run `chasm browser open 5173` (or a full `http://127.0.0.1:…` URL) from the chat's agent, or from a terminal with `--agent`. The split appears when you view that chat. The back and forward buttons in its toolbar move through the pages it has shown (see [Browser pane keys](/keys/#browser-pane-keys) for their keys). A link that opens a new tab or window (`target="_blank"` or `window.open`) loads a local page in the same split, and opens any other web page in your system browser, saying so under the toolbar. To mark part of the page and send a note about it, see [Annotating a browser page](/keys/#annotating-a-browser-page).
 
 The chat's agent can also check the page it opened, on the page you see:
 

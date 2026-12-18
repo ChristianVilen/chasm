@@ -12,6 +12,7 @@ impl Host {
         Rc::new(Self)
     }
     pub fn load(&self, _: Option<&std::ffi::CStr>) {}
+    pub fn go(&self, _: bool) {}
     pub fn url(&self) -> Option<String> {
         None
     }

@@ -65,6 +65,22 @@ fn icon_button(id: &'static str, glyph: Icon) -> gpui::Stateful<Div> {
         .children(maybe_target(|| id))
 }
 
+/// A button of the toolbar that goes back or forward in the page's
+/// history, dimmed and inert with nowhere to go.
+fn history_button(
+    id: &'static str,
+    glyph: Icon,
+    enabled: bool,
+    forward: bool,
+    cx: &Context<Browser>,
+) -> gpui::Stateful<Div> {
+    let button = icon_button(id, glyph);
+    match enabled {
+        true => button.on_click(cx.listener(move |b, _: &ClickEvent, _, cx| b.go(forward, cx))),
+        false => button.opacity(0.4).cursor_default(),
+    }
+}
+
 /// A quiet button of the toolbar that is words, with the key that does
 /// the same.
 fn text_button(id: &'static str, label: &'static str, key: &'static str) -> gpui::Stateful<Div> {
@@ -91,6 +107,11 @@ fn text_button(id: &'static str, label: &'static str, key: &'static str) -> gpui
 /// A line of trouble: what went wrong with the page, the address or the
 /// note.
 pub(super) fn trouble(message: &str) -> Div {
+    line(Icon::Warn, style::wait(), message)
+}
+
+/// A line under the toolbar: `glyph` in `tint`, then `message`.
+fn line(glyph: Icon, tint: gpui::Rgba, message: &str) -> Div {
     div()
         .flex()
         .gap(style::space::S6)
@@ -102,7 +123,7 @@ pub(super) fn trouble(message: &str) -> Div {
                 .h(style::ty::LABEL.line)
                 .flex()
                 .items_center()
-                .child(icon(Icon::Warn, style::icon::I12).text_color(style::wait())),
+                .child(icon(glyph, style::icon::I12).text_color(tint)),
         )
         .child(
             div()
@@ -255,6 +276,20 @@ impl Browser {
         match &self.mode {
             Mode::Address => bar.child(self.address_field(window, cx)).child(close()),
             Mode::Live => bar
+                .child(history_button(
+                    "browser-back",
+                    Icon::ChevronLeft,
+                    self.back,
+                    false,
+                    cx,
+                ))
+                .child(history_button(
+                    "browser-forward",
+                    Icon::ChevronRight,
+                    self.forward,
+                    true,
+                    cx,
+                ))
                 .child(
                     icon_button("browser-reload", Icon::Refresh)
                         .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.reload(cx))),
@@ -1116,6 +1151,7 @@ impl Render for Browser {
             .status
             .as_deref()
             .filter(|status| live && *status != LOADING));
+        let notice = (self.notice.as_deref()).filter(|_| status.is_none() && live);
         div()
             .size_full()
             .flex()
@@ -1133,6 +1169,8 @@ impl Render for Browser {
                 }
             }))
             .on_action(cx.listener(|b, _: &FocusAddress, w, cx| b.focus_address(w, cx)))
+            .on_action(cx.listener(|b, _: &GoBack, _, cx| b.go(false, cx)))
+            .on_action(cx.listener(|b, _: &GoForward, _, cx| b.go(true, cx)))
             .relative()
             .child(
                 gpui::canvas(
@@ -1158,6 +1196,17 @@ impl Render for Browser {
                     .when(message == NOT_LOCAL, |line| {
                         line.children(maybe_target(|| "browser-blocked"))
                     })
+            }))
+            .children(notice.map(|message| {
+                line(Icon::ArrowUpRight, style::muted(), message)
+                    .relative()
+                    .flex_none()
+                    .px(style::space::S10)
+                    .py(style::space::S6)
+                    .bg(style::panel_low())
+                    .border_b_1()
+                    .border_color(style::border())
+                    .children(maybe_target(|| "browser-notice"))
             }))
             .child(body)
             .children(docked)

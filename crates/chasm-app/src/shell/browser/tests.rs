@@ -915,6 +915,92 @@ mod in_the_shell {
         assert_eq!(resolved(ADDRESS_KEY, cx), Some("browser::FocusAddress"));
     }
 
+    /// The history keys go back and forward in the page where the pane
+    /// has the keyboard, over the built-in commands on them, and give way
+    /// to a command the config's file binds them to.
+    #[gpui::test]
+    fn the_history_keys_go_back_and_forward_where_the_pane_has_the_keyboard(
+        cx: &mut TestAppContext,
+    ) {
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        let apply = |yaml: &str, cx: &mut VisualTestContext| {
+            // Off macOS, the config warns that a terminal keeps ⌥←.
+            let parsed = chasm_config::parse(yaml, "", std::path::Path::new("/"));
+            let keymap = crate::keymap::Keymap::new(&chasm_protocol::Interaction {
+                keys: parsed.config.unwrap().keys,
+                ..Default::default()
+            });
+            cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
+        };
+        apply("", cx);
+        assert_ne!(resolved(BACK_KEY, cx), Some("browser::GoBack"));
+
+        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
+        assert_eq!(resolved(BACK_KEY, cx), Some("browser::GoBack"));
+        assert_eq!(resolved(FORWARD_KEY, cx), Some("browser::GoForward"));
+        cx.simulate_keystrokes(ADDRESS_KEY);
+        assert_eq!(resolved(BACK_KEY, cx), Some("browser::GoBack"));
+        assert_eq!(resolved(FORWARD_KEY, cx), Some("browser::GoForward"));
+
+        // The page says where it can go; the toolbar's buttons follow.
+        browser.update_in(cx, |b, w, cx| {
+            b.hear(
+                super::super::Event::History {
+                    back: true,
+                    forward: false,
+                },
+                w,
+                cx,
+            )
+        });
+        assert!(browser.read_with(cx, |b, _| b.back && !b.forward));
+
+        let yaml = format!("keys:\n  direct:\n    '{BACK_KEY}': toggle-sidebar\n");
+        apply(&yaml, cx);
+        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
+        assert!(!bound(BACK_KEY, cx).contains(&"browser::GoBack"));
+        assert_eq!(resolved(FORWARD_KEY, cx), Some("browser::GoForward"));
+    }
+
+    /// A page the page opens in a new window that isn't local goes to the
+    /// system browser, saying so, and the page stays; one that isn't on
+    /// the web goes nowhere.
+    #[gpui::test]
+    fn a_new_window_off_this_computer_opens_in_the_system_browser(cx: &mut TestAppContext) {
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        let open = |url: &str, cx: &mut VisualTestContext| {
+            let url = url.to_owned();
+            browser.update_in(cx, |b, w, cx| b.hear(super::super::Event::Open(url), w, cx));
+            cx.run_until_parked();
+        };
+        open("javascript:alert(1)", cx);
+        open("file:///etc/passwd", cx);
+        assert_eq!(cx.opened_url(), None);
+        assert_eq!(browser.read_with(cx, |b, _| b.notice.clone()), None);
+
+        open("https://example.test/docs", cx);
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.test/docs")
+        );
+        browser.read_with(cx, |b, _| {
+            assert_eq!(
+                b.notice.as_deref(),
+                Some("Opened example.test in the system browser.")
+            );
+            assert_eq!(b.page.as_deref(), Some("localhost:5173"));
+            assert!(b.loaded);
+        });
+
+        // The page's next move puts the notice away.
+        browser.update_in(cx, |b, w, cx| {
+            b.hear(super::super::Event::Status(Some(LOADING.into())), w, cx)
+        });
+        assert_eq!(browser.read_with(cx, |b, _| b.notice.clone()), None);
+    }
+
     /// `close-pane` closes the browser where it has the keyboard, in its
     /// page or address, rather than the chat beside it; elsewhere it is
     /// the chat's. `toggle-browser` opens and hides it, as the globe does.

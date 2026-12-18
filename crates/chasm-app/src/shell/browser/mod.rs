@@ -35,7 +35,17 @@ use std::cell::Cell;
 
 type Rect = Bounds<Pixels>;
 
-actions!(browser, [OpenAddress, SaveNote, Reload, FocusAddress]);
+actions!(
+    browser,
+    [
+        OpenAddress,
+        SaveNote,
+        Reload,
+        FocusAddress,
+        GoBack,
+        GoForward
+    ]
+);
 
 /// The pane's own context, around the page and its toolbar's fields.
 pub(super) const KEY_CONTEXT: &str = "Browser";
@@ -47,6 +57,11 @@ pub(super) const PAGE_CONTEXT: &str = "BrowserPage";
 pub(super) const RELOAD_KEYS: &[&str] = chasm_editor::by_platform!(&["cmd-r"], &["ctrl-r", "f5"]);
 /// The key that moves the keyboard to the address, as a browser's does.
 pub(super) const ADDRESS_KEY: &str = chasm_editor::by_platform!("cmd-l", "ctrl-l");
+/// The keys that go back and forward in the page's history, as a
+/// browser's do, over the window's: ⌘[ and ⌘] go back and forward
+/// through chats elsewhere.
+pub(super) const BACK_KEY: &str = chasm_editor::by_platform!("cmd-[", "alt-left");
+pub(super) const FORWARD_KEY: &str = chasm_editor::by_platform!("cmd-]", "alt-right");
 
 /// The status of a page on its way, here and from `WebView.m`: the
 /// address's ring turns for it, where any other status is a line of
@@ -70,6 +85,11 @@ enum Event {
     /// The page painted a new frame for the pane to draw.
     #[cfg(target_os = "linux")]
     Frame,
+    /// Whether the page's history has pages before and after this one.
+    History { back: bool, forward: bool },
+    /// The page asked for `url` in a new window, as a link with
+    /// `target="_blank"` or `window.open` does.
+    Open(String),
 }
 
 pub(super) fn bind_keys(cx: &mut App) {
@@ -80,10 +100,15 @@ pub(super) fn bind_keys(cx: &mut App) {
 }
 
 /// Binds the page's keys, but none the config gives a command: that
-/// command keeps its key in the pane too. A binding outside every
-/// context ranks as deep as the focused element, so the pane's fields
-/// bind them again to rank over the window's.
-pub(super) fn bind_page_keys(taken: impl Fn(&str) -> bool, cx: &mut App) {
+/// command keeps its key in the pane too. The history keys give way only
+/// to the config's own file, not to the built-in commands on them. A
+/// binding outside every context ranks as deep as the focused element, so
+/// the pane's fields bind them again to rank over the window's.
+pub(super) fn bind_page_keys(
+    taken: impl Fn(&str) -> bool,
+    own: impl Fn(&str) -> bool,
+    cx: &mut App,
+) {
     let field = format!("{KEY_CONTEXT} > Editor");
     let mut bindings = Vec::new();
     for ctx in [KEY_CONTEXT, field.as_str()] {
@@ -92,6 +117,12 @@ pub(super) fn bind_page_keys(taken: impl Fn(&str) -> bool, cx: &mut App) {
         }
         if !taken(ADDRESS_KEY) {
             bindings.push(KeyBinding::new(ADDRESS_KEY, FocusAddress, Some(ctx)));
+        }
+        if !own(BACK_KEY) {
+            bindings.push(KeyBinding::new(BACK_KEY, GoBack, Some(ctx)));
+        }
+        if !own(FORWARD_KEY) {
+            bindings.push(KeyBinding::new(FORWARD_KEY, GoForward, Some(ctx)));
         }
     }
     cx.bind_keys(bindings);
@@ -440,6 +471,12 @@ pub(super) struct Browser {
     /// The page loaded, and since then only navigations it was refused
     /// came, which leave it as it was.
     loaded: bool,
+    /// Whether the page's history has a page before this one, and after.
+    back: bool,
+    forward: bool,
+    /// What became of a page the page opened in a new window, until the
+    /// page does something else.
+    notice: Option<String>,
     error: Option<String>,
     delivery: Delivery,
     /// The highest element reference `chasm browser` has given out on any
@@ -565,6 +602,9 @@ impl Browser {
             epoch: 0,
             status: None,
             loaded: false,
+            back: false,
+            forward: false,
+            notice: None,
             refs_given: 0,
             error: None,
             delivery: Delivery::Idle,
@@ -615,9 +655,18 @@ impl Browser {
                     Some(NOT_LOCAL) => {}
                     Some(_) => self.loaded = false,
                 }
+                if message.is_some() {
+                    self.notice = None;
+                }
                 self.status = message;
                 cx.notify();
             }
+            Event::History { back, forward } => {
+                self.back = back;
+                self.forward = forward;
+                cx.notify();
+            }
+            Event::Open(url) => self.open_new_window(&url, cx),
             // GPUI saw nothing of the click, and its keys would still go
             // to where they went before it, a chat's composer perhaps.
             // Unless the keys went elsewhere since.
@@ -714,6 +763,41 @@ impl Browser {
         cx.notify();
     }
 
+    /// Goes one page back in the page's history, or forward, while the
+    /// page shows and has somewhere to go.
+    fn go(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let can = if forward { self.forward } else { self.back };
+        if matches!(self.mode, Mode::Live) && can {
+            self.error = None;
+            self.notice = None;
+            self.host.go(forward);
+            cx.notify();
+        }
+    }
+
+    /// Where a page the page opened in a new window goes: a local one
+    /// replaces it here, and any other web page opens in the system
+    /// browser, as a terminal's link does.
+    fn open_new_window(&mut self, url: &str, cx: &mut Context<Self>) {
+        if !matches!(self.mode, Mode::Live) {
+            return;
+        }
+        if chasm_protocol::BrowserUrl::try_from(url.to_owned()).is_ok() {
+            self.navigate(url, cx);
+            return;
+        }
+        let Ok(parsed) = url::Url::parse(url) else {
+            return;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return;
+        }
+        crate::dev_control::open_url(url, cx);
+        let host = parsed.host_str().unwrap_or(url);
+        self.notice = Some(format!("Opened {host} in the system browser."));
+        cx.notify();
+    }
+
     /// Moves the keyboard to the address with its text selected, as a
     /// browser's key does, while the page shows.
     fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -796,6 +880,7 @@ impl Browser {
             self.status = Some(LOADING.into());
             self.loaded = false;
             self.error = None;
+            self.notice = None;
             self.host.load(Some(&address));
             cx.notify();
             true

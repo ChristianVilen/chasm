@@ -622,6 +622,31 @@ static void load(const char *address, size_t len) {
     webkit_web_view_load_uri(web, url);
 }
 
+// Goes one page back in the history, or forward, giving up an address
+// still on its way.
+static void go(gboolean forward) {
+    if (forward ? !webkit_web_view_can_go_forward(web) : !webkit_web_view_can_go_back(web))
+        return;
+    g_clear_pointer(&pending, g_free);
+    if (forward)
+        webkit_web_view_go_forward(web);
+    else
+        webkit_web_view_go_back(web);
+}
+
+// Says whether the history has a page before this one and after, when
+// that changed.
+static void history_changed(WebKitBackForwardList *list, WebKitBackForwardListItem *added,
+                            gpointer removed, gpointer unused) {
+    static int sent = -1;
+    uint8_t flags[2] = {webkit_web_view_can_go_back(web), webkit_web_view_can_go_forward(web)};
+    if (sent == (flags[0] | flags[1] << 1))
+        return;
+    sent = flags[0] | flags[1] << 1;
+    header('N', 2);
+    put(flags, 2);
+}
+
 static void send_url(void) {
     const char *uri = webkit_web_view_get_uri(web);
     if (local(uri)) {
@@ -700,6 +725,9 @@ static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision,
                 status("Cannot open this response.");
             }
         }
+    } else if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
+        // On to "create", which hands the address to chasm-app.
+        webkit_policy_decision_use(decision);
     } else {
         webkit_policy_decision_ignore(decision);
     }
@@ -708,7 +736,12 @@ static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision,
 
 // --- Native UI the page must not reach ---------------------------------------
 
+// No window opens: chasm-app shows the address here or in the system
+// browser.
 static GtkWidget *no_window(WebKitWebView *view, WebKitNavigationAction *action, gpointer unused) {
+    const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+    if (uri && *uri)
+        send_text('O', uri);
     return NULL;
 }
 
@@ -810,6 +843,10 @@ static void command(const uint8_t *m, size_t len) {
         return;
     case 'C':
         return add_console((const char *)a, n);
+    case 'G':
+        if (n == 1)
+            go(a[0] != 0);
+        return;
     }
 }
 
@@ -949,6 +986,8 @@ static WebKitWebView *create_view(void) {
     g_signal_connect(view, "notify::uri", G_CALLBACK(uri_changed), NULL);
     g_signal_connect(view, "web-process-terminated", G_CALLBACK(terminated), NULL);
     g_signal_connect(view, "create", G_CALLBACK(no_window), NULL);
+    g_signal_connect(webkit_web_view_get_back_forward_list(view), "changed",
+                     G_CALLBACK(history_changed), NULL);
     g_signal_connect(view, "permission-request", G_CALLBACK(deny_permission), NULL);
     g_signal_connect(view, "run-file-chooser", G_CALLBACK(cancel_file_chooser), NULL);
     g_signal_connect(view, "authenticate", G_CALLBACK(cancel_authentication), NULL);
