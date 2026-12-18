@@ -423,9 +423,6 @@ impl ChangesView {
             .as_ref()
             .and_then(|v| v.line)
             .filter(|_| file.is_none());
-        let touched = (self.viewing.as_ref())
-            .filter(|v| file.is_none() && !v.marks.is_empty())
-            .map(|v| v.marks.clone());
         let selection = match file {
             Some(_) => self.selection.clone(),
             None => (self.viewing.as_ref()).map_or(self.selection.clone(), |v| v.selection.clone()),
@@ -436,9 +433,13 @@ impl ChangesView {
             color: chasm_ui::theme::Palette::current().selection,
             registry: None,
         });
-        let patch = match file {
-            Some(_) => self.patches.get_mut(path),
-            None => self.viewing.as_mut().and_then(|v| v.patch.as_mut()),
+        // The whole file's marks are borrowed beside its patch, not cloned.
+        let (patch, touched) = match file {
+            Some(_) => (self.patches.get_mut(path), None),
+            None => match self.viewing.as_mut() {
+                Some(v) => (v.patch.as_mut(), Some(&v.marks)),
+                None => (None, None),
+            },
         };
         let Some(Patch::Ready { prepared, .. }) = patch else {
             return div().into_any_element();
@@ -469,7 +470,7 @@ impl ChangesView {
         let (bg, bar, tint) = diff::tint(sign);
         // What the branch did at a line of the whole file.
         let mark =
-            (line.and_then(|l| l.new)).and_then(|new| Some((new, *touched.as_ref()?.get(&new)?)));
+            (line.and_then(|l| l.new)).and_then(|new| Some((new, touched?.get(&new).copied()?)));
         let bar = match mark {
             Some((_, Mark::Added)) => style::diff_added(),
             Some((_, Mark::Changed)) => style::wait(),

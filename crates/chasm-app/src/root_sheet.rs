@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
-use chasm_protocol::{ActResult, Action, FetchBody, FetchReq, Rejection, RootPreview};
+use chasm_protocol::{ActResult, Action, FetchBody, FetchId, FetchReq, Rejection, RootPreview};
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
     SharedString, Subscription, Task, Window, actions, div, prelude::*,
@@ -64,6 +64,8 @@ pub struct RootSheet {
     preview: Preview,
     /// Waits for typing to pause, then asks chasmd.
     debounce: Option<Task<()>>,
+    /// The preview question in flight; any other answer is stale.
+    req: Option<FetchId>,
     /// Adding is on its way.
     adding: bool,
     /// Why chasmd couldn't write the root into the config file: the root,
@@ -157,6 +159,7 @@ impl RootSheet {
             asked: None,
             preview: Preview::Idle,
             debounce: None,
+            req: None,
             adding: false,
             unwritten: None,
             no_dialog: false,
@@ -178,10 +181,12 @@ impl RootSheet {
         let Some(path) = path else {
             self.preview = Preview::Idle;
             self.debounce = None;
+            self.req = None;
             cx.notify();
             return;
         };
         self.preview = Preview::Checking;
+        self.req = None;
         cx.notify();
         self.debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -192,16 +197,19 @@ impl RootSheet {
                 let req = FetchReq::RootPreview {
                     path: path.to_string_lossy().into_owned(),
                 };
-                this.hub
-                    .update(cx, |hub, _| hub.fetch_to(req, me, Self::fetched));
+                this.req = Some(
+                    this.hub
+                        .update(cx, |hub, _| hub.fetch_to(req, me, Self::fetched)),
+                );
             })
             .ok();
         }));
     }
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
-        // An answer about a path no longer in the field is dropped by the
-        // next question's.
+        if Some(fetched.req) != self.req {
+            return;
+        }
         self.preview = match &fetched.body {
             Ok(FetchBody::RootPreview { preview }) => Preview::Said(preview.clone()),
             Ok(other) => Preview::Failed(format!("unexpected answer {other:?}")),

@@ -19,6 +19,10 @@ use gpui::Subscription;
 
 use super::*;
 
+/// For each row of a file, whether the split view draws it on the old
+/// side and on the new; `None` where the file isn't drawn split.
+type Sides = Option<HashMap<usize, (bool, bool)>>;
+
 actions!(
     changes,
     [
@@ -285,8 +289,9 @@ impl ChangesView {
     }
 
     /// The paragraphs `hit`'s row is drawn as: one, or side by side, one
-    /// in each column it shows in.
-    fn hit_keys(&self, hit: &Hit) -> Vec<Key> {
+    /// in each column it shows in. `sides` holds each file's row table,
+    /// built on first use.
+    fn hit_keys(&self, hit: &Hit, sides: &mut HashMap<usize, Sides>) -> Vec<Key> {
         let Some(index) = hit.file else {
             return match self.rendered() {
                 Some(_) => vec![(hit.row, hit.para)],
@@ -294,15 +299,29 @@ impl ChangesView {
             };
         };
         let key = |bit: usize| ((index << 40) | (hit.row << 2) | bit, 0);
-        let pairs = (self.files().get(index)).and_then(|f| self.pairs.get(&f.path));
-        let Some(pairs) = pairs.filter(|_| self.split_on) else {
+        let table = sides.entry(index).or_insert_with(|| {
+            let pairs = (self.files().get(index)).and_then(|f| self.pairs.get(&f.path));
+            let pairs = pairs.filter(|_| self.split_on)?;
+            let mut rows: HashMap<usize, (bool, bool)> = HashMap::new();
+            for pair in pairs {
+                if let Some(old) = pair.old {
+                    rows.entry(old).or_default().0 = true;
+                }
+                if let Some(new) = pair.new {
+                    rows.entry(new).or_default().1 = true;
+                }
+            }
+            Some(rows)
+        });
+        let Some(rows) = table else {
             return vec![key(0)];
         };
+        let (old, new) = rows.get(&hit.row).copied().unwrap_or_default();
         let mut keys = Vec::new();
-        if pairs.iter().any(|p| p.old == Some(hit.row)) {
+        if old {
             keys.push(key(1));
         }
-        if pairs.iter().any(|p| p.new == Some(hit.row)) {
+        if new {
             keys.push(key(2));
         }
         keys
@@ -334,9 +353,10 @@ impl ChangesView {
             Some(find) => (find.hits.clone(), find.current),
             None => (Vec::new(), None),
         };
+        let mut sides = HashMap::new();
         let mut found: std::collections::BTreeMap<Key, Vec<Range<usize>>> = Default::default();
         for hit in &hits {
-            for key in self.hit_keys(hit) {
+            for key in self.hit_keys(hit, &mut sides) {
                 found.entry(key).or_default().push(hit.range.clone());
             }
         }
@@ -346,7 +366,7 @@ impl ChangesView {
         let at = current.and_then(|i| hits.get(i));
         let pos = at.and_then(|hit| {
             Some(Pos {
-                key: *self.hit_keys(hit).first()?,
+                key: *self.hit_keys(hit, &mut sides).first()?,
                 offset: hit.range.start,
             })
         });
