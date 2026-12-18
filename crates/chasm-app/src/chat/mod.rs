@@ -5861,6 +5861,77 @@ pub(crate) mod tests {
         chat.read_with(cx, |chat, cx| chat.editor.read(cx).selected_range().start)
     }
 
+    /// PageUp and PageDown in a draft that fits page the transcript: up
+    /// leaves its end and stops following it, and down back to the end
+    /// follows it again. A draft that scrolls keeps the keys.
+    #[gpui::test]
+    fn page_keys_in_the_composer_page_the_transcript(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let rows = (1..200)
+            .map(|n| {
+                reply(
+                    n,
+                    "a reply\n\nwith lines",
+                    chasm_model::ItemStatus::Complete,
+                )
+            })
+            .collect();
+        serve_timeline(cx, 1, rows);
+        for n in 2..=3 {
+            serve_timeline(cx, n, Vec::new());
+        }
+        let chat = chats[0].clone();
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        find::tests::frames(cx);
+        let top = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| {
+                let top = chat.list.logical_scroll_top();
+                (top.item_ix, top.offset_in_item)
+            })
+        };
+        let following = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| chat.list.is_following_tail())
+        };
+        assert!(following(cx));
+        let end = top(cx);
+
+        cx.simulate_input("short draft");
+        cx.simulate_keystrokes("pageup");
+        find::tests::frames(cx);
+        assert!(!following(cx));
+        let up = top(cx);
+        assert!(up < end, "{up:?} from {end:?}");
+        assert_eq!(text(&chat, cx), "short draft");
+        cx.simulate_keystrokes("pageup");
+        find::tests::frames(cx);
+        assert!(top(cx) < up);
+
+        cx.simulate_keystrokes("pagedown pagedown");
+        find::tests::frames(cx);
+        assert!(following(cx));
+
+        // A draft taller than the composer pages itself.
+        cx.simulate_keystrokes("pageup");
+        find::tests::frames(cx);
+        let read_at = top(cx);
+        chat.update(cx, |chat, cx| {
+            chat.editor
+                .update(cx, |e, cx| e.set_text(&"line\n".repeat(60), cx));
+        });
+        find::tests::frames(cx);
+        assert!(chat.read_with(cx, |chat, cx| chat.editor.read(cx).overflows()));
+        let at = caret(&chat, cx);
+        cx.simulate_keystrokes("pagedown");
+        find::tests::frames(cx);
+        assert_ne!(caret(&chat, cx), at);
+        assert_eq!(top(cx), read_at);
+        assert!(!following(cx));
+    }
+
     #[gpui::test]
     fn up_recalls_earlier_prompts_and_down_brings_back_the_draft(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());

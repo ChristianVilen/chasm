@@ -66,6 +66,10 @@ actions!(
         DecreaseEffort,
         RecallBack,
         RecallForward,
+        /// Pages the transcript up from the composer.
+        TranscriptPageUp,
+        /// Pages the transcript down from the composer.
+        TranscriptPageDown,
         MenuUp,
         MenuDown,
         MenuChoose,
@@ -143,6 +147,9 @@ pub fn bind_fixed(cx: &mut App) {
         // Over the editor's, when the caret is on the edge row.
         KeyBinding::new("up", RecallBack, ctx),
         KeyBinding::new("down", RecallForward, ctx),
+        // Over the editor's, while the draft fits without scrolling.
+        KeyBinding::new("pageup", TranscriptPageUp, ctx),
+        KeyBinding::new("pagedown", TranscriptPageDown, ctx),
         // Over the editor's, when the caret is at the start of the text.
         KeyBinding::new("backspace", PickChip, ctx),
         KeyBinding::new("enter", Send, Some("AsyncAnswer > Editor")),
@@ -214,6 +221,10 @@ pub(super) struct Completing {
 const PASTE_AS_TEXT: &str = "shift-cmd-v";
 #[cfg(not(target_os = "macos"))]
 const PASTE_AS_TEXT: &str = "ctrl-shift-v";
+
+/// How much of the transcript's height a page key scrolls it, keeping
+/// a few lines of the last screen in sight.
+const PAGE: f32 = 0.9;
 
 /// How tall the composer's attachments grow before they scroll: two rows
 /// of tiles, the row gap and the padding above them.
@@ -1507,6 +1518,36 @@ impl ChatView {
             .unwrap_or_default()
     }
 
+    /// Scrolls the transcript most of its height down (`down`) or up,
+    /// unless the draft scrolls, whose editor keeps the keys. Whether it
+    /// took the key. Up leaves the end, so the transcript stops following
+    /// it until the reader comes back down.
+    pub(super) fn page_transcript(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        if self.editor.read(cx).overflows() {
+            return false;
+        }
+        let height = self.list.viewport_bounds().size.height;
+        if height <= px(0.) {
+            return false;
+        }
+        self.cancel_jump();
+        // Following, the list's top is past its end; the scroll offset is
+        // where it shows.
+        let list = &self.list;
+        let max = list.max_offset_for_scrollbar().y;
+        let top = (-list.scroll_px_offset_for_scrollbar().y).min(max);
+        let step = height * PAGE;
+        let to = if down { top + step } else { top - step };
+        // At the end it follows again; anywhere above, it stays put.
+        if to >= max - px(1.) {
+            self.jump_to_bottom(cx);
+        } else {
+            list.set_offset_from_scrollbar(gpui::point(px(0.), -to.max(px(0.))));
+            cx.notify();
+        }
+        true
+    }
+
     /// Steps back (`back`) or forward through earlier prompts, if the caret
     /// is on the edge row that way: back from the first, forward from the
     /// last while a prompt shows. Whether it took the key. A first step
@@ -2186,6 +2227,16 @@ impl ChatView {
             }))
             .on_action(cx.listener(|this, _: &RecallForward, _, cx| {
                 if !this.recall_step(false, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &TranscriptPageUp, _, cx| {
+                if !this.page_transcript(false, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &TranscriptPageDown, _, cx| {
+                if !this.page_transcript(true, cx) {
                     cx.propagate();
                 }
             }))

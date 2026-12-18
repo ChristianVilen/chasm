@@ -354,6 +354,8 @@ Linux reserves these shortcuts even when a terminal has focus:
 | `⌥↑` (`alt-up`) | `Alt+↑` (`alt-up`) | `increase-effort` | Raise reasoning effort by one level for the next turn |
 | `⌥↓` (`alt-down`) | `Alt+↓` (`alt-down`) | `decrease-effort` | Lower reasoning effort by one level for the next turn |
 
+`Page Up` and `Page Down` scroll the transcript while the draft fits without scrolling, and move within a longer draft. Set `pageup: none` and `pagedown: none` under `keys.composer` to keep them in the text field.
+
 The valid commands for `keys.composer` are `send`, `steer`, `stash-draft`, `stop`, `cycle-agent`, `increase-effort`, `decrease-effort`, and `none`.
 
 For `increase-effort` and `decrease-effort`, stepping stops at the model's highest and lowest levels; if the current level is unknown, pick one with `choose-effort` first.

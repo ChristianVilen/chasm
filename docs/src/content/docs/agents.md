@@ -99,6 +99,8 @@ When the agent is idle, both send a normal prompt. **Shift+Enter** inserts a new
 
 Press **Up** with the cursor on the first row to recall earlier prompts from this session, then from the project; **Down** on the last row steps forward back to your draft.
 
+**Page Up** and **Page Down** in the composer scroll the transcript by most of its height while your draft fits in the composer. Scrolling up stops the transcript from following new output; paging back down to the end follows it again. Once a draft is long enough to scroll, the keys move within the draft instead.
+
 Use **Shift+Tab** (`cycle-agent`) to cycle the harness before a session's first prompt, or to cycle permission modes once it has started. **Option+Up** / **Option+Down** (**Alt+Up** / **Alt+Down** on Linux) step reasoning effort up or down for the next turn. Open the composer menus with `choose-agent`, `choose-model`, `choose-mode` and `choose-effort` (or via the command palette). See [Composer keys](/keys/#composer-keys) to swap `steer` and `send` or rebind any composer key.
 
 ### Stashing drafts

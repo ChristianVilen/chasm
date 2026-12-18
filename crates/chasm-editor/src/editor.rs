@@ -603,6 +603,14 @@ impl Editor {
         self.after_change(None, false, cx);
     }
 
+    /// Whether the text is taller than the editor shows, as it last laid
+    /// the text out, so it scrolls.
+    pub fn overflows(&self) -> bool {
+        self.layout
+            .as_ref()
+            .is_some_and(|layout| layout.content_height > layout.bounds.size.height + px(0.5))
+    }
+
     /// Whether the caret is on the text's first (`down` false) or last
     /// (`down` true) visual row, as it last laid the text out, soft wraps
     /// included; by its lines until the text it has is laid out. With a
