@@ -1989,9 +1989,6 @@ fn rate_limit(report: &Value, plan: &mut Vec<PlanWindow>) -> Option<RateLimitInf
     })
 }
 
-/// Codex's questions for the user as chasm's, each with Codex's ID, its
-/// options picked one at a time. `None` for a secret one, whose answer
-/// would stay in the transcript, or one without an ID.
 /// Codex's `ThreadGoal`, unless it lacks an objective or a status chasm
 /// knows.
 fn goal(goal: &Value) -> Option<Goal> {
@@ -2014,6 +2011,9 @@ fn goal(goal: &Value) -> Option<Goal> {
     })
 }
 
+/// Codex's questions for the user as chasm's, each with Codex's ID, its
+/// options picked one at a time. `None` for a secret one, whose answer
+/// would stay in the transcript, or one without an ID.
 fn questions(asked: &Value) -> Option<Vec<Question>> {
     let asked = asked.as_array().filter(|a| !a.is_empty())?;
     asked

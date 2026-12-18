@@ -1058,12 +1058,12 @@ fn error(message: &str) -> TurnOutcome {
     }
 }
 
-/// The current model among ACP config options: the `model` option's value.
 /// The current value of the config option `id`.
 fn option_value<'a>(options: &'a Value, id: &str) -> Option<&'a str> {
     options.as_array()?.iter().find(|o| o["id"] == id)?["currentValue"].as_str()
 }
 
+/// The current model among ACP config options: the `model` option's value.
 fn model_option(options: &Value) -> Option<&str> {
     options
         .as_array()?

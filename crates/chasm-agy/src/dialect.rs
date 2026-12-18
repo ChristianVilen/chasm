@@ -152,9 +152,9 @@ pub fn tool_kind(name: &str, kind: Option<&str>) -> ToolKind {
     match name {
         "run_command" => ToolKind::Bash,
         "read_file" | "view_file" => ToolKind::Read,
-        "edit_file" => ToolKind::Edit,
-        "write_file" => ToolKind::Write,
-        "list_dir" => ToolKind::Glob,
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" => ToolKind::Edit,
+        "write_file" | "write_to_file" => ToolKind::Write,
+        "find_by_name" | "list_dir" => ToolKind::Glob,
         "grep_search" => ToolKind::Grep,
         "search_web" => ToolKind::WebSearch,
         "read_url_content" => ToolKind::WebFetch,
@@ -254,6 +254,24 @@ mod tests {
             .find(|l| l["dir"] == "out" && l["msg"]["result"]["agentInfo"].is_object())
             .unwrap()["msg"]["result"]
             .take()
+    }
+
+    #[test]
+    fn a_tool_kind_follows_the_tool_family() {
+        for name in [
+            "edit_file",
+            "replace_file_content",
+            "multi_replace_file_content",
+        ] {
+            assert_eq!(tool_kind(name, None), ToolKind::Edit, "{name}");
+        }
+        for name in ["write_file", "write_to_file"] {
+            assert_eq!(tool_kind(name, None), ToolKind::Write, "{name}");
+        }
+        for name in ["find_by_name", "list_dir"] {
+            assert_eq!(tool_kind(name, None), ToolKind::Glob, "{name}");
+        }
+        assert_eq!(tool_kind("mcp_server_tool", None), ToolKind::Mcp);
     }
 
     #[test]

@@ -1305,7 +1305,6 @@ pub fn command_list(list: &Value) -> Option<Vec<AgentCommand>> {
     Some(commands)
 }
 
-/// The text blocks of a tool result's `content`, joined.
 /// The exit status at the end of a failed bash command's output.
 fn exit_code(output: &str) -> Option<i32> {
     let last = output.lines().rev().find(|l| !l.trim().is_empty())?;
@@ -1315,6 +1314,7 @@ fn exit_code(output: &str) -> Option<i32> {
         .ok()
 }
 
+/// The text blocks of a tool result's `content`, joined.
 pub(crate) fn content_text(content: &Value) -> String {
     content
         .as_array()
