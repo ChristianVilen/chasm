@@ -193,24 +193,33 @@ pub fn listed(
     project: &ProjectId,
     paths: &[(String, Option<String>)],
 ) -> rusqlite::Result<()> {
+    let missing = {
+        let db = shared.db();
+        db.prepare("SELECT state FROM ci_watches")?
+            .query_map([], |r| decode(r.get(0)?))?
+            .filter_map(valid)
+            .filter(|w| &w.project == project && !paths.iter().any(|(path, _)| *path == w.path))
+            .collect::<Vec<_>>()
+    };
+    // The filesystem is asked without the database held.
+    let gone = missing
+        .into_iter()
+        .filter(|w| matches!(Path::new(&w.path).try_exists(), Ok(false)))
+        .collect::<Vec<_>>();
+    if gone.is_empty() {
+        return Ok(());
+    }
     let mut db = shared.db();
     let tx = db.transaction()?;
-    let gone = tx
-        .prepare("SELECT state FROM ci_watches")?
-        .query_map([], |r| decode(r.get(0)?))?
-        .filter_map(valid)
-        .filter(|w| {
-            &w.project == project
-                && !paths.iter().any(|(path, _)| *path == w.path)
-                && matches!(Path::new(&w.path).try_exists(), Ok(false))
-        })
-        .collect::<Vec<_>>();
-    for w in &gone {
-        stop(&tx, &w.session.to_string(), Some(&w.generation))?;
+    let mut stopped = Vec::new();
+    for w in gone {
+        if stop(&tx, &w.session.to_string(), Some(&w.generation))? {
+            stopped.push(w);
+        }
     }
     tx.commit()?;
     drop(db);
-    for w in gone {
+    for w in stopped {
         changed(shared, &w.session.to_string());
     }
     Ok(())

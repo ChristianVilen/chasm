@@ -55,14 +55,24 @@ impl Assertion {
     /// Holds the assertion if `want`, else releases it.
     pub fn set(&self, want: bool) {
         let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(child) = &mut st.child
-            && !matches!(child.try_wait(), Ok(None))
-        {
-            eprintln!(
-                "chasmd: the keep-awake assertion ended; the machine may sleep while agents work"
-            );
-            // What its holder started may still run.
-            end(st.child.take().expect("checked"));
+        if let Some(child) = &mut st.child {
+            match child.try_wait() {
+                Ok(None) => {}
+                // Reaped: its ID may belong to someone else now.
+                Ok(Some(_)) => {
+                    st.child = None;
+                    eprintln!(
+                        "chasmd: the keep-awake assertion ended; the machine may sleep while agents work"
+                    );
+                }
+                Err(_) => {
+                    eprintln!(
+                        "chasmd: the keep-awake assertion ended; the machine may sleep while agents work"
+                    );
+                    // Not reaped, so its group is still its own.
+                    end(st.child.take().expect("checked"));
+                }
+            }
         }
         match (want, st.child.is_some()) {
             (true, false) if st.started.is_none_or(|at| at.elapsed() >= RETRY) => {
@@ -85,9 +95,15 @@ impl Assertion {
     /// Whether it is held.
     pub fn held(&self) -> bool {
         let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        st.child
-            .as_mut()
-            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+        match st.child.as_mut().map(Child::try_wait) {
+            Some(Ok(None)) => true,
+            // Reaped: forget it without signalling a possibly reused ID.
+            Some(Ok(Some(_))) => {
+                st.child = None;
+                false
+            }
+            _ => false,
+        }
     }
 }
 
@@ -183,5 +199,19 @@ mod tests {
             assert!(Instant::now() < deadline, "the holder's group outlived it");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// A holder that exited on its own is forgotten, not signalled.
+    #[test]
+    fn an_exited_holder_is_forgotten() {
+        let assertion = Assertion::default();
+        let child = Command::new("true").spawn().unwrap();
+        assertion.0.lock().unwrap().child = Some(child);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while assertion.held() {
+            assert!(Instant::now() < deadline, "the holder did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(assertion.0.lock().unwrap().child.is_none());
     }
 }
