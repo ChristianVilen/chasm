@@ -106,6 +106,10 @@ name = "clippy-darwin-app"
 mode = "cargo"
 command = ["scripts/with-gpui-packages", "scripts/clippy-darwin", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
+[[check]]
+name = "claude-cargo-guard"
+command = ["python3", "-I", "scripts/test-claude-cargo-guard"]
+
 # The cheap read-only checks every gate runs first.
 [[group]]
 name = "readonly"
@@ -118,6 +122,7 @@ checks = [
   "file-picker",
   "install-sh",
   "agent-visible-guard",
+  "claude-cargo-guard",
   "bench",
   "demo-agents",
   "test-procs",

@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Tests scripts/claude-cargo-guard.py against the hook's JSON protocol."""
+
+import json
+import os
+import subprocess
+import sys
+
+GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude-cargo-guard.py")
+
+BLOCKED = [
+    "cargo test",
+    "cargo test -p chasm-core",
+    "cargo nextest run",
+    "cargo clippy --workspace",
+    "cargo +nightly clippy",
+    "cd x && cargo test -p a",
+    "FOO=1 cargo test",
+    "time cargo test",
+    "echo hi; cargo clippy",
+    "(cargo test)",
+    'bash -c "cargo test"',
+    "sh -c 'cd x && cargo test -p a'",
+    "echo a | xargs cargo test",
+    "rroute exec -- cargo test",
+    "rroute exec --host h -- cargo clippy",
+]
+ALLOWED = [
+    "cargo test --doc",
+    "cargo test -p a --doc",
+    "cargo build",
+    'grep "foo\\|cargo test\\|bar" file.txt',
+    "echo 'cargo clippy'",
+    "git commit -m 'cargo test is blocked'",
+    'bash -c "echo cargo test"',
+    "scripts/nextest -p a",
+    "ls",
+    "",
+]
+# Commands the tokenizer rejects must pass through without a crash.
+UNBALANCED = [
+    "echo it's fine",
+    'echo "unterminated cargo test',
+    "cat <<EOF\ndon't run cargo test\nEOF",
+]
+
+
+def run(command):
+    event = json.dumps({"tool_input": {"command": command}})
+    return subprocess.run(
+        [sys.executable, "-I", GUARD], input=event, capture_output=True, text=True
+    )
+
+
+failures = []
+for command in BLOCKED:
+    result = run(command)
+    if result.returncode != 2 or "blocked" not in result.stderr:
+        failures.append(f"should block: {command!r} (exit {result.returncode})")
+for command in ALLOWED + UNBALANCED:
+    result = run(command)
+    if result.returncode != 0:
+        failures.append(f"should allow: {command!r} (exit {result.returncode}) {result.stderr}")
+    if "Traceback" in result.stderr:
+        failures.append(f"crashed: {command!r}")
+
+if failures:
+    print("\n".join(failures), file=sys.stderr)
+    sys.exit(1)
+print(f"ok: {len(BLOCKED)} blocked, {len(ALLOWED) + len(UNBALANCED)} allowed")

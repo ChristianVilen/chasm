@@ -57,7 +57,7 @@ fi
 inert() {
   case $1 in
     prototype/*) return 0 ;;
-    crates/* | vendor/* | docs/*) return 1 ;;
+    crates/* | vendor/* | docs/* | CHANGELOG.md) return 1 ;;
     *.md | *.mdx) return 0 ;;
   esac
   return 1
