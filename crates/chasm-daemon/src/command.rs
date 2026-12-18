@@ -1386,6 +1386,7 @@ fn decide(
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. }
         | Action::UnlockWorktree { .. }
+        | Action::SetWorktreeBase { .. }
         | Action::RebaseWorktree { .. }
         | Action::MergeWorktree { .. }
         | Action::OpenProject { .. }

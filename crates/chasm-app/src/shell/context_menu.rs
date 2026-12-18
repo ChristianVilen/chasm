@@ -19,7 +19,17 @@ impl Shell {
             MenuTarget::Session(id) => {
                 let row = self.model.agent(*id).filter(|r| !r.archived())?;
                 let process = self.agent_process(row, cx);
-                Some(menu::session_menu(row, ctx(*id), &process, &menu.opened))
+                let place = menu::SessionPlace {
+                    split_blocked: self.split_blocked(*id, cx),
+                    forking: self.forking.is_some(),
+                };
+                Some(menu::session_menu(
+                    row,
+                    ctx(*id),
+                    &process,
+                    &place,
+                    &menu.opened,
+                ))
             }
             MenuTarget::Process { pid, start_us } => {
                 let jobs = crate::resources::Latest::get(cx)?;
@@ -140,13 +150,31 @@ impl Shell {
                 };
                 let branch = group.filter(|w| !w.detached).map(|w| w.label.as_str());
                 let base = group.and_then(|w| w.base.as_deref());
+                let removing = (self.background_removals.get(worktree))
+                    .is_some_and(|(view, _)| view.read(cx).in_progress());
+                let busy = if !can_act {
+                    Some("chasmd isn't available")
+                } else if removing {
+                    Some("removing")
+                } else {
+                    self.branch_busy(worktree).map(|b| b.short())
+                };
                 Some(menu::worktree_menu(
                     worktree,
-                    kind,
-                    branch,
-                    base,
-                    can_act && group.is_some(),
+                    menu::WorktreeMenu {
+                        kind,
+                        branch,
+                        base,
+                        can_start: can_act && group.is_some(),
+                        busy,
+                    },
                 ))
+            }
+            MenuTarget::Base(worktree) => {
+                let branches = self.base_branches_of(worktree)?;
+                let (_, group) = self.model.worktree(worktree)?;
+                let branch = (!group.detached).then_some(group.label.as_str())?;
+                Some(menu::base_menu(branches, branch, group.base.as_deref()))
             }
         }
     }
@@ -167,7 +195,7 @@ impl Shell {
             menu.at,
             move |pick_, window, cx| {
                 let _ = pick.update(cx, |this, cx| {
-                    let target = this.menu.take().map(|m| m.target);
+                    let (target, at) = this.menu.take().map(|m| (m.target, m.at)).unzip();
                     match pick_ {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
@@ -208,6 +236,39 @@ impl Shell {
                                 });
                             }
                         }
+                        menu::Pick::RebaseWorktree => {
+                            if let Some(MenuTarget::Worktree(worktree)) = target {
+                                this.rebase_worktree_in(worktree, cx);
+                            }
+                        }
+                        menu::Pick::MergeWorktree => {
+                            if let Some(MenuTarget::Worktree(worktree)) = target {
+                                this.merge_worktree_in(worktree, cx);
+                            }
+                        }
+                        menu::Pick::ChangeBase => {
+                            if let (Some(MenuTarget::Worktree(worktree)), Some(at)) = (target, at) {
+                                this.ask_base_branches(worktree, at, cx);
+                            }
+                        }
+                        menu::Pick::SetBase(base) => {
+                            if let Some(MenuTarget::Base(worktree)) = target {
+                                this.set_base(worktree, base, cx);
+                            }
+                        }
+                        menu::Pick::NewShellIn(worktree) => this.new_shell(worktree, cx),
+                        menu::Pick::Fork(session) => {
+                            this.run_on_session(session, prefix::Cmd::ForkSession, cx)
+                        }
+                        menu::Pick::StopTurn(session) => {
+                            this.run_on_session(session, prefix::Cmd::StopTurn, cx)
+                        }
+                        menu::Pick::HandOverMenu(session) => {
+                            if let Some(at) = at {
+                                this.open_menu_at(MenuTarget::Harness(session), at, cx);
+                            }
+                        }
+                        menu::Pick::OpenInSplit(session) => this.open_in_split(session, cx),
                         menu::Pick::RecentlyRemoved(project) => {
                             this.pending_sheet = Some(PendingSheet::RecentlyRemoved(project));
                         }

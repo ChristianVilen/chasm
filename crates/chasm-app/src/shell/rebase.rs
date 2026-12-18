@@ -11,6 +11,35 @@ use super::*;
 /// How many conflicted files a notice names.
 const NAMED: usize = 3;
 
+/// What keeps a worktree's branch from being rebased or merged now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BranchBusy {
+    Rebasing,
+    Merging,
+    /// An agent in it runs a turn.
+    Turn,
+}
+
+impl BranchBusy {
+    /// It, as a command's reason says it.
+    pub(super) fn sentence(self) -> &'static str {
+        match self {
+            Self::Rebasing => "It is being rebased.",
+            Self::Merging => "It is being merged.",
+            Self::Turn => "An agent in this worktree is running a turn.",
+        }
+    }
+
+    /// It, as a menu item's detail says it.
+    pub(super) fn short(self) -> &'static str {
+        match self {
+            Self::Rebasing => "rebasing",
+            Self::Merging => "merging",
+            Self::Turn => "turn running",
+        }
+    }
+}
+
 impl Shell {
     /// Why the selected worktree can't be rebased now; `None` if it can.
     pub(super) fn rebase_blocked(&self) -> Option<&'static str> {
@@ -43,13 +72,19 @@ impl Shell {
         if group.detached {
             return Some(detached);
         }
-        if self.rebasing.values().any(|r| r.worktree == w) {
-            return Some("It is being rebased.");
+        self.branch_busy(&w).map(BranchBusy::sentence)
+    }
+
+    /// What keeps `w`'s branch from being rebased or merged now, besides
+    /// being the main worktree's or detached; `None` if nothing does.
+    pub(super) fn branch_busy(&self, w: &WorktreeRef) -> Option<BranchBusy> {
+        if self.rebasing.values().any(|r| r.worktree == *w) {
+            return Some(BranchBusy::Rebasing);
         }
-        if self.merging.values().any(|m| m.worktree == w)
-            || self.model.merges.values().any(|m| m.worktree == w)
+        if self.merging.values().any(|m| m.worktree == *w)
+            || self.model.merges.values().any(|m| m.worktree == *w)
         {
-            return Some("It is being merged.");
+            return Some(BranchBusy::Merging);
         }
         let busy = |status: &SessionStatus| {
             matches!(
@@ -57,17 +92,23 @@ impl Shell {
                 SessionStatus::Working {} | SessionStatus::Blocked {}
             )
         };
-        if group.agents.iter().any(|a| busy(&a.status)) {
-            return Some("An agent in this worktree is running a turn.");
-        }
-        None
+        let (_, group) = self.model.worktree(w)?;
+        group
+            .agents
+            .iter()
+            .any(|a| busy(&a.status))
+            .then_some(BranchBusy::Turn)
     }
 
     /// Asks chasmd to rebase the selected worktree onto its base.
     pub(super) fn rebase_worktree(&mut self, cx: &mut Context<Self>) {
-        let Some(worktree) = self.selected_worktree() else {
-            return;
-        };
+        if let Some(worktree) = self.selected_worktree() {
+            self.rebase_worktree_in(worktree, cx);
+        }
+    }
+
+    /// Asks chasmd to rebase `worktree` onto its base.
+    pub(super) fn rebase_worktree_in(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
         let label = self.model.worktree(&worktree).map_or_else(
             || crate::paths::basename(&worktree.path).to_owned(),
             |(_, group)| group.label.clone(),

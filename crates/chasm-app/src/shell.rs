@@ -25,6 +25,7 @@ mod keys;
 mod marks;
 #[cfg(test)]
 mod menu_bar_tests;
+mod menu_commands;
 pub(crate) mod merge;
 mod navigation;
 mod open_close;
@@ -402,6 +403,11 @@ pub struct Shell {
     /// A mentioned session's turn, counting from 1, its chat scrolls to
     /// once it is the selected one.
     pending_turn: Option<(SessionId, u32)>,
+    /// A session menu's command waiting for that session's chat to be the
+    /// selected one; showing anything else drops it.
+    pending_cmd: Option<menu_commands::PendingCmd>,
+    /// The branches listed, or asked for, for a worktree's Change base.
+    base_branches: Option<menu_commands::BaseBranches>,
     /// Forms dismissed before a creation result identifies its session.
     dismissed_worktree_forms: HashMap<ActionId, HashSet<SessionId>>,
     /// A `ForkSession` waiting for its session, to show it, and the chat
@@ -874,6 +880,8 @@ impl Shell {
             pending_worktree_forms: HashSet::new(),
             pending_subagent: None,
             pending_turn: None,
+            pending_cmd: None,
+            base_branches: None,
             dismissed_worktree_forms: HashMap::new(),
             forking: None,
             handing_over: None,
@@ -1751,6 +1759,9 @@ impl Shell {
         }
         if (self.pending_turn).is_some_and(|(session, _)| selection != Selection::Agent(session)) {
             self.pending_turn = None;
+        }
+        if (self.pending_cmd.as_ref()).is_some_and(|p| selection != Selection::Agent(p.session())) {
+            self.pending_cmd = None;
         }
         // Another profile's shows once the window shows that profile.
         if self.jump_elsewhere(selection, cx) || self.switch_pending() {
@@ -4247,6 +4258,7 @@ impl Shell {
         self.open_pending_worktree_form(cx);
         self.open_pending_subagent(cx);
         self.open_pending_turn(cx);
+        self.run_pending_cmd(cx);
         self.flush_insert(window, cx);
         self.park_hidden(cx);
         // What shows now is seen, once the overlays and panes settled.

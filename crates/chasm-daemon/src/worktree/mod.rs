@@ -101,7 +101,7 @@ use exec::*;
 pub use fetch::fetch;
 pub(crate) use fetch::removed_snapshots;
 use land::CheckoutRole;
-pub(crate) use land::land;
+pub(crate) use land::{land, set_base};
 use naming::*;
 use plan::*;
 pub use reconcile::reconcile;

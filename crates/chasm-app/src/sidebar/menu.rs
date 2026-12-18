@@ -47,6 +47,14 @@ pub enum Pick {
     RemoveWorktree,
     /// Asks to merge the menu's worktree into its base, then remove it.
     MergeAndRemove,
+    /// Rebases the menu's worktree onto its base.
+    RebaseWorktree,
+    /// Merges the menu's worktree into its base, keeping the worktree.
+    MergeWorktree,
+    /// Lists the branches the menu's worktree can take as its base.
+    ChangeBase,
+    /// Makes the branch the base of the menu's worktree.
+    SetBase(String),
     /// Lists the project's removed worktrees.
     RecentlyRemoved(ProjectId),
     /// Opens cleanup for the project's worktrees.
@@ -59,6 +67,17 @@ pub enum Pick {
     NewAgentIn(WorktreeRef),
     /// Opens a shell in the project's main worktree.
     NewShell(ProjectId),
+    /// Opens a shell in this worktree.
+    NewShellIn(WorktreeRef),
+    /// Forks the session from its latest reply.
+    Fork(SessionId),
+    /// Stops the session's running turn.
+    StopTurn(SessionId),
+    /// Lists the harnesses the session can be handed over to.
+    HandOverMenu(SessionId),
+    /// Shows the session in a split to the right of its worktree's
+    /// selected pane.
+    OpenInSplit(SessionId),
     /// Archives and closes what the project has live; see
     /// [`super::close`].
     CloseProject(ProjectId),
@@ -111,6 +130,8 @@ pub enum MenuTarget {
     NeedsYou(ProjectId),
     /// A worktree's card or the header of an agent in it.
     Worktree(WorktreeRef),
+    /// The branches a worktree can take as its base.
+    Base(WorktreeRef),
     /// The harness in an agent's header.
     Harness(SessionId),
     /// The side chats of an agent, in its header, whose panes were closed.
@@ -300,12 +321,24 @@ pub struct AgentProcess {
     pub run: Option<RunSeq>,
 }
 
-/// An agent's menu: mark its finished turn read or unread, rename,
-/// snoozes, wake while snoozed, stop its process, and archive.
+/// What an agent's menu says of where it shows and what is on its way
+/// for it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionPlace {
+    /// Why it can't open in a split now, if it can't.
+    pub split_blocked: Option<&'static str>,
+    /// A fork is on its way.
+    pub forking: bool,
+}
+
+/// An agent's menu: mark its finished turn read or unread, open it in a
+/// split, fork or hand it over, rename, snoozes, wake while snoozed, stop
+/// its turn or its process, and archive.
 pub fn session_menu<Tz: TimeZone>(
     row: &AgentRow,
     cx: MenuCtx,
     process: &AgentProcess,
+    place: &SessionPlace,
     now: &DateTime<Tz>,
 ) -> Vec<MenuItem<Pick>> {
     let id = row.id;
@@ -323,6 +356,25 @@ pub fn session_menu<Tz: TimeZone>(
     if !items.is_empty() {
         items.push(separator());
     }
+    let split = Pick::OpenInSplit(id);
+    items.push(match unavailable.or(place.split_blocked) {
+        None => item("Open in split right", None, split),
+        Some(why) => disabled("Open in split right", Some(why.into()), split),
+    });
+    let fork = Pick::Fork(id);
+    let fork_why = unavailable
+        .or_else(|| place.forking.then_some("on its way"))
+        .or_else(|| nothing_to_carry(row).then_some("nothing to fork yet"));
+    items.push(match fork_why {
+        None => item("Fork", None, fork),
+        Some(why) => disabled("Fork", Some(why.into()), fork),
+    });
+    let hand = Pick::HandOverMenu(id);
+    items.push(match unavailable {
+        None => item("Hand over to…", None, hand),
+        Some(why) => disabled("Hand over to…", Some(why.into()), hand),
+    });
+    items.push(separator());
     items.push(match unavailable {
         None => item("Rename", None, Pick::Rename(id)),
         Some(why) => disabled("Rename", Some(why.into()), Pick::Rename(id)),
@@ -356,6 +408,13 @@ pub fn session_menu<Tz: TimeZone>(
     items.push(separator());
     if row.snoozed() {
         items.push(entry("Wake", unavailable.map(Into::into), FocusOp::Wake));
+    }
+    if turn_running(row) {
+        let stop = Pick::StopTurn(id);
+        items.push(match unavailable {
+            None => item("Stop turn", None, stop),
+            Some(why) => disabled("Stop turn", Some(why.into()), stop),
+        });
     }
     let stop = Pick::Act(id, FocusOp::StopAgent(process.run));
     items.push(match (super::has_process(row), process.frees) {
@@ -527,23 +586,39 @@ pub enum WorktreeKind {
     Folder,
 }
 
-/// A worktree's menu. A folder has no branch to copy, merge or remove.
-/// Opening it elsewhere doesn't depend on chasmd.
-pub fn worktree_menu(
-    worktree: &WorktreeRef,
-    kind: WorktreeKind,
-    branch: Option<&str>,
-    base: Option<&str>,
-    can_start: bool,
-) -> Vec<MenuItem<Pick>> {
-    let agent = Pick::NewAgentIn(worktree.clone());
+/// What a worktree's menu says of it.
+#[derive(Clone, Copy, Debug)]
+pub struct WorktreeMenu<'a> {
+    pub kind: WorktreeKind,
+    /// Its branch; `None` for a detached HEAD.
+    pub branch: Option<&'a str>,
+    /// The branch it merges into and rebases onto.
+    pub base: Option<&'a str>,
+    /// Agents and shells can start in it.
+    pub can_start: bool,
+    /// Why its branch can't be rebased or merged now, besides being the
+    /// main worktree's or detached.
+    pub busy: Option<&'a str>,
+}
+
+/// A worktree's menu. A folder has no branch to copy, rebase, merge or
+/// remove. Opening or copying it elsewhere doesn't depend on chasmd.
+pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem<Pick>> {
+    let WorktreeMenu {
+        kind,
+        branch,
+        base,
+        can_start,
+        busy,
+    } = menu;
+    let startable = |label, pick| match can_start {
+        true => item(label, None, pick),
+        false => disabled(label, None, pick),
+    };
     let mut items = vec![
         heading(crate::paths::tilde(&worktree.path)),
-        if can_start {
-            item("New agent", None, agent)
-        } else {
-            disabled("New agent", None, agent)
-        },
+        startable("New agent", Pick::NewAgentIn(worktree.clone())),
+        startable("New terminal", Pick::NewShellIn(worktree.clone())),
         separator(),
         item("Open in editor", None, Pick::OpenIn(OpenIn::Editor)),
         item(
@@ -551,6 +626,7 @@ pub fn worktree_menu(
             None,
             Pick::OpenIn(OpenIn::FileManager),
         ),
+        item("Copy path", None, Pick::Copy(worktree.path.clone())),
     ];
     let processes = item("Processes…", None, Pick::Processes(Some(worktree.clone())));
     if kind == WorktreeKind::Folder {
@@ -565,11 +641,40 @@ pub fn worktree_menu(
             Pick::Copy(String::new()),
         ),
     };
+    let base_name = base.unwrap_or("its base");
+    // The main worktree has no base, and a detached HEAD no branch.
+    let branchless = match (kind, branch) {
+        (WorktreeKind::Main, _) => Some("main"),
+        (_, None) => Some("detached"),
+        _ => None,
+    };
+    let landing = |label: String, pick| match branchless.or(busy) {
+        None => item(label, None, pick),
+        Some(why) => disabled(label, Some(why.into()), pick),
+    };
     items.extend([
         copy,
         processes,
         separator(),
-        merge_and_remove(kind, branch, base),
+        landing(format!("Rebase onto {base_name}"), Pick::RebaseWorktree),
+        landing(format!("Merge into {base_name}"), Pick::MergeWorktree),
+        match branchless {
+            None => item("Change base…", None, Pick::ChangeBase),
+            Some(why) => disabled("Change base…", Some(why.into()), Pick::ChangeBase),
+        },
+        separator(),
+        match branchless {
+            None => item(
+                format!("Merge into {base_name} and remove…"),
+                None,
+                Pick::MergeAndRemove,
+            ),
+            Some(why) => disabled(
+                format!("Merge into {base_name} and remove…"),
+                Some(why.into()),
+                Pick::MergeAndRemove,
+            ),
+        },
         if kind == WorktreeKind::Main {
             disabled(
                 "Remove worktree…",
@@ -583,26 +688,37 @@ pub fn worktree_menu(
     items
 }
 
-/// "Merge into `base` and remove…", which the main worktree and a
-/// detached HEAD can't.
-fn merge_and_remove(
-    kind: WorktreeKind,
-    branch: Option<&str>,
-    base: Option<&str>,
-) -> MenuItem<Pick> {
-    let label = format!("Merge into {} and remove…", base.unwrap_or("its base"));
-    match (kind, branch) {
-        (WorktreeKind::Main, _) => disabled(label, Some("main".into()), Pick::MergeAndRemove),
-        (_, None) => disabled(label, Some("detached".into()), Pick::MergeAndRemove),
-        _ => item(label, None, Pick::MergeAndRemove),
+/// The branches `branch` can take as its base, `base` checked, to pick
+/// one.
+pub fn base_menu(branches: &[String], branch: &str, base: Option<&str>) -> Vec<MenuItem<Pick>> {
+    let mut items = vec![heading(format!("Base of {branch}"))];
+    items.extend((branches.iter()).filter(|b| *b != branch).map(|b| {
+        item(b.clone(), None, Pick::SetBase(b.clone())).checked(Some(b.as_str()) == base)
+    }));
+    if items.len() == 1 {
+        items.push(disabled("No other branch", None, Pick::ChangeBase));
     }
+    items
+}
+
+/// Whether `row` runs a turn: working, or waiting on the user within one.
+pub fn turn_running(row: &AgentRow) -> bool {
+    matches!(
+        row.status,
+        SessionStatus::Working {} | SessionStatus::Blocked {}
+    )
+}
+
+/// Whether `row` has no conversation yet to fork or hand over.
+fn nothing_to_carry(row: &AgentRow) -> bool {
+    row.status == (SessionStatus::New {}) && !row.titled
 }
 
 /// The harnesses an agent's conversation can continue in, but its own:
 /// each hands it over to a new agent of that harness in its worktree,
 /// unless that harness can't run or the agent is busy.
 pub fn handover_menu(row: &AgentRow, harnesses: &[HarnessRow], cx: MenuCtx) -> Vec<MenuItem<Pick>> {
-    let busy = if row.status == (SessionStatus::New {}) && !row.titled {
+    let busy = if nothing_to_carry(row) {
         Some("nothing to carry yet")
     } else if row.open_request.is_some() || row.status == (SessionStatus::Blocked {}) {
         Some("waiting for you")
@@ -1035,7 +1151,12 @@ pub fn overlay(
     on_pick: impl Fn(Pick, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    anchored_menu(menu_panel(&items, on_pick, on_dismiss).owner(target))
+    let panel = menu_panel(&items, on_pick, on_dismiss).owner(target);
+    let panel = match target {
+        MenuTarget::Base(_) => panel.filterable("Filter branches"),
+        _ => panel,
+    };
+    anchored_menu(panel)
         // Each opening starts with a fresh selection and focus.
         .id(("focus-menu", key))
         // A pixel past the pointer, which stays on what it pressed:
@@ -1218,6 +1339,21 @@ pub(crate) mod tests {
             .unwrap()
             .with_ymd_and_hms(2026, 12, 3, 14, 30, 0)
             .unwrap()
+    }
+
+    /// A worktree menu's facts for a worktree agents can start in.
+    fn linked<'a>(
+        kind: WorktreeKind,
+        branch: Option<&'a str>,
+        base: Option<&'a str>,
+    ) -> WorktreeMenu<'a> {
+        WorktreeMenu {
+            kind,
+            branch,
+            base,
+            can_start: true,
+            busy: None,
+        }
     }
 
     /// Each pickable item's label and detail; disabled ones with `-`.
@@ -1525,15 +1661,14 @@ pub(crate) mod tests {
         assert_eq!(
             shown(&worktree_menu(
                 &folder,
-                WorktreeKind::Folder,
-                None,
-                None,
-                true
+                linked(WorktreeKind::Folder, None, None)
             )),
             [
                 "New agent",
+                "New terminal",
                 "Open in editor",
                 crate::open_in::REVEAL,
+                "Copy path",
                 "Processes…"
             ]
         );
@@ -1596,17 +1731,19 @@ pub(crate) mod tests {
                     project: id.clone(),
                     path: "/src/acme__worktrees/fix".into()
                 },
-                WorktreeKind::Linked,
-                Some("fix/x"),
-                Some("main"),
-                true,
+                linked(WorktreeKind::Linked, Some("fix/x"), Some("main")),
             )),
             [
                 "New agent",
+                "New terminal",
                 "Open in editor",
                 crate::open_in::REVEAL,
+                "Copy path",
                 "Copy branch name",
                 "Processes…",
+                "Rebase onto main",
+                "Merge into main",
+                "Change base…",
                 "Merge into main and remove…",
                 "Remove worktree…"
             ]
@@ -1617,7 +1754,7 @@ pub(crate) mod tests {
             path: "/src/acme__worktrees/fix".into(),
         };
         let copy = |branch| {
-            worktree_menu(&fix, WorktreeKind::Linked, branch, None, true)
+            worktree_menu(&fix, linked(WorktreeKind::Linked, branch, None))
                 .into_iter()
                 .find(|i| i.label == "Copy branch name")
                 .unwrap()
@@ -1628,7 +1765,7 @@ pub(crate) mod tests {
         assert_eq!(detached.detail.as_deref(), Some("detached"));
         // Nor a branch to merge.
         let merge = |kind, branch| {
-            worktree_menu(&fix, kind, branch, None, true)
+            worktree_menu(&fix, linked(kind, branch, None))
                 .into_iter()
                 .find(|i| i.label == "Merge into its base and remove…")
                 .unwrap()
@@ -1643,12 +1780,111 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rebase_merge_and_change_base_need_a_branch_with_nothing_on_its_way() {
+        let fix = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/src/acme__worktrees/fix".into(),
+        };
+        let landing = |menu: WorktreeMenu| {
+            let items = shown(&worktree_menu(&fix, menu));
+            (items.into_iter())
+                .filter(|i| ["Rebase", "Merge", "Change"].iter().any(|w| i.contains(w)))
+                .filter(|i| !i.contains("remove"))
+                .collect::<Vec<_>>()
+        };
+        let topic = linked(WorktreeKind::Linked, Some("fix/x"), Some("develop"));
+        assert_eq!(
+            landing(topic),
+            ["Rebase onto develop", "Merge into develop", "Change base…"]
+        );
+        assert_eq!(
+            landing(WorktreeMenu {
+                busy: Some("merging"),
+                ..topic
+            }),
+            [
+                "-Rebase onto develop (merging)",
+                "-Merge into develop (merging)",
+                "Change base…"
+            ]
+        );
+        assert_eq!(
+            landing(linked(WorktreeKind::Linked, None, Some("develop"))),
+            [
+                "-Rebase onto develop (detached)",
+                "-Merge into develop (detached)",
+                "-Change base… (detached)"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_base_list_leaves_out_the_branch_and_checks_its_base() {
+        let branches = ["develop", "fix/x", "main"].map(String::from);
+        let items = base_menu(&branches, "fix/x", Some("main"));
+        assert_eq!(items[0].label, "Base of fix/x");
+        assert_eq!(shown(&items), ["develop", "main"]);
+        let checked: Vec<_> = (items.iter()).filter(|i| i.checked).collect();
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].action, Some(Pick::SetBase("main".into())));
+        let alone = base_menu(&branches[1..2], "fix/x", None);
+        assert_eq!(shown(&alone), ["-No other branch"]);
+    }
+
+    #[test]
+    fn a_session_s_menu_stops_its_turn_only_while_one_runs() {
+        let stops = |status| {
+            let row = row(status);
+            let items = session_menu(
+                &row,
+                ctx(),
+                &AgentProcess::default(),
+                &SessionPlace::default(),
+                &now(),
+            );
+            (items.iter()).any(|i| i.action == Some(Pick::StopTurn(row.id)))
+        };
+        assert!(stops(SessionStatus::Working {}));
+        assert!(stops(SessionStatus::Blocked {}));
+        assert!(!stops(SessionStatus::Idle {}));
+        let blank = AgentRow {
+            titled: false,
+            ..row(SessionStatus::New {})
+        };
+        let place = SessionPlace {
+            split_blocked: Some("selected in its tab"),
+            forking: false,
+        };
+        let items = shown(&session_menu(
+            &blank,
+            ctx(),
+            &AgentProcess::default(),
+            &place,
+            &now(),
+        ));
+        assert_eq!(
+            items[..3],
+            [
+                "-Open in split right (selected in its tab)",
+                "-Fork (nothing to fork yet)",
+                "Hand over to…"
+            ]
+        );
+    }
+
+    #[test]
     fn archive_is_disabled_while_chasmd_would_refuse_it() {
         let archive = |row: &AgentRow, cx: MenuCtx| {
-            shown(&session_menu(row, cx, &AgentProcess::default(), &now()))
-                .last()
-                .unwrap()
-                .clone()
+            shown(&session_menu(
+                row,
+                cx,
+                &AgentProcess::default(),
+                &SessionPlace::default(),
+                &now(),
+            ))
+            .last()
+            .unwrap()
+            .clone()
         };
         assert_eq!(
             archive(&row(SessionStatus::Idle {}), ctx()),
@@ -1707,11 +1943,15 @@ pub(crate) mod tests {
             &working,
             ctx(),
             &AgentProcess::default(),
+            &SessionPlace::default(),
             &now(),
         ));
         assert_eq!(
             items,
             [
+                "Open in split right",
+                "Fork",
+                "Hand over to…",
                 "Rename",
                 "Copy session link",
                 "Copy debug info",
@@ -1720,6 +1960,7 @@ pub(crate) mod tests {
                 "Tomorrow (Fri 9:00)",
                 "Next week (Mon 9:00)",
                 "Until it needs you",
+                "Stop turn",
                 "-Stop the agent's process (mid-turn)",
                 "-Archive (turn running)",
             ]
@@ -1731,7 +1972,13 @@ pub(crate) mod tests {
             }),
             ..row(SessionStatus::Idle {})
         };
-        let items = session_menu(&snoozed, ctx(), &AgentProcess::default(), &now());
+        let items = session_menu(
+            &snoozed,
+            ctx(),
+            &AgentProcess::default(),
+            &SessionPlace::default(),
+            &now(),
+        );
         assert!(
             items
                 .iter()
@@ -1744,8 +1991,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_read_agent_is_marked_unread_and_a_finished_one_read() {
-        let first =
-            |row: &AgentRow| session_menu(row, ctx(), &AgentProcess::default(), &now())[0].clone();
+        let first = |row: &AgentRow| {
+            session_menu(
+                row,
+                ctx(),
+                &AgentProcess::default(),
+                &SessionPlace::default(),
+                &now(),
+            )[0]
+            .clone()
+        };
         let idle = AgentRow {
             completed: true,
             ..row(SessionStatus::Idle {})
@@ -1767,9 +2022,15 @@ pub(crate) mod tests {
         assert_eq!(item.action, Some(Pick::Act(finished.id, FocusOp::MarkRead)));
         // Not while it works, waits on the user or is set aside.
         let neither = |row: &AgentRow| {
-            !shown(&session_menu(row, ctx(), &AgentProcess::default(), &now()))
-                .iter()
-                .any(|l| l.starts_with("Mark as"))
+            !shown(&session_menu(
+                row,
+                ctx(),
+                &AgentProcess::default(),
+                &SessionPlace::default(),
+                &now(),
+            ))
+            .iter()
+            .any(|l| l.starts_with("Mark as"))
         };
         assert!(neither(&row(SessionStatus::Working {})));
         assert!(neither(&row(SessionStatus::Blocked {})));
@@ -1810,7 +2071,13 @@ pub(crate) mod tests {
                 ..ctx()
             },
         ] {
-            let items = session_menu(&idle, cx, &AgentProcess::default(), &now());
+            let items = session_menu(
+                &idle,
+                cx,
+                &AgentProcess::default(),
+                &SessionPlace::default(),
+                &now(),
+            );
             // Copying what chasmd knows waits for nothing but chasmd, and
             // copying the link for nothing at all.
             let copy = |i: &&MenuItem<Pick>| i.label == "Copy debug info";
@@ -1825,14 +2092,20 @@ pub(crate) mod tests {
             assert!(link.enabled);
             assert_eq!(link.action, Some(Pick::CopySessionLink(idle.id)));
             // Disabled items stay items, not separators.
-            assert_eq!(shown(&items).len(), 11);
+            assert_eq!(shown(&items).len(), 14);
         }
     }
 
     #[test]
     fn stop_names_what_it_frees_and_what_keeps_it_running() {
         let stop = |row: &AgentRow, process: &AgentProcess| {
-            let items = shown(&session_menu(row, ctx(), process, &now()));
+            let items = shown(&session_menu(
+                row,
+                ctx(),
+                process,
+                &SessionPlace::default(),
+                &now(),
+            ));
             (items.iter())
                 .filter(|i| i.contains("process") || i.contains("not running"))
                 .cloned()
@@ -1872,7 +2145,7 @@ pub(crate) mod tests {
             flagged: Some((7, 9)),
             ..frees
         };
-        let items = session_menu(&idle, ctx(), &flagged, &now());
+        let items = session_menu(&idle, ctx(), &flagged, &SessionPlace::default(), &now());
         let dismiss = items
             .iter()
             .find(|i| i.label.as_ref() == "Don't flag its process")

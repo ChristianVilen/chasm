@@ -73,6 +73,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. }
         | Action::UnlockWorktree { .. }
+        | Action::SetWorktreeBase { .. }
         | Action::RebaseWorktree { .. }
         | Action::MergeWorktree { .. }
         | Action::OpenProject { .. }
@@ -149,6 +150,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         | Action::MergeWorktree { .. } => Route::Land,
         Action::DeleteHistory { .. } => Route::DeleteHistory,
         Action::DeleteSideChat { .. } => Route::Detached(crate::side_chat::delete),
+        Action::SetWorktreeBase { .. } => Route::Detached(crate::worktree::set_base),
         Action::OpenProject { path } => Route::OpenProject(path),
         Action::CreateProject { .. } => Route::Detached(create_project),
         Action::DismissRunaway { pid, start_us } => Route::DismissRunaway {

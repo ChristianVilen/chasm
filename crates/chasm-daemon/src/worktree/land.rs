@@ -198,6 +198,58 @@ pub(super) fn unlock(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) ->
     }
 }
 
+/// [`command::act_detached`] for `SetWorktreeBase`: records the base of
+/// the worktree's branch, as `chasm worktree set-base` does, and has the
+/// project's worktrees read again so the sidebar shows it.
+pub(crate) fn set_base(
+    shared: &Arc<Shared>,
+    _: ActionId,
+    action: &Action,
+) -> Result<Option<Created>, Rejection> {
+    let Action::SetWorktreeBase { worktree, base } = action else {
+        unreachable!("routed by its kind")
+    };
+    let failed = |message: String| match check_failed(message, None) {
+        ActResult::Rejected { reason } => reason,
+        ActResult::Done { .. } => unreachable!("a rejection"),
+    };
+    let catalog = match catalog_of(shared, &worktree.project, None) {
+        Ok(Some(catalog)) => catalog,
+        Ok(None) => return Err(Rejection::NotFound {}),
+        Err(e) => return Err(failed(e)),
+    };
+    let path = Path::new(&worktree.path);
+    let Some(found) = catalog.worktrees.iter().find(|w| w.path == path) else {
+        return Err(failed(format!(
+            "{} isn't a worktree of the project",
+            worktree.path
+        )));
+    };
+    let Some(branch) = found.branch_name() else {
+        return Err(failed(
+            "HEAD is detached; there is no branch to give a base".into(),
+        ));
+    };
+    let tools = crate::profile::of_project(shared, &worktree.project)
+        .and_then(|profile| tools_for(shared, &profile))
+        .map_err(failed)?;
+    let root = &catalog.project.root;
+    match chasm_worktree::land::base_branch(&tools, root, base).map_err(failed)? {
+        None => {
+            return Err(failed(format!(
+                "{base} isn't a local branch, or a remote's branch with a local one of its name"
+            )));
+        }
+        Some(target) if target == branch => {
+            return Err(failed(format!("{branch} can't be its own base")));
+        }
+        Some(_) => {}
+    }
+    chasm_worktree::create::set_base(&tools, root, branch, base).map_err(failed)?;
+    refresh(shared, root);
+    Ok(None)
+}
+
 /// How long a rebase or a merge may run, its hooks with it.
 pub(super) const REBASE_TIMEOUT: Duration = Duration::from_secs(600);
 

@@ -2993,6 +2993,48 @@ fn a_worktree_merges_into_its_base_and_stays() {
     assert!(wt.exists(), "the worktree stays");
 }
 
+/// A worktree's base is set to another local branch, which rebase then
+/// targets; a branch that doesn't exist and the branch itself are refused
+/// and leave the base as it was.
+#[test]
+fn a_worktree_s_base_changes_to_another_branch() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("topic", false)));
+    git(&fx.root, &["branch", "develop"]);
+    let set = |base: &str| Action::SetWorktreeBase {
+        worktree: fx.worktree("topic"),
+        base: base.into(),
+    };
+    let key = ["config", "--get", "branch.topic.workmux-base"];
+    match app.act(set("develop")) {
+        ActResult::Done { created: None, .. } => {}
+        other => panic!("base not set: {other:?}"),
+    }
+    assert_eq!(git(&fx.root, &key), "develop");
+    for refused in ["nowhere", "topic"] {
+        match app.act(set(refused)) {
+            ActResult::Rejected {
+                reason: Rejection::WorktreeFailed(_),
+            } => {}
+            other => panic!("{refused} not refused: {other:?}"),
+        }
+        assert_eq!(git(&fx.root, &key), "develop");
+    }
+
+    let wt = fx.path("topic");
+    fs::write(wt.join("new"), "new\n").unwrap();
+    git(&wt, &["add", "new"]);
+    git(&wt, &["commit", "-q", "-m", "new"]);
+    match app.act(rebase(fx.worktree("topic"))) {
+        ActResult::Done {
+            created: Some(Created::Rebased { onto, .. }),
+            ..
+        } => assert_eq!(onto, "develop"),
+        other => panic!("not rebased: {other:?}"),
+    }
+}
+
 /// An agent's turn makes its worktree too busy to rebase, but for the
 /// agent itself, which asks from that turn.
 #[test]

@@ -527,6 +527,13 @@ pub enum Action {
     /// and done for one not locked. Rejected as `WorktreeFailed` for a
     /// path that isn't a worktree of the project, or when git fails.
     UnlockWorktree { worktree: WorktreeRef },
+    /// Records `base` as the base of the worktree's branch, which rebase
+    /// and merge use when given no other: a local branch, or a remote's
+    /// branch with a local one of its name, as `chasm worktree set-base`
+    /// takes. Rejected as `WorktreeFailed` for a path that isn't a worktree
+    /// of the project, a detached HEAD, a base that isn't such a branch or
+    /// is the branch itself, or when git fails.
+    SetWorktreeBase { worktree: WorktreeRef, base: String },
     /// Rebases the worktree's branch onto `onto`, else its base: the
     /// branch recorded as its base, else the main branch. Rejected as
     /// `Busy` while an agent in it but `from` runs a turn or waits on a

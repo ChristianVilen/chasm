@@ -22,9 +22,13 @@ impl Shell {
 
     /// Asks chasmd to merge the selected worktree into its base.
     pub(super) fn merge_worktree(&mut self, cx: &mut Context<Self>) {
-        let Some(worktree) = self.selected_worktree() else {
-            return;
-        };
+        if let Some(worktree) = self.selected_worktree() {
+            self.merge_worktree_in(worktree, cx);
+        }
+    }
+
+    /// Asks chasmd to merge `worktree` into its base, keeping it.
+    pub(super) fn merge_worktree_in(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
         let label = self.model.worktree(&worktree).map_or_else(
             || crate::paths::basename(&worktree.path).to_owned(),
             |(_, group)| group.label.clone(),

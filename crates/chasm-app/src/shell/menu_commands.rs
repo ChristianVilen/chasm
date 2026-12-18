@@ -1,0 +1,321 @@
+//! What the sidebar's session and worktree menus do beyond the commands
+//! that act on what is shown: stopping a session's turn or forking it
+//! (showing it first when no pane shows it), opening it in a split, and
+//! changing a worktree's base from a list of its project's branches.
+
+use std::time::Instant;
+
+use chasm_protocol::layout::{Axis, Beside, PaneEdit, Ratio, Side};
+
+use super::*;
+use crate::prefix::Cmd;
+
+/// How long a menu's command waits for its session's chat to be ready
+/// before giving up with the reason it can't run.
+const PENDING: Duration = Duration::from_secs(5);
+
+/// A command from a session's menu, waiting for its chat to be shown.
+pub(super) struct PendingCmd {
+    session: SessionId,
+    cmd: Cmd,
+    since: Instant,
+}
+
+impl PendingCmd {
+    pub(super) fn session(&self) -> SessionId {
+        self.session
+    }
+}
+
+/// Where "Open in split right" puts a session.
+enum SplitAt {
+    /// A new pane right of `anchor`, as it isn't in one.
+    Place { window: WindowId, anchor: PaneId },
+    /// Its pane `pane`, moved right of `anchor`.
+    Move {
+        window: WindowId,
+        anchor: PaneId,
+        pane: PaneId,
+    },
+}
+
+/// The branches fetched for a worktree's Change base list.
+pub(super) struct BaseBranches {
+    worktree: WorktreeRef,
+    /// Where the list opens.
+    at: Point<Pixels>,
+    req: chasm_protocol::FetchId,
+    branches: Option<Vec<String>>,
+}
+
+impl Shell {
+    /// Opens the menu for `target` at `at`, as the menu it replaces was.
+    pub(super) fn open_menu_at(
+        &mut self,
+        target: MenuTarget,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.menus_opened += 1;
+        self.menu = Some(OpenMenu {
+            target,
+            at,
+            opened: sidebar::local_now(),
+            key: self.menus_opened,
+            picks: None,
+        });
+        cx.notify();
+    }
+
+    /// Runs `cmd`, Stop turn or Fork, on `session`: on its chat if a pane
+    /// shows it, else once showing it has brought its chat up.
+    pub(super) fn run_on_session(&mut self, session: SessionId, cmd: Cmd, cx: &mut Context<Self>) {
+        let shown = (self.slots.values().filter_map(|s| s.chat.as_ref()))
+            .chain(self.loose_chat.as_ref())
+            .find(|c| c.read(cx).session() == session)
+            .cloned();
+        if let Some(chat) = shown {
+            if let Err(why) = self.run_on_chat(session, cmd, &chat, cx) {
+                self.notice = Some(Notice::Failed(why.to_owned()));
+            }
+            cx.notify();
+            return;
+        }
+        self.show(Selection::Agent(session), cx);
+        self.pending_cmd = Some(PendingCmd {
+            session,
+            cmd,
+            since: Instant::now(),
+        });
+        cx.notify();
+    }
+
+    fn run_on_chat(
+        &mut self,
+        session: SessionId,
+        cmd: Cmd,
+        chat: &Entity<ChatView>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        match cmd {
+            Cmd::StopTurn => {
+                if let Some(why) = chat.read(cx).stop_blocked(cx) {
+                    return Err(why);
+                }
+                chat.update(cx, |chat, cx| chat.stop_turn(cx));
+            }
+            Cmd::ForkSession => {
+                if self.forking.is_some() {
+                    return Err("A fork is on its way.");
+                }
+                let at = chat.read(cx).fork_point(cx)?;
+                self.fork(session, at, chat, cx);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Runs the menu's command waiting for its session once that
+    /// session's chat is the selected one and can take it, or gives up
+    /// after a while, saying why.
+    pub(super) fn run_pending_cmd(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = &self.pending_cmd else {
+            return;
+        };
+        let (session, cmd, since) = (pending.session, pending.cmd, pending.since);
+        if self.panes_covered() || self.selected() != Some(Selection::Agent(session)) {
+            return;
+        }
+        let Some(chat) = self.selected_chat().cloned() else {
+            return;
+        };
+        if chat.read(cx).session() != session {
+            return;
+        }
+        match self.run_on_chat(session, cmd, &chat, cx) {
+            Ok(()) => self.pending_cmd = None,
+            Err(why) if since.elapsed() >= PENDING => {
+                self.pending_cmd = None;
+                self.notice = Some(Notice::Failed(why.to_owned()));
+                cx.notify();
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Where `session` opens in a split right of its worktree's selected
+    /// pane, or why it can't.
+    fn split_at(
+        &self,
+        session: SessionId,
+        cx: &App,
+    ) -> Result<(WorktreeRef, SplitAt), &'static str> {
+        let row = self.model.agent(session).ok_or("not listed")?;
+        let worktree = row.worktree.clone().ok_or("not in a worktree")?;
+        let Some((View::Workspace(view), _)) = self.hub.read(cx).view(&self.workspace) else {
+            return Err("no layout yet");
+        };
+        let layout = view.layouts.get(&worktree).ok_or("no tab to split")?;
+        let window = (layout.active)
+            .and_then(|id| layout.window(id))
+            .ok_or("no tab to split")?;
+        let anchor = window.selected;
+        let at = match layout.find(&Binding::Agent { session }) {
+            None => SplitAt::Place {
+                window: window.id,
+                anchor,
+            },
+            Some((_, pane)) if pane == anchor => return Err("selected in its tab"),
+            Some((_, pane)) => SplitAt::Move {
+                window: window.id,
+                anchor,
+                pane,
+            },
+        };
+        Ok((worktree, at))
+    }
+
+    /// Why `session` can't open in a split now, as its menu says.
+    pub(super) fn split_blocked(&self, session: SessionId, cx: &App) -> Option<&'static str> {
+        self.split_at(session, cx).err()
+    }
+
+    /// Shows `session` in a split right of its worktree's selected pane:
+    /// a new pane, or its own pane moved there.
+    pub(super) fn open_in_split(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let Ok((worktree, at)) = self.split_at(session, cx) else {
+            return;
+        };
+        let target = workspace::target(&worktree);
+        let selection = Selection::Agent(session);
+        match at {
+            SplitAt::Place { window, anchor } => self.layout_showing(
+                LayoutAction::Place {
+                    target,
+                    resource: PlaceResource::Existing {
+                        binding: Binding::Agent { session },
+                    },
+                    at: Placement::Split {
+                        window,
+                        pane: anchor,
+                        axis: Axis::LeftRight,
+                        side: Side::After,
+                    },
+                },
+                selection,
+                cx,
+            ),
+            SplitAt::Move {
+                window,
+                anchor,
+                pane,
+            } => {
+                let beside = Beside {
+                    anchor,
+                    axis: Axis::LeftRight,
+                    side: Side::After,
+                    share: Ratio::HALF,
+                };
+                self.layout(
+                    LayoutAction::Pane {
+                        target: target.clone(),
+                        pane,
+                        edit: PaneEdit::Move {
+                            beside: Some(beside),
+                            focus: None,
+                        },
+                    },
+                    cx,
+                );
+                self.layout_showing(
+                    LayoutAction::SelectPane {
+                        target,
+                        window,
+                        pane,
+                    },
+                    selection,
+                    cx,
+                );
+            }
+        }
+        self.select_worktree_showing(worktree, Some(selection), cx);
+    }
+
+    /// Asks for the branches of `worktree`'s project, to list them at `at`
+    /// as its possible bases once they come.
+    pub(super) fn ask_base_branches(
+        &mut self,
+        worktree: WorktreeRef,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let me = cx.weak_entity();
+        let project = worktree.project.clone();
+        let req = self.hub.update(cx, |hub, _| {
+            hub.fetch_to(
+                chasm_protocol::FetchReq::Branches { project },
+                me,
+                Self::base_branches_fetched,
+            )
+        });
+        self.base_branches = Some(BaseBranches {
+            worktree,
+            at,
+            req,
+            branches: None,
+        });
+    }
+
+    fn base_branches_fetched(&mut self, fetched: &crate::sync::Fetched, cx: &mut Context<Self>) {
+        let Some(asked) = self.base_branches.as_mut().filter(|b| b.req == fetched.req) else {
+            return;
+        };
+        match &fetched.body {
+            Ok(chasm_protocol::FetchBody::Branches { branches }) => {
+                asked.branches = Some(branches.clone());
+                let (worktree, at) = (asked.worktree.clone(), asked.at);
+                // Another menu opened meanwhile keeps its place.
+                if self.menu.is_none() {
+                    self.open_menu_at(MenuTarget::Base(worktree), at, cx);
+                }
+            }
+            Ok(_) | Err(_) => {
+                self.base_branches = None;
+                self.notice = Some(Notice::Failed(
+                    "Couldn't list the project's branches.".to_owned(),
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The branches listed for `worktree`'s Change base, once fetched.
+    pub(super) fn base_branches_of(&self, worktree: &WorktreeRef) -> Option<&[String]> {
+        (self.base_branches.as_ref())
+            .filter(|b| b.worktree == *worktree)
+            .and_then(|b| b.branches.as_deref())
+    }
+
+    /// Makes `base` the base of `worktree`'s branch.
+    pub(super) fn set_base(&mut self, worktree: WorktreeRef, base: String, cx: &mut Context<Self>) {
+        self.base_branches = None;
+        self.notice = None;
+        let action = Action::SetWorktreeBase {
+            worktree,
+            base: base.clone(),
+        };
+        self.act_then(action, cx, move |this, _, result, cx| {
+            match result {
+                ActResult::Done { .. } => this.hint(format!("The base is now {base}"), cx),
+                ActResult::Rejected { reason } => {
+                    this.notice = Some(Notice::Failed(format!(
+                        "Couldn't change the base: {}",
+                        describe(&reason)
+                    )));
+                }
+            }
+            cx.notify();
+        });
+    }
+}
