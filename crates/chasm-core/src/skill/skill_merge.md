@@ -3,7 +3,8 @@
 When the user invokes `/merge`, merge the current branch into its local
 base and remove the worktree. With `/merge --keep` or `/merge -k`, keep
 the worktree, branch, agents and terminals. For a merge requested in prose,
-follow the requested cleanup and use `--keep` when it is unspecified.
+follow the requested cleanup. When it is unspecified, remove the worktree if
+another agent asked for the merge, and use `--keep` if the user did.
 
 1. Find the current worktree by path in the list below. Read its branch
    and base. If it is the main worktree or has a detached HEAD, stop

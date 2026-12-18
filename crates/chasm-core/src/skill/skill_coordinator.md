@@ -26,7 +26,7 @@ fixes failures and retries. Keep all required checks.
 chasm agent new --branch fix-login <<'PROMPT'
 Fix the redirect loop in src/login and add a regression test. Leave
 session storage alone. Run the login suite, verify the fix and commit.
-Then run `chasm skill merge` and follow it with plain `chasm worktree merge`.
+Then run `chasm skill merge` and follow it.
 Resolve conflicts and fix failures. Report briefly if blocked.
 PROMPT
 ```
