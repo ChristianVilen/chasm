@@ -101,9 +101,18 @@ pub fn claim(dir: &Path, prefix: &str) -> Result<usize, String> {
     unreachable!()
 }
 
+/// How long a script may wait for a file before the fake gives up.
+pub const WAIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Blocks until the file `name` exists in `dir`: a [`Step::Wait`].
 pub fn wait_for(dir: &Path, name: &str) {
+    let deadline = std::time::Instant::now() + WAIT_DEADLINE;
     while !dir.join(name).exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {name} in {}",
+            dir.display()
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }

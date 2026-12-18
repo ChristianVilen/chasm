@@ -137,7 +137,8 @@ fn main() {
                     break;
                 }
             }
-            let mut received: Value = serde_json::from_str(&line).unwrap();
+            let mut received: Value = serde_json::from_str(&line)
+                .unwrap_or_else(|e| fail(&format!("malformed stdin line {line:?}: {e}")));
             if expected["type"] == "control_request" {
                 let from = expected.as_object_mut().unwrap().remove("request_id");
                 let to = received.as_object_mut().unwrap().remove("request_id");
@@ -159,10 +160,7 @@ fn main() {
             match name {
                 "sleep" => std::thread::sleep(Duration::from_millis(arg.parse().unwrap())),
                 "await" => {
-                    let path = resolve(&dir, arg);
-                    while !path.exists() {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
+                    await_file(&resolve(&dir, arg));
                 }
                 "stderr" => eprintln!("{arg}"),
                 "prompt" => {
@@ -179,7 +177,8 @@ fn main() {
                             break;
                         }
                     }
-                    let received: Value = serde_json::from_str(&line).unwrap();
+                    let received: Value = serde_json::from_str(&line)
+                        .unwrap_or_else(|e| fail(&format!("malformed stdin line {line:?}: {e}")));
                     if received["type"] != "user" {
                         fail(&format!("expected a prompt, received {line}"));
                     }
@@ -235,9 +234,13 @@ fn main() {
                 }
                 // SAFETY: signals this process.
                 #[cfg(unix)]
-                "kill" => unsafe {
-                    libc::kill(libc::getpid(), libc::SIGKILL);
-                },
+                "kill" => {
+                    unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+                    // SIGKILL can't be handled; wait for it to land.
+                    loop {
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                }
                 "args" => {
                     let args: Vec<String> = std::env::args().skip(1).collect();
                     let wanted: Vec<&str> = arg.split(' ').collect();
@@ -351,10 +354,7 @@ fn probe(dir: &Path) -> ! {
         match word {
             "sleep" => std::thread::sleep(Duration::from_millis(arg.parse().unwrap())),
             "await" => {
-                let path = resolve(dir, arg);
-                while !path.exists() {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                await_file(&resolve(dir, arg));
             }
             "exit" => std::process::exit(arg.parse().unwrap()),
             "hang" => loop {
@@ -366,7 +366,9 @@ fn probe(dir: &Path) -> ! {
     let mut stdout = std::io::stdout().lock();
     let mut model = respond::start_model();
     for line in std::io::stdin().lock().lines() {
-        let request: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
+        let request: Value =
+            serde_json::from_str(&line.unwrap_or_else(|e| fail(&format!("reading stdin: {e}"))))
+                .unwrap_or_default();
         let response = match request["request"]["subtype"].as_str() {
             Some("initialize") => respond::commands(),
             Some("set_model") => {
@@ -397,6 +399,17 @@ fn readable(ms: i32) -> bool {
     };
     // SAFETY: polls one valid pollfd.
     unsafe { libc::poll(&mut fd, 1, ms) > 0 }
+}
+
+/// Blocks until `path` exists, failing if it never does.
+fn await_file(path: &Path) {
+    let deadline = std::time::Instant::now() + chasm_fake::scenario::WAIT_DEADLINE;
+    while !path.exists() {
+        if std::time::Instant::now() >= deadline {
+            fail(&format!("timed out waiting for {}", path.display()));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn fail(message: &str) -> ! {

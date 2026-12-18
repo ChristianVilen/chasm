@@ -966,8 +966,8 @@ impl<W: Write> Agent<'_, W> {
                 let input = json!({"description": "Survey the callers",
                     "prompt": "List the callers of parse.", "subagent_type": "Explore"});
                 let tool = match writing {
-                    Some(w) => self.streamed_tool_use("Task", input, std::time::Duration::from_secs(w)),
-                    None => self.tool_use("Task", input),
+                    Some(w) => self.streamed_tool_use("Agent", input, std::time::Duration::from_secs(w)),
+                    None => self.tool_use("Agent", input),
                 };
                 let task = format!("agent-{}", self.next());
                 self.emit(json!({"type": "system", "subtype": "task_started",
