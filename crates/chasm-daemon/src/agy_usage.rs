@@ -1,34 +1,37 @@
-//! Antigravity's plan usage, read from `agy -p /usage --output-format json`.
+//! Antigravity's plan usage, read from the Cloud Code endpoint agy's
+//! `/usage` reads.
 //!
 //! Unlike Claude Code and Codex, `agy acp` does not report account quota over
-//! its session stream. [`spawn`] polls `agy` on an interval and after an agy
-//! turn ends, following the same safety gates as Orca's Antigravity poller:
+//! its session stream, and every `agy` run that opens a session (`agy usage`
+//! and `agy -p /usage` among them) starts each MCP server the user
+//! configured. [`spawn`] asks Cloud Code for the active profile's quota
+//! itself, on an interval and after an agy turn ends, with agy's stored
+//! login:
 //!
-//! - Stored credentials are checked non-interactively before spawning `agy`,
-//!   so a signed-out host or locked macOS keychain never opens a browser OAuth
-//!   flow or a keychain unlock dialog.
-//! - `agy --version` is verified (cached by binary stat fingerprint) to be at
-//!   least `1.1.11`, the first version whose print-mode `/usage` runs as a
-//!   command rather than a billed model turn.
-//! - If stdout ever shows model-turn evidence (`num_turns > 0` or a non-empty
-//!   `conversation_id`) without a valid usage reply, that binary is latched
-//!   unsupported so it is not polled again until replaced.
-//! - If stderr ever reports an interactive sign-in prompt, polling holds until
-//!   the profile changes or an agy turn completes.
+//! - The login is read non-interactively: a locked macOS keychain is skipped
+//!   rather than read, so no unlock dialog opens, and a missing login reports
+//!   the account signed out.
+//! - The login is only read, never refreshed. An access token that has
+//!   expired is skipped until agy renews it.
+//! - Cloud Code answers with every quota group only to a client naming a
+//!   current agy version, so requests carry the installed agy's version from
+//!   `agy --version`, which opens no session. It is read once per binary.
 
 use chasm_core::os::MetadataExt;
 use std::collections::BTreeMap;
+use std::io::Write;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use chasm_catalog::proc::Run;
 use chasm_model::{Harness, PlanSpan, PlanUsage, PlanWindow};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::now_ms;
 use crate::publish::global::GlobalMsg;
@@ -39,23 +42,17 @@ const INTERVAL: Duration = Duration::from_secs(60);
 const MIN_GAP: Duration = Duration::from_secs(10);
 /// Bound on `agy --version`.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
-/// Bound on `agy -p /usage`; matches agy's own `--print-timeout 20s` with slack.
-const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Cap on captured stdout; the JSON envelope is a single line under a few KiB.
-const MAX_OUTPUT_BYTES: usize = 512 * 1024;
-/// First `agy` version where print-mode `/usage` does not spend a model turn.
-const MIN_USAGE_VERSION: (u64, u64, u64) = (1, 1, 11);
+/// Bound on each Cloud Code request, in seconds.
+const HTTP_TIMEOUT_SECS: u64 = 15;
+/// Cap on captured `agy --version` output.
+const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+/// An access token this close to its expiry is treated as expired.
+const EXPIRY_MARGIN_MS: i64 = 60_000;
 
-/// Arguments to read quota without starting a conversation or spending tokens.
-/// Never pass `--disable-slash-commands`, which turns `/usage` into a prompt.
-const USAGE_ARGS: &[&str] = &[
-    "-p",
-    "/usage",
-    "--output-format",
-    "json",
-    "--print-timeout",
-    "20s",
-];
+/// The Cloud Code API agy talks to.
+const API: &str = "https://daily-cloudcode-pa.googleapis.com/v1internal";
+/// Environment variable naming another base URL for [`API`], for tests.
+pub const API_ENV: &str = "CHASM_AGY_API";
 
 /// File name of agy's file-store OAuth token inside its config directory.
 const TOKEN_FILE_NAME: &str = "antigravity-oauth-token";
@@ -80,6 +77,9 @@ const FILE_STORE_ENV_KEYS: &[&str] = &[
     "WSL_DISTRO_NAME",
     "WSL_INTEROP",
 ];
+
+/// The prefix agy's keyring writes before a base64-encoded secret.
+const KEYRING_BASE64_PREFIX: &str = "go-keyring-base64:";
 
 #[cfg(target_os = "macos")]
 const CRED_TIMEOUT: Duration = Duration::from_secs(3);
@@ -153,9 +153,10 @@ impl BinaryFingerprint {
 
 #[derive(Default)]
 struct State {
-    verified: Option<BinaryFingerprint>,
-    unsupported: Option<BinaryFingerprint>,
-    sign_in_hold: bool,
+    /// The version `agy --version` printed for a binary.
+    version: Option<(BinaryFingerprint, String)>,
+    /// The Cloud Code project `loadCodeAssist` named for an access token.
+    project: Option<(String, String)>,
 }
 
 struct Target {
@@ -168,16 +169,37 @@ enum FetchOutcome {
     Windows(Vec<PlanWindow>),
     /// Account is confirmed signed out; any cached reading should be cleared.
     SignedOut,
-    /// Transient failure, locked keyring, missing binary, or unsupported version.
+    /// Transient failure, locked keyring, expired token or missing binary.
     Skip,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CredentialPresence {
-    Present,
+/// agy's stored login, as read without prompting.
+#[derive(Debug, PartialEq, Eq)]
+enum Stored {
+    /// The stored login's JSON.
+    Login(String),
     Absent,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Locked,
+}
+
+/// The parts of agy's stored login a quota read needs.
+#[derive(Debug, PartialEq, Eq)]
+struct Login {
+    access_token: String,
+    /// How the account signed in, such as `consumer`; agy names it to Cloud
+    /// Code.
+    auth_method: String,
+}
+
+/// One Cloud Code call: `POST {API}:{method}` with `body`.
+#[derive(Debug, PartialEq, Eq)]
+struct Request {
+    api: String,
+    method: &'static str,
+    access_token: String,
+    user_agent: String,
+    body: String,
 }
 
 fn run(global: &Sender<GlobalMsg>, rx: &Receiver<Poll>) {
@@ -197,21 +219,17 @@ fn run_loop(
     let mut last_usage: Option<(BTreeMap<String, String>, PlanUsage)> = None;
     let mut due = Instant::now();
     loop {
-        let wait = if target.is_none() || state.sign_in_hold {
-            None
+        let msg = if target.is_none() {
+            match rx.recv() {
+                Ok(msg) => Some(msg),
+                Err(_) => return,
+            }
         } else {
-            Some(due.saturating_duration_since(Instant::now()))
-        };
-        let msg = match wait {
-            Some(d) => match rx.recv_timeout(d) {
+            match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
                 Ok(msg) => Some(msg),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
-            },
-            None => match rx.recv() {
-                Ok(msg) => Some(msg),
-                Err(_) => return,
-            },
+            }
         };
         if let Some(msg) = msg {
             match msg {
@@ -219,7 +237,6 @@ fn run_loop(
                     let prev_id = target.as_ref().map(|t| t.profile.as_str());
                     let switched = prev_id != Some(id.as_str());
                     target = env.map(|env| Target { profile: id, env });
-                    state.sign_in_hold = false;
                     // Switching to another profile with the same agy env:
                     // republish a recent reading at once instead of waiting
                     // out min_gap.
@@ -241,16 +258,10 @@ fn run_loop(
                     }
                     due = Instant::now();
                 }
-                Poll::Now => {
-                    state.sign_in_hold = false;
-                    due = due.min(Instant::now());
-                }
+                Poll::Now => due = due.min(Instant::now()),
             }
         }
-        if target.is_none() || state.sign_in_hold {
-            continue;
-        }
-        if Instant::now() < due {
+        if target.is_none() || Instant::now() < due {
             continue;
         }
         if let Some(at) = last
@@ -302,96 +313,207 @@ fn fetch(env: &BTreeMap<String, String>, state: &mut State) -> FetchOutcome {
     let Ok(program) = crate::harness::agy::bin(env) else {
         return FetchOutcome::Skip;
     };
-    fetch_program(&program, env, state)
+    let api = std::env::var(API_ENV).unwrap_or_else(|_| API.to_owned());
+    fetch_with(
+        &program,
+        &api,
+        env,
+        state,
+        stored_login(env),
+        now_ms(),
+        post,
+    )
 }
 
-fn fetch_program(program: &str, env: &BTreeMap<String, String>, state: &mut State) -> FetchOutcome {
-    match credential_presence(env) {
-        CredentialPresence::Present => {}
-        CredentialPresence::Absent => return FetchOutcome::SignedOut,
-        CredentialPresence::Locked => return FetchOutcome::Skip,
-    }
-    let fp = BinaryFingerprint::of(program);
-    if fp.is_some() && state.unsupported == fp {
-        return FetchOutcome::Skip;
-    }
-    if fp.is_none() || state.verified != fp {
-        let Some(version_out) = run_agy(program, &["--version"], env, VERSION_TIMEOUT) else {
-            return FetchOutcome::Skip;
-        };
-        let version_text = if version_out.stdout.trim().is_empty() {
-            &version_out.stderr
-        } else {
-            &version_out.stdout
-        };
-        if !version_out.status.is_some_and(|s| s.success()) {
-            return FetchOutcome::Skip;
-        }
-        match parse_cli_version(version_text) {
-            Some(v) if v >= MIN_USAGE_VERSION => state.verified = fp.clone(),
-            Some(_) => {
-                state.unsupported = fp;
-                return FetchOutcome::Skip;
-            }
-            None => return FetchOutcome::Skip,
-        }
-    }
-
-    let Some(out) = run_agy(program, USAGE_ARGS, env, USAGE_TIMEOUT) else {
+/// Reads the quota of the login `stored` from Cloud Code at `api` with
+/// `post`, as the agy at `program` would at `now_ms`.
+fn fetch_with(
+    program: &str,
+    api: &str,
+    env: &BTreeMap<String, String>,
+    state: &mut State,
+    stored: Stored,
+    now_ms: i64,
+    mut post: impl FnMut(&Request) -> Option<String>,
+) -> FetchOutcome {
+    let stored = match stored {
+        Stored::Login(stored) => stored,
+        Stored::Absent => return FetchOutcome::SignedOut,
+        Stored::Locked => return FetchOutcome::Skip,
+    };
+    let Some(login) = login_of(&stored, now_ms) else {
         return FetchOutcome::Skip;
     };
-    if let Some(windows) = parse(&out.stdout) {
-        return FetchOutcome::Windows(windows);
-    }
-    if stdout_shows_model_turn(&out.stdout) {
-        state.unsupported = fp;
+    let Some(version) = cli_version(program, env, state) else {
         return FetchOutcome::Skip;
+    };
+    let user_agent = user_agent(&version, &login.auth_method);
+    let request = |method, body: Value| Request {
+        api: api.to_owned(),
+        method,
+        access_token: login.access_token.clone(),
+        user_agent: user_agent.clone(),
+        body: body.to_string(),
+    };
+    let project = match &state.project {
+        Some((token, project)) if *token == login.access_token => project.clone(),
+        _ => {
+            let load = request(
+                "loadCodeAssist",
+                json!({"metadata": {"ideType": "ANTIGRAVITY"}}),
+            );
+            let Some(project) = post(&load).as_deref().and_then(project_of) else {
+                return FetchOutcome::Skip;
+            };
+            state.project = Some((login.access_token.clone(), project.clone()));
+            project
+        }
+    };
+    let quota = request("retrieveUserQuotaSummary", json!({"project": project}));
+    match post(&quota).as_deref().and_then(parse) {
+        Some(windows) => FetchOutcome::Windows(windows),
+        None => {
+            // The project may have changed; ask again next time.
+            state.project = None;
+            FetchOutcome::Skip
+        }
     }
-    if (!out.status.is_some_and(|s| s.success())) && stderr_shows_interactive_sign_in(&out.stderr) {
-        state.sign_in_hold = true;
-        return FetchOutcome::SignedOut;
-    }
-    FetchOutcome::Skip
 }
 
-struct CommandOutput {
-    status: Option<ExitStatus>,
-    stdout: String,
-    stderr: String,
-}
-
-fn run_agy(
-    program: &str,
-    args: &[&str],
-    env: &BTreeMap<String, String>,
-    timeout: Duration,
-) -> Option<CommandOutput> {
+/// The installed agy's version, run once per binary.
+fn cli_version(program: &str, env: &BTreeMap<String, String>, state: &mut State) -> Option<String> {
+    let fp = BinaryFingerprint::of(program);
+    if let (Some(fp), Some((known, version))) = (&fp, &state.version)
+        && fp == known
+    {
+        return Some(version.clone());
+    }
     let mut cmd = Command::new(program);
-    cmd.args(args)
+    cmd.arg("--version")
         .stdin(Stdio::null())
         .env_clear()
         .envs(env)
         .envs(chasm_agy::launch::ENV.iter().copied());
     let mut run = Run::spawn(&mut cmd, MAX_OUTPUT_BYTES).ok()?;
-    let status = run.wait(timeout).ok()?;
-    Some(CommandOutput {
-        status,
-        stdout: String::from_utf8_lossy(&run.stdout).into_owned(),
-        stderr: run.log().text,
+    let status = run.wait(VERSION_TIMEOUT).ok()??;
+    if !status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+    let text = if stdout.trim().is_empty() {
+        run.log().text
+    } else {
+        stdout
+    };
+    let (major, minor, patch) = parse_cli_version(&text)?;
+    let version = format!("{major}.{minor}.{patch}");
+    if let Some(fp) = fp {
+        state.version = Some((fp, version.clone()));
+    }
+    Some(version)
+}
+
+/// The User-Agent agy `version` sends for a login of `auth_method`.
+fn user_agent(version: &str, auth_method: &str) -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        arch => arch,
+    };
+    format!(
+        "antigravity/cli/{version} (aidev_client; os_type={os}; arch={arch}; auth_method={auth_method})"
+    )
+}
+
+/// The curl configuration that sends `request`, read from curl's stdin so
+/// the access token stays out of `ps`.
+fn curl_config(request: &Request) -> String {
+    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    format!(
+        "silent\nfail\nmax-time = {HTTP_TIMEOUT_SECS}\nurl = {}\nuser-agent = {}\n\
+         header = {}\nheader = \"Content-Type: application/json\"\ndata-raw = {}\n",
+        quote(&format!("{}:{}", request.api, request.method)),
+        quote(&request.user_agent),
+        quote(&format!("Authorization: Bearer {}", request.access_token)),
+        quote(&request.body),
+    )
+}
+
+/// Sends `request` with curl: the response body, if it succeeded.
+fn post(request: &Request) -> Option<String> {
+    let mut curl = Command::new("curl");
+    curl.args(["-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = chasm_core::spawn::spawn(&mut curl).ok()?;
+    child
+        .stdin
+        .take()?
+        .write_all(curl_config(request).as_bytes())
+        .ok()?;
+    let out = child.wait_with_output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The login in agy's stored credentials JSON `stored`, which the keyring
+/// may hold base64-encoded, unless its access token expires by `now_ms`.
+fn login_of(stored: &str, now_ms: i64) -> Option<Login> {
+    let stored = stored.trim();
+    let decoded;
+    let json = match stored.strip_prefix(KEYRING_BASE64_PREFIX) {
+        Some(encoded) => {
+            decoded = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .ok()?;
+            std::str::from_utf8(&decoded).ok()?
+        }
+        None => stored,
+    };
+    let v: Value = serde_json::from_str(json).ok()?;
+    let token = &v["token"];
+    let expiry = token["expiry"]
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())?;
+    if expiry.timestamp_millis() <= now_ms + EXPIRY_MARGIN_MS {
+        return None;
+    }
+    let access_token = token["access_token"].as_str().filter(|t| !t.is_empty())?;
+    Some(Login {
+        access_token: access_token.to_owned(),
+        auth_method: v["auth_method"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .unwrap_or("consumer")
+            .to_owned(),
     })
 }
 
-/// Whether stored agy credentials are non-interactively confirmed for `env`.
-fn credential_presence(env: &BTreeMap<String, String>) -> CredentialPresence {
+/// The Cloud Code project a `loadCodeAssist` response names.
+fn project_of(body: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let project = &v["cloudaicompanionProject"];
+    project
+        .as_str()
+        .or_else(|| project["id"].as_str())
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+}
+
+/// agy's stored login for `env`, read without prompting.
+fn stored_login(env: &BTreeMap<String, String>) -> Stored {
     let Some(home) = env.get("HOME").filter(|h| !h.is_empty()).map(PathBuf::from) else {
-        return CredentialPresence::Absent;
+        return Stored::Absent;
     };
-    let token_file = || {
-        if oauth_token_path(&home).is_file() {
-            CredentialPresence::Present
-        } else {
-            CredentialPresence::Absent
-        }
+    let token_file = || match std::fs::read_to_string(oauth_token_path(&home)) {
+        Ok(stored) => Stored::Login(stored),
+        Err(_) => Stored::Absent,
     };
     if forces_file_store(env) {
         return token_file();
@@ -403,11 +525,13 @@ fn credential_presence(env: &BTreeMap<String, String>) -> CredentialPresence {
         // only their own file store.
         if os_home().is_some_and(|real| norm_path(&home) == norm_path(&real)) {
             return match macos_keychain_presence() {
-                KeychainPresence::Present => CredentialPresence::Present,
-                // When the keychain item exists in a locked keychain, agy
-                // checks it before the file store and would pop an unlock
-                // dialog.
-                KeychainPresence::Locked => CredentialPresence::Locked,
+                KeychainPresence::Present => match macos_keychain_read() {
+                    Some(stored) => Stored::Login(stored),
+                    None => Stored::Locked,
+                },
+                // agy checks the keychain before the file store, and reading
+                // an item in a locked keychain would pop an unlock dialog.
+                KeychainPresence::Locked => Stored::Locked,
                 KeychainPresence::Absent => token_file(),
             };
         }
@@ -460,7 +584,7 @@ enum KeychainPresence {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_keychain_presence() -> KeychainPresence {
+fn keychain_command(read: bool) -> Command {
     let mut cmd = Command::new("/usr/bin/security");
     cmd.args([
         "find-generic-password",
@@ -468,9 +592,17 @@ fn macos_keychain_presence() -> KeychainPresence {
         KEYCHAIN_SERVICE,
         "-a",
         KEYCHAIN_ACCOUNT,
-    ])
-    .stdin(Stdio::null());
-    let Ok(mut run) = Run::spawn(&mut cmd, 64 * 1024) else {
+    ]);
+    if read {
+        cmd.arg("-w");
+    }
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+#[cfg(target_os = "macos")]
+fn macos_keychain_presence() -> KeychainPresence {
+    let Ok(mut run) = Run::spawn(&mut keychain_command(false), 64 * 1024) else {
         return KeychainPresence::Locked;
     };
     let Ok(Some(status)) = run.wait(CRED_TIMEOUT) else {
@@ -489,6 +621,18 @@ fn macos_keychain_presence() -> KeychainPresence {
     } else {
         KeychainPresence::Locked
     }
+}
+
+/// The secret of agy's keychain item. agy writes it with
+/// `/usr/bin/security`, which its access list therefore lets read it
+/// without asking.
+#[cfg(target_os = "macos")]
+fn macos_keychain_read() -> Option<String> {
+    let mut run = Run::spawn(&mut keychain_command(true), 64 * 1024).ok()?;
+    let status = run.wait(CRED_TIMEOUT).ok()??;
+    status
+        .success()
+        .then(|| String::from_utf8_lossy(&run.stdout).into_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -517,38 +661,17 @@ fn macos_keychain_unlocked(keychain_path: Option<&str>) -> bool {
     status.success() && String::from_utf8_lossy(&run.stdout).trim() == "unlocked"
 }
 
-/// Parses `agy -p /usage --output-format json` stdout into plan windows.
+/// Parses a `retrieveUserQuotaSummary` response into plan windows.
 ///
-/// Tolerates CLI log lines around the JSON envelope, skips disabled buckets
-/// and unrecognized window lengths, maps zero-value timestamps to `None`, and
+/// Skips disabled buckets, buckets without a remaining fraction and
+/// unrecognized window lengths, maps zero-value timestamps to `None`, and
 /// orders each group's windows shortest span first.
-pub fn parse(stdout: &str) -> Option<Vec<PlanWindow>> {
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('{') {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        if let Some(windows) = parse_envelope(&v) {
-            return Some(windows);
-        }
-    }
-    None
-}
-
-fn parse_envelope(v: &Value) -> Option<Vec<PlanWindow>> {
-    if v["status"].as_str() != Some("SUCCESS") {
-        return None;
-    }
-    if v["command"]["name"].as_str() != Some("usage") {
-        return None;
-    }
-    let groups = v["command"]["data"]["groups"].as_array()?;
+pub fn parse(body: &str) -> Option<Vec<PlanWindow>> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let groups = v["groups"].as_array()?;
     let mut windows = Vec::new();
     for group in groups {
-        let group_name = group["name"]
+        let group_name = group["displayName"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
@@ -574,13 +697,13 @@ fn parse_bucket(bucket: &Value, group: Option<&str>) -> Option<PlanWindow> {
         "weekly" => PlanSpan::SevenDays,
         _ => return None,
     };
-    let remaining = bucket["remaining_fraction"]
+    let remaining = bucket["remainingFraction"]
         .as_f64()
         .filter(|f| f.is_finite())?;
     let used_pct = ((1.0 - remaining) * 100.0).round().clamp(0.0, 100.0) as u16;
-    // agy sends zero-value timestamps (1970-01-01 or 0001-01-01) when no reset
-    // is scheduled.
-    let resets_at_ms = bucket["reset_time"]
+    // Zero-value timestamps (1970-01-01 or 0001-01-01) mean no reset is
+    // scheduled.
+    let resets_at_ms = bucket["resetTime"]
         .as_str()
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
         .map(|t| t.timestamp_millis())
@@ -591,31 +714,6 @@ fn parse_bucket(bucket: &Value, group: Option<&str>) -> Option<PlanWindow> {
         resets_at_ms,
         group: group.map(str::to_owned),
     })
-}
-
-/// Whether `stdout` shows a billed model turn instead of a slash-command reply.
-pub fn stdout_shows_model_turn(stdout: &str) -> bool {
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('{') {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        if v["num_turns"].as_u64().is_some_and(|n| n > 0) {
-            return true;
-        }
-        if v["conversation_id"].as_str().is_some_and(|s| !s.is_empty()) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Whether `stderr` shows agy starting an interactive browser OAuth login.
-pub fn stderr_shows_interactive_sign_in(stderr: &str) -> bool {
-    stderr.contains("Authentication required. Please visit the URL")
 }
 
 /// Parses the first `major.minor.patch` version found in `agy --version`.
@@ -650,11 +748,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_grouped_usage_envelope_and_orders_spans_shortest_first() {
-        let stdout = r#"noise line before json
-{"conversation_id":"","status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.287038654088974,"reset_time":"2026-12-12T22:28:34Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9661855101585388,"reset_time":"2026-12-11T17:18:29Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1}]}]}}}
-"#;
-        let windows = parse(stdout).unwrap();
+    fn parses_grouped_quota_summary_and_orders_spans_shortest_first() {
+        let body = r#"{"groups":[{"displayName":"Gemini Models","description":"…","buckets":[{"bucketId":"gemini-weekly","displayName":"Weekly Limit Remaining","window":"weekly","remainingFraction":0.287038654088974,"resetTime":"2026-12-12T22:28:34Z"},{"bucketId":"gemini-5h","displayName":"Five Hour Limit Remaining","window":"5h","remainingFraction":0.9661855101585388,"resetTime":"2026-12-11T17:18:29Z"}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-weekly","window":"weekly","remainingFraction":1},{"bucketId":"3p-5h","window":"5h","remainingFraction":1}]}],"modelAvailabilities":{}}"#;
+        let windows = parse(body).unwrap();
         assert_eq!(
             windows,
             vec![
@@ -678,51 +774,97 @@ mod tests {
 
     #[test]
     fn zero_value_reset_times_and_disabled_or_unknown_buckets_are_handled() {
-        let stdout = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
-            {"name":"Gemini Models","buckets":[
-                {"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
-                {"id":"gemini-weekly","window":"weekly","remaining_fraction":0,"reset_time":"0001-01-01T00:00:00Z"},
-                {"id":"disabled","window":"5h","remaining_fraction":1,"disabled":true},
-                {"id":"unknown","window":"monthly","remaining_fraction":0.5}
+        let body = r#"{"groups":[
+            {"displayName":"Gemini Models","buckets":[
+                {"bucketId":"gemini-5h","window":"5h","remainingFraction":1,"resetTime":"1970-01-01T00:00:00Z"},
+                {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0,"resetTime":"0001-01-01T00:00:00Z"},
+                {"bucketId":"disabled","window":"5h","remainingFraction":1,"disabled":true},
+                {"bucketId":"unknown","window":"monthly","remainingFraction":0.5},
+                {"bucketId":"counted","window":"5h"}
             ]}
-        ]}}}"#;
-        // Single-line envelope as agy prints it.
-        let line: String = stdout.lines().map(str::trim).collect();
-        let windows = parse(&line).unwrap();
+        ]}"#;
         assert_eq!(
-            windows,
+            parse(body).unwrap(),
             vec![
                 win(PlanSpan::FiveHours, 0, None, "Gemini Models"),
                 win(PlanSpan::SevenDays, 100, None, "Gemini Models"),
             ]
         );
-        assert_eq!(parse(r#"{"status":"ERROR","error":"signed out"}"#), None);
+        assert_eq!(parse(r#"{"error":{"code":403}}"#), None);
+        assert_eq!(parse(r#"{"groups":[]}"#), None);
         assert_eq!(parse("not json"), None);
-    }
-
-    #[test]
-    fn detects_model_turns_and_sign_in_prompts() {
-        assert!(stdout_shows_model_turn(
-            r#"{"conversation_id":"abc","status":"SUCCESS","num_turns":1}"#
-        ));
-        assert!(stdout_shows_model_turn(
-            r#"{"conversation_id":"abc","status":"ERROR","num_turns":0}"#
-        ));
-        assert!(!stdout_shows_model_turn(
-            r#"{"conversation_id":"","status":"SUCCESS","num_turns":0}"#
-        ));
-        assert!(stderr_shows_interactive_sign_in(
-            "Authentication required. Please visit the URL: https://example.com"
-        ));
-        assert!(!stderr_shows_interactive_sign_in("network timeout"));
     }
 
     #[test]
     fn parses_cli_versions() {
         assert_eq!(parse_cli_version("1.5.29\n"), Some((1, 5, 29)));
         assert_eq!(parse_cli_version("agy v1.1.11-beta.1"), Some((1, 1, 11)));
-        assert_eq!(parse_cli_version("1.1.10"), Some((1, 1, 10)));
         assert_eq!(parse_cli_version("unknown"), None);
+    }
+
+    const NOW: i64 = 1_796_908_800_000; // 2026-12-10T13:20:00Z
+
+    fn stored(token: &str, expiry: &str) -> String {
+        json!({
+            "token": {"access_token": token, "token_type": "Bearer", "refresh_token": "r", "expiry": expiry},
+            "auth_method": "consumer",
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_login_is_read_from_plain_or_keyring_encoded_json_until_it_expires() {
+        let plain = stored("tok", "2026-12-10T15:20:00.5+02:00");
+        let login = Login {
+            access_token: "tok".into(),
+            auth_method: "consumer".into(),
+        };
+        assert_eq!(login_of(&plain, NOW), None, "expires within the margin");
+        assert_eq!(login_of(&plain, NOW - 120_000), Some(login));
+        let encoded = format!(
+            "{KEYRING_BASE64_PREFIX}{}\n",
+            base64::engine::general_purpose::STANDARD.encode(stored("k", "2026-12-11T00:00:00Z"))
+        );
+        assert_eq!(login_of(&encoded, NOW).unwrap().access_token, "k");
+        assert_eq!(login_of(&stored("", "2026-12-11T00:00:00Z"), NOW), None);
+        assert_eq!(login_of(r#"{"token":{"access_token":"t"}}"#, NOW), None);
+        assert_eq!(login_of("not json", NOW), None);
+    }
+
+    #[test]
+    fn the_project_is_named_as_a_string_or_an_object() {
+        assert_eq!(
+            project_of(r#"{"cloudaicompanionProject":"aicode-consumers"}"#).as_deref(),
+            Some("aicode-consumers")
+        );
+        assert_eq!(
+            project_of(r#"{"cloudaicompanionProject":{"id":"p-1"}}"#).as_deref(),
+            Some("p-1")
+        );
+        assert_eq!(project_of(r#"{"allowedTiers":[]}"#), None);
+    }
+
+    #[test]
+    fn requests_name_agy_and_keep_the_token_inside_curls_config() {
+        let ua = user_agent("1.6.0", "consumer");
+        assert!(ua.starts_with("antigravity/cli/1.6.0 (aidev_client; os_type="));
+        assert!(ua.ends_with("; auth_method=consumer)"));
+        let config = curl_config(&Request {
+            api: API.to_owned(),
+            method: "retrieveUserQuotaSummary",
+            access_token: "ya29.tok".into(),
+            user_agent: "antigravity/cli/1.6.0".into(),
+            body: r#"{"project":"a\"b"}"#.into(),
+        });
+        assert_eq!(
+            config,
+            "silent\nfail\nmax-time = 15\n\
+             url = \"https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary\"\n\
+             user-agent = \"antigravity/cli/1.6.0\"\n\
+             header = \"Authorization: Bearer ya29.tok\"\n\
+             header = \"Content-Type: application/json\"\n\
+             data-raw = \"{\\\"project\\\":\\\"a\\\\\\\"b\\\"}\"\n"
+        );
     }
 
     fn write_script(dir: &Path, name: &str, body: &str) -> String {
@@ -740,136 +882,141 @@ mod tests {
         ])
     }
 
-    fn write_token(home: &Path) {
-        let token = oauth_token_path(home);
-        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
-        std::fs::write(&token, "{}").unwrap();
-    }
+    const QUOTA: &str = r#"{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"5h","remainingFraction":0.9}]}]}"#;
 
     #[test]
-    fn fetch_skips_when_unsigned_in_and_caches_version_when_signed_in() {
+    fn fetch_asks_cloud_code_and_runs_agy_only_for_its_version() {
         let tmp = tempfile::tempdir().unwrap();
         let calls = tmp.path().join("calls.log");
         let script = format!(
-            "#!/bin/sh\n\
-             echo \"$*\" >> \"{}\"\n\
-             if [ \"$1\" = \"--version\" ]; then echo 1.5.29; exit 0; fi\n\
-             if [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" != \"true\" ]; then exit 2; fi\n\
-             printf '%s\\n' '{{\"conversation_id\":\"\",\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{{\"name\":\"usage\",\"data\":{{\"groups\":[{{\"name\":\"Gemini Models\",\"buckets\":[{{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":0.9}}]}}]}}}}}}'\n",
+            "#!/bin/sh\necho \"$*\" >> \"{}\"\necho 1.6.0\n",
             calls.display()
         );
         let bin = write_script(tmp.path(), "agy", &script);
         let env = test_env(tmp.path());
         let mut state = State::default();
-
-        // No token file in isolated HOME: reports signed out and never spawns agy.
-        assert_eq!(
-            fetch_program(&bin, &env, &mut state),
-            FetchOutcome::SignedOut
-        );
-        assert!(!calls.exists());
-
-        // With token file: checks --version once, then polls /usage; second
-        // poll skips --version.
-        write_token(tmp.path());
+        let mut sent = Vec::new();
+        let mut post = |r: &Request| {
+            sent.push((r.method, r.body.clone(), r.access_token.clone()));
+            assert!(r.user_agent.starts_with("antigravity/cli/1.6.0 ("));
+            Some(match r.method {
+                "loadCodeAssist" => r#"{"cloudaicompanionProject":"aicode-consumers"}"#.to_owned(),
+                _ => QUOTA.to_owned(),
+            })
+        };
+        let login = || Stored::Login(stored("tok", "2026-12-11T00:00:00Z"));
         let expected =
             FetchOutcome::Windows(vec![win(PlanSpan::FiveHours, 10, None, "Gemini Models")]);
-        assert_eq!(fetch_program(&bin, &env, &mut state), expected);
-        assert_eq!(fetch_program(&bin, &env, &mut state), expected);
-        let logged: Vec<String> = std::fs::read_to_string(&calls)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect();
+
         assert_eq!(
-            logged,
+            fetch_with(&bin, API, &env, &mut state, login(), NOW, &mut post),
+            expected
+        );
+        // The version and the project are remembered.
+        assert_eq!(
+            fetch_with(&bin, API, &env, &mut state, login(), NOW, &mut post),
+            expected
+        );
+        assert_eq!(
+            sent,
             vec![
-                "--version",
-                "-p /usage --output-format json --print-timeout 20s",
-                "-p /usage --output-format json --print-timeout 20s",
+                (
+                    "loadCodeAssist",
+                    r#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#.to_owned(),
+                    "tok".to_owned()
+                ),
+                (
+                    "retrieveUserQuotaSummary",
+                    r#"{"project":"aicode-consumers"}"#.to_owned(),
+                    "tok".to_owned()
+                ),
+                (
+                    "retrieveUserQuotaSummary",
+                    r#"{"project":"aicode-consumers"}"#.to_owned(),
+                    "tok".to_owned()
+                ),
             ]
         );
+        // agy itself only ever printed its version: no session, so none of
+        // its MCP servers started.
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "--version\n");
     }
 
     #[test]
-    fn fetch_rejects_old_versions_and_latches_model_turns_and_sign_in_prompts() {
+    fn fetch_without_a_usable_login_runs_nothing() {
         let tmp = tempfile::tempdir().unwrap();
-        write_token(tmp.path());
+        let calls = tmp.path().join("calls.log");
+        let bin = write_script(
+            tmp.path(),
+            "agy",
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> \"{}\"\necho 1.6.0\n",
+                calls.display()
+            ),
+        );
         let env = test_env(tmp.path());
-
-        // Older than 1.1.11: never invokes /usage, and latches unsupported so
-        // --version isn't re-spawned on later polls either.
-        let old_calls = tmp.path().join("old.log");
-        let old_bin = write_script(
-            tmp.path(),
-            "agy-old",
-            &format!(
-                "#!/bin/sh\necho \"$*\" >> \"{}\"\nif [ \"$1\" = \"--version\" ]; then echo 1.1.10; fi\n",
-                old_calls.display()
-            ),
-        );
         let mut state = State::default();
+        let mut post = |_: &Request| -> Option<String> { panic!("no request without a login") };
         assert_eq!(
-            fetch_program(&old_bin, &env, &mut state),
-            FetchOutcome::Skip
-        );
-        assert_eq!(
-            fetch_program(&old_bin, &env, &mut state),
-            FetchOutcome::Skip
-        );
-        assert_eq!(
-            std::fs::read_to_string(&old_calls).unwrap().trim(),
-            "--version"
-        );
-
-        // Model turn on /usage: latches unsupported so it is not invoked again.
-        let billed_calls = tmp.path().join("billed.log");
-        let billed_bin = write_script(
-            tmp.path(),
-            "agy-billed",
-            &format!(
-                "#!/bin/sh\necho \"$*\" >> \"{}\"\n\
-                 if [ \"$1\" = \"--version\" ]; then echo 1.5.29; exit 0; fi\n\
-                 echo '{{\"conversation_id\":\"conv-1\",\"status\":\"SUCCESS\",\"num_turns\":1}}'\n",
-                billed_calls.display()
-            ),
-        );
-        let mut state = State::default();
-        assert_eq!(
-            fetch_program(&billed_bin, &env, &mut state),
-            FetchOutcome::Skip
-        );
-        assert_eq!(
-            fetch_program(&billed_bin, &env, &mut state),
-            FetchOutcome::Skip
-        );
-        let logged: Vec<String> = std::fs::read_to_string(&billed_calls)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        assert_eq!(logged.len(), 2, "second fetch must be latched off");
-
-        // Interactive browser sign-in prompt sets sign_in_hold and reports SignedOut.
-        let signin_bin = write_script(
-            tmp.path(),
-            "agy-signin",
-            "#!/bin/sh\n\
-             if [ \"$1\" = \"--version\" ]; then echo 1.5.29; exit 0; fi\n\
-             echo 'Authentication required. Please visit the URL: https://example.com' >&2\n\
-             exit 1\n",
-        );
-        let mut state = State::default();
-        assert!(!state.sign_in_hold);
-        assert_eq!(
-            fetch_program(&signin_bin, &env, &mut state),
+            fetch_with(&bin, API, &env, &mut state, Stored::Absent, NOW, &mut post),
             FetchOutcome::SignedOut
         );
-        assert!(state.sign_in_hold);
+        assert_eq!(
+            fetch_with(&bin, API, &env, &mut state, Stored::Locked, NOW, &mut post),
+            FetchOutcome::Skip
+        );
+        let expired = Stored::Login(stored("tok", "2026-12-10T13:00:00Z"));
+        assert_eq!(
+            fetch_with(&bin, API, &env, &mut state, expired, NOW, &mut post),
+            FetchOutcome::Skip
+        );
+        assert!(!calls.exists());
     }
 
     #[test]
-    fn poller_republishes_on_profile_switch_clears_on_sign_out_and_recovers_on_now() {
+    fn a_failed_quota_read_asks_for_the_project_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = write_script(tmp.path(), "agy", "#!/bin/sh\necho 1.6.0\n");
+        let env = test_env(tmp.path());
+        let mut state = State::default();
+        let loads = std::cell::Cell::new(0);
+        let quota_ok = std::cell::Cell::new(false);
+        let mut post = |r: &Request| match r.method {
+            "loadCodeAssist" => {
+                loads.set(loads.get() + 1);
+                Some(r#"{"cloudaicompanionProject":"p"}"#.to_owned())
+            }
+            _ => quota_ok.get().then(|| QUOTA.to_owned()),
+        };
+        let login = || Stored::Login(stored("tok", "2026-12-11T00:00:00Z"));
+        assert_eq!(
+            fetch_with(&bin, API, &env, &mut state, login(), NOW, &mut post),
+            FetchOutcome::Skip
+        );
+        quota_ok.set(true);
+        assert!(matches!(
+            fetch_with(&bin, API, &env, &mut state, login(), NOW, &mut post),
+            FetchOutcome::Windows(_)
+        ));
+        assert_eq!(loads.get(), 2);
+    }
+
+    #[test]
+    fn the_file_store_is_read_from_the_profiles_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut env = test_env(tmp.path());
+        // Forces the file store, as over SSH, so the host keychain is not
+        // consulted.
+        env.insert("SSH_TTY".into(), "/dev/ttys001".into());
+        assert_eq!(stored_login(&env), Stored::Absent);
+        let token = oauth_token_path(tmp.path());
+        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+        std::fs::write(&token, "{\"token\":{}}").unwrap();
+        assert_eq!(stored_login(&env), Stored::Login("{\"token\":{}}".into()));
+    }
+
+    #[test]
+    fn poller_republishes_on_profile_switch_and_clears_on_sign_out() {
         use std::collections::VecDeque;
         use std::sync::{Arc, Mutex};
 
@@ -877,9 +1024,9 @@ mod tests {
         let (poll_tx, poll_rx) = channel();
         let w = |pct| vec![win(PlanSpan::FiveHours, pct, None, "Gemini Models")];
         let outcomes = Arc::new(Mutex::new(VecDeque::from([
-            (FetchOutcome::Windows(w(42)), false),
-            (FetchOutcome::SignedOut, true),
-            (FetchOutcome::Windows(w(55)), false),
+            FetchOutcome::Windows(w(42)),
+            FetchOutcome::SignedOut,
+            FetchOutcome::Windows(w(55)),
         ])));
         let calls = Arc::new(Mutex::new(0usize));
         let outcomes_bg = outcomes.clone();
@@ -890,15 +1037,13 @@ mod tests {
                 &poll_rx,
                 Duration::from_secs(60),
                 Duration::from_millis(200),
-                move |_env, state| {
+                move |_env, _state| {
                     *calls_bg.lock().unwrap() += 1;
-                    let (outcome, hold) = outcomes_bg
+                    outcomes_bg
                         .lock()
                         .unwrap()
                         .pop_front()
-                        .unwrap_or((FetchOutcome::Skip, false));
-                    state.sign_in_hold = hold;
-                    outcome
+                        .unwrap_or(FetchOutcome::Skip)
                 },
             );
         });
@@ -936,14 +1081,14 @@ mod tests {
         assert_eq!(recv_usage(Duration::from_secs(2)), ("b".into(), Some(42)));
         assert_eq!(*calls.lock().unwrap(), 1);
 
-        // After min_gap, Poll::Now triggers a fetch that reports SignedOut and
-        // sets sign_in_hold, clearing the cached reading.
+        // After min_gap, Poll::Now triggers a fetch that reports SignedOut,
+        // clearing the cached reading.
         thread::sleep(Duration::from_millis(220));
         poll_tx.send(Poll::Now).unwrap();
         assert_eq!(recv_usage(Duration::from_secs(2)), ("b".into(), None));
         assert_eq!(*calls.lock().unwrap(), 2);
 
-        // Another Poll::Now lifts sign_in_hold and reads fresh usage.
+        // Another Poll::Now reads fresh usage.
         thread::sleep(Duration::from_millis(220));
         poll_tx.send(Poll::Now).unwrap();
         assert_eq!(recv_usage(Duration::from_secs(2)), ("b".into(), Some(55)));

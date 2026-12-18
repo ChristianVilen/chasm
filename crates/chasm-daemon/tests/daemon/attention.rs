@@ -759,15 +759,12 @@ fn the_index_shows_antigravity_plan_usage_for_profiles_with_agy_enabled() {
 
     let tmp = tempfile::tempdir().unwrap();
     let base = fs::canonicalize(tmp.path()).unwrap();
-    let agy_bin = base.join("fake-agy-usage");
-    fs::write(
-        &agy_bin,
-        "#!/bin/sh\n\
-         if [ \"$1\" = \"--version\" ]; then echo 1.5.29; exit 0; fi\n\
-         printf '%s\\n' '{\"conversation_id\":\"\",\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.287,\"reset_time\":\"2099-12-12T22:28:34Z\"},{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":0.966,\"reset_time\":\"2099-12-11T17:18:29Z\"}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"id\":\"3p-weekly\",\"window\":\"weekly\",\"remaining_fraction\":1},{\"id\":\"3p-5h\",\"window\":\"5h\",\"remaining_fraction\":1}]}]}}}'\n",
-    )
-    .unwrap();
+    let agy_bin = base.join("fake-agy");
+    fs::write(&agy_bin, "#!/bin/sh\necho 1.6.0\n").unwrap();
     fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let api = cloud_code(
+        r#"{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"weekly","remainingFraction":0.287,"resetTime":"2099-12-12T22:28:34Z"},{"window":"5h","remainingFraction":0.966,"resetTime":"2099-12-11T17:18:29Z"}]},{"displayName":"Claude and GPT models","buckets":[{"window":"weekly","remainingFraction":1},{"window":"5h","remainingFraction":1}]}]}"#,
+    );
 
     let config = format!(
         "terminal:\n  shell: /bin/sh\nprofiles:\n  \
@@ -779,7 +776,15 @@ fn the_index_shows_antigravity_plan_usage_for_profiles_with_agy_enabled() {
         fs::create_dir_all(base.join(dir)).unwrap();
     }
     let agy_bin_str = Box::leak(agy_bin.display().to_string().into_boxed_str());
-    let mut live = Live::with_config(&[], &[(chasm_agy::launch::BIN_ENV, agy_bin_str)], &config);
+    let api = Box::leak(api.into_boxed_str());
+    let mut live = Live::with_config(
+        &[],
+        &[
+            (chasm_agy::launch::BIN_ENV, agy_bin_str),
+            (chasm_daemon::agy_usage::API_ENV, api),
+        ],
+        &config,
+    );
     // Write a token file in the test's isolated HOME and restart chasmd so
     // the poller picks it up immediately.
     let token = live
@@ -788,7 +793,11 @@ fn the_index_shows_antigravity_plan_usage_for_profiles_with_agy_enabled() {
         .path()
         .join(".gemini/antigravity-cli/antigravity-oauth-token");
     fs::create_dir_all(token.parent().unwrap()).unwrap();
-    fs::write(&token, "{}").unwrap();
+    fs::write(
+        &token,
+        r#"{"token":{"access_token":"tok","expiry":"2099-01-01T00:00:00Z"},"auth_method":"consumer"}"#,
+    )
+    .unwrap();
     live.kill9();
     live.start();
 
@@ -848,4 +857,45 @@ fn the_index_shows_antigravity_plan_usage_for_profiles_with_agy_enabled() {
     app.wait("no antigravity usage after live config reload", |app| {
         agy_windows(app).is_none()
     });
+}
+
+/// A Cloud Code stand-in on loopback: its base URL. It names a project to
+/// `loadCodeAssist` and answers any other call with `quota`.
+fn cloud_code(quota: &'static str) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1internal", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut request, mut length) = (String::new(), 0);
+            if reader.read_line(&mut request).is_err() {
+                continue;
+            }
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            let _ = reader.read_exact(&mut vec![0; length]);
+            let body = if request.contains(":loadCodeAssist") {
+                r#"{"cloudaicompanionProject":"p"}"#
+            } else {
+                quota
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
 }

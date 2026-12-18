@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix: Checking Antigravity usage no longer starts the MCP servers configured for agy every minute, which could keep the display awake. Chasm reads the quota with agy’s saved sign-in instead of running agy.
+
 ## v0.1.3 (2026-12-18)
 
 - New: Give each worktree’s dev servers a readable URL such as `http://login.lumen.localhost:23456`. Open or copy it from the sidebar, or search by hostname in the command palette.
