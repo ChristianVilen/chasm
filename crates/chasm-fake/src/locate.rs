@@ -33,6 +33,20 @@ pub fn own_bin(env: &str, built: &str) -> PathBuf {
     std::env::var_os(env).map_or_else(|| built.into(), PathBuf::from)
 }
 
+/// The workspace root, from the `CARGO_MANIFEST_DIR` that Cargo and nextest
+/// give a test of any workspace package, `<workspace>/crates/<package>`.
+/// Read at run time rather than compiled in, so this crate compiles alike in
+/// every checkout and stays in shared build caches. Panics outside a test.
+pub fn workspace() -> PathBuf {
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR is set: run under cargo test or nextest");
+    Path::new(&manifest_dir)
+        .ancestors()
+        .nth(2)
+        .expect("CARGO_MANIFEST_DIR is <workspace>/crates/<package>")
+        .to_owned()
+}
+
 /// Path of an up-to-date binary `bin` of workspace package `package`
 /// (a directory under `crates/`), for tests in other packages. `env`, if
 /// set, names a prebuilt binary to use instead: under nextest,
@@ -53,10 +67,7 @@ pub fn cargo_bin(package: &str, bin: &str, env: &str) -> PathBuf {
     if let Some(path) = std::env::var_os(env) {
         return path.into();
     }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap();
+    let workspace = &workspace();
     let manifest = workspace.join("crates").join(package).join("Cargo.toml");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)

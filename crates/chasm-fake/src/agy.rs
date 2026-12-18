@@ -78,7 +78,7 @@ pub use crate::scenario::{Step, contains, parse};
 
 /// The directory of `chasm-agy`, which holds the scripts' recordings.
 pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../chasm-agy")
+    crate::locate::workspace().join("crates/chasm-agy")
 }
 
 /// The scripts of scenario `name`, in process order.

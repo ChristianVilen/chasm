@@ -8,9 +8,11 @@
 //!    whose `Contents/MacOS` holds the executable, so a packaged bundle
 //!    names its own channel and every binary inside it agrees;
 //! 3. the build default: `stable` for release builds, `dev-<checkout>` for
-//!    debug builds, where `<checkout>` is the basename of the workspace
-//!    directory the binary was built from, so each worktree gets its own
-//!    data, runtime directory and sockets.
+//!    debug builds, where `<checkout>` is the basename of the directory
+//!    holding the `target` directory the executable runs from, so each
+//!    worktree gets its own data, runtime directory and sockets. The name
+//!    comes from the executable's path rather than being compiled in, so
+//!    the crates of every checkout compile alike and share build caches.
 //!
 //! A shim instead takes the channel from its run's `intent.json`, so it
 //! stays on the channel the run started on.
@@ -92,7 +94,7 @@ impl Channel {
                 ));
             }
             if env.is_some() {
-                return resolve(env, None, build_default());
+                return resolve(env, None, build_default(Some(exe)));
             }
             let path = exe.with_file_name(".chasm-channel");
             match fs::read_to_string(&path) {
@@ -104,8 +106,8 @@ impl Channel {
                 Err(e) => return Err(ChannelError::InstallChannel(path, e.to_string())),
             }
         }
-        let plist = exe.and_then(|exe| bundle_info_plist(&exe));
-        resolve(env, plist.as_deref(), build_default())
+        let plist = exe.as_deref().and_then(bundle_info_plist);
+        resolve(env, plist.as_deref(), build_default(exe.as_deref()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -122,16 +124,41 @@ impl fmt::Display for Channel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BuildDefault<'a> {
     Stable,
-    /// Debug build; holds `CARGO_MANIFEST_DIR` of this crate.
-    Dev(&'a str),
+    /// Debug build; holds the path of the running executable, if known.
+    Dev(Option<&'a Path>),
 }
 
-fn build_default() -> BuildDefault<'static> {
+fn build_default(exe: Option<&Path>) -> BuildDefault<'_> {
     if cfg!(debug_assertions) {
-        BuildDefault::Dev(env!("CARGO_MANIFEST_DIR"))
+        BuildDefault::Dev(exe)
     } else {
         BuildDefault::Stable
     }
+}
+
+/// The checkout a debug executable belongs to: the basename of the parent
+/// of the nearest `target` directory above it. Cargo builds into
+/// `<checkout>/target` and the scripts that copy debug binaries keep them
+/// there. Symlinks are not resolved, since a build cache may keep the target
+/// directory elsewhere and link it into the checkout. Outside any `target`
+/// directory, the executable's directory is named and hashed, so binaries in
+/// other directories never share a channel.
+fn checkout_of(exe: &Path) -> String {
+    let exe = logical_absolute(exe);
+    let Some(dir) = exe.parent() else {
+        return String::new();
+    };
+    if let Some(checkout) = dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "target"))
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+    {
+        return checkout.to_string_lossy().into_owned();
+    }
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let hash = fnv1a32(dir.as_os_str().as_encoded_bytes());
+    format!("{name}-{hash:08x}")
 }
 
 fn resolve(
@@ -152,16 +179,7 @@ fn resolve(
     }
     match default {
         BuildDefault::Stable => Ok(Channel("stable".to_owned())),
-        BuildDefault::Dev(manifest_dir) => {
-            // This crate lives at <workspace>/crates/chasm-core.
-            let checkout = Path::new(manifest_dir)
-                .ancestors()
-                .nth(2)
-                .and_then(Path::file_name)
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            Ok(dev_channel(&checkout))
-        }
+        BuildDefault::Dev(exe) => Ok(dev_channel(&exe.map(checkout_of).unwrap_or_default())),
     }
 }
 
@@ -242,6 +260,23 @@ fn dev_channel(checkout: &str) -> Channel {
         &sanitized
     };
     Channel(format!("{PREFIX}{base}-{hash}"))
+}
+
+/// `path` made absolute with `.` and `..` removed lexically, without
+/// resolving symlinks.
+fn logical_absolute(path: &Path) -> PathBuf {
+    let joined = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut out = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// FNV-1a, chosen because its output never changes across toolchains, so a
@@ -565,9 +600,60 @@ mod tests {
     }
 
     #[test]
-    fn debug_default_uses_checkout_basename() {
-        let default = BuildDefault::Dev("/src/chasm__worktrees/scaffold/crates/chasm-core");
-        assert_eq!(resolve(None, None, default), Ok(channel("dev-scaffold")));
+    fn debug_default_names_the_checkout_holding_target() {
+        let dev = |exe: &str| resolve(None, None, BuildDefault::Dev(Some(Path::new(exe))));
+        for exe in [
+            "/src/chasm__worktrees/scaffold/target/debug/chasm",
+            "/src/chasm__worktrees/scaffold/target/test/debug/deps/chasm_core-0123abcd",
+            "/src/chasm__worktrees/scaffold/target/fixtures/bin/chasmd-1-2",
+            "/src/chasm__worktrees/scaffold/target/dev-bundle/Chasm.app/Contents/MacOS/chasm-app",
+        ] {
+            assert_eq!(dev(exe), Ok(channel("dev-scaffold")), "{exe}");
+        }
+        // The nearest `target` counts, even in a checkout named `target`.
+        assert_eq!(
+            dev("/src/target/target/debug/chasm"),
+            Ok(channel("dev-target"))
+        );
+        assert_eq!(
+            dev("/src/scaffold/crates/../target/./debug/chasm"),
+            Ok(channel("dev-scaffold"))
+        );
+        // Elsewhere, distinct directories of the same name stay apart.
+        let (a, b) = (
+            dev("/a/debug/chasm").unwrap(),
+            dev("/b/debug/chasm").unwrap(),
+        );
+        assert!(a.as_str().starts_with("dev-debug-"), "{a}");
+        assert_ne!(a, b);
+        assert_eq!(dev("/a/debug/chasmd"), Ok(a));
+        assert!(
+            resolve(None, None, BuildDefault::Dev(None))
+                .unwrap()
+                .as_str()
+                .starts_with("dev-local-")
+        );
+    }
+
+    /// The process's own channel, as the test binary under
+    /// `<checkout>/target` resolves it.
+    #[test]
+    fn current_names_this_checkout_in_debug_builds() {
+        // Read at run time: compiling the path in would differ per checkout.
+        let Some(manifest_dir) = std::env::var_os("CARGO_MANIFEST_DIR") else {
+            return;
+        };
+        if !cfg!(debug_assertions) || std::env::var_os(CHANNEL_ENV).is_some() {
+            return;
+        }
+        let checkout = Path::new(&manifest_dir)
+            .ancestors()
+            .nth(2)
+            .and_then(Path::file_name)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(Channel::current(), Ok(dev_channel(checkout)));
     }
 
     #[test]
@@ -587,7 +673,7 @@ mod tests {
 
     #[test]
     fn override_wins_and_is_validated() {
-        let default = BuildDefault::Dev("/src/chasm/crates/chasm-core");
+        let default = BuildDefault::Dev(Some(Path::new("/src/chasm/target/debug/chasm")));
         assert_eq!(
             resolve(Some("test-1".into()), None, default),
             Ok(channel("test-1"))

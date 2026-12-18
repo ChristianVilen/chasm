@@ -25,8 +25,8 @@ pub const NAMES: &[&str] = &[
 
 /// The directory holding scenario `name`.
 pub fn dir(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../chasm-claude/scenarios")
+    crate::locate::workspace()
+        .join("crates/chasm-claude/scenarios")
         .join(name)
 }
 
