@@ -496,6 +496,7 @@ pub fn button(
         );
     div()
         .id("profile-button")
+        .debug_selector(|| "profile-button".to_owned())
         .group("profile-button")
         .relative()
         .flex_none()
@@ -506,7 +507,10 @@ pub fn button(
         .tooltip_beside(move |_, cx| {
             crate::tooltip::command(tip.clone(), crate::prefix::Cmd::SwitchProfile, cx)
         })
+        // A press here isn't a move of the window, nor a right click on
+        // the top row that opens the desktop's window menu.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
         .child(frame)
         .when(!state.away.is_empty(), |d| {
@@ -669,6 +673,41 @@ mod tests {
         assert!(button.away.is_empty());
         assert_eq!(button.tip(), "Switch profile");
         assert_eq!(entries(&all)[0].tip, "Projects under /r.");
+    }
+
+    struct Top(std::rc::Rc<std::cell::Cell<bool>>);
+
+    impl Render for Top {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let state = ButtonState {
+                label: "WORK".into(),
+                color: "#7aa2f7".into(),
+                away: Vec::new(),
+                open: false,
+            };
+            let reached = self.0.clone();
+            div()
+                .size_full()
+                .flex()
+                .items_start()
+                // As the top row's drag area opens the window menu.
+                .on_mouse_down(MouseButton::Right, move |_, _, _| reached.set(true))
+                .child(button(&state, |_, _| {}))
+        }
+    }
+
+    #[gpui::test]
+    fn a_right_press_on_the_button_stays_with_it(cx: &mut gpui::TestAppContext) {
+        let reached = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (_, cx) = cx.add_window_view({
+            let reached = reached.clone();
+            |_, _| Top(reached)
+        });
+        cx.run_until_parked();
+        let at = cx.debug_bounds("profile-button").unwrap().center();
+        cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());
+        assert!(!reached.get());
     }
 
     #[test]
