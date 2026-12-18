@@ -49,7 +49,7 @@ use reply::*;
 use request::*;
 use thought::*;
 use tool::*;
-use tool::{input::*, title::*};
+use tool::{card::*, input::*, title::*};
 
 pub(super) use frame::{DOT, centered, column, plain, row_gap, ticking, toggle, whole_secs};
 pub(crate) use frame::{ellipsis, fold_header};
@@ -64,7 +64,7 @@ pub(super) use tool::input::{field_value, fields_list, fields_with, input_fields
 pub(super) use tool::title::{
     mcp_title, shown_command, tool_call_title, tool_name_box, tool_title,
 };
-pub(crate) use tool::title::{selectable_tool_summary, tool_arg, tool_name, tool_summary};
+pub(crate) use tool::title::{selectable_tool_summary, tool_arg, tool_name};
 pub(super) use tool::{ToolState, tool_state};
 pub(super) use well::{Disclosure, Well};
 

@@ -3,16 +3,17 @@ use super::*;
 /// A tool call's name, as its header shows it: Claude's `ToolSearch` by
 /// what it does.
 pub(crate) fn tool_name(tool: ToolKind, name: &str) -> Div {
-    tool_name_box().child(SharedString::from(tool_call_title(tool, name)))
+    name_of(tool_call_title(tool, name))
 }
 
-/// [`tool_name`] selectable as `select`.
-pub(in crate::chat::rows) fn selectable_tool_name(
-    tool: ToolKind,
-    name: &str,
-    select: Select,
-) -> Div {
-    tool_name_box().child(plain(tool_call_title(tool, name)).selectable(Some(select)))
+/// A header's name, from its `title`.
+pub(in crate::chat::rows) fn name_of(title: String) -> Div {
+    tool_name_box().child(SharedString::from(title))
+}
+
+/// [`name_of`] selectable as `select`.
+pub(in crate::chat::rows) fn selectable_name_of(title: String, select: Select) -> Div {
+    tool_name_box().child(plain(title).selectable(Some(select)))
 }
 
 pub(in crate::chat) fn tool_name_box() -> Div {
@@ -79,16 +80,15 @@ pub(in crate::chat::rows) fn tool_search(input: &serde_json::Value) -> Option<St
     Some(query.strip_prefix("select:").unwrap_or(query).to_owned())
 }
 
-/// What a tool call works on, as its header shows it, filling the rest of
-/// the line.
-pub(crate) fn tool_summary(tool: ToolKind, input: &serde_json::Value, dirs: &[String]) -> Div {
-    ellipsis(tool_arg(tool, input, dirs))
+/// A header's summary line, from its `arg`.
+pub(in crate::chat::rows) fn summary_of(arg: String) -> Div {
+    ellipsis(arg)
         .flex_1()
         .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
 }
 
-/// [`tool_summary`] selectable as `select`: clipped rather than
+/// A call's summary line selectable as `select`: clipped rather than
 /// ellipsized, as selectable text is.
 pub(crate) fn selectable_tool_summary(
     tool: ToolKind,
@@ -96,6 +96,11 @@ pub(crate) fn selectable_tool_summary(
     dirs: &[String],
     select: Select,
 ) -> Div {
+    selectable_summary_of(tool_arg(tool, input, dirs), select)
+}
+
+/// [`summary_of`] selectable as `select`.
+pub(in crate::chat::rows) fn selectable_summary_of(arg: String, select: Select) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -103,7 +108,7 @@ pub(crate) fn selectable_tool_summary(
         .whitespace_nowrap()
         .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
-        .child(plain(tool_arg(tool, input, dirs)).selectable(Some(select)))
+        .child(plain(arg).selectable(Some(select)))
 }
 
 /// What a call works on, for its one-line header.

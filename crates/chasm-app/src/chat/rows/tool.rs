@@ -1,5 +1,6 @@
 use super::*;
 
+pub(super) mod card;
 pub(super) mod details;
 pub(super) mod input;
 pub(super) mod title;
@@ -86,20 +87,12 @@ impl ChatView {
         if *tool == ToolKind::Agents {
             return self.agents_line(key, row, cx);
         }
-        let dirs = self.dirs();
         let state = self.call_state(item.status, result.as_ref());
         let patch = Patch::of(&item.body);
-        let summary = patch.as_ref().map(|p| p.summary(state));
         // Its input still streams in, so it hasn't started running.
         let pending = state == ToolState::Running && item.status == ItemStatus::Streaming;
         let still = !opens(*tool, state, result.as_ref());
         let open = self.model.is_open(key) && !still;
-        // Opened under its own run's row, a command's header leaves its
-        // text to that row and the well.
-        let hides_command = under_run && open && *tool == ToolKind::Bash;
-        // Under its own run's row, an MCP call's header leaves its name to
-        // that row.
-        let hides_name = under_run && *tool == ToolKind::Mcp;
         let edit = Edit {
             id: &item.id,
             rev: row.rev,
@@ -108,6 +101,7 @@ impl ChatView {
             input,
             result: result.as_ref(),
         };
+        let shown = self.card_header(&edit, name, patch.as_ref(), state, under_run, open);
         let text = |text: String, color: Rgba| div().text_color(color).child(text);
         let diffed = match tool {
             ToolKind::Edit | ToolKind::Write => self.diffs.counts(&edit),
@@ -227,21 +221,18 @@ impl ChatView {
             .child(slot)
             // A card that doesn't open has nothing below its header to
             // open for, so its header is selectable as an open one's.
-            .when(!hides_name, |d| {
-                let name = summary.as_deref().unwrap_or(name);
-                d.child(if open || still {
-                    selectable_tool_name(*tool, name, self.select_at(ix, 0))
+            .children(shown.title.map(|title| {
+                if open || still {
+                    selectable_name_of(title, self.select_at(ix, 0))
                 } else {
-                    tool_name(*tool, name)
-                })
-            })
-            .child(if hides_command || patch.is_some() {
-                // The header already names the work. Its details are below.
-                div().flex_1()
-            } else if open || still {
-                selectable_tool_summary(*tool, input, &dirs, self.select_at(ix, 1))
-            } else {
-                tool_summary(*tool, input, &dirs)
+                    name_of(title)
+                }
+            }))
+            .child(match shown.arg {
+                // The header already names the work, or its details are below.
+                None => div().flex_1(),
+                Some(arg) if open || still => selectable_summary_of(arg, self.select_at(ix, 1)),
+                Some(arg) => summary_of(arg),
             })
             .children(command)
             .child(annotation.flex_none().ty(style::ty::CAPTION));

@@ -17,14 +17,7 @@ impl ChatView {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let (tool, input, result) = (edit.tool, edit.input, edit.result);
-        let dirs = self.dirs();
-        // An edit is drawn as a diff if it has one; one with nothing to
-        // diff, as a notebook edit, shows its input and output instead.
-        let diffed = match tool {
-            ToolKind::Edit | ToolKind::Write => self.diffs.counts(edit).is_some(),
-            _ => false,
-        };
+        let (input, result) = (edit.input, edit.result);
         let mut out = Vec::new();
         let bare = || {
             div()
@@ -42,67 +35,53 @@ impl ChatView {
         // The header's name and argument are paragraphs 0 and 1; the
         // input's paragraphs follow, then the output's. Find searches them
         // as numbered here (`Self::tool_paragraphs`).
-        let mut next = 2;
-        let input_well = match tool {
-            _ if let Some(patch) = patch => {
-                let select = self.select_at(ix, next);
-                next += 1;
-                Some(well().child(pre(patch.text(&dirs), select).text_color(style::soft())))
+        let body = self.card_body(edit, name, patch, state, live);
+        let input_well = match body.input {
+            Some(InputWell::Patch(text)) => {
+                let select = self.select_at(ix, 2);
+                Some(well().child(pre(text, select).text_color(style::soft())))
             }
-            _ if diffed => {
-                let rows = self.diff_rows(edit, Some(&self.select_at(ix, next)), cx);
-                next += rows.len();
-                Some(crate::chat::diff::well(rows))
+            Some(InputWell::Diff { rows }) => {
+                let built = self.diff_rows(edit, Some(&self.select_at(ix, 2)), cx);
+                debug_assert_eq!(built.len(), rows, "diff rows differ from find's count");
+                Some(crate::chat::diff::well(built))
             }
-            // The whole command, as the header only has its first line.
-            ToolKind::Bash => match input.get("command").and_then(|c| c.as_str()) {
-                Some(command) if !command.trim().is_empty() => {
-                    let command = crate::paths::tilde_in(&shown_command(command, &dirs));
-                    let select = self.select_at(ix, next);
-                    next += 1;
-                    Some(
-                        well()
-                            .flex()
-                            .gap(style::space::S6)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .ty(style::ty::CAPTION.code())
-                                    .text_color(style::faint())
-                                    .child("$"),
-                            )
-                            .child(
-                                pre(command, select)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(style::soft()),
-                            ),
-                    )
-                }
-                _ => None,
-            },
-            _ if !input_well_shown(tool, name, input) => None,
-            _ => match tool_questions(input) {
-                Some(questions) => {
-                    let list = questions_list(&questions, &self.select_at(ix, next));
-                    next += 2 * questions.len();
-                    Some(well().child(list))
-                }
-                None => match input_fields(input) {
-                    Some(fields) => {
-                        let list = fields_list(&fields, &self.select_at(ix, next));
-                        next += 2 * fields.len();
-                        Some(well().child(list))
-                    }
-                    None => {
-                        let json = input_json(input);
-                        let select = self.select_at(ix, next);
-                        next += 1;
-                        Some(well().child(pre(json, select).text_color(style::muted())))
-                    }
-                },
-            },
+            Some(InputWell::Command(command)) => {
+                let select = self.select_at(ix, 2);
+                Some(
+                    well()
+                        .flex()
+                        .gap(style::space::S6)
+                        .child(
+                            div()
+                                .flex_none()
+                                .ty(style::ty::CAPTION.code())
+                                .text_color(style::faint())
+                                .child("$"),
+                        )
+                        .child(
+                            pre(command, select)
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(style::soft()),
+                        ),
+                )
+            }
+            Some(InputWell::Questions(questions)) => {
+                let list = questions_list(&questions, &self.select_at(ix, 2));
+                Some(well().child(list))
+            }
+            Some(InputWell::Fields(fields)) => {
+                let list = fields_list(&fields, &self.select_at(ix, 2));
+                Some(well().child(list))
+            }
+            Some(InputWell::Json(json)) => {
+                let select = self.select_at(ix, 2);
+                Some(well().child(pre(json, select).text_color(style::muted())))
+            }
+            None => None,
         };
+        let next = body.output_at;
         if let Some(input_well) = input_well {
             let capped = self.capped(key, Well::Input, input_well, false, cx);
             // A list of the arguments copies as the JSON the tool got.
@@ -136,12 +115,15 @@ impl ChatView {
         // A preview cut short is the start of the output; a whole one opens
         // at its end, as a terminal would show it.
         // A successful edit's diff is its result.
-        let output = !(diffed && state == ToolState::Done);
+        let output = body.output.is_some();
         let full = result.and_then(|r| r.full.as_ref()).filter(|_| output);
         let read = full.and_then(|pos| self.outputs.get(edit.id, pos));
         let loading = matches!(read, Some(crate::chat::output::Output::Loading));
         let failed = matches!(read, Some(crate::chat::output::Output::Failed));
-        let OutputText { text, partial } = self.output_text(edit, live, patch);
+        let OutputText { text, partial } = body.output.unwrap_or(OutputText {
+            text: String::new(),
+            partial: false,
+        });
         let note = |text: &'static str, color| {
             well()
                 .ty(style::ty::CAPTION)
@@ -262,76 +244,15 @@ impl ChatView {
         live: Option<&str>,
         under_run: bool,
     ) -> (Vec<(usize, Option<Well>, String)>, bool) {
-        let (tool, input) = (edit.tool, edit.input);
-        let dirs = self.dirs();
-        let mut paras = Vec::new();
-        let patch = match tool {
-            ToolKind::Other => Patch::parse(name, input),
+        let patch = match edit.tool {
+            ToolKind::Other => Patch::parse(name, edit.input),
             _ => None,
         };
-        if let Some(patch) = &patch {
-            paras.push((0, None, patch.summary(state)));
-        } else {
-            // A run's own row already names the MCP tool or command.
-            if !(under_run && tool == ToolKind::Mcp) {
-                paras.push((0, None, tool_call_title(tool, name)));
-            }
-            if !(under_run && tool == ToolKind::Bash && opens(tool, state, edit.result)) {
-                paras.push((1, None, tool_arg(tool, input, &dirs)));
-            }
-        }
-        let diffed =
-            matches!(tool, ToolKind::Edit | ToolKind::Write) && self.diffs.counts(edit).is_some();
-        let mut next = 2;
-        if let Some(patch) = &patch {
-            paras.push((next, Some(Well::Input), patch.text(&dirs)));
-            next += 1;
-        } else if diffed {
-            next += self.diffs.row_count(edit);
-            // A successful edit's diff is its result.
-            if state == ToolState::Done {
-                return (paras, false);
-            }
-        } else if tool == ToolKind::Bash {
-            // A command with nothing to open has no card, and no well.
-            if opens(tool, state, edit.result)
-                && let Some(command) = input.get("command").and_then(|c| c.as_str())
-                && !command.trim().is_empty()
-            {
-                let command = crate::paths::tilde_in(&shown_command(command, &dirs));
-                paras.push((next, Some(Well::Input), command));
-                next += 1;
-            }
-        } else if input_well_shown(tool, name, input) {
-            match tool_questions(input) {
-                Some(questions) => {
-                    for (i, (text, options)) in question_lines(&questions).enumerate() {
-                        paras.push((next + 2 * i, Some(Well::Input), text));
-                        paras.push((next + 2 * i + 1, Some(Well::Input), options));
-                    }
-                    next += 2 * questions.len();
-                }
-                None => match input_fields(input) {
-                    Some(fields) => {
-                        let n = fields.len();
-                        for (i, (key, value)) in fields.into_iter().enumerate() {
-                            paras.push((next + 2 * i, Some(Well::Input), key));
-                            paras.push((next + 2 * i + 1, Some(Well::Input), value));
-                        }
-                        next += 2 * n;
-                    }
-                    None => {
-                        paras.push((next, Some(Well::Input), input_json(input)));
-                        next += 1;
-                    }
-                },
-            }
-        }
-        let live = live.filter(|_| state == ToolState::Running);
-        let output = self.output_text(edit, live, patch.as_ref());
-        paras.push((next, Some(Well::Output), output.text));
-        paras.retain(|(_, _, text)| !text.is_empty());
-        (paras, output.partial)
+        let open = opens(edit.tool, state, edit.result);
+        let header = self.card_header(edit, name, patch.as_ref(), state, under_run, open);
+        let body = self.card_body(edit, name, patch.as_ref(), state, live);
+        let partial = body.output.as_ref().is_some_and(|o| o.partial);
+        (card_paragraphs(header, body).collect(), partial)
     }
 
     /// What a tool card's output well shows: the whole output once read,
