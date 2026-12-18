@@ -27,8 +27,8 @@ use chasm_protocol::{ItemRev, TimelineRow};
 use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::selectable::Select;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, EntityId, MouseButton, MouseDownEvent, Rgba,
-    SharedString, div, prelude::*,
+    AnyElement, App, Context, EntityId, MouseButton, MouseDownEvent, Rgba, SharedString, div,
+    prelude::*,
 };
 use serde_json::Value;
 
@@ -934,22 +934,16 @@ impl ChatView {
             .child(format!("{n} changed file{}", if n == 1 { "" } else { "s" }))
             .child(ui::change_counts(total, style::space::S6))
             .child(div().flex_1())
-            .child(
-                div()
-                    .id("copy-diff")
-                    .px(style::space::S7)
-                    .py(style::r(3.))
-                    .rounded(style::radius::R5)
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::muted())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let diff = this.copy_diff(&copied, None, cx);
-                        cx.write_to_clipboard(ClipboardItem::new_string(diff));
-                    }))
-                    .child("Copy diff"),
-            );
+            .child(self.copy_control(
+                "copy-diff",
+                "Copy diff",
+                CopyOf::Diff(turn),
+                move |this, cx| {
+                    let diff = this.copy_diff(&copied, None, cx);
+                    this.copied(CopyOf::Diff(turn), diff, cx);
+                },
+                cx,
+            ));
         let mut card = div()
             .flex()
             .flex_col()

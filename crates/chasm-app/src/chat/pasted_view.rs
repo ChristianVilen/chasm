@@ -283,11 +283,7 @@ impl ChatView {
                 "pasted-copy",
                 "Copy",
                 CopyOf::Pasted(blob.clone()),
-                move |this, cx| {
-                    if let Some(text) = attachments::pasted_text(&blob, cx) {
-                        this.copied(CopyOf::Pasted(blob.clone()), text, cx);
-                    }
-                },
+                move |this, cx| this.copy_pasted(&blob, cx),
                 cx,
             )
             .bg(gpui::transparent_black())

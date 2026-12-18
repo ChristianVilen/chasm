@@ -202,6 +202,8 @@ pub(super) enum CopyOf {
     Pasted(chasm_model::BlobId),
     /// A turn's error message, whole.
     Error(ItemId),
+    /// The unified diff of a turn's files card.
+    Diff(chasm_model::TurnId),
 }
 
 /// How the last copy asked went, shown on its button.
@@ -270,10 +272,16 @@ impl ChatView {
             | CopyOf::Layout(..)
             | CopyOf::Path(..)
             | CopyOf::Pasted(_)
+            | CopyOf::Diff(_)
             | CopyOf::Error(_) => text,
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.settle_copy(of, Copying::Copied, COPIED_SHOWN, cx);
+    }
+
+    /// Says on the button of `of` that its copy failed.
+    pub(super) fn copy_failed(&mut self, of: CopyOf, cx: &mut Context<Self>) {
+        self.settle_copy(of, Copying::Failed, FAILED_SHOWN, cx);
     }
 
     /// Shows `state` on the button of `of` for `shown`.

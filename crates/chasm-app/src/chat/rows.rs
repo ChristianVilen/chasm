@@ -1610,6 +1610,16 @@ impl ChatView {
         Some(self.skill_line(&skill, &open, key, select, cx))
     }
 
+    /// Copies the whole of pasted text `blob`, saying on its button that it
+    /// couldn't when its file can't be read.
+    pub(super) fn copy_pasted(&mut self, blob: &chasm_model::BlobId, cx: &mut Context<Self>) {
+        let of = CopyOf::Pasted(blob.clone());
+        match super::attachments::pasted_text(blob, cx) {
+            Some(text) => self.copied(of, text, cx),
+            None => self.copy_failed(of, cx),
+        }
+    }
+
     /// The contents of the prompt's pasted texts that are open, each under
     /// the chips, its text paragraph of body 1 of row `ix`.
     fn pasted_panels(
@@ -1635,15 +1645,18 @@ impl ChatView {
             };
             let text = super::attachments::pasted_body(&shown, Some(select));
             let text = self.capped(key, Well::Pasted(i), text, false, cx);
-            out.push(
-                super::attachments::pasted_panel(
-                    format!("pasted-copy-{i}").into(),
-                    blob,
-                    &shown,
-                    text,
-                )
-                .into_any_element(),
+            let of = CopyOf::Pasted(blob.clone());
+            let copy = self.copy_control(
+                "pasted-copy",
+                "Copy",
+                of.clone(),
+                {
+                    let blob = blob.clone();
+                    move |this, cx| this.copy_pasted(&blob, cx)
+                },
+                cx,
             );
+            out.push(super::attachments::pasted_panel(copy, &shown, text).into_any_element());
         }
         out
     }
@@ -4020,6 +4033,7 @@ impl ChatView {
             CopyOf::Path(..) => "Copy path",
             CopyOf::Pasted(_) => "Copy the whole text",
             CopyOf::Error(_) => "Copy the whole error",
+            CopyOf::Diff(_) => "Copy the diff",
         };
         div()
             .id(id)

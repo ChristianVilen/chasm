@@ -168,11 +168,16 @@ impl<T: MediaRead> MediaReadQueue<T> {
                                     let bytes = value.decoded_bytes();
                                     let reads = cx.default_global::<Self>();
                                     if reads.bytes + bytes > budget {
-                                        return;
+                                        // Over budget, it degrades to its
+                                        // link rather than a blank box.
+                                        state.failed = true;
+                                    } else {
+                                        reads.bytes += bytes;
+                                        state.read = Some(value);
                                     }
-                                    reads.bytes += bytes;
+                                } else {
+                                    state.read = Some(value);
                                 }
-                                state.read = Some(value);
                             }
                             None => state.failed = true,
                         }
@@ -202,8 +207,8 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::{Attachment, BlobId};
 use chasm_ui::selectable::Select;
 use gpui::{
-    AnyElement, App, ClipboardItem, Div, ElementId, Global, MouseButton, ObjectFit, Pixels,
-    SharedString, Stateful, Window, div, img, prelude::*,
+    AnyElement, App, Div, ElementId, Global, MouseButton, ObjectFit, Pixels, SharedString,
+    Stateful, Window, div, img, prelude::*,
 };
 
 use crate::icons::{Icon, icon};
@@ -669,23 +674,6 @@ fn whole_chars(bytes: &[u8]) -> usize {
     }
 }
 
-/// Copies the whole of pasted text `blob`, once read.
-fn copy_pasted(blob: &BlobId, cx: &mut App) {
-    let Some(paths) = paths(cx) else {
-        return;
-    };
-    let path = chasm_core::attachments::path(&paths, blob.as_str());
-    let read = cx.background_spawn(async move { std::fs::read(path).ok() });
-    cx.spawn(async move |cx| {
-        let Some(bytes) = read.await else {
-            return;
-        };
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
-    })
-    .detach();
-}
-
 /// What a pasted text is in a chip: its glyph, title and size.
 fn text_parts(bytes: u64, lines: u32) -> (AnyElement, String, String) {
     (
@@ -712,28 +700,11 @@ fn opener(open: bool) -> AnyElement {
 /// What Insert as text does.
 pub type OnEdit = Box<dyn Fn(&mut gpui::Window, &mut App)>;
 
-/// A sent pasted text's contents under its chip: a header with Copy over
+/// A sent pasted text's contents under its chip: a header with the `copy`
+/// control over
 /// `body`, whose text is [`pasted_body`]. One whose file is gone says so.
-pub fn pasted_panel(id: SharedString, blob: &BlobId, pasted: &Pasted, body: AnyElement) -> Div {
-    let blob = blob.clone();
+pub fn pasted_panel(copy: Stateful<Div>, pasted: &Pasted, body: AnyElement) -> Div {
     let shown = pasted.shown();
-    let button = |id: ElementId, label: &'static str| {
-        div()
-            .id(id)
-            .flex_none()
-            .px(style::space::S7)
-            .py(style::r(3.))
-            .rounded(style::radius::R5)
-            .ty(style::ty::CAPTION)
-            .text_color(style::muted())
-            .cursor_pointer()
-            .hover(|s| s.bg(style::hover()).text_color(style::text()))
-            .child(label)
-    };
-    let copy = button(ElementId::NamedInteger(id.clone(), 0), "Copy").on_click(move |_, _, cx| {
-        cx.stop_propagation();
-        copy_pasted(&blob, cx)
-    });
     let header = div()
         .flex()
         .items_center()
@@ -745,7 +716,11 @@ pub fn pasted_panel(id: SharedString, blob: &BlobId, pasted: &Pasted, body: AnyE
         .text_color(style::faint())
         .child("Pasted text")
         .child(div().flex_1())
-        .children(shown.is_some().then_some(copy));
+        .children(
+            shown
+                .is_some()
+                .then_some(copy.bg(gpui::transparent_black())),
+        );
     let cut = shown.is_some_and(|s| s.cut);
     div()
         .w_full()
@@ -1356,7 +1331,7 @@ mod tests {
         let paths = paths(home.path());
         let small = png(40, 30);
         let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, small.clone());
-        let mut item = ClipboardItem::new_image(&image);
+        let mut item = gpui::ClipboardItem::new_image(&image);
         let Some(Intake::Files(mut files)) = pasted(&mut item).unwrap().pop() else {
             panic!("expected an image paste");
         };
