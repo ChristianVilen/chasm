@@ -459,7 +459,8 @@ const COMMAND_CHARS: usize = 200;
 
 /// The command a process runs, as the user would type it: a shell's `-c`
 /// script, a Claude tool call's command without the shell setup Claude
-/// wraps it in, or the program's name and its arguments.
+/// wraps it in, or the program's name and its arguments. It reads on one
+/// line: a script's line breaks and runs of whitespace collapse to spaces.
 pub(crate) fn command_line(args: &[String]) -> String {
     let program = args.first().map_or("", |a| basename(a));
     let line = match args {
@@ -476,10 +477,10 @@ pub(crate) fn command_line(args: &[String]) -> String {
             line
         }
     };
-    let line = line.trim();
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(COMMAND_CHARS) {
         Some((at, _)) => format!("{}…", &line[..at]),
-        None => line.to_owned(),
+        None => line,
     }
 }
 
@@ -982,6 +983,10 @@ mod tests {
         assert_eq!(
             command_line(&args(&["/usr/bin/python3", "-m", "http.server"])),
             "python3 -m http.server"
+        );
+        assert_eq!(
+            command_line(&args(&["sh", "-c", "cd ../app\n\tpnpm  dev\n"])),
+            "cd ../app pnpm dev"
         );
         assert_eq!(command_line(&args(&["-zsh"])), "-zsh");
         assert_eq!(program(&args(&["-zsh"])), "zsh");
