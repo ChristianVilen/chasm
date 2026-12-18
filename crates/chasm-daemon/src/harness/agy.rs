@@ -78,15 +78,19 @@ impl HarnessDriver for Agy {
     }
 
     /// `agy models`, which lists every model and thinking level the
-    /// account offers without opening a session; agy's commands are
-    /// listed only in one.
+    /// account offers without opening a session. agy lists its commands
+    /// only in a session, so they are read off its files.
     fn command_probe(
         &self,
-        _env: &BTreeMap<String, String>,
-        _plugins: &crate::plugin::Plugins,
-        _cwd: &Path,
+        env: &BTreeMap<String, String>,
+        plugins: &crate::plugin::Plugins,
+        cwd: &Path,
     ) -> Option<crate::slash::Probe> {
         use crate::slash::{Listing, Probe, Read};
+        let guide = plugins.arg(&crate::plugin::AGY).map(PathBuf::from);
+        let paths = crate::slash::disk::AgyPaths::new(env, cwd, guide);
+        let commands = crate::slash::disk::agy(&paths);
+        let fallback = commands.clone();
         let mut variants: Vec<(String, String)> = Vec::new();
         Some(Probe {
             args: vec!["models".to_owned()],
@@ -103,7 +107,7 @@ impl HarnessDriver for Agy {
                     Read::Failed("agy models listed none".to_owned())
                 }
                 serde_json::Value::Null => Read::Done(Listing {
-                    commands: Vec::new(),
+                    commands: commands.clone(),
                     models: chasm_agy::models::group(
                         variants
                             .iter()
@@ -113,8 +117,12 @@ impl HarnessDriver for Agy {
                 }),
                 _ => Read::More,
             }),
-            fallback: Box::new(Vec::new),
+            fallback: Box::new(move || fallback),
         })
+    }
+
+    fn command_sources(&self, env: &BTreeMap<String, String>, cwd: &Path) -> Vec<PathBuf> {
+        crate::slash::disk::agy_sources(&crate::slash::disk::AgyPaths::new(env, cwd, None))
     }
 
     fn sync_markers(&self) -> Vec<String> {
@@ -504,7 +512,7 @@ pub(crate) fn bin(env: &BTreeMap<String, String>) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{Question, QuestionOption, RawJson};
+    use chasm_model::{AgentCommand, CommandKind, Question, QuestionOption, RawJson};
     use chasm_protocol::QuestionAnswer;
     use serde_json::{Value, json};
 
@@ -934,5 +942,48 @@ mod tests {
         );
         assert!(inherits("GEMINI_API_KEY") && inherits("GOOGLE_CLOUD_PROJECT"));
         assert!(!inherits("ANTHROPIC_API_KEY") && !inherits("CLAUDE_CONFIG_DIR"));
+    }
+
+    #[test]
+    fn the_command_probe_lists_skills_off_disk_with_agy_models() {
+        use crate::slash::Read;
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, cwd) = (tmp.path().join("home"), tmp.path().join("cwd"));
+        let skill = |path: PathBuf, text: &str| {
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("SKILL.md"), text).unwrap();
+        };
+        skill(
+            cwd.join(".agents/skills/proj"),
+            "---\ndescription: P\n---\n",
+        );
+        skill(home.join(".agents/skills/mine"), "---\nname: mine\n---\n");
+        let env = BTreeMap::from([("HOME".to_owned(), home.display().to_string())]);
+        let plugins = crate::plugin::Plugins::new(tmp.path().join("data"));
+        let skills = |commands: &[AgentCommand]| -> Vec<String> {
+            (commands.iter())
+                .filter(|c| c.kind == CommandKind::Skill)
+                .map(|c| c.name.clone())
+                .filter(|n| ["proj", "mine", "chasm", "chasm-coordinator"].contains(&n.as_str()))
+                .collect()
+        };
+        let want = ["chasm", "chasm-coordinator", "mine", "proj"];
+        let probe = Agy.command_probe(&env, &plugins, &cwd).unwrap();
+        assert_eq!(probe.args, ["models"]);
+        assert_eq!(skills(&(probe.fallback)()), want);
+        let mut read = Agy.command_probe(&env, &plugins, &cwd).unwrap().read;
+        assert!(matches!(
+            read(&Value::String("gemini-x\tGemini X".into())),
+            Read::More
+        ));
+        let Read::Done(listing) = read(&Value::Null) else {
+            panic!("agy models listed nothing");
+        };
+        assert_eq!(skills(&listing.commands), want);
+        assert!(listing.commands.iter().any(|c| c.name == "compact"));
+        assert!(!listing.models.is_empty());
+        let sources = Agy.command_sources(&env, &cwd);
+        assert!(sources.contains(&cwd.join(".agents/skills")));
+        assert!(sources.contains(&home.join(".agents/skills")));
     }
 }
