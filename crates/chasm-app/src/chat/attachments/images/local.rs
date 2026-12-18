@@ -172,7 +172,7 @@ impl Preview {
 /// not.
 fn frame(natural: Size) -> gpui::Div {
     // Its own size, as an SVG's bitmap is drawn denser than that.
-    let (w, _) = fit(natural, (640, 420));
+    let (w, h) = fit(natural, (640, 420));
     div()
         .relative()
         .mt(style::space::S4)
@@ -180,6 +180,11 @@ fn frame(natural: Size) -> gpui::Div {
         // table cell's, shrinks the height with it.
         .w_full()
         .max_w(style::r(w as f32))
+        // Taffy takes the height from the width before capping the width,
+        // so a column wider than the image would give it the column's
+        // width's height. Capping the height too leaves both at the image's
+        // shape, as min(column, w) × h / w = min(column × h / w, h).
+        .max_h(style::r(h as f32))
         // The image's own shape, which `Contain` then fills exactly.
         .aspect_ratio(natural.0.max(1) as f32 / natural.1.max(1) as f32)
         .debug_selector(|| "markdown-image".to_owned())
@@ -619,6 +624,61 @@ mod tests {
         let read = read_bytes(gif, None, &svg()).unwrap();
         assert_eq!(read.natural, (7, 5));
         assert_eq!(&read.image.as_bytes(0).unwrap()[..4], &[0, 0, 200, 255]);
+    }
+
+    /// A preview's box has the image's own shape at the width it is drawn
+    /// at, whether the column is wider or narrower than the image, laid out
+    /// as the transcript lays out a row: its width given, its height as
+    /// tall as its content.
+    #[gpui::test]
+    fn a_preview_box_has_the_shape_of_its_image(cx: &mut gpui::TestAppContext) {
+        use gpui::AvailableSpace::{Definite, MinContent};
+        let cx = cx.add_empty_window();
+        for natural in [(270, 360), (2400, 1600), (60, 40), (300, 2400), (1600, 300)] {
+            for column in [900., 600., 200.] {
+                let measured = Rc::new(std::cell::Cell::new(None));
+                let into = measured.clone();
+                cx.draw(
+                    gpui::Point::default(),
+                    gpui::size(gpui::px(column), gpui::px(6000.)),
+                    move |_, _| {
+                        gpui::canvas(
+                            move |_, window, cx| {
+                                let rem = window.rem_size();
+                                let mut row = div()
+                                    .flex()
+                                    .flex_col()
+                                    .w_full()
+                                    .child(frame(natural))
+                                    .into_any_element();
+                                let outer = row.layout_as_root(
+                                    gpui::size(Definite(gpui::px(column)), MinContent),
+                                    window,
+                                    cx,
+                                );
+                                let (w, h) = fit(natural, (640, 420));
+                                let px = |n: u32| f32::from(style::r(n as f32).to_pixels(rem));
+                                let own = (px(w), px(h));
+                                let margin = f32::from(style::space::S4.to_pixels(rem));
+                                into.set(Some((outer, own, margin)));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full()
+                        .into_any_element()
+                    },
+                );
+                let (outer, own, margin) = measured.get().unwrap();
+                // The width `Contain` draws the image at in its box.
+                let w = own.0.min(column);
+                let h = (w * natural.1 as f32 / natural.0 as f32).min(own.1) + margin;
+                assert!(
+                    (f32::from(outer.height) - h).abs() <= 1.,
+                    "{natural:?} in {column}: {} tall, drawn {w} × {h}",
+                    outer.height
+                );
+            }
+        }
     }
 
     /// Only a file with a pixel below full alpha reads as translucent,
