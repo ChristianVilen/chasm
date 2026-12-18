@@ -383,8 +383,12 @@ fn resume_from(
             // The run is recorded as failed, so the prompt that asked for
             // it isn't retried and the session shows why.
             Err(launch::NotStarted::Unlaunchable(e)) => {
-                launch::fail_run(shared, session, &run_id, &fence, record, &e)
-                    .map_err(String::from)?;
+                match launch::fail_run(shared, session, &run_id, &fence, record, &e) {
+                    Ok(()) => {}
+                    // A removal that took its directory still holds it.
+                    Err(launch::NotStarted::Fenced(_)) => return Ok(Resumed::Fenced),
+                    Err(other) => return Err(other.into()),
+                }
                 shared.engine().control_changed(session);
                 return Err(e);
             }

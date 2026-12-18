@@ -645,6 +645,11 @@ pub(crate) fn launch_run(
         Err(e) => return Err(format!("cannot read its allowed rules: {e}").into()),
     };
     let prepared = (|| -> Result<_, String> {
+        // A checkout removed since the session was made starts no agent:
+        // its run fails at once, rather than after a shim starts in it.
+        if !cwd.is_dir() {
+            return Err(format!("{} is not a directory", cwd.display()));
+        }
         let shim = shim_bin()?;
         let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
         let mut env = agent_env(profile, driver, Some(&run_token))?;
