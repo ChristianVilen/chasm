@@ -273,6 +273,7 @@ On macOS, the default prefix key is `⌃F` (`ctrl-f`). Every built-in direct sho
 |---|---|---|
 | `⇧⌘P` | `shift-cmd-p` | `command-palette` |
 | `⌘K` | `cmd-k` | `search` |
+| `⌘Y` | `cmd-y` | `show-history` |
 | `⌘/` | `cmd-/` | `show-keys` |
 | `⌘,` | `cmd-,` | `show-settings` |
 | `⌘F` | `cmd-f` | `find` |
@@ -409,4 +410,4 @@ Every command below can be bound under `keys.prefix` or `keys.direct` and run fr
 - **Navigation and sidebar**: `navigate-back`, `navigate-forward`, `next-line`, `prev-line`, `line-1`–`line-9` *(macOS only)*, `next-attention`, `switch-project`, `last-project`, `move-project-up`, `move-project-down`, `switch-profile`, `last-profile` *(unbound on Linux)*, `toggle-focus`, `toggle-sidebar`, `close-project` *(unbound)*
 - **Worktrees and editor**: `new-worktree`, `open-in-editor`, `reveal-in-finder` *(unbound)*, `toggle-changes`, `maximise-changes`, `annotate-page`, `toggle-browser` *(unbound)*, `set-up-git` *(unbound)*, `rebase-worktree` *(unbound)*, `merge-worktree` *(unbound)*, `merge-and-remove-worktree`, `remove-worktree`, `clean-up-worktrees`, `recently-removed` *(unbound)*, `copy-branch-name` *(unbound)*
 - **Sessions and agents**: `rename-session`, `copy-session-link` *(unbound)*, `copy-debug-info` *(unbound)*, `archive-session`, `restore-session` *(unbound)*, `snooze-session` *(unbound)*, `wake-session` *(unbound)*, `toggle-read` *(unbound)*, `stop-agent` *(unbound)*, `stop-turn` *(unbound)*, `fork-session` *(unbound)*, `edit-last-prompt` *(unbound)*, `hand-over` *(unbound)*, `choose-agent` *(macOS only)*, `choose-model` *(macOS only)*, `choose-mode` *(macOS only)*, `choose-effort` *(macOS only)*, `focus-composer` *(unbound)*
-- **Popups, processes and app**: `toggle-popup`, `send-prefix`, `command-palette`, `search`, `show-history` *(Linux only)*, `show-keys`, `show-settings` *(macOS only)*, `show-diagnostics` *(unbound)*, `add-project-root` *(unbound)*, `open-config` *(unbound)*, `show-processes` *(unbound)*, `open-port` *(unbound)*, `stop-process` *(unbound)*, `find`, `find-next`, `find-prev`, `text-larger`, `text-smaller`, `text-reset`, `check-for-updates` *(unbound)*, `whats-new` *(unbound)*
+- **Popups, processes and app**: `toggle-popup`, `send-prefix`, `command-palette`, `search`, `show-history`, `show-keys`, `show-settings` *(macOS only)*, `show-diagnostics` *(unbound)*, `add-project-root` *(unbound)*, `open-config` *(unbound)*, `show-processes` *(unbound)*, `open-port` *(unbound)*, `stop-process` *(unbound)*, `find`, `find-next`, `find-prev`, `text-larger`, `text-smaller`, `text-reset`, `check-for-updates` *(unbound)*, `whats-new` *(unbound)*

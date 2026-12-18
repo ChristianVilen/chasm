@@ -581,6 +581,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-,", "show-settings"),
     ("cmd-/", "show-keys"),
     ("cmd-k", "search"),
+    ("cmd-y", "show-history"),
     ("cmd-o", "open-in-editor"),
     ("cmd-n", "new-worktree"),
     ("shift-cmd-p", "command-palette"),
