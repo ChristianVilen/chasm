@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.4 (2026-12-19)
+
 - New: Link to a specific prompt or reply from another chat with Copy message link. Click the link to jump to that turn, or let an agent read it.
 - New: Copy a session link from the sidebar, a tab, History or the command palette and paste it into another chat.
 - New: Rename projects in the sidebar without changing their folders, worktree paths or URLs. Clear the name to restore the folder name. ([#3](https://github.com/raine/chasm/issues/3))
