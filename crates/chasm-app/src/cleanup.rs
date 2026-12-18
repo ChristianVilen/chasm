@@ -86,7 +86,11 @@ enum Status {
     },
     /// chasmd found it changed since it was checked, and kept it.
     Changed(Vec<String>),
-    Failed(String),
+    /// Why; and the operation and attempt chasmd keeps for it, if it ran.
+    Failed(
+        String,
+        Option<(chasm_model::ActionId, chasm_model::ActionId)>,
+    ),
 }
 
 struct Row {
@@ -545,7 +549,7 @@ impl Cleanup {
             let Some(i) = next else { break };
             let row = &mut self.rows[i];
             let Some(token) = row.token().map(str::to_owned) else {
-                row.status = Status::Failed("it wasn't checked".into());
+                row.status = Status::Failed("it wasn't checked".into(), None);
                 continue;
             };
             let action = Action::RemoveWorktree {
@@ -562,7 +566,8 @@ impl Cleanup {
         }
         run.ended = true;
         let summary = self.summary();
-        let failed = (self.rows.iter()).any(|r| matches!(r.status, Status::Failed(_)));
+        let failed = (self.rows.iter()).any(|r| matches!(r.status, Status::Failed(..)));
+        self.forget_failed(cx);
         cx.emit(CleanupEvent::Finished { summary, failed });
     }
 
@@ -601,14 +606,46 @@ impl Cleanup {
             }
             ActResult::Rejected {
                 reason: Rejection::WorktreeFailed(failure),
-            } => Status::Failed(failure.message.clone()),
-            ActResult::Rejected { reason } => Status::Failed(describe(reason)),
+            } => Status::Failed(failure.message.clone(), Some((acked.id, acked.id))),
+            ActResult::Rejected { reason } => Status::Failed(describe(reason), None),
         };
         self.next_removals(cx);
         cx.notify();
     }
 
+    /// Dismisses the failed removals chasmd still keeps as operations, so
+    /// they don't linger once the sheet has told the user. One a retry
+    /// from elsewhere replaced is left to that run.
+    fn forget_failed(&mut self, cx: &mut Context<Self>) {
+        let failed: Vec<_> = (self.rows.iter())
+            .filter_map(|r| match r.status {
+                Status::Failed(_, Some(ids)) => Some(ids),
+                _ => None,
+            })
+            .collect();
+        for (op, attempt) in failed {
+            if self.op_attempt(op, cx) == Some(attempt) {
+                self.hub.update(cx, |hub, _| {
+                    hub.act(Action::DismissWorktreeOp { op, attempt })
+                });
+            }
+        }
+    }
+
+    fn op_attempt(&self, op: chasm_model::ActionId, cx: &App) -> Option<chasm_model::ActionId> {
+        match self.hub.read(cx).view(&self.index) {
+            Some((View::Index(rows), _)) => match rows.get(&Key::WorktreeOp { id: op }) {
+                Some(IndexRow::WorktreeOp(row)) => Some(row.attempt),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if !self.running() {
+            self.forget_failed(cx);
+        }
         cx.emit(CleanupEvent::Dismissed);
     }
 
@@ -630,7 +667,7 @@ impl Cleanup {
                     }
                 }
                 Status::Changed(_) => changed += 1,
-                Status::Failed(_) => failed += 1,
+                Status::Failed(..) => failed += 1,
                 _ => {}
             }
         }
@@ -1067,7 +1104,7 @@ impl Cleanup {
                 .child(status_text("Changed", style::wait()))
                 .child(review("Review…"))
                 .into_any_element(),
-            Status::Failed(_) => div()
+            Status::Failed(..) => div()
                 .flex()
                 .items_center()
                 .gap(style::r(6.))
@@ -1188,7 +1225,7 @@ impl Cleanup {
                     style::wait(),
                 ));
             }
-            Status::Failed(why) => col = col.child(warn(why.clone(), style::fail())),
+            Status::Failed(why, _) => col = col.child(warn(why.clone(), style::fail())),
             Status::Removed { kept: Some(why) } => {
                 col = col.child(
                     div()
@@ -1774,7 +1811,7 @@ mod tests {
                     Status::Removing(_) => "removing".to_owned(),
                     Status::Removed { .. } => "removed".to_owned(),
                     Status::Changed(_) => "changed".to_owned(),
-                    Status::Failed(why) => format!("failed: {why}"),
+                    Status::Failed(why, _) => format!("failed: {why}"),
                 })
                 .collect()
         })

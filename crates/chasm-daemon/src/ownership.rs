@@ -210,7 +210,11 @@ fn open(db: &Connection, project: &str) -> rusqlite::Result<Option<&'static str>
     {
         return Ok(Some("a shell of the project is open"));
     }
-    if open("SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE project_id = ?1)")? {
+    // A failed operation only waits to be retried or dismissed; it works on
+    // nothing, and the project's profile doesn't matter to it.
+    if open(
+        "SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE project_id = ?1 AND state <> 'failed')",
+    )? {
         return Ok(Some("a worktree operation of the project is under way"));
     }
     Ok(None)
@@ -369,5 +373,34 @@ pub(crate) fn act(
                 .map_err(refused)
         }
         _ => Err(Rejection::Unsupported {}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op(db: &Connection, id: &str, state: &str) {
+        db.execute(
+            "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+             started_at, updated_at) VALUES (?1, 'remove', 'p', ?2, '{}', '{}', 0, 0, 0)",
+            [id, state],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_failed_worktree_operation_does_not_hold_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        assert_eq!(open(&db, "p").unwrap(), None);
+        op(&db, "f", "failed");
+        assert_eq!(open(&db, "p").unwrap(), None);
+        op(&db, "r", "running");
+        assert_eq!(
+            open(&db, "p").unwrap(),
+            Some("a worktree operation of the project is under way")
+        );
+        assert_eq!(open(&db, "other").unwrap(), None);
     }
 }
