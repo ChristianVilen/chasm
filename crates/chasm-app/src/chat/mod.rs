@@ -5681,6 +5681,33 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn the_paperclip_attaches_the_files_picked(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let clip = cx.debug_bounds("composer-attach").expect("a paperclip");
+        cx.simulate_click(clip.center(), gpui::Modifiers::none());
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && options.multiple && !options.directories);
+            Some(vec!["/tmp/notes.txt".into(), "/tmp/x.rs".into()])
+        });
+        cx.run_until_parked();
+        let text = chat.read_with(cx, |c, cx| c.editor.read(cx).text().to_owned());
+        assert_eq!(text, "@/tmp/notes.txt @/tmp/x.rs ");
+        // Cancelled, the dialog leaves the draft as it was.
+        cx.simulate_click(clip.center(), gpui::Modifiers::none());
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        let after = chat.read_with(cx, |c, cx| c.editor.read(cx).text().to_owned());
+        assert_eq!(after, text);
+        // Under the palette, which runs "Attach files…", the command waits
+        // only on a worktree that is there.
+        chat.update(cx, |c, cx| c.set_mode(Mode::Suspended, cx));
+        assert_eq!(chat.read_with(cx, |c, cx| c.attach_blocked(cx)), None);
+        chat.update(cx, |c, cx| c.set_checkout_missing(true, cx));
+        assert!(chat.read_with(cx, |c, cx| c.attach_blocked(cx)).is_some());
+    }
+
+    #[gpui::test]
     fn a_prompt_sent_to_an_idle_session_keeps_its_row(cx: &mut TestAppContext) {
         use chasm_protocol::{OutboxRow, OutboxStatus, QueuedPrompt, SendMode};
         let (chat, cx) = asked(cx, live(1, ""));

@@ -130,8 +130,8 @@ the Linux worker by default (as do `--remote` and `RROUTE=1`). Pass `--local`
 (or `RROUTE=0`) to run on the Mac instead. On the Mac, `DIR` holds only
 `routed.env`, a handle naming the worker and the fixture there,
 `/tmp/chasm-routed-<id>/fixture`. Every command given the same `--state DIR`
-runs on the worker. `shot` writes its PNG on the Mac, and `paste` and `drop`
-copy their files to the worker. `scan` looks for the worker user's strings in
+runs on the worker. `shot` writes its PNG on the Mac, and `paste`, `drop` and
+`pick` copy their files to the worker. `scan` looks for the worker user's strings in
 the fixture there, and reads `SHOTS_DIR` with Vision on the Mac, looking for
 the Mac user's. `up` builds on the worker and returns once the app is ready
 (local `up --control --state DIR` also detaches and returns once ready). The
@@ -150,8 +150,8 @@ default routing and `--remote` fall back to the Mac and say so.
 
 Linux key bindings differ: press `ctrl` where macOS has `cmd`, and
 `ctrl-shift-space` for the `ctrl-f` prefix. `front --visible` is refused
-on Linux. Names of files you paste or drop must be distinct and free of
-spaces.
+on Linux. Names of files you paste, drop or pick must be distinct and free
+of spaces.
 
 Use a local Mac demo (`--local`) instead for:
 

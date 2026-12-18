@@ -347,6 +347,7 @@ impl Shell {
             | Cmd::ChooseAgent
             | Cmd::ChooseEffort
             | Cmd::FocusComposer
+            | Cmd::AttachFiles
             | Cmd::ShowHistory
             | Cmd::RevealInFileManager
             | Cmd::RecentlyRemoved

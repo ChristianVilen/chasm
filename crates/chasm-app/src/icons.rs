@@ -73,6 +73,7 @@ icons! {
     Minus => "minus.svg",
     More => "more.svg",
     Narrow => "narrow.svg",
+    Paperclip => "paperclip.svg",
     Paste => "paste.svg",
     Pencil => "pencil.svg",
     Pi => "pi.svg",

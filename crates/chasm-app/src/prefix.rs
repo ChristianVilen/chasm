@@ -240,6 +240,9 @@ pub enum Cmd {
     ChooseEffort,
     /// Gives the shown session's composer focus.
     FocusComposer,
+    /// Picks files in the system's dialog for the shown session's
+    /// composer, as its paperclip does.
+    AttachFiles,
     /// Shows History, as the sidebar's "History" does.
     ShowHistory,
     /// Reveals the selected worktree in the file manager.

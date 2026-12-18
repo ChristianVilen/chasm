@@ -2106,6 +2106,7 @@ impl ChatView {
                 harness,
                 false,
                 self.model_pill(settable, false, cx),
+                Some(self.attach_button(cx)),
                 self.mcp_indicator(window, cx),
                 [
                     self.mode_pill(settable, squeeze, cx),
@@ -2397,6 +2398,7 @@ impl ChatView {
                     self.harness(),
                     true,
                     self.model_pill(false, true, cx),
+                    Some(attach_mark(false).into_any_element()),
                     None,
                     [
                         self.mode_pill(false, squeeze, cx),
@@ -2761,6 +2763,7 @@ fn foot(
     harness: Harness,
     inert: bool,
     model: Option<AnyElement>,
+    attach: Option<AnyElement>,
     mcp: Option<AnyElement>,
     settings: [Option<AnyElement>; 3],
     hint: Option<AnyElement>,
@@ -2791,10 +2794,52 @@ fn foot(
                 .children(settings.into_iter().flatten())
                 .child(room),
         )
+        .children(attach)
         .children(mcp)
         .children(state.and_then(|s| meta::context_ring(s, harness, inert)))
         .children(hint)
         .child(action)
+}
+
+/// The paperclip that opens the system's file picker; unless `live`, as a
+/// read-only chat's composer shows it, inert.
+fn attach_mark(live: bool) -> gpui::Stateful<Div> {
+    div()
+        .id("composer-attach")
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(style::height::H22)
+        .rounded(style::radius::R4)
+        .group("composer-attach")
+        .child(
+            icon(Icon::Paperclip, style::icon::I14)
+                .text_color(style::muted())
+                .when(live, |i| {
+                    i.group_hover("composer-attach", |s| s.text_color(style::text()))
+                }),
+        )
+}
+
+impl ChatView {
+    /// The foot's paperclip: picks files to attach, as dropping them would;
+    /// inert while the chat takes no files, as under an overlay.
+    fn attach_button(&self, cx: &Context<Self>) -> AnyElement {
+        if !self.takes_drops() {
+            return attach_mark(false).into_any_element();
+        }
+        attach_mark(true)
+            .debug_selector(|| "composer-attach".to_owned())
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()))
+            .active(|s| s.bg(style::press()))
+            .tooltip_beside(|_, cx| {
+                crate::tooltip::command("Attach files", crate::prefix::Cmd::AttachFiles, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx)))
+            .into_any_element()
+    }
 }
 
 /// Size one grid cell to the wider of Send and Stop, including the

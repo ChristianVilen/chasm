@@ -113,6 +113,10 @@ impl Shell {
                 Err(e) => why(Err(e)),
             },
             Cmd::FocusComposer => why(self.shown_chat(cx).map(drop)),
+            Cmd::AttachFiles => match self.shown_chat(cx) {
+                Ok(chat) => chat.read(cx).attach_blocked(cx).map(str::to_owned),
+                Err(e) => why(Err(e)),
+            },
             Cmd::RevealInFileManager => (self.selected_worktree().is_none())
                 .then(|| "No worktree is selected to reveal.".to_owned()),
             Cmd::RecentlyRemoved => {
@@ -216,6 +220,11 @@ impl Shell {
             Cmd::FocusComposer => {
                 if let Some(chat) = chat {
                     chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
+                }
+            }
+            Cmd::AttachFiles => {
+                if let Some(chat) = chat {
+                    chat.update(cx, |chat, cx| chat.attach_files(window, cx));
                 }
             }
             Cmd::ShowHistory => self.open_history(window, cx),

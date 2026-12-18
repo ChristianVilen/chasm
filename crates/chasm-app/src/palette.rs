@@ -436,6 +436,12 @@ const SPECS: &[Spec] = &[
         "prompt input type write message reply chat",
     ),
     spec(
+        "attach-files",
+        "Attach files…",
+        Group::Agents,
+        "attachment upload image video picture screenshot paperclip file picker add",
+    ),
+    spec(
         "stop-turn",
         "Stop the turn",
         Group::Agents,

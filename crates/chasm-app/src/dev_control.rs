@@ -187,6 +187,17 @@ pub fn reveal(path: &std::path::Path) {
         .push(path.display().to_string());
 }
 
+/// The files the next file dialog answers with, as `pick` queued them.
+static PICKED: std::sync::Mutex<Option<Vec<std::path::PathBuf>>> = std::sync::Mutex::new(None);
+
+/// The files `pick` queued for the next file dialog, taken.
+pub fn take_picked() -> Option<Vec<std::path::PathBuf>> {
+    PICKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
 pub fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -434,6 +445,13 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .join(" ")),
+        (Some("pick"), files) if !files.is_empty() => {
+            *PICKED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(files.iter().map(std::path::PathBuf::from).collect());
+            Ok(String::new())
+        }
         (Some("wait-id"), [id]) => {
             let b = wait_for_target(id, window, cx).await?;
             Ok(format!(

@@ -640,6 +640,7 @@ impl Cmd {
             "choose-agent" => ChooseAgent,
             "choose-effort" => ChooseEffort,
             "focus-composer" => FocusComposer,
+            "attach-files" => AttachFiles,
             "show-history" => ShowHistory,
             "reveal-in-finder" => RevealInFileManager,
             "recently-removed" => RecentlyRemoved,

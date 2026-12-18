@@ -298,6 +298,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             session("Choose Model…", "choose-model"),
             session("Choose Mode…", "choose-mode"),
             session("Choose Reasoning Effort…", "choose-effort"),
+            session("Attach Files…", "attach-files"),
             SEP,
             cmd("Next Agent Needing You", "next-attention"),
         ],

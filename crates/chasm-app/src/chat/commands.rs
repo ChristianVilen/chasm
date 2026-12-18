@@ -1,7 +1,7 @@
 //! What the window's session commands ask of the chat that shows the
 //! session: its latest reply to fork from, its prompts to rewind to,
-//! stopping its turn, focusing its composer and opening the composer's
-//! menus. Each says why it can't, in a sentence a palette row shows.
+//! stopping its turn, focusing its composer, attaching files to it and
+//! opening the composer's menus. Each says why it can't, in a sentence a palette row shows.
 
 use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use gpui::{App, Context, Focusable as _, Window};
@@ -168,6 +168,38 @@ impl ChatView {
             .rewind_focus(cx)
             .unwrap_or_else(|| self.editor.read(cx).focus_handle(cx));
         window.focus(&focus, cx);
+    }
+
+    /// Why files can't be attached to the composer now.
+    pub fn attach_blocked(&self, cx: &App) -> Option<&'static str> {
+        if let Some(why) = self.inactive(cx) {
+            return Some(why);
+        }
+        (self.checkout_missing && self.answering.is_none())
+            .then_some("The session's worktree is missing.")
+    }
+
+    /// Opens the system's file picker and takes the files chosen into the
+    /// composer as dropping them would: images and videos as attachments,
+    /// other files as their mentions.
+    pub fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chosen) = crate::folder_dialog::choose_files(cx) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(paths) = chosen.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                if paths.is_empty() || !this.takes_drops() {
+                    return;
+                }
+                this.take_in(super::attachments::dropped(&paths), window, cx);
+                this.focus_composer(window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Why `menu` can't open now.

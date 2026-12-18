@@ -32,6 +32,7 @@ Usage:
   scripts/demo-app release --state DIR X Y
   scripts/demo-app paste --state DIR [--as-text] FILE
   scripts/demo-app drop --state DIR X Y FILE...
+  scripts/demo-app pick --state DIR FILE...
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
   scripts/demo-app frames --state DIR [--every MS] OUTDIR N KEY...
   scripts/demo-app back --state DIR
@@ -51,7 +52,7 @@ Routed demos: on macOS, `up --control --state DIR` and `up --headless
 which builds the binaries. Pass --local (or RROUTE=0) to run on this Mac
 instead, or --remote (or RROUTE=1) to ask for routing explicitly. DIR on
 this Mac is only a handle: every command given --state DIR runs on the
-worker, `shot` writes its PNG here, `paste` and `drop` copy their files
+worker, `shot` writes its PNG here, `paste`, `drop` and `pick` copy their files
 there, and `scan` scans the fixture there and SHOTS_DIR here. `up`
 returns once the app is ready (both routed and local with --control --state
 DIR); the demo keeps running until `down --state DIR`, which also removes
@@ -328,6 +329,8 @@ permission:
                The user's clipboard is left alone.
   drop         Drop the FILEs at X, Y as Finder would, without
                activating the app.
+  pick         Answer the app's next file dialog, such as the composer's
+               paperclip opens, with the FILEs instead of showing it.
   shot         Resize as front does, then draw the window offscreen and
                save its content to PATH as a PNG, at N pixels per point
                (the display's own if not given). The title bar's traffic
@@ -379,7 +382,7 @@ orig_args=("$@")
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | close | reopen | windows | update | browser | page | drag | release | paste | drop | shot | frames | back | \
+  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | close | reopen | windows | update | browser | page | drag | release | paste | drop | pick | shot | frames | back | \
     shoot | scene | undo-scene | scan | scan-shots | pause | play | __inner)
     command=$1
     shift
@@ -1086,8 +1089,8 @@ routed_shot() {
   printf '%s %s\n' "${args[0]}" "$dims"
 }
 
-# Copies the files paste or drop names to the worker, then pastes or
-# drops those copies there.
+# Copies the files paste, drop or pick names to the worker, then pastes,
+# drops or picks those copies there.
 routed_upload() {
   local dir f name files=() names=" " there=() tarred=()
   if [[ "$command" == paste ]]; then
@@ -1096,6 +1099,12 @@ routed_upload() {
       exit 2
     }
     files=("${args[0]}")
+  elif [[ "$command" == pick ]]; then
+    [[ ${#args[@]} -ge 1 ]] || {
+      usage >&2
+      exit 2
+    }
+    files=("${args[@]}")
   else
     [[ ${#args[@]} -ge 3 ]] || {
       usage >&2
@@ -1122,6 +1131,8 @@ routed_upload() {
     else
       on_worker scripts/demo-app paste --state "$r_fixture" "${there[0]}"
     fi
+  elif [[ "$command" == pick ]]; then
+    on_worker scripts/demo-app pick --state "$r_fixture" "${there[@]}"
   else
     on_worker scripts/demo-app drop --state "$r_fixture" "${args[0]}" "${args[1]}" "${there[@]}"
   fi
@@ -1154,7 +1165,7 @@ if ! $linux && [[ -z ${RROUTE_SIDE-} ]]; then
     case "$command" in
       shot) routed_shot ;;
       frames) die "frames runs on a local demo only" ;;
-      paste | drop) routed_upload ;;
+      paste | drop | pick) routed_upload ;;
       scan)
         on_worker scripts/demo-app scan --state "$r_fixture"
         [[ ${#args[@]} -eq 0 ]] || "$root/scripts/demo-app" scan-shots "${args[0]}"
@@ -1173,10 +1184,10 @@ if ! $linux && [[ -z ${RROUTE_SIDE-} ]]; then
 fi
 
 case "$command" in
-  front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | close | reopen | windows | update | drag | release | paste | drop | shot | frames | back)
+  front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | close | reopen | windows | update | drag | release | paste | drop | pick | shot | frames | back)
     case "$command:${#args[@]}" in
       front:0 | back:0 | opened:0 | port-menus:0 | revealed:0 | close:0 | reopen:0 | windows:0 | update:[1-9]* | keys:[1-9]* | shot:1 | move:[23] | click:[234] | scroll:4 | drag:4 | drag:5 | release:2) ;;
-      wait-id:1 | click-id:1 | paste:1 | drop:[3-9]* | drop:[1-9][0-9]* | frames:[3-9]* | frames:[1-9][0-9]*) ;;
+      wait-id:1 | click-id:1 | paste:1 | drop:[3-9]* | drop:[1-9][0-9]* | pick:[1-9]* | frames:[3-9]* | frames:[1-9][0-9]*) ;;
       *) state="" ;;
     esac
     [[ -n "$state" ]] || {
@@ -1263,6 +1274,15 @@ case "$command" in
           files+=("$(cd "$(dirname "$f")" && pwd)/$(basename "$f")")
         done
         control "drop ${args[0]} ${args[1]} ${files[*]}" >/dev/null
+        ;;
+      pick)
+        files=()
+        for f in "${args[@]}"; do
+          [[ -e "$f" ]] || die "no file $f"
+          [[ "$f" != *[[:space:]]* ]] || die "$f: a path with spaces can't be sent"
+          files+=("$(cd "$(dirname "$f")" && pwd)/$(basename "$f")")
+        done
+        control "pick ${files[*]}" >/dev/null
         ;;
       back) control back >/dev/null ;;
       frames)

@@ -332,6 +332,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "choose-agent",
     "choose-effort",
     "focus-composer",
+    "attach-files",
     "show-history",
     "reveal-in-finder",
     "recently-removed",
