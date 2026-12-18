@@ -22,6 +22,7 @@ use chasm_model::SessionId;
 use chasm_protocol::{AttentionRank, AttentionReason, Key, Row};
 
 use crate::sync::AttentionEdge;
+use crate::workspace::Selection;
 
 /// How long a session's edges gather before its banner is decided.
 pub const COALESCE: Duration = Duration::from_millis(350);
@@ -208,6 +209,61 @@ impl Badge {
                 !self.seen.contains(*cause)
             })
             .count()
+    }
+}
+
+/// The banners posted in this process that may still be listed, so each
+/// is taken back once the user has seen its agent or shell, or its agent's
+/// cause is gone.
+#[derive(Debug, Default)]
+pub struct Posted {
+    /// Each agent's banner and the cause it tells.
+    agents: HashMap<SessionId, String>,
+    shells: HashSet<chasm_model::TerminalId>,
+}
+
+impl Posted {
+    pub fn agent(&mut self, session: SessionId, cause_id: &str) {
+        self.agents.insert(session, cause_id.to_owned());
+    }
+
+    pub fn shell(&mut self, terminal: chasm_model::TerminalId) {
+        self.shells.insert(terminal);
+    }
+
+    /// Takes out the banners to dismiss: those whose agent or shell is
+    /// `seen`, and, against current `rows`, those whose agent's cause is no
+    /// longer its effective one (answered, replaced, snoozed or archived)
+    /// or whose agent or shell is gone.
+    pub fn stale(
+        &mut self,
+        rows: Option<&HashMap<Key, Row>>,
+        seen: impl Fn(Selection) -> bool,
+    ) -> Vec<Selection> {
+        let mut stale = Vec::new();
+        self.agents.retain(|&session, cause_id| {
+            let gone = rows.is_some_and(|rows| {
+                let Some(Row::Session(row)) = rows.get(&Key::Session { id: session }) else {
+                    return true;
+                };
+                row.disposition.is_some()
+                    || row.effective_attention.as_ref().map(|a| &a.cause_id) != Some(cause_id)
+            });
+            let keep = !(gone || seen(Selection::Agent(session)));
+            if !keep {
+                stale.push(Selection::Agent(session));
+            }
+            keep
+        });
+        self.shells.retain(|&terminal| {
+            let gone = rows.is_some_and(|rows| !rows.contains_key(&Key::Terminal { id: terminal }));
+            let keep = !(gone || seen(Selection::Terminal(terminal)));
+            if !keep {
+                stale.push(Selection::Terminal(terminal));
+            }
+            keep
+        });
+        stale
     }
 }
 
@@ -643,5 +699,86 @@ mod tests {
         assert_eq!(badge.count(finished.values(), |_| true), 0);
         let asking = rows([row(id(1), Some(("b", AttentionReason::Question {})))]);
         assert_eq!(badge.count(asking.values(), HIDDEN), 1);
+    }
+
+    #[test]
+    fn a_posted_banner_goes_once_its_agent_is_seen() {
+        let rows = rows([
+            row(id(1), Some(("a", approval()))),
+            row(id(2), Some(("b", approval()))),
+        ]);
+        let mut posted = Posted::default();
+        posted.agent(id(1), "a");
+        posted.agent(id(2), "b");
+        assert!(posted.stale(Some(&rows), |_| false).is_empty());
+        assert_eq!(
+            posted.stale(Some(&rows), |s| s == Selection::Agent(id(2))),
+            [Selection::Agent(id(2))]
+        );
+        assert!(
+            posted.stale(Some(&rows), |_| true) == [Selection::Agent(id(1))],
+            "dismissed once"
+        );
+        assert!(posted.stale(Some(&rows), |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_posted_banner_goes_once_its_cause_does() {
+        let mut posted = Posted::default();
+        for n in 1..=5 {
+            posted.agent(id(n), "a");
+        }
+        let mut snoozed = row(id(3), Some(("a", approval())));
+        let mut archived = row(id(4), Some(("a", approval())));
+        for (row, disposition) in [
+            (
+                &mut snoozed,
+                Disposition::Snoozed {
+                    until: SnoozeUntil::UntilNeeded {},
+                    since_ms: 1,
+                },
+            ),
+            (&mut archived, Disposition::Archived { since_ms: 1 }),
+        ] {
+            let Row::Session(s) = row else { unreachable!() };
+            s.disposition = Some(disposition);
+        }
+        let rows = rows([
+            row(id(1), Some(("a", approval()))),
+            row(id(2), None),
+            snoozed,
+            archived,
+            row(id(5), Some(("b", approval()))),
+        ]);
+        // Nothing to judge by while the rows aren't current.
+        assert!(posted.stale(None, |_| false).is_empty());
+        let mut stale = posted.stale(Some(&rows), |_| false);
+        stale.sort_by_key(|s| s.agent());
+        let expected: Vec<_> = (2..=5).map(|n| Selection::Agent(id(n))).collect();
+        assert_eq!(stale, expected);
+        // Its row gone too.
+        assert_eq!(
+            posted.stale(Some(&HashMap::new()), |_| false),
+            [Selection::Agent(id(1))]
+        );
+    }
+
+    #[test]
+    fn a_posted_shell_banner_goes_once_seen_or_closed() {
+        let terminal = |n: u8| -> chasm_model::TerminalId {
+            format!("01JEB6Q8Z3M4N5P6Q7R8S9T0W{n}").parse().unwrap()
+        };
+        let mut posted = Posted::default();
+        posted.shell(terminal(1));
+        posted.shell(terminal(2));
+        assert!(posted.stale(None, |_| false).is_empty());
+        assert_eq!(
+            posted.stale(None, |s| s == Selection::Terminal(terminal(1))),
+            [Selection::Terminal(terminal(1))]
+        );
+        assert_eq!(
+            posted.stale(Some(&rows([])), |_| false),
+            [Selection::Terminal(terminal(2))]
+        );
     }
 }

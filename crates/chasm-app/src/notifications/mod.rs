@@ -63,6 +63,8 @@ pub struct Notifier {
     badge: Option<usize>,
     /// What the Dock leaves out as seen.
     seen: policy::Badge,
+    /// The banners to take back once seen.
+    posted: policy::Posted,
     /// The `Index` snapshot bursts were gathered against.
     index_snapshot: u64,
     shell: Option<WindowHandle<Root>>,
@@ -115,6 +117,7 @@ impl Notifier {
                 timer: None,
                 badge: None,
                 seen: policy::Badge::default(),
+                posted: policy::Posted::default(),
                 index_snapshot: 0,
                 shell: None,
                 click: None,
@@ -187,8 +190,11 @@ impl Notifier {
                     cx.observe(&shell, |this, _, cx| this.update_badge(cx))
                         .detach();
                     cx.observe_window_activation(window, |this, window, cx| {
-                        if this.enabled && window.is_window_active() {
-                            notify::refresh(cx).detach();
+                        if window.is_window_active() {
+                            if this.enabled {
+                                notify::refresh(cx).detach();
+                            }
+                            this.dismiss_stale(cx);
                         }
                     })
                     .detach();
@@ -220,7 +226,8 @@ impl Notifier {
         self.route_click(cx);
     }
 
-    /// Puts the count on the Dock, leaving out what the user has seen.
+    /// Puts the count on the Dock, leaving out what the user has seen,
+    /// and takes back the banners gone stale.
     fn update_badge(&mut self, cx: &mut App) {
         let visible = self.visible_agents(cx);
         let count = current_rows(&self.hub, &self.index, cx).map_or(0, |rows| {
@@ -230,18 +237,44 @@ impl Notifier {
             self.badge = Some(count);
             notify::set_badge(cx, count);
         }
+        self.dismiss_stale(cx);
     }
 
-    /// The agents the window shows the user now.
-    fn visible_agents(&self, cx: &App) -> Vec<SessionId> {
+    /// Takes back the banners whose agent or shell the user looks at in
+    /// the active window, or whose agent no longer waits on their cause.
+    fn dismiss_stale(&mut self, cx: &mut App) {
+        let seen = if self.window_active(cx) {
+            self.visible_leaves(cx)
+        } else {
+            Vec::new()
+        };
+        let rows = current_rows(&self.hub, &self.index, cx);
+        let stale = self.posted.stale(rows, |leaf| seen.contains(&leaf));
+        for leaf in stale {
+            let id = match leaf {
+                Selection::Agent(session) => session.to_string(),
+                Selection::Terminal(terminal) => format!("{TERMINAL_TAG}{terminal}"),
+            };
+            if let Some(tag) = Tag::new(self.channel.clone(), id) {
+                eprintln!("chasm-app: banner dismissed for {leaf:?}");
+                notify::dismiss(cx, &tag);
+            }
+        }
+    }
+
+    /// The agents and shells the window shows now.
+    fn visible_leaves(&self, cx: &App) -> Vec<Selection> {
         self.shell
             .and_then(|root| root.read(cx).ok())
-            .map(|root| {
-                (root.shell().read(cx).visible_leaves().into_iter())
-                    .filter_map(Selection::agent)
-                    .collect()
-            })
+            .map(|root| root.shell().read(cx).visible_leaves())
             .unwrap_or_default()
+    }
+
+    /// The agents the window shows now.
+    fn visible_agents(&self, cx: &App) -> Vec<SessionId> {
+        (self.visible_leaves(cx).into_iter())
+            .filter_map(Selection::agent)
+            .collect()
     }
 
     /// Whether banners post now. Sounds don't depend on it.
@@ -299,11 +332,8 @@ impl Notifier {
     /// terminal's.
     fn post_notice(&mut self, terminal: TerminalId, title: &str, body: &str, cx: &mut App) {
         let shown = self
-            .shell
-            .and_then(|root| root.read(cx).ok())
-            .is_some_and(|root| {
-                (root.shell().read(cx).visible_leaves()).contains(&Selection::Terminal(terminal))
-            });
+            .visible_leaves(cx)
+            .contains(&Selection::Terminal(terminal));
         if !(shown && self.window_active(cx))
             && let Some(sound) = self.sounds(cx).and_then(|sounds| sounds.shell.clone())
         {
@@ -337,6 +367,9 @@ impl Notifier {
         };
         let outcome = notify::post(cx, &tag, &shown);
         eprintln!("chasm-app: banner for terminal {terminal}: {outcome:?}");
+        if outcome == PostOutcome::Posted {
+            self.posted.shell(terminal);
+        }
         if outcome == PostOutcome::NotAuthorized {
             notify::refresh(cx).detach();
         }
@@ -434,6 +467,9 @@ impl Notifier {
             "chasm-app: banner for {} ({}): {outcome:?}",
             banner.session, banner.cause_id
         );
+        if outcome == PostOutcome::Posted {
+            self.posted.agent(banner.session, &banner.cause_id);
+        }
         if outcome == PostOutcome::NotAuthorized {
             // Allowed in System Settings since it was last read?
             notify::refresh(cx).detach();
