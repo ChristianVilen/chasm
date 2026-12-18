@@ -395,3 +395,242 @@ fn a_long_edit_line_scrolls_sideways(cx: &mut TestAppContext) {
     assert_ne!(top(cx), before, "the transcript didn't scroll");
     assert_eq!(wide.offset().y, -max.y);
 }
+
+/// What each kind of tool card draws as selectable paragraphs is what
+/// find searches: the same keys, with the same text, as
+/// [`ChatView::tool_paragraphs`] numbers them, bar a diff's rows.
+#[gpui::test]
+fn tool_cards_draw_the_paragraphs_find_searches(cx: &mut TestAppContext) {
+    use chasm_model::{ItemStatus, ToolKind, ToolOutcome, ToolResult};
+    use std::collections::BTreeMap;
+    let result = |outcome, preview: &str| {
+        Some(ToolResult {
+            outcome,
+            preview: preview.into(),
+            full: None,
+            patch: Vec::new(),
+            exit_code: None,
+        })
+    };
+    let ok = |preview: &str| result(ToolOutcome::Success, preview);
+    let apply_patch = chasm_codex::tools::call(&serde_json::json!({"type":"fileChange","changes":[
+        {"path":"src/a.rs","kind":{"type":"update"}},
+        {"path":"tests/a.rs","kind":{"type":"add"}}
+    ]}))
+    .unwrap();
+    let edit = serde_json::json!({
+        "file_path": "src/lib.rs",
+        "old_string": "let a = 1;\nlet b = 2;",
+        "new_string": "let a = 1;\nlet b = 3;\nlet c = 4;",
+    });
+    // Each call's tool, name, input, result, status and live tail.
+    #[allow(clippy::type_complexity)]
+    let calls: Vec<(
+        &str,
+        ToolKind,
+        String,
+        serde_json::Value,
+        Option<ToolResult>,
+        Option<String>,
+    )> = vec![
+        (
+            "bash",
+            ToolKind::Bash,
+            "Bash".into(),
+            serde_json::json!({"command": "ls\necho hi"}),
+            ok("one\ntwo"),
+            None,
+        ),
+        (
+            "bash that printed nothing",
+            ToolKind::Bash,
+            "Bash".into(),
+            serde_json::json!({"command": "true"}),
+            ok(""),
+            None,
+        ),
+        (
+            "mcp",
+            ToolKind::Mcp,
+            "mcp__test__search".into(),
+            serde_json::json!({"query": "zebra", "limit": 3}),
+            ok("found it"),
+            None,
+        ),
+        (
+            "question",
+            ToolKind::Other,
+            "AskUserQuestion".into(),
+            serde_json::json!({"questions": [
+                {"question": "Which one?", "options": ["a", "b"]},
+                {"question": "And then?", "options": [{"label": "c"}]},
+            ]}),
+            ok("a"),
+            None,
+        ),
+        (
+            "json input",
+            ToolKind::Other,
+            "Custom".into(),
+            serde_json::json!({"nested": {"a": [1, 2]}}),
+            ok("done"),
+            None,
+        ),
+        (
+            "apply_patch",
+            apply_patch.kind,
+            apply_patch.name,
+            apply_patch.input,
+            ok("src/a.rs\ntests/a.rs"),
+            None,
+        ),
+        (
+            "edit",
+            ToolKind::Edit,
+            "Edit".into(),
+            edit.clone(),
+            ok("edited"),
+            None,
+        ),
+        (
+            "failed edit",
+            ToolKind::Edit,
+            "Edit".into(),
+            edit,
+            result(ToolOutcome::Error, "no such string"),
+            None,
+        ),
+        (
+            "running",
+            ToolKind::Bash,
+            "Bash".into(),
+            serde_json::json!({"command": "make"}),
+            None,
+            Some("building\nlinking".into()),
+        ),
+    ];
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+    let chat = chats[0].clone();
+    for (round, (what, tool, name, input, result, live_tail)) in calls.into_iter().enumerate() {
+        for (layout, under_run) in [false, true].into_iter().enumerate() {
+            // Each snapshot is a subscription of its own.
+            let sub = 300 + (round * 2 + layout) as u32;
+            let mut row = reply(1, "", ItemStatus::Complete);
+            row.item.id = chasm_model::ItemId::user("call");
+            row.item.body = ItemBody::ToolCall {
+                tool,
+                name: name.clone(),
+                input: input.clone(),
+                result: result.clone(),
+                ended_ms: None,
+                live_tail: live_tail.clone(),
+            };
+            let id = row.item.id.clone();
+            let mut rows = vec![row.clone()];
+            // A lone call is the run's inline card; with another, the
+            // open run draws each on a row of its own.
+            let key = if under_run {
+                RowKey::Run(ScopeId::Main {}, id.clone())
+            } else {
+                let mut other = reply(2, "", ItemStatus::Complete);
+                other.item.id = chasm_model::ItemId::user("other");
+                other.item.body = ItemBody::ToolCall {
+                    tool: ToolKind::Bash,
+                    name: "Bash".into(),
+                    input: serde_json::json!({"command": "pwd"}),
+                    result: ok("/"),
+                    ended_ms: None,
+                    live_tail: None,
+                };
+                rows.push(other);
+                RowKey::Item(ScopeId::Main {}, id.clone())
+            };
+            serve_scope(cx, 1, ScopeId::Main {}, sub, rows);
+            // A command that printed nothing has no card to open.
+            let open_ok =
+                !(tool == ToolKind::Bash && result.as_ref().is_some_and(|r| r.preview.is_empty()));
+            // Open them, if an earlier call hasn't left them so.
+            let open = |key: RowKey, cx: &mut VisualTestContext| {
+                chat.update(cx, |chat, cx| {
+                    if !chat.model.is_open(&key) {
+                        chat.toggle(key, cx);
+                    }
+                })
+            };
+            if !under_run {
+                open(RowKey::Run(ScopeId::Main {}, id.clone()), cx);
+            }
+            if open_ok {
+                open(key.clone(), cx);
+            }
+            find::tests::frames(cx);
+            cx.update(|window, _| window.refresh());
+            find::tests::frames(cx);
+
+            let label = format!(
+                "{what} ({})",
+                if under_run { "under a run" } else { "own row" }
+            );
+            let (drawn, expected) = chat.update(cx, |chat, cx| {
+                let ix = chat
+                    .rows
+                    .iter()
+                    .position(|row| row.key == key)
+                    .unwrap_or_else(|| panic!("{label}: no row"));
+                let body = chat.select_at(ix, 0).key.0;
+                let drawn: BTreeMap<usize, String> = chat
+                    .selection
+                    .read(cx)
+                    .paragraphs()
+                    .filter(|((b, _), _)| *b == body)
+                    .map(|((_, n), text)| (n, text.to_owned()))
+                    .collect();
+                let item = &row.item;
+                let state = chat.call_state(item.status, result.as_ref());
+                let edit = diff::Edit {
+                    id: &item.id,
+                    cumulative: None,
+                    rev: row.rev,
+                    tool,
+                    input: &input,
+                    result: result.as_ref(),
+                };
+                let (paras, _) = chat.tool_paragraphs(
+                    &name,
+                    &edit,
+                    state,
+                    live_tail.as_deref(),
+                    matches!(key, RowKey::Run(..)),
+                );
+                let mut expected: BTreeMap<usize, Option<String>> = paras
+                    .into_iter()
+                    .map(|(n, _, text)| (n, Some(text)))
+                    .collect();
+                // The diff's rows aren't in `tool_paragraphs`.
+                if matches!(tool, ToolKind::Edit | ToolKind::Write)
+                    && let Some(rows) = chat
+                        .diffs
+                        .counts(&edit)
+                        .map(|_| chat.diffs.row_count(&edit))
+                {
+                    for n in 2..2 + rows {
+                        expected.entry(n).or_insert(None);
+                    }
+                }
+                (drawn, expected)
+            });
+            assert!(!drawn.is_empty(), "{label}: nothing was drawn");
+            assert_eq!(
+                drawn.keys().collect::<Vec<_>>(),
+                expected.keys().collect::<Vec<_>>(),
+                "{label}: keys differ: {drawn:?} vs {expected:?}"
+            );
+            for (n, text) in &expected {
+                if let Some(text) = text {
+                    assert_eq!(&drawn[n], text, "{label}: paragraph {n}");
+                }
+            }
+        }
+    }
+}
