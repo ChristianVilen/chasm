@@ -1973,6 +1973,13 @@ impl Shell {
             TabEvent::Rename(_) => {}
             TabEvent::NewShell => self.new_shell(worktree, cx),
             TabEvent::TogglePopup => self.toggle_popup(window, cx),
+            TabEvent::DragOver(at) => {
+                if self.tab_drop != at {
+                    self.tab_drop = at;
+                    cx.notify();
+                }
+            }
+            TabEvent::Drop(id, fallback) => self.tab_dropped(worktree, id, fallback, cx),
             TabEvent::Menu(id, at) => {
                 if let Some(session) = self.tab_session(&worktree, id, cx) {
                     self.sidebar_event(
@@ -3793,7 +3800,10 @@ impl Shell {
         let this = cx.entity().downgrade();
         tabs::render(
             tabs::Props {
+                worktree: worktree.clone(),
                 tabs: tabs.unwrap_or_default(),
+                // A drag let go anywhere takes its indicator with it.
+                drop: self.tab_drop.clone().filter(|_| cx.has_active_drag()),
                 shell_target: crate::dev_control::targets_enabled()
                     .then(|| format!("new-shell-{}", crate::paths::basename(&worktree.path))),
                 can_act: self.hub.read(cx).state().can_act(),

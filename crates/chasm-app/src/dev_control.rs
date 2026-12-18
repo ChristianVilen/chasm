@@ -461,10 +461,11 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                 ("move", [x, y]) => (parse_point(x, y)?, None, 0),
                 ("click", [x, y]) => (parse_point(x, y)?, Some(MouseButton::Left), 1),
                 ("click", [x, y, "right"]) => (parse_point(x, y)?, Some(MouseButton::Right), 1),
+                ("click", [x, y, "middle"]) => (parse_point(x, y)?, Some(MouseButton::Middle), 1),
                 ("click", [x, y, "double"]) => (parse_point(x, y)?, Some(MouseButton::Left), 2),
                 ("click", [x, y, "triple"]) => (parse_point(x, y)?, Some(MouseButton::Left), 3),
                 _ => bail!(
-                    "usage: move X Y [cmd], click X Y [right|double|triple] [cmd], or click-id ID"
+                    "usage: move X Y [cmd], click X Y [right|middle|double|triple] [cmd], or click-id ID"
                 ),
             };
             inside(window, at, cx)?;

@@ -4,17 +4,18 @@
 //! sidebar header's `+`.
 
 use chasm_model::{PaneId, WindowId};
-use chasm_protocol::AttentionRank;
+use chasm_protocol::{AttentionRank, WorktreeRef};
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FontWeight, KeyBinding, MouseButton, MouseDownEvent,
-    SharedString, Stateful, Window, actions, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Div, DragMoveEvent, FontWeight, KeyBinding, MouseButton,
+    MouseDownEvent, MouseUpEvent, SharedString, Stateful, Window, actions, div, prelude::*, px,
 };
 
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
-use crate::sidebar::{self, Mark};
+use crate::sidebar::folds::TabDropAt;
+use crate::sidebar::{self, DragChip, Mark, TabDrag};
 use crate::style;
 use crate::style::Typed as _;
 use crate::titlebar;
@@ -46,10 +47,19 @@ pub enum TabEvent {
     Menu(WindowId, gpui::Point<gpui::Pixels>),
     NewShell,
     TogglePopup,
+    /// A tab dragged over where it would land, or over nowhere it can.
+    DragOver(Option<TabDropAt>),
+    /// A tab let go on another: it lands where the drag was last over,
+    /// else at the place given, if any.
+    Drop(WindowId, Option<TabDropAt>),
 }
 
 pub struct Props {
+    /// The worktree whose tabs these are.
+    pub worktree: WorktreeRef,
     pub tabs: Vec<Tab>,
+    /// Where a tab dragged over the strip, or the sidebar, would land.
+    pub drop: Option<TabDropAt>,
     pub shell_target: Option<String>,
     pub can_act: bool,
     /// The tab being renamed and its editor.
@@ -102,7 +112,8 @@ pub fn render(
             .as_mut()
             .filter(|(id, _)| *id == tab.id)
             .and_then(|(_, e)| e.take());
-        tabs = tabs.child(tab_element(tab, editor, props.can_act, &on_event));
+        let element = tab_element(tab, &props.worktree, editor, props.can_act, &on_event);
+        tabs = tabs.child(drop_target(element, tab.id, &props, &on_event));
     }
     strip = strip.child(chasm_ui::scroll_edges::shaded(tabs));
     let plus = |id: &'static str, glyph: Icon, label: &'static str, cmd: Cmd, event: TabEvent| {
@@ -187,13 +198,77 @@ pub fn render(
     strip
 }
 
+/// `element`, tab `tab`'s, made a place a dragged tab of the worktree
+/// lands before or after it, with the line that shows where it would.
+fn drop_target(element: AnyElement, target: WindowId, props: &Props, on_event: &OnEvent) -> Div {
+    let indicator = (props.drop.as_ref())
+        .filter(|d| d.worktree == props.worktree && d.window == target)
+        .map(|d| drop_line(d.after));
+    let now = props.drop.clone();
+    let (on_over, on_drop) = (on_event.clone(), on_event.clone());
+    let (worktree, dropped) = (props.worktree.clone(), props.worktree.clone());
+    div()
+        .relative()
+        .flex()
+        .items_stretch()
+        .child(element)
+        .children(indicator)
+        .on_drag_move(move |event: &DragMoveEvent<TabDrag>, window, cx| {
+            let at = event.event.position;
+            if !event.bounds.contains(&at) {
+                return;
+            }
+            let drag = event.drag(cx);
+            if drag.worktree != worktree {
+                return;
+            }
+            let to = (drag.window != target).then(|| TabDropAt {
+                worktree: worktree.clone(),
+                window: target,
+                after: at.x > event.bounds.center().x,
+            });
+            if to != now {
+                on_over(TabEvent::DragOver(to), window, cx);
+            }
+        })
+        .on_drop(move |drag: &TabDrag, window, cx| {
+            if drag.worktree != dropped {
+                return;
+            }
+            // Before the tab let go on, as a drag too quick to be seen
+            // over it lands.
+            let fallback = (drag.window != target).then(|| TabDropAt {
+                worktree: dropped.clone(),
+                window: target,
+                after: false,
+            });
+            on_drop(TabEvent::Drop(drag.window, fallback), window, cx);
+        })
+}
+
+/// The line that shows where a dragged tab would land, along the left or
+/// the right edge of the tab it is drawn on.
+fn drop_line(right: bool) -> Div {
+    div()
+        .absolute()
+        .top(style::r(4.))
+        .bottom(style::r(4.))
+        .when(right, |d| d.right_0())
+        .when(!right, |d| d.left_0())
+        .w(px(2.))
+        .rounded(px(1.))
+        .bg(style::accent())
+}
+
 fn tab_element(
     tab: &Tab,
+    worktree: &WorktreeRef,
     editor: Option<AnyElement>,
     can_act: bool,
     on_event: &OnEvent,
 ) -> AnyElement {
     let id = tab.id;
+    let renaming = editor.is_some();
     let tab_group = SharedString::from(format!("tab-group-{id}"));
     // An agent that needs the user underlines its tab, the active one too:
     // a split pane may be zoomed away. Only a hidden tab lights up.
@@ -276,7 +351,9 @@ fn tab_element(
             .child(SharedString::from(tab.panes.len().to_string()))
     });
     let on_close = on_event.clone();
+    let on_middle = on_event.clone();
     let shown = tab.panes.clone();
+    let middle_shown = tab.panes.clone();
     let close_group = SharedString::from(format!("tab-close-{id}"));
     let closes_active = tab.active && can_act;
     let close = div()
@@ -319,6 +396,7 @@ fn tab_element(
     let on_menu = on_event.clone();
     div()
         .id(SharedString::from(format!("tab-{id}")))
+        .debug_selector(move || format!("tab-{id}"))
         .group(tab_group.clone())
         .relative()
         .flex_none()
@@ -361,6 +439,29 @@ fn tab_element(
                 on_menu(TabEvent::Menu(id, event.position), window, cx);
             },
         )
+        // A middle click closes it as its x does; the press itself does
+        // nothing, as a browser's tab does.
+        .on_mouse_down(MouseButton::Middle, |_, window, cx| {
+            cx.stop_propagation();
+            window.prevent_default();
+        })
+        .when(can_act, |d| {
+            d.on_mouse_up(MouseButton::Middle, move |_: &MouseUpEvent, window, cx| {
+                cx.stop_propagation();
+                on_middle(TabEvent::Close(id, middle_shown.clone()), window, cx)
+            })
+        })
+        // Dragged, it moves in the strip; not while its name is edited.
+        .when(!renaming, |d| {
+            let drag = TabDrag {
+                worktree: worktree.clone(),
+                window: id,
+                name: SharedString::from(tab.name.clone()),
+            };
+            d.on_drag(drag, |drag, _, _, cx| {
+                cx.new(|_| DragChip(drag.name.clone()))
+            })
+        })
         .child(Hover::probe(tab_group))
         .children(tab.active.then(|| {
             div()
@@ -399,4 +500,118 @@ fn tab_element(
         .children(panes)
         .child(close)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Modifiers, TestAppContext, point, px};
+
+    use super::*;
+
+    fn w(n: u8) -> WindowId {
+        format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
+    }
+
+    fn worktree() -> WorktreeRef {
+        WorktreeRef {
+            project: chasm_protocol::ProjectId("p".into()),
+            path: "/p".into(),
+        }
+    }
+
+    struct Strip(Rc<RefCell<Vec<TabEvent>>>);
+
+    impl Render for Strip {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let tabs = (1..=3)
+                .map(|n| Tab {
+                    id: w(n),
+                    number: n.into(),
+                    name: format!("tab {n}"),
+                    renamed: false,
+                    active: n == 1,
+                    attention: None,
+                    agent: None,
+                    mark: Mark::default(),
+                    panes: vec![],
+                })
+                .collect();
+            let props = Props {
+                worktree: worktree(),
+                tabs,
+                drop: None,
+                shell_target: None,
+                can_act: true,
+                renaming: None,
+                popup: None,
+                drag: titlebar::Drag::default(),
+                lead: None,
+                title_bar: false,
+            };
+            let events = self.0.clone();
+            div()
+                .size_full()
+                .child(render(props, move |e, _, _| events.borrow_mut().push(e)))
+        }
+    }
+
+    fn strip(
+        cx: &mut TestAppContext,
+    ) -> (Rc<RefCell<Vec<TabEvent>>>, &mut gpui::VisualTestContext) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let events = events.clone();
+            |_, _| Strip(events)
+        });
+        cx.run_until_parked();
+        (events, cx)
+    }
+
+    fn bounds(cx: &mut gpui::VisualTestContext, n: u8) -> gpui::Bounds<gpui::Pixels> {
+        let selector: &'static str = format!("tab-{}", w(n)).leak();
+        cx.debug_bounds(selector).unwrap()
+    }
+
+    #[gpui::test]
+    fn middle_click_closes_the_tab(cx: &mut TestAppContext) {
+        let (events, cx) = strip(cx);
+        let at = bounds(cx, 2).center();
+        cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), [TabEvent::Close(w(2), vec![])]);
+    }
+
+    #[gpui::test]
+    fn dragging_a_tab_drops_it_beside_another(cx: &mut TestAppContext) {
+        let (events, cx) = strip(cx);
+        let from = bounds(cx, 1).center();
+        let over = bounds(cx, 3);
+        let to = point(over.right() - px(4.), over.center().y);
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            from + point(px(10.), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let at = TabDropAt {
+            worktree: worktree(),
+            window: w(3),
+            after: true,
+        };
+        let fallback = TabDropAt {
+            after: false,
+            ..at.clone()
+        };
+        let events = events.borrow();
+        assert_eq!(events.first(), Some(&TabEvent::Select(w(1))));
+        assert!(events.contains(&TabEvent::DragOver(Some(at))), "{events:?}");
+        assert_eq!(events.last(), Some(&TabEvent::Drop(w(1), Some(fallback))));
+    }
 }

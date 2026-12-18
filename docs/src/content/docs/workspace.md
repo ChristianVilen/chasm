@@ -44,7 +44,8 @@ Once a project has an agent or shell, it stays in the sidebar until you close it
 - Reorder projects by dragging a project heading or running `move-project-up` / `move-project-down` (`⌥⇧⌘K` / `⌥⇧⌘J` on macOS, or repeating prefix `m u` / `m d`).
 - Reorder a project's worktrees by dragging a worktree's row among the others. The main worktree stays first, worktrees with sessions or tabs stay above quiet ones, and a new worktree goes after the ones you arranged. Chasm remembers the order across restarts.
 - Quiet worktrees, those with no sessions, tabs or other processes, follow the others with the most recently active first: by the latest of their last commit, the last activity of a session there (archived ones included) and the last shell opened there. A project shows its three most recent quiet worktrees and folds the rest under **N more quiet worktrees**; the worktree you're in always shows. Quiet worktrees don't drag, but a place you gave a worktree earlier applies again once it has a session or tab.
-- Reorder a worktree's tabs by dragging an agent or terminal row within its worktree. The tab strip and the row numbers follow.
+- Reorder a worktree's tabs by dragging an agent or terminal row within its worktree, or by dragging a tab along the tab strip. The tab strip and the row numbers follow. The strip's empty space still moves the window.
+- Middle-click a tab in the strip to close it, as its × does.
 
 ### Sorting by activity
 

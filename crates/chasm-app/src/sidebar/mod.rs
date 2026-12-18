@@ -404,7 +404,7 @@ pub struct TabDrag {
 
 /// What follows the pointer while a project, a worktree or a tab is
 /// dragged: its name.
-struct DragChip(SharedString);
+pub(crate) struct DragChip(pub SharedString);
 
 impl Render for DragChip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {

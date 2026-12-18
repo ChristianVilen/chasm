@@ -20,7 +20,7 @@ Usage:
   scripts/demo-app front --state DIR [--size WxH] [--visible]
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y [cmd]
-  scripts/demo-app click --state DIR X Y [right|double|triple] [cmd]
+  scripts/demo-app click --state DIR X Y [right|middle|double|triple] [cmd]
   scripts/demo-app scroll --state DIR X Y [--] DX DY
   scripts/demo-app wait-id|click-id --state DIR ID
   scripts/demo-app opened|port-menus|revealed --state DIR
@@ -273,8 +273,8 @@ permission:
   move         Move the pointer to X, Y points from the top left of the
                window's content, so hover follows it. With cmd, ⌘ is held
                (Ctrl on Linux).
-  click        Move there, then click the left button, the right one, or
-               the left one twice as a double click, or three times as
+  click        Move there, then click the left button, the right one, the
+               middle one, or the left one twice as a double click, or three times as
                a triple click. With cmd, ⌘ is held (Ctrl on Linux).
   wait-id      Wait up to three seconds for one painted target in a hidden
                debug window: history, history-close, image-close, search-query
@@ -1213,7 +1213,7 @@ case "$command" in
         rest=" ${args[*]:2} "
         rest="${rest//  / }"
         [[ "$rest" =~ ^\ ?$ || "$rest" == " cmd " ||
-          ($command == click && "$rest" =~ ^\ (right|double|triple)(\ cmd)?\ $) ]] || {
+          ($command == click && "$rest" =~ ^\ (right|middle|double|triple)(\ cmd)?\ $) ]] || {
           usage >&2
           exit 2
         }
