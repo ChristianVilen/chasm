@@ -3447,6 +3447,8 @@ impl Shell {
         }
         self.restarting = true;
         cx.notify();
+        // The new app opens its window where this one is.
+        crate::window_state::flush(cx);
         let started = cx.background_spawn(async { crate::relaunch::spawn() });
         cx.spawn(async move |this, cx| {
             let started = started.await;

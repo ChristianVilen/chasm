@@ -52,13 +52,14 @@ mod toast;
 mod tooltip;
 mod updates;
 mod visits;
+mod window_state;
 mod workspace;
 
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use chasm_core::channel::ChannelPaths;
-use gpui::{App, Bounds, SharedString, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, SharedString, WindowBounds, WindowOptions, prelude::*};
 
 /// Environment variables a coding agent's tools set, as
 /// scripts/agent-visible-guard lists them.
@@ -183,6 +184,7 @@ fn run_shell() -> Result<()> {
         actions::Actions::init(cx);
         updates::Updates::init(&paths.data_dir, cx);
         notifications::Notifier::init(&paths, cx);
+        window_state::init(&paths.data_dir, cx);
         let open = {
             let paths = paths.clone();
             move |cx: &mut App| open_window(&paths, &title, controlled, cx)
@@ -236,9 +238,15 @@ fn open_window(
     controlled: bool,
     cx: &mut App,
 ) -> Result<gpui::WindowHandle<shell::Root>> {
-    let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
+    let mut place = window_state::placement(cx);
+    if controlled {
+        // A hidden window never goes full screen or fills a display.
+        place.bounds = WindowBounds::Windowed(place.bounds.get_bounds());
+    }
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(place.bounds),
+        display_id: place.display,
+        window_min_size: Some(window_state::MIN_SIZE),
         #[cfg(target_os = "linux")]
         app_id: Some(linux::APP_ID.into()),
         titlebar: Some(gpui::TitlebarOptions {
@@ -271,6 +279,7 @@ fn open_window(
         macos::trim_occluded_drawables(window, cx);
         // Drafts are saved before the window goes.
         window.on_window_should_close(cx, actions::Actions::window_should_close);
+        window_state::track(window, cx);
         cx.new(|cx| shell::Root::new(paths.clone(), window, cx))
     })?;
     notifications::Notifier::attach(window, cx);

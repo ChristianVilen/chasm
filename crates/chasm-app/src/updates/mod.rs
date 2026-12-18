@@ -957,6 +957,8 @@ impl Updates {
                 });
                 return;
             }
+            // The new app opens its window where this one is.
+            cx.update(crate::window_state::flush);
             // chasmd sees the app gone, so the new one can take its place.
             let hub = cx.update(|cx| SyncHub::try_global(cx));
             if let Some(hub) = &hub {
