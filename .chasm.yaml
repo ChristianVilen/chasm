@@ -1,6 +1,6 @@
 worktree:
   files:
-    symlink: [history]
+    symlink: [history, AGENTS.md]
   hooks:
     pre_merge:
       - scripts/merge-gate
