@@ -45,6 +45,17 @@ pub(crate) fn op_holds(
     Ok(overlaps || held(db, path)? || crate::rewind::stepping_in(db, path)?)
 }
 
+/// Whether a removal of the worktree at `path`, canonical, runs: its row is
+/// there and neither failed nor interrupted.
+pub(crate) fn removing(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM worktree_ops \
+         WHERE kind = 'remove' AND state = 'running' AND path = ?1)",
+        [path.to_string_lossy()],
+        |r| r.get(0),
+    )
+}
+
 /// The setups that hold a session in the worktree at `path`, unfinished:
 /// each with its session and whether it runs.
 fn holders(db: &Connection, path: &Path) -> rusqlite::Result<Vec<(ActionId, String, bool)>> {

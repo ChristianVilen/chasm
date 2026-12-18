@@ -1361,8 +1361,9 @@ fn reports(live: &Live, session: SessionId) -> Vec<String> {
 fn ask_for_an_agent(first_from: impl FnOnce(SessionId) -> Option<SessionId>) -> Vec<String> {
     let live = Live::pi(&scripts("dialogs"));
     let mut app = App::new(&live);
-    // The sender needn't run: its reports are recorded all the same.
-    let boss: SessionId = ulid::Ulid::generate().to_string().parse().unwrap();
+    // The sender needn't run, but a report is recorded only for a session
+    // that exists.
+    let boss = new_session(&live, &mut app);
     let worker = new_session(&live, &mut app);
     let id = worker.to_string();
     done(app.act(Action::Send {

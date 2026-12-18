@@ -108,7 +108,9 @@ pub use reconcile::reconcile;
 pub(crate) use reconcile::sweep_trash;
 use reconcile::{expire, hook_token, running_removals, taken_by};
 use store::*;
-pub(crate) use store::{catalog_of, holds, op_holds, pending, project_of, rows, running_in};
+pub(crate) use store::{
+    catalog_of, holds, op_holds, pending, project_of, removing, rows, running_in,
+};
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a running operation's new output is published.

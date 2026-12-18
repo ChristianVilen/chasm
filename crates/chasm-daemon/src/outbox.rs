@@ -394,6 +394,21 @@ pub fn pending_runs(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>
 /// drops its payload, which may hold a prompt's images: it is never sent
 /// again, and the transcript shows what it became.
 pub fn resolve(conn: &Connection, req_id: u128, status: Status) -> rusqlite::Result<bool> {
+    // Both updates or neither, inside the caller's transaction if it has one.
+    conn.execute_batch("SAVEPOINT outbox_resolve")?;
+    match resolve_in(conn, req_id, status) {
+        Ok(resolved) => {
+            conn.execute_batch("RELEASE outbox_resolve")?;
+            Ok(resolved)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO outbox_resolve; RELEASE outbox_resolve");
+            Err(e)
+        }
+    }
+}
+
+fn resolve_in(conn: &Connection, req_id: u128, status: Status) -> rusqlite::Result<bool> {
     let resolved = conn.execute(
         "UPDATE outbox SET status = ?1, \
          payload = CASE WHEN ?1 = 'written' THEN x'' ELSE payload END \
@@ -691,6 +706,40 @@ mod tests {
         );
         assert!(pending_for_run(&conn, "s", "r").unwrap().is_empty());
         assert_eq!(pending_for_run(&conn, "t", "r").unwrap().len(), 1);
+    }
+
+    /// A failed second update leaves the row pending, bare or inside the
+    /// caller's transaction.
+    #[test]
+    fn resolve_changes_both_tables_or_neither() {
+        for in_tx in [false, true] {
+            let (_tmp, mut conn) = db();
+            crate::checkpoints::started(&conn, "s", "p1").unwrap();
+            let row = enqueue(
+                &conn,
+                &IntentId::dispatch("s", "r", "p1"),
+                "s",
+                "r",
+                "user",
+                b"x",
+                1,
+            )
+            .unwrap();
+            conn.execute_batch("DROP TABLE turn_checkpoints").unwrap();
+            if in_tx {
+                let tx = conn.transaction().unwrap();
+                assert!(resolve(&tx, row.req_id, Status::Unsent).is_err());
+            } else {
+                assert!(resolve(&conn, row.req_id, Status::Unsent).is_err());
+            }
+            assert_eq!(
+                get(&conn, &IntentId::dispatch("s", "r", "p1"))
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                Status::Pending
+            );
+        }
     }
 
     #[test]

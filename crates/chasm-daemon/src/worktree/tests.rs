@@ -243,3 +243,33 @@ fn namer_handles_spawn_failure_worker_error_panic_and_disconnect() {
     waiter.join().unwrap();
     assert_eq!(res, Some(Err("naming ended without a result".into())));
 }
+
+#[test]
+fn only_a_running_removal_counts_as_removing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = chasm_core::os::canonicalize(dir.path()).unwrap();
+    let db = crate::db::open(&root.join(crate::db::DB_FILE)).unwrap();
+    let path = root.join("wt");
+    assert!(!removing(&db, &path).unwrap());
+    for (id, kind, state) in [
+        ("a", "create", "running"),
+        ("b", "remove", "failed"),
+        ("c", "remove", "interrupted"),
+    ] {
+        db.execute(
+            "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+             started_at, updated_at, path) \
+             VALUES (?1, ?2, 'p', ?3, '{}', '{}', 0, 0, 0, ?4)",
+            rusqlite::params![id, kind, state, path.to_string_lossy()],
+        )
+        .unwrap();
+    }
+    assert!(!removing(&db, &path).unwrap());
+    db.execute(
+        "UPDATE worktree_ops SET state = 'running' WHERE op_id = 'b'",
+        [],
+    )
+    .unwrap();
+    assert!(removing(&db, &path).unwrap());
+    assert!(!removing(&db, &root.join("other")).unwrap());
+}

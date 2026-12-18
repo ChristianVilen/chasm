@@ -557,17 +557,46 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
     let _ = thread::Builder::new()
         .name("chasmd-merge-report".into())
         .spawn(move || {
-            thread::sleep(REMOVAL_WAIT);
-            let Some(shared) = weak.upgrade() else {
-                return;
-            };
-            let mut merges = shared.merges.pending.lock().unwrap();
-            if merges.get(&key).is_some_and(|p| p.action == action) {
-                let pending = merges.remove(&key).expect("present");
-                drop(merges);
-                send_merge(&shared, pending, "its worktree wasn't removed");
+            loop {
+                thread::sleep(REMOVAL_WAIT);
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                if !matches!(expire(&shared, &key, action), Expiry::Waiting) {
+                    return;
+                }
             }
         });
+}
+
+/// What the wait's end did to a merge's pending report.
+#[derive(Debug, PartialEq, Eq)]
+enum Expiry {
+    /// A removal of the worktree still queued or runs: the report keeps
+    /// waiting for its end.
+    Waiting,
+    /// The report went without the removal's outcome.
+    Sent,
+    /// The report went already, or another merge's took the place.
+    Gone,
+}
+
+/// Ends the wait of the merge `action` on the worktree `key`: reports it
+/// unless a removal of that worktree is still active, whose end reports it.
+fn expire(shared: &Arc<Shared>, key: &Path, action: ActionId) -> Expiry {
+    let mut merges = shared.merges.pending.lock().unwrap();
+    if !merges.get(key).is_some_and(|p| p.action == action) {
+        return Expiry::Gone;
+    }
+    // On a read error the removal is taken as active: its end, or the next
+    // wait's, reports.
+    if crate::worktree::removing(&shared.db(), key).unwrap_or(true) {
+        return Expiry::Waiting;
+    }
+    let pending = merges.remove(key).expect("present");
+    drop(merges);
+    send_merge(shared, pending, "its worktree wasn't removed yet");
+    Expiry::Sent
 }
 
 /// Completes the report of a merge waiting on the removal of the worktree
@@ -854,10 +883,14 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
         .file_name()
         .map_or_else(|| session.clone(), |n| n.to_string_lossy().into_owned());
     let text = text(&owed.what, &name, &session[..10.min(session.len())]);
+    // One recipient's failure doesn't keep the others from their reports.
+    let mut failed = Ok(());
     for (to, keys) in senders {
-        send_one(shared, owed.session, to, &keys, text.as_deref())?;
+        if let Err(e) = send_one(shared, owed.session, to, &keys, text.as_deref()) {
+            failed = Err(e);
+        }
     }
-    Ok(())
+    failed
 }
 
 /// Records `keys` reported to `to` and, with `text`, queues it for `to`:
@@ -873,14 +906,14 @@ fn send_one(
     let to_id = to.to_string();
     // Read first: the session's actor answers, which mustn't wait on the
     // transaction below.
+    // A failure here records nothing, so that a later send is still owed.
     let live = match text {
-        Some(_) => match shared.engine().live(&to_id) {
-            Ok(live) => Some(live),
-            Err(e) => {
-                eprintln!("chasmd: session {session}: cannot report to {to}: {e}");
-                None
-            }
-        },
+        Some(_) => Some(
+            shared
+                .engine()
+                .live(&to_id)
+                .map_err(|e| format!("cannot report to {to}: {e}"))?,
+        ),
         None => None,
     };
     let now = crate::now_ms();
@@ -1569,5 +1602,11 @@ mod tests {
         assert!(!text.contains(&format!("- c{MAX_SUBJECTS}\n")));
         assert!(text.ends_with("(cut short; the rest: chasm agent read 01M9JANFQK)"));
         assert!(text.len() < MAX_REPLY + 500);
+    }
+
+    #[test]
+    fn a_merge_report_past_its_wait_doesnt_claim_the_worktree_stays() {
+        let text = merge_text(&pending(&[], None), "its worktree wasn't removed yet");
+        assert!(text.ends_with("(2 commits); its worktree wasn't removed yet."));
     }
 }
