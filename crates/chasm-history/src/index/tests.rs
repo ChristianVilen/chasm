@@ -134,7 +134,7 @@ fn ids(hits: &[Hit]) -> Vec<&str> {
 }
 
 #[test]
-fn finds_sessions_by_message_title_and_place_newest_first() {
+fn finds_sessions_by_message_title_and_place() {
     let mut f = Fixture::new();
     fs::write(
         f.path("claude/projects/-a/a1.jsonl"),
@@ -171,7 +171,7 @@ fn finds_sessions_by_message_title_and_place_newest_first() {
     assert_eq!(a1.title, "refactor the parser");
     assert_eq!(a1.cwd, "/code/proj/wt");
     let snip = a1.snippet.as_ref().unwrap();
-    assert_eq!(snip.role, Role::Assistant);
+    assert_eq!(snip.role, Role::User);
     assert_eq!(&snip.text[snip.matches[0].0..snip.matches[0].1], "pars");
     // A finished word no longer matches as a prefix.
     assert_eq!(ids(&f.search("pars ")), Vec::<&str>::new());
@@ -1346,6 +1346,105 @@ fn hidden_sessions_dont_lead_their_directory() {
 }
 
 #[test]
+fn search_ranks_the_visible_name_and_checks_ownership_once_per_candidate() {
+    let mut f = Fixture::new();
+    claude_session(&f, "a", "/a", 1, "other topic", "done");
+    claude_session(&f, "b", "/b", 2, "cafe menu tomorrow", "done");
+    claude_session(&f, "c", "/c", 3, "unrelated", "done");
+    f.sync();
+    f.index.attribute(|_| Some("work".into())).unwrap();
+    f.index
+        .conn
+        .execute(
+            "UPDATE sessions SET title='cafe menu' WHERE native_id='c'",
+            [],
+        )
+        .unwrap();
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let names = [TitleMatch {
+        harness: "claude".into(),
+        native_id: "a".into(),
+        profile: "work".into(),
+        remaining: String::new(),
+    }];
+    let calls = std::cell::Cell::new(0);
+    let hits = searcher
+        .search_with_titles("cafe menu", None, 10, &names, |_, native, _| {
+            calls.set(calls.get() + 1);
+            match native {
+                "a" => Some(SearchOwner {
+                    id: "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap(),
+                    title: Some("Café menu"),
+                    open: false,
+                }),
+                "c" => Some(SearchOwner {
+                    id: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                    title: Some("infra cleanup"),
+                    open: true,
+                }),
+                _ => None,
+            }
+        })
+        .unwrap();
+    assert_eq!(calls.get(), 3);
+    assert_eq!(ids(&hits), ["a", "b"]);
+}
+
+#[test]
+fn displayed_name_beats_newer_names_and_messages_before_the_cutoff() {
+    let mut f = Fixture::new();
+    claude_session(&f, "a", "/a", 1, "other topic", "done");
+    for n in 2..55 {
+        claude_session(&f, &format!("s{n}"), "/b", n, "add more", "added");
+    }
+    f.sync();
+    f.index.attribute(|_| Some("work".into())).unwrap();
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let names = [TitleMatch {
+        harness: "claude".into(),
+        native_id: "a".into(),
+        profile: "work".into(),
+        remaining: String::new(),
+    }];
+    let hits = searcher
+        .search_with_titles("add", Some("work"), 1, &names, |_, native, _| {
+            (native == "a").then(|| SearchOwner {
+                id: "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap(),
+                open: false,
+                title: Some("Add"),
+            })
+        })
+        .unwrap();
+    assert_eq!(ids(&hits), ["a"]);
+    assert_eq!(f.search("")[0].native_id, "s54");
+    assert_eq!(f.search("add")[0].native_id, "s54");
+}
+
+#[test]
+fn open_breaks_ties_and_a_prompt_can_beat_scattered_name_words() {
+    let mut f = Fixture::new();
+    claude_session(&f, "a", "/a", 1, "restore project", "restoring projects");
+    claude_session(&f, "b", "/b", 2, "restore deleted project", "done");
+    claude_session(&f, "c", "/c", 3, "files", "restore project");
+    claude_session(&f, "d", "/d", 4, "tabs", "restore projects");
+    claude_session(&f, "e", "/e", 5, "restore project files", "done");
+    f.sync();
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let hits = searcher
+        .search_with_titles("restore project", None, 10, &[], |_, native, _| {
+            (native == "a").then(|| SearchOwner {
+                id: "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap(),
+                open: true,
+                title: Some("unrelated"),
+            })
+        })
+        .unwrap();
+    assert_eq!(ids(&hits), ["e", "a", "b", "c", "d"]);
+    assert_eq!(hits[1].snippet.as_ref().unwrap().role, Role::User);
+    assert_eq!(ids(&f.search("restore project ")), ["a", "e", "b", "c"]);
+}
+
+#[test]
 fn chasm_title_matches_obey_profiles_limits_and_history_paging() {
     let mut f = Fixture::new();
     claude_session(&f, "a", "/a", 1, "first", "done");
@@ -1361,7 +1460,7 @@ fn chasm_title_matches_obey_profiles_limits_and_history_paging() {
     });
     let search = |q, profile, limit| {
         searcher
-            .search_with_titles(q, profile, limit, &names)
+            .search_with_titles(q, profile, limit, &names, |_, _, _| None)
             .unwrap()
     };
     assert!(search("alias", Some("other"), 10).is_empty());

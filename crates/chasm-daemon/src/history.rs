@@ -626,6 +626,38 @@ pub(crate) struct DisplayTitle {
     pub text: String,
 }
 
+/// Read ownership once per ranked search, including archived sessions, so
+/// ranking and the action attached to each result see the same owner.
+#[derive(Default)]
+struct SearchOwners(HashMap<String, (Harness, SessionId, bool)>);
+
+impl SearchOwners {
+    fn read(db: &Connection) -> rusqlite::Result<Self> {
+        let mut stmt = db.prepare_cached(
+            "SELECT p.provider_session_id, coalesce(s.harness, 'claude'), s.session_id, \
+             NOT EXISTS (SELECT 1 FROM dispositions d WHERE d.session_id=s.session_id AND d.kind='archived') \
+             FROM provider_sessions p JOIN sessions s USING(session_id) \
+             WHERE s.side_chat_of IS NULL AND NOT EXISTS (SELECT 1 FROM session_rewinds r \
+             WHERE r.session_id=s.session_id AND r.provider=p.provider_session_id)"
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut owners = Self::default();
+        while let Some(row) = rows.next()? {
+            if let Some(harness) = Harness::parse(&row.get::<_, String>(1)?)
+                && let Ok(id) = row.get::<_, String>(2)?.parse()
+            {
+                owners.0.insert(row.get(0)?, (harness, id, row.get(3)?));
+            }
+        }
+        Ok(owners)
+    }
+
+    fn get(&self, harness: Harness, native: &str) -> Option<(SessionId, bool)> {
+        let &(h, id, open) = self.0.get(native)?;
+        (h == harness).then_some((id, open))
+    }
+}
+
 struct SearchWorker {
     titles: HashMap<SessionId, DisplayTitle>,
     /// Whether this connection's temporary index reflects `titles`.
@@ -844,6 +876,15 @@ impl SearchWorker {
         if asked.is_some_and(|p| !crate::ownership::known(&self.settings.config()).contains(p)) {
             return Err(FetchError::NotFound {});
         }
+        let owners = if matches!(req, FetchReq::SearchHistory { .. }) && !query.trim().is_empty() {
+            self.chasm.as_ref().and_then(|db| {
+                SearchOwners::read(db)
+                    .inspect_err(|e| eprintln!("chasmd: cannot read session owners: {e}"))
+                    .ok()
+            })
+        } else {
+            None
+        };
         let answered = match req {
             FetchReq::SearchHistory {
                 query,
@@ -855,6 +896,18 @@ impl SearchWorker {
                     profile.as_deref(),
                     limit.min(MAX_LIMIT) as usize,
                     &titles,
+                    |harness, native, profile| {
+                        let (id, open) = owners.as_ref()?.get(harness, native)?;
+                        let title = self
+                            .titles
+                            .get(&id)
+                            .filter(|t| Some(t.profile.as_str()) == profile);
+                        Some(index::SearchOwner {
+                            id,
+                            open,
+                            title: title.map(|t| t.text.as_str()),
+                        })
+                    },
                 )
                 .map(|hits| Answer::Search(hits, None)),
             FetchReq::BrowseHistory {
@@ -925,7 +978,7 @@ impl SearchWorker {
                             .clone();
                         HistoryHit {
                             no_fork,
-                            ..self.hit(hit, &query)
+                            ..self.hit(hit, &query, owners.as_ref())
                         }
                     })
                     .collect();
@@ -944,7 +997,7 @@ impl SearchWorker {
                 FetchBody::HistorySession {
                     hit: Box::new(HistoryHit {
                         no_fork,
-                        ..self.hit(hit, &query)
+                        ..self.hit(hit, &query, None)
                     }),
                 }
             }
@@ -986,12 +1039,23 @@ impl SearchWorker {
         })
     }
 
-    fn hit(&mut self, mut hit: index::Hit, query: &str) -> HistoryHit {
+    fn hit(
+        &mut self,
+        mut hit: index::Hit,
+        query: &str,
+        owners: Option<&SearchOwners>,
+    ) -> HistoryHit {
         let cwd = Some(hit.cwd.clone()).filter(|c| !c.is_empty());
-        let session = self.chasm_session(hit.harness, &hit.native_id);
-        let archived = match session {
-            Some(_) => None,
-            None => self.archived_session(hit.harness, &hit.native_id),
+        let (session, archived) = match owners {
+            Some(owners) => match owners.get(hit.harness, &hit.native_id) {
+                Some((id, true)) => (Some(id), None),
+                Some((id, false)) => (None, Some(id)),
+                None => (None, None),
+            },
+            None => match self.chasm_session(hit.harness, &hit.native_id) {
+                Some(id) => (Some(id), None),
+                None => (None, self.archived_session(hit.harness, &hit.native_id)),
+            },
         };
         if let Some(id) = session.or(archived)
             && let Some(title) = self.titles.get(&id)
@@ -1094,6 +1158,37 @@ mod tests {
         format!(
             r#"{{"type":"user","sessionId":"{sid}","cwd":"/code/p","timestamp":"2026-01-01T00:00:00Z","message":{{"id":"{text}","content":"{text}"}}}}"#
         ) + "\n"
+    }
+
+    #[test]
+    fn ranked_results_distinguish_open_and_archived_owners() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        let id: SessionId = "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap();
+        db.execute(
+            "INSERT INTO sessions (session_id,profile_id,cwd,created_at,harness)
+            VALUES (?1,'default','/',0,'claude')",
+            [id.to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO provider_sessions (provider_session_id,session_id) VALUES ('a',?1)",
+            [id.to_string()],
+        )
+        .unwrap();
+        let owners = SearchOwners::read(&db).unwrap();
+        assert_eq!(owners.get(Harness::Claude, "a"), Some((id, true)));
+        assert_eq!(owners.get(Harness::Codex, "a"), None);
+        db.execute(
+            "INSERT INTO dispositions (session_id,generation,kind,since_ms,action_id)
+            VALUES (?1,1,'archived',1,'action')",
+            [id.to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            SearchOwners::read(&db).unwrap().get(Harness::Claude, "a"),
+            Some((id, false))
+        );
     }
 
     #[test]

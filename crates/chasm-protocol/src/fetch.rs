@@ -72,8 +72,8 @@ pub enum FetchReq {
         session: SessionId,
         before: TimelinePos,
     },
-    /// Up to `limit` past sessions of any harness matching `query`, most
-    /// recently active first: those with a title, directory or message
+    /// Up to `limit` past sessions of any harness matching `query`, best
+    /// matches first: those with a title, directory or message
     /// containing every word of it, the last word as a prefix unless the
     /// query ends in whitespace. An empty query lists the latest sessions.
     /// chasmd answers only a connection's latest search; one it skips for

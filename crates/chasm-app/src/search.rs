@@ -566,7 +566,7 @@ impl Render for SearchPalette {
             (true, false) => {
                 let n = self.hits.len();
                 let noun = if n == 1 { "session" } else { "sessions" };
-                Some(format!("{n} {noun} · most recently active first"))
+                Some(format!("{n} {noun} · best matches first"))
             }
             // The groups head the list.
             (false, false) if !rows.is_empty() => None,

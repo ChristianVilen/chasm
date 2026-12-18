@@ -1107,11 +1107,71 @@ pub struct Snippet {
     pub at_ms: i64,
 }
 
-/// Matching messages read per step while gathering sessions.
-const PAGE: usize = 256;
-/// Matching messages read at most per query: a word in most messages
-/// stops there, with the sessions found so far.
+/// Bound work for common terms, including matches outside the requested profile.
 const SCAN_CAP: usize = 4096;
+
+/// Chasm's view of a transcript, for ranking before the result limit.
+pub struct SearchOwner<'a> {
+    pub id: chasm_model::SessionId,
+    pub open: bool,
+    pub title: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Name,
+    Start,
+    Phrase,
+    Words,
+    Prefix,
+    Place,
+    Reply,
+    PromptPrefix,
+    ReplyPrefix,
+}
+
+fn folded(text: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    text.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn name_rank(title: &str, terms: &[Term]) -> Rank {
+    let title = folded(title);
+    let words: Vec<_> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let phrase = |slice: &[&str]| slice.iter().zip(terms).all(|(w, t)| *w == t.text);
+    if words.len() == terms.len() && phrase(&words) {
+        return Rank::Name;
+    }
+    let (last, rest) = terms.split_last().unwrap();
+    let matches_last = |w: &&str| *w == last.text || (last.prefix && w.starts_with(&last.text));
+    if words.len() >= terms.len()
+        && phrase(&words[..rest.len()])
+        && matches_last(&words[rest.len()])
+    {
+        return Rank::Start;
+    }
+    if terms.len() > 1 && words.windows(terms.len()).any(phrase) {
+        return Rank::Phrase;
+    }
+    if rest.iter().all(|t| words.contains(&t.text.as_str())) {
+        if words.contains(&last.text.as_str()) {
+            return Rank::Words;
+        }
+        if words.iter().any(matches_last) {
+            return Rank::Prefix;
+        }
+    }
+    Rank::Place
+}
 
 /// A session whose displayed name matched at least one query phrase.
 #[derive(serde::Serialize)]
@@ -1181,126 +1241,143 @@ impl Searcher {
         rows.collect()
     }
 
-    /// Up to `limit` sessions matching `query`, most recently active
-    /// first, hidden ones left out ([`hidden`]): those whose messages
-    /// contain every word of it, and those whose title and directory do. The last word matches as a prefix
-    /// while it is being typed. An empty query lists the latest sessions.
+    /// Up to `limit` visible sessions by strength of match, then activity.
+    /// The last word matches as a prefix while it is being typed. An empty
+    /// query lists the latest sessions.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
         self.search_in(query, None, limit)
     }
 
-    /// [`Self::search`] among `profile`'s sessions only, when given.
+    /// [`Self::search`] among one profile's sessions, when given.
     pub fn search_in(&self, query: &str, profile: Option<&str>, limit: usize) -> Result<Vec<Hit>> {
-        self.search_with_titles(query, profile, limit, &[])
+        self.search_with_titles(query, profile, limit, &[], |_, _, _| None)
     }
 
-    /// Also consider transcripts whose Chasm session name matched the query.
-    pub fn search_with_titles(
+    /// Score the displayed name and prefer open sessions within a match tier.
+    pub fn search_with_titles<'a>(
         &self,
         query: &str,
         profile: Option<&str>,
         limit: usize,
         titles: &[TitleMatch],
+        owner: impl Fn(Harness, &str, Option<&str>) -> Option<SearchOwner<'a>>,
     ) -> Result<Vec<Hit>> {
-        let words = snippet::words(query);
-        let terms: Vec<Term> = words.iter().flatten().cloned().collect();
+        let mut words = snippet::words(query);
         let Some(expr) = snippet::fts_expr(&words) else {
             return self.recent(profile, limit);
         };
-        // Every read below sees one commit of the indexer.
+        let terms: Vec<Term> = words.iter().flatten().cloned().collect();
         let _snapshot = self.conn.unchecked_transaction()?;
-        // Session -> its newest matching message, if one matched.
-        let mut found: HashMap<i64, Option<i64>> = HashMap::new();
-        {
-            let mut stmt = self.conn.prepare_cached(&format!(
-                "SELECT s.id FROM sessions s WHERE s.id IN (\
-                     SELECT rowid FROM sessions_fts WHERE sessions_fts MATCH ?1 \
-                     UNION ALL {}) AND {VISIBLE} AND {IN_PROFILE} \
-                 ORDER BY s.last_ms DESC LIMIT ?4",
-                title_matches("sessions_fts")
-            ))?;
-            let rows = stmt.query_map(
-                params![
-                    expr,
-                    serde_json::to_string(titles).unwrap(),
-                    profile,
-                    limit as i64
-                ],
-                |r| r.get::<_, i64>(0),
-            )?;
-            for id in rows {
-                found.insert(id?, None);
-            }
-        }
+        let mut found = HashMap::<i64, (Rank, i64)>::new();
+
+        // Scan whole words separately so a common prefix cannot hide them.
+        // Each scan is newest first. Keep the best matching message for the snippet.
         let mut msgs = self.conn.prepare_cached(
-            "SELECT f.rowid, i.session_id FROM items_fts f JOIN items i ON i.id = f.rowid \
-             WHERE items_fts MATCH ?1 AND f.rowid < ?2 ORDER BY f.rowid DESC LIMIT ?3",
+            "SELECT f.rowid, i.session_id, i.role FROM items_fts f JOIN items i ON i.id = f.rowid \
+             WHERE items_fts MATCH ?1 ORDER BY f.rowid DESC LIMIT ?2",
         )?;
-        // Checked once a session, outside the scan, so hidden sessions'
-        // and other profiles' messages count towards SCAN_CAP, which
-        // bounds a query however few of its matches are shown.
-        let mut visible = self.conn.prepare_cached(&format!(
-            "SELECT {VISIBLE} AND {IN_PROFILE} FROM sessions s WHERE s.id = ?1"
-        ))?;
-        let mut seen: HashMap<i64, bool> = HashMap::new();
-        let mut before = i64::MAX;
-        let mut scanned = 0;
-        let mut by_message = 0;
-        while by_message < limit && scanned < SCAN_CAP {
-            let rows: Vec<(i64, i64)> = msgs
-                .query_map(params![expr, before, PAGE as i64], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?
-                .collect::<Result<_>>()?;
-            for &(item, session) in &rows {
-                let shown = match seen.get(&session) {
-                    Some(&shown) => shown,
-                    None => {
-                        let shown = (visible
-                            .query_row(params![session, None::<i64>, profile], |r| r.get(0))
-                            .optional()?)
-                        .unwrap_or(false);
-                        *seen.entry(session).or_insert(shown)
-                    }
+        let mut scan = |expression: &str, prefix: bool| -> Result<()> {
+            let mut rows = msgs.query(params![expression, SCAN_CAP as i64])?;
+            while let Some(row) = rows.next()? {
+                let item = row.get::<_, i64>(0)?;
+                let session = row.get::<_, i64>(1)?;
+                let user = row.get::<_, i64>(2)? == Role::User.as_i64();
+                let rank = match (prefix, user) {
+                    (false, true) if terms.len() > 1 => Rank::Words,
+                    (false, true) => Rank::Prefix,
+                    (false, false) => Rank::Reply,
+                    (true, true) => Rank::PromptPrefix,
+                    (true, false) => Rank::ReplyPrefix,
                 };
-                if !shown {
-                    continue;
-                }
-                let e = found.entry(session).or_insert(None);
-                if e.is_none() {
-                    *e = Some(item);
-                    by_message += 1;
+                if found.get(&session).is_none_or(|(old, _)| rank < *old) {
+                    found.insert(session, (rank, item));
                 }
             }
-            scanned += rows.len();
-            match rows.last() {
-                Some(&(item, _)) if rows.len() == PAGE => before = item,
-                _ => break,
-            }
+            Ok(())
+        };
+        if let Some(last) = words.iter_mut().flatten().next_back()
+            && last.prefix
+        {
+            last.prefix = false;
+            scan(&snippet::fts_expr(&words).unwrap(), false)?;
+            scan(&expr, true)?;
+        } else {
+            scan(&expr, false)?;
         }
-        drop((msgs, visible));
-        let mut hits = Vec::with_capacity(found.len());
+
+        // Apply visibility and profile constraints once to the union. Rank all
+        // name matches before limiting, even if a common prefix fills the scan.
+        let mut candidate = self.conn.prepare_cached(&format!(
+            "WITH metadata(id) AS (SELECT rowid FROM sessions_fts WHERE sessions_fts MATCH ?1 \
+             UNION ALL {}), candidates(id, named) AS (\
+             SELECT id, 1 FROM metadata UNION ALL SELECT value, 0 FROM json_each(?4)) \
+             SELECT s.id,s.harness,s.native_id,s.title,s.profile_id,s.last_ms,s.place,MAX(c.named) \
+             FROM candidates c JOIN sessions s ON s.id=c.id \
+             WHERE {VISIBLE} AND {IN_PROFILE} GROUP BY s.id",
+            title_matches("sessions_fts")
+        ))?;
+        let mut rows = candidate.query(params![
+            expr,
+            serde_json::to_string(titles).unwrap(),
+            profile,
+            serde_json::to_string(&found.keys().collect::<Vec<_>>()).unwrap()
+        ])?;
+        let mut hits = Vec::new();
+        let mut normalized = terms.clone();
+        for t in &mut normalized {
+            t.text = folded(&t.text);
+        }
+        while let Some(row) = rows.next()? {
+            let id = row.get::<_, i64>(0)?;
+            let Some(harness) = Harness::parse(&row.get::<_, String>(1)?) else {
+                continue;
+            };
+            let native = row.get::<_, String>(2)?;
+            let profile = row.get::<_, Option<String>>(4)?;
+            let info = owner(harness, &native, profile.as_deref());
+            let message = found.get(&id).copied();
+            let mut rank = message.map(|(rank, _)| rank);
+            if row.get::<_, bool>(7)? {
+                let displayed = info.as_ref().and_then(|i| i.title);
+                let indexed = row.get::<_, String>(3)?;
+                let title = displayed.unwrap_or(&indexed);
+                let name = name_rank(title, &normalized);
+                // The transcript index can still match the old title after a rename.
+                if name != Rank::Place || displayed.is_none() || {
+                    let place = folded(&row.get::<_, String>(6)?);
+                    let title = folded(title);
+                    normalized
+                        .iter()
+                        .all(|term| snippet::holds(&title, term) || snippet::holds(&place, term))
+                } {
+                    rank = Some(rank.map_or(name, |r| r.min(name)));
+                }
+            }
+            let Some(rank) = rank else { continue };
+            let open = info.as_ref().is_some_and(|i| i.open);
+            let last = row.get::<_, i64>(5)?;
+            hits.push((
+                (rank, !open, std::cmp::Reverse(last), native, id),
+                info.map(|i| i.id),
+                message.map(|(_, item)| item),
+            ));
+        }
+        hits.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut seen = HashSet::new();
+        let hits = hits
+            .into_iter()
+            .filter(|(_, owner, _)| owner.is_none_or(|id| seen.insert(id)))
+            .take(limit);
         let mut session = self.conn.prepare_cached(&format!(
             "SELECT s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, \
                  s.profile_id, {COUNTS_SQL} FROM sessions s WHERE s.id = ?1"
         ))?;
-        for (&id, &item) in &found {
-            if let Some(hit) = session.query_row([id], row_hit).optional()? {
-                hits.push((hit, item));
-            }
-        }
-        drop(session);
-        hits.sort_by(|a, b| {
-            b.0.last_ms
-                .cmp(&a.0.last_ms)
-                .then(a.0.native_id.cmp(&b.0.native_id))
-        });
-        hits.truncate(limit);
         let mut text = self
             .conn
             .prepare_cached("SELECT role, text FROM items WHERE id = ?1")?;
-        let mut out = Vec::with_capacity(hits.len());
-        for (mut hit, item) in hits {
+        let mut out = Vec::new();
+        for ((_, _, _, _, id), _, item) in hits {
+            let mut hit = session.query_row([id], row_hit)?;
             hit.title_matches = snippet::matches(&hit.title, &terms);
             if let Some(item) = item
                 && let Some((role, body)) = text
