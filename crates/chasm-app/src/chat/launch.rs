@@ -1097,7 +1097,10 @@ impl ChatView {
                     .overflow_y_scroll()
                     .track_scroll(&picker.scroll)
                     .children(list)
-                    .child(chasm_ui::scroll_edges::scroll_edges(&picker.scroll)),
+                    .child(
+                        chasm_ui::scroll_edges::scroll_edges(&picker.scroll)
+                            .id("chat-launch-edges"),
+                    ),
             )
             .child({
                 let hint = |keys: &[&'static str], what: &'static str| {

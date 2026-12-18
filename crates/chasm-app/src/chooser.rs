@@ -2592,7 +2592,10 @@ impl Render for Chooser {
                                         "Repositories under the project roots aren't listed: {e}"
                                     )))
                             }))
-                            .child(chasm_ui::scroll_edges::scroll_edges(&self.scroll)),
+                            .child(
+                                chasm_ui::scroll_edges::scroll_edges(&self.scroll)
+                                    .id("chooser-edges"),
+                            ),
                     )
                     .child(
                         crate::sheet::picker_footer()

@@ -1805,7 +1805,11 @@ impl HistoryBrowser {
                         .size_full(),
                     )),
                 )
-                .child(chasm_ui::scroll_edges::scroll_edges(&p.list).bounced(&p.bounce))
+                .child(
+                    chasm_ui::scroll_edges::scroll_edges(&p.list)
+                        .id("history-list-edges")
+                        .bounced(&p.bounce),
+                )
                 .into_any_element(),
             None => note("".into()),
         };
@@ -2092,7 +2096,11 @@ impl Render for HistoryBrowser {
                 )
                 .padding(end.to_pixels(window.rem_size())),
             )
-            .child(chasm_ui::scroll_edges::scroll_edges(&self.list).bounced(&self.bounce));
+            .child(
+                chasm_ui::scroll_edges::scroll_edges(&self.list)
+                    .id("history-preview-edges")
+                    .bounced(&self.bounce),
+            );
         let preview = self.preview_pane(cx);
         div()
             .key_context(KEY_CONTEXT)

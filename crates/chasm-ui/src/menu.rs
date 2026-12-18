@@ -1017,6 +1017,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         }
         panel = panel.child(rows).child(
             crate::scroll_edges::scroll_edges(&state.read(cx).scroll)
+                .id("menu-edges")
                 .vertical()
                 .rounded(radius::R8),
         );

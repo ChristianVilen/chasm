@@ -134,6 +134,7 @@ impl Shown {
 pub fn scroll_edges(scrolled: impl Into<Scrolled>) -> ScrollEdges {
     ScrollEdges {
         scrolled: scrolled.into(),
+        id: "scroll-edges".into(),
         edges: [true; 4],
         radius: Pixels::ZERO,
         bounce: None,
@@ -143,6 +144,7 @@ pub fn scroll_edges(scrolled: impl Into<Scrolled>) -> ScrollEdges {
 
 pub struct ScrollEdges {
     scrolled: Scrolled,
+    id: ElementId,
     edges: [bool; 4],
     radius: Pixels,
     bounce: Option<Rc<RefCell<Bounce>>>,
@@ -158,6 +160,13 @@ enum Ink {
 }
 
 impl ScrollEdges {
+    /// Names these edges. Edges under one id'd ancestor must have distinct
+    /// ids, or they share their fade state.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
+    }
+
     /// Paints the initial scroll position at rest. Edges revealed by
     /// subsequent scrolling still fade in.
     pub fn skip_initial_fade(mut self) -> Self {
@@ -216,7 +225,7 @@ impl Element for ScrollEdges {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        Some("scroll-edges".into())
+        Some(self.id.clone())
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -523,6 +532,17 @@ mod tests {
             px(12.),
             px(0.),
         )
+    }
+
+    #[test]
+    fn an_explicit_id_tells_siblings_apart() {
+        let handle = ScrollHandle::new();
+        let id = |e: ScrollEdges| Element::id(&e);
+        assert_eq!(id(scroll_edges(&handle)), Some("scroll-edges".into()));
+        assert_ne!(
+            id(scroll_edges(&handle).id("a-edges")),
+            id(scroll_edges(&handle).id("b-edges"))
+        );
     }
 
     #[test]

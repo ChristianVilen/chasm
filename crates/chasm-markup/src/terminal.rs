@@ -4,9 +4,12 @@
 /// redrawn after a carriage return as it was drawn last.
 ///
 /// A control sequence runs to its final byte (`@` to `~`). An operating
-/// system command (a link, a title) runs to BEL or ESC `\`; any other ESC
-/// inside it cancels it and starts a new sequence. Any other escape is two
-/// characters. A carriage return discards the line only once something is
+/// system command (a link, a title) runs to BEL or ESC `\`; a device
+/// control, start-of-string, privacy-message or application-command string
+/// (ESC `P`, `X`, `^`, `_`) runs to ESC `\` only. Any other ESC inside a
+/// string cancels it and starts a new sequence. An escape with intermediate
+/// bytes (`0x20`..`0x2F`, as in a charset designation) runs to its final
+/// byte; any other escape is two characters. A carriage return discards the line only once something is
 /// drawn after it, so a trailing one leaves the line as it was, and `\r\n`
 /// is a plain newline.
 pub fn plain_output(text: &str) -> String {
@@ -33,7 +36,8 @@ pub fn plain_output(text: &str) -> String {
                         }
                     }
                 }
-                Some(']') => {
+                Some(intro @ (']' | 'P' | 'X' | '^' | '_')) => {
+                    let bel_ends = intro == ']';
                     while let Some(&c) = chars.peek() {
                         if c == '\u{1b}' {
                             chars.next();
@@ -41,10 +45,14 @@ pub fn plain_output(text: &str) -> String {
                             break;
                         }
                         chars.next();
-                        if c == '\u{7}' {
+                        if bel_ends && c == '\u{7}' {
                             break;
                         }
                     }
+                }
+                Some(' '..='/') => {
+                    while chars.next_if(|c| (' '..='/').contains(c)).is_some() {}
+                    chars.next_if(|c| ('0'..='~').contains(c));
                 }
                 _ => {}
             },
@@ -95,6 +103,22 @@ mod tests {
             "link!"
         );
         assert_eq!(plain_output("\x1b]0;title\x1b\\text"), "text");
+    }
+
+    #[test]
+    fn intermediate_bytes_run_to_their_final_byte() {
+        assert_eq!(plain_output("done\x1b(B\x1b[m"), "done");
+        assert_eq!(plain_output("a\x1b)0\x1b#8b"), "ab");
+    }
+
+    #[test]
+    fn string_sequences_end_only_at_st() {
+        for intro in ['P', 'X', '^', '_'] {
+            assert_eq!(plain_output(&format!("a\x1b{intro}body\x1b\\b")), "ab");
+            assert_eq!(plain_output(&format!("a\x1b{intro}body")), "a");
+            assert_eq!(plain_output(&format!("a\x1b{intro}x\x07y")), "a");
+            assert_eq!(plain_output(&format!("a\x1b{intro}x\x1b[31mb")), "ab");
+        }
     }
 
     #[test]

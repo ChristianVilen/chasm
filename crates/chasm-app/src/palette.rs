@@ -2043,7 +2043,10 @@ impl Render for Palette {
                                 )
                             })
                             .children(rows)
-                            .child(chasm_ui::scroll_edges::scroll_edges(&self.scroll)),
+                            .child(
+                                chasm_ui::scroll_edges::scroll_edges(&self.scroll)
+                                    .id("palette-edges"),
+                            ),
                     )
                     .when(list.is_some(), |d| {
                         d.child(

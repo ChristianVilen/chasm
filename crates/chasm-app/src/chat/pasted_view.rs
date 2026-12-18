@@ -378,7 +378,7 @@ impl ChatView {
             .flex_col()
             .bg(style::well())
             .child(body)
-            .child(chasm_ui::scroll_edges::scroll_edges(&view.list));
+            .child(chasm_ui::scroll_edges::scroll_edges(&view.list).id("chat-pasted-view-edges"));
         let cut = pasted.shown().is_some_and(|shown| shown.cut);
         let foot = cut.then(|| {
             div()

@@ -712,7 +712,7 @@ impl Render for Page {
                                 .track_scroll(&self.scroll)
                                 .child(self.results(report, cx)),
                         )
-                        .child(scroll_edges(&self.scroll)),
+                        .child(scroll_edges(&self.scroll).id("shell-diagnostics-edges")),
                 ),
         )
     }
