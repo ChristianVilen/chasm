@@ -24,7 +24,11 @@ then yield if waiting. Unwatch when done with `chasm agent ci unwatch`.
 - To come back to something later (a deploy, a job), don't sleep in your turn: \
 `chasm agent heartbeat add \"<what to check>\" --in 10m` (or --every).\n\
 - To show the user an image you made or found (a screenshot, a chart), embed it with \
-its absolute path, `![what it shows](/abs/path.png)`; the chat draws it.";
+its absolute path, `![what it shows](/abs/path.png)`; the chat draws it.\n\
+- Chasm shows a question tool's card in the chat right below what you wrote, so your \
+text stays visible while it's open, whatever the tool's description says. Explain the \
+background and your reasoning in prose first, then ask a short question with brief \
+option labels and one-line descriptions.";
 
 /// The guide as a skill file: [`BODY`] under the frontmatter that tells
 /// an agent when to load it.
