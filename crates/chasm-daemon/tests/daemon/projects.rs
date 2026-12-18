@@ -1476,6 +1476,8 @@ fn custom_project_names_rename_persist_promote_and_stay_display_only() {
     fs::create_dir_all(&nested_folder).unwrap();
     let nested_id = open(&mut app, &nested_folder);
     git(&parent_repo, &["init", "-q", "-b", "main"]);
+    git(&parent_repo, &["config", "user.email", "t@example.com"]);
+    git(&parent_repo, &["config", "user.name", "t"]);
     git(
         &parent_repo,
         &["commit", "-q", "--allow-empty", "-m", "init"],
