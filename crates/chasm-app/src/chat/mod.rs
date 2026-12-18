@@ -129,6 +129,9 @@ pub struct ChatView {
     session: SessionId,
     mode: Mode,
     checkout_missing: bool,
+    /// Files chosen in the file picker while the chat wasn't active, taken
+    /// into the composer once it is.
+    picked: Vec<std::path::PathBuf>,
     hub: Entity<SyncHub>,
     actions: Entity<Actions>,
     /// What the chat last showed of its session's actions; other changes
@@ -676,6 +679,7 @@ impl ChatView {
             session,
             mode,
             checkout_missing: false,
+            picked: Vec::new(),
             hub,
             actions_shown: actions.read(cx).chat_shown(session),
             actions,
@@ -2159,6 +2163,7 @@ impl Render for ChatView {
         self.room = chasm_ui::menu::room(window);
         // A toast's Undo asked for the markup back without a window.
         self.reopen_discarded(window, cx);
+        self.take_picked(window, cx);
         // A mentioned path found to exist or not since its chip was made.
         if self.completing.kinds_epoch != file_mention::kinds_epoch(cx) {
             self.paint_mentions(cx);
@@ -5936,6 +5941,16 @@ pub(crate) mod tests {
         cx.run_until_parked();
         let after = chat.read_with(cx, |c, cx| c.editor.read(cx).text().to_owned());
         assert_eq!(after, text);
+        // Files chosen after focus moved to another pane land once the
+        // chat has it back.
+        cx.simulate_click(clip.center(), gpui::Modifiers::none());
+        chat.update(cx, |c, cx| c.set_mode(Mode::ReadOnly, cx));
+        cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/late.md".into()]));
+        find::tests::frames(cx);
+        chat.update(cx, |c, cx| c.set_mode(Mode::Active, cx));
+        find::tests::frames(cx);
+        let late = chat.read_with(cx, |c, cx| c.editor.read(cx).text().to_owned());
+        assert_eq!(late, format!("{text}@/tmp/late.md "));
         // Under the palette, which runs "Attach files…", the command waits
         // only on a worktree that is there.
         chat.update(cx, |c, cx| c.set_mode(Mode::Suspended, cx));

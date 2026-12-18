@@ -196,15 +196,31 @@ impl ChatView {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
-                if paths.is_empty() || !this.takes_drops() {
-                    return;
+                // The picker doesn't hold the window: another pane may have
+                // taken focus meanwhile.
+                this.picked.extend(paths);
+                if this.take_picked(window, cx) {
+                    this.focus_composer(window, cx);
                 }
-                this.take_in(super::attachments::dropped(&paths), window, cx);
-                this.focus_composer(window, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Takes the files picked into the composer, once the chat is active.
+    /// Whether it took any.
+    pub(super) fn take_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.picked.is_empty() || self.mode != super::Mode::Active {
+            return false;
+        }
+        let paths = std::mem::take(&mut self.picked);
+        // A worktree gone meanwhile takes no files.
+        if !self.takes_drops() {
+            return false;
+        }
+        self.take_in(super::attachments::dropped(&paths), window, cx);
+        true
     }
 
     /// Why `menu` can't open now.
