@@ -4160,7 +4160,8 @@ pub(crate) mod tests {
             chat.toggle(key.clone(), cx);
         });
         find::tests::frames(cx);
-        let opened: Rc<RefCell<Vec<(&str, std::path::PathBuf, Option<u32>)>>> = Rc::default();
+        type Opened = Vec<(&'static str, std::path::PathBuf, Option<u32>)>;
+        let opened: Rc<RefCell<Opened>> = Rc::default();
         let (viewed, edited) = (opened.clone(), opened.clone());
         cx.update(|_, cx| {
             cx.subscribe(&chats[0], move |_, e: &ViewFile, _| {
