@@ -871,7 +871,8 @@ impl ChatView {
         let others = tabs.iter().any(|a| a.task.as_ref() != Some(&task));
         let finished = tabs.iter().any(|a| !a.is_live());
         let items = [
-            MenuItem::action("Close tab", TabMenu::Close),
+            // The rule for icons is at `sidebar::menu::marked`.
+            crate::sidebar::menu::marked(MenuItem::action("Close tab", TabMenu::Close), Icon::X),
             MenuItem::action("Close other tabs", TabMenu::CloseOthers).enabled(others),
             MenuItem::action("Close finished tabs", TabMenu::CloseFinished).enabled(finished),
         ];

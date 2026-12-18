@@ -321,6 +321,16 @@ fn disabled(label: impl Into<SharedString>, detail: Option<String>, op: Pick) ->
         .when_some(detail, MenuItem::detail)
 }
 
+/// Gives an action item `glyph`. Context menus keep icons sparse: only a
+/// menu's main actions carry one, those that make something (a new agent
+/// or terminal, a split, a fork, a pull request) and the one that ends what
+/// the menu is about (archive, remove, close). Copying, renaming, opening
+/// elsewhere, snoozing, stopping and git operations stay plain. Rows
+/// without an icon keep the leading column, so labels stay aligned.
+pub fn marked<A>(item: MenuItem<A>, glyph: Icon) -> MenuItem<A> {
+    item.icon(glyph.path(), 14.)
+}
+
 fn heading(label: impl Into<SharedString>) -> MenuItem<Pick> {
     MenuItem::heading(label)
 }
@@ -378,18 +388,24 @@ pub fn session_menu<Tz: TimeZone>(
         items.push(separator());
     }
     let split = Pick::OpenInSplit(id);
-    items.push(match unavailable.or(place.split_blocked) {
-        None => item("Open in split right", None, split),
-        Some(why) => disabled("Open in split right", Some(why.into()), split),
-    });
+    items.push(marked(
+        match unavailable.or(place.split_blocked) {
+            None => item("Open in split right", None, split),
+            Some(why) => disabled("Open in split right", Some(why.into()), split),
+        },
+        Icon::SplitRight,
+    ));
     let fork = Pick::Fork(id);
     let fork_why = unavailable
         .or_else(|| place.forking.then_some("on its way"))
         .or_else(|| nothing_to_carry(row).then_some("nothing to fork yet"));
-    items.push(match fork_why {
-        None => item("Fork", None, fork),
-        Some(why) => disabled("Fork", Some(why.into()), fork),
-    });
+    items.push(marked(
+        match fork_why {
+            None => item("Fork", None, fork),
+            Some(why) => disabled("Fork", Some(why.into()), fork),
+        },
+        Icon::Fork,
+    ));
     let hand = Pick::HandOverMenu(id);
     items.push(match unavailable {
         None => item("Hand over to…", None, hand),
@@ -466,8 +482,8 @@ pub fn session_menu<Tz: TimeZone>(
             Some(why) => disabled("Don't flag its process", Some(why.into()), pick),
         });
     }
-    match archive_why(row, cx) {
-        None => items.push(item(
+    let archive = match archive_why(row, cx) {
+        None => item(
             "Archive",
             // It leaves the list, restorable from the archived sessions;
             // without a process there is nothing to stop. Queued prompts
@@ -479,13 +495,10 @@ pub fn session_menu<Tz: TimeZone>(
                 (n, _) => format!("stashes its {n} queued prompts"),
             }),
             Pick::Act(id, FocusOp::Archive),
-        )),
-        Some(why) => items.push(disabled(
-            "Archive",
-            Some(why.into()),
-            Pick::Act(id, FocusOp::Archive),
-        )),
-    }
+        ),
+        Some(why) => disabled("Archive", Some(why.into()), Pick::Act(id, FocusOp::Archive)),
+    };
+    items.push(marked(archive, Icon::Archive));
     items
 }
 
@@ -641,8 +654,14 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
     };
     let mut items = vec![
         heading(crate::paths::tilde(&worktree.path)),
-        startable("New agent", Pick::NewAgentIn(worktree.clone())),
-        startable("New terminal", Pick::NewShellIn(worktree.clone())),
+        marked(
+            startable("New agent", Pick::NewAgentIn(worktree.clone())),
+            Icon::Agent,
+        ),
+        marked(
+            startable("New terminal", Pick::NewShellIn(worktree.clone())),
+            Icon::Terminal,
+        ),
         separator(),
         item("Open in editor", None, Pick::OpenIn(OpenIn::Editor)),
         item(
@@ -682,7 +701,7 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         separator(),
         landing(format!("Rebase onto {base_name}"), Pick::RebaseWorktree),
         landing(format!("Merge into {base_name}"), Pick::MergeWorktree),
-        pull_request(pr, branchless, can_start),
+        marked(pull_request(pr, branchless, can_start), Icon::Pr),
         match branchless {
             None => item("Change base…", None, Pick::ChangeBase),
             Some(why) => disabled("Change base…", Some(why.into()), Pick::ChangeBase),
@@ -700,15 +719,18 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
                 Pick::MergeAndRemove,
             ),
         },
-        if kind == WorktreeKind::Main {
-            disabled(
-                "Remove worktree…",
-                Some("main".into()),
-                Pick::RemoveWorktree,
-            )
-        } else {
-            item("Remove worktree…", None, Pick::RemoveWorktree)
-        },
+        marked(
+            if kind == WorktreeKind::Main {
+                disabled(
+                    "Remove worktree…",
+                    Some("main".into()),
+                    Pick::RemoveWorktree,
+                )
+            } else {
+                item("Remove worktree…", None, Pick::RemoveWorktree)
+            },
+            Icon::Trash,
+        ),
     ]);
     items
 }
@@ -964,11 +986,20 @@ pub fn terminal_menu(link: Option<&str>, selection: bool, in_pane: bool) -> Vec<
         use chasm_protocol::layout::Axis;
         items.extend([
             separator(),
-            term("Split Right", TerminalPick::Split(Axis::LeftRight)),
-            term("Split Down", TerminalPick::Split(Axis::TopBottom)),
+            marked(
+                term("Split Right", TerminalPick::Split(Axis::LeftRight)),
+                Icon::SplitRight,
+            ),
+            marked(
+                term("Split Down", TerminalPick::Split(Axis::TopBottom)),
+                Icon::SplitDown,
+            ),
         ]);
     }
-    items.extend([separator(), term("Close", TerminalPick::Close)]);
+    items.extend([
+        separator(),
+        marked(term("Close", TerminalPick::Close), Icon::X),
+    ]);
     items
 }
 
@@ -1118,8 +1149,14 @@ pub fn project_menu(
     }
     let mut items = vec![
         heading(name.to_owned()),
-        entry("New agent", at.clone(), Pick::NewAgent(id.clone())),
-        entry("New shell", at, Pick::NewShell(id.clone())),
+        marked(
+            entry("New agent", at.clone(), Pick::NewAgent(id.clone())),
+            Icon::Agent,
+        ),
+        marked(
+            entry("New shell", at, Pick::NewShell(id.clone())),
+            Icon::Terminal,
+        ),
     ];
     items.extend(worktrees);
     items.extend([
@@ -1140,15 +1177,18 @@ pub fn project_menu(
     }
     items.extend([
         separator(),
-        match (can_act, closing.summary()) {
-            (false, _) => disabled(
-                "Close project",
-                Some("chasmd isn't available".into()),
-                close,
-            ),
-            (true, None) => disabled("Close project", Some("nothing to close".into()), close),
-            (true, Some(what)) => item("Close project", Some(what), close),
-        },
+        marked(
+            match (can_act, closing.summary()) {
+                (false, _) => disabled(
+                    "Close project",
+                    Some("chasmd isn't available".into()),
+                    close,
+                ),
+                (true, None) => disabled("Close project", Some("nothing to close".into()), close),
+                (true, Some(what)) => item("Close project", Some(what), close),
+            },
+            Icon::X,
+        ),
     ]);
     // Before the close, below its separator.
     items.splice(items.len() - 2..items.len() - 2, move_items);
@@ -1182,7 +1222,10 @@ pub fn with_listing(
     );
     // With nothing live to close, closing is only the removal.
     if empty && let Some(close) = items.last_mut() {
-        *close = item("Close project", None, Pick::RemoveFromSidebar(id.clone()));
+        *close = marked(
+            item("Close project", None, Pick::RemoveFromSidebar(id.clone())),
+            Icon::X,
+        );
     }
     items
 }
@@ -1946,6 +1989,43 @@ pub(crate) mod tests {
         assert_eq!(checked[0].action, Some(Pick::SetBase("main".into())));
         let alone = base_menu(&branches[1..2], "fix/x", None);
         assert_eq!(shown(&alone), ["-No other branch"]);
+    }
+
+    #[test]
+    fn only_a_menu_s_main_actions_carry_icons() {
+        let iconed = |items: &[MenuItem<Pick>]| {
+            (items.iter())
+                .filter(|i| i.icon.is_some())
+                .map(|i| i.label.to_string())
+                .collect::<Vec<_>>()
+        };
+        let row = row(SessionStatus::Working {});
+        let session = session_menu(
+            &row,
+            ctx(),
+            &AgentProcess::default(),
+            &SessionPlace::default(),
+            &now(),
+        );
+        assert_eq!(iconed(&session), ["Open in split right", "Fork", "Archive"]);
+        let fix = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/src/acme__worktrees/fix".into(),
+        };
+        let worktree = worktree_menu(&fix, linked(WorktreeKind::Linked, Some("fix/x"), None));
+        assert_eq!(
+            iconed(&worktree),
+            [
+                "New agent",
+                "New terminal",
+                "Create pull request…",
+                "Remove worktree…"
+            ]
+        );
+        assert_eq!(
+            iconed(&terminal_menu(Some("https://x"), true, true)),
+            ["Split Right", "Split Down", "Close"]
+        );
     }
 
     #[test]

@@ -33,6 +33,7 @@ icons! {
     Agent => "agent.svg",
     Agy => "agy.svg",
     Alarm => "alarm.svg",
+    Archive => "archive.svg",
     ArrowUpRight => "arrow-up-right.svg",
     Bell => "bell.svg",
     Book => "book.svg",
