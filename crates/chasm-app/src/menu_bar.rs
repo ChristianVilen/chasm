@@ -577,6 +577,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn configured(yaml: &str) -> Keymap {
         let parsed = chasm_config::parse(yaml, "", std::path::Path::new("/"));
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
@@ -587,6 +588,7 @@ mod tests {
         })
     }
 
+    #[cfg(target_os = "macos")]
     fn shown(keymap: &Keymap, action: &dyn Action) -> Option<String> {
         shortcuts(keymap)
             .into_iter()
