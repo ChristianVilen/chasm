@@ -296,6 +296,9 @@ pub struct Merged {
     pub rebased: bool,
     /// `into`'s commit after the merge.
     pub head: String,
+    /// The subject lines of the commits `into` gained, oldest first, if
+    /// git listed them.
+    pub subjects: Vec<String>,
 }
 
 /// Why [`merge`] merged nothing.
@@ -380,6 +383,15 @@ pub fn merge(
     .ok()
     .flatten()
     .and_then(|n| n.trim().parse().ok());
+    let subjects = git::maybe(
+        tools,
+        &project.root,
+        ["log", "--reverse", "--format=%s", range.as_str()],
+    )
+    .ok()
+    .flatten()
+    .map(|log| log.lines().map(str::to_owned).collect())
+    .unwrap_or_default();
     Ok(Merged {
         moved: landed.before != landed.after,
         branch: landed.branch,
@@ -387,6 +399,7 @@ pub fn merge(
         commits,
         rebased: landed.rebased,
         head: landed.after,
+        subjects,
     })
 }
 

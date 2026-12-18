@@ -53,8 +53,9 @@ reads and status checks after messages.
 - Track each worker's outcome, blockers and dependencies. A finished turn
   alone doesn't confirm a merge. Look for confirmation such as `fix-login
   merged into main at a05b2a0 (2 commits); worktree removed`. Removal stops
-  the worker, so this automatic report is its last word. A refused merge
-  has no separate report.
+  the worker, so this automatic report is its last word: it names the
+  session that merged, lists the commits and carries the message the worker
+  wrote before merging. A refused merge has no separate report.
 - Leave source edits to the owner. No routine coordinator diff review,
   approval turn or repeat checks. Use `chasm agent send <agent> "<text>"`
   for follow-ups. It steers a running turn. Add `--report` when the agent

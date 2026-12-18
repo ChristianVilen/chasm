@@ -1279,7 +1279,7 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         )
     };
     let seq = crate::source::parse_run(&run).ok_or_else(|| format!("bad run {run}"))?;
-    let crate::session::Snapshot { live, control } = shared.engine().snapshot(session)?;
+    let crate::session::Snapshot { live, control, .. } = shared.engine().snapshot(session)?;
     if matches!(live.run, RunState::Ended { run: ended, .. } if ended >= seq) {
         return Ok(());
     }

@@ -47,3 +47,6 @@ another agent asked for the merge, and use `--keep` if the user did.
 With `--keep`, briefly report what landed. Removal stops the worktree's
 agents, closes its terminals and deletes its branch. Chasm keeps a snapshot
 for 30 days and automatically reports the merge to your parent agent.
+Removal stops you mid-command, so before running a removing merge, write
+your report as a message: what was wrong, what changed, and what you
+verified with the results. Chasm forwards that message in the merge report.

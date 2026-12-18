@@ -136,6 +136,9 @@ type CaughtUp = Result<(), String>;
 pub(crate) struct Snapshot {
     pub live: LiveState,
     pub control: Option<(String, Vec<u8>)>,
+    /// The last reply of its latest turn an agent's prompt could start,
+    /// as its report would carry it.
+    pub reply: Option<String>,
 }
 
 enum Msg {
@@ -1309,6 +1312,7 @@ impl Actor {
                     Snapshot {
                         live,
                         control: self.projector().pending_control(),
+                        reply: self.projector().report().reply().map(str::to_owned),
                     }
                 });
                 let _ = reply.send(live);

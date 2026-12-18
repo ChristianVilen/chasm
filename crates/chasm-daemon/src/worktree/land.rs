@@ -43,7 +43,16 @@ pub(crate) fn land(
                 no_verify: *no_verify,
             };
             let mut head = None;
-            let result = merge(shared, &mut hold, worktree, &options, *from, &mut head);
+            let mut subjects = Vec::new();
+            let result = merge(
+                shared,
+                &mut hold,
+                worktree,
+                &options,
+                *from,
+                &mut head,
+                &mut subjects,
+            );
             crate::report::merged(
                 shared,
                 crate::report::Merge {
@@ -52,6 +61,7 @@ pub(crate) fn land(
                     from: *from,
                     remove: *remove,
                     head: head.as_deref(),
+                    subjects,
                 },
                 &result,
             );
@@ -344,7 +354,8 @@ pub(super) fn rebase(
 
 /// Merges `worktree` as `options` ask, holding both checkouts and checking
 /// their agents. The worktree stays. A merge done sets `head` to the
-/// target's commit after it.
+/// target's commit after it and `subjects` to those of the commits it
+/// gained.
 pub(super) fn merge(
     shared: &Shared,
     hold: &mut Hold<'_>,
@@ -352,6 +363,7 @@ pub(super) fn merge(
     options: &chasm_worktree::land::MergeOptions<'_>,
     from: Option<SessionId>,
     head: &mut Option<String>,
+    subjects: &mut Vec<String>,
 ) -> ActResult {
     let inspect = || -> Result<_, ActResult> {
         let (catalog, found, tools) = rewritable(shared, worktree, from)?;
@@ -426,6 +438,7 @@ pub(super) fn merge(
                 // Moved out before the rest of `merged`.
                 branch: {
                     *head = Some(merged.head);
+                    *subjects = merged.subjects;
                     merged.branch
                 },
                 into: merged.into,

@@ -1798,6 +1798,7 @@ fn merging_into_the_base_rebases_and_fast_forwards_it() {
             commits: Some(2),
             rebased: true,
             head: head.trim().to_owned(),
+            subjects: vec!["a".into(), "b".into()],
         }
     );
     assert_eq!(head, sb.git(&path, &["rev-parse", "HEAD"]));

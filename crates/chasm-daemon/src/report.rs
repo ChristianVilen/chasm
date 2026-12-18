@@ -48,8 +48,14 @@
 //! so its turn ends interrupted and reports nothing. Instead, the merge
 //! itself is reported to the parent of the agent that asked for it
 //! ([`merged`]) once the removal that follows it ends ([`removed`]), or
-//! after [`REMOVAL_WAIT`] without one. A refused merge isn't: the worker
-//! is still running, and its turn-end report says how it dealt with it.
+//! after [`REMOVAL_WAIT`] without one. The report names that agent's
+//! session, as a worktree may have had several, lists the subjects of the
+//! commits merged, and carries the worker's last reply from the turn that
+//! ran the merge: the report it wrote before the removal stopped it. A
+//! merge that keeps the worktree, or whose removal is refused, leaves the
+//! worker running, so its own turn-end report carries that reply and the
+//! merge's report doesn't. A refused merge isn't reported: the worker is
+//! still running, and its turn-end report says how it dealt with it.
 //!
 //! [`HarnessDriver::wakes_for_tasks`]: crate::harness::HarnessDriver::wakes_for_tasks
 //! [`TurnCause::Task`]: chasm_model::TurnCause::Task
@@ -129,6 +135,11 @@ impl Turn {
                 .optional()
                 .is_ok_and(|agent| agent.is_none()),
         })
+    }
+
+    /// Its last reply so far, as its report would carry it.
+    pub fn reply(&self) -> Option<&str> {
+        self.reply.as_ref().map(|(_, text)| text.as_str())
     }
 
     pub fn record(&mut self, change: &ItemChange) {
@@ -392,6 +403,9 @@ fn cut(reply: &str, read: &str) -> String {
 /// follows; past it, it reports the merge alone.
 pub const REMOVAL_WAIT: Duration = Duration::from_secs(60);
 
+/// The most commit subjects a merge's report lists.
+pub const MAX_SUBJECTS: usize = 20;
+
 /// A merge whose report waits for its worktree's removal.
 struct Pending {
     /// The merge action, which keys its report.
@@ -403,6 +417,11 @@ struct Pending {
     name: String,
     /// The report's text so far: what the merge did.
     merged: String,
+    /// The subjects of the commits the target gained, oldest first.
+    subjects: Vec<String>,
+    /// The worker's last reply in the turn that ran the merge, if that
+    /// turn was running and had one.
+    reply: Option<String>,
 }
 
 /// The merges waiting on their worktrees' removals, by worktree.
@@ -425,6 +444,8 @@ pub(crate) struct Merge<'a> {
     pub remove: bool,
     /// The target's commit after a merge done.
     pub head: Option<&'a str>,
+    /// The subjects of the commits the target gained, oldest first.
+    pub subjects: Vec<String>,
 }
 
 /// Reports `merge`, if `result` says it was done, to the parent of the
@@ -437,6 +458,7 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
         from,
         remove,
         head,
+        subjects,
     } = merge;
     let Some(worker) = from else {
         return;
@@ -475,6 +497,9 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
         parent,
         name,
         merged,
+        subjects,
+        // Read now: the removal ends the turn, and the reply with it.
+        reply: remove.then(|| running_reply(shared, worker)).flatten(),
     };
     if !remove {
         return send_merge(shared, pending, "its worktree stays");
@@ -501,7 +526,7 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
 /// Completes the report of a merge waiting on the removal of the worktree
 /// at `path`, which ended with `result`.
 pub(crate) fn removed(shared: &Arc<Shared>, path: &Path, result: &ActResult) {
-    let Some(pending) = shared.merges.0.lock().unwrap().remove(&checkout(path)) else {
+    let Some(mut pending) = shared.merges.0.lock().unwrap().remove(&checkout(path)) else {
         return;
     };
     let how = match result {
@@ -521,19 +546,54 @@ pub(crate) fn removed(shared: &Arc<Shared>, path: &Path, result: &ActResult) {
         }
         ActResult::Done { .. } => "worktree removed".to_owned(),
         ActResult::Rejected { reason } => {
+            // The worker runs on, and its turn-end report has its reply.
+            pending.reply = None;
             format!("its worktree wasn't removed: {}", refusal(reason))
         }
     };
     send_merge(shared, pending, &how);
 }
 
+/// The last reply of `worker`'s turn, if one is running.
+fn running_reply(shared: &Shared, worker: SessionId) -> Option<String> {
+    let snapshot = shared.engine().snapshot(&worker.to_string()).ok()?;
+    matches!(snapshot.live.turn, TurnState::Running { .. })
+        .then_some(snapshot.reply)
+        .flatten()
+}
+
 /// Sends `pending`'s report, `how` saying what became of the worktree.
 fn send_merge(shared: &Arc<Shared>, pending: Pending, how: &str) {
-    let text = format!(
-        "[Agent {} merged its worktree, sent through chasm.]\n\n{}; {how}.",
+    let text = merge_text(&pending, how);
+    send_later(shared, pending.action, pending.worker, pending.parent, text);
+}
+
+/// The report of `pending`, `how` saying what became of the worktree.
+fn merge_text(pending: &Pending, how: &str) -> String {
+    let worker = pending.worker.to_string();
+    let id = &worker[..10.min(worker.len())];
+    let mut text = format!(
+        "[Agent {} ({id}) merged its worktree, sent through chasm.]\n\n{}; {how}.",
         pending.name, pending.merged
     );
-    send_later(shared, pending.action, pending.worker, pending.parent, text);
+    if !pending.subjects.is_empty() {
+        text.push_str("\n\nCommits:");
+        for subject in pending.subjects.iter().take(MAX_SUBJECTS) {
+            text.push_str("\n- ");
+            text.push_str(subject);
+        }
+        if let Some(more) = pending.subjects.len().checked_sub(MAX_SUBJECTS)
+            && more > 0
+        {
+            text.push_str(&format!("\n- and {more} more"));
+        }
+    }
+    if let Some(reply) = &pending.reply {
+        let read = format!("chasm agent read {id}");
+        text.push_str("\n\nIts last message before the merge:\n\n");
+        text.push_str(&cut(reply, &read));
+    }
+    text
 }
 
 /// Sends `text`, the report of the merge `action`, to `parent` on a thread
@@ -1279,5 +1339,51 @@ mod tests {
             reply: None,
         };
         assert_eq!(text(&interrupted, "scene", "01M9"), None);
+    }
+
+    fn pending(subjects: &[&str], reply: Option<&str>) -> Pending {
+        Pending {
+            action: action(1),
+            worker: me(),
+            parent: BOSS.parse().unwrap(),
+            name: "kid".into(),
+            merged: "kid merged into main at abc1234 (2 commits)".into(),
+            subjects: subjects.iter().map(|s| (*s).to_owned()).collect(),
+            reply: reply.map(str::to_owned),
+        }
+    }
+
+    /// names the session that merged, as a worktree may have had several
+    /// agents, and lists what landed with what the worker said of it.
+    #[test]
+    fn a_merge_report_names_its_agent_and_carries_commits_and_reply() {
+        let both = pending(
+            &["fix a", "test a"],
+            Some("Fixed a; ran its test 30 times."),
+        );
+        assert_eq!(
+            merge_text(&both, "worktree removed"),
+            "[Agent kid (01M9JANFQK) merged its worktree, sent through chasm.]\n\n\
+             kid merged into main at abc1234 (2 commits); worktree removed.\n\n\
+             Commits:\n- fix a\n- test a\n\n\
+             Its last message before the merge:\n\nFixed a; ran its test 30 times."
+        );
+        assert_eq!(
+            merge_text(&pending(&[], None), "its worktree stays"),
+            "[Agent kid (01M9JANFQK) merged its worktree, sent through chasm.]\n\n\
+             kid merged into main at abc1234 (2 commits); its worktree stays."
+        );
+    }
+
+    #[test]
+    fn a_merge_report_bounds_its_commits_and_reply() {
+        let subjects: Vec<_> = (0..MAX_SUBJECTS + 3).map(|n| format!("c{n}")).collect();
+        let subjects: Vec<_> = subjects.iter().map(String::as_str).collect();
+        let long = "é".repeat(MAX_REPLY);
+        let text = merge_text(&pending(&subjects, Some(&long)), "worktree removed");
+        assert!(text.contains(&format!("\n- c{}\n- and 3 more\n", MAX_SUBJECTS - 1)));
+        assert!(!text.contains(&format!("- c{MAX_SUBJECTS}\n")));
+        assert!(text.ends_with("(cut short; the rest: chasm agent read 01M9JANFQK)"));
+        assert!(text.len() < MAX_REPLY + 500);
     }
 }
