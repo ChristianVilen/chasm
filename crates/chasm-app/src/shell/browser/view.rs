@@ -1124,6 +1124,7 @@ impl Render for Browser {
         let visible = matches!(self.mode, Mode::Live | Mode::Capturing) && !self.covered.get();
         let host = Rc::downgrade(&self.host);
         let bounds = self.bounds.clone();
+        self.return_dialog_keys(window, cx);
         if self.annotate_when_shown.get() && !self.covered.get() {
             self.annotate_when_shown.set(false);
             // Once the page shows again, as the frame after this paints it.

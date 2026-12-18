@@ -137,6 +137,9 @@ struct Dialog {
 /// How long after a `chasm browser` call ends the page's dialogs are
 /// still taken to be the agent's doing, as one a timer it started opens.
 const AGENT_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+/// How many of the page's dialogs and windows a call tells the agent of;
+/// past that it says only how many more there were.
+const MAX_TOLD: usize = 10;
 
 pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -153,13 +156,16 @@ pub(super) fn bind_keys(cx: &mut App) {
 /// command keeps its key in the pane too. The history keys give way only
 /// to the config's own file, not to the built-in commands on them. A
 /// binding outside every context ranks as deep as the focused element, so
-/// the pane's fields bind them again to rank over the window's.
+/// the pane's fields bind them again to rank over the window's. The
+/// history keys bind again only in the address: in the pane's other
+/// fields they stay the text's, moving by word or indenting.
 pub(super) fn bind_page_keys(
     taken: impl Fn(&str) -> bool,
     own: impl Fn(&str) -> bool,
     cx: &mut App,
 ) {
     let field = format!("{KEY_CONTEXT} > Editor");
+    let address = "BrowserAddress > Editor";
     let mut bindings = Vec::new();
     for ctx in [KEY_CONTEXT, field.as_str()] {
         for &key in RELOAD_KEYS.iter().filter(|key| !taken(key)) {
@@ -168,6 +174,8 @@ pub(super) fn bind_page_keys(
         if !taken(ADDRESS_KEY) {
             bindings.push(KeyBinding::new(ADDRESS_KEY, FocusAddress, Some(ctx)));
         }
+    }
+    for ctx in [KEY_CONTEXT, address] {
         if !own(BACK_KEY) {
             bindings.push(KeyBinding::new(BACK_KEY, GoBack, Some(ctx)));
         }
@@ -524,8 +532,8 @@ pub(super) struct Browser {
     /// Whether the page's history has a page before this one, and after.
     back: bool,
     forward: bool,
-    /// What became of a page the page opened in a new window, until the
-    /// page does something else.
+    /// What became of a page the page opened in a new window, or of a
+    /// dialog answered for an agent, until the page does something else.
     notice: Option<String>,
     error: Option<String>,
     delivery: Delivery,
@@ -554,8 +562,10 @@ pub(super) struct Browser {
     agent_calls: usize,
     agent_ended: Option<std::time::Instant>,
     /// What the page asked while the agent acted, and how it was
-    /// answered, to tell the agent with the call's answer.
+    /// answered, to tell the agent with the call's answer: the first
+    /// [`MAX_TOLD`], and how many more came.
     answered: Vec<String>,
+    answered_more: usize,
 }
 
 /// A field's editor, `rows` tall, its text in `role`.
@@ -697,6 +707,7 @@ impl Browser {
             agent_calls: 0,
             agent_ended: None,
             answered: Vec::new(),
+            answered_more: 0,
         }
     }
 
@@ -797,6 +808,11 @@ impl Browser {
         }
         if self.agent_acting() {
             self.host.answer(id, None);
+            self.notice = Some(match ask {
+                Ask::Alert => "Chasm closed the page's alert for the agent.".into(),
+                _ => format!("Chasm cancelled the page's {} for the agent.", ask.name()),
+            });
+            cx.notify();
             let answer = match ask {
                 Ask::Alert => "Chasm closed it.",
                 Ask::Confirm => {
@@ -809,8 +825,8 @@ impl Browser {
                 }
             };
             let article = if ask == Ask::Alert { "an" } else { "a" };
-            self.answered.push(format!(
-                "The page opened {article} {} dialog ({message:?}); {answer}",
+            self.tell_agent(format!(
+                "the page opened {article} {} dialog ({message:?}); {answer}",
                 ask.name()
             ));
             return;
@@ -826,11 +842,41 @@ impl Browser {
             e.select_range(0..text.len(), cx)
         });
         self.dialog = Some(Dialog { id, ask, message });
+        // What became of earlier ones is old news by this one.
+        self.notice = None;
         if keys && !self.covered.get() {
             self.host.return_focus();
             self.focus_dialog(window, cx);
         }
         cx.notify();
+    }
+
+    /// Keeps `line`, which starts in lower case, to tell the agent with
+    /// its call's answer, or its next call's if none is under way.
+    fn tell_agent(&mut self, line: String) {
+        if self.answered.len() >= MAX_TOLD {
+            self.answered_more += 1;
+            return;
+        }
+        let line = if self.agent_calls == 0 {
+            format!("After your previous call ended, {line}")
+        } else {
+            let mut chars = line.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        };
+        self.answered.push(line)
+    }
+
+    /// What to tell the agent of what the page asked since last told.
+    fn take_answered(&mut self) -> Vec<String> {
+        let mut told = std::mem::take(&mut self.answered);
+        match std::mem::take(&mut self.answered_more) {
+            0 => {}
+            more => told.push(format!("…and {more} more the same way.")),
+        }
+        told
     }
 
     /// Gives the keys to the dialog: a prompt's field, or its buttons.
@@ -855,7 +901,7 @@ impl Browser {
             Ask::Alert | Ask::Confirm => String::new(),
         };
         self.host.answer(dialog.id, ok.then_some(text.as_str()));
-        if self.dialog_focus.contains_focused(window, cx) && !self.covered.get() {
+        if self.dialog_has_keys(window, cx) && !self.covered.get() {
             self.host.focus_when_shown(&self.focus, window, cx);
         }
         cx.notify();
@@ -863,10 +909,33 @@ impl Browser {
 
     /// Cancels a dialog the page waits on, as leaving or reloading the
     /// page must not wait for it.
+    /// The keys it had go back to the page once drawn, see
+    /// [`Browser::return_dialog_keys`].
     fn drop_dialog(&mut self, cx: &mut Context<Self>) {
         if let Some(dialog) = self.dialog.take() {
             self.host.answer(dialog.id, None);
             cx.notify();
+        }
+    }
+
+    /// Whether the dialog, or its prompt's field, has the keys.
+    fn dialog_has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.dialog_focus.contains_focused(window, cx)
+            || self
+                .dialog_field
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+    }
+
+    /// Gives the page the keys a dialog no longer shown kept, as one
+    /// dropped by leaving or reloading the page.
+    pub(super) fn return_dialog_keys(&self, window: &mut Window, cx: &mut App) {
+        if self.dialog.is_none() && self.dialog_has_keys(window, cx) {
+            if self.covered.get() {
+                window.focus(&self.focus, cx)
+            } else {
+                self.host.focus_when_shown(&self.focus, window, cx)
+            }
         }
     }
 
@@ -877,8 +946,9 @@ impl Browser {
     fn choose_files(&mut self, id: u32, multiple: bool, directories: bool, cx: &mut Context<Self>) {
         if self.agent_acting() || crate::dev_control::enabled() {
             if self.agent_acting() {
-                self.answered
-                    .push("The page asked for a file; Chasm cancelled the chooser.".into());
+                self.notice = Some("Chasm cancelled the page's file chooser for the agent.".into());
+                self.tell_agent("the page asked for a file; Chasm cancelled the chooser.".into());
+                cx.notify();
             }
             return self.host.choose(id, &[]);
         }
@@ -997,7 +1067,8 @@ impl Browser {
 
     /// Where a page the page opened in a new window goes: a local one
     /// replaces it here, and any other web page opens in the system
-    /// browser, as a terminal's link does.
+    /// browser, as a terminal's link does, unless an agent is acting,
+    /// which is told its address instead.
     fn open_new_window(&mut self, url: &str, cx: &mut Context<Self>) {
         if !matches!(self.mode, Mode::Live) {
             return;
@@ -1012,9 +1083,17 @@ impl Browser {
         if !matches!(parsed.scheme(), "http" | "https") {
             return;
         }
-        crate::dev_control::open_url(url, cx);
         let host = parsed.host_str().unwrap_or(url);
-        self.notice = Some(format!("Opened {host} in the system browser."));
+        // What an agent's action opens stays off the user's screen.
+        if self.agent_acting() {
+            self.notice = Some(format!("Didn't open {host} for the agent."));
+            self.tell_agent(format!(
+                "the page asked to open {url} in a new window; Chasm didn't open it."
+            ));
+        } else {
+            crate::dev_control::open_url(url, cx);
+            self.notice = Some(format!("Opened {host} in the system browser."));
+        }
         cx.notify();
     }
 

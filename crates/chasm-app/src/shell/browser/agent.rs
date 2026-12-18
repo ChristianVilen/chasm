@@ -99,13 +99,14 @@ impl Shell {
 
 impl Browser {
     /// Refuses what could change the page while the user marks an area on
-    /// it, and all while the page waits for the user to answer its dialog,
-    /// as its scripts wait too.
+    /// it, and all but a reload while the page waits for the user to
+    /// answer its dialog, as its scripts wait too. A reload cancels it.
     pub(super) fn free_for(&self, command: &BrowserCommand) -> Result<(), &'static str> {
-        if self.dialog.is_some() {
+        if self.dialog.is_some() && !matches!(command, BrowserCommand::Reload {}) {
             return Err(
                 "The page is showing the user a dialog (alert, confirm or prompt) and waits \
-                 for their answer. Try again once they answer it.",
+                 for their answer. Try again once they answer it, or run `chasm browser \
+                 reload`, which cancels it.",
             );
         }
         let reads = matches!(
@@ -148,7 +149,7 @@ impl Browser {
             let answered = this.update(cx, |b, _| {
                 b.agent_calls -= 1;
                 b.agent_ended = Some(Instant::now());
-                std::mem::take(&mut b.answered)
+                b.take_answered()
             });
             if let Ok(answered) = answered
                 && !answered.is_empty()

@@ -934,7 +934,13 @@ mod in_the_shell {
             cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
         };
         apply("", cx);
-        assert_ne!(resolved(BACK_KEY, cx), Some("browser::GoBack"));
+        assert_ne!(
+            resolved(BACK_KEY, cx),
+            Some("browser::GoBack"),
+            "{:?} {:?}",
+            bound(BACK_KEY, cx),
+            cx.update(|w, _| w.context_stack())
+        );
 
         browser.update_in(cx, |b, w, cx| b.focus(w, cx));
         assert_eq!(resolved(BACK_KEY, cx), Some("browser::GoBack"));
@@ -994,9 +1000,13 @@ mod in_the_shell {
             })
         };
 
+        browser.update(cx, |b, _| {
+            b.notice = Some("Chasm closed the page's alert".into())
+        });
         ask(Ask::Prompt, cx);
         browser.update_in(cx, |b, w, cx| {
             assert!(b.dialog.is_some());
+            assert_eq!(b.notice, None);
             assert!(b.dialog_field.focus_handle(cx).is_focused(w));
             assert_eq!(b.dialog_field.read(cx).text(), "draft");
             assert!(
@@ -1029,6 +1039,183 @@ mod in_the_shell {
             assert!(b.answered[0].starts_with(
                 "The page opened a confirm dialog (\"Delete it?\"); Chasm answered Cancel."
             ));
+        });
+    }
+
+    /// Dialogs answered for an agent after its call ended are told to its
+    /// next call as such, and the user sees what became of them. A page
+    /// that keeps asking tells only the first few.
+    #[gpui::test]
+    fn dialogs_answered_for_an_agent_are_told_as_they_came(cx: &mut TestAppContext) {
+        use super::super::{Ask, Event};
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        let ask = |n: u32, cx: &mut VisualTestContext| {
+            browser.update_in(cx, |b, w, cx| {
+                let event = Event::Dialog {
+                    id: n,
+                    ask: Ask::Alert,
+                    message: n.to_string(),
+                    default: String::new(),
+                };
+                b.hear(event, w, cx)
+            });
+        };
+
+        // A call ended a moment ago.
+        browser.update(cx, |b, _| b.agent_ended = Some(std::time::Instant::now()));
+        ask(0, cx);
+        browser.read_with(cx, |b, _| {
+            assert!(b.dialog.is_none());
+            assert_eq!(
+                b.answered,
+                [
+                    "After your previous call ended, the page opened an alert dialog (\"0\"); \
+                  Chasm closed it."
+                ]
+            );
+            assert_eq!(
+                b.notice.as_deref(),
+                Some("Chasm closed the page's alert for the agent.")
+            );
+        });
+
+        browser.update(cx, |b, _| {
+            b.answered.clear();
+            b.agent_calls = 1
+        });
+        for n in 0..100 {
+            ask(n, cx);
+        }
+        browser.update(cx, |b, _| {
+            let told = b.take_answered();
+            assert_eq!(told.len(), super::super::MAX_TOLD + 1);
+            assert!(told[0].starts_with("The page opened an alert dialog (\"0\")"));
+            assert_eq!(
+                told.last().unwrap(),
+                &format!(
+                    "…and {} more the same way.",
+                    100usize.saturating_sub(super::super::MAX_TOLD)
+                )
+            );
+            assert!(b.take_answered().is_empty());
+        });
+    }
+
+    /// An agent can reload a page that waits for the user's dialog, which
+    /// cancels the dialog; anything else waits for the user.
+    #[gpui::test]
+    fn an_agent_can_reload_a_page_waiting_for_its_dialog(cx: &mut TestAppContext) {
+        use super::super::{Ask, Event};
+        use chasm_protocol::BrowserCommand;
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        browser.update_in(cx, |b, w, cx| {
+            let event = Event::Dialog {
+                id: 1,
+                ask: Ask::Confirm,
+                message: "Sure?".into(),
+                default: String::new(),
+            };
+            b.hear(event, w, cx);
+            assert!(b.dialog.is_some());
+            assert!(b.free_for(&BrowserCommand::Snapshot {}).is_err());
+            assert!(b.free_for(&BrowserCommand::Reload {}).is_ok());
+        });
+    }
+
+    /// Leaving a page whose dialog had the keys gives them back to the
+    /// page, as answering it does.
+    #[gpui::test]
+    fn a_dialog_dropped_by_a_reload_gives_the_keys_back(cx: &mut TestAppContext) {
+        use super::super::{Ask, Event};
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
+        browser.update_in(cx, |b, w, cx| {
+            let event = Event::Dialog {
+                id: 1,
+                ask: Ask::Confirm,
+                message: "Sure?".into(),
+                default: String::new(),
+            };
+            b.hear(event, w, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|w, cx| browser.read(cx).dialog_focus.is_focused(w)));
+        cx.simulate_keystrokes(RELOAD_KEYS[0]);
+        cx.run_until_parked();
+        browser.update_in(cx, |b, w, cx| {
+            assert!(b.dialog.is_none());
+            assert!(!b.dialog_focus.is_focused(w));
+            assert!(b.focus.contains_focused(w, cx));
+        });
+    }
+
+    /// The history keys stay the text's in the pane's other fields, as a
+    /// prompt's answer, where the editor indents with ⌘[ and ⌘] on macOS.
+    #[gpui::test]
+    fn the_history_keys_stay_the_texts_in_a_dialogs_field(cx: &mut TestAppContext) {
+        use super::super::{Ask, Event, SaveNote};
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        // Stands for the editor's own action on the keys, which Linux's
+        // editor doesn't bind, bound before the pane's as the editor's are.
+        cx.update(|_, cx| {
+            cx.bind_keys([
+                KeyBinding::new(BACK_KEY, SaveNote, Some("Editor")),
+                KeyBinding::new(FORWARD_KEY, SaveNote, Some("Editor")),
+            ]);
+            super::super::bind_page_keys(|_| false, |_| false, cx)
+        });
+        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
+        browser.update_in(cx, |b, w, cx| {
+            let event = Event::Dialog {
+                id: 1,
+                ask: Ask::Prompt,
+                message: "Name?".into(),
+                default: "draft".into(),
+            };
+            b.hear(event, w, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|w, cx| browser.read(cx).dialog_field.focus_handle(cx).is_focused(w)));
+        assert_eq!(resolved(BACK_KEY, cx), Some("browser::SaveNote"));
+        assert_eq!(resolved(FORWARD_KEY, cx), Some("browser::SaveNote"));
+
+        // The address keeps them a browser's.
+        browser.update_in(cx, |b, w, cx| b.focus_address(w, cx));
+        assert_eq!(resolved(BACK_KEY, cx), Some("browser::GoBack"));
+    }
+
+    /// A page an agent's action opens in a new window doesn't open in the
+    /// user's system browser; the agent is told its address.
+    #[gpui::test]
+    fn a_new_window_an_agent_opens_stays_closed(cx: &mut TestAppContext) {
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        browser.update(cx, |b, _| b.agent_calls = 1);
+        browser.update_in(cx, |b, w, cx| {
+            b.hear(
+                super::super::Event::Open("https://example.test/docs".into()),
+                w,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+        browser.read_with(cx, |b, _| {
+            assert_eq!(
+                b.answered,
+                [
+                    "The page asked to open https://example.test/docs in a new window; Chasm \
+                  didn't open it."
+                ]
+            );
+            assert_eq!(
+                b.notice.as_deref(),
+                Some("Didn't open example.test for the agent.")
+            );
         });
     }
 
