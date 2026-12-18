@@ -1673,15 +1673,20 @@ impl Render for Editor {
             .on_action(cx.listener(|this, _: &Outdent, window, cx| {
                 this.user_edit(window, cx, Buffer::outdent_lines);
             }))
-            // With nothing to undo here, the host may undo something else.
+            // An editable field keeps its undo keys even with nothing to
+            // undo; past a read-only one the host may undo something else.
             .on_action(cx.listener(|this, _: &Undo, window, cx| {
-                if !this.history_step(Some(window), cx, true) {
+                if this.read_only {
                     cx.propagate();
+                } else {
+                    this.history_step(Some(window), cx, true);
                 }
             }))
             .on_action(cx.listener(|this, _: &Redo, window, cx| {
-                if !this.history_step(Some(window), cx, false) {
+                if this.read_only {
                     cx.propagate();
+                } else {
+                    this.history_step(Some(window), cx, false);
                 }
             }))
             .on_action(cx.listener(|this, _: &DeleteToLineStart, window, cx| {

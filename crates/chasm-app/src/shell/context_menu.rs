@@ -278,20 +278,24 @@ impl Shell {
         cx: &App,
     ) -> Option<AnyElement> {
         let offer = offer?.clone();
-        let actions = Actions::global(cx);
-        let (undo, dismiss) = (actions.clone(), actions);
+        let dismiss = Actions::global(cx);
         let (session, offered) = (offer.session(), offer.token());
         let this = this.clone();
         Some(menu::toast(
             &offer,
             move |_, _, cx| {
-                if matches!(offered, Undo::Archive(_)) {
-                    let _ = this.update(cx, |this, _| this.restoring.insert(session));
-                }
-                undo.update(cx, |a, cx| a.undo(offered, cx));
+                let _ = this.update(cx, |this, cx| this.undo_focus(session, offered, cx));
             },
             move |_, _, cx| dismiss.update(cx, |a, cx| a.dismiss_undo(offered, cx)),
         ))
+    }
+
+    /// Undoes the snooze or archive the sidebar's toast offers.
+    pub(super) fn undo_focus(&mut self, session: SessionId, offered: Undo, cx: &mut Context<Self>) {
+        if matches!(offered, Undo::Archive(_)) {
+            self.restoring.insert(session);
+        }
+        Actions::global(cx).update(cx, |a, cx| a.undo(offered, cx));
     }
 }
 

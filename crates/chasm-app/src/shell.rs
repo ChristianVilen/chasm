@@ -150,11 +150,22 @@ pub fn bind_static(cx: &mut App) {
         KeyBinding::new(QUIT, Quit, None),
         KeyBinding::new(crate::keymap::RESTART_KEY, RestartApp, None),
     ]);
-    // The macOS editor also binds undo and redo outside every context.
+    // The macOS editor binds undo outside every context; elsewhere the
+    // shell does, but not over a terminal or a page, which take the key.
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([KeyBinding::new(
+        "ctrl-z",
+        chasm_editor::Undo,
+        Some(&format!(
+            "Shell && !{} && !{}",
+            chasm_terminal_view::KEY_CONTEXT,
+            browser::PAGE_CONTEXT
+        )),
+    )]);
     prefix::bind_keys(
         chasm_editor::by_platform!(
             &[QUIT, "cmd-z", "cmd-shift-z"],
-            &[QUIT, crate::keymap::RESTART_KEY]
+            &[QUIT, crate::keymap::RESTART_KEY, "ctrl-z"]
         ),
         cx,
     );
@@ -4314,6 +4325,15 @@ impl Shell {
             .when(menu_commands, |el| {
                 el.on_action(cx.listener(|this, Command(cmd): &Command, window, cx| {
                     this.run(*cmd, window, cx)
+                }))
+            })
+            // The undo key past every field that keeps it: the newest
+            // undo a toast offers.
+            .when(menu_commands, |el| {
+                el.on_action(cx.listener(|this, _: &chasm_editor::Undo, _, cx| {
+                    if !this.undo_latest(cx) {
+                        cx.propagate();
+                    }
                 }))
             })
             .when(menu_commands && self.shown_agent().is_ok(), |el| {

@@ -39,6 +39,9 @@ actions!(browser, [OpenAddress, SaveNote, Reload, FocusAddress]);
 
 /// The pane's own context, around the page and its toolbar's fields.
 pub(super) const KEY_CONTEXT: &str = "Browser";
+/// The page's own context where GPUI hands it its keys.
+#[cfg(not(target_os = "macos"))]
+pub(super) const PAGE_CONTEXT: &str = "BrowserPage";
 /// The keys that reload the page while the pane has the keyboard, as a
 /// browser's do, over the window's: ⌘R restarts the app elsewhere.
 pub(super) const RELOAD_KEYS: &[&str] = chasm_editor::by_platform!(&["cmd-r"], &["ctrl-r", "f5"]);

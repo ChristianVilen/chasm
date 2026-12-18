@@ -1059,3 +1059,37 @@ fn header_stats_open_their_scope_in_the_changes_panel(cx: &mut TestAppContext) {
     click(cx, "header-uncommitted-/repo");
     assert_eq!(shown(cx), (Some(repo()), ChangeScope::Uncommitted {}));
 }
+
+#[gpui::test]
+fn the_undo_key_outside_a_field_takes_back_an_archive(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, Start::Loose);
+    cx.update(|_, cx| crate::shell::bind_static(cx));
+    let undone = |cx: &mut VisualTestContext| {
+        last_acted(cx, |a| matches!(a, Action::UndoArchive { .. })).is_some()
+    };
+    let composer = shell.read_with(cx, |s, cx| {
+        let chat = s.selected_chat().unwrap().read(cx);
+        chat.composer_editor().focus_handle(cx)
+    });
+    // With nothing on offer the key does nothing.
+    shell.update_in(cx, |s, w, cx| w.focus(&s.focus, cx));
+    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+    shell.update(cx, |s, cx| s.focus_act(id(0), FocusOp::Archive, cx));
+    cx.run_until_parked();
+    let (archive, _) = last_acted(cx, |a| matches!(a, Action::Archive { .. })).expect("archive");
+    ack(cx, archive, done(None));
+    let offered = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| Actions::global(cx).read(cx).focus().undo_offer().is_some())
+    };
+    assert!(offered(cx));
+    // A focused field keeps the key, even with nothing of its own to undo.
+    cx.update(|w, cx| w.focus(&composer, cx));
+    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+    cx.run_until_parked();
+    assert!(!undone(cx));
+    // Outside it, the key undoes what the toast offers.
+    shell.update_in(cx, |s, w, cx| w.focus(&s.focus, cx));
+    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+    cx.run_until_parked();
+    assert!(undone(cx));
+}

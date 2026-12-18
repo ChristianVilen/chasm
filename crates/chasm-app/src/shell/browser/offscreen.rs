@@ -283,6 +283,7 @@ impl Browser {
         let host = Rc::downgrade(&self.host);
         div()
             .id("browser-page")
+            .key_context(super::PAGE_CONTEXT)
             .absolute()
             .inset_0()
             .track_focus(&self.host.focus)

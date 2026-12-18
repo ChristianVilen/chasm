@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use super::*;
+use crate::actions::focus::UNDO_WINDOW;
 use crate::toast::{self, Toasts};
 
 /// What a toast's button does.
@@ -38,6 +39,14 @@ impl ToastAction {
             ToastAction::WhatsNew => "What's new",
             ToastAction::RestoreNotes(_) | ToastAction::ReopenMarkup(_) => "Undo",
         }
+    }
+
+    /// Whether its button undoes what was just done.
+    fn undoes(&self) -> bool {
+        matches!(
+            self,
+            ToastAction::RestoreNotes(_) | ToastAction::ReopenMarkup(_)
+        )
     }
 }
 
@@ -90,6 +99,27 @@ impl Shell {
         self.toasts.toasts.dismiss(id, Instant::now());
         self.arm_toasts(cx);
         cx.notify();
+    }
+
+    /// Takes the newest undo on offer, the sidebar's or a toast's, as its
+    /// Undo button does. Returns false when none is.
+    pub(super) fn undo_latest(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = Instant::now();
+        let toast = (self.toasts.toasts.iter())
+            .filter(|t| t.leaving.is_none() && t.action.as_ref().is_some_and(|(_, a)| a.undoes()))
+            .last()
+            .map(|t| (t.id, t.shown));
+        let focus = (Actions::global(cx).read(cx).focus().undo_offer())
+            .filter(|o| o.expires > now)
+            .map(|o| (o.session(), o.token(), o.expires - UNDO_WINDOW));
+        match (toast, focus) {
+            (Some((id, shown)), focus) if focus.is_none_or(|(.., offered)| shown >= offered) => {
+                self.take_toast_action(id, cx)
+            }
+            (_, Some((session, token, _))) => self.undo_focus(session, token, cx),
+            (_, None) => return false,
+        }
+        true
     }
 
     fn take_toast_action(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -274,5 +304,34 @@ mod tests {
                 .collect();
             assert_eq!(restored, [("a", "1"), ("a", "2"), ("b", "1")]);
         });
+    }
+
+    #[gpui::test]
+    fn the_undo_key_takes_the_newest_undo_toast(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = mount(cx);
+        cx.update(|_, cx| crate::shell::bind_static(cx));
+        let session: SessionId = format!("{:026}", 1).parse().unwrap();
+        shell.update_in(cx, |s, w, cx| {
+            s.toast("Note removed", Some(ToastAction::RestoreNotes(session)), cx);
+            s.toast(
+                "2 notes removed",
+                Some(ToastAction::RestoreNotes(session)),
+                cx,
+            );
+            s.toast("Updated", Some(ToastAction::WhatsNew), cx);
+            w.focus(&s.focus, cx);
+        });
+        let live = |cx: &mut gpui::VisualTestContext| {
+            shell.read_with(cx, |s, _| {
+                (s.toasts.toasts.iter())
+                    .filter(|t| t.leaving.is_none())
+                    .map(|t| t.text.to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        for left in [&["Note removed", "Updated"][..], &["Updated"], &["Updated"]] {
+            cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+            assert_eq!(live(cx), left);
+        }
     }
 }
