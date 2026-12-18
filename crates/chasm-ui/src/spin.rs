@@ -337,20 +337,43 @@ fn paint_spinner_style(
             let core_r = 1.8 + 0.8 * b;
             let core_op = 0.72 + 0.28 * b;
 
-            let ring_rect = Bounds::new(
-                point(px(ox + 1.25 * unit), px(oy + 1.25 * unit)),
-                size(px(13.5 * unit), px(13.5 * unit)),
-            );
+            // Snap the outer ring and both inner circles in device pixels with
+            // matching diameter parity so GPUI's quad edge-snapping keeps all
+            // three circles strictly concentric at every size and DPI scale.
+            let scale = window.scale_factor();
+            let (ring_left_dp, ring_top_dp, ring_d_dp) =
+                snap_ring_dp(ox + 8.0 * unit, oy + 8.0 * unit, 13.5 * unit, scale);
+            let ring_rect = dp_square(ring_left_dp, ring_top_dp, ring_d_dp, scale);
             window.paint_quad(quad(
                 ring_rect,
-                Corners::all(px(6.75 * unit)),
+                Corners::all(px(ring_d_dp * 0.5 / scale)),
                 Hsla::transparent_black(),
                 Edges::all(px(1.5 * unit)),
                 base.opacity(base.a * ring_op * opacity),
                 BorderStyle::Solid,
             ));
-            paint_circle(window, 8.0, 8.0, halo_r, halo_op);
-            paint_circle(window, 8.0, 8.0, core_r, core_op);
+
+            let paint_concentric = |window: &mut Window, radius_u: f32, alpha: f32| {
+                let a = base.a * alpha * opacity;
+                if a <= 0.005 {
+                    return;
+                }
+                let (left_dp, top_dp, d_dp) = concentric_circle_dp(
+                    ring_left_dp,
+                    ring_top_dp,
+                    ring_d_dp,
+                    2.0 * radius_u * unit * scale,
+                );
+                if d_dp <= 0.0 {
+                    return;
+                }
+                let rect = dp_square(left_dp, top_dp, d_dp, scale);
+                window.paint_quad(
+                    fill(rect, base.opacity(a)).corner_radii(Corners::all(px(d_dp * 0.5 / scale))),
+                );
+            };
+            paint_concentric(window, halo_r, halo_op);
+            paint_concentric(window, core_r, core_op);
         }
         SpinnerStyle::LogTail => {
             let t = phase(Duration::from_millis(2100), 0.15, cx);
@@ -1163,4 +1186,85 @@ pub fn shimmers(scopes: &[EntityId], cx: &mut App) -> usize {
         .flatten()
         .filter(|slot| matches!(slot.ink, Ink::Shimmer(_)))
         .count()
+}
+
+/// Snaps a centered ring's top-left origin and diameter to integer device
+/// pixels.
+fn snap_ring_dp(center_x: f32, center_y: f32, diameter: f32, scale: f32) -> (f32, f32, f32) {
+    let d_dp = (diameter * scale).round().max(4.0);
+    let left_dp = (center_x * scale - d_dp * 0.5).round();
+    let top_dp = (center_y * scale - d_dp * 0.5).round();
+    (left_dp, top_dp, d_dp)
+}
+
+/// Snaps a concentric inner circle's diameter to the nearest integer device
+/// pixel count with the same parity as `outer_d_dp`, so the margin around it is
+/// an exact integer on all four sides.
+fn concentric_circle_dp(
+    outer_left_dp: f32,
+    outer_top_dp: f32,
+    outer_d_dp: f32,
+    target_d_dp: f32,
+) -> (f32, f32, f32) {
+    let parity = ((outer_d_dp as i32) & 1) as f32;
+    let k = ((target_d_dp - parity) * 0.5).round().max(0.0);
+    let d_dp = (2.0 * k + parity).min(outer_d_dp);
+    let inset_dp = (outer_d_dp - d_dp) * 0.5;
+    (outer_left_dp + inset_dp, outer_top_dp + inset_dp, d_dp)
+}
+
+fn dp_square(left_dp: f32, top_dp: f32, d_dp: f32, scale: f32) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(left_dp / scale), px(top_dp / scale)),
+        size(px(d_dp / scale), px(d_dp / scale)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breathing_core_circles_stay_strictly_concentric_after_device_snapping() {
+        for scale in [1.0_f32, 1.5, 2.0, 3.0] {
+            for side in [10.0_f32, 11.0, 12.0, 13.0, 14.0, 16.0, 20.0] {
+                let unit = side / 16.0;
+                for frac in [0.0_f32, 0.25, 0.5, 0.75] {
+                    let ox = 10.0 + frac;
+                    let oy = 20.0 + frac;
+                    let (rl, rt, rd) =
+                        snap_ring_dp(ox + 8.0 * unit, oy + 8.0 * unit, 13.5 * unit, scale);
+                    let ring = dp_square(rl, rt, rd, scale);
+                    let snap = |v: Pixels| (f32::from(v) * scale).round();
+                    let ring_l = snap(ring.left());
+                    let ring_r = snap(ring.right());
+                    let ring_t = snap(ring.top());
+                    let ring_b = snap(ring.bottom());
+
+                    for step in 0..=20 {
+                        let b = step as f32 / 20.0;
+                        for r in [2.4 + 2.3 * b, 1.8 + 0.8 * b] {
+                            let (cl, ct, cd) =
+                                concentric_circle_dp(rl, rt, rd, 2.0 * r * unit * scale);
+                            let inner = dp_square(cl, ct, cd, scale);
+                            let in_l = snap(inner.left());
+                            let in_r = snap(inner.right());
+                            let in_t = snap(inner.top());
+                            let in_b = snap(inner.bottom());
+                            assert_eq!(
+                                in_l - ring_l,
+                                ring_r - in_r,
+                                "horizontal asymmetry at scale={scale} side={side} frac={frac} b={b}"
+                            );
+                            assert_eq!(
+                                in_t - ring_t,
+                                ring_b - in_b,
+                                "vertical asymmetry at scale={scale} side={side} frac={frac} b={b}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
