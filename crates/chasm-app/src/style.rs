@@ -166,6 +166,25 @@ pub fn thought_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle
     s.zoomed(zoom)
 }
 
+/// The layout and controls of the tables of a chat's replies, which
+/// `tables` keeps the room and the user's choices of, at `zoom`.
+pub fn table_tools(tables: chasm_markup_view::Tables, zoom: f32) -> chasm_markup_view::TableTools {
+    use crate::icons::Icon;
+    chasm_markup_view::TableTools {
+        tables,
+        cards_icon: Icon::Cards.path().into(),
+        table_icon: Icon::Table.path().into(),
+        widen_icon: Icon::Widen.path().into(),
+        narrow_icon: Icon::Narrow.path().into(),
+        icon_size: design_px(icon::I12) * zoom,
+        height: design_px(height::H20) * zoom,
+        radius: radius::R5,
+        color: faint().into(),
+        hover_color: text().into(),
+        hover_background: hover().into(),
+    }
+}
+
 /// Markdown in a prompt's bubble: [`chat_markup`] on the bubble's fill,
 /// with code set off from it, tighter gaps, and no language strip over
 /// code, as the text was typed rather than written as a document.

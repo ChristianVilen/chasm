@@ -483,9 +483,12 @@ impl ChatView {
         let menu = self.subagent_tab_menu(cx);
         let header = self.subagent_pane_header(&task, agent.as_ref(), &lead, fit, cx);
         let count = self.agent_pane.rows.len() + 2;
+        // The pane's width as last laid out, which its rows' tables fit.
+        let room = Self::table_room(self.agent_pane.list.viewport_bounds().size.width, window);
         let body = list(
             self.agent_pane.list.clone(),
             cx.processor(move |this, ix: usize, window, cx| {
+                this.tables.set_room(room);
                 this.agent_pane.drawing = true;
                 let item = this.render_pane_item(ix, count, window, cx);
                 this.agent_pane.drawing = false;

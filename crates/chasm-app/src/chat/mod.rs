@@ -306,6 +306,9 @@ pub struct ChatView {
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
     markup_plain: Rc<MarkupStyle>,
+    /// The room the replies' tables have, which each list says before it
+    /// draws a row, and how the user chose to see each.
+    tables: chasm_markup_view::Tables,
     /// For prompts' bubbles.
     markup_prompt: Rc<MarkupStyle>,
     /// For thoughts, and for their block still streaming.
@@ -519,6 +522,18 @@ impl<'a> Reply<'a> {
 }
 
 impl ChatView {
+    /// The room a reply's tables have in a transcript `pane` wide: the
+    /// column's width, and the pane's between its gutters.
+    fn table_room(pane: gpui::Pixels, window: &Window) -> Option<chasm_markup_view::TableRoom> {
+        let rem = window.rem_size();
+        let inside = pane - style::column::GUTTER.to_pixels(rem) * 2.;
+        let column = inside.min(style::column::MAX_WIDTH.to_pixels(rem));
+        (column > px(0.)).then_some(chasm_markup_view::TableRoom {
+            column,
+            pane: inside,
+        })
+    }
+
     /// A chat in `mode`. It leaves focus where it is.
     pub fn new(
         session: SessionId,
@@ -741,6 +756,7 @@ impl ChatView {
             setup_acted: None,
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
+            tables: chasm_markup_view::Tables::default(),
             reveals: reveal::Reveals::default(),
             #[cfg(test)]
             reply_projections: 0,
@@ -2230,13 +2246,31 @@ impl Render for ChatView {
         self.sync_rewinding(window, cx);
         let end = style::r(32.);
         self.settle_pill(cx);
+        // The transcript's width as last laid out, which the rows' tables
+        // fit; where this layout changes it, they are drawn again.
+        let pane = self.list.viewport_bounds().size.width;
+        let room = Self::table_room(pane, window);
+        let resized = {
+            let (list, me) = (self.list.clone(), cx.entity_id());
+            gpui::canvas(
+                move |_, _, cx| {
+                    if list.viewport_bounds().size.width != pane {
+                        cx.notify(me);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+        };
         let transcript = ListBounce::new(
             "transcript-bounce",
             self.bounce.clone(),
             self.list.clone(),
             list(
                 self.list.clone(),
-                cx.processor(|this, ix: usize, window, cx| {
+                cx.processor(move |this, ix: usize, window, cx| {
+                    this.tables.set_room(room);
                     let row = this.render_row(ix, window, cx);
                     let row = this.linkable_row(ix, row, cx);
                     let row = this.rewinding_row(ix, row);
@@ -2280,6 +2314,7 @@ impl Render for ChatView {
                             .children(self.rewinding_backdrop())
                             .child(transcript)
                             .child(self.reveal_canvas(cx))
+                            .child(resized)
                             .child(quote_canvas),
                     )
                     .fade_bottom(FADE, fade_background),

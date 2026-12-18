@@ -660,8 +660,13 @@ impl ChatView {
             markup.image = Some(images.clone());
             Rc::new(markup)
         };
-        self.markup = styled(style::chat_markup(true, self.zoom));
-        self.markup_plain = styled(style::chat_markup(false, self.zoom));
+        let tables = style::table_tools(self.tables.clone(), self.zoom);
+        let reply = |mut markup: MarkupStyle| {
+            markup.tables = Some(tables.clone());
+            styled(markup)
+        };
+        self.markup = reply(style::chat_markup(true, self.zoom));
+        self.markup_plain = reply(style::chat_markup(false, self.zoom));
         self.markup_thought = styled(style::thought_markup(true, self.zoom));
         self.markup_thought_plain = styled(style::thought_markup(false, self.zoom));
         let mut prompt = style::prompt_markup(self.zoom);

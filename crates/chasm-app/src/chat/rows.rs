@@ -1794,7 +1794,7 @@ impl ChatView {
             body = body.child(chasm_markup_view::render(
                 &parsed.settled,
                 &settled,
-                ElementId::Name("md".into()),
+                body_id("md", id, 0),
                 Some(self.select_body(ix, 0)),
             ));
         }
@@ -1809,7 +1809,7 @@ impl ChatView {
             body = body.child(div().pt(gap).child(chasm_markup_view::render(
                 tail,
                 &plain,
-                ElementId::Name("md-tail".into()),
+                body_id("md-tail", id, 0),
                 Some(self.select_body(ix, 1)),
             )));
         }
@@ -1890,7 +1890,7 @@ impl ChatView {
                 },
                 part.part,
                 style,
-                ElementId::Name("md".into()),
+                body_id("md", &item.id, n),
                 Some(self.select_body(ix, 0)),
                 caret_inline.then(|| ui::inline_caret(self.zoom)),
                 fade,
@@ -5479,6 +5479,16 @@ fn rewound(prompt: &str, files: &chasm_model::RewoundFiles, context: bool) -> St
         false => "",
     };
     format!("Rewound to before “{prompt}”{files}{context}")
+}
+
+/// The id of the body of part `part` of `item`'s markdown. It is the
+/// item's own, so that the body's tables keep how the user chose to see
+/// them while the item is out of view.
+fn body_id(name: &'static str, item: &chasm_model::ItemId, part: usize) -> ElementId {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (item, part).hash(&mut hasher);
+    ElementId::NamedInteger(name.into(), hasher.finish())
 }
 
 #[cfg(test)]

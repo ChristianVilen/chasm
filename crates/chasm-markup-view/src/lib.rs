@@ -4,11 +4,15 @@
 //! scrolling, padding and backgrounds around the body.
 
 mod highlight;
+pub mod table;
 
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 pub use highlight::{Lookup, lookup as highlight_lookup, stats as highlight_stats};
+pub use table::{Room as TableRoom, Tables};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontFeatures, FontWeight, Global, Hsla,
@@ -115,6 +119,10 @@ pub struct MarkupStyle {
     pub table_stripe: Hsla,
     /// Horizontal and vertical padding of a table cell.
     pub table_cell_padding: (Pixels, Pixels),
+    /// Fits a table too wide for the body to the room its surface has,
+    /// with the controls that widen it and show it as cards. `None`
+    /// leaves every table a grid sharing the body's width.
+    pub tables: Option<TableTools>,
     /// Space above and below a thematic break.
     pub rule_padding: Pixels,
     /// The scale [`MarkupStyle::zoomed`] applied, which alerts' padding
@@ -175,6 +183,34 @@ pub struct CodeHeader {
     pub padding_x: Pixels,
     pub text_size: Pixels,
     pub color: Hsla,
+}
+
+/// How [`MarkupStyle::tables`] lays out a table that doesn't fit the body
+/// with no cell wrapped. Its columns take widths that make it as short
+/// as it can be at the body's width. Where the surface has more room
+/// than the body, a button widens the table into it, and where cells
+/// hold prose, another shows a card per row in place of the table, which
+/// is also how a table starts out whose columns are too narrow to read
+/// prose in. The buttons are square icon buttons at the table's top right corner,
+/// shown while the pointer is on the table.
+#[derive(Clone)]
+pub struct TableTools {
+    /// The surface's room and what the user chose for its tables. A body
+    /// is known by its id, so bodies that keep their choices have ids of
+    /// their own.
+    pub tables: Tables,
+    pub cards_icon: SharedString,
+    pub table_icon: SharedString,
+    pub widen_icon: SharedString,
+    pub narrow_icon: SharedString,
+    pub icon_size: Pixels,
+    /// A button's side.
+    pub height: Pixels,
+    pub radius: Pixels,
+    /// Until the pointer is on the button.
+    pub color: Hsla,
+    pub hover_color: Hsla,
+    pub hover_background: Hsla,
 }
 
 /// The look of [`MarkupStyle::code_copy`]'s button: a square icon button
@@ -381,6 +417,11 @@ impl MarkupStyle {
                 inset: c.inset * zoom,
                 ..c
             }),
+            tables: self.tables.map(|t| TableTools {
+                icon_size: t.icon_size * zoom,
+                height: t.height * zoom,
+                ..t
+            }),
             quote_padding: self.quote_padding * zoom,
             table_cell_padding: (pad_x * zoom, pad_y * zoom),
             rule_padding: self.rule_padding * zoom,
@@ -464,6 +505,7 @@ impl MarkupStyle {
             quote_text_color: c(0x59636eff, 0x9198a1ff),
             numbering: [Numbering::Decimal, Numbering::Roman, Numbering::Alpha],
             table_stripe: c(0xf6f8faff, 0x151b23ff),
+            tables: None,
             table_cell_padding: (px(13.), px(6.)),
             rule_padding: px(8.),
             zoom: 1.,
@@ -516,6 +558,8 @@ pub fn render(
     select: Option<SelectBody>,
 ) -> AnyElement {
     let mut renderer = Renderer::new(style, select);
+    let id = id.into();
+    renderer.body_key = body_key(&id);
     let blocks = renderer.body(doc);
     root(style).id(id).children(blocks).into_any_element()
 }
@@ -537,6 +581,8 @@ pub fn render_decorated(
     decorate: Decorate,
 ) -> AnyElement {
     let mut renderer = Renderer::new(style, select);
+    let id = id.into();
+    renderer.body_key = body_key(&id);
     renderer.decorate = Some(decorate);
     let blocks = renderer.body(doc);
     uncolored_root(style)
@@ -560,6 +606,8 @@ pub fn render_part(
     fade: Option<Fade>,
 ) -> AnyElement {
     let mut renderer = Renderer::new(style, select);
+    let id = id.into();
+    renderer.body_key = body_key(&id);
     if trailing.is_some() && ends_in_text(block, part) {
         renderer.trail_at = Some(part_texts(block, part).len());
         renderer.trailing = trailing;
@@ -634,6 +682,13 @@ pub fn ends_in_text(block: &Block, part: Part) -> bool {
     }
 }
 
+/// A body's id as [`table::Key`] holds it.
+fn body_key(id: &ElementId) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The body's container, in the style's text settings.
 fn root(style: &MarkupStyle) -> Div {
     uncolored_root(style).text_color(style.text_color)
@@ -656,6 +711,13 @@ struct Renderer<'a> {
     list_depth: usize,
     /// Quotes the block being rendered is inside.
     quote_depth: usize,
+    /// Alerts the block being rendered is inside.
+    alert_depth: usize,
+    /// The body's id, hashed, which names its tables to
+    /// [`MarkupStyle::tables`].
+    body_key: u64,
+    /// Tables fitted so far, which numbers the next.
+    tables: usize,
     /// Font size of the heading whose text is being rendered.
     heading_size: Option<Pixels>,
     select: Option<SelectBody>,
@@ -679,6 +741,9 @@ impl<'a> Renderer<'a> {
             next_id: 0,
             list_depth: 0,
             quote_depth: 0,
+            alert_depth: 0,
+            body_key: 0,
+            tables: 0,
             heading_size: None,
             select,
             paragraphs: 0,
@@ -864,7 +929,12 @@ impl<'a> Renderer<'a> {
                             )
                             .child(kind.label()),
                     )
-                    .children(self.blocks(blocks, style.block_gap))
+                    .children({
+                        self.alert_depth += 1;
+                        let body = self.blocks(blocks, style.block_gap);
+                        self.alert_depth -= 1;
+                        body
+                    })
                     .into_any_element()
             }
             Block::Code {
@@ -1052,47 +1122,64 @@ impl<'a> Renderer<'a> {
     }
 
     fn table(&mut self, table: &Table) -> AnyElement {
-        let style = self.style;
-        let columns = table.alignments.len();
-        let rows = std::iter::once(&table.header).chain(&table.rows);
-        let mut cells = Vec::new();
-        for (row_ix, row) in rows.enumerate() {
-            for (col_ix, spans) in row.iter().enumerate() {
-                let (pad_x, pad_y) = style.table_cell_padding;
-                let cell = div()
-                    .debug_selector(|| format!("table-cell-{row_ix}-{col_ix}"))
-                    .px(pad_x)
-                    .py(pad_y)
-                    .border_r_1()
-                    .border_b_1()
-                    .border_color(style.border_color)
-                    .when(row_ix == 0, |this| {
-                        this.border_t_1().font_weight(style.strong_weight)
-                    })
-                    .when(col_ix == 0, |this| this.border_l_1())
-                    // Body rows alternate, starting unshaded.
-                    .when(row_ix > 0 && row_ix % 2 == 0, |this| {
-                        this.bg(style.table_stripe)
-                    });
-                let cell = match table.alignments.get(col_ix) {
-                    // Header cells default to centered, as in browsers.
-                    Some(Alignment::None) if row_ix == 0 => cell.text_center(),
-                    Some(Alignment::Center) => cell.text_center(),
-                    Some(Alignment::Right) => cell.text_right(),
-                    _ => cell,
-                };
-                cells.push(cell.child(self.text(spans)));
-            }
+        match self.fitted_table(table) {
+            Some(table) => table,
+            None => self.grid_table(table),
         }
-        // Give the tracks a definite width budget. Each track grows up to
-        // its natural width, leaving more room for columns with longer cells.
-        div()
-            .w_full()
-            .min_w_0()
-            .grid()
-            .grid_cols_max_content(columns as u16)
-            .children(cells)
-            .into_any_element()
+    }
+
+    /// The table with each column as wide as its content, sharing the
+    /// body's width where that isn't enough.
+    fn grid_table(&mut self, table: &Table) -> AnyElement {
+        let look = TableLook::of(self.style, table);
+        let rows = std::iter::once(&table.header).chain(&table.rows);
+        let cells = rows
+            .map(|row| row.iter().map(|spans| self.text(spans)).collect())
+            .collect();
+        table_grid(&look, cells).into_any_element()
+    }
+
+    /// The table laid out for the room [`MarkupStyle::tables`] says it
+    /// has, where the surface says and the table is the body's own: one
+    /// in a list, quote or alert has less room than the body.
+    fn fitted_table(&mut self, table: &Table) -> Option<AnyElement> {
+        let tools = self.style.tables.clone()?;
+        let room = tools.tables.room()?;
+        let nested = self.list_depth + self.quote_depth + self.alert_depth > 0;
+        if nested || table.alignments.len() < 2 || table.rows.is_empty() {
+            return None;
+        }
+        let key = (self.body_key, self.tables);
+        self.tables += 1;
+        let rows = || std::iter::once(&table.header).chain(&table.rows);
+        let pieces = rows()
+            .enumerate()
+            .map(|(row_ix, row)| {
+                row.iter()
+                    .map(|spans| table_pieces(spans, row_ix == 0))
+                    .collect()
+            })
+            .collect();
+        let labels = (table.header.iter())
+            .map(|spans| self.segments(spans).0)
+            .collect();
+        let cells = rows()
+            .map(|row| row.iter().map(|spans| self.text(spans)).collect())
+            .collect();
+        Some(
+            TableBlock {
+                id: self.id(),
+                scroll_id: self.id(),
+                key,
+                tools,
+                room,
+                look: TableLook::of(self.style, table),
+                pieces,
+                labels,
+                cells,
+            }
+            .into_any_element(),
+        )
     }
 
     /// Inline content as one wrapped paragraph; web and mail links, and
@@ -1638,6 +1725,420 @@ impl RenderOnce for QuoteBlock {
     }
 }
 
+/// A card's label's size relative to the body's text.
+const CARD_LABEL: f32 = 0.82;
+
+/// What a table's cells and cards take from the body's style.
+struct TableLook {
+    alignments: Vec<Alignment>,
+    background: Hsla,
+    border: Hsla,
+    stripe: Hsla,
+    muted: Hsla,
+    /// A cell's horizontal and vertical padding.
+    pad: (Pixels, Pixels),
+    radius: Pixels,
+    strong: FontWeight,
+    text_size: Pixels,
+    /// The gap between cards.
+    gap: Pixels,
+    font_family: SharedString,
+    text_features: FontFeatures,
+    mono_family: SharedString,
+    mono_features: FontFeatures,
+    code_scale: f32,
+    chip_pad: Pixels,
+}
+
+impl TableLook {
+    fn of(style: &MarkupStyle, table: &Table) -> Self {
+        Self {
+            alignments: table.alignments.clone(),
+            background: style.background,
+            border: style.border_color,
+            stripe: style.table_stripe,
+            muted: style.muted_color,
+            pad: style.table_cell_padding,
+            radius: style.radius,
+            strong: style.strong_weight,
+            text_size: style.text_size,
+            gap: style.text_gap,
+            font_family: style.font_family.clone(),
+            text_features: style.text_features.clone(),
+            mono_family: style.mono_family.clone(),
+            mono_features: style.mono_features.clone(),
+            code_scale: style.inline_code.scale,
+            chip_pad: style.inline_code.chip.pad_x,
+        }
+    }
+}
+
+/// The box of the cell at `row_ix` and `col_ix`, the header being row 0.
+fn table_cell(look: &TableLook, row_ix: usize, col_ix: usize) -> Div {
+    let (pad_x, pad_y) = look.pad;
+    let cell = div()
+        .debug_selector(|| format!("table-cell-{row_ix}-{col_ix}"))
+        .px(pad_x)
+        .py(pad_y)
+        .border_r_1()
+        .border_b_1()
+        .border_color(look.border)
+        .when(row_ix == 0, |this| {
+            this.border_t_1().font_weight(look.strong)
+        })
+        .when(col_ix == 0, |this| this.border_l_1())
+        // Body rows alternate, starting unshaded.
+        .when(row_ix > 0 && row_ix.is_multiple_of(2), |this| {
+            this.bg(look.stripe)
+        });
+    match look.alignments.get(col_ix) {
+        // Header cells default to centered, as in browsers.
+        Some(Alignment::None) if row_ix == 0 => cell.text_center(),
+        Some(Alignment::Center) => cell.text_center(),
+        Some(Alignment::Right) => cell.text_right(),
+        _ => cell,
+    }
+}
+
+/// `cells`, the header's first, as a table with each column as wide as
+/// its content, sharing the body's width where that isn't enough.
+fn table_grid(look: &TableLook, cells: Vec<Vec<AnyElement>>) -> Div {
+    let cells = cells.into_iter().enumerate().flat_map(|(row_ix, row)| {
+        (row.into_iter().enumerate())
+            .map(move |(col_ix, text)| table_cell(look, row_ix, col_ix).child(text))
+    });
+    // Give the tracks a definite width budget. Each track grows up to
+    // its natural width, leaving more room for columns with longer cells.
+    div()
+        .w_full()
+        .min_w_0()
+        .grid()
+        .grid_cols_max_content(look.alignments.len() as u16)
+        .children(cells.collect::<Vec<_>>())
+}
+
+/// `cells` as a table `outer` wide whose columns' text is `widths` wide,
+/// in proportion if its parent makes it narrower.
+fn table_fitted(
+    look: &TableLook,
+    cells: Vec<Vec<AnyElement>>,
+    metrics: &table::Metrics,
+    widths: &[f32],
+    outer: f32,
+) -> Div {
+    let rows = cells.into_iter().enumerate().map(|(row_ix, row)| {
+        let cells = row.into_iter().enumerate().map(|(col_ix, text)| {
+            let width = widths.get(col_ix).copied().unwrap_or(0.);
+            // The first column has the table's left border too.
+            let edge = if col_ix == 0 { 1. } else { 0. };
+            table_cell(look, row_ix, col_ix)
+                .w(px(metrics.cell(width) + edge))
+                .min_w_0()
+                .child(text)
+        });
+        div().flex().children(cells)
+    });
+    div().w(px(outer)).max_w_full().children(rows)
+}
+
+/// A card for each body row of `cells`: its first cell as the heading,
+/// the others under their columns' headers, which `labels` holds.
+fn table_cards(look: &TableLook, cells: Vec<Vec<AnyElement>>, labels: &[Vec<Segment>]) -> Div {
+    let (pad_x, pad_y) = look.pad;
+    let label = |col_ix: usize| {
+        labels.get(col_ix).map(|segments| {
+            div()
+                .text_size(look.text_size * CARD_LABEL)
+                .font_weight(look.strong)
+                .text_color(look.muted)
+                .child(InlineText::new(segments.clone()))
+        })
+    };
+    // The header's cells show as the labels.
+    let cards = cells.into_iter().enumerate().skip(1).map(|(row_ix, row)| {
+        let mut card = div()
+            .debug_selector(|| format!("table-card-{row_ix}"))
+            .border_1()
+            .border_color(look.border)
+            .rounded(look.radius)
+            .overflow_hidden()
+            .pb(pad_y);
+        for (col_ix, text) in row.into_iter().enumerate() {
+            card = card.child(if col_ix == 0 {
+                div()
+                    .px(pad_x)
+                    .py(pad_y)
+                    .bg(look.stripe)
+                    .border_b_1()
+                    .border_color(look.border)
+                    .children(label(col_ix))
+                    .child(div().font_weight(look.strong).child(text))
+            } else {
+                div()
+                    .px(pad_x)
+                    .pt(pad_y * 1.5)
+                    .children(label(col_ix))
+                    .child(text)
+            });
+        }
+        card
+    });
+    div().flex().flex_col().gap(look.gap).children(cards)
+}
+
+/// A cell's text as the runs [`table::Metrics`] measures.
+fn table_pieces(spans: &[Span], header: bool) -> Vec<table::Piece> {
+    (spans.iter())
+        .map(|span| table::Piece {
+            text: span.text.clone(),
+            face: match span.style {
+                style if style.code => table::Face::Code,
+                style if header || style.strong => table::Face::Strong,
+                _ => table::Face::Plain,
+            },
+        })
+        .collect()
+}
+
+/// A table of a body with [`MarkupStyle::tables`], laid out when it
+/// renders: only then can its text be measured.
+#[derive(IntoElement)]
+struct TableBlock {
+    id: ElementId,
+    scroll_id: ElementId,
+    key: table::Key,
+    tools: TableTools,
+    room: TableRoom,
+    look: TableLook,
+    /// Each cell's text, the header's first.
+    pieces: Vec<Vec<Vec<table::Piece>>>,
+    /// The header's cells, for the cards' labels.
+    labels: Vec<Vec<Segment>>,
+    cells: Vec<Vec<AnyElement>>,
+}
+
+/// A table's measure, and what it was taken of.
+#[derive(Default)]
+struct TableMeasure(Option<(u64, Rc<table::Metrics>)>);
+
+impl TableBlock {
+    /// What the table's measure depends on, hashed.
+    fn stamp(&self) -> u64 {
+        let look = &self.look;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.pieces.hash(&mut hasher);
+        (&look.font_family, &look.mono_family).hash(&mut hasher);
+        for size in [
+            f32::from(look.text_size),
+            look.code_scale,
+            f32::from(look.pad.0),
+            f32::from(look.chip_pad),
+        ] {
+            size.to_bits().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    fn measure(&self, window: &Window) -> table::Metrics {
+        let look = &self.look;
+        let text_system = window.text_system();
+        let mut seen = HashMap::<(String, table::Face), f32>::new();
+        let mut width = |text: &str, face: table::Face| {
+            *seen.entry((text.to_owned(), face)).or_insert_with(|| {
+                let (family, features, weight, size) = match face {
+                    table::Face::Code => (
+                        &look.mono_family,
+                        &look.mono_features,
+                        FontWeight::NORMAL,
+                        look.text_size * look.code_scale,
+                    ),
+                    table::Face::Strong => (
+                        &look.font_family,
+                        &look.text_features,
+                        look.strong,
+                        look.text_size,
+                    ),
+                    table::Face::Plain => (
+                        &look.font_family,
+                        &look.text_features,
+                        FontWeight::NORMAL,
+                        look.text_size,
+                    ),
+                };
+                let run = gpui::TextRun {
+                    len: text.len(),
+                    font: gpui::Font {
+                        family: family.clone(),
+                        features: features.clone(),
+                        fallbacks: None,
+                        weight,
+                        style: gpui::FontStyle::Normal,
+                    },
+                    color: Hsla::default(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = text_system.shape_line(text.to_owned().into(), size, &[run], None);
+                f32::from(line.width)
+            })
+        };
+        let size = f32::from(look.text_size);
+        let sizes = table::Sizes {
+            pad: f32::from(look.pad.0),
+            ch: size * 0.52,
+            chip: f32::from(look.chip_pad),
+        };
+        table::Metrics::of(&self.pieces, look.alignments.len(), sizes, &mut width)
+    }
+}
+
+impl RenderOnce for TableBlock {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let measure = window.use_keyed_state(self.id.clone(), cx, |_, _| TableMeasure::default());
+        let stamp = self.stamp();
+        let known = (measure.read(cx).0.as_ref())
+            .filter(|(of, _)| *of == stamp)
+            .map(|(_, metrics)| metrics.clone());
+        let metrics = known.unwrap_or_else(|| {
+            let metrics = Rc::new(self.measure(window));
+            measure.update(cx, |m, _| m.0 = Some((stamp, metrics.clone())));
+            metrics
+        });
+        let look = &self.look;
+        let Some(plan) = metrics.plan(self.room) else {
+            return table_grid(look, self.cells).into_any_element();
+        };
+        let (tables, key, tools) = (self.tools.tables.clone(), self.key, &self.tools);
+        let choice = tables.choice(key);
+        let cards = plan.stackable && choice.cards.unwrap_or(plan.cards);
+        let wide = plan.wide.as_ref().filter(|_| choice.wide && !cards);
+        let column = f32::from(self.room.column);
+
+        // Unique on screen, as hover groups must be.
+        let group = SharedString::from(format!("table-tools-{}-{}", key.0, key.1));
+        let tool = |id: &'static str, icon: &SharedString, label: &'static str| {
+            let glyph = SharedString::from(format!("{group}-{id}"));
+            let (color, hover_color, hover_background) =
+                (tools.color, tools.hover_color, tools.hover_background);
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .group(glyph.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(tools.height)
+                .rounded(tools.radius)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_background))
+                .child(
+                    svg()
+                        .path(icon.clone())
+                        .size(tools.icon_size)
+                        .flex_none()
+                        .text_color(color)
+                        .group_hover(glyph, move |s| s.text_color(hover_color)),
+                )
+                .tooltip_beside(move |_, cx| {
+                    chasm_ui::tip::labelled(label, None::<SharedString>, cx)
+                })
+        };
+        let choose = |choice: table::Choice| {
+            let tables = tables.clone();
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                tables.choose(key, choice);
+                window.refresh();
+            }
+        };
+        let mut buttons = Vec::new();
+        if plan.stackable {
+            let (icon, label) = if cards {
+                (&tools.table_icon, "Show as Table")
+            } else {
+                (&tools.cards_icon, "Show as Cards")
+            };
+            buttons.push(
+                tool("table-cards", icon, label).on_click(choose(table::Choice {
+                    cards: Some(!cards),
+                    ..choice
+                })),
+            );
+        }
+        if plan.wide.is_some() && !cards {
+            let (icon, label) = if wide.is_some() {
+                (&tools.narrow_icon, "Fit to Text Width")
+            } else {
+                (&tools.widen_icon, "Widen Table")
+            };
+            buttons.push(
+                tool("table-widen", icon, label).on_click(choose(table::Choice {
+                    wide: wide.is_none(),
+                    ..choice
+                })),
+            );
+        }
+
+        let (body, breakout) = if cards {
+            (table_cards(look, self.cells, &self.labels), 0.)
+        } else {
+            let (widths, outer) = match wide {
+                Some((widths, outer)) => (widths, *outer),
+                None => (&plan.widths, plan.outer),
+            };
+            let table = table_fitted(look, self.cells, &metrics, widths, outer);
+            let table = if wide.is_none() && outer > column + 0.5 {
+                // Even a few characters a column don't fit: it scrolls
+                // sideways.
+                div().child(
+                    div()
+                        .id(self.scroll_id)
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .flex()
+                        .child(table.max_w(px(outer)).flex_none()),
+                )
+            } else {
+                table
+            };
+            (
+                table,
+                ((outer - column) / 2.).max(0.) * f32::from(wide.is_some() as u8),
+            )
+        };
+        if buttons.is_empty() {
+            return body.into_any_element();
+        }
+        // A pill across the table's top edge, at its right corner. The
+        // group reaches as far above the table as the pill does, so the
+        // pointer stays on it while on the pill.
+        let rise = (tools.height + px(4.)) / 2.;
+        let pill = div()
+            .absolute()
+            .top_0()
+            .right(look.pad.0 * 0.5)
+            .flex()
+            .gap(px(1.))
+            .p(px(1.))
+            .rounded(tools.radius + px(2.))
+            .bg(look.background)
+            .border_1()
+            .border_color(look.border)
+            .children(buttons);
+        div()
+            .relative()
+            .group(group.clone())
+            .mx(px(-breakout))
+            .mt(-rise)
+            .pt(rise)
+            .child(Hover::probe(group.clone()))
+            .child(body)
+            .child(Hover::revealed(pill, &group))
+            .into_any_element()
+    }
+}
+
 /// The quote the latest right-click pressed on, if it has a Copy button.
 struct PressedQuote {
     at: Point<Pixels>,
@@ -1944,6 +2445,173 @@ mod tests {
             cx.debug_bounds("table-cell-1-1").unwrap().size.height,
             value.size.height - gpui::px(1.)
         );
+    }
+
+    /// A body whose tables fit a column in a pane, as a chat's replies do.
+    struct Fitted {
+        doc: markup::Document,
+        tables: super::Tables,
+        column: gpui::Pixels,
+        pane: gpui::Pixels,
+    }
+
+    impl gpui::Render for Fitted {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let mut style = super::MarkupStyle::github(true);
+            self.tables.set_room(Some(super::TableRoom {
+                column: self.column,
+                pane: self.pane,
+            }));
+            style.tables = Some(super::TableTools {
+                tables: self.tables.clone(),
+                cards_icon: "cards.svg".into(),
+                table_icon: "table.svg".into(),
+                widen_icon: "widen.svg".into(),
+                narrow_icon: "narrow.svg".into(),
+                icon_size: gpui::px(12.),
+                height: gpui::px(20.),
+                radius: gpui::px(5.),
+                color: gpui::black(),
+                hover_color: gpui::black(),
+                hover_background: gpui::white(),
+            });
+            gpui::div().w(self.pane).flex().justify_center().child(
+                gpui::div()
+                    .w(self.column)
+                    .child(super::render(&self.doc, &style, "body", None)),
+            )
+        }
+    }
+
+    /// A table of two rows of prose under four headers, in a body `column`
+    /// wide in a pane `pane` wide.
+    fn fitted(
+        column: f32,
+        pane: f32,
+        cx: &mut gpui::TestAppContext,
+    ) -> (super::Tables, &mut gpui::VisualTestContext) {
+        let long = "The sidebar keeps showing worktrees that were pruned. ".repeat(4);
+        let short = "Watch the directory for removals and reconcile.";
+        let doc = markup::github::parse(&format!(
+            "| Issue | Problem | Workflow | Decisions |\n|---|---|---|---|\n\
+             | #412 | {long} | {short} | {long} |\n\
+             | #418 | {long} | {short} | {long} |"
+        ));
+        let tables = super::Tables::default();
+        let (_, cx) = cx.add_window_view(|_, _| Fitted {
+            doc,
+            tables: tables.clone(),
+            column: gpui::px(column),
+            pane: gpui::px(pane),
+        });
+        cx.simulate_resize(gpui::size(gpui::px(pane), gpui::px(900.)));
+        cx.run_until_parked();
+        (tables, cx)
+    }
+
+    /// Clicks the table's button `id`, which shows while the pointer is on
+    /// the table.
+    fn click_table_tool(id: &'static str, on: &'static str, cx: &mut gpui::VisualTestContext) {
+        let on = cx.debug_bounds(on).unwrap();
+        cx.simulate_mouse_move(on.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let button = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_table_of_prose_fits_the_body_with_columns_sized_by_their_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_, cx) = fitted(740., 740., cx);
+        let cells: Vec<Vec<_>> = (0..3)
+            .map(|row| {
+                (0..4)
+                    .map(|col| {
+                        let id = format!("table-cell-{row}-{col}");
+                        cx.debug_bounds(Box::leak(id.into_boxed_str())).unwrap()
+                    })
+                    .collect()
+            })
+            .collect();
+        let header = &cells[0];
+        assert!(header[3].right() - header[0].left() <= gpui::px(740.));
+        // The id's column is as wide as its text; the prose takes the rest.
+        assert!(header[0].size.width < gpui::px(90.), "{header:?}");
+        assert!(header[1].size.width > header[2].size.width * 1.4);
+        assert!((header[1].size.width - header[3].size.width).abs() < gpui::px(30.));
+        for row in &cells[1..] {
+            for (cell, heading) in row.iter().zip(header) {
+                assert_eq!(cell.size.width, heading.size.width);
+                assert_eq!(cell.size.height, row[0].size.height);
+            }
+        }
+        // No wider than the body, there is nothing to widen it into.
+        cx.simulate_mouse_move(header[1].center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("table-cards").is_some());
+        assert!(cx.debug_bounds("table-widen").is_none());
+    }
+
+    #[gpui::test]
+    fn a_table_widens_into_its_pane_and_back(cx: &mut gpui::TestAppContext) {
+        let (tables, cx) = fitted(600., 1100., cx);
+        let width = |cx: &mut gpui::VisualTestContext| {
+            let (first, last) = ("table-cell-0-0", "table-cell-0-3");
+            cx.debug_bounds(last).unwrap().right() - cx.debug_bounds(first).unwrap().left()
+        };
+        assert!(width(cx) <= gpui::px(600.));
+        click_table_tool("table-widen", "table-cell-1-1", cx);
+        let wide = width(cx);
+        assert!(wide > gpui::px(800.) && wide <= gpui::px(1100.), "{wide:?}");
+        // Centred on the body, which is centred in the pane.
+        let left = cx.debug_bounds("table-cell-0-0").unwrap().left();
+        assert!((left - (gpui::px(1100.) - wide) / 2.).abs() < gpui::px(1.));
+        assert_eq!(tables.room().unwrap().column, gpui::px(600.));
+        click_table_tool("table-widen", "table-cell-1-1", cx);
+        assert!(width(cx) <= gpui::px(600.));
+    }
+
+    #[gpui::test]
+    fn a_table_too_narrow_to_read_shows_as_cards_until_switched(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = fitted(300., 300., cx);
+        assert!(cx.debug_bounds("table-cell-1-0").is_none());
+        let (first, second) = (
+            cx.debug_bounds("table-card-1").unwrap(),
+            cx.debug_bounds("table-card-2").unwrap(),
+        );
+        assert_eq!(first.size.width, gpui::px(300.));
+        assert!(second.top() > first.bottom());
+        click_table_tool("table-cards", "table-card-1", cx);
+        assert!(cx.debug_bounds("table-card-1").is_none());
+        let table = cx.debug_bounds("table-cell-1-0").unwrap();
+        assert!(table.size.height > first.size.height);
+        click_table_tool("table-cards", "table-cell-1-1", cx);
+        assert!(cx.debug_bounds("table-card-1").is_some());
+    }
+
+    #[gpui::test]
+    fn a_table_in_a_list_keeps_the_plain_grid(cx: &mut gpui::TestAppContext) {
+        let long = "word ".repeat(80);
+        let doc = markup::github::parse(&format!(
+            "- item\n\n  | A | B |\n  |---|---|\n  | {long} | {long} |"
+        ));
+        let (_, cx) = cx.add_window_view(|_, _| Fitted {
+            doc,
+            tables: super::Tables::default(),
+            column: gpui::px(300.),
+            pane: gpui::px(300.),
+        });
+        cx.run_until_parked();
+        let cell = cx.debug_bounds("table-cell-1-0").unwrap();
+        cx.simulate_mouse_move(cell.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("table-cards").is_none());
     }
 
     #[test]
