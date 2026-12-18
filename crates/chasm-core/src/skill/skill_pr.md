@@ -18,9 +18,9 @@ and pushing are visible to others, so the user confirms both first.
    ask the user before pushing new commits to its branch, and report its
    URL.
 3. Check `git status --porcelain`. If there are changes, stage them with
-   `git add -A`, review the staged diff and commit using the project's
-   commit conventions. Leave out files that look accidental (build output,
-   secrets, scratch files) and say which.
+   `git add -A`, then unstage files that look accidental (build output,
+   secrets, scratch files) and say which. Review the staged diff and
+   commit using the project's commit conventions.
 4. Choose where to push and where to open the pull request.
 
    - Push to the branch's upstream remote if it has one.
@@ -50,8 +50,8 @@ and pushing are visible to others, so the user confirms both first.
 7. After they confirm, push with `git push -u <remote> <branch>` and
    create the pull request with `gh pr create --title <title> --body-file
    <file>` plus `--repo`, `--base`, `--head` and `--draft` as chosen.
-   Pass the body through a file to keep its formatting. Never force-push
-   a branch someone else may have pulled without asking.
+   Pass the body through a file to keep its formatting. If the push is
+   rejected, report why; don't force-push unless the user agrees.
 8. Report the pull request's URL. Offer to watch its CI, and if the
    user wants that, run:
 
