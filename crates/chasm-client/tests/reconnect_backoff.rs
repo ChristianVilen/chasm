@@ -99,8 +99,8 @@ fn a_connection_healthy_for_the_threshold_resets_the_backoff() {
     let (client, events) = Client::with_timing(
         config(),
         daemon(Duration::from_millis(80), &stamps),
-        Duration::from_millis(20),
         Duration::from_millis(400),
+        Duration::from_millis(1600),
         Duration::from_millis(40),
     );
     let mut failures = Vec::new();
@@ -112,10 +112,10 @@ fn a_connection_healthy_for_the_threshold_resets_the_backoff() {
         }
         stamps.lock().unwrap().len() >= 6
     });
-    // Each gap is the peer's stay plus the minimum wait, never a doubled
-    // one.
+    // Allow scheduling slack above the 480 ms stay plus wait, but stay
+    // below even the first doubled wait (800 ms).
     for gap in gaps(&stamps) {
-        assert!(gap < Duration::from_millis(180), "backed off: {gap:?}");
+        assert!(gap < Duration::from_millis(800), "backed off: {gap:?}");
     }
     assert!(failures.is_empty(), "{failures:?}");
     drop(client);
