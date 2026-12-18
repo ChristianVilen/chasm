@@ -1,6 +1,6 @@
 //! Snoozes from real fake-claude runs: what the Index shows of a snoozed
-//! session, the urgent causes that wake it and those that don't, its
-//! deadline across a restart, and which undo still applies.
+//! session, the urgent causes and prompts that wake it and those that
+//! don't, its deadline across a restart, and which undo still applies.
 
 use crate::support;
 
@@ -405,4 +405,72 @@ fn snoozes_hold_their_baseline_and_deadlines_across_a_restart() {
         Action::Wake { session: b },
     );
     assert!(matches!(result, ActResult::Done { .. }) && edges.is_empty());
+}
+
+#[test]
+fn the_users_prompt_wakes_a_snooze_and_an_agents_does_not() {
+    let done = completes();
+    let live = Live::new(&[&done, &done]);
+    let (mut app, handle) = index(&live);
+    let worker = start(&live);
+    until(&mut app, "the worker's completed turn", |app| {
+        app.summary(handle, worker)
+            .is_some_and(|s| s.effective_attention.is_some())
+    });
+    let coordinator = start(&live);
+    until(&mut app, "the coordinator's completed turn", |app| {
+        app.summary(handle, coordinator)
+            .is_some_and(|s| s.effective_attention.is_some())
+    });
+    let ok = |result: ActResult| assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+    let send = |from, attachments| Action::Send {
+        session: worker,
+        text: "more".into(),
+        attachments,
+        mode: chasm_protocol::SendMode::Queue,
+        consumes_draft_rev: None,
+        from,
+        no_report: true,
+    };
+    ok(act(
+        &mut app,
+        chasm_client::new_action_id(),
+        Action::Snooze {
+            session: worker,
+            until: SnoozeUntil::Deadline {
+                at_ms: now_ms() + 3_600_000,
+            },
+        },
+    )
+    .0);
+    assert!(snoozed(&summary(&app, handle, worker)));
+
+    // Another agent's prompt leaves it snoozed.
+    ok(act(
+        &mut app,
+        chasm_client::new_action_id(),
+        send(Some(coordinator), Vec::new()),
+    )
+    .0);
+    assert!(snoozed(&summary(&app, handle, worker)));
+
+    // A prompt refused leaves it snoozed too.
+    let missing = chasm_model::Attachment::Text {
+        blob: "0".repeat(64).parse().unwrap(),
+        bytes: 1,
+        lines: 1,
+    };
+    let refused = send(None, vec![missing]);
+    let (result, _) = act(&mut app, chasm_client::new_action_id(), refused);
+    assert!(matches!(result, ActResult::Rejected { .. }), "{result:?}");
+    assert!(snoozed(&summary(&app, handle, worker)));
+
+    // The user's own prompt wakes it.
+    ok(act(
+        &mut app,
+        chasm_client::new_action_id(),
+        send(None, Vec::new()),
+    )
+    .0);
+    assert_eq!(summary(&app, handle, worker).disposition, None);
 }

@@ -227,7 +227,12 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::Archive { session, .. }
             | Action::UndoArchive { session, .. }
             | Action::Restore { session }
-            | Action::RenameSession { session, .. } => Some(*session),
+            | Action::RenameSession { session, .. }
+            | Action::Send {
+                session,
+                from: None,
+                ..
+            } => Some(*session),
             _ => None,
         },
     };

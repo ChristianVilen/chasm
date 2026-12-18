@@ -124,6 +124,12 @@ pub(super) fn decide(
                 return Ok(rejected(Rejection::UnsupportedRequest {}));
             }
             let session = session.to_string();
+            // The user's own prompt ends a snooze; an agent's leaves it, so
+            // a coordinator doesn't undo the snooze of a worker it prompts.
+            // Kept only if the prompt is accepted.
+            if from.is_none() {
+                crate::disposition::wake(tx, &session)?;
+            }
             let harness = crate::harness::session_harness(tx, &session)?;
             let mut draft_rev = None;
             if let Some(rev) = consumes_draft_rev {
