@@ -18,7 +18,64 @@ function mediaChips(files, draft = false) {
   }).join('') + '</span>';
 }
 
+const mediaBytes = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.ceil(n / 1024) + ' KB';
+const mediaClock = s => s < 1 ? s.toFixed(2) + 's' : Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+
+// The composer's attachments as tiles of one shape: a picture or a video's frame cropped to fill, or a pasted
+// text's first lines, each over a foot that says how large it is. A picture's size in pixels and a video's length
+// are filled in once the browser has read them.
+function draftTiles(files, paste) {
+  const remove = attr => `<button class="mtile-x" ${attr} title="Remove">${mi(MI.x,10)}</button>`;
+  const tiles = (files || []).map(({name, url, type, size}, i) => {
+    const video = type.startsWith('video/') || videoPath.test(name);
+    const src = esc(url || ''), label = esc(name);
+    const body = video ? (src ? `<video muted preload="metadata" src="${src}"></video>` : '') + '<b class="mtile-play">▶</b>'
+      : `<img src="${src}" alt="${label}">`;
+    return `<span class="mtile" data-${video ? 'video' : 'picture'}="${src}" title="${label}">${body}
+      <span class="mtile-foot"><span class="mtile-what"></span><span class="s">${size ? mediaBytes(size) : ''}</span></span>${remove(`data-remove-media="${i}"`)}</span>`;
+  });
+  if (paste) {
+    const lines = (paste.text || '').split('\n').slice(0,7).map(l => esc(l.slice(0,80))).join('\n');
+    tiles.push(`<span class="mtile mtile-text" data-act="pasteopen" title="View pasted text"><pre>${lines}</pre>
+      <span class="mtile-foot">${mi(MI.paste,11)}<span class="mtile-what">${paste.lines.toLocaleString('en')} ${paste.lines === 1 ? 'line' : 'lines'}</span><span class="s">${paste.kb} KB</span></span><button class="mtile-x mtile-edit" data-act="pastetext" title="Insert as text">${mi(MI.pencil,10)}</button>${remove('data-act="unpaste"')}</span>`);
+  }
+  return tiles.join('');
+}
+
+// Puts the pasted text into the message where the caret is, as if it had been typed.
+function pasteAsText() {
+  const input = $('input'), text = S.paste?.text;
+  if (!text) return;
+  S.paste = null;
+  input.focus();
+  input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+  input.dispatchEvent(new Event('input', {bubbles:true}));
+  renderComposer();
+}
+
+// The whole pasted text in a dialog over the app, to read, copy or put into the message.
+function viewPaste() {
+  const paste = S.paste;
+  if (!paste?.text) return;
+  const d = mediaDialog(`<section><header>${mi(MI.paste,12)}<code>Pasted text · ${paste.lines.toLocaleString('en')} lines · ${paste.kb} KB</code>
+    <button class="media-word">Insert as text</button>
+    <button title="Copy">${mi(MI.copy,12)}</button>
+    <button data-dismiss title="Close (esc)">${mi(MI.x,11)}</button></header>
+    <pre tabindex="0" class="media-lines"></pre></section>`, 'media-output');
+  const pre = d.querySelector('.media-lines'), [insert, copy] = d.querySelectorAll('button');
+  pre.innerHTML = paste.text.split('\n').map(l => `<span>${esc(l)}</span>`).join('\n');
+  insert.onclick = () => { d.close(); pasteAsText(); };
+  copy.onclick = () => navigator.clipboard.writeText(paste.text).then(() => toast('Copied',''), () => toast('Clipboard unavailable',''));
+  pre.focus();
+}
+document.addEventListener('load', e => {
+  const what = e.target.matches?.('.mtile img') && e.target.parentNode.querySelector('.mtile-what');
+  if (what) what.textContent = `${e.target.naturalWidth}×${e.target.naturalHeight}`;
+}, true);
+
 document.addEventListener('loadedmetadata', e => {
+  const what = e.target.matches('.mtile video') && e.target.parentNode.querySelector('.mtile-what');
+  if (what && Number.isFinite(e.target.duration)) what.textContent = mediaClock(e.target.duration);
   const v = e.target, label = v.closest('.media-row') && v.parentNode.parentNode.querySelector('.duration');
   if (!label || !Number.isFinite(v.duration)) return;
   const s = v.duration;

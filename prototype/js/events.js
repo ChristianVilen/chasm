@@ -72,6 +72,7 @@ document.addEventListener('click', e => {
     latest: () => { $('conv').scrollTop = $('conv').scrollHeight; },
     tasks: () => { S.tasksOpen = !S.tasksOpen; renderComposer(); },
     unpaste: () => { S.paste = null; renderComposer(); $('input').focus(); },
+    pasteopen: viewPaste, pastetext: pasteAsText,
     copydiff: () => toast('Copied the diff', 'Unified diff for every file this turn changed'),
     rewind: () => openRewind(s, +d.i), undoRewind: () => undoRewind(s),
     rewindOk: doRewind, rewindFiles: () => doRewind(true), rewindNo: closeRewind,
