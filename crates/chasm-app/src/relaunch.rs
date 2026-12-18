@@ -13,9 +13,13 @@ use crate::dev_control;
 /// through LaunchServices as a new instance (`open -n`), which returns
 /// once the app has launched; a bare executable, as `cargo run` starts,
 /// runs again with this process's arguments and environment. This app
-/// first gives up its single-instance socket, which the new one takes.
+/// first gives up its single-instance socket, which the new one takes, and
+/// takes it back if the new one doesn't start.
 pub fn spawn() -> Result<()> {
-    crate::instance::release();
+    crate::instance::hand_over(start)
+}
+
+fn start() -> Result<()> {
     let exe = chasm_core::executable().context("find this app's executable")?;
     match chasm_core::channel::bundle_of(&exe) {
         Some(bundle) => {
