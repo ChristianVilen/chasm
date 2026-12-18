@@ -503,8 +503,9 @@ mod tests {
     #[gpui::test]
     fn no_stop_where_the_harness_cant_stop_a_task(cx: &mut TestAppContext) {
         let (chat, cx) = shown(cx, &one(State::Working));
-        chat.update(cx, |chat, _| {
-            chat.facts = Some(facts(Harness::Codex, String::new()))
+        chat.update(cx, |chat, cx| {
+            chat.facts = Some(facts(Harness::Codex, String::new()));
+            cx.notify();
         });
         frames(cx);
         assert!(row("a", cx));

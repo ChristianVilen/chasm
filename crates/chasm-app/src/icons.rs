@@ -159,7 +159,7 @@ pub fn status_icon(glyph: Icon, size: Rems, color: Rgba) -> AnyElement {
 }
 
 pub use chasm_ui::spin::{
-    Spinners, caret, forget_spin_scope, ink_frame, paint_caret, shimmer, spin_scope,
+    Spinners, caret, forget_spin_scope, ink_frame, paint_caret, pulse, shimmer, spin_scope,
     visible_spinners,
 };
 

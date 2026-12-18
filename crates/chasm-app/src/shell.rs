@@ -3656,15 +3656,12 @@ impl Shell {
     }
 
     /// A worktree's tab strip at the window's top edge, what the window
-    /// has to say under it, then what is in view.
+    /// has to say under it, then what is in view. It paints no background
+    /// of its own: the window's, in the same colour, shows through, and a
+    /// second window-sized fill would cost a quarter of every frame on a
+    /// large display.
     fn main_area(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let area = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(style::bg());
+        let area = div().flex_1().min_w_0().h_full().flex().flex_col();
         if let Some(open) = &self.history {
             return area
                 .children(self.title_row(cx))

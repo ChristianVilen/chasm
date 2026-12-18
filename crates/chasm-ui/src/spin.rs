@@ -98,13 +98,20 @@ enum Ink {
     Shimmer(ShimmerText),
     /// See [`caret`].
     Caret { color: Hsla, radius: Pixels },
+    /// See [`pulse`].
+    Pulse {
+        color: Hsla,
+        radius: Pixels,
+        low: f32,
+        period: Duration,
+    },
 }
 
 impl Ink {
     /// How long one frame of the ink lasts.
     fn frame(&self) -> Duration {
         match self {
-            Ink::Glyph { .. } | Ink::Shimmer(_) => SPIN_FRAME,
+            Ink::Glyph { .. } | Ink::Shimmer(_) | Ink::Pulse { .. } => SPIN_FRAME,
             Ink::Caret { .. } => CARET_FRAME,
         }
     }
@@ -153,9 +160,22 @@ impl Ink {
                 } else {
                     SpinClock::phase(motion::CARET_PULSE, cx)
                 };
-                let wave = 0.5 + 0.5 * (delta * std::f32::consts::TAU).cos();
-                let alpha = CARET_DIM + (1. - CARET_DIM) * wave;
+                let alpha = breath(CARET_DIM, delta);
                 let color = color.opacity(color.a * alpha * opacity);
+                window.paint_quad(fill(bounds, color).corner_radii(Corners::all(*radius)));
+            }
+            Ink::Pulse {
+                color,
+                radius,
+                low,
+                period,
+            } => {
+                let delta = if still {
+                    0.
+                } else {
+                    SpinClock::phase(*period, cx)
+                };
+                let color = color.opacity(breath(*low, delta) * opacity);
                 window.paint_quad(fill(bounds, color).corner_radii(Corners::all(*radius)));
             }
         }
@@ -174,6 +194,13 @@ impl Default for SpinClock {
             slots: HashMap::new(),
         }
     }
+}
+
+/// An opacity breathing from 1 down to `low` and back, `delta` of the
+/// way through one breath.
+fn breath(low: f32, delta: f32) -> f32 {
+    let wave = 0.5 + 0.5 * (delta * std::f32::consts::TAU).cos();
+    low + (1. - low) * wave
 }
 
 /// How faint the streaming caret gets at the low of its breath, as a
@@ -683,6 +710,28 @@ pub fn caret(size: Size<Pixels>, radius: Pixels, color: Hsla) -> AnyElement {
     .into_any_element()
 }
 
+/// A box `size` large at the design's text size, scaled with the
+/// window's rem as are its corners of `radius`, in `color` breathing from
+/// full opacity down to `low` of it and back once per `period`. It draws
+/// on the [`SpinClock`] at a spinner's frame rate, so beside a spinner it
+/// adds no frames.
+pub fn pulse(
+    size: Size<Pixels>,
+    radius: Pixels,
+    color: Hsla,
+    low: f32,
+    period: Duration,
+) -> AnyElement {
+    Live::Pulse {
+        size,
+        radius,
+        color,
+        low,
+        period,
+    }
+    .into_any_element()
+}
+
 /// Paints a [`caret`] at `bounds`, for a drawing that places it itself,
 /// such as text with the caret after its last word.
 pub fn paint_caret(
@@ -747,7 +796,7 @@ impl ShimmerText {
     }
 }
 
-/// A [`shimmer`] or [`caret`].
+/// A [`shimmer`], [`caret`] or [`pulse`].
 enum Live {
     Shimmer {
         text: SharedString,
@@ -758,6 +807,13 @@ enum Live {
         size: Size<Pixels>,
         radius: Pixels,
         color: Hsla,
+    },
+    Pulse {
+        size: Size<Pixels>,
+        radius: Pixels,
+        color: Hsla,
+        low: f32,
+        period: Duration,
     },
 }
 
@@ -829,6 +885,24 @@ impl Element for Live {
                     radius: *radius,
                 },
             ),
+            Live::Pulse {
+                size,
+                radius,
+                color,
+                low,
+                period,
+            } => {
+                let scale = window.rem_size() / crate::tokens::REM;
+                (
+                    size.map(|d| d * scale),
+                    Ink::Pulse {
+                        color: *color,
+                        radius: *radius * scale,
+                        low: *low,
+                        period: *period,
+                    },
+                )
+            }
         };
         let style = Style {
             flex_shrink: 0.,
