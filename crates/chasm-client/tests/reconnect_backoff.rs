@@ -1,0 +1,201 @@
+#![cfg(unix)]
+//! A peer that welcomes a client and then closes the connection at once
+//! must not reset the reconnect backoff: each attempt waits longer, and the
+//! failure is reported instead of looping silently.
+
+use std::io::BufReader;
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chasm_client::terminal::{Failure, Status, Target, Viewer};
+use chasm_client::{Client, Config, Event};
+use chasm_protocol::{ClientMsg, DaemonPhase, PROTOCOL, ServerMsg, wire};
+use chasm_shim_protocol as shim;
+
+type Stamps = Arc<Mutex<Vec<Instant>>>;
+
+fn gaps(stamps: &Stamps) -> Vec<Duration> {
+    let at = stamps.lock().unwrap();
+    at.windows(2).map(|w| w[1] - w[0]).collect()
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A connector whose peer welcomes the client, stays for `stay`, then
+/// closes.
+fn daemon(stay: Duration, stamps: &Stamps) -> impl FnMut() -> std::io::Result<UnixStream> + use<> {
+    let stamps = stamps.clone();
+    move || {
+        stamps.lock().unwrap().push(Instant::now());
+        let (client, peer) = UnixStream::pair()?;
+        thread::spawn(move || {
+            let mut writer = peer.try_clone().unwrap();
+            let mut reader = BufReader::new(peer);
+            let Ok(Some(ClientMsg::Hello { .. })) = wire::read::<ClientMsg>(&mut reader) else {
+                return;
+            };
+            let welcome = ServerMsg::Welcome {
+                protocol: PROTOCOL,
+                instance: "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+                build_id: "peer".into(),
+                build_seq: 1,
+                projection_epoch: 1,
+                phase: DaemonPhase::Ready {},
+            };
+            if wire::write(&mut writer, &welcome).is_ok() {
+                thread::sleep(stay);
+            }
+        });
+        Ok(client)
+    }
+}
+
+fn config() -> Config {
+    Config {
+        channel: "test".into(),
+        kind: chasm_protocol::ClientKind::App,
+        build_id: "b".into(),
+        build_seq: 1,
+    }
+}
+
+#[test]
+fn welcome_then_close_backs_off_and_reports() {
+    let stamps = Stamps::default();
+    let (client, events) = Client::with_timing(
+        config(),
+        daemon(Duration::ZERO, &stamps),
+        Duration::from_millis(20),
+        Duration::from_millis(400),
+        Duration::from_secs(30),
+    );
+    let mut failures = Vec::new();
+    wait_for("six attempts", || {
+        while let Some(event) = events.try_recv() {
+            if let Event::ConnectFailed(error) = event {
+                failures.push(error);
+            }
+        }
+        stamps.lock().unwrap().len() >= 6
+    });
+    let gaps = gaps(&stamps);
+    assert!(gaps[4] >= gaps[0] * 3, "pinned at the minimum: {gaps:?}");
+    assert!(gaps[4] >= Duration::from_millis(150), "{gaps:?}");
+    assert_eq!(failures.len(), 1, "reported once: {failures:?}");
+    drop(client);
+}
+
+#[test]
+fn a_connection_healthy_for_the_threshold_resets_the_backoff() {
+    let stamps = Stamps::default();
+    let (client, events) = Client::with_timing(
+        config(),
+        daemon(Duration::from_millis(80), &stamps),
+        Duration::from_millis(20),
+        Duration::from_millis(400),
+        Duration::from_millis(40),
+    );
+    let mut failures = Vec::new();
+    wait_for("six attempts", || {
+        while let Some(event) = events.try_recv() {
+            if let Event::ConnectFailed(error) = event {
+                failures.push(error);
+            }
+        }
+        stamps.lock().unwrap().len() >= 6
+    });
+    // Each gap is the peer's stay plus the minimum wait, never a doubled
+    // one.
+    for gap in gaps(&stamps) {
+        assert!(gap < Duration::from_millis(180), "backed off: {gap:?}");
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    drop(client);
+}
+
+#[test]
+fn frame_then_drop_backs_off_and_becomes_unreachable() {
+    let stamps = Stamps::default();
+    let target = Target {
+        channel: "test".into(),
+        session_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        run_id: "1".into(),
+    };
+    let connector = {
+        let stamps = stamps.clone();
+        move |target: &Target| {
+            stamps.lock().unwrap().push(Instant::now());
+            let (client, peer) = UnixStream::pair()?;
+            let target = target.clone();
+            thread::spawn(move || {
+                let mut writer = peer.try_clone().unwrap();
+                let mut reader = BufReader::new(peer);
+                let Ok(Some(shim::Request::Hello { .. })) =
+                    shim::read_msg::<shim::Request>(&mut reader)
+                else {
+                    return;
+                };
+                let ack = shim::Event::HelloAck {
+                    protocol: shim::PROTOCOL,
+                    kind: shim::ShimKind::Pty,
+                    build_id: "peer".into(),
+                    child_pid: 1,
+                    pgid: 1,
+                    out_start: 0,
+                    out_end: 0,
+                    session_id: Some(target.session_id),
+                    run_id: Some(target.run_id),
+                    features: shim::Features::EMPTY,
+                };
+                let frame = shim::Event::Frame(Box::new(full_frame()));
+                let _ = shim::write_msg(&mut writer, &ack);
+                let _ = shim::write_msg(&mut writer, &frame);
+            });
+            Ok(client)
+        }
+    };
+    let viewer = Viewer::attach_with_healthy(target, connector, Duration::from_secs(30), || {});
+    wait_for("the viewer to give up", || {
+        matches!(viewer.status(), Status::Failed(Failure::Unreachable(_)))
+    });
+    let gaps = gaps(&stamps);
+    assert!(gaps.len() >= 4, "{gaps:?}");
+    assert!(gaps[3] >= gaps[0] * 3, "pinned at the minimum: {gaps:?}");
+}
+
+fn full_frame() -> shim::Frame {
+    shim::Frame {
+        stream_gen: 1,
+        rev: 1,
+        full: true,
+        size: (4, 2),
+        cursor: shim::Cursor {
+            col: 0,
+            row: 0,
+            shape: shim::CursorShape::Block,
+            visible: true,
+            blinking: false,
+        },
+        alt_screen: false,
+        history_len: 0,
+        rows: Vec::new(),
+        palette: None,
+        title: None,
+        history_start: 0,
+        history_gen: None,
+        modes: None,
+        palette_resets: Vec::new(),
+        default_colors: None,
+        links: Vec::new(),
+        shift: None,
+        packed: None,
+    }
+}

@@ -34,7 +34,9 @@ use chasm_protocol::{
     Topic, wire,
 };
 
-use crate::core::{ClientCore, Config, ConnState, Effects, Event, Incompatible, TopicHandle};
+use crate::core::{
+    ClientCore, Config, ConnState, Effects, Event, Incompatible, RESYNC_HEALTHY, TopicHandle,
+};
 
 /// Events waiting for the consumer before the socket waits.
 pub const EVENT_CAPACITY: usize = 256;
@@ -601,12 +603,28 @@ impl Client {
         Self::with_backoff(config, connector, BACKOFF_MIN, BACKOFF_MAX)
     }
 
+    /// Reported when chasmd closes a welcomed connection before it has been
+    /// healthy for [`RESYNC_HEALTHY`] and no read error says why.
+    pub const EARLY_CLOSE: &'static str = "chasmd closed the connection right after welcoming";
+
     /// Like [`Self::start`], waiting from `min` to `max` between attempts.
     pub fn with_backoff(
         config: Config,
         connector: impl Connector,
         min: Duration,
         max: Duration,
+    ) -> (Self, Events) {
+        Self::with_timing(config, connector, min, max, RESYNC_HEALTHY)
+    }
+
+    /// Like [`Self::with_backoff`]; the wait returns to `min` only after a
+    /// connection stayed welcomed for `healthy`.
+    pub fn with_timing(
+        config: Config,
+        connector: impl Connector,
+        min: Duration,
+        max: Duration,
+        healthy: Duration,
     ) -> (Self, Events) {
         let max = max.min(Duration::from_secs(3600));
         let min = min.min(max);
@@ -630,7 +648,7 @@ impl Client {
             move || {
                 // However the thread ends, the consumer hears of it.
                 let _stop = StopOnDrop(&inner);
-                run(&inner, connector, min, max);
+                run(&inner, connector, min, max, healthy);
             }
         });
         thread::spawn({
@@ -853,7 +871,13 @@ impl Drop for Events {
     }
 }
 
-fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duration) {
+fn run(
+    inner: &Inner,
+    mut connector: impl Connector,
+    min: Duration,
+    max: Duration,
+    healthy_after: Duration,
+) {
     let mut delay = min;
     let mut last_error: Option<String> = None;
     loop {
@@ -881,15 +905,21 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
         }
         drop(shared);
 
-        let (welcomed, failure, crash_loop) = match connector.connect() {
+        // A welcome that does not last is a failure: backing off must not
+        // restart from the minimum each time.
+        let (welcomed, healthy, failure, crash_loop) = match connector.connect() {
             Ok(stream) => match serve(inner, stream) {
-                Some(Served::Welcomed) => (true, None, false),
-                Some(Served::NotWelcomed) => (false, None, false),
-                Some(Served::Unreadable(error)) => (false, Some(error), false),
+                Some(Served::Welcomed { uptime, error }) => {
+                    let healthy = uptime >= healthy_after;
+                    let failure = (!healthy).then(|| error.unwrap_or(Client::EARLY_CLOSE.into()));
+                    (true, healthy, failure, false)
+                }
+                Some(Served::NotWelcomed) => (false, false, None, false),
+                Some(Served::Unreadable(error)) => (false, false, Some(error), false),
                 None => return,
             },
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (false, None, false),
-            Err(e) => (false, Some(e.to_string()), connector.is_crash_loop()),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (false, false, None, false),
+            Err(e) => (false, false, Some(e.to_string()), connector.is_crash_loop()),
         };
         if let Some(error) = &failure
             && last_error.as_ref() != Some(error)
@@ -904,13 +934,15 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
             shared.core.disconnected()
         };
         inner.apply(&mut shared, fx);
-        if welcomed {
+        if healthy {
             delay = min;
+        }
+        if welcomed {
             // A retry asked for while connecting is moot once welcomed.
             shared.retry = false;
         }
         // A welcome or a refusal ends the failure: the next one is new.
-        if welcomed || shared.core.is_incompatible() {
+        if healthy || shared.core.is_incompatible() {
             last_error = None;
         }
         if let ConnState::Incompatible(Incompatible::Refused(refusal @ Refusal::Protocol { .. })) =
@@ -968,7 +1000,12 @@ fn resync_timer(inner: &Inner) {
 
 /// How a connection ended.
 enum Served {
-    Welcomed,
+    Welcomed {
+        /// How long the connection stayed welcomed.
+        uptime: Duration,
+        /// The read error that ended it, if it was not a clean close.
+        error: Option<String>,
+    },
     NotWelcomed,
     /// chasmd answered before welcoming with a frame this build can't
     /// decode, such as one of a protocol it misreads: retrying alone won't
@@ -1003,9 +1040,19 @@ fn serve(inner: &Inner, stream: IpcStream) -> Option<Served> {
     };
     let mut alive = true;
     let mut welcomed = false;
+    let mut welcomed_at = None;
     let mut unreadable = None;
+    let mut read_error = None;
     let mut reader = BufReader::new(stream);
-    while let Ok(Some(payload)) = wire::read_payload(&mut reader) {
+    loop {
+        let payload = match wire::read_payload(&mut reader) {
+            Ok(Some(payload)) => payload,
+            Ok(None) => break,
+            Err(e) => {
+                read_error = Some(e.to_string());
+                break;
+            }
+        };
         // Decoded before taking the lock, which the consumer's calls wait
         // on.
         let msg = wire::decode::<ServerMsg>(&payload).map_err(|e| match welcomed {
@@ -1025,6 +1072,9 @@ fn serve(inner: &Inner, stream: IpcStream) -> Option<Served> {
             Err(Ok(routing)) => shared.core.on_undecodable(routing, Instant::now()),
         };
         welcomed |= shared.core.is_welcomed();
+        if welcomed {
+            welcomed_at.get_or_insert_with(Instant::now);
+        }
         // Frames already buffered behind a closing message belong to the
         // abandoned connection.
         let closed = inner.apply(&mut shared, fx);
@@ -1042,7 +1092,10 @@ fn serve(inner: &Inner, stream: IpcStream) -> Option<Served> {
     }
     let _ = writer.join();
     alive.then_some(match (welcomed, unreadable) {
-        (true, _) => Served::Welcomed,
+        (true, _) => Served::Welcomed {
+            uptime: welcomed_at.map_or(Duration::ZERO, |at| at.elapsed()),
+            error: read_error,
+        },
         (false, Some(error)) => Served::Unreadable(error),
         (false, None) => Served::NotWelcomed,
     })

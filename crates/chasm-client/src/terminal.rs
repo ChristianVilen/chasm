@@ -85,6 +85,9 @@ pub const IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the run's socket may stay unreachable, from the start or from
 /// the end of the last verified connection, before the viewer gives up.
 pub const OUTAGE_LIMIT: Duration = Duration::from_secs(5);
+/// How long a connection must keep serving frames before it counts as a
+/// recovery: one that drops sooner keeps the backoff and the outage clock.
+pub const HEALTHY: Duration = crate::core::RESYNC_HEALTHY;
 const BACKOFF_MIN: Duration = Duration::from_millis(50);
 const BACKOFF_MAX: Duration = Duration::from_secs(1);
 
@@ -372,7 +375,7 @@ impl Viewer {
     ) -> Self {
         let state = self.shared.lock().successor();
         let target = Target::new(&paths, terminal, run);
-        Self::start(state, target, ShimSocket(paths), wake)
+        Self::start(state, target, ShimSocket(paths), HEALTHY, wake)
     }
 
     /// Attaches to `target` through `connector`. Returns at once; the
@@ -382,13 +385,25 @@ impl Viewer {
         connector: impl ShimConnector,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        Self::start(State::new(), target, connector, wake)
+        Self::start(State::new(), target, connector, HEALTHY, wake)
+    }
+
+    /// Like [`Self::attach`], resetting the backoff and the outage clock
+    /// only after a connection served frames for `healthy`.
+    pub fn attach_with_healthy(
+        target: Target,
+        connector: impl ShimConnector,
+        healthy: Duration,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::start(State::new(), target, connector, healthy, wake)
     }
 
     fn start(
         state: State,
         target: Target,
         connector: impl ShimConnector,
+        healthy: Duration,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -401,7 +416,7 @@ impl Viewer {
         let run = shared.clone();
         thread::Builder::new()
             .name("chasm-terminal-viewer".into())
-            .spawn(move || run.supervise(&target, connector))
+            .spawn(move || run.supervise(&target, connector, healthy))
             .expect("spawn the terminal viewer thread");
         Self { shared }
     }
@@ -549,9 +564,12 @@ impl Drop for Viewer {
 enum Served {
     /// Nothing more to do: the child exited, the viewer failed or closed.
     Done,
-    /// The connection dropped or never got going; try again. `synced`: it
-    /// got as far as a frame, so the run was reachable.
-    Dropped { synced: bool, error: String },
+    /// The connection dropped or never got going; try again. `synced`: how
+    /// long it served frames, if it got as far as one.
+    Dropped {
+        synced: Option<Duration>,
+        error: String,
+    },
 }
 
 /// The current socket, registered for [`Viewer`]'s drop to shut down, and
@@ -604,7 +622,7 @@ impl Shared {
 
     /// Connects, serves and reconnects until the run exits, the viewer
     /// fails or it closes.
-    fn supervise(&self, target: &Target, mut connector: impl ShimConnector) {
+    fn supervise(&self, target: &Target, mut connector: impl ShimConnector, healthy: Duration) {
         let mut backoff = BACKOFF_MIN;
         let mut deadline = Instant::now() + OUTAGE_LIMIT;
         loop {
@@ -615,7 +633,7 @@ impl Shared {
                 Ok(stream) => match self.serve(target, stream) {
                     Served::Done => return,
                     Served::Dropped { synced, error } => {
-                        if synced {
+                        if synced.is_some_and(|uptime| uptime >= healthy) {
                             deadline = Instant::now() + OUTAGE_LIMIT;
                             backoff = BACKOFF_MIN;
                         }
@@ -657,7 +675,7 @@ impl Shared {
 
     /// Runs one connection: the handshake, then reading until it ends.
     fn serve(&self, target: &Target, stream: IpcStream) -> Served {
-        let dropped = |synced, error: String| Served::Dropped { synced, error };
+        let dropped = |synced: Option<Duration>, error: String| Served::Dropped { synced, error };
         let setup = (|| {
             stream.set_read_timeout(Some(IO_TIMEOUT))?;
             stream.set_write_timeout(Some(IO_TIMEOUT))?;
@@ -671,19 +689,19 @@ impl Shared {
         };
         let (mut reader, mut writer) = match setup {
             Ok(halves) => halves,
-            Err(e) => return dropped(false, e.to_string()),
+            Err(e) => return dropped(None, e.to_string()),
         };
         // Closed before the socket was registered for shutdown.
         if self.lock().closed {
             return Served::Done;
         }
         if let Err(e) = write_gated(&mut writer, Features::EMPTY, &state::hello(target)) {
-            return dropped(false, format!("sending Hello: {e}"));
+            return dropped(None, format!("sending Hello: {e}"));
         }
         let first = match read_msg::<Event>(&mut reader) {
             Ok(Some(event)) => event,
-            Ok(None) => return dropped(false, "closed before HelloAck".into()),
-            Err(e) => return dropped(false, format!("reading HelloAck: {e}")),
+            Ok(None) => return dropped(None, "closed before HelloAck".into()),
+            Err(e) => return dropped(None, format!("reading HelloAck: {e}")),
         };
         let (child_pid, build_id, features) = match state::check_ack(target, first) {
             Handshake::Verified {
@@ -697,7 +715,7 @@ impl Shared {
             }
         };
         if let Err(e) = stream.stream.set_read_timeout(None) {
-            return dropped(false, e.to_string());
+            return dropped(None, e.to_string());
         }
         let mut conn = 0;
         self.update(|s| {
@@ -718,20 +736,27 @@ impl Shared {
 
         thread::scope(|scope| {
             scope.spawn(|| self.write(conn, writer, features));
-            let mut synced = false;
+            let mut synced: Option<Instant> = None;
             let outcome = loop {
                 match read_msg::<Event>(&mut reader) {
                     Ok(Some(event)) => {
                         let exited = matches!(event, Event::Exited { .. });
-                        synced |= matches!(event, Event::Frame(_));
+                        if matches!(event, Event::Frame(_)) {
+                            synced.get_or_insert_with(Instant::now);
+                        }
                         self.update(|s| s.apply(conn, event));
                         if exited {
                             break Served::Done;
                         }
                     }
-                    Ok(None) => break dropped(synced, "the shim closed the connection".into()),
+                    Ok(None) => {
+                        break dropped(
+                            synced.map(|at| at.elapsed()),
+                            "the shim closed the connection".into(),
+                        );
+                    }
                     Err(e) if !e.is_fatal() => {}
-                    Err(e) => break dropped(synced, e.to_string()),
+                    Err(e) => break dropped(synced.map(|at| at.elapsed()), e.to_string()),
                 }
             };
             self.update(|s| s.disconnected(conn));
