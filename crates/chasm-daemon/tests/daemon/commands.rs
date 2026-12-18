@@ -123,11 +123,12 @@ fn user_texts(items: &[(u64, Item)]) -> Vec<String> {
 
 #[test]
 fn typed_chasm_commands_send_their_guide_and_keep_the_typed_prompt() {
-    let live = Live::new(&["### respond"; 4]);
+    let live = Live::new(&["### respond"; 5]);
     let mut app = App::new(&live);
     for (typed, guide) in [
         ("/merge -k", chasm_core::skill::MERGE),
         ("/rebase origin/main", chasm_core::skill::REBASE),
+        ("/pr --draft", chasm_core::skill::PR),
         ("/worktree add a footer", chasm_core::skill::WORKTREE),
         (
             "/coordinator fix the crash",

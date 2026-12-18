@@ -23,7 +23,7 @@ Chasm splits its responsibilities across four binaries so that closing the windo
 - **Profiles**: Separate accounts (such as work and personal) with isolated harness directories, credentials, project roots and popup shells, so nothing leaks across accounts. See [Profiles](/profiles/).
 - **`chasm docs` vs `chasm skill`**: Both commands run locally with no daemon or channel required, but serve different audiences:
   - `chasm docs` documents Chasm's features, UI and `config.yaml` reference (run `chasm docs` for the index, `chasm docs <page>` or `chasm docs <page>#<section>` to read, or `chasm docs --search "<words>"` to search).
-  - `chasm skill` prints concise operational instructions for coding agents running inside Chasm — `chasm skill` for everyday agent/history/terminal commands, `chasm skill coordinator` for delegating across worker agents, and `chasm skill merge` or `chasm skill rebase` for landing branches.
+  - `chasm skill` prints concise operational instructions for coding agents running inside Chasm — `chasm skill` for everyday agent/history/terminal commands, `chasm skill coordinator` for delegating across worker agents, and `chasm skill merge`, `chasm skill rebase` or `chasm skill pr` for landing branches.
 
 ## Daemon and channels
 

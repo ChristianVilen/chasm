@@ -167,6 +167,7 @@ impl Shell {
                         base,
                         can_start: can_act && group.is_some(),
                         busy,
+                        pr: group.and_then(|w| w.pr.as_ref()).map(|pr| pr.url.as_str()),
                     },
                 ))
             }
@@ -249,6 +250,11 @@ impl Shell {
                         menu::Pick::ChangeBase => {
                             if let (Some(MenuTarget::Worktree(worktree)), Some(at)) = (target, at) {
                                 this.ask_base_branches(worktree, at, cx);
+                            }
+                        }
+                        menu::Pick::CreatePullRequest => {
+                            if let Some(MenuTarget::Worktree(worktree)) = target {
+                                this.create_pull_request_in(worktree, cx);
                             }
                         }
                         menu::Pick::SetBase(base) => {

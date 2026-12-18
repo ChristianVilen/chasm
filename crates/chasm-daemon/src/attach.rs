@@ -381,6 +381,7 @@ mod tests {
             ("/merge\n-k", crate::skill::MERGE),
             ("/rebase", crate::skill::REBASE),
             ("/rebase origin/main", crate::skill::REBASE),
+            ("/pr --draft", crate::skill::PR),
             (
                 "/worktree -a codex fix the login bug",
                 crate::skill::WORKTREE,
@@ -400,6 +401,8 @@ mod tests {
             "/rebase/file",
             "explain /rebase",
             " /rebase",
+            "/prs",
+            "/pr-review",
             "/worktrees",
             "/coordinator-x",
         ] {

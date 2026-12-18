@@ -1,7 +1,8 @@
 //! What the sidebar's session and worktree menus do beyond the commands
 //! that act on what is shown: stopping a session's turn or forking it
-//! (showing it first when no pane shows it), opening it in a split, and
-//! changing a worktree's base from a list of its project's branches.
+//! (showing it first when no pane shows it), opening it in a split,
+//! changing a worktree's base from a list of its project's branches, and
+//! asking a worktree's agent to open a pull request.
 
 use std::time::Instant;
 
@@ -295,6 +296,79 @@ impl Shell {
         (self.base_branches.as_ref())
             .filter(|b| b.worktree == *worktree)
             .and_then(|b| b.branches.as_deref())
+    }
+
+    /// Asks an agent of `worktree` to open a pull request with `/pr`: the
+    /// shown agent if it works there, else its most recently active one,
+    /// else a new agent started there for it. The agent shows.
+    pub(super) fn create_pull_request_in(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return;
+        }
+        let Some((_, group)) = self.model.worktree(&worktree) else {
+            return;
+        };
+        let shown = match self.selected() {
+            Some(Selection::Agent(session)) => Some(session),
+            _ => None,
+        };
+        let agents = (group.agents.iter()).filter(|a| !a.archived());
+        let agent = (agents.clone().find(|a| Some(a.id) == shown))
+            .or_else(|| agents.max_by_key(|a| a.last_activity_ms))
+            .map(|a| a.id);
+        self.notice = None;
+        if let Some(session) = agent {
+            self.send_pr(session, cx);
+            return;
+        }
+        let action = Action::NewSession {
+            cwd: worktree.path.clone(),
+            harness: self.new_harness(Some(&worktree.project)),
+            resume: None,
+            fork: false,
+            ask_approvals: false,
+            parent: None,
+        };
+        self.act_then(action, cx, |this, _, result, cx| {
+            match result {
+                ActResult::Done {
+                    created: Some(Created::Session { session }),
+                    ..
+                } => this.send_pr(session, cx),
+                ActResult::Done { .. } => {}
+                ActResult::Rejected { reason } => {
+                    this.notice = Some(Notice::Failed(format!(
+                        "No agent for the pull request: {}",
+                        describe(&reason)
+                    )));
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    /// Sends `/pr` to `session`, after any prompts queued for it, and
+    /// shows it.
+    fn send_pr(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let action = Action::Send {
+            session,
+            text: "/pr".to_owned(),
+            attachments: Vec::new(),
+            mode: chasm_protocol::SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+            no_report: false,
+        };
+        self.act_then(action, cx, |this, _, result, cx| {
+            if let ActResult::Rejected { reason } = result {
+                this.notice = Some(Notice::Failed(format!(
+                    "Couldn't ask for the pull request: {}",
+                    describe(&reason)
+                )));
+                cx.notify();
+            }
+        });
+        self.show(Selection::Agent(session), cx);
     }
 
     /// Makes `base` the base of `worktree`'s branch.

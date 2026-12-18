@@ -55,6 +55,8 @@ pub enum Pick {
     ChangeBase,
     /// Makes the branch the base of the menu's worktree.
     SetBase(String),
+    /// Sends `/pr` to the menu's worktree's agent, or starts one for it.
+    CreatePullRequest,
     /// Lists the project's removed worktrees.
     RecentlyRemoved(ProjectId),
     /// Opens cleanup for the project's worktrees.
@@ -599,6 +601,8 @@ pub struct WorktreeMenu<'a> {
     /// Why its branch can't be rebased or merged now, besides being the
     /// main worktree's or detached.
     pub busy: Option<&'a str>,
+    /// The URL of its branch's pull request, if it has one.
+    pub pr: Option<&'a str>,
 }
 
 /// A worktree's menu. A folder has no branch to copy, rebase, merge or
@@ -610,6 +614,7 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         base,
         can_start,
         busy,
+        pr,
     } = menu;
     let startable = |label, pick| match can_start {
         true => item(label, None, pick),
@@ -658,6 +663,7 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         separator(),
         landing(format!("Rebase onto {base_name}"), Pick::RebaseWorktree),
         landing(format!("Merge into {base_name}"), Pick::MergeWorktree),
+        pull_request(pr, branchless, can_start),
         match branchless {
             None => item("Change base…", None, Pick::ChangeBase),
             Some(why) => disabled("Change base…", Some(why.into()), Pick::ChangeBase),
@@ -686,6 +692,19 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         },
     ]);
     items
+}
+
+/// "Open pull request" once the branch has one, else "Create pull
+/// request…", which needs a branch of a linked worktree and an agent to
+/// ask.
+fn pull_request(pr: Option<&str>, branchless: Option<&str>, can_start: bool) -> MenuItem<Pick> {
+    const CREATE: &str = "Create pull request…";
+    match (pr, branchless) {
+        (Some(url), _) => item("Open pull request", None, Pick::OpenUrl(url.to_owned())),
+        (None, Some(why)) => disabled(CREATE, Some(why.into()), Pick::CreatePullRequest),
+        (None, None) if !can_start => disabled(CREATE, None, Pick::CreatePullRequest),
+        (None, None) => item(CREATE, None, Pick::CreatePullRequest),
+    }
 }
 
 /// The branches `branch` can take as its base, `base` checked, to pick
@@ -1353,6 +1372,7 @@ pub(crate) mod tests {
             base,
             can_start: true,
             busy: None,
+            pr: None,
         }
     }
 
@@ -1743,6 +1763,7 @@ pub(crate) mod tests {
                 "Processes…",
                 "Rebase onto main",
                 "Merge into main",
+                "Create pull request…",
                 "Change base…",
                 "Merge into main and remove…",
                 "Remove worktree…"
@@ -1816,6 +1837,53 @@ pub(crate) mod tests {
                 "-Change base… (detached)"
             ]
         );
+    }
+
+    #[test]
+    fn a_branch_with_a_pull_request_opens_it_instead_of_creating_one() {
+        let fix = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/src/acme__worktrees/fix".into(),
+        };
+        let pr_item = |menu: WorktreeMenu| {
+            worktree_menu(&fix, menu)
+                .into_iter()
+                .find(|i| i.label.contains("pull request"))
+                .unwrap()
+        };
+        let topic = linked(WorktreeKind::Linked, Some("fix/x"), Some("main"));
+        let create = pr_item(topic);
+        assert_eq!(create.label, "Create pull request…");
+        assert!(create.enabled);
+        assert_eq!(create.action, Some(Pick::CreatePullRequest));
+        // A turn or merge on the branch doesn't stop asking for one.
+        assert!(
+            pr_item(WorktreeMenu {
+                busy: Some("merging"),
+                ..topic
+            })
+            .enabled
+        );
+        assert!(
+            !pr_item(WorktreeMenu {
+                can_start: false,
+                ..topic
+            })
+            .enabled
+        );
+        let detached = pr_item(linked(WorktreeKind::Linked, None, Some("main")));
+        assert!(!detached.enabled);
+        assert_eq!(detached.detail.as_deref(), Some("detached"));
+        let url = "https://github.com/acme/app/pull/12";
+        for kind in [WorktreeKind::Linked, WorktreeKind::Main] {
+            let open = pr_item(WorktreeMenu {
+                pr: Some(url),
+                ..linked(kind, Some("fix/x"), Some("main"))
+            });
+            assert_eq!(open.label, "Open pull request");
+            assert!(open.enabled);
+            assert_eq!(open.action, Some(Pick::OpenUrl(url.into())));
+        }
     }
 
     #[test]

@@ -67,8 +67,8 @@ enum Commands {
     Doctor(doctor::Args),
     /// Print a guide for agents using chasm: by default the one on agents,
     /// history and terminals; `coordinator` for running work across agents,
-    /// `merge` or `rebase` for working on the current branch, `worktree` for
-    /// starting tasks in new worktrees
+    /// `merge`, `rebase` or `pr` for working on the current branch,
+    /// `worktree` for starting tasks in new worktrees
     Skill {
         #[arg(value_enum)]
         topic: Option<SkillTopic>,
@@ -114,6 +114,7 @@ enum SkillTopic {
     Coordinator,
     Merge,
     Rebase,
+    Pr,
     Worktree,
 }
 
@@ -188,6 +189,7 @@ fn run() -> Result<ExitCode> {
                 Some(SkillTopic::Coordinator) => chasm_core::skill::COORDINATOR,
                 Some(SkillTopic::Merge) => chasm_core::skill::MERGE,
                 Some(SkillTopic::Rebase) => chasm_core::skill::REBASE,
+                Some(SkillTopic::Pr) => chasm_core::skill::PR,
                 Some(SkillTopic::Worktree) => chasm_core::skill::WORKTREE,
             }
         );
@@ -253,6 +255,7 @@ mod tests {
             chasm_core::skill::COORDINATOR,
             chasm_core::skill::MERGE,
             chasm_core::skill::REBASE,
+            chasm_core::skill::PR,
             chasm_core::skill::WORKTREE,
         ];
         let mut seen = 0;

@@ -4685,6 +4685,7 @@ pub(crate) mod tests {
                 "Explore",
                 "/merge",
                 "/rebase",
+                "/pr",
                 "/worktree",
                 "/coordinator"
             ]
