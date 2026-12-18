@@ -3,6 +3,9 @@
 //! tab and a chip for the worktree's popup shell. A new agent tab is the
 //! sidebar header's `+`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use chasm_model::{PaneId, WindowId};
 use chasm_protocol::{AttentionRank, WorktreeRef};
 use chasm_ui::fade::Hover;
@@ -79,13 +82,13 @@ pub struct Props {
     pub title_bar: bool,
 }
 
-type OnEvent = std::rc::Rc<dyn Fn(TabEvent, &mut Window, &mut App)>;
+type OnEvent = Rc<dyn Fn(TabEvent, &mut Window, &mut App)>;
 
 pub fn render(
     mut props: Props,
     on_event: impl Fn(TabEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let on_event: OnEvent = std::rc::Rc::new(on_event);
+    let on_event: OnEvent = Rc::new(on_event);
     let mut strip = div()
         .id("tabs")
         .flex_none()
@@ -106,6 +109,7 @@ pub fn render(
     // stay in reach.
     let mut tabs = div()
         .id("tab-list")
+        .debug_selector(|| "tab-list".into())
         .flex()
         .items_stretch()
         .min_w_0()
@@ -211,26 +215,33 @@ fn drop_target(element: AnyElement, target: WindowId, props: &Props, on_event: &
     let now = props.drop.clone();
     let (on_over, on_drop) = (on_event.clone(), on_event.clone());
     let (worktree, dropped) = (props.worktree.clone(), props.worktree.clone());
+    // Where the drag would land on this tab, worked out from the drag and
+    // the tab's bounds, then told only if the pointer is over the part of
+    // the tab the strip shows: one scrolled past the strip's edge lies
+    // under its buttons.
+    let landing = Rc::new(RefCell::new(None));
+    let told = landing.clone();
     div()
         .relative()
         .flex()
         .items_stretch()
         .child(element)
         .children(indicator)
-        .on_drag_move(move |event: &DragMoveEvent<TabDrag>, window, cx| {
+        .on_drag_move(move |event: &DragMoveEvent<TabDrag>, _, cx| {
             let at = event.event.position;
-            if !event.bounds.contains(&at) {
-                return;
-            }
             let drag = event.drag(cx);
-            if drag.worktree != worktree {
-                return;
-            }
-            let to = (drag.window != target).then(|| TabDropAt {
-                worktree: worktree.clone(),
-                window: target,
-                after: at.x > event.bounds.center().x,
+            *landing.borrow_mut() = (drag.worktree == worktree).then(|| {
+                (drag.window != target).then(|| TabDropAt {
+                    worktree: worktree.clone(),
+                    window: target,
+                    after: at.x > event.bounds.center().x,
+                })
             });
+        })
+        .on_mouse_move(move |_, window, cx| {
+            let Some(to) = told.borrow_mut().take() else {
+                return;
+            };
             if to != now {
                 on_over(TabEvent::DragOver(to), window, cx);
             }
@@ -509,9 +520,6 @@ fn tab_element(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
     use gpui::{Modifiers, TestAppContext, point, px};
 
     use super::*;
@@ -527,8 +535,9 @@ mod tests {
         }
     }
 
-    /// The strip's events, and the tab whose name is being edited.
-    struct Strip(Rc<RefCell<Vec<TabEvent>>>, Option<u8>);
+    /// The strip's events, the tab whose name is being edited, and how
+    /// wide the strip is.
+    struct Strip(Rc<RefCell<Vec<TabEvent>>>, Option<u8>, f32);
 
     impl Render for Strip {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -563,7 +572,8 @@ mod tests {
             };
             let events = self.0.clone();
             div()
-                .size_full()
+                .w(px(self.2))
+                .h_full()
                 .child(render(props, move |e, _, _| events.borrow_mut().push(e)))
         }
     }
@@ -571,17 +581,18 @@ mod tests {
     fn strip(
         cx: &mut TestAppContext,
     ) -> (Rc<RefCell<Vec<TabEvent>>>, &mut gpui::VisualTestContext) {
-        strip_renaming(cx, None)
+        strip_of(cx, None, 800.)
     }
 
-    fn strip_renaming(
+    fn strip_of(
         cx: &mut TestAppContext,
         renaming: Option<u8>,
+        width: f32,
     ) -> (Rc<RefCell<Vec<TabEvent>>>, &mut gpui::VisualTestContext) {
         let events = Rc::new(RefCell::new(Vec::new()));
         let (_, cx) = cx.add_window_view({
             let events = events.clone();
-            move |_, _| Strip(events, renaming)
+            move |_, _| Strip(events, renaming, width)
         });
         cx.run_until_parked();
         (events, cx)
@@ -615,12 +626,35 @@ mod tests {
 
     #[gpui::test]
     fn middle_click_in_the_rename_editor_keeps_the_tab(cx: &mut TestAppContext) {
-        let (events, cx) = strip_renaming(cx, Some(2));
+        let (events, cx) = strip_of(cx, Some(2), 800.);
         let at = cx.debug_bounds("rename-editor").unwrap().center();
         cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
         cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(*events.borrow(), []);
+    }
+
+    #[gpui::test]
+    fn a_tab_cut_off_by_the_strip_takes_no_drag_past_its_edge(cx: &mut TestAppContext) {
+        let (events, cx) = strip_of(cx, None, 200.);
+        let list = cx.debug_bounds("tab-list").unwrap();
+        let from = bounds(cx, 1).center();
+        let past = point(list.right() + px(4.), from.y);
+        let cut = (1..=3).map(|n| bounds(cx, n)).find(|b| b.contains(&past));
+        assert!(cut.is_some(), "no tab runs past {list:?}");
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            from + point(px(10.), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(past, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let events = events.borrow();
+        let over = events
+            .iter()
+            .find(|e| matches!(e, TabEvent::DragOver(Some(_))));
+        assert_eq!(over, None, "{events:?}");
     }
 
     #[gpui::test]
