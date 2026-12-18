@@ -1113,6 +1113,49 @@ const PAGE: usize = 256;
 /// stops there, with the sessions found so far.
 const SCAN_CAP: usize = 4096;
 
+/// A session whose displayed name matched at least one query phrase.
+#[derive(serde::Serialize)]
+pub struct TitleMatch {
+    pub harness: String,
+    pub native_id: String,
+    pub profile: String,
+    /// The FTS phrases the transcript must still match.
+    pub remaining: String,
+}
+
+/// Restrict names to their own profile even when searching all profiles.
+/// Search can complete a partial name match with the directory, while a
+/// History browse can also use messages.
+fn title_matches(table: &str) -> String {
+    format!(
+        "SELECT t.id FROM json_each(:names) n JOIN sessions t \
+        ON t.harness = n.value ->> 'harness' AND t.native_id = n.value ->> 'native_id' \
+        AND t.profile_id = n.value ->> 'profile' \
+        WHERE n.value ->> 'remaining' = '' OR EXISTS (SELECT 1 FROM {table} \
+        WHERE rowid = t.id AND {table} MATCH (n.value ->> 'remaining'))"
+    )
+}
+
+/// Each whitespace-separated word is one FTS phrase, including its prefix marker.
+pub fn title_phrases(query: &str) -> Vec<String> {
+    snippet::words(query)
+        .iter()
+        .filter_map(|word| snippet::fts_expr(std::slice::from_ref(word)))
+        .collect()
+}
+
+impl Hit {
+    /// Use the displayed session title and highlight the query in that text.
+    pub fn set_title(&mut self, title: &str, query: &str) {
+        self.title = title.to_owned();
+        let terms = snippet::words(query)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        self.title_matches = snippet::matches(title, &terms);
+    }
+}
+
 /// Reads the index on its own connection.
 pub struct Searcher {
     conn: Connection,
@@ -1148,6 +1191,17 @@ impl Searcher {
 
     /// [`Self::search`] among `profile`'s sessions only, when given.
     pub fn search_in(&self, query: &str, profile: Option<&str>, limit: usize) -> Result<Vec<Hit>> {
+        self.search_with_titles(query, profile, limit, &[])
+    }
+
+    /// Also consider transcripts whose Chasm session name matched the query.
+    pub fn search_with_titles(
+        &self,
+        query: &str,
+        profile: Option<&str>,
+        limit: usize,
+        titles: &[TitleMatch],
+    ) -> Result<Vec<Hit>> {
         let words = snippet::words(query);
         let terms: Vec<Term> = words.iter().flatten().cloned().collect();
         let Some(expr) = snippet::fts_expr(&words) else {
@@ -1158,13 +1212,22 @@ impl Searcher {
         // Session -> its newest matching message, if one matched.
         let mut found: HashMap<i64, Option<i64>> = HashMap::new();
         {
-            let mut titles = self.conn.prepare_cached(&format!(
-                "SELECT s.id FROM sessions_fts f JOIN sessions s ON s.id = f.rowid \
-                 WHERE sessions_fts MATCH ?1 AND {VISIBLE} AND {IN_PROFILE} \
-                 ORDER BY s.last_ms DESC LIMIT ?2"
+            let mut stmt = self.conn.prepare_cached(&format!(
+                "SELECT s.id FROM sessions s WHERE s.id IN (\
+                     SELECT rowid FROM sessions_fts WHERE sessions_fts MATCH ?1 \
+                     UNION ALL {}) AND {VISIBLE} AND {IN_PROFILE} \
+                 ORDER BY s.last_ms DESC LIMIT ?4",
+                title_matches("sessions_fts")
             ))?;
-            let rows =
-                titles.query_map(params![expr, limit as i64, profile], |r| r.get::<_, i64>(0))?;
+            let rows = stmt.query_map(
+                params![
+                    expr,
+                    serde_json::to_string(titles).unwrap(),
+                    profile,
+                    limit as i64
+                ],
+                |r| r.get::<_, i64>(0),
+            )?;
             for id in rows {
                 found.insert(id?, None);
             }

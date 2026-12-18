@@ -1273,8 +1273,8 @@ pub struct HistoryHit {
     pub harness: Harness,
     /// The harness's own ID of the session.
     pub native_id: String,
-    /// The name the harness gave it, else its first prompt; empty if it
-    /// has neither.
+    /// The Chasm session's displayed title, falling back to the title the
+    /// harness gave it or its first prompt. Empty when none is available.
     pub title: String,
     /// Byte ranges of `title` the query matches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -1090,6 +1090,20 @@ fn an_unloaded_session_is_listed_with_the_title_claude_gave_it() {
     });
     let summary = app.summary(index, session).unwrap();
     assert_eq!(summary.title.as_deref(), Some("Zebra parser cleanup"));
+    assert_eq!(
+        app.act(Action::RenameSession {
+            session,
+            title: "Striped parser".into(),
+        }),
+        done(None)
+    );
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let hit = search_history(&mut app, "striped", 1).remove(0);
+    assert_eq!(hit.title, "Striped parser");
+    assert_eq!(hit.session, Some(session));
 }
 
 /// A session made to continue a Claude session chasm didn't start resumes
@@ -1224,6 +1238,13 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     // Once archived, no session shows it, but search names the archived one
     // to restore; restored, it is found as the session again.
     assert_eq!(
+        app.act(Action::RenameSession {
+            session,
+            title: "Striped horse".into()
+        }),
+        done(None)
+    );
+    assert_eq!(
         app.act(Action::Archive {
             session,
             force: false
@@ -1231,7 +1252,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         done(None)
     );
     wait_until("the archived session to be found as archived", || {
-        let hits = search_history(&mut app, "zebra", 1);
+        let hits = search_history(&mut app, "striped", 1);
         hits[0].session.is_none() && hits[0].archived == Some(session)
     });
     // Its run is stopped first.
@@ -8229,7 +8250,10 @@ fn a_session_is_titled_by_its_prompt_then_a_generated_title_then_its_name() {
     );
     let live = Live::with_vars(
         &[&script],
-        &[(chasm_daemon::titles::TITLE_BIN_ENV, title_bin)],
+        &[
+            (chasm_daemon::titles::TITLE_BIN_ENV, title_bin),
+            HISTORY_TICK,
+        ],
     );
     let (session_id, _run) = live.new_session();
     let session: SessionId = session_id.parse().unwrap();
@@ -8249,6 +8273,20 @@ fn a_session_is_titled_by_its_prompt_then_a_generated_title_then_its_name() {
     app.wait("the generated title", |app| {
         title(app).as_deref() == Some("Speed up just install")
     });
+    // The transcript contains neither the generated name nor the user's.
+    let transcript = live
+        .fake
+        .path()
+        .join("projects/-p")
+        .join(format!("{SID}.jsonl"));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(&transcript, format!(
+        r#"{{"type":"user","uuid":"e1","parentUuid":null,"sessionId":"{SID}","cwd":"/p","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":"building chasm"}}}}"#
+    ) + "\n").unwrap();
+    let hit = search_history(&mut app, "speed up", 1).remove(0);
+    assert_eq!(hit.session, Some(session));
+    assert_eq!(hit.title, "Speed up just install");
+    assert_eq!(hit.title_matches, [(0, 5), (6, 8)]);
     let asked = fs::read_to_string(&calls).unwrap();
     let mut lines = asked.lines();
     let cwd = lines.next().unwrap();
@@ -8263,10 +8301,42 @@ fn a_session_is_titled_by_its_prompt_then_a_generated_title_then_its_name() {
     };
     assert_eq!(app.act(rename("  Try  mbx ")), done(None));
     app.wait("the name", |app| title(app).as_deref() == Some("Try mbx"));
+    let hit = search_history(&mut app, "try mb", 1).remove(0);
+    assert_eq!(hit.session, Some(session));
+    assert_eq!(hit.title, "Try mbx");
+    assert_eq!(hit.title_matches, [(0, 3), (4, 6)]);
+    let Ok(FetchBody::BrowseHistory { hits, .. }) = app.fetch(FetchReq::BrowseHistory {
+        query: "try mb".into(),
+        filter: Default::default(),
+        after: None,
+        limit: 10,
+    }) else {
+        panic!("browse failed");
+    };
+    assert_eq!(hits, [hit]);
+    let Ok(FetchBody::BrowseHistory { hits, .. }) = app.fetch(FetchReq::BrowseHistory {
+        query: "mbx building".into(),
+        filter: Default::default(),
+        after: None,
+        limit: 10,
+    }) else {
+        panic!("browse failed");
+    };
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].session, Some(session));
+    assert_eq!(search_history(&mut app, "building", 1)[0].title, "Try mbx");
     assert_eq!(app.act(rename(" ")), done(None));
     app.wait("the generated title again", |app| {
         title(app).as_deref() == Some("Speed up just install")
     });
+    assert!(matches!(
+        app.fetch(FetchReq::SearchHistory { query: "mbx".into(), limit: 10, profile: None }),
+        Ok(FetchBody::SearchHistory { hits, .. }) if hits.is_empty()
+    ));
+    assert_eq!(
+        search_history(&mut app, "speed", 1)[0].session,
+        Some(session)
+    );
     let unknown = Action::RenameSession {
         session: SessionId("01JF0000000000000000000000".parse().unwrap()),
         title: "x".into(),
@@ -8491,7 +8561,7 @@ fn a_side_chats_link_to_its_parent_is_published_from_its_row() {
     live.kill9();
     let db = live.env.db();
     db.execute(
-        "UPDATE sessions SET side_chat_of = ?1 WHERE session_id = ?2",
+        "UPDATE sessions SET side_chat_of = ?1, generated_title = 'private tangent' WHERE session_id = ?2",
         [parent.to_string(), side.to_string()],
     )
     .unwrap();
@@ -8510,6 +8580,25 @@ fn a_side_chats_link_to_its_parent_is_published_from_its_row() {
     });
     assert_eq!(app.summary(ix, side).unwrap().side_chat_of, Some(parent));
     assert_eq!(app.summary(ix, parent).unwrap().side_chat_of, None);
+    assert_eq!(
+        app.act(Action::RenameSession {
+            session: parent,
+            title: format!("ask @session:{side}")
+        }),
+        done(None)
+    );
+    app.wait("the parent title", |app| {
+        app.summary(ix, parent)
+            .and_then(|s| s.title)
+            .is_some_and(|t| t.starts_with("ask "))
+    });
+    assert!(
+        !app.summary(ix, parent)
+            .unwrap()
+            .title
+            .unwrap()
+            .contains("private tangent")
+    );
 }
 
 /// Makes `side` a side chat of `parent`, as starting one would, with a
