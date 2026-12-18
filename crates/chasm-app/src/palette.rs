@@ -708,6 +708,36 @@ const SPECS: &[Spec] = &[
         "doctor health check troubleshoot",
     ),
     spec(
+        "copy-support-info",
+        "Copy support info",
+        Group::App,
+        "bug report issue doctor diagnostics version debug help",
+    ),
+    spec(
+        "reveal-logs",
+        "Reveal logs",
+        Group::App,
+        "chasmd daemon log folder finder file manager debug bug report",
+    ),
+    spec(
+        "open-daemon-log",
+        "Open daemon log",
+        Group::App,
+        "chasmd log console debug bug report",
+    ),
+    spec(
+        "reveal-data-folder",
+        "Reveal data folder",
+        Group::App,
+        "chasm state database directory finder file manager",
+    ),
+    spec(
+        "reveal-crash-reports",
+        "Reveal crash reports",
+        Group::App,
+        "panic crashes logs folder finder file manager bug report",
+    ),
+    spec(
         "show-settings",
         "Settings…",
         Group::App,

@@ -82,6 +82,16 @@ When no agent can run, a new session lists why and the `PATH` `chasmd` searched.
 
 Every Chasm binary (`chasm-app`, `chasmd`, `chasm-shim`, `chasm`) writes panic reports with backtraces to `<data_dir>/crashes/`, keeping the newest 50 per channel. Run `chasm ctl crashes` to list them newest first. On macOS, `chasm ctl crashes` also lists non-panic system crash reports (such as `SIGSEGV` or aborts) for Chasm binaries found in `~/Library/Logs/DiagnosticReports` across all channels.
 
+### Logs and support info
+
+The app reaches these files from the command palette, and on macOS from the **Help** menu:
+
+- **Reveal logs** shows `chasmd.log` in the data directory in Finder or your file manager.
+- **Open daemon log** opens `chasmd.log` in the system's app for it.
+- **Reveal crash reports** shows `<data_dir>/crashes/`.
+- **Reveal data folder** shows the channel's data directory.
+- **Copy support info** runs the diagnostics and copies their report with the version, channel and OS version. Like `chasm doctor`, it omits paths, profile names and raw errors. Chasm sends nothing anywhere; paste it into a bug report yourself.
+
 ## Where to go next
 
 - **Installation**: See [Install](/install/) for release status and setup notes.

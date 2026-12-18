@@ -322,6 +322,12 @@ pub const MENUS: &[(&str, &[Item])] = &[
         &[
             cmd("Keyboard Shortcuts", "show-keys"),
             cmd("Diagnostics", "show-diagnostics"),
+            cmd("Copy Support Info", "copy-support-info"),
+            SEP,
+            cmd("Reveal Logs", "reveal-logs"),
+            cmd("Open Daemon Log", "open-daemon-log"),
+            cmd("Reveal Crash Reports", "reveal-crash-reports"),
+            cmd("Reveal Data Folder", "reveal-data-folder"),
             SEP,
             fixed("Report an Issue", Fixed::ReportIssue),
         ],

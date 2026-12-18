@@ -173,6 +173,16 @@ pub enum Cmd {
     ShowSettings,
     /// Checks the local installation and daemon.
     ShowDiagnostics,
+    /// Shows the daemon log in the file manager.
+    RevealLogs,
+    /// Opens the daemon log in the system's app for it.
+    OpenDaemonLog,
+    /// Shows the channel's data folder in the file manager.
+    RevealDataFolder,
+    /// Shows the channel's crash reports in the file manager.
+    RevealCrashReports,
+    /// Copies the version, channel, OS and diagnostics report.
+    CopySupportInfo,
     /// Opens the settings' project roots with a folder to add asked for.
     AddProjectRoot,
     /// Lists every command with its keys, to run one.

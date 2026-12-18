@@ -41,6 +41,8 @@
 //!   answers what `info` does once it was drawn. Requests go to whichever
 //!   shell window is open.
 //! - `badge` answers the Dock badge's label, empty for none.
+//! - `clipboard` answers the clipboard's text as a JSON string, or `null`
+//!   when it holds none.
 //! - `opened` answers the URLs the app was asked to open in the user's own
 //!   application, oldest first, space separated. Under dev control it
 //!   opens none ([`open_url`] records them), as a demo must not launch
@@ -433,6 +435,10 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             }
             Ok(String::new())
         }
+        (Some("clipboard"), []) => cx.update(|cx| {
+            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            Ok(serde_json::to_string(&text)?)
+        }),
         (Some("badge"), []) => {
             Ok(cx.update(|cx| chasm_ui::notify::badge_label(cx).unwrap_or_default()))
         }

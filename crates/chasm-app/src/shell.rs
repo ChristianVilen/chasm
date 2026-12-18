@@ -45,6 +45,7 @@ mod sidebar_view;
 mod split;
 #[cfg(test)]
 mod subagent_tests;
+mod support;
 mod terminal_links;
 mod toasts;
 #[cfg(test)]
@@ -580,6 +581,8 @@ pub struct Shell {
     menus_opened: usize,
     /// The session debug info asked for, to copy once it comes.
     debug_info: Option<chasm_protocol::FetchId>,
+    /// Support info being gathered, to copy once the diagnostics finish.
+    support_info: Option<Task<()>>,
     /// Sessions restored here, shown once the Index has them back.
     restoring: HashSet<SessionId>,
     /// The sessions whose lines are chosen together, for a menu that acts
@@ -973,6 +976,7 @@ impl Shell {
             menu: None,
             menus_opened: 0,
             debug_info: None,
+            support_info: None,
             restoring: HashSet::new(),
             chosen: Default::default(),
             refocus: None,

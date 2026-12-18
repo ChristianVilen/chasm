@@ -77,6 +77,11 @@ impl Shell {
             }
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
             Cmd::ShowSettings | Cmd::ShowDiagnostics | Cmd::AddProjectRoot => return None,
+            Cmd::RevealLogs
+            | Cmd::OpenDaemonLog
+            | Cmd::RevealDataFolder
+            | Cmd::RevealCrashReports
+            | Cmd::CopySupportInfo => return None,
             Cmd::FocusComposer | Cmd::AttachFiles | Cmd::ShowHistory | Cmd::RevealInFileManager => {
                 return self.session_blocked(cmd, cx).map(Into::into);
             }

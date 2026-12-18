@@ -119,6 +119,11 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::WhatsNew
         | Cmd::ShowSettings
         | Cmd::ShowDiagnostics
+        | Cmd::RevealLogs
+        | Cmd::OpenDaemonLog
+        | Cmd::RevealDataFolder
+        | Cmd::RevealCrashReports
+        | Cmd::CopySupportInfo
         | Cmd::AddProjectRoot
         | Cmd::CommandPalette
         | Cmd::SwitchProfile
@@ -326,6 +331,11 @@ impl Shell {
             }
             Cmd::ShowSettings => return self.open_settings(window, cx),
             Cmd::ShowDiagnostics => return self.open_diagnostics(window, cx),
+            Cmd::RevealLogs => return self.reveal_logs(cx),
+            Cmd::OpenDaemonLog => return self.open_daemon_log(cx),
+            Cmd::RevealDataFolder => return self.reveal_data_folder(cx),
+            Cmd::RevealCrashReports => return self.reveal_crash_reports(cx),
+            Cmd::CopySupportInfo => return self.copy_support_info(cx),
             Cmd::AddProjectRoot => return self.add_project_root(window, cx),
             Cmd::OpenInEditor => {
                 let worktree = self.selected_worktree();
