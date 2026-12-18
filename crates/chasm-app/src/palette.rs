@@ -370,6 +370,12 @@ const SPECS: &[Spec] = &[
         "browser web page mark area region screenshot capture note comment",
     ),
     spec(
+        "toggle-browser",
+        "Toggle the local page",
+        Group::Panes,
+        "browser web page localhost preview open hide show globe",
+    ),
+    spec(
         "toggle-browser-notes",
         "Show browser notes",
         Group::Panes,

@@ -253,6 +253,9 @@ pub enum Cmd {
     /// Opens the notes kept on the local page beside the chat and gives
     /// the keyboard to the first.
     ToggleBrowserNotes,
+    /// Opens or hides the local page beside the selected chat, as the
+    /// globe in its header does.
+    ToggleBrowser,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     Script(usize),

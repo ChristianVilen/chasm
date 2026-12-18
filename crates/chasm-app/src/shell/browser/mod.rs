@@ -35,7 +35,15 @@ use std::cell::Cell;
 
 type Rect = Bounds<Pixels>;
 
-actions!(browser, [OpenAddress, SaveNote]);
+actions!(browser, [OpenAddress, SaveNote, Reload, FocusAddress]);
+
+/// The pane's own context, around the page and its toolbar's fields.
+pub(super) const KEY_CONTEXT: &str = "Browser";
+/// The keys that reload the page while the pane has the keyboard, as a
+/// browser's do, over the window's: ⌘R restarts the app elsewhere.
+pub(super) const RELOAD_KEYS: &[&str] = chasm_editor::by_platform!(&["cmd-r"], &["ctrl-r", "f5"]);
+/// The key that moves the keyboard to the address, as a browser's does.
+pub(super) const ADDRESS_KEY: &str = chasm_editor::by_platform!("cmd-l", "ctrl-l");
 
 /// The status of a page on its way, here and from `WebView.m`: the
 /// address's ring turns for it, where any other status is a line of
@@ -66,6 +74,24 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenAddress, Some("BrowserAddress > Editor")),
         KeyBinding::new("enter", SaveNote, Some("BrowserNoteField > Editor")),
     ]);
+}
+
+/// Binds the page's keys, but none the config gives a command: that
+/// command keeps its key in the pane too. A binding outside every
+/// context ranks as deep as the focused element, so the pane's fields
+/// bind them again to rank over the window's.
+pub(super) fn bind_page_keys(taken: impl Fn(&str) -> bool, cx: &mut App) {
+    let field = format!("{KEY_CONTEXT} > Editor");
+    let mut bindings = Vec::new();
+    for ctx in [KEY_CONTEXT, field.as_str()] {
+        for &key in RELOAD_KEYS.iter().filter(|key| !taken(key)) {
+            bindings.push(KeyBinding::new(key, Reload, Some(ctx)));
+        }
+        if !taken(ADDRESS_KEY) {
+            bindings.push(KeyBinding::new(ADDRESS_KEY, FocusAddress, Some(ctx)));
+        }
+    }
+    cx.bind_keys(bindings);
 }
 
 impl Shell {
@@ -213,6 +239,58 @@ impl Shell {
         };
         (self.browsers[&id].read(cx).notes.notes.is_empty())
             .then_some("No notes are kept for this page; Add note in Annotate keeps one.")
+    }
+
+    /// The chat whose browser `toggle-browser` opens or hides: the one
+    /// shown beside the chat, else the selected agent's.
+    fn browser_toggle_target(&self, cx: &App) -> Option<SessionId> {
+        if cfg!(windows) {
+            return None;
+        }
+        self.browser_shown_for(cx).or(match self.selected() {
+            Some(Selection::Agent(id)) if !self.page_open() => Some(id),
+            _ => None,
+        })
+    }
+
+    /// Why `toggle-browser` can't run now: it needs an agent's chat.
+    pub(super) fn browser_toggle_blocked(&self, cx: &App) -> Option<&'static str> {
+        self.browser_toggle_target(cx)
+            .is_none()
+            .then_some("Select an agent's chat to open a local page beside it.")
+    }
+
+    /// Opens or hides the local page beside the chat, as the globe in
+    /// the chat's header does.
+    pub(super) fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.browser_toggle_target(cx) {
+            self.open_browser(id, window, cx)
+        }
+    }
+
+    /// Whether the browser beside the chat has the keyboard, in its page
+    /// or one of its fields.
+    pub(super) fn browser_has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.browser_shown_for(cx).is_some_and(|id| {
+            self.browsers[&id]
+                .read(cx)
+                .focus
+                .contains_focused(window, cx)
+        })
+    }
+
+    /// Closes the browser that has the keyboard, as its × does, which asks
+    /// first while notes are kept. A page being marked waits for its note.
+    pub(super) fn close_browser_with_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.browser_shown_for(cx)
+            && self.browser_has_keys(window, cx)
+        {
+            self.browsers[&id].clone().update(cx, |b, cx| {
+                if matches!(b.mode, Mode::Address | Mode::Live) {
+                    b.close(cx)
+                }
+            });
+        }
     }
 
     /// Puts back the notes `id`'s browser last removed, from the toast.
@@ -621,6 +699,25 @@ impl Browser {
             _ => self.focus.clone(),
         };
         window.focus(&handle, cx);
+    }
+
+    /// Loads the page again.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.host.load(None);
+        // Until the page says it is loading.
+        self.status = Some(LOADING.into());
+        self.loaded = false;
+        cx.notify();
+    }
+
+    /// Moves the keyboard to the address with its text selected, as a
+    /// browser's key does, while the page shows.
+    fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.mode, Mode::Address | Mode::Live) {
+            self.address
+                .update(cx, |e, cx| e.focus_and_select_all(window, cx))
+        }
     }
 
     fn discard(&mut self, cx: &mut App) {

@@ -117,6 +117,10 @@ impl Host {
     }
 
     pub fn load(&self, address: Option<&CStr>) {
+        // A test's thread isn't the main thread WebKit needs.
+        if cfg!(test) {
+            return;
+        }
         let web = self.web.get_or_init(|| {
             // SAFETY: the box keeps the sender at a stable address on GPUI's main thread.
             unsafe {

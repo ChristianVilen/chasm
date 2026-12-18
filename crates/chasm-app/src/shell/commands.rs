@@ -68,6 +68,7 @@ impl Shell {
         match cmd {
             Cmd::AnnotatePage => return self.annotate_blocked(cx).and_then(why),
             Cmd::ToggleBrowserNotes => return self.browser_notes_blocked(cx).and_then(why),
+            Cmd::ToggleBrowser => return self.browser_toggle_blocked(cx).and_then(why),
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::StepProject { .. } => {
                 return self.project_blocked(cmd, cx).and_then(why);

@@ -213,6 +213,11 @@ impl Shell {
             {
                 return self.close_changes(cx);
             }
+            // So is the browser beside the chat when it has the keys,
+            // rather than the chat's pane.
+            Cmd::ClosePane if self.browser_has_keys(window, cx) => {
+                return self.close_browser_with_keys(window, cx);
+            }
             // So is the open subagent's tab in the agent pane that has
             // the keys, rather than the chat's pane.
             Cmd::ClosePane
@@ -277,6 +282,7 @@ impl Shell {
             Cmd::ToggleChanges => return self.toggle_changes(window, cx),
             Cmd::AnnotatePage => return self.annotate_page(window, cx),
             Cmd::ToggleBrowserNotes => return self.show_browser_notes(window, cx),
+            Cmd::ToggleBrowser => return self.toggle_browser(window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
             Cmd::CommandPalette => return self.open_palette(None, window, cx),

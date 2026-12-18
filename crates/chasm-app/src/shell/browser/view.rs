@@ -256,13 +256,8 @@ impl Browser {
             Mode::Address => bar.child(self.address_field(window, cx)).child(close()),
             Mode::Live => bar
                 .child(
-                    icon_button("browser-reload", Icon::Refresh).on_click(cx.listener(
-                        |b, _: &ClickEvent, _, cx| {
-                            b.error = None;
-                            b.host.load(None);
-                            cx.notify();
-                        },
-                    )),
+                    icon_button("browser-reload", Icon::Refresh)
+                        .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.reload(cx))),
                 )
                 .child(self.address_field(window, cx))
                 .child(self.annotate_button(window, cx))
@@ -1127,8 +1122,17 @@ impl Render for Browser {
             .flex_col()
             .overflow_hidden()
             .bg(style::bg())
+            .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
+            // As the toolbar's button, which only a live page has: a
+            // frozen one waits for its note.
+            .on_action(cx.listener(|b, _: &Reload, _, cx| {
+                if matches!(b.mode, Mode::Live) {
+                    b.reload(cx)
+                }
+            }))
+            .on_action(cx.listener(|b, _: &FocusAddress, w, cx| b.focus_address(w, cx)))
             .relative()
             .child(
                 gpui::canvas(

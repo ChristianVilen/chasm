@@ -819,6 +819,148 @@ mod in_the_shell {
         assert!(cx.update(|w, _| composer.is_focused(w)));
     }
 
+    /// The actions `key` tries where the keyboard is, in the order GPUI
+    /// tries them: each that propagates gives way to the next.
+    fn bound(key: &'static str, cx: &mut VisualTestContext) -> Vec<&'static str> {
+        let stroke = gpui::Keystroke::parse(key).unwrap();
+        cx.update(|window, cx| {
+            let keymap = cx.key_bindings();
+            let (bindings, _) = keymap
+                .borrow()
+                .bindings_for_input(&[stroke], &window.context_stack());
+            bindings.iter().map(|b| b.action().name()).collect()
+        })
+    }
+
+    /// The action `key` runs first where the keyboard is.
+    fn resolved(key: &'static str, cx: &mut VisualTestContext) -> Option<&'static str> {
+        bound(key, cx).first().copied()
+    }
+
+    /// The page's keys win over the window's where the pane has the
+    /// keyboard, in the page or its address bar: ⌘R reloads there and
+    /// restarts the app elsewhere. A key the config gives a command stays
+    /// that command's in the pane too.
+    #[gpui::test]
+    fn the_reload_key_reloads_the_page_where_the_pane_has_the_keyboard(cx: &mut TestAppContext) {
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        let reloaded = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, _| b.status.as_deref() == Some(LOADING) && !b.loaded)
+        };
+
+        // In the chat, ⌘R restarts the app.
+        for key in RELOAD_KEYS {
+            assert_ne!(resolved(key, cx), Some("browser::Reload"), "{key}");
+        }
+        assert_eq!(
+            resolved(crate::keymap::RESTART_KEY, cx),
+            Some("shell::RestartApp")
+        );
+
+        // The page has the keyboard.
+        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
+        for key in RELOAD_KEYS {
+            assert_eq!(resolved(key, cx), Some("browser::Reload"), "{key}");
+            load(&browser, cx);
+            cx.simulate_keystrokes(key);
+            assert!(reloaded(cx), "{key}");
+        }
+
+        // ⌘L moves the keyboard to the address, where ⌘R still reloads.
+        load(&browser, cx);
+        cx.simulate_keystrokes(ADDRESS_KEY);
+        assert!(cx.update(|w, cx| browser.read(cx).address.focus_handle(cx).is_focused(w)));
+        for key in RELOAD_KEYS {
+            assert_eq!(resolved(key, cx), Some("browser::Reload"), "{key}");
+            load(&browser, cx);
+            cx.simulate_keystrokes(key);
+            assert!(reloaded(cx), "{key}");
+        }
+
+        // A frozen page waits for its note: the key does nothing.
+        browser.update_in(cx, |b, w, cx| {
+            b.status = None;
+            b.loaded = true;
+            b.mode = Mode::Frozen {
+                frame: Frame::new(1, 1, vec![255; 4], br#"{"width":300,"height":200}"#).unwrap(),
+                size: size(px(300.), px(200.)),
+                drag: None,
+                crop: None,
+            };
+            w.focus(&b.focus, cx);
+            cx.notify();
+        });
+        cx.simulate_keystrokes(RELOAD_KEYS[0]);
+        assert!(!reloaded(cx));
+
+        // The config gives the key to a command: it runs that in the pane.
+        load(&browser, cx);
+        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
+        let taken = RELOAD_KEYS[RELOAD_KEYS.len() - 1];
+        let yaml = format!("keys:\n  direct:\n    {taken}: toggle-sidebar\n");
+        let parsed = chasm_config::parse(&yaml, "", std::path::Path::new("/"));
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let keymap = crate::keymap::Keymap::new(&chasm_protocol::Interaction {
+            keys: parsed.config.unwrap().keys,
+            ..Default::default()
+        });
+        cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
+        // The restart gives way to a command bound on its key.
+        assert!(!bound(taken, cx).contains(&"browser::Reload"));
+        assert!(bound(taken, cx).contains(&"prefix::Run"));
+        for key in &RELOAD_KEYS[..RELOAD_KEYS.len() - 1] {
+            assert_eq!(resolved(key, cx), Some("browser::Reload"), "{key}");
+        }
+        assert_eq!(resolved(ADDRESS_KEY, cx), Some("browser::FocusAddress"));
+    }
+
+    /// `close-pane` closes the browser where it has the keyboard, in its
+    /// page or address, rather than the chat beside it; elsewhere it is
+    /// the chat's. `toggle-browser` opens and hides it, as the globe does.
+    #[gpui::test]
+    fn close_pane_closes_the_browser_that_has_the_keyboard(cx: &mut TestAppContext) {
+        const CLOSE: &str = chasm_editor::by_platform!("cmd-w", "ctrl-shift-w");
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        let open =
+            |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.browser_open(id(0), cx));
+        let chat =
+            |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.slots.contains_key(&id(1)));
+
+        // Hidden and shown again by name, as the palette runs it.
+        shell.update_in(cx, |s, w, cx| s.run(prefix::Cmd::ToggleBrowser, w, cx));
+        cx.run_until_parked();
+        assert!(!open(cx));
+        shell.update_in(cx, |s, w, cx| s.run(prefix::Cmd::ToggleBrowser, w, cx));
+        cx.run_until_parked();
+        assert!(open(cx));
+
+        // Marking an area, the key waits for the note.
+        browser.update_in(cx, |b, w, cx| {
+            b.mode = Mode::Frozen {
+                frame: Frame::new(1, 1, vec![255; 4], br#"{"width":300,"height":200}"#).unwrap(),
+                size: size(px(300.), px(200.)),
+                drag: None,
+                crop: None,
+            };
+            w.focus(&b.focus, cx);
+            cx.notify();
+        });
+        cx.simulate_keystrokes(CLOSE);
+        assert!(open(cx) && chat(cx));
+
+        // From the address bar, the browser closes and the chat stays.
+        load(&browser, cx);
+        browser.update_in(cx, |b, w, cx| {
+            b.address.update(cx, |e, cx| e.focus_and_select_all(w, cx))
+        });
+        cx.simulate_keystrokes(CLOSE);
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.browsers.is_empty()));
+        assert!(chat(cx));
+    }
+
     /// The address bar acts as a browser's: a click that focuses it
     /// selects the whole address, later clicks place the caret, a double
     /// click selects a word and a triple click all of it. The page stays

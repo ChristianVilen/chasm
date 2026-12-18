@@ -155,15 +155,7 @@ async fn answer(
     this.read_with(cx, |b, _| b.free_for(&command))
         .map_err(|_| CLOSED)??;
     if let BrowserCommand::Reload {} = command {
-        this.update(cx, |b, cx| {
-            b.error = None;
-            b.host.load(None);
-            // Until the page says it is loading.
-            b.status = Some(LOADING.into());
-            b.loaded = false;
-            cx.notify();
-        })
-        .map_err(|_| CLOSED)?;
+        this.update(cx, |b, cx| b.reload(cx)).map_err(|_| CLOSED)?;
         loaded(this, deadline, cx).await?;
         let url = this
             .read_with(cx, |b, _| b.host.url())

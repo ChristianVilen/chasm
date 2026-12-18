@@ -297,6 +297,16 @@ impl Keymap {
 
     /// The command a direct key runs, if `keystroke` is one, matched as a
     /// binding is.
+    /// Whether `key` is the prefix key or runs a direct command.
+    pub fn takes(&self, key: &str) -> bool {
+        let key = canonical(key);
+        self.prefix_key
+            .as_deref()
+            .is_some_and(|k| canonical(k) == key)
+            || Keystroke::parse_with_os(&key, KEY_OS)
+                .is_ok_and(|stroke| self.direct_command(&stroke).is_some())
+    }
+
     pub fn direct_command(&self, keystroke: &Keystroke) -> Option<Cmd> {
         self.direct.iter().find_map(|(key, cmd, _)| {
             let stroke = Keystroke::parse_with_os(key, KEY_OS).ok()?;
@@ -616,6 +626,7 @@ impl Cmd {
             "close-project" => CloseProject,
             "annotate-page" => AnnotatePage,
             "toggle-browser-notes" => ToggleBrowserNotes,
+            "toggle-browser" => ToggleBrowser,
             _ => return None,
         })
     }
@@ -702,13 +713,8 @@ pub use chasm_config::RESTART_KEY;
 /// How [`RESTART_KEY`] is shown, unless the keymap in force gives it to a
 /// command, whose binding then wins.
 pub fn restart_shortcut(cx: &App) -> Option<String> {
-    let stroke = Keystroke::parse_with_os(RESTART_KEY, KEY_OS).ok()?;
     let taken = |keymap: &Keymap| {
-        keymap
-            .prefix_key
-            .as_deref()
-            .is_some_and(|k| canonical(k) == RESTART_KEY)
-            || keymap.direct_command(&stroke).is_some()
+        keymap.takes(RESTART_KEY)
             || (keymap.composer.iter())
                 .any(|(key, cmd)| cmd.is_some() && canonical(key) == RESTART_KEY)
     };
@@ -827,6 +833,8 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
             }
         }
     }
+
+    crate::shell::bind_browser_keys(|key| keymap.takes(key), cx);
 
     // The prefix key, in editors too. Without one, ⌃F and the rest are the
     // editor's and the terminals' again.

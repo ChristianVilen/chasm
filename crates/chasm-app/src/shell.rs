@@ -157,6 +157,11 @@ pub fn bind_static(cx: &mut App) {
     );
 }
 
+/// Binds the browser pane's own keys, but none `taken` by the config.
+pub fn bind_browser_keys(taken: impl Fn(&str) -> bool, cx: &mut App) {
+    browser::bind_page_keys(taken, cx)
+}
+
 /// Binds every key of the window: the built-in ones until chasmd publishes
 /// the config, which [`crate::keymap::apply`] binds again.
 pub fn init(cx: &mut App) {
