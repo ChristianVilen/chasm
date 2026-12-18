@@ -95,13 +95,24 @@ impl From<git::Error> for Unavailable {
 
 /// The top of the worktree `dir` is in, or `None` outside one.
 pub fn top(tools: &Tools, dir: &Path) -> Result<Option<PathBuf>, git::Error> {
+    top_by(tools, dir, None)
+}
+
+/// [`top`], its git stopped at `deadline` if given.
+pub fn top_by(
+    tools: &Tools,
+    dir: &Path,
+    deadline: Option<Instant>,
+) -> Result<Option<PathBuf>, git::Error> {
     // Outside a repository git exits 128; any other failure is an error.
     // A bare one or a `.git` directory says false.
-    match git::text_in_repository(tools, dir, ["rev-parse", "--is-inside-work-tree"])? {
+    let args = ["rev-parse", "--is-inside-work-tree"];
+    match git::text_in_repository_by(tools, dir, args, deadline)? {
         Some(yes) if yes == "true" => {}
         _ => return Ok(None),
     }
-    git::text(tools, dir, ["rev-parse", "--show-toplevel"]).map(|t| Some(PathBuf::from(t)))
+    git::text_by(tools, dir, ["rev-parse", "--show-toplevel"], deadline)
+        .map(|t| Some(PathBuf::from(t)))
 }
 
 /// Copies an index with its modification time. git trusts an entry whose
@@ -128,9 +139,15 @@ pub(crate) struct Scratch {
 impl Scratch {
     /// A copy of the index of the worktree at `top`.
     pub(crate) fn new(tools: &Tools, top: &Path) -> Result<Self, git::Error> {
+        Self::new_by(tools, top, None)
+    }
+
+    /// [`Scratch::new`], its git stopped at `deadline` if given.
+    fn new_by(tools: &Tools, top: &Path, deadline: Option<Instant>) -> Result<Self, git::Error> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let index = dir.path().join("index");
-        let real = PathBuf::from(git::text(tools, top, ["rev-parse", "--git-path", "index"])?);
+        let git_path = ["rev-parse", "--git-path", "index"];
+        let real = PathBuf::from(git::text_by(tools, top, git_path, deadline)?);
         let real = if real.is_absolute() {
             real
         } else {
@@ -158,9 +175,19 @@ impl Scratch {
     /// The index as a tree, then every file git doesn't ignore as a tree,
     /// which leaves the copy holding those files.
     pub(crate) fn trees(&self, tools: &Tools) -> Result<(String, String), git::Error> {
-        let index_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
-        git::run_with(self.git(tools), ["add", "-A", "--", "."])?;
-        let work_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
+        self.trees_by(tools, None)
+    }
+
+    /// [`Scratch::trees`], its git stopped at `deadline` if given.
+    fn trees_by(
+        &self,
+        tools: &Tools,
+        deadline: Option<Instant>,
+    ) -> Result<(String, String), git::Error> {
+        let run = |args: &[&str]| git::run_with_by(self.git(tools), args, deadline);
+        let index_tree = text(run(&["write-tree"])?);
+        run(&["add", "-A", "--", "."])?;
+        let work_tree = text(run(&["write-tree"])?);
         Ok((index_tree, work_tree))
     }
 
@@ -288,8 +315,13 @@ fn keeps_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<(), Unavailabl
 }
 
 /// Paths with merge conflicts in the worktree at `top`.
-fn conflicted(tools: &Tools, top: &Path) -> Result<Vec<String>, git::Error> {
-    let out = git::run(tools, top, ["diff", "--name-only", "--diff-filter=U", "-z"])?;
+fn conflicted(
+    tools: &Tools,
+    top: &Path,
+    deadline: Option<Instant>,
+) -> Result<Vec<String>, git::Error> {
+    let args = ["diff", "--name-only", "--diff-filter=U", "-z"];
+    let out = git::run_with_by(git::command(tools, top), args, deadline)?;
     Ok(String::from_utf8_lossy(&out)
         .split('\0')
         .filter(|p| !p.is_empty())
@@ -319,30 +351,59 @@ pub fn snapshot(
     now_ms: i64,
 ) -> Result<Checkpoint, Unavailable> {
     let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
-    let paths = conflicted(tools, &top)?;
+    snapshot_in(tools, &top, reference, now_ms, None)
+}
+
+/// [`snapshot`] of the worktree at `top`, its git stopped at `deadline` if
+/// given.
+pub fn snapshot_in(
+    tools: &Tools,
+    top: &Path,
+    reference: &str,
+    now_ms: i64,
+    deadline: Option<Instant>,
+) -> Result<Checkpoint, Unavailable> {
+    let paths = conflicted(tools, top, deadline)?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }
-    let scratch = Scratch::new(tools, &top)?;
-    let (index_tree, work_tree) = scratch.trees(tools)?;
+    let scratch = Scratch::new_by(tools, top, deadline)?;
+    let (index_tree, work_tree) = scratch.trees_by(tools, deadline)?;
     let checkpoint = commit(
         tools,
-        &top,
+        top,
         reference,
-        index_tree,
-        work_tree,
+        (index_tree, work_tree),
         now_ms,
         Ref::Leave,
+        deadline,
     )?;
     Ok(checkpoint)
 }
 
 /// Points `checkpoint`'s reference at it, in place of what it named.
 pub fn publish(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<(), git::Error> {
+    publish_by(tools, dir, checkpoint, None)
+}
+
+/// [`publish`], its git stopped at `deadline` if given.
+pub fn publish_by(
+    tools: &Tools,
+    dir: &Path,
+    checkpoint: &Checkpoint,
+    deadline: Option<Instant>,
+) -> Result<(), git::Error> {
+    let args = ["update-ref", &checkpoint.reference, &checkpoint.oid];
+    git::run_with_by(git::command(tools, dir), args, deadline).map(drop)
+}
+
+/// Deletes `checkpoint`'s reference if it still names it, leaving one a
+/// later capture put in its place.
+pub fn unpublish(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<(), git::Error> {
     git::run(
         tools,
         dir,
-        ["update-ref", &checkpoint.reference, &checkpoint.oid],
+        ["update-ref", "-d", &checkpoint.reference, &checkpoint.oid],
     )
     .map(drop)
 }
@@ -360,12 +421,12 @@ fn commit(
     tools: &Tools,
     top: &Path,
     reference: &str,
-    index_tree: String,
-    work_tree: String,
+    (index_tree, work_tree): (String, String),
     now_ms: i64,
     update: Ref,
+    deadline: Option<Instant>,
 ) -> Result<Checkpoint, git::Error> {
-    let head = git::commit(tools, top, "HEAD")?;
+    let head = git::commit_by(tools, top, "HEAD", deadline)?;
     let commit = |tree: &str, parents: &[&str], message: &str| -> Result<String, git::Error> {
         let mut cmd = git::command(tools, top);
         let date = format!("@{} +0000", now_ms.div_euclid(1000));
@@ -382,7 +443,7 @@ fn commit(
         }
         args.push("-m".into());
         args.push(message.to_owned());
-        Ok(text(git::run_with(cmd, args)?))
+        Ok(text(git::run_with_by(cmd, args, deadline)?))
     };
     let head_parent: Vec<&str> = head.as_deref().into_iter().collect();
     let index = commit(&index_tree, &head_parent, "chasm: checkpoint index")?;
@@ -393,11 +454,15 @@ fn commit(
     );
     let oid = commit(&work_tree, &parents, &message)?;
     if update == Ref::Create
-        && let Err(e) = git::run(tools, top, ["update-ref", reference, &oid, ""])
+        && let Err(e) = git::run_with_by(
+            git::command(tools, top),
+            ["update-ref", reference, &oid, ""],
+            deadline,
+        )
     {
         // The empty old value made it create-only:
         // Another capture of the same reference won.
-        return load(tools, top, reference)?.ok_or(e);
+        return load_by(tools, top, reference, deadline)?.ok_or(e);
     }
     Ok(Checkpoint {
         reference: reference.to_owned(),
@@ -469,7 +534,7 @@ pub struct Preview {
 /// or why it can't be restored.
 pub fn preview(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<Preview, Unavailable> {
     let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
-    let paths = conflicted(tools, &top)?;
+    let paths = conflicted(tools, &top, None)?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }
@@ -584,7 +649,7 @@ pub fn restore(
     now_ms: i64,
 ) -> Result<Checkpoint, Unavailable> {
     let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
-    let paths = conflicted(tools, &top)?;
+    let paths = conflicted(tools, &top, None)?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }
@@ -597,10 +662,10 @@ pub fn restore(
             tools,
             &top,
             undo,
-            index_tree,
-            work_tree,
+            (index_tree, work_tree),
             now_ms,
             Ref::Create,
+            None,
         )?,
     };
     if let Err(e) = put(tools, &top, &scratch, checkpoint) {

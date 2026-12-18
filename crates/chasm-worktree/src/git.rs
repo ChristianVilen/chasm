@@ -66,13 +66,26 @@ where
 }
 
 /// Runs `cmd` with `args`, as [`run`] does.
-pub fn run_with<I, S>(mut cmd: Command, args: I) -> Result<Vec<u8>, Error>
+pub fn run_with<I, S>(cmd: Command, args: I) -> Result<Vec<u8>, Error>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run_with_by(cmd, args, None)
+}
+
+/// [`run_with`], git stopped at `deadline` if given.
+pub fn run_with_by<I, S>(
+    mut cmd: Command,
+    args: I,
+    deadline: Option<Instant>,
+) -> Result<Vec<u8>, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
     cmd.args(args);
-    let output = output(&mut cmd)?;
+    let output = output_by(&mut cmd, deadline)?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -144,15 +157,20 @@ where
 
 /// Runs git in `dir` and returns its trimmed stdout, or `None` when git
 /// exits 128 saying `dir` is outside any repository. Any other failure is
-/// an error.
-pub fn text_in_repository<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<Option<String>, Error>
+/// an error. Git is stopped at `deadline` if given.
+pub fn text_in_repository_by<I, S>(
+    tools: &Tools,
+    dir: &Path,
+    args: I,
+    deadline: Option<Instant>,
+) -> Result<Option<String>, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
     let mut cmd = command(tools, dir);
     cmd.args(args);
-    let output = output(&mut cmd)?;
+    let output = output_by(&mut cmd, deadline)?;
     if output.status.success() {
         return Ok(Some(
             String::from_utf8_lossy(&output.stdout).trim().to_owned(),

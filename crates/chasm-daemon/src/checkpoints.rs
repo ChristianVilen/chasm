@@ -7,8 +7,10 @@
 //! `refs/chasm/checkpoints/<session>/<action>`, and `turn_checkpoints`
 //! records it, or why there is none. A checkpoint never holds the prompt
 //! up for long: one that takes longer than [`DEADLINE`] is given up as
-//! `slow` and its ref, if it comes, deleted, as a baseline taken while the
-//! agent works wouldn't be one.
+//! `slow`, its git stopped and its ref never published (or deleted, if it
+//! was published as it was given up), as a baseline taken while the agent
+//! works wouldn't be one. A worktree with a checkpoint still running gets
+//! none for a prompt that comes meanwhile.
 //!
 //! A session keeps its latest [`KEEP`] checkpoints: older refs are
 //! deleted as new ones are taken, their rows marked `evicted`, and rows
@@ -21,11 +23,11 @@
 //! deleted when it is removed ([`forget_worktree`]), with the refs queued
 //! for deletion there.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chasm_catalog::Tools;
 use chasm_worktree::checkpoint::{self, Checkpoint, Unavailable};
@@ -193,8 +195,42 @@ fn evict(shared: &Shared, tools: &Tools, top: &Path, session: &str) {
     }
 }
 
+/// Worktrees with a capture running, which may outlive the one that gave
+/// it up as slow until its git is stopped.
+static IN_FLIGHT: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// A worktree's claim on [`IN_FLIGHT`], released on drop.
+struct Claim(PathBuf);
+
+impl Claim {
+    fn take(top: &Path) -> Option<Self> {
+        IN_FLIGHT
+            .lock()
+            .unwrap()
+            .insert(top.to_owned())
+            .then(|| Self(top.to_owned()))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        IN_FLIGHT.lock().unwrap().remove(&self.0);
+    }
+}
+
+/// Where a capture stands, for it and its caller to agree on who reports.
+enum Standing {
+    Running,
+    /// The caller gave up on it.
+    Abandoned,
+    /// It sent its outcome.
+    Sent,
+}
+
 /// The checkpoint and its worktree's top, or why there is none, given up
-/// after `deadline`.
+/// after `deadline`. The capture's git is stopped then too, so it holds no
+/// lease past it. Another capture of the worktree still running skips this
+/// one, so repeated prompts don't stack scans.
 fn capture(
     tools: &Tools,
     session: &str,
@@ -203,40 +239,64 @@ fn capture(
     deadline: Duration,
 ) -> Result<(PathBuf, Checkpoint), Unavailable> {
     let (tx, rx) = mpsc::channel();
-    // Whether the capture was given up; a capture publishes its ref only
-    // under this lock, and not once it was, so it can't replace a later
-    // capture's of the same prompt.
-    let abandoned = Arc::new(Mutex::new(false));
+    let stop = Instant::now() + deadline;
+    // Held only to read or set, never across git, so the caller never
+    // waits on a capture past its deadline.
+    let standing = Arc::new(Mutex::new(Standing::Running));
     let reference = reference(session, action);
     {
-        let (tools, cwd, abandoned, reference) = (
+        let (tools, cwd, standing, reference) = (
             tools.clone(),
             cwd.to_owned(),
-            abandoned.clone(),
+            standing.clone(),
             reference.clone(),
         );
         std::thread::Builder::new()
             .name("chasmd-checkpoint".into())
             .spawn(move || {
-                let outcome = checkpoint::top(&tools, &cwd)
+                let abandoned = || matches!(*standing.lock().unwrap(), Standing::Abandoned);
+                let mut claim = None;
+                let taken = checkpoint::top_by(&tools, &cwd, Some(stop))
                     .map_err(Unavailable::from)
                     .and_then(|top| {
                         let top = top.ok_or(Unavailable::NotGit)?;
-                        let taken = checkpoint::snapshot(&tools, &top, &reference, now_ms())?;
+                        claim = Some(Claim::take(&top).ok_or_else(|| Unavailable::Failed {
+                            message: BUSY.to_owned(),
+                            cut_short: false,
+                        })?);
+                        let taken = checkpoint::snapshot_in(
+                            &tools,
+                            &top,
+                            &reference,
+                            now_ms(),
+                            Some(stop),
+                        )?;
                         Ok((top, taken))
                     });
-                let given_up = abandoned.lock().unwrap();
-                if *given_up {
+                let published = match taken {
+                    // Not published once given up, so it can't replace a
+                    // later capture's of the same prompt.
+                    Ok(_) if abandoned() => return,
+                    Ok((top, taken)) => checkpoint::publish_by(&tools, &top, &taken, Some(stop))
+                        .map(|()| (top, taken))
+                        .map_err(Unavailable::from),
+                    Err(e) => Err(e),
+                };
+                let mut standing = standing.lock().unwrap();
+                if matches!(*standing, Standing::Abandoned)
+                    && let Ok((top, taken)) = &published
+                {
+                    // Given up while it published: nobody has its outcome.
+                    // Only a ref still naming it goes.
+                    drop(standing);
+                    checkpoint::unpublish(&tools, top, taken).ok();
                     return;
                 }
-                let outcome = outcome.and_then(|(top, taken)| {
-                    checkpoint::publish(&tools, &top, &taken)?;
-                    Ok((top, taken))
-                });
                 // Sent under the lock, so a capture given up after it
                 // published has its outcome.
-                tx.send(outcome).ok();
-                drop(given_up);
+                tx.send(published).ok();
+                *standing = Standing::Sent;
+                drop(claim);
             })
             .map_err(|e| Unavailable::Failed {
                 message: format!("cannot start a checkpoint: {e}"),
@@ -246,7 +306,11 @@ fn capture(
     match rx.recv_timeout(deadline) {
         Ok(outcome) => outcome,
         Err(_) => {
-            *abandoned.lock().unwrap() = true;
+            let mut standing = standing.lock().unwrap();
+            if !matches!(*standing, Standing::Sent) {
+                *standing = Standing::Abandoned;
+            }
+            drop(standing);
             // It may have finished meanwhile.
             match rx.try_recv() {
                 Ok(outcome) => outcome,
@@ -260,6 +324,7 @@ fn capture(
 }
 
 const SLOW: &str = "the checkpoint took too long";
+const BUSY: &str = "another checkpoint of the worktree was still running";
 
 /// Deletes the oldest of a session's checkpoints under `prefix` past
 /// [`KEEP`], and returns the prompts they were taken before. Undo refs and
@@ -545,7 +610,7 @@ mod tests {
             ),
             Err(Unavailable::Failed { message, .. }) => {
                 assert_eq!(message, SLOW);
-                // The thread deletes its ref once it notices.
+                // It never published, or deleted its ref as it noticed.
                 for _ in 0..100 {
                     if checkpoint::list(&tools, dir, checkpoint::PREFIX)
                         .unwrap()
@@ -559,6 +624,69 @@ mod tests {
             }
             Err(e) => panic!("{e}"),
         }
+    }
+
+    /// A capture of a worktree skips while another of it still runs.
+    #[test]
+    fn a_capture_overlapping_one_of_the_same_worktree_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        std::fs::write(dir.join("a"), "a").unwrap();
+        let tools = Tools::inherit();
+        let top = checkpoint::top(&tools, dir).unwrap().unwrap();
+        let claim = Claim::take(&top).unwrap();
+        match capture(&tools, "s", "p", dir, DEADLINE) {
+            Err(Unavailable::Failed { message, .. }) => assert_eq!(message, BUSY),
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            checkpoint::list(&tools, &top, checkpoint::PREFIX)
+                .unwrap()
+                .is_empty()
+        );
+        drop(claim);
+        capture(&tools, "s", "p", dir, DEADLINE).unwrap();
+    }
+
+    /// A git still running at the deadline is killed, so the capture
+    /// returns on time and its worktree is free again soon after.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_git_is_stopped_at_the_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("a"), "a").unwrap();
+        let real = Tools::inherit();
+        let top = checkpoint::top(&real, &dir).unwrap().unwrap();
+        // Finds the top as git does, then hangs.
+        let script = tmp.path().join("git");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$*\" in *rev-parse*) exec git \"$@\";; esac\nexec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut tools = real.clone();
+        tools.git = script;
+        let started = Instant::now();
+        let outcome = capture(&tools, "s", "p", &dir, Duration::from_millis(500));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        match outcome {
+            Err(Unavailable::Failed { message, .. }) => assert_eq!(message, SLOW),
+            other => panic!("{other:?}"),
+        }
+        // The capture ended, its git killed, and let go of the worktree.
+        for _ in 0..200 {
+            if Claim::take(&top).is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the capture's git was left running");
     }
 
     /// A prompt whose dispatch is tried again after another turn changed
