@@ -6211,6 +6211,59 @@ pub(crate) mod tests {
         assert!(!following(cx));
     }
 
+    /// With the completion menu open, the page keys page its choices and
+    /// leave the transcript where it is.
+    #[gpui::test]
+    fn page_keys_page_an_open_completion_menu(cx: &mut TestAppContext) {
+        use chasm_model::{AgentCommand, CommandKind};
+        let mut l = commanding();
+        l.state.commands = (0..40)
+            .map(|n| AgentCommand {
+                kind: CommandKind::Command,
+                name: format!("cmd{n:02}"),
+                description: None,
+                argument_hint: None,
+                source: None,
+            })
+            .collect();
+        let rows = (1..200)
+            .map(|n| {
+                reply(
+                    n,
+                    "a reply\n\nwith lines",
+                    chasm_model::ItemStatus::Complete,
+                )
+            })
+            .collect();
+        let (chat, cx) = transcript(cx, l, rows);
+        let following = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| chat.list.is_following_tail())
+        };
+        let selected =
+            |cx: &mut VisualTestContext| chat.read_with(cx, |chat, _| chat.completing.selected);
+        cx.simulate_input("/cmd");
+        find::tests::frames(cx);
+        assert_eq!(selected(cx), 0);
+        cx.simulate_keystrokes("pagedown");
+        find::tests::frames(cx);
+        let page = selected(cx);
+        assert!(page > 1 && page < 39, "paged to {page}");
+        assert!(following(cx));
+        cx.simulate_keystrokes("pagedown pagedown pagedown pagedown pagedown");
+        find::tests::frames(cx);
+        // Paging stops at the ends rather than wrapping.
+        assert_eq!(selected(cx), 39);
+        cx.simulate_keystrokes("pageup");
+        find::tests::frames(cx);
+        let up = selected(cx);
+        assert!(up > 0 && up < 38, "paged up to {up}");
+        cx.simulate_keystrokes("pageup pageup pageup pageup pageup");
+        find::tests::frames(cx);
+        assert_eq!(selected(cx), 0);
+        assert!(following(cx));
+        assert_eq!(text(&chat, cx), "/cmd");
+    }
+
     #[gpui::test]
     fn up_recalls_earlier_prompts_and_down_brings_back_the_draft(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());

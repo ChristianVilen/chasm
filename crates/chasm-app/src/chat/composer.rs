@@ -72,6 +72,10 @@ actions!(
         TranscriptPageDown,
         MenuUp,
         MenuDown,
+        /// Moves the completion menu's choice a page up.
+        MenuPageUp,
+        /// Moves the completion menu's choice a page down.
+        MenuPageDown,
         MenuChoose,
         MenuOpen,
         MenuClose,
@@ -176,6 +180,8 @@ pub fn bind_menu(cx: &mut App) {
         KeyBinding::new("ctrl-p", MenuUp, menu),
         KeyBinding::new("down", MenuDown, menu),
         KeyBinding::new("ctrl-n", MenuDown, menu),
+        KeyBinding::new("pageup", MenuPageUp, menu),
+        KeyBinding::new("pagedown", MenuPageDown, menu),
         KeyBinding::new("tab", MenuOpen, menu),
         KeyBinding::new("enter", MenuChoose, menu),
         KeyBinding::new("escape", MenuClose, menu),
@@ -817,6 +823,28 @@ impl ChatView {
             (menu.selected + 1) % len
         } else {
             (menu.selected + len - 1) % len
+        };
+        menu.scroll.scroll_to_item(menu.selected);
+        cx.notify();
+    }
+
+    /// Moves the choice by as many rows as the menu shows, stopping at its
+    /// first and last.
+    fn page_in_menu(&mut self, down: bool, cx: &mut Context<Self>) {
+        let menu = &mut self.completing;
+        let len = menu.entries.len();
+        if len == 0 {
+            return;
+        }
+        let shown = menu
+            .scroll
+            .bottom_item()
+            .saturating_sub(menu.scroll.top_item());
+        let page = shown.max(1);
+        menu.selected = if down {
+            (menu.selected + page).min(len - 1)
+        } else {
+            menu.selected.saturating_sub(page)
         };
         menu.scroll.scroll_to_item(menu.selected);
         cx.notify();
@@ -2152,6 +2180,8 @@ impl ChatView {
             .when(self.mode == Mode::Active, |d| d.key_context(context))
             .on_action(cx.listener(|this, _: &MenuUp, _, cx| this.move_in_menu(false, cx)))
             .on_action(cx.listener(|this, _: &MenuDown, _, cx| this.move_in_menu(true, cx)))
+            .on_action(cx.listener(|this, _: &MenuPageUp, _, cx| this.page_in_menu(false, cx)))
+            .on_action(cx.listener(|this, _: &MenuPageDown, _, cx| this.page_in_menu(true, cx)))
             .on_action(cx.listener(|this, _: &MenuChoose, window, cx| {
                 // On to the composer's Enter, which sends.
                 if this.typed_in_full(cx) {

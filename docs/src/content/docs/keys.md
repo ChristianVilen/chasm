@@ -354,7 +354,7 @@ Linux reserves these shortcuts even when a terminal has focus:
 | `⌥↑` (`alt-up`) | `Alt+↑` (`alt-up`) | `increase-effort` | Raise reasoning effort by one level for the next turn |
 | `⌥↓` (`alt-down`) | `Alt+↓` (`alt-down`) | `decrease-effort` | Lower reasoning effort by one level for the next turn |
 
-`Page Up` and `Page Down` scroll the transcript while the draft fits without scrolling, and move within a longer draft. Set `pageup: none` and `pagedown: none` under `keys.composer` to keep them in the text field.
+`Page Up` and `Page Down` scroll the transcript while the draft fits without scrolling, and move within a longer draft. While the `@`/`/` completion menu is open they page through its choices instead. Set `pageup: none` and `pagedown: none` under `keys.composer` to keep them in the text field.
 
 The valid commands for `keys.composer` are `send`, `steer`, `stash-draft`, `stop`, `cycle-agent`, `increase-effort`, `decrease-effort`, and `none`.
 
@@ -397,7 +397,7 @@ Keys that belong to the operating system, text editing or modal interfaces stay 
 |---|---|
 | `⌘Q`, `⌘H`, `⌘M`, ``⌘` `` (macOS); `Ctrl+Shift+Q` (Linux) | Owned by the OS or reserved for Quit |
 | `⌘C`, `⌘V`, `⇧⌘V`, `⌘X`, `⌘A`, `⌘Z`, `⇧⌘Z` (macOS); `Ctrl+Shift+C`/`V` in terminals and `Ctrl+C`/`X`/`V`/`A`/`Z`/`Y`, `Ctrl+Shift+V`/`Z` in text fields (Linux) | Clipboard and undo; a `keys.direct` entry warns |
-| Composer text editing, `Shift+Enter`, edge `↑`/`↓` prompt recall, `Backspace` on a mention chip, `@`/`/` completion menu (`↑`, `↓`, `Ctrl+N`, `Ctrl+P`, `Tab`, `Enter`, `Esc`) | Depend on the caret and completion menu |
+| Composer text editing, `Shift+Enter`, edge `↑`/`↓` prompt recall, `Backspace` on a mention chip, `@`/`/` completion menu (`↑`, `↓`, `Ctrl+N`, `Ctrl+P`, `Page Up`, `Page Down`, `Tab`, `Enter`, `Esc`) | Depend on the caret and completion menu |
 | `Alt+L` and `Alt+B` in a new session's composer (and its branch/base fields) | Open the worktree location and base-branch menus |
 | `Esc` `Esc` in a chat | Opens Rewind when idle |
 | Lists, pickers, sheets and dialogs: `↑`, `↓`, `Ctrl+N`, `Ctrl+P`, `Enter`, `Cmd+Enter` / `Ctrl+Enter`, `Tab`, `Shift+Tab`, `Esc`, `Space`, and `⌘⌫` / `Ctrl+Shift+Backspace` in History | Consistent navigation across overlays |
