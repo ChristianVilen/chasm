@@ -242,6 +242,10 @@ impl Browser {
     /// The bar over the page, as tall as the tab strip beside it so their
     /// rules meet: the address and what can be done with the page, or
     /// what marking an area waits for.
+    ///
+    /// Its rule lies inside its height, and at the window's top the
+    /// window's own edge covers its first point, so a top inset as thick
+    /// as the rule centres what it holds between the two lines.
     fn toolbar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let marking = matches!(self.mode, Mode::Capturing | Mode::Frozen { .. });
         let bar = div()
@@ -251,6 +255,7 @@ impl Browser {
             .gap(style::space::S6)
             .h(style::r(crate::tabs::HEIGHT))
             .px(style::space::S8)
+            .pt(px(1.))
             .border_b_1()
             .ty(style::ty::LABEL)
             .text_color(style::text2())
