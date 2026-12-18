@@ -1091,11 +1091,11 @@ impl ChatView {
             (self.retry_failed(notice, cx))
                 .filter(|_| can_act)
                 .map(|(text, attachments)| {
-                    ui::text_button("retry", "Try again", true).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    ui::text_button("retry", "Try again", true)
+                        .debug_selector(|| "retry".to_owned())
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.retry(&text, attachments.clone(), cx)
-                        }),
-                    )
+                        }))
                 });
         let group = group_name("error", key);
         let copy = label.is_some().then(|| {
@@ -1137,19 +1137,22 @@ impl ChatView {
     }
 
     /// The prompt to send again for the failed turn whose error is
-    /// `notice`: while the agent is idle and nothing follows the error.
+    /// `notice`: while the agent is idle after that turn failed and
+    /// nothing follows the error.
     fn retry_failed(
         &self,
         notice: &chasm_model::ItemId,
         cx: &App,
     ) -> Option<(String, Vec<chasm_model::Attachment>)> {
-        let idle = matches!(
-            self.live_ref(cx).map(|l| &l.state.turn),
-            Some(chasm_model::TurnState::Idle {})
-        );
-        if !idle {
+        let live = self.live_ref(cx)?;
+        if !matches!(live.state.turn, chasm_model::TurnState::Idle {}) {
             return None;
         }
+        // Errors outside a turn's end, such as a refused speed or mode
+        // change, have no prompt of theirs to send.
+        let failed = (live.state.last_turn_end.as_ref())
+            .filter(|end| matches!(end.outcome, chasm_model::TurnOutcome::Error { .. }))
+            .map(|end| end.turn);
         let hub = self.hub.read(cx);
         let view = self.view(hub, &ScopeId::Main {})?;
         // A turn's diff, drawn with its files card, may come after.
@@ -1159,14 +1162,14 @@ impl ChatView {
                 ItemBody::TurnDiff { .. } | ItemBody::SkillInstructions { .. }
             )
         })?;
-        if last.item.id != *notice {
+        if last.item.id != *notice || failed.is_none() || last.item.turn != failed {
             return None;
         }
         self.retry_prompt(notice, cx)
     }
 
-    /// The prompt the agent refused at `notice`, while
-    /// no prompt followed it and the composer is empty.
+    /// The prompt the agent refused at `notice`, while no prompt followed
+    /// it, none is on its way and the composer is empty.
     fn retry_prompt(
         &self,
         notice: &chasm_model::ItemId,
@@ -1175,7 +1178,15 @@ impl ChatView {
         let actions = self.actions.read(cx);
         // A retry goes out through the follow-up, set aside while
         // answering.
-        if self.answering.is_some() || actions.draft(self.session).is_some_and(|d| !d.is_blank()) {
+        if self.answering.is_some()
+            || (actions.draft(self.session)).is_some_and(|d| !d.is_blank() || d.sending())
+        {
+            return None;
+        }
+        // A prompt sent, until it shows in the transcript, would go after
+        // the failed one.
+        let queued = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
+        if queued || actions.prompts.all(self.session).next().is_some() {
             return None;
         }
         let hub = self.hub.read(cx);

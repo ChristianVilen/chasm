@@ -5754,6 +5754,169 @@ pub(crate) mod tests {
         );
     }
 
+    /// An idle session whose last turn ended as `outcome`, and its
+    /// transcript: the turn's prompt, then an error notice of `notice_turn`.
+    fn errored(
+        outcome: chasm_model::TurnOutcome,
+        notice_turn: Option<chasm_model::TurnId>,
+    ) -> (
+        chasm_protocol::LiveSnapshot,
+        Vec<chasm_protocol::TimelineRow>,
+    ) {
+        let turn = chasm_model::TurnId {
+            run: chasm_model::RunSeq(1),
+            n: 1,
+        };
+        let mut l = live(1, "");
+        l.state.last_turn = Some(turn);
+        l.state.last_turn_end = Some(chasm_model::TurnEnd {
+            turn,
+            outcome,
+            since_ms: 0,
+            at_ms: 1000,
+        });
+        let mut prompt = reply(0, "", ItemStatus::Complete);
+        prompt.item.turn = Some(turn);
+        prompt.item.body = ItemBody::UserMessage {
+            text: "fix the lexer".into(),
+            attachments: Vec::new(),
+            action: None,
+            source: None,
+            steers: None,
+        };
+        let mut error = reply(1, "", ItemStatus::Complete);
+        error.item.turn = notice_turn;
+        error.item.body = ItemBody::Notice {
+            notice: chasm_model::Notice::Error {
+                message: "API Error: 529 overloaded".into(),
+            },
+        };
+        (l, vec![prompt, error])
+    }
+
+    /// `session(1)`'s chat, focused, with `live` and `rows`.
+    fn transcript(
+        cx: &mut TestAppContext,
+        live: chasm_protocol::LiveSnapshot,
+        rows: Vec<chasm_protocol::TimelineRow>,
+    ) -> (Entity<ChatView>, &mut VisualTestContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(
+            cx,
+            vec![(1, live), (2, self::live(1, "")), (3, self::live(1, ""))],
+            0,
+        );
+        serve_timeline(cx, 1, rows);
+        for n in 2..=3 {
+            serve_timeline(cx, n, Vec::new());
+        }
+        let chat = chats[0].clone();
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        find::tests::frames(cx);
+        (chat, cx)
+    }
+
+    fn sends(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|_, cx| {
+            (SyncHub::global(cx).read(cx).acted().iter())
+                .filter_map(|(_, a)| match a {
+                    chasm_protocol::Action::Send { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// Try again resends a failed turn's prompt once: the prompt on its
+    /// way takes the button away until the turn it starts ends.
+    #[gpui::test]
+    fn try_again_resends_a_failed_turn_s_prompt_once(cx: &mut TestAppContext) {
+        let failed = chasm_model::TurnOutcome::Error {
+            message: "API Error: 529 overloaded".into(),
+        };
+        let turn = chasm_model::TurnId {
+            run: chasm_model::RunSeq(1),
+            n: 1,
+        };
+        let (l, rows) = errored(failed, Some(turn));
+        let (chat, cx) = transcript(cx, l.clone(), rows);
+        let again = cx
+            .debug_bounds("retry")
+            .expect("Try again on a failed turn");
+        cx.simulate_click(again.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(sends(cx), ["fix the lexer"]);
+        // Pressed again while the resend is on its way.
+        let press = |cx: &mut VisualTestContext| {
+            if let Some(again) = cx.debug_bounds("retry") {
+                cx.simulate_click(again.center(), Default::default());
+                cx.run_until_parked();
+            }
+        };
+        press(cx);
+        assert_eq!(text(&chat, cx), "");
+
+        // chasmd takes it and queues it; the agent is still idle.
+        let id = cx.update(|_, cx| {
+            Actions::global(cx)
+                .read(cx)
+                .prompts
+                .all(session(1))
+                .next()
+                .unwrap()
+                .id
+        });
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let ack = chasm_client::Event::Ack {
+                action_id: id,
+                result: chasm_protocol::ActResult::Done {
+                    created: None,
+                    draft_rev: Some(chasm_protocol::DraftRev(2)),
+                },
+            };
+            hub.apply_events(vec![ack], cx);
+        });
+        let mut queued = l.clone();
+        queued.queued.push(chasm_protocol::QueuedPrompt {
+            action: id,
+            text: "fix the lexer".into(),
+            attachments: Vec::new(),
+            mode: chasm_protocol::SendMode::Queue,
+            queued_ms: 0,
+        });
+        serve_live(cx, vec![(1, queued)], 1);
+        press(cx);
+        // Written, before the agent starts its turn or echoes it.
+        serve_live(cx, vec![(1, l)], 2);
+        press(cx);
+        assert_eq!(sends(cx), ["fix the lexer"]);
+        assert_eq!(text(&chat, cx), "");
+    }
+
+    /// An error that didn't end a failed turn, such as a speed change the
+    /// agent refused, has no prompt to try again.
+    #[gpui::test]
+    fn try_again_is_only_for_a_failed_turn(cx: &mut TestAppContext) {
+        let turn = chasm_model::TurnId {
+            run: chasm_model::RunSeq(1),
+            n: 1,
+        };
+        // Reported while idle, after the turn completed.
+        let (l, rows) = errored(chasm_model::TurnOutcome::Completed {}, None);
+        let (_, cx) = transcript(cx, l, rows);
+        assert!(cx.debug_bounds("retry").is_none(), "offered while idle");
+        // Reported during a turn that then completed.
+        let (l, rows) = errored(chasm_model::TurnOutcome::Completed {}, Some(turn));
+        serve_live(cx, vec![(1, l)], 1);
+        serve_timeline(cx, 1, rows);
+        find::tests::frames(cx);
+        assert!(cx.debug_bounds("retry").is_none(), "offered mid-turn");
+    }
+
     #[gpui::test]
     fn the_paperclip_attaches_the_files_picked(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, live(1, ""));
