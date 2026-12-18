@@ -172,7 +172,7 @@ fn exec_fn() -> Option<PathBuf> {
 
 /// `candidate` if it lies under a `target` directory and names the same
 /// file as `exe`, else `exe`.
-#[cfg(unix)]
+#[cfg(all(unix, any(target_os = "linux", test)))]
 fn same_file_or(candidate: &Path, exe: &Path) -> PathBuf {
     let id = |path: &Path| fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
     if checkout_above(candidate).is_some() && id(candidate).is_some_and(|a| id(exe) == Some(a)) {
