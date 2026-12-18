@@ -355,12 +355,17 @@ impl Subagent {
             stats.merge(r.stats.clone());
         }
         // The tape: the live task's while it works, else the whole one an
-        // item keeps, else what the ended task kept.
-        let tape = match task {
-            Some(t) if phase.is_live() => Tape::of_task(t, live_or_empty),
-            _ if !stats.tape.is_empty() => Tape::ended(&stats.tape),
-            Some(t) => Tape::ended(&t.tape),
-            None => Tape::default(),
+        // item or a detached child's work keeps, else what the ended task
+        // kept.
+        let kept = [Some(&stats.tape), child.map(|c| &c.tape)]
+            .into_iter()
+            .flatten()
+            .find(|t| !t.is_empty());
+        let tape = match (task, kept) {
+            (Some(t), _) if phase.is_live() => Tape::of_task(t, live_or_empty),
+            (_, Some(kept)) => Tape::ended(kept),
+            (Some(t), None) => Tape::ended(&t.tape),
+            (None, None) => Tape::default(),
         };
         stats.tape = chasm_model::StepTape::default();
         let progress = task.map(|t| &t.progress);

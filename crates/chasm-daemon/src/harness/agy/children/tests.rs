@@ -452,7 +452,17 @@ fn a_working_child_runs_as_a_task_while_its_run_does() {
         ..LiveState::default()
     };
     children.apply(&mut live);
-    assert_eq!(live.children, std::slice::from_ref(&work));
+    // Its tape is its task's while it works.
+    let read_step = chasm_model::Step {
+        kind: chasm_model::StepKind::Read,
+        state: chasm_model::StepState::Running,
+    };
+    assert_eq!(work.tape.steps, [read_step]);
+    let untaped = ChildWork {
+        tape: chasm_model::StepTape::default(),
+        ..work.clone()
+    };
+    assert_eq!(live.children, std::slice::from_ref(&untaped));
     let [task] = &live.tasks[..] else {
         panic!("{:?}", live.tasks)
     };
@@ -466,10 +476,20 @@ fn a_working_child_runs_as_a_task_while_its_run_does() {
         (task.progress.tool.as_deref(), task.progress.steps),
         (Some("Read"), Some(1))
     );
+    assert_eq!(task.tape, work.tape);
+    assert_eq!(task.step_count(), Some(1));
 
+    // Its result settles its step.
+    store.step(CHILD, result(2, "2026-03-02T10:00:02Z", "ERROR"));
+    let work = one(&mut children, &store);
+    let failed = chasm_model::StepState::Failed;
+    assert_eq!(work.tape.steps[0].state, failed);
+
+    // Ended with its run, it keeps its tape itself.
     let mut ended = LiveState::default();
     children.apply(&mut ended);
     assert_eq!(ended.children[0].status, ChildStatus::Stopped);
+    assert_eq!(ended.children[0].tape, work.tape);
     assert!(ended.tasks.is_empty());
 }
 

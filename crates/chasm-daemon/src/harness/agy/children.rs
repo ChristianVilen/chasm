@@ -198,6 +198,7 @@ impl Children {
             ended_ms,
             model: log.and_then(Log::model).map(str::to_owned),
             step_count: log.map_or(0, Log::calls),
+            tape: log.map(Log::tape).cloned().unwrap_or_default(),
             messages,
         }
     }
@@ -208,7 +209,8 @@ impl Children {
     /// work while the run that hosts it is gone was stopped with it. One
     /// at work runs as a task of its call's item, which keeps the run from
     /// being stopped for idling: agy's children live only as long as the
-    /// run that started them.
+    /// run that started them. Its task carries its tape then; one that has
+    /// ended carries its own, as the item an ended task reports on does.
     pub(super) fn apply(&self, live: &mut LiveState) {
         let run = match live.run {
             RunState::Running { run } => Some(run),
@@ -224,10 +226,11 @@ impl Children {
             })
             .collect();
         let roles = self.roles();
-        for w in &live.children {
+        for w in &mut live.children {
             let Some(run) = run.filter(|_| w.status == ChildStatus::Working) else {
                 continue;
             };
+            let tape = std::mem::take(&mut w.tape);
             let task = w.task();
             let log = self.log(&task);
             live.tasks.push(TaskState {
@@ -240,6 +243,7 @@ impl Children {
                     steps: Some(w.step_count),
                     ..TaskProgress::default()
                 },
+                tape,
                 ..TaskState::started(
                     task,
                     TaskKind::Subagent,

@@ -2,7 +2,7 @@
 
 use chasm_acp::wire::RpcError;
 use chasm_acp::{Dialect, acp_tool_kind};
-use chasm_model::{AgentInfo, ItemBody, Question, ToolKind};
+use chasm_model::{AgentInfo, ItemBody, Question, StepKind, ToolKind};
 use serde_json::{Map, Value};
 
 use crate::{form, gate};
@@ -181,6 +181,18 @@ pub fn tool_name(name: &str) -> Option<&'static str> {
     })
 }
 
+/// The kind of step a subagent's call of agy tool `name` is, for its
+/// task's tape.
+pub fn step_kind(name: &str) -> StepKind {
+    match tool_name(name).unwrap_or(name) {
+        "Read" | "WebFetch" => StepKind::Read,
+        "Glob" | "List" | "Grep" | "WebSearch" => StepKind::Search,
+        "Bash" => StepKind::Command,
+        "Edit" | "Write" => StepKind::Edit,
+        _ => StepKind::Other,
+    }
+}
+
 /// agy tool `name`'s input as chasm's renderers read it: its keys renamed
 /// to the shared field names, a search's `Query` as its `pattern`, and a
 /// read's `StartLine` and `EndLine`, inclusive and from 1, as Claude's
@@ -242,6 +254,19 @@ mod tests {
             .find(|l| l["dir"] == "out" && l["msg"]["result"]["agentInfo"].is_object())
             .unwrap()["msg"]["result"]
             .take()
+    }
+
+    #[test]
+    fn a_step_kind_follows_the_tool_family() {
+        assert_eq!(step_kind("view_file"), StepKind::Read);
+        assert_eq!(step_kind("read_url_content"), StepKind::Read);
+        assert_eq!(step_kind("grep_search"), StepKind::Search);
+        assert_eq!(step_kind("find_by_name"), StepKind::Search);
+        assert_eq!(step_kind("list_dir"), StepKind::Search);
+        assert_eq!(step_kind("run_command"), StepKind::Command);
+        assert_eq!(step_kind("replace_file_content"), StepKind::Edit);
+        assert_eq!(step_kind("write_to_file"), StepKind::Edit);
+        assert_eq!(step_kind("send_message"), StepKind::Other);
     }
 
     #[test]

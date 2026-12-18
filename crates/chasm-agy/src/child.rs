@@ -10,7 +10,8 @@
 //! tool call as [`Agy`] maps the agent's own (with its result once it
 //! comes), and each message after the first, which is its brief, as
 //! [`ItemBody::UserMessage`]. It tells where the subagent stands too: at
-//! work, settled, failed or cancelled.
+//! work, settled, failed or cancelled; and each tool call as a step of
+//! its [`StepTape`].
 //!
 //! An item's ID is its step's and its part's in that step
 //! ([`ItemId::transcript_step`]), so reading the transcript again gives
@@ -19,11 +20,13 @@
 use std::collections::VecDeque;
 
 use chasm_acp::Dialect;
-use chasm_model::{Item, ItemBody, ItemId, ItemStatus, ScopeId, ToolOutcome, ToolResult};
+use chasm_model::{
+    Item, ItemBody, ItemId, ItemStatus, ScopeId, Step, StepState, StepTape, ToolOutcome, ToolResult,
+};
 use serde_json::{Value, json};
 
 use crate::Agy;
-use crate::transcript::{Step, ToolCalls, Transcript};
+use crate::transcript::{self, ToolCalls, Transcript};
 
 /// The part of a model call's step its thinking, reply and first tool
 /// call are.
@@ -46,9 +49,8 @@ pub struct Child {
     conversation: String,
     scope: ScopeId,
     items: Vec<Item>,
-    /// The tool calls whose result is still to come, as indexes into
-    /// `items`, in call order.
-    pending: VecDeque<usize>,
+    /// The tool calls whose result is still to come, in call order.
+    pending: VecDeque<Pending>,
     /// The steps read, which numbers a step with no index of its own.
     read: u64,
     /// The messages it was sent.
@@ -64,6 +66,17 @@ pub struct Child {
     cancelled: bool,
     calls: u32,
     tool: Option<String>,
+    tape: StepTape,
+}
+
+/// A tool call whose result is still to come.
+#[derive(Debug)]
+struct Pending {
+    /// Its item, as an index into [`Child::items`].
+    item: usize,
+    /// Which step of all on the tape it is ([`StepTape::push`]).
+    nth: u32,
+    step: Step,
 }
 
 impl Child {
@@ -85,6 +98,7 @@ impl Child {
             cancelled: false,
             calls: 0,
             tool: None,
+            tape: StepTape::default(),
         }
     }
 
@@ -138,6 +152,12 @@ impl Child {
         self.calls
     }
 
+    /// Its tool calls one by one: under way while their result is to
+    /// come, then done or failed as it says.
+    pub fn tape(&self) -> &StepTape {
+        &self.tape
+    }
+
     /// The name its latest tool call shows by.
     pub fn tool(&self) -> Option<&str> {
         self.tool.as_deref()
@@ -146,13 +166,13 @@ impl Child {
     /// Reads the next line of its transcript, written as `transcript`. A
     /// line that isn't a step is skipped.
     pub fn line(&mut self, line: &[u8], transcript: Transcript) {
-        if let Some(step) = Step::decode(line) {
+        if let Some(step) = transcript::Step::decode(line) {
             self.step(&step, transcript);
         }
     }
 
     /// Reads its next step.
-    pub fn step(&mut self, step: &Step<'_>, transcript: Transcript) {
+    pub fn step(&mut self, step: &transcript::Step<'_>, transcript: Transcript) {
         let index = step.step_index().unwrap_or(self.read);
         self.read += 1;
         let at = step.at_ms();
@@ -202,7 +222,13 @@ impl Child {
         }
     }
 
-    fn model_call(&mut self, step: &Step<'_>, index: u64, at: Option<i64>, t: Transcript) {
+    fn model_call(
+        &mut self,
+        step: &transcript::Step<'_>,
+        index: u64,
+        at: Option<i64>,
+        t: Transcript,
+    ) {
         if let Some(model) = step.model.as_deref().filter(|m| !m.trim().is_empty()) {
             self.model = Some(model.to_owned());
         }
@@ -250,19 +276,27 @@ impl Child {
             let id = ItemId::transcript_step(&self.conversation, index, CALLS + n);
             let call = json!({"toolCallId": id.as_str(), "name": name, "rawInput": args});
             let body = Agy.tool(&call);
+            let step = Step {
+                kind: crate::step_kind(&name),
+                state: StepState::Running,
+            };
             self.tool = Some(match &body {
                 ItemBody::ToolCall { name, .. } => name.clone(),
                 _ => name,
             });
             self.calls += 1;
             self.push(index, CALLS + n, body);
-            self.pending.push_back(self.items.len() - 1);
+            self.pending.push_back(Pending {
+                item: self.items.len() - 1,
+                nth: self.tape.push(step),
+                step,
+            });
         }
     }
 
     /// The result of the call made first of those still to return.
-    fn result(&mut self, step: &Step<'_>, at: Option<i64>) {
-        let Some(ix) = self.pending.pop_front() else {
+    fn result(&mut self, step: &transcript::Step<'_>, at: Option<i64>) {
+        let Some(call) = self.pending.pop_front() else {
             return;
         };
         let failed = step.status.as_deref() == Some("ERROR");
@@ -282,7 +316,7 @@ impl Child {
             exit_code: step.exit_code.and_then(|c| i32::try_from(c).ok()),
             patch: Vec::new(),
         };
-        self.finish(ix, result, at);
+        self.finish(&call, result, at);
     }
 
     fn end_turn(&mut self, at: Option<i64>) {
@@ -294,7 +328,7 @@ impl Child {
 
     /// Ends each call still to return as `outcome`, with no output.
     fn settle_pending(&mut self, outcome: ToolOutcome, at: Option<i64>) {
-        while let Some(ix) = self.pending.pop_front() {
+        while let Some(call) = self.pending.pop_front() {
             let result = ToolResult {
                 outcome,
                 preview: String::new(),
@@ -302,12 +336,18 @@ impl Child {
                 exit_code: None,
                 patch: Vec::new(),
             };
-            self.finish(ix, result, at);
+            self.finish(&call, result, at);
         }
     }
 
-    fn finish(&mut self, ix: usize, outcome: ToolResult, at: Option<i64>) {
-        let Some(item) = self.items.get_mut(ix) else {
+    fn finish(&mut self, call: &Pending, outcome: ToolResult, at: Option<i64>) {
+        let state = match outcome.outcome {
+            ToolOutcome::Success => StepState::Done,
+            _ => StepState::Failed,
+        };
+        let step = Step { state, ..call.step };
+        self.tape.set(call.nth, step.kind, step);
+        let Some(item) = self.items.get_mut(call.item) else {
             return;
         };
         match &mut item.body {

@@ -110,6 +110,13 @@ impl Harness {
         matches!(self, Self::Claude)
     }
 
+    /// Whether chasm learns a subagent's steps one by one, for its tape:
+    /// from Claude's stream, and from each of agy's subagents' own
+    /// transcript.
+    pub fn tells_steps(self) -> bool {
+        matches!(self, Self::Claude | Self::Agy)
+    }
+
     /// What chasm can do with a session of this harness, for the controls a
     /// client offers. Whether one request offers always-allow is the
     /// request's own [`AlwaysOffer`](crate::AlwaysOffer).

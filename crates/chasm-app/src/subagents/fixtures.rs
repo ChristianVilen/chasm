@@ -327,7 +327,8 @@ pub(crate) fn one(state: State) -> Scene {
 /// One detached subagent, as agy's are, working on call `c2` or settled
 /// as `status`, having sent the lead `messages`: its launch never learns
 /// a task, and its call only starts it. What it does is its own work,
-/// which names its task.
+/// which names its task, with six steps on its tape: its task's while it
+/// works, its work's once settled.
 pub(crate) fn detached(status: chasm_model::ChildStatus, messages: &[&str]) -> Scene {
     let mut scene = one(State::Starting);
     let launch = &mut scene.rows[1].item;
@@ -345,6 +346,15 @@ pub(crate) fn detached(status: chasm_model::ChildStatus, messages: &[&str]) -> S
         patch: Vec::new(),
     });
     let working = status == chasm_model::ChildStatus::Working;
+    let steps = {
+        use StepKind::*;
+        let last = if working {
+            StepState::Running
+        } else {
+            StepState::Done
+        };
+        tape(&[Read, Search, Read, Command, Edit, Read], last)
+    };
     scene.live.children.push(chasm_model::ChildWork {
         call: "c2".into(),
         status,
@@ -352,6 +362,11 @@ pub(crate) fn detached(status: chasm_model::ChildStatus, messages: &[&str]) -> S
         ended_ms: (!working).then_some(STARTED_MS + 61_000),
         model: Some("gemini-4-neon-high".into()),
         step_count: 6,
+        tape: if working {
+            StepTape::default()
+        } else {
+            steps.clone()
+        },
         messages: (messages.iter().enumerate())
             .map(|(n, text)| chasm_model::ChildMessage {
                 id: format!("m{n}"),
@@ -369,6 +384,8 @@ pub(crate) fn detached(status: chasm_model::ChildStatus, messages: &[&str]) -> S
         );
         task.item = Some(launch.id.clone());
         task.backgrounded = true;
+        task.progress.steps = Some(6);
+        task.tape = steps;
         scene.live.tasks.push(task);
     }
     scene

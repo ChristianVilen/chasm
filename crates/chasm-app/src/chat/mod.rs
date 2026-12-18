@@ -1399,8 +1399,7 @@ impl ChatView {
     fn own_harness(&self, agent: &mut crate::subagents::Subagent, cx: &App) {
         agent.name_model(self.harness(), self.display_models(cx));
         agent.openable &= self.harness().caps().subagent_items;
-        let tells_steps =
-            (self.facts.as_ref()).is_some_and(|f| f.harness == chasm_model::Harness::Claude);
+        let tells_steps = (self.facts.as_ref()).is_some_and(|f| f.harness.tells_steps());
         agent.settle_starting(tells_steps);
     }
 

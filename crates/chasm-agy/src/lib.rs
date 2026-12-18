@@ -21,7 +21,7 @@ pub mod launch;
 pub mod models;
 pub mod transcript;
 
-pub use dialect::{Agy, tool_input, tool_kind, tool_name};
+pub use dialect::{Agy, step_kind, tool_input, tool_kind, tool_name};
 
 use chasm_acp::AcpMapper;
 use chasm_model::RunSeq;

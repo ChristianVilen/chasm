@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use chasm_agy::child::Child;
 use chasm_agy::transcript::Transcript;
-use chasm_model::{ItemBody, ScopeId, TaskId, ToolKind, ToolOutcome};
+use chasm_model::{ItemBody, ScopeId, Step, StepKind, StepState, TaskId, ToolKind, ToolOutcome};
 
 const CONVERSATION: &str = "00000000-0000-4000-8000-0000000000c1";
 
@@ -166,6 +166,38 @@ fn a_failed_turn_cuts_its_calls_and_a_cancelled_one_says_so() {
     }
     assert_eq!(child.failure(), None);
     assert!(child.cancelled() && child.settled());
+}
+
+/// Each step on `child`'s tape, oldest first.
+fn steps(child: &Child) -> Vec<(StepKind, StepState)> {
+    (child.tape().steps.iter())
+        .map(|Step { kind, state }| (*kind, *state))
+        .collect()
+}
+
+#[test]
+fn each_call_is_a_step_on_the_tape_settled_as_its_result_says() {
+    use StepKind::*;
+    use StepState::*;
+    let report = read("report");
+    assert_eq!(
+        steps(&report),
+        [
+            (Command, Done),
+            (Command, Done),
+            (Read, Done),
+            (Other, Done)
+        ]
+    );
+    assert_eq!(report.tape().total(), report.calls());
+    assert_eq!(report.tape().counts.command, 2);
+    // A failed call fails its step; one whose result is to come runs.
+    assert_eq!(
+        steps(&read("working")),
+        [(Search, Failed), (Command, Running)]
+    );
+    // A turn that failed cuts the call it left running.
+    assert_eq!(steps(&read("failed")), [(Read, Failed)]);
 }
 
 #[test]

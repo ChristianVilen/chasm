@@ -202,6 +202,10 @@ pub struct ChildWork {
     /// The tool calls it has made.
     #[serde(default)]
     pub step_count: u32,
+    /// Its tool calls one by one, as its transcript records them. Empty
+    /// while it is at work: its task carries the tape then.
+    #[serde(default, skip_serializing_if = "StepTape::is_empty")]
+    pub tape: StepTape,
     /// The messages it sent the agent that started it, oldest first, each
     /// whole.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -413,6 +413,14 @@ fn a_detached_child_is_one_subagent_that_opens_its_own_transcript() {
     assert_eq!(agent.launch.as_ref(), Some(&scene.rows[1].item.id));
     assert_eq!(agent.model.as_deref(), Some("gemini-4-neon-high"));
     assert_eq!(agent.step_count(), Some(6));
+    // Its tape is its task's, the latest step under way.
+    assert_eq!(agent.tape.total(), 6);
+    assert_eq!(
+        agent.tape.marks.last().map(|&(_, m)| m),
+        Some(chasm_model::StepMark::Current),
+        "{:?}",
+        agent.tape
+    );
     // Timed from its launch, which its own record of its start follows.
     assert_eq!(agent.started_ms, Some(fixtures::STARTED_MS));
     // Its call's acknowledgement and a message on its way aren't its report.
@@ -438,6 +446,14 @@ fn a_settled_detached_child_reports_its_last_message_and_still_opens() {
     assert!(agent.openable);
     assert_eq!(agent.report_text.as_deref(), Some("Found 412 files."));
     assert_eq!(agent.elapsed_ms(i64::MAX), Some(61_000));
+    // With no task left, its tape is the one its work keeps.
+    assert_eq!(agent.tape.total(), 6);
+    assert_eq!(agent.tape.counts.read, 3);
+    assert!(
+        (agent.tape.marks.iter()).all(|&(_, m)| m == chasm_model::StepMark::Done),
+        "{:?}",
+        agent.tape
+    );
     // One whose work isn't known yet is its launch alone, with nothing
     // to open.
     let mut unknown = scene.clone();
