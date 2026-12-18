@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(ok=False, why="chasm-webkit is not the page helper built with this chasm-app")
     build_helper(working)
     assert app.stat().st_ino == before
-    for link in (command, icon, entry, *pngs):
+    for link in (command, icon, entry):
         target = os.readlink(link)
         link.unlink()
         link.symlink_to(home / "unrelated")
@@ -161,6 +161,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert os.readlink(link) == str(home / "unrelated")
         link.unlink()
         link.symlink_to(target)
+    # The PNG icons only help some desktops: another file in their place
+    # stays, and installs go on.
+    for link in pngs:
+        target = os.readlink(link)
+        link.unlink()
+        link.write_text("unrelated")
+        run(why=f"Kept {link}")
+        assert link.read_text() == "unrelated"
+        link.unlink()
+        link.symlink_to(target)
+    before = app.stat().st_ino
     extra = app / "unrelated"
     daemon.write_text(f'#!/bin/sh\ntouch "{extra}"\necho chasmd build\n')
     run(ok=False)
@@ -185,7 +196,12 @@ with tempfile.TemporaryDirectory() as tmp:
     run(channel="fresh", why=why)
     run("--uninstall", channel="fresh")
     build_helper(working)
-    run("--uninstall")
+    kept = next(iter(pngs))
+    kept.unlink()
+    kept.write_text("unrelated")
+    run("--uninstall", why=f"Kept {kept}")
+    assert kept.read_text() == "unrelated"
+    kept.unlink()
     assert not any(os.path.lexists(p) for p in (app, command, entry, icon, *pngs))
     assert (bin_dir / "chasm-other").is_file()
     shutil.rmtree(dest)

@@ -91,6 +91,8 @@ Installing, upgrading and removing also refresh an existing desktop entry
 cache and icon theme cache there with `update-desktop-database` and
 `gtk-update-icon-cache`, when they are installed. Use the
 same options and data home for installation, upgrades and removal.
+The installer refuses to replace another file at any of these paths except
+the PNG icons, where it keeps the file, says so and goes on.
 Keep the application directory separate from other installs. Paths must
 be printable without colons, and the app path cannot contain `=`.
 

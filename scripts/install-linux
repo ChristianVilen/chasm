@@ -221,8 +221,9 @@ def install(args):
     # .chasm-links records only the links above, the ones the updater
     # reads. The PNG icons' links follow from the same data home.
     manifest = json.dumps([str(link) for link in links])
-    links.update(((data / f"icons/hicolor/{size}/apps").resolve() / f"{identity}.png", app / name)
-                 for name, size in ICONS.items())
+    pngs = {(data / f"icons/hicolor/{size}/apps").resolve() / f"{identity}.png": app / name
+            for name, size in ICONS.items()}
+    links.update(pngs)
     for path in (app, *links):
         if not path.is_absolute() or not str(path).isprintable() or ":" in str(path):
             raise ValueError(f"unsupported installation path: {path!r}")
@@ -244,7 +245,11 @@ def install(args):
             if not os.path.lexists(link):
                 missing.append(link)
             elif not link.is_symlink() or os.readlink(link) != str(target):
-                raise ValueError(f"refusing to change an unrelated file: {link}")
+                # Only some desktops need the PNG icons; another file there
+                # is no reason to refuse every install and update.
+                if link not in pngs:
+                    raise ValueError(f"refusing to change an unrelated file: {link}")
+                print(f"Kept {link}, which isn't chasm's.", file=sys.stderr)
         if args.uninstall:
             for link, target in links.items():
                 unlink(link, target)
