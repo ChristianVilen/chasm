@@ -242,6 +242,11 @@ pub(crate) struct Target {
     pub live: LiveState,
 }
 
+/// Why a prompt steered into a running turn can't be rewound to by an
+/// agent that forks at turn boundaries.
+const STEERED: &str = "that prompt was sent while a turn was running, and joined it; \
+     rewind to the prompt that started that turn instead";
+
 /// A prompt as `prompts` records it.
 struct Sent {
     text: String,
@@ -348,8 +353,11 @@ pub(crate) fn target(
     // A native fork needs a turn boundary. An agent starting afresh
     // gets its history from the timeline cut at the accepted write,
     // even for a steer the agent cleared on interrupt.
-    if status != "dispatched" || (!started_turn && !driver.rewinds_afresh()) {
+    if status != "dispatched" {
         return Err(cannot("that prompt didn't start a turn"));
+    }
+    if !started_turn && !driver.rewinds_afresh() {
+        return Err(cannot(STEERED));
     }
     let cut_run = parse_run(&run).ok_or_else(|| internal(format!("bad run {run}")))?;
     // The outbox retains the request ID even after clearing its payload.

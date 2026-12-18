@@ -1669,7 +1669,7 @@ fn a_steer_joins_the_turn_codex_runs() {
     });
     assert!(
         matches!(&refused, ActResult::Rejected { reason: Rejection::CannotRewind { reason } }
-            if reason.contains("didn't start a turn")),
+            if reason.contains("joined it")),
         "{refused:?}"
     );
 }

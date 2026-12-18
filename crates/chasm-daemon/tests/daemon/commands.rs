@@ -908,7 +908,10 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
     };
     assert_eq!(
         preview.refused.as_deref(),
-        Some("that prompt didn't start a turn")
+        Some(
+            "that prompt was sent while a turn was running, and joined it; \
+             rewind to the prompt that started that turn instead"
+        )
     );
     // Written prompts leave Live: the transcript has them.
     app.wait("the queue and outbox to empty", |app| {
