@@ -28,17 +28,20 @@ impl Render for MarkdownDemo {
             .bg(style.background)
             .p_8()
             .child(chasm_markup_view::render(&self.doc, &style, "body", None));
-        let controls = titlebar::Controls::for_window(window);
-        let Some(buttons) = controls.render(|window, _| window.remove_window()) else {
+        let controls = titlebar::Controls::for_window(window, cx);
+        if !controls.is_client() {
             return body.into_any_element();
-        };
+        }
+        let close = |window: &mut Window, _: &mut App| window.remove_window();
         let bar = div()
             .relative()
             .flex_none()
             .h(px(titlebar::ROW_HEIGHT))
+            .flex()
             .bg(crate::style::bg())
-            .child(self.drag.area("markdown-title").size_full())
-            .child(buttons);
+            .child(self.drag.area("markdown-title").flex_1().h_full())
+            .children(controls.render(close))
+            .children(controls.render_trailing(close));
         self.drag
             .follow(div())
             .relative()

@@ -767,6 +767,13 @@ impl Shell {
             }
         })
         .detach();
+        // The desktop's setting moved the window's own buttons.
+        let shell = cx.entity().downgrade();
+        window
+            .observe_button_layout_changed(move |_, cx| {
+                let _ = shell.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             let was_active = this.window_active;
             this.window_active = window.is_window_active();
@@ -3707,6 +3714,9 @@ impl Shell {
         }
         if let Some(open) = &self.diagnostics {
             return area
+                .when(self.controls.is_client(), |a| {
+                    a.children(self.title_row(cx))
+                })
                 .children(self.crash_banner(cx))
                 .children(self.banner(cx))
                 .child(edge(self.main_edge.clone()))
@@ -3714,6 +3724,9 @@ impl Shell {
         }
         if let Some(open) = &self.settings {
             return area
+                .when(self.controls.is_client(), |a| {
+                    a.children(self.title_row(cx))
+                })
                 .children(self.crash_banner(cx))
                 .children(self.banner(cx))
                 .child(edge(self.main_edge.clone()))
@@ -3811,6 +3824,10 @@ impl Shell {
                 popup,
                 drag: self.drag.clone(),
                 lead: self.title_lead(cx),
+                trail: self
+                    .controls
+                    .render_trailing(Actions::close_window)
+                    .map(IntoElement::into_any_element),
                 title_bar: self.strip_is_title_bar(),
             },
             move |event, window, cx| {
@@ -4251,7 +4268,7 @@ impl Shell {
         let selected = self.selected();
         let state = self.hub.read(cx).state();
         let connection = state.connected().then(|| state.connection());
-        self.controls = titlebar::Controls::for_window(window);
+        self.controls = titlebar::Controls::for_window(window, cx);
         self.sidebar_width = if self.sidebar_hidden {
             0.
         } else {

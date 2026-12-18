@@ -258,6 +258,11 @@ environment or arguments, and those processes' shims' children; at most
 and terminals, once no app has been connected and no agent but a fake one
 has run for ten minutes (CHASM_DEMO_IDLE_SECS seconds if set).
 
+On Linux, CHASM_DEMO_DECORATIONS=LAYOUT makes a --control app draw its
+own window buttons as under a Wayland compositor without server
+decorations, placed by LAYOUT in GNOME's button-layout form, such as
+appmenu:minimize,maximize,close or close,minimize,maximize:.
+
 These drive an app started with --control, in its hidden window, and
 never show it, take the keyboard or the mouse, or need Screen Recording
 permission:
@@ -894,6 +899,10 @@ host_fonts() {
   } >"$conf"
 }
 
+# What of the caller's environment reaches the demo, and a routed demo's
+# worker.
+demo_vars=(CHASM_DEMO_AGY CHASM_DEMO_DECORATIONS CHASM_DEMO_IDLE_SECS CHASM_STREAM_REVEAL)
+
 # Sets iso to the environment of fixture $1's demo, on channel
 # $CHASM_CHANNEL. Nothing of the user's environment reaches it: its own
 # home, user, git and shell configuration, and only system tools besides
@@ -914,7 +923,7 @@ isolation() {
   else
     iso+=(DEMO_DATA_ROOT="$data_root")
   fi
-  for var in CHASM_DEMO_AGY CHASM_DEMO_IDLE_SECS CHASM_STREAM_REVEAL; do
+  for var in "${demo_vars[@]}"; do
     [[ -z "${!var:-}" ]] || iso+=("$var=${!var}")
   done
 }
@@ -1038,8 +1047,12 @@ routed_up() {
   routed_args
   [[ "${fwd[0]:-}" == up ]] || fwd=(up "${fwd[@]}")
   say "routed to $r_host, where the demo runs until down --state $state"
+  local var pass=()
+  for var in "${demo_vars[@]}"; do
+    [[ -z "${!var:-}" ]] || pass+=("$var=${!var}")
+  done
   # Its hints name the handle, not the fixture there.
-  on_worker scripts/demo-app "${fwd[@]}" --detach | while IFS= read -r line; do
+  on_worker env ${pass[@]+"${pass[@]}"} scripts/demo-app "${fwd[@]}" --detach | while IFS= read -r line; do
     printf '%s\n' "${line//"--state $r_fixture"/"--state $(printf %q "$state")"}"
   done || status=$?
   ((status == 0)) || say "if it left anything there: scripts/demo-app down --state $state"

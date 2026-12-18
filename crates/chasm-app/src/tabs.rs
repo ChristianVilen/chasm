@@ -71,8 +71,11 @@ pub struct Props {
     /// What starts the strip while it is the window's top row, the
     /// sidebar hidden: the window's controls and the sidebar's button.
     pub lead: Option<AnyElement>,
+    /// What ends the strip: the window's buttons the desktop puts at the
+    /// right.
+    pub trail: Option<AnyElement>,
     /// The strip is as tall as the sidebar's top row, to centre the
-    /// traffic lights in it.
+    /// window's buttons in it.
     pub title_bar: bool,
 }
 
@@ -157,6 +160,7 @@ pub fn render(
                 .flex_1()
                 .min_w(style::r(32.)),
         );
+    let trail = props.trail.take();
     if let Some((name, live)) = &props.popup {
         let on_event = on_event.clone();
         strip = strip.child(
@@ -195,7 +199,7 @@ pub fn render(
                 .child(SharedString::from(format!("popup · {name}"))),
         );
     }
-    strip
+    strip.children(trail)
 }
 
 /// `element`, tab `tab`'s, made a place a dragged tab of the worktree
@@ -549,6 +553,7 @@ mod tests {
                 popup: None,
                 drag: titlebar::Drag::default(),
                 lead: None,
+                trail: None,
                 title_bar: false,
             };
             let events = self.0.clone();

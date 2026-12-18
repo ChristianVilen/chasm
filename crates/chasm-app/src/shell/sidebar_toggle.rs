@@ -94,23 +94,29 @@ impl Shell {
     }
 
     /// The top row of a main area without a tab strip, while the sidebar
-    /// is hidden: the lead, then room to move the window by.
+    /// is hidden or the window's buttons sit at its right: the lead, room
+    /// to move the window by, then those buttons.
     pub(super) fn title_row(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let lead = self.title_lead(cx)?;
+        let lead = self.title_lead(cx);
+        let trail = self.controls.render_trailing(Actions::close_window);
+        if lead.is_none() && trail.is_none() {
+            return None;
+        }
         Some(
             div()
                 .flex_none()
                 .h(px(titlebar::ROW_HEIGHT))
                 .flex()
-                .child(lead)
-                .child(self.drag.area("title-space").flex_1().h_full()),
+                .children(lead)
+                .child(self.drag.area("title-space").flex_1().h_full())
+                .children(trail),
         )
     }
 
     /// The tab strip is the window's top row while the sidebar is hidden,
-    /// and as tall as the sidebar's for the traffic lights.
+    /// and as tall as the sidebar's for the window's buttons.
     pub(super) fn strip_is_title_bar(&self) -> bool {
-        self.sidebar_hidden && self.controls == titlebar::Controls::TrafficLights
+        self.sidebar_hidden && self.controls != titlebar::Controls::None
     }
 }
 
