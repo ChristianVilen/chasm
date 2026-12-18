@@ -135,7 +135,7 @@ struct Walk<'s> {
     soft_break: &'static str,
     /// Parsing as [`parse_prompt`] does.
     prompt: bool,
-    /// Byte offset of each line's start, when a prompt.
+    /// Byte offset of each line's start.
     lines: Vec<usize>,
     /// Character references decoded so far.
     entities: RefCell<HashMap<String, Option<String>>>,
@@ -147,17 +147,14 @@ impl<'s> Walk<'s> {
             source,
             soft_break,
             prompt: false,
-            lines: Vec::new(),
+            lines: std::iter::once(0)
+                .chain(source.match_indices('\n').map(|(ix, _)| ix + 1))
+                .collect(),
             entities: RefCell::default(),
         }
     }
 
-    fn document(&mut self) -> Document {
-        if self.prompt {
-            self.lines = std::iter::once(0)
-                .chain(self.source.match_indices('\n').map(|(ix, _)| ix + 1))
-                .collect();
-        }
+    fn document(&self) -> Document {
         let arena = Arena::new();
         let root = parse_document(&arena, self.source, &options(self.prompt));
         let blocks = if self.prompt {
@@ -244,6 +241,48 @@ impl<'s> Walk<'s> {
         }
     }
 
+    /// The lines of quote `node` as written, without the `>` that marks
+    /// them as its own or the indentation of the list item it may be in;
+    /// empty for a quote inside another quote.
+    fn quote_source<'a>(&self, node: &'a AstNode<'a>) -> String {
+        if node
+            .ancestors()
+            .skip(1)
+            .any(|n| matches!(n.data().value, NodeValue::BlockQuote | NodeValue::Alert(_)))
+        {
+            return String::new();
+        }
+        let position = node.data().sourcepos;
+        // The quote's `>` is this many bytes into its first line, past
+        // its container's markers; its other lines are indented as much.
+        let indent = position.start.column.saturating_sub(1);
+        let mut out = String::new();
+        for n in position.start.line..=position.end.line {
+            let Some(&start) = n.checked_sub(1).and_then(|ix| self.lines.get(ix)) else {
+                break;
+            };
+            let end = self.lines.get(n).copied().unwrap_or(self.source.len());
+            let line = self.source[start..end].trim_end_matches(['\n', '\r']);
+            let rest = if n == position.start.line {
+                line.get(indent..).unwrap_or("")
+            } else {
+                let spaces = line.len() - line.trim_start_matches(' ').len();
+                &line[spaces.min(indent)..]
+            };
+            let marked = rest.trim_start_matches(' ');
+            let text = match marked.strip_prefix('>') {
+                Some(after) if rest.len() - marked.len() <= 3 => {
+                    after.strip_prefix([' ', '\t']).unwrap_or(after)
+                }
+                // A lazy line, which continues the paragraph above it.
+                _ => rest,
+            };
+            out.push_str(text);
+            out.push('\n');
+        }
+        out.trim_start_matches('\n').trim_end().to_owned()
+    }
+
     /// The source of `node` as typed, as a paragraph.
     fn literal<'a>(&self, node: &'a AstNode<'a>) -> Block {
         let text = self.source[self.range(node)].trim_end();
@@ -294,7 +333,10 @@ impl<'s> Walk<'s> {
                 tight: list.tight,
                 items: node.children().map(|item| self.list_item(item)).collect(),
             }),
-            NodeValue::BlockQuote => Block::Quote(self.blocks(node)),
+            NodeValue::BlockQuote => Block::Quote {
+                blocks: self.blocks(node),
+                source: self.quote_source(node),
+            },
             NodeValue::Alert(alert) => {
                 let kind = match alert.alert_type {
                     comrak::nodes::AlertType::Note => AlertKind::Note,
@@ -312,7 +354,10 @@ impl<'s> Walk<'s> {
                         let marker = format!("[!{}] {title}", kind.label().to_uppercase());
                         let mut quoted = vec![Block::Paragraph(vec![plain(marker)])];
                         quoted.extend(blocks);
-                        Block::Quote(quoted)
+                        Block::Quote {
+                            blocks: quoted,
+                            source: self.quote_source(node),
+                        }
                     }
                 }
             }

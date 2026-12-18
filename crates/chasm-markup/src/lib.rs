@@ -24,7 +24,13 @@ pub enum Block {
         spans: Vec<Span>,
     },
     List(List),
-    Quote(Vec<Block>),
+    Quote {
+        blocks: Vec<Block>,
+        /// The quote's markdown as written, its `>` markers removed and
+        /// any quote inside one level less deep. Empty for a quote inside
+        /// another quote, which copies as part of the outer one.
+        source: String,
+    },
     Alert {
         kind: AlertKind,
         blocks: Vec<Block>,

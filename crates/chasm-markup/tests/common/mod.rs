@@ -45,7 +45,7 @@ fn write_block(out: &mut String, block: &Block, depth: usize) {
                 write_blocks(out, &item.blocks, depth + 2);
             }
         }
-        Block::Quote(blocks) => {
+        Block::Quote { blocks, .. } => {
             writeln!(out, "{pad}quote").unwrap();
             write_blocks(out, blocks, depth + 1);
         }

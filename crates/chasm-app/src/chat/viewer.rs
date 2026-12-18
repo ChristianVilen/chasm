@@ -152,7 +152,7 @@ fn spans<'a>(blocks: &'a [markup::Block], out: &mut Vec<&'a markup::Span>) {
             Block::List(list) => {
                 (list.items.iter()).for_each(|item| self::spans(&item.blocks, out))
             }
-            Block::Quote(blocks) | Block::Alert { blocks, .. } => self::spans(blocks, out),
+            Block::Quote { blocks, .. } | Block::Alert { blocks, .. } => self::spans(blocks, out),
             Block::Table(table) => out.extend(
                 (table.header.iter())
                     .chain(table.rows.iter().flatten())

@@ -1178,7 +1178,7 @@ impl Line {
             match block {
                 Block::Paragraph(s) | Block::Heading { spans: s, .. } => self.leaf(spans(s))?,
                 Block::Code { text, .. } | Block::Html(text) => self.leaf(text.chars())?,
-                Block::Quote(blocks) | Block::Alert { blocks, .. } => self.blocks(blocks)?,
+                Block::Quote { blocks, .. } | Block::Alert { blocks, .. } => self.blocks(blocks)?,
                 Block::List(list) => {
                     for item in &list.items {
                         self.blocks(&item.blocks)?;

@@ -397,7 +397,7 @@ pub use file_links::{EditFile, OpenFile, ViewFile};
 pub(crate) use file_links::{open_externally, opens_externally};
 pub use file_mention::{MentionMenu, OpenMentioned};
 pub use launch::{WorktreeChosen, WorktreeStarted};
-pub use message_link::MessageLinkCopied;
+pub use message_link::{MessageLinkCopied, QuoteCopied};
 pub use session_mention::ShowMentionedSession;
 pub use side_chat::SideChatRequested;
 pub use subagent_pane::PaneWidth;

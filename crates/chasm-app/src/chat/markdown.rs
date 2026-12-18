@@ -383,7 +383,7 @@ pub fn plain_runs<'a>(blocks: &'a [Block], out: &mut Vec<&'a str>) {
                     plain_runs(&item.blocks, out);
                 }
             }
-            Block::Quote(blocks) | Block::Alert { blocks, .. } => plain_runs(blocks, out),
+            Block::Quote { blocks, .. } | Block::Alert { blocks, .. } => plain_runs(blocks, out),
             _ => {}
         }
     }
@@ -418,7 +418,10 @@ pub fn reword(blocks: &[Block], shown: &dyn Fn(&str) -> Option<String>) -> Vec<B
                     .collect(),
                 ..list.clone()
             }),
-            Block::Quote(blocks) => Block::Quote(reword(blocks, shown)),
+            Block::Quote { blocks, source } => Block::Quote {
+                blocks: reword(blocks, shown),
+                source: source.clone(),
+            },
             other => other.clone(),
         })
         .collect()

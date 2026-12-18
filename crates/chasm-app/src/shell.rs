@@ -4325,6 +4325,9 @@ impl Shell {
                     this.toast("Message link copied", None, cx);
                 }),
             )
+            .on_action(cx.listener(|this, _: &crate::chat::QuoteCopied, _, cx| {
+                this.toast("Quote copied", None, cx);
+            }))
             .on_action(
                 cx.listener(|this, show: &crate::chat::ShowMentionedWorktree, _, cx| {
                     let target = this.model.projects.iter().find(|p| {

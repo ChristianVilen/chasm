@@ -69,7 +69,7 @@ impl Walk {
         match block {
             Block::Paragraph(spans) | Block::Heading { spans, .. } => self.spans(spans),
             Block::Code { text, .. } | Block::Html(text) => self.push(text.clone(), Vec::new()),
-            Block::Quote(blocks) | Block::Alert { blocks, .. } => {
+            Block::Quote { blocks, .. } | Block::Alert { blocks, .. } => {
                 for block in blocks {
                     self.block(block);
                 }

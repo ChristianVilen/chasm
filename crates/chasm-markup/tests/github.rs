@@ -342,3 +342,90 @@ fn prompt_lists_and_quotes_keep_their_text() {
         "list ordered start=1 tight\n  item\n    paragraph\n      \"a\"\n  item\n    paragraph\n      \"b\"\n"
     );
 }
+
+/// The copy source of every quote in `markdown`, in reading order, inner
+/// quotes and quotes in list items included.
+fn quote_sources(markdown: &str) -> Vec<String> {
+    fn walk(blocks: &[markup::Block], out: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                markup::Block::Quote { blocks, source } => {
+                    out.push(source.clone());
+                    walk(blocks, out);
+                }
+                markup::Block::Alert { blocks, .. } => walk(blocks, out),
+                markup::Block::List(list) => {
+                    for item in &list.items {
+                        walk(&item.blocks, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&github::parse(markdown).blocks, &mut out);
+    out
+}
+
+#[test]
+fn a_quote_keeps_its_markdown_without_markers() {
+    let md = "Draft:\n\n\
+              > Hi team,\n\
+              >\n\
+              > The fix is in [#42](https://example.com/42): run `just check`\n\
+              > and **then** merge.\n\
+              >\n\
+              > | Step | Who |\n\
+              > |:-----|----:|\n\
+              > | `build` | *me* |\n\
+              >\n\
+              > Thanks!\n\
+              \n\
+              After.\n";
+    assert_eq!(
+        quote_sources(md),
+        ["Hi team,\n\
+          \n\
+          The fix is in [#42](https://example.com/42): run `just check`\n\
+          and **then** merge.\n\
+          \n\
+          | Step | Who |\n\
+          |:-----|----:|\n\
+          | `build` | *me* |\n\
+          \n\
+          Thanks!"]
+    );
+}
+
+#[test]
+fn a_quote_keeps_its_lists_and_lazy_lines() {
+    let md = ">- one\n>   - nested\n> 2. two\n>\n>Lazy start\ncontinued\n";
+    assert_eq!(
+        quote_sources(md),
+        ["- one\n  - nested\n2. two\n\nLazy start\ncontinued"]
+    );
+}
+
+#[test]
+fn an_inner_quote_copies_one_level_less_deep_with_the_outer() {
+    let md = "> outer\n>\n> > inner\n> > more\n>\n> after\n";
+    assert_eq!(quote_sources(md), ["outer\n\n> inner\n> more\n\nafter", ""]);
+}
+
+#[test]
+fn a_quote_in_a_list_item_drops_the_items_indentation() {
+    let md = "- item\n\n  > quoted `code`\n  > - point\n- > first line\n  > second\n";
+    assert_eq!(
+        quote_sources(md),
+        ["quoted `code`\n- point", "first line\nsecond"]
+    );
+}
+
+#[test]
+fn a_titled_alert_copies_as_written() {
+    assert_eq!(
+        quote_sources("> [!NOTE] Heads up\n> body\n"),
+        ["[!NOTE] Heads up\nbody"]
+    );
+}

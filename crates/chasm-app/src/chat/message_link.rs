@@ -1,6 +1,7 @@
 //! Links to a turn of the chat, `@session:<id>#<turn>`: the right-click
 //! menu of a prompt or reply copies one, and a chip of one, clicked in
-//! another chat, shows this one scrolled to the turn.
+//! another chat, shows this one scrolled to the turn. The same menu, opened
+//! on a quote, also copies the quote's markdown.
 //!
 //! A turn is numbered as [`chasm_model::SessionMention`] says: by its
 //! prompt's place among the main conversation's prompts, as the minimap
@@ -10,28 +11,42 @@
 use chasm_model::{ItemBody, ScopeId, SessionMention};
 use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, MouseButton, MouseDownEvent, Pixels, Point, Window,
-    div, prelude::*,
+    AnyElement, App, ClipboardItem, Context, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, Window, div, prelude::*,
 };
 
 use super::ChatView;
 use super::model::RowKey;
 use super::session_mention::Excerpts;
 
-/// The menu of a prompt or reply, open at a point, with the link it
-/// copies.
+/// The menu of a prompt or reply, open at a point, with the link and the
+/// quote it copies.
 pub(super) struct LinkMenu {
     at: Point<Pixels>,
-    link: SessionMention,
+    /// `None` until the turn is counted.
+    link: Option<SessionMention>,
+    /// The markdown of the quote the menu opened on.
+    quote: Option<SharedString>,
 }
 
-/// The menu's only item.
+const COPY_QUOTE: &str = "Copy quote";
 const COPY_LINK: &str = "Copy message link";
+
+#[derive(Clone, Copy)]
+enum Pick {
+    Quote,
+    Link,
+}
 
 /// Asks the shell to say a message link was copied.
 #[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
 #[action(namespace = chat, no_json)]
 pub struct MessageLinkCopied;
+
+/// Asks the shell to say a quote was copied.
+#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = chat, no_json)]
+pub struct QuoteCopied;
 
 impl ChatView {
     /// The turn of row `ix` of the transcript, counting from 1, if it is
@@ -119,13 +134,16 @@ impl ChatView {
         if self.quote_menu_takes(event.position, cx) {
             return;
         }
-        let Some(turn) = self.turn_at(ix, cx) else {
+        let link = (self.turn_at(ix, cx)).map(|turn| SessionMention::turn(self.session, turn));
+        let quote = chasm_markup_view::pressed_quote(event.position, cx);
+        if link.is_none() && quote.is_none() {
             return;
-        };
+        }
         cx.stop_propagation();
         self.link_menu = Some(LinkMenu {
             at: event.position,
-            link: SessionMention::turn(self.session, turn),
+            link,
+            quote,
         });
         cx.notify();
     }
@@ -133,15 +151,28 @@ impl ChatView {
     /// The menu of a prompt or reply, while open.
     pub(super) fn render_link_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.link_menu.as_ref()?;
-        let items = [MenuItem::action(COPY_LINK, ())];
+        let items: Vec<_> = [
+            menu.quote
+                .as_ref()
+                .map(|_| MenuItem::action(COPY_QUOTE, Pick::Quote)),
+            menu.link
+                .as_ref()
+                .map(|_| MenuItem::action(COPY_LINK, Pick::Link)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let pick = cx.entity().downgrade();
         let dismiss = pick.clone();
         Some(
             anchored_menu(menu_panel(
                 &items,
-                move |(), window, cx| {
-                    pick.update(cx, |this, cx| this.copy_message_link(window, cx))
-                        .ok();
+                move |picked, window, cx| {
+                    pick.update(cx, |this, cx| match picked {
+                        Pick::Quote => this.copy_menu_quote(window, cx),
+                        Pick::Link => this.copy_message_link(window, cx),
+                    })
+                    .ok();
                 },
                 move |_, cx| {
                     dismiss
@@ -162,10 +193,9 @@ impl ChatView {
     /// Copies the open menu's link, and notes the start of its turn's
     /// prompt for the chip it makes.
     fn copy_message_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.link_menu.take() else {
+        let Some(link) = self.link_menu.take().and_then(|m| m.link) else {
             return;
         };
-        let link = menu.link;
         if let Some(turn) = link.turn
             && let Some(excerpt) = self.turn_excerpt(turn, cx)
         {
@@ -173,6 +203,16 @@ impl ChatView {
         }
         cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
         window.dispatch_action(Box::new(MessageLinkCopied), cx);
+        cx.notify();
+    }
+
+    /// Copies the markdown of the quote the open menu is on.
+    fn copy_menu_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(quote) = self.link_menu.take().and_then(|m| m.quote) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(quote.to_string()));
+        window.dispatch_action(Box::new(QuoteCopied), cx);
         cx.notify();
     }
 
@@ -345,5 +385,55 @@ mod tests {
         frames(cx);
         assert!(in_view(&chat, question_2, cx));
         assert!(chat.read_with(cx, |c, _| c.minimap.turn.is_none()));
+    }
+
+    /// A right-click on a quote in a reply offers its markdown first.
+    #[gpui::test]
+    fn a_quotes_menu_copies_its_markdown(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let text = "Send this:\n\n> Hi, see `x` and\n> [docs](https://example.com).\n\nDone.";
+        serve(
+            cx,
+            vec![
+                prompt(0, "Question 0"),
+                reply(1, text, chasm_model::ItemStatus::Complete),
+            ],
+            None,
+        );
+        frames(cx);
+        let chat = chats[0].clone();
+        let none = Modifiers::none();
+        let at = cx.debug_bounds("quote").expect("the quote").center();
+        cx.simulate_mouse_down(at, MouseButton::Right, none);
+        cx.simulate_mouse_up(at, MouseButton::Right, none);
+        frames(cx);
+        let item = cx.debug_bounds("menu-item-0").unwrap();
+        cx.simulate_click(item.center(), none);
+        frames(cx);
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(
+            copied.as_deref(),
+            Some("Hi, see `x` and\n[docs](https://example.com).")
+        );
+        assert!(chat.read_with(cx, |c, _| c.link_menu.is_none()));
+
+        // Outside the quote the menu only links.
+        let after = rows_of(&chat, 1, cx).last().copied().unwrap();
+        let at = cx
+            .debug_bounds(format!("message-row-{after}").leak())
+            .unwrap()
+            .center();
+        cx.simulate_mouse_down(at, MouseButton::Right, none);
+        cx.simulate_mouse_up(at, MouseButton::Right, none);
+        frames(cx);
+        assert!(cx.debug_bounds("menu-item-0").is_some());
+        assert!(cx.debug_bounds("menu-item-1").is_none());
+        let menu = chat.read_with(cx, |c, _| {
+            c.link_menu
+                .as_ref()
+                .map(|m| (m.quote.clone(), m.link.is_some()))
+        });
+        assert_eq!(menu, Some((None, true)));
     }
 }

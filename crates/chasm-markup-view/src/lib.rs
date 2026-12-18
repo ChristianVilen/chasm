@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 pub use highlight::{Lookup, lookup as highlight_lookup, stats as highlight_stats};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontFeatures, FontWeight, Hsla, Pixels,
-    SharedString, Window, div, prelude::*, px, relative, rgba, svg,
+    AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontFeatures, FontWeight, Global, Hsla,
+    MouseButton, Pixels, Point, SharedString, Window, div, prelude::*, px, relative, rgba, svg,
 };
 use markup::highlight::Token;
 use markup::quote::leaves;
@@ -92,6 +92,11 @@ pub struct MarkupStyle {
     /// edge, which code never runs under, shown while the pointer is on
     /// the block.
     pub code_copy: Option<CodeCopy>,
+    /// A Copy button, in `code_copy`'s look, on each quote not inside
+    /// another, that copies its markdown without the `>` markers. It sits
+    /// at the quote's top right, in a column of its own, shown while the
+    /// pointer is on the quote.
+    pub quote_copy: bool,
     pub code_border: Option<Hsla>,
     /// Wrap long code lines instead of scrolling them sideways.
     pub code_wraps: bool,
@@ -447,6 +452,7 @@ impl MarkupStyle {
             code_inset: None,
             code_header: None,
             code_copy: None,
+            quote_copy: false,
             code_border: None,
             code_wraps: false,
             syntax: Some(SyntaxColors::github(dark)),
@@ -621,7 +627,7 @@ pub fn ends_in_text(block: &Block, part: Part) -> bool {
         (_, Block::Paragraph(_) | Block::Heading { .. } | Block::Code { .. } | Block::Html(_)) => {
             true
         }
-        (_, Block::Quote(blocks) | Block::Alert { blocks, .. }) => last(blocks),
+        (_, Block::Quote { blocks, .. } | Block::Alert { blocks, .. }) => last(blocks),
         (_, Block::List(list)) => list.items.last().is_some_and(|i| last(&i.blocks)),
         (_, Block::Table(table)) => !table.header.is_empty(),
         (_, Block::Rule) => false,
@@ -648,6 +654,8 @@ struct Renderer<'a> {
     /// Element ids are scoped by the body's root id, so a counter suffices.
     next_id: u64,
     list_depth: usize,
+    /// Quotes the block being rendered is inside.
+    quote_depth: usize,
     /// Font size of the heading whose text is being rendered.
     heading_size: Option<Pixels>,
     select: Option<SelectBody>,
@@ -670,6 +678,7 @@ impl<'a> Renderer<'a> {
             style,
             next_id: 0,
             list_depth: 0,
+            quote_depth: 0,
             heading_size: None,
             select,
             paragraphs: 0,
@@ -797,23 +806,37 @@ impl<'a> Renderer<'a> {
                     .into_any_element()
             }
             Block::List(list) => self.list(list),
-            Block::Quote(blocks) => div()
-                .relative()
-                .pl(style.quote_bar_width + style.quote_padding)
-                .pr(style.quote_padding)
-                .text_color(style.quote_text_color)
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(style.quote_bar_width)
-                        .rounded(style.quote_bar_radius)
-                        .bg(style.quote_bar_color),
-                )
-                .children(self.blocks(blocks, style.block_gap))
-                .into_any_element(),
+            Block::Quote { blocks, source } => {
+                self.quote_depth += 1;
+                let body = self.blocks(blocks, style.block_gap);
+                self.quote_depth -= 1;
+                let frame = div()
+                    .relative()
+                    .pl(style.quote_bar_width + style.quote_padding)
+                    .pr(style.quote_padding)
+                    .text_color(style.quote_text_color)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(style.quote_bar_width)
+                            .rounded(style.quote_bar_radius)
+                            .bg(style.quote_bar_color),
+                    );
+                match &style.code_copy {
+                    Some(look) if style.quote_copy && self.quote_depth == 0 => QuoteBlock {
+                        id: self.id(),
+                        source: SharedString::from(source.clone()),
+                        look: look.clone(),
+                        frame,
+                        body,
+                    }
+                    .into_any_element(),
+                    _ => frame.children(body).into_any_element(),
+                }
+            }
             Block::Alert { kind, blocks } => {
                 let color = style.alert_colors.get(*kind);
                 div()
@@ -1524,7 +1547,7 @@ impl RenderOnce for CodeBlock {
             (state.at.is_some(), state.edge)
         };
         let one_line = !self.text.trim_end().contains('\n');
-        let button = copy_button(&look, shown, since, copied, self.text, &group);
+        let button = copy_button(&look, "code", shown, since, copied, self.text, &group);
         match self.header {
             Some(header) => self.frame.child(header.child(button)).child(self.body),
             None => {
@@ -1564,7 +1587,74 @@ impl RenderOnce for CodeBlock {
     }
 }
 
-/// Whether a code block just copied, and when that last changed.
+/// A quote not inside another, with [`MarkupStyle::quote_copy`]'s
+/// button, which copies `source`, and a note of it for a right-click
+/// menu (see [`pressed_quote`]).
+#[derive(IntoElement)]
+struct QuoteBlock {
+    id: ElementId,
+    source: SharedString,
+    look: CodeCopy,
+    /// The quote's box and bar.
+    frame: Div,
+    body: Vec<AnyElement>,
+}
+
+impl RenderOnce for QuoteBlock {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = self.look;
+        let copied = window.use_keyed_state(self.id, cx, |_, _| CopyState::default());
+        // Unique on screen, as hover groups must be.
+        let group = SharedString::from(format!("quote-copy-{}", copied.entity_id()));
+        let (shown, since) = {
+            let state = copied.read(cx);
+            (state.at.is_some(), state.edge)
+        };
+        let source = self.source.clone();
+        let button = copy_button(&look, "quote", shown, since, copied, self.source, &group);
+        let block = SharedString::from(format!("{group}-block"));
+        let button = if shown {
+            button
+        } else {
+            Hover::revealed(button, &block)
+        };
+        self.frame
+            .group(block.clone())
+            .debug_selector(|| "quote".to_owned())
+            .child(Hover::probe(block))
+            .child(
+                div()
+                    .flex()
+                    .gap(look.inset)
+                    .child(div().flex_1().min_w_0().children(self.body))
+                    .child(div().flex_none().w(look.height).child(button)),
+            )
+            .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                cx.set_global(PressedQuote {
+                    at: event.position,
+                    source: source.clone(),
+                });
+            })
+    }
+}
+
+/// The quote the latest right-click pressed on, if it has a Copy button.
+struct PressedQuote {
+    at: Point<Pixels>,
+    source: SharedString,
+}
+
+impl Global for PressedQuote {}
+
+/// The markdown [`MarkupStyle::quote_copy`] copies of the quote a
+/// right-click at `at` pressed on, for a menu that the click opens: quotes
+/// note it before the elements around them hear of the click.
+pub fn pressed_quote(at: Point<Pixels>, cx: &App) -> Option<SharedString> {
+    let pressed = cx.try_global::<PressedQuote>()?;
+    (pressed.at == at).then(|| pressed.source.clone())
+}
+
+/// Whether a code block or quote just copied, and when that last changed.
 #[derive(Default)]
 struct CopyState {
     /// When the latest copy was made, while the button says so.
@@ -1573,22 +1663,33 @@ struct CopyState {
     edge: Option<Instant>,
 }
 
-/// The Copy button of a code block of `text`, saying "Copied" while
-/// `shown`: `copied` holds when it last copied, for
+/// The Copy button of a code block or quote, `kind`, of `text`, saying
+/// "Copied" while `shown`: `copied` holds when it last copied, for
 /// [`CodeCopy::copied_for`].
 fn copy_button(
     look: &CodeCopy,
+    kind: &'static str,
     shown: bool,
     since: Option<Instant>,
     copied: Entity<CopyState>,
     text: SharedString,
     group: &SharedString,
 ) -> gpui::Stateful<Div> {
-    let label = if shown { "Copied" } else { "Copy code" };
+    let label = SharedString::from(if shown {
+        "Copied".to_owned()
+    } else {
+        format!("Copy {kind}")
+    });
     let (hover_color, copied_for) = (look.hover_color, look.copied_for);
     div()
-        .id("copy-code")
-        .debug_selector(move || if shown { "code-copied" } else { "copy-code" }.to_owned())
+        .id(SharedString::from(format!("copy-{kind}")))
+        .debug_selector(move || {
+            if shown {
+                format!("{kind}-copied")
+            } else {
+                format!("copy-{kind}")
+            }
+        })
         .group(group.clone())
         .flex_none()
         .flex()
@@ -1615,7 +1716,9 @@ fn copy_button(
             shown,
             since,
         ))
-        .tooltip_beside(move |_, cx| chasm_ui::tip::labelled(label, None::<SharedString>, cx))
+        .tooltip_beside(move |_, cx| {
+            chasm_ui::tip::labelled(label.clone(), None::<SharedString>, cx)
+        })
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
@@ -1679,6 +1782,7 @@ mod tests {
                 copied_color: gpui::black(),
                 copied_for: std::time::Duration::from_millis(1500),
             });
+            style.quote_copy = true;
             gpui::div()
                 .w(self.1)
                 .child(super::render(&self.0, &style, "body", None))
@@ -1705,6 +1809,62 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("copy-code").is_some());
         assert!(cx.debug_bounds("code-copied").is_none());
+    }
+
+    #[gpui::test]
+    fn a_quotes_copy_button_copies_its_markdown_and_says_so(cx: &mut gpui::TestAppContext) {
+        let doc = markup::github::parse(
+            "> Ship it, see [the PR](https://example.com/1) and `just check`.\n\
+             >\n\
+             > > inner\n\
+             >\n\
+             > | a | b |\n\
+             > |---|---|\n\
+             > | 1 | 2 |\n",
+        );
+        let (_, cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
+        cx.run_until_parked();
+        // The inner quote copies with the outer one, so has no button.
+        assert!(cx.debug_bounds("copy-quote").is_some());
+        let quote = cx.debug_bounds("quote").expect("a quote");
+        cx.simulate_mouse_move(quote.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let button = cx.debug_bounds("copy-quote").expect("a Copy button");
+        assert!(button.right() <= quote.right() && button.top() >= quote.top());
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some(
+                "Ship it, see [the PR](https://example.com/1) and `just check`.\n\
+                 \n\
+                 > inner\n\
+                 \n\
+                 | a | b |\n\
+                 |---|---|\n\
+                 | 1 | 2 |"
+            )
+        );
+        assert!(cx.debug_bounds("quote-copied").is_some());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1600));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("quote-copied").is_none());
+    }
+
+    #[gpui::test]
+    fn a_right_click_in_a_quote_notes_its_markdown(cx: &mut gpui::TestAppContext) {
+        let doc = markup::github::parse("before\n\n> - one\n> - two\n");
+        let (_, cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
+        cx.run_until_parked();
+        let quote = cx.debug_bounds("quote").expect("a quote");
+        let at = quote.center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let noted = cx.update(|_, cx| super::pressed_quote(at, cx));
+        assert_eq!(noted.as_deref(), Some("- one\n- two"));
+        let elsewhere = cx.update(|_, cx| super::pressed_quote(quote.origin, cx));
+        assert_eq!(elsewhere, None);
     }
 
     #[gpui::test]
