@@ -148,6 +148,7 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     db(&mut |tx| crate::schedule::prune(tx, cutoff))?;
     db(&mut |tx| auto_continues(tx, cutoff))?;
     db(&mut |tx| reports(tx, cutoff))?;
+    db(&mut |tx| agent_answers(tx, cutoff))?;
     db(&mut |tx| stopped_jobs(tx, cutoff))?;
     db(&mut |tx| blank_wake_prompts(tx, cutoff))?;
     let (copies, bytes) = transcript_copies(shared).map_err(|e| e.to_string())?;
@@ -291,6 +292,18 @@ fn reports(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
         &format!(
             "DELETE FROM reports WHERE rowid IN \
              (SELECT rowid FROM reports WHERE at_ms < ?1 LIMIT {BATCH})"
+        ),
+        [cutoff],
+    )
+}
+
+/// Deletes the records of agents' answers given before `cutoff`: they
+/// matter only to the reports of the turns they answered in.
+fn agent_answers(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
+    tx.execute(
+        &format!(
+            "DELETE FROM agent_answers WHERE rowid IN \
+             (SELECT rowid FROM agent_answers WHERE at_ms < ?1 LIMIT {BATCH})"
         ),
         [cutoff],
     )

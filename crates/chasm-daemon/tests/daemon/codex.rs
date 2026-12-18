@@ -345,6 +345,7 @@ fn a_command_codex_asks_to_run_is_approved() {
         session,
         request: open.id.clone(),
         mode: None,
+        from: None,
     }));
     wait_turn(&live, &session_id, RunSeq(1), 1);
 
@@ -613,6 +614,7 @@ fn project_close_rechecks_second_approval(queued: bool) {
         session,
         request: requests[1].id.clone(),
         mode: None,
+        from: None,
     }));
     let reply_projected = |app: &App| {
         app.live(detail).is_some_and(|s| {
@@ -2234,6 +2236,7 @@ fn a_question_codex_asks_is_answered() {
             labels: vec!["Teal".into()],
             text: None,
         }],
+        from: None,
     }));
     wait_turn(&live, &session_id, RunSeq(1), 1);
     let writes = written(&live, &session_id, "1");
@@ -2279,6 +2282,7 @@ fn an_answered_codex_question_leaves_the_index_at_once() {
             labels: vec!["Teal".into()],
             text: None,
         }],
+        from: None,
     }));
     app.wait("the turn working on", |app| {
         app.summary(index, session).is_some_and(|s| {
@@ -2301,6 +2305,7 @@ fn a_question_codex_asks_can_be_denied() {
         session,
         request: open.id.clone(),
         message: None,
+        from: None,
     }));
     wait_turn(&live, &session_id, RunSeq(1), 1);
     let writes = written(&live, &session_id, "1");
@@ -2356,6 +2361,7 @@ fn codex_interaction_permissions_are_retired_on_disconnect_or_withdrawal() {
                 session,
                 request: open.id.clone(),
                 mode: None,
+                from: None,
             }),
             ActResult::Rejected { .. }
         ));
@@ -2974,6 +2980,7 @@ fn codex_modes_are_each_turn_s_approvals_and_sandbox() {
         session,
         request: open.id,
         mode: None,
+        from: None,
     }));
     wait_turn(&live, &sid, RunSeq(1), 2);
     assert_eq!(

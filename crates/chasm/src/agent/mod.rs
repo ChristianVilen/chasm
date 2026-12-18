@@ -705,11 +705,13 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 true => Action::ApproveAlways {
                     session,
                     request: id.clone(),
+                    from: me(),
                 },
                 false => Action::Approve {
                     session,
                     request: id.clone(),
                     mode: None,
+                    from: me(),
                 },
             })?;
             closed(&mut ctx, &agent, &id)?;
@@ -726,6 +728,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 session: agent.id(),
                 request: id.clone(),
                 message: reason,
+                from: me(),
             })?;
             closed(&mut ctx, &agent, &id)?;
             println!("denied");
@@ -748,6 +751,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 session: agent.id(),
                 request: id.clone(),
                 answers,
+                from: me(),
             })?;
             closed(&mut ctx, &agent, &id)?;
             println!("answered");

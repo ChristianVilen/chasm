@@ -637,6 +637,7 @@ impl ChatView {
                             let action = Action::ApproveAlways {
                                 session,
                                 request: request.clone(),
+                                from: None,
                             };
                             let sent = this.actions.update(cx, |a, cx| {
                                 a.act(Busy::Request(session, request.clone()), action, cx)
@@ -675,6 +676,7 @@ impl ChatView {
                                     session,
                                     request: request.clone(),
                                     mode,
+                                    from: None,
                                 };
                                 let sent = this.actions.update(cx, |a, cx| {
                                     a.act(Busy::Request(session, request.clone()), action, cx)
@@ -1559,6 +1561,7 @@ impl ChatView {
             session,
             request: request.clone(),
             answers,
+            from: None,
         };
         if self
             .actions

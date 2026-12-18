@@ -356,6 +356,7 @@ fn receipts_drafts_and_marks() {
             session,
             request,
             mode: None,
+            from: None,
         }),
         rejected(Rejection::NotFound {})
     );
@@ -482,6 +483,7 @@ fn an_approval_is_written_once_across_a_crash() {
                 session,
                 request: request.clone(),
                 mode: None,
+                from: None,
             },
         );
         std::thread::sleep(Duration::from_millis(delay_ms));
@@ -494,6 +496,7 @@ fn an_approval_is_written_once_across_a_crash() {
             session,
             request,
             mode: None,
+            from: None,
         };
         // Decided before the kill or after, the action is done once.
         assert_eq!(app.act_as(id, approve.clone()), done(None));
@@ -5019,7 +5022,8 @@ fn always_allow_adds_the_offered_rules_for_the_session() {
     assert_eq!(
         app.act(Action::ApproveAlways {
             session,
-            request: request.clone()
+            request: request.clone(),
+            from: None,
         }),
         rejected(Rejection::NotFound {})
     );
@@ -5028,6 +5032,7 @@ fn always_allow_adds_the_offered_rules_for_the_session() {
             session,
             request,
             mode: None,
+            from: None,
         }),
         done(None)
     );
@@ -5035,7 +5040,8 @@ fn always_allow_adds_the_offered_rules_for_the_session() {
     assert_eq!(
         app.act(Action::ApproveAlways {
             session,
-            request: request.clone()
+            request: request.clone(),
+            from: None,
         }),
         done(None)
     );
@@ -5045,6 +5051,7 @@ fn always_allow_adds_the_offered_rules_for_the_session() {
             session,
             request,
             mode: None,
+            from: None,
         }),
         rejected(Rejection::AlreadyResolved {})
     );
@@ -6244,6 +6251,7 @@ fn a_plan_approved_to_accept_edits_leaves_plan_mode_for_accept_edits() {
         session,
         request: request.clone(),
         mode: Some(chasm_model::AgentMode::AcceptEdits),
+        from: None,
     };
     assert_eq!(app.act(approve), done(None));
     wait_until("acceptEdits taken", || {
@@ -6297,6 +6305,7 @@ fn feedback_on_a_plan_keeps_planning() {
         session,
         request: first.clone(),
         message: Some("Add a test step.".into()),
+        from: None,
     };
     assert_eq!(app.act(deny), done(None));
     wait_until("the revised plan", || {
@@ -6317,6 +6326,7 @@ fn feedback_on_a_plan_keeps_planning() {
         session,
         request: revised.id,
         mode: None,
+        from: None,
     };
     assert_eq!(app.act(approve), done(None));
     wait_until("plan mode left", || {
@@ -6344,6 +6354,7 @@ fn approving_with_a_mode_is_only_for_plans() {
         session,
         request,
         mode: Some(chasm_model::AgentMode::AcceptEdits),
+        from: None,
     };
     assert_eq!(app.act(approve), rejected(Rejection::NotFound {}));
 }
@@ -6374,6 +6385,7 @@ fn approving_a_plan_spends_the_plan_mode_choice() {
             session,
             request,
             mode: None,
+            from: None,
         }),
         done(None)
     );

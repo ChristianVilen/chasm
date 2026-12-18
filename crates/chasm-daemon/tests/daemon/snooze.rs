@@ -248,6 +248,7 @@ fn snoozes_hold_their_baseline_and_deadlines_across_a_restart() {
                 provider: "perm-1".into(),
             },
             mode: None,
+            from: None,
         },
     );
     assert!(matches!(result, ActResult::Done { .. }), "{result:?}");

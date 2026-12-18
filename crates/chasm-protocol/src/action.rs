@@ -231,6 +231,10 @@ pub enum Action {
         request: RequestId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<chasm_model::AgentMode>,
+        /// The chasm session whose agent answers, when another agent does
+        /// rather than the user. Attributes, doesn't authenticate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
     },
     /// Approves as `Approve` does, and takes the request's
     /// [`AlwaysOffer`](chasm_model::AlwaysOffer): the agent allows calls
@@ -239,17 +243,26 @@ pub enum Action {
     ApproveAlways {
         session: SessionId,
         request: RequestId,
+        /// As `Approve`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
     },
     Deny {
         session: SessionId,
         request: RequestId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// As `Approve`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
     },
     Answer {
         session: SessionId,
         request: RequestId,
         answers: Vec<QuestionAnswer>,
+        /// As `Approve`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
     },
     /// Interrupts `turn` if it is still the current turn.
     Interrupt { session: SessionId, turn: TurnId },

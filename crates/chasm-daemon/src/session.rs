@@ -1227,6 +1227,7 @@ impl Actor {
                     session,
                     live,
                     turn,
+                    turn.user_answered(db),
                     crate::now_ms(),
                     self.projector().last_activity_ms(),
                     self.projector().driver().wakes_for_tasks(),

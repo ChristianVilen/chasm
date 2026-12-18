@@ -39,6 +39,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0021_ci.sql"),
     include_str!("../migrations/0022_rewind_carry_from.sql"),
     include_str!("../migrations/0023_project_renamed.sql"),
+    include_str!("../migrations/0024_agent_answers.sql"),
 ];
 
 #[derive(Debug)]
@@ -219,6 +220,7 @@ mod tests {
             tables,
             [
                 "active_profile",
+                "agent_answers",
                 "auto_continues",
                 "checkout_history",
                 "checkout_origins",

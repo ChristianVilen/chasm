@@ -70,6 +70,7 @@ impl ChatView {
             session,
             request: request.clone(),
             message,
+            from: None,
         };
         let sent = self
             .actions

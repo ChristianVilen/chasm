@@ -434,6 +434,7 @@ fn extension_dialogs_are_answered() {
                 labels: labels.iter().map(|l| (*l).to_owned()).collect(),
                 text: text.map(str::to_owned),
             }],
+            from: None,
         }));
         wait_until("the answer to be written", || {
             live.live_state(&session_id)
@@ -1337,4 +1338,94 @@ fn pi_is_titled_once_while_the_first_turn_is_running() {
         calls.contains("<message>\nSay hello.\n</message>"),
         "{calls}"
     );
+}
+
+/// What chasmd reported of `session`'s turns to the agent that prompted
+/// it: the `reports` keys, `request:…` for a request, `end:…` for the
+/// turn's end.
+fn reports(live: &Live, session: SessionId) -> Vec<String> {
+    let db = live.env.db();
+    let mut stmt = db
+        .prepare("SELECT key FROM reports WHERE session_id = ?1 ORDER BY at_ms, key")
+        .unwrap();
+    stmt.query_map([session.to_string()], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Has a worker, prompted by another agent, run `/chasm-ask`, whose two
+/// dialogs come in one turn; the first is answered `from` the agent named,
+/// or by the user. Returns the reports made of its turn once its end was
+/// reported.
+fn ask_for_an_agent(first_from: impl FnOnce(SessionId) -> Option<SessionId>) -> Vec<String> {
+    let live = Live::pi(&scripts("dialogs"));
+    let mut app = App::new(&live);
+    // The sender needn't run: its reports are recorded all the same.
+    let boss: SessionId = ulid::Ulid::generate().to_string().parse().unwrap();
+    let worker = new_session(&live, &mut app);
+    let id = worker.to_string();
+    done(app.act(Action::Send {
+        attachments: Vec::new(),
+        session: worker,
+        text: "/chasm-ask".into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: Some(boss),
+        no_report: false,
+    }));
+    let answer = |app: &mut App, open: &chasm_model::OpenRequest, label: &str, text, from| {
+        let Request::Question { questions } = &open.req else {
+            panic!("{open:?}");
+        };
+        done(app.act(Action::Answer {
+            session: worker,
+            request: open.id.clone(),
+            answers: vec![QuestionAnswer {
+                question: questions[0].question.clone(),
+                labels: (!label.is_empty()).then(|| label.to_owned()).into_iter().collect(),
+                text,
+            }],
+            from,
+        }));
+    };
+    let first = wait_request(&live, &id);
+    // The first request is reported at once.
+    wait_until("the first request reported", || {
+        reports(&live, worker)
+            .iter()
+            .any(|k| k.starts_with("request:"))
+    });
+    answer(&mut app, &first, "Blue", None, first_from(boss));
+    wait_until("the second request", || {
+        (live.live_state(&id).open_requests.iter()).any(|r| r.id != first.id)
+    });
+    let second = live.live_state(&id).open_requests[0].clone();
+    answer(&mut app, &second, "", Some("Sky".to_owned()), None);
+    wait_turn(&live, &id, RunSeq(1), 1);
+    wait_until("the turn's end reported", || {
+        reports(&live, worker).iter().any(|k| k.starts_with("end:"))
+    });
+    reports(&live, worker)
+}
+
+/// Once the user answers one of a worker's requests in the worker itself,
+/// its later requests in that turn aren't reported to the agent that
+/// prompted it; the turn's end still is.
+#[test]
+fn requests_after_the_users_answer_are_not_reported() {
+    let keys = ask_for_an_agent(|_| None);
+    let requests = keys.iter().filter(|k| k.starts_with("request:")).count();
+    let ends = keys.iter().filter(|k| k.starts_with("end:")).count();
+    assert_eq!((requests, ends), (1, 1), "{keys:?}");
+}
+
+/// An answer an agent gives doesn't quiet the reports: the user hasn't
+/// been at the worker.
+#[test]
+fn an_agents_answer_leaves_later_requests_reported() {
+    let keys = ask_for_an_agent(Some);
+    let requests = keys.iter().filter(|k| k.starts_with("request:")).count();
+    let ends = keys.iter().filter(|k| k.starts_with("end:")).count();
+    assert_eq!((requests, ends), (2, 1), "{keys:?}");
 }

@@ -360,6 +360,7 @@ fn an_approval_survives_restarts_and_is_written_once() {
     let approve = Action::ApproveAlways {
         session,
         request: open.id.clone(),
+        from: None,
     };
     app.client.act_with_id(id, approve.clone());
     drop(app);
@@ -418,6 +419,7 @@ fn a_form_question_is_answered() {
         session,
         request: open.id.clone(),
         answers,
+        from: None,
     });
     assert!(matches!(answered, ActResult::Done { .. }), "{answered:?}");
     wait_turn(&live, &session_id, RunSeq(1), 1);
@@ -483,6 +485,7 @@ fn a_steer_waits_for_an_open_question() {
         session,
         request: open.id.clone(),
         answers,
+        from: None,
     });
     assert!(matches!(answered, ActResult::Done { .. }), "{answered:?}");
     wait_until("the steer to go out", || prompts(&live) == 2);
@@ -506,6 +509,7 @@ fn an_interrupt_cancels_the_turn() {
         session,
         request: open.id,
         mode: None,
+        from: None,
     });
     assert!(matches!(approved, ActResult::Done { .. }), "{approved:?}");
     let turn = live.live_state(&session_id).turn;

@@ -1845,20 +1845,24 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         session,
         request: request.clone(),
         mode: None,
+        from: None,
     }));
     busy(app.act(Action::ApproveAlways {
         session,
         request: request.clone(),
+        from: None,
     }));
     busy(app.act(Action::Deny {
         session,
         request: request.clone(),
         message: None,
+        from: None,
     }));
     busy(app.act(Action::Answer {
         session,
         request,
         answers: Vec::new(),
+        from: None,
     }));
 
     let checkpoints = || {

@@ -8,8 +8,14 @@
 //! what its workers did without waiting inside its turn or polling, and a
 //! worker answers by ending its turn instead of sending a message back.
 //! A turn that stops to wait on the user is reported once for each request
-//! it waits on; a turn the user or an agent interrupted is not reported.
-//! The user's own prompts, and chasm's, are reported to nobody.
+//! it waits on, until the user answers one of the turn's requests in the
+//! agent itself: the user is then at the agent, as in an interview the
+//! sender started, and its later requests in that turn aren't reported.
+//! An answer an agent gave (`chasm agent answer`, `approve`, `deny`, whose
+//! actions name it and chasmd records in `agent_answers`) doesn't count,
+//! and the turn's end is reported all the same. A turn the user or an
+//! agent interrupted is not reported. The user's own prompts, and chasm's,
+//! are reported to nobody.
 //!
 //! A turn that ends with background work still running that will wake its
 //! agent ([`HarnessDriver::wakes_for_tasks`]) is no stopping point: its
@@ -26,7 +32,9 @@
 //! A turn's prompts are those its user messages carry: the one that
 //! started it, any steered into it, and those of the turn before it when
 //! a finished background task started it ([`TurnCause::Task`]), as the
-//! receiver's items show them. The session's actor works out what it owes
+//! receiver's items show them. Its answers are the actions that answered
+//! its requests, as their items show them, and none for an answer given
+//! outside chasm, which the user gave. The session's actor works out what it owes
 //! ([`owed`]) whenever its latest ended turn, open requests, senders or
 //! the background work that wakes it change. A thread sends it
 //! ([`spawn`]): in the transaction that queues a report, `reports` records
@@ -55,8 +63,8 @@ use std::time::Duration;
 
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
-    ActionId, ChasmSource, ItemBody, LiveState, PromptSource, Request, RunState, ScopeId,
-    SessionId, TaskKind, TaskState, TaskStatus, TurnId, TurnOutcome, TurnState,
+    ActionId, ChasmSource, ItemBody, LiveState, PromptSource, Request, Resolution, RunState,
+    ScopeId, SessionId, TaskKind, TaskState, TaskStatus, TurnId, TurnOutcome, TurnState,
 };
 use chasm_protocol::{ActResult, Created, Rejection, RemovedBranch, SendMode};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -89,6 +97,10 @@ pub(crate) struct Turn {
     first: Option<TurnId>,
     prompts: Vec<(ActionId, SessionId)>,
     reply: Option<(ItemSeq, String)>,
+    /// The actions that answered the turn's requests; `None` for an answer
+    /// that came from outside chasm.
+    #[serde(default)]
+    answers: Vec<Option<ActionId>>,
 }
 
 impl Turn {
@@ -101,6 +113,22 @@ impl Turn {
 
     pub fn prompt_count(&self) -> usize {
         self.prompts.len()
+    }
+
+    /// Whether the user answered one of the turn's requests: an answer
+    /// that no agent gave, as `db`'s `agent_answers` records them.
+    pub fn user_answered(&self, db: &rusqlite::Connection) -> bool {
+        self.answers.iter().any(|action| match action {
+            None => true,
+            Some(action) => db
+                .query_row(
+                    "SELECT 1 FROM agent_answers WHERE action_id = ?1",
+                    [action.to_string()],
+                    |_| Ok(()),
+                )
+                .optional()
+                .is_ok_and(|agent| agent.is_none()),
+        })
     }
 
     pub fn record(&mut self, change: &ItemChange) {
@@ -123,6 +151,15 @@ impl Turn {
                     }),
                 ..
             } => self.prompts.push((*action, *session)),
+            ItemBody::Request {
+                resolution:
+                    Some(
+                        Resolution::Approved { action, .. }
+                        | Resolution::Denied { action, .. }
+                        | Resolution::Answered { action, .. },
+                    ),
+                ..
+            } if !self.answers.contains(action) => self.answers.push(*action),
             ItemBody::AssistantText { text, .. }
                 if self.reply.as_ref().is_none_or(|(last, _)| seq >= last) =>
             {
@@ -221,13 +258,16 @@ fn wake(live: &LiveState, end_ms: i64, outcome: &TurnOutcome, wakes: bool) -> Wa
     }
 }
 
-/// Reports of the latest ended turn or each request the session waits on.
-/// `active_ms` is when its agent was last active; `wakes` whether its
-/// harness wakes the agent for background work that ends.
+/// Reports of the latest ended turn or each request the session waits on;
+/// of no request once the user answered one of the turn's
+/// (`user_answered`). `active_ms` is
+/// when its agent was last active; `wakes` whether its harness wakes the
+/// agent for background work that ends.
 pub(crate) fn owed(
     session: SessionId,
     live: &LiveState,
     turn: &Turn,
+    user_answered: bool,
     now_ms: i64,
     active_ms: i64,
     wakes: bool,
@@ -259,7 +299,7 @@ pub(crate) fn owed(
         }];
     }
     let mut owed = Vec::new();
-    if matches!(live.turn, TurnState::Running { .. }) {
+    if matches!(live.turn, TurnState::Running { .. }) && !user_answered {
         for open in &live.open_requests {
             owed.push(Owed {
                 session,
@@ -832,7 +872,7 @@ mod tests {
                 item: item.clone(),
             });
         }
-        owed(me(), live, &group, NOW, 0, false)
+        owed(me(), live, &group, false, NOW, 0, false)
     }
 
     #[test]
@@ -867,7 +907,7 @@ mod tests {
         let finish = |p: &mut Projector| {
             let line = br#"{"method":"turn/completed","params":{"turn":{"status":"completed"}}}"#;
             p.line(p.cursor().offset, line, NOW, None, &mut |_, _| {});
-            owed(me(), p.live(), p.report(), NOW, 0, false)
+            owed(me(), p.live(), p.report(), false, NOW, 0, false)
         };
         send(&mut p, 1, "turn/start", boss());
         send(&mut p, 2, "turn/steer", None);
@@ -905,7 +945,15 @@ mod tests {
         );
         let restored = Projector::restore(driver, &p.checkpoint()).unwrap();
         assert_eq!(
-            owed(me(), restored.live(), restored.report(), NOW, 0, false),
+            owed(
+                me(),
+                restored.live(),
+                restored.report(),
+                false,
+                NOW,
+                0,
+                false
+            ),
             reports
         );
 
@@ -1057,7 +1105,7 @@ mod tests {
                     item: item.clone(),
                 });
             }
-            let owed = owed(me(), live, &group, NOW, 0, wakes);
+            let owed = owed(me(), live, &group, false, NOW, 0, wakes);
             assert_eq!(owed.len(), 1);
             owed[0].wake
         };
@@ -1114,8 +1162,11 @@ mod tests {
             seq: ItemSeq(0),
             item: prompt(1, 1, at - 10, boss()),
         });
-        assert!(owed(me(), &live, &group, NOW, at, true).is_empty());
-        assert_eq!(owed(me(), &live, &group, NOW, NOW - 1000, true).len(), 1);
+        assert!(owed(me(), &live, &group, false, NOW, at, true).is_empty());
+        assert_eq!(
+            owed(me(), &live, &group, false, NOW, NOW - 1000, true).len(),
+            1
+        );
     }
 
     fn due(wake: Wake, n: u32) -> Due {

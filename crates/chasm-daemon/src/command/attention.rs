@@ -51,7 +51,9 @@ pub(super) fn decide(
         Action::Approve {
             session, request, ..
         }
-        | Action::ApproveAlways { session, request }
+        | Action::ApproveAlways {
+            session, request, ..
+        }
         | Action::Deny {
             session, request, ..
         }
@@ -355,6 +357,27 @@ pub(super) fn answer(
                         params![session, chasm_model::AgentMode::Plan.as_str()],
                     )?,
                 };
+            }
+            // Who answered tells whether the user is at the agent's
+            // requests, which quiets their reports (`crate::report`).
+            if let Action::Approve {
+                from: Some(from), ..
+            }
+            | Action::ApproveAlways {
+                from: Some(from), ..
+            }
+            | Action::Deny {
+                from: Some(from), ..
+            }
+            | Action::Answer {
+                from: Some(from), ..
+            } = action
+            {
+                tx.execute(
+                    "INSERT OR IGNORE INTO agent_answers \
+                     (action_id, session_id, from_session, at_ms) VALUES (?1, ?2, ?3, ?4)",
+                    params![action_id.to_string(), session, from.to_string(), now_ms()],
+                )?;
             }
             fx.kick = Some((session.to_owned(), run));
             Ok(done())

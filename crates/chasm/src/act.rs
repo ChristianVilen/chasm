@@ -489,6 +489,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             session,
             request: request(run, r),
             mode: mode.map(|mode| chasm_model::AgentMode::parse(&mode).expect("checked by clap")),
+            from: None,
         },
         Command::ApproveAlways {
             session,
@@ -497,6 +498,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         } => Action::ApproveAlways {
             session,
             request: request(run, r),
+            from: None,
         },
         Command::Deny {
             session,
@@ -507,6 +509,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             session,
             request: request(run, r),
             message,
+            from: None,
         },
         Command::Answer {
             session,
@@ -529,6 +532,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                     })
                 })
                 .collect::<Result<_>>()?,
+            from: None,
         },
         Command::Interrupt { session, run, n } => Action::Interrupt {
             session,
