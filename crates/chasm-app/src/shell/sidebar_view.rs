@@ -911,7 +911,10 @@ impl Render for SidebarView {
             inputs.order.sort,
             cx,
         )
-        .child(chasm_ui::scroll_edges::scroll_edges(&self.list).id("shell-sidebar-view-edges"));
+        .child(chasm_ui::scroll_edges::scroll_edges(
+            "shell-sidebar-view-edges",
+            &self.list,
+        ));
         // After the list, so its rows are laid out where they are drawn.
         let sidebar = sidebar.when(self.reveal.is_some(), |sidebar| {
             let this = cx.entity().downgrade();

@@ -663,10 +663,10 @@ impl Render for SearchPalette {
                                 ))
                             })
                             .children(rows)
-                            .child(
-                                chasm_ui::scroll_edges::scroll_edges(&self.scroll)
-                                    .id("search-edges"),
-                            ),
+                            .child(chasm_ui::scroll_edges::scroll_edges(
+                                "search-edges",
+                                &self.scroll,
+                            )),
                     )
                     .child(
                         crate::sheet::picker_footer()

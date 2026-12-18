@@ -1000,7 +1000,10 @@ impl ChatView {
             .track_scroll(&menu.scroll)
             .p(style::space::S4)
             .children(rows)
-            .child(chasm_ui::scroll_edges::scroll_edges(&menu.scroll).id("chat-composer-edges"));
+            .child(chasm_ui::scroll_edges::scroll_edges(
+                "chat-composer-edges",
+                &menu.scroll,
+            ));
         let list = if menu.entries.is_empty() {
             let query = menu.trigger.as_ref().map_or("", |t| t.query.as_str());
             // What the composer's send key does with the command as typed.

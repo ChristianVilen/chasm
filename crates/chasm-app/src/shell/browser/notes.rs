@@ -560,10 +560,10 @@ impl Browser {
                                 .map(|(i, note)| self.row(i, note, focused, window, cx)),
                         ),
                 )
-                .child(
-                    chasm_ui::scroll_edges::scroll_edges(&self.notes.scroll)
-                        .id("shell-browser-notes-edges"),
-                )
+                .child(chasm_ui::scroll_edges::scroll_edges(
+                    "shell-browser-notes-edges",
+                    &self.notes.scroll,
+                ))
         });
         Some(
             div()

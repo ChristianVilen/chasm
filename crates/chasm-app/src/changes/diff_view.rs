@@ -163,7 +163,10 @@ impl ChangesView {
                 ),
             )
             // Under the sticky header, which has an edge of its own.
-            .child(chasm_ui::scroll_edges::scroll_edges(&self.list))
+            .child(chasm_ui::scroll_edges::scroll_edges(
+                "changes-diff-edges",
+                &self.list,
+            ))
             .children(
                 sticky.map(|header| div().absolute().top_0().left_0().right_0().child(header)),
             )

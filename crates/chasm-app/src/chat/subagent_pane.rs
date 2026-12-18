@@ -523,10 +523,10 @@ impl ChatView {
                                 .size_full()
                                 .child(body),
                         )
-                        .child(
-                            chasm_ui::scroll_edges::scroll_edges(&self.agent_pane.list)
-                                .id("agent-pane-list-edges"),
-                        ),
+                        .child(chasm_ui::scroll_edges::scroll_edges(
+                            "agent-pane-list-edges",
+                            &self.agent_pane.list,
+                        )),
                 ),
         )
     }
@@ -1102,9 +1102,11 @@ impl ChatView {
                             .children(tabs),
                     )
                     .child(
-                        chasm_ui::scroll_edges::scroll_edges(&self.agent_pane.tabs)
-                            .id("agent-pane-tabs-edges")
-                            .horizontal(),
+                        chasm_ui::scroll_edges::scroll_edges(
+                            "agent-pane-tabs-edges",
+                            &self.agent_pane.tabs,
+                        )
+                        .horizontal(),
                     ),
             )
             .child(close)

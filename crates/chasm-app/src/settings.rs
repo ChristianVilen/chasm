@@ -2088,10 +2088,10 @@ impl Render for SettingsPage {
                                     .track_scroll(&self.scroll)
                                     .child(self.body(&config, cx)),
                             )
-                            .child(
-                                chasm_ui::scroll_edges::scroll_edges(&self.scroll)
-                                    .id("settings-edges"),
-                            ),
+                            .child(chasm_ui::scroll_edges::scroll_edges(
+                                "settings-edges",
+                                &self.scroll,
+                            )),
                     ),
             )
             .children(sheet)

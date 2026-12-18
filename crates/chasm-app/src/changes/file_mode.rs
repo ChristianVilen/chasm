@@ -1405,7 +1405,10 @@ impl ChangesView {
                             .pb(style::space::S8),
                         ),
                     )
-                    .child(chasm_ui::scroll_edges::scroll_edges(&viewing.list))
+                    .child(chasm_ui::scroll_edges::scroll_edges(
+                        "changes-file-edges",
+                        &viewing.list,
+                    ))
                     .into_any_element()
             }
         };

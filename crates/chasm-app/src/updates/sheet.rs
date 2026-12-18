@@ -723,11 +723,7 @@ fn notes_area(releases: &[ReleaseNotes], scroll: &ScrollHandle) -> AnyElement {
                 .pb(style::space::S20)
                 .child(content),
         )
-        .child(
-            chasm_ui::scroll_edges::scroll_edges(scroll)
-                .id("updates-sheet-edges")
-                .vertical(),
-        )
+        .child(chasm_ui::scroll_edges::scroll_edges("updates-sheet-edges", scroll).vertical())
         .into_any_element()
 }
 

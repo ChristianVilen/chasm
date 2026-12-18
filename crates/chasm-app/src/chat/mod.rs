@@ -2329,8 +2329,7 @@ impl Render for ChatView {
                 // Mount the shadow with the loaded list so a pending row
                 // can't consume its first paint. The composer shades the bottom.
                 .children(timeline_view(self.hub.read(cx), &self.main).map(|_| {
-                    chasm_ui::scroll_edges::scroll_edges(&self.list)
-                        .id("chat-mod-edges")
+                    chasm_ui::scroll_edges::scroll_edges("chat-mod-edges", &self.list)
                         .top_only()
                         .bounced(&self.bounce)
                         .skip_initial_fade()

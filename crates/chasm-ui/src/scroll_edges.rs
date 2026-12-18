@@ -130,11 +130,12 @@ impl Shown {
 }
 
 /// Shadows over the edges of `scrolled`'s viewport; see the module. Add it
-/// after the scroll area. Every edge is shaded by default.
-pub fn scroll_edges(scrolled: impl Into<Scrolled>) -> ScrollEdges {
+/// after the scroll area. Every edge is shaded by default. Edges under one
+/// id'd ancestor need distinct `id`s, or they share their fade state.
+pub fn scroll_edges(id: impl Into<ElementId>, scrolled: impl Into<Scrolled>) -> ScrollEdges {
     ScrollEdges {
         scrolled: scrolled.into(),
-        id: "scroll-edges".into(),
+        id: id.into(),
         edges: [true; 4],
         radius: Pixels::ZERO,
         bounce: None,
@@ -160,13 +161,6 @@ enum Ink {
 }
 
 impl ScrollEdges {
-    /// Names these edges. Edges under one id'd ancestor must have distinct
-    /// ids, or they share their fade state.
-    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
-        self.id = id.into();
-        self
-    }
-
     /// Paints the initial scroll position at rest. Edges revealed by
     /// subsequent scrolling still fade in.
     pub fn skip_initial_fade(mut self) -> Self {
@@ -377,7 +371,7 @@ impl Element for Shaded {
         cx: &mut App,
     ) {
         area.paint(window, cx);
-        let mut edges = scroll_edges(&*handle).rounded(self.radius);
+        let mut edges = scroll_edges("scroll-edges", &*handle).rounded(self.radius);
         edges.edges = self.edges;
         paint(&edges, self.ink, id, window);
     }
@@ -538,10 +532,10 @@ mod tests {
     fn an_explicit_id_tells_siblings_apart() {
         let handle = ScrollHandle::new();
         let id = |e: ScrollEdges| Element::id(&e);
-        assert_eq!(id(scroll_edges(&handle)), Some("scroll-edges".into()));
+        assert_eq!(id(scroll_edges("a-edges", &handle)), Some("a-edges".into()));
         assert_ne!(
-            id(scroll_edges(&handle).id("a-edges")),
-            id(scroll_edges(&handle).id("b-edges"))
+            id(scroll_edges("a-edges", &handle)),
+            id(scroll_edges("b-edges", &handle))
         );
     }
 

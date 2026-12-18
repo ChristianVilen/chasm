@@ -491,7 +491,10 @@ impl ChangesView {
                 ),
             )
             .child(canvas)
-            .child(chasm_ui::scroll_edges::scroll_edges(&rendered.list))
+            .child(chasm_ui::scroll_edges::scroll_edges(
+                "changes-rendered-edges",
+                &rendered.list,
+            ))
             .children(button)
             .into_any_element()
     }

@@ -956,7 +956,8 @@ impl ChatView {
                     .text_color(style::muted())
                     .child(plain(detail.to_owned()).selectable(Some(self.select_at(ix, 1))))
                     .child(
-                        chasm_ui::scroll_edges::scroll_edges(&scroll).rounded(style::radius::R8),
+                        chasm_ui::scroll_edges::scroll_edges("chat-rows-detail-edges", &scroll)
+                            .rounded(style::radius::R8),
                     ),
             )
             .into_any_element()
@@ -4178,7 +4179,10 @@ impl ChatView {
                 .absolute()
                 .size_0(),
             )
-            .child(chasm_ui::scroll_edges::scroll_edges(&handle))
+            .child(chasm_ui::scroll_edges::scroll_edges(
+                "chat-rows-transcript-edges",
+                &handle,
+            ))
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
                 if this.latch.held_by_transcript(event) {
                     return;
@@ -4749,7 +4753,8 @@ impl ChatView {
                     .gap(style::space::S10)
                     .children(details)
                     .child(
-                        chasm_ui::scroll_edges::scroll_edges(&scroll).rounded(style::radius::R8),
+                        chasm_ui::scroll_edges::scroll_edges("chat-rows-details-edges", &scroll)
+                            .rounded(style::radius::R8),
                     ),
             )
             .into_any_element()

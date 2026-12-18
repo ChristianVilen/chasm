@@ -1545,7 +1545,7 @@ fn card_of(heading: String, bands: Vec<Band>, n: usize, scroll: &ScrollHandle) -
                 .flex()
                 .flex_col()
                 .children(bands)
-                .child(chasm_ui::scroll_edges::scroll_edges(scroll).id("prefix-edges")),
+                .child(chasm_ui::scroll_edges::scroll_edges("prefix-edges", scroll)),
         )
         .children(note.map(|note| {
             div()

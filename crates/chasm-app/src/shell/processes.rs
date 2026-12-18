@@ -814,9 +814,10 @@ impl Shell {
                 .track_scroll(&open.scroll)
                 .children(tables)
                 .children(empty)
-                .child(
-                    chasm_ui::scroll_edges::scroll_edges(&open.scroll).id("shell-processes-edges"),
-                )
+                .child(chasm_ui::scroll_edges::scroll_edges(
+                    "shell-processes-edges",
+                    &open.scroll,
+                ))
                 .into_any_element(),
         );
         if let Some(pending) = &open.pending {

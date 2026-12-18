@@ -1012,10 +1012,10 @@ impl ChatView {
                         .flex_col()
                         .children(rows)
                         .children(none)
-                        .child(
-                            chasm_ui::scroll_edges::scroll_edges(&list.rows)
-                                .id("chat-minimap-edges"),
-                        ),
+                        .child(chasm_ui::scroll_edges::scroll_edges(
+                            "chat-minimap-edges",
+                            &list.rows,
+                        )),
                 ),
         )
     }

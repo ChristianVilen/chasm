@@ -53,7 +53,10 @@ impl ChangesView {
                     Some(_) => list.flex_1().min_h_0(),
                 }),
             )
-            .child(chasm_ui::scroll_edges::scroll_edges(&self.tree_scroll))
+            .child(chasm_ui::scroll_edges::scroll_edges(
+                "changes-file-list-edges",
+                &self.tree_scroll,
+            ))
             .when(self.hide_tests, |d| {
                 d.child(
                     div()

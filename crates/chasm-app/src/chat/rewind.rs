@@ -565,7 +565,10 @@ impl Rewind {
                 .w_full()
                 .h(style::r(ROW_PITCH * rows.min(count as f32))),
             )
-            .child(chasm_ui::scroll_edges::scroll_edges(&self.scroll).id("chat-rewind-edges"))
+            .child(chasm_ui::scroll_edges::scroll_edges(
+                "chat-rewind-edges",
+                &self.scroll,
+            ))
     }
 
     /// Row `at` of the timeline: a prompt, or now after the last of them.

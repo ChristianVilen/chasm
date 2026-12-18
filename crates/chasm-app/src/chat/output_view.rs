@@ -925,7 +925,10 @@ impl ChatView {
             .flex_col()
             .bg(style::well())
             .child(body)
-            .child(chasm_ui::scroll_edges::scroll_edges(&view.list).id("chat-output-view-edges"))
+            .child(chasm_ui::scroll_edges::scroll_edges(
+                "chat-output-view-edges",
+                &view.list,
+            ))
             .children(find_bar);
 
         // What the lines above aren't all of.
