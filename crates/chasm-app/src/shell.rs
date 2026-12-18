@@ -3249,11 +3249,19 @@ impl Shell {
                 TerminalPaneEvent::OpenLink { target, inverted } => {
                     this.open_terminal_link(id, target, *inverted, window, cx);
                 }
-                TerminalPaneEvent::LinkMenu { uri, at } => {
+                TerminalPaneEvent::ContextMenu {
+                    link,
+                    selection,
+                    at,
+                } => {
                     this.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
                     this.menus_opened += 1;
                     this.menu = Some(OpenMenu {
-                        target: MenuTarget::Link(uri.clone()),
+                        target: MenuTarget::Terminal {
+                            id,
+                            link: link.clone(),
+                            selection: *selection,
+                        },
                         at: *at,
                         opened: sidebar::local_now(),
                         key: this.menus_opened,

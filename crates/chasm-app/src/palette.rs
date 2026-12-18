@@ -757,6 +757,18 @@ const SPECS: &[Spec] = &[
         "search match result",
     ),
     spec(
+        "terminal-select-all",
+        "Select all in terminal",
+        Group::View,
+        "scrollback text copy everything",
+    ),
+    spec(
+        "terminal-clear",
+        "Clear terminal",
+        Group::View,
+        "scrollback history erase reset screen cls",
+    ),
+    spec(
         "text-larger",
         "Larger text",
         Group::View,

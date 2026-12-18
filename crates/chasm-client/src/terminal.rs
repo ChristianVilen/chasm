@@ -524,6 +524,13 @@ impl Viewer {
     pub fn find(&self, query: FindQuery) -> Result<(), SendError> {
         self.shared.request(|s| s.find(query))
     }
+
+    /// Asks the shim to drop the scrollback and the rows above the cursor,
+    /// leaving the cursor's row at the top; the alternate screen stays.
+    /// Refused if the shim predates it.
+    pub fn clear(&self) -> Result<(), SendError> {
+        self.shared.request(|s| s.clear())
+    }
 }
 
 impl Drop for Viewer {

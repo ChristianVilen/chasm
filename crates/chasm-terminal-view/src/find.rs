@@ -366,6 +366,11 @@ impl FindBar {
 
 impl TerminalPane {
     pub(crate) fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        self.find(window, cx);
+    }
+
+    /// Opens the find bar, or selects its query, and gives it the keys.
+    pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let bar = self.find.get_or_insert_with(|| FindBar::new(cx));
         let editor = bar.editor.clone();
         let len = editor.read(cx).text().len();

@@ -38,7 +38,11 @@ actions!(
     terminal,
     [
         /// Pastes text or a file path, bracketed when the program asks for it.
-        Paste
+        Paste,
+        /// Selects the scrollback and the screen.
+        SelectAll,
+        /// Drops the scrollback and the rows above the cursor.
+        Clear,
     ]
 );
 

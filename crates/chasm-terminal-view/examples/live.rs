@@ -81,7 +81,7 @@ impl Live {
                 ..
             } => cx.open_url(uri),
             TerminalPaneEvent::OpenLink { .. } => {}
-            TerminalPaneEvent::LinkMenu { .. } => {}
+            TerminalPaneEvent::ContextMenu { .. } => {}
         })
         .detach();
         cx.observe(&pane, |_, _, cx| cx.notify()).detach();

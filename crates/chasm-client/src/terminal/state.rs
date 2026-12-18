@@ -26,7 +26,8 @@ pub(super) const OFFERED: Features = Features(
         | Features::CLAIM_GEOMETRY.0
         | Features::PACKED_FRAMES.0
         | Features::PAUSE_FRAMES.0
-        | Features::FIND.0,
+        | Features::FIND.0
+        | Features::CLEAR.0,
 );
 
 /// The most shifts [`Updates::shifts`] holds; more come as
@@ -148,6 +149,8 @@ pub(super) struct Outbox {
     rows: Option<Request>,
     /// The latest `Find` not yet sent.
     find: Option<Request>,
+    /// Clear the scrollback and the rows above the cursor (`Clear`).
+    clear: bool,
     input: VecDeque<InputEvent>,
     input_bytes: usize,
 }
@@ -495,6 +498,15 @@ impl State {
         Ok(())
     }
 
+    /// Asks the shim to clear the scrollback and the rows above the cursor.
+    pub fn clear(&mut self) -> Result<(), SendError> {
+        if !self.attached()?.features.contains(Features::CLEAR) {
+            return Err(SendError::NotNegotiated(Features::CLEAR));
+        }
+        self.out.clear = true;
+        Ok(())
+    }
+
     /// The next request for connection `conn`'s writer.
     pub fn next_request(&mut self, conn: u64) -> Option<Request> {
         if self.conn != conn {
@@ -521,6 +533,9 @@ impl State {
         }
         if let Some(request) = out.find.take() {
             return Some(request);
+        }
+        if mem::take(&mut out.clear) {
+            return Some(Request::Clear);
         }
         let event = out.input.pop_front()?;
         out.input_bytes -= input_bytes(&event);
@@ -1273,6 +1288,21 @@ mod tests {
         state.apply(conn, Event::Found(found));
         state.disconnected(conn);
         assert_eq!(state.take_updates().found, None);
+    }
+
+    #[test]
+    fn clear_is_sent_once_and_needs_a_shim_that_has_it() {
+        let mut state = ready();
+        state.clear().unwrap();
+        state.clear().unwrap();
+        assert_eq!(drain(&mut state), vec![Request::Clear]);
+        let mut state = State::new();
+        let without = Features(OFFERED.0 & !Features::CLEAR.0);
+        state.connected(10, "b".into(), without).unwrap();
+        assert_eq!(
+            state.clear(),
+            Err(SendError::NotNegotiated(Features::CLEAR))
+        );
     }
 
     #[test]

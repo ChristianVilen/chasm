@@ -97,6 +97,11 @@ pub enum Request {
     /// PTY: find `query` in the lines `GetRows` serves, answered by
     /// [`Event::Found`]. Needs [`Features::FIND`].
     Find(FindQuery),
+    /// PTY display: drop the primary screen's scrollback and the rows above
+    /// the cursor, whose row becomes the top one. The alternate screen is
+    /// left alone: its program would lose track of what it drew. Needs
+    /// [`Features::CLEAR`].
+    Clear,
     /// Controller only, without logging or replay.
     Private(PrivateLine),
 }

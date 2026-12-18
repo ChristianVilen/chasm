@@ -193,7 +193,19 @@ Terminals recognize OSC 8 hyperlinks, plain `http`, `https` and `file` URLs, and
 - **Another worktree's path**, as `git worktree list` prints it, switches to that worktree.
 - **`file` URLs** naming a file open like file references; others open in the default app.
 
-Right-click a URL for **Open Link** and **Copy Link**. If the running program captures mouse input, hold `⌘` (`Ctrl` on Linux) or Shift/Option while right-clicking to open the link menu.
+### Terminal menu
+
+Right-click a terminal for its menu:
+
+- **Open Link** and **Copy Link** come first when you right-click a URL.
+- **Copy** copies the selection; it is listed only while text is selected.
+- **Paste** pastes the clipboard, as `⌘V` (`Ctrl+Shift+V` on Linux) does.
+- **Select All** selects the scrollback and the screen. The `terminal-select-all` command does the same, and so does `⌘A` on macOS.
+- **Clear** drops the scrollback and the lines above the cursor, so the line you're on moves to the top. A full-screen program such as an editor keeps its screen. The `terminal-clear` command does the same. Terminals started before an upgrade that added Clear can't be cleared; open a new one.
+- **Find…** opens the find bar.
+- **Split Right**, **Split Down** and **Close** act on the terminal's pane.
+
+If the running program captures mouse input, hold `⌘` (`Ctrl` on Linux) or Shift/Option while right-clicking to open the menu.
 
 ### Running persistent commands with `chasm terminal`
 

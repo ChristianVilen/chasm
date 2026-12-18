@@ -621,6 +621,8 @@ impl Cmd {
             "find" => Find,
             "find-next" => FindNext,
             "find-prev" => FindPrev,
+            "terminal-select-all" => TerminalSelectAll,
+            "terminal-clear" => TerminalClear,
             "text-larger" => TextLarger,
             "text-smaller" => TextSmaller,
             "text-reset" => TextReset,

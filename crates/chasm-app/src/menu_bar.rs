@@ -488,6 +488,7 @@ pub fn init(cx: &mut App) {
             cx,
             vec![
                 Box::new(editor::SelectAll),
+                Box::new(terminal::SelectAll),
                 Box::new(selectable::SelectAllText),
             ],
         )

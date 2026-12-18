@@ -35,6 +35,8 @@ impl Shell {
             | Cmd::Find
             | Cmd::FindNext
             | Cmd::FindPrev
+            | Cmd::TerminalSelectAll
+            | Cmd::TerminalClear
             | Cmd::TextLarger
             | Cmd::TextSmaller
             | Cmd::TextReset

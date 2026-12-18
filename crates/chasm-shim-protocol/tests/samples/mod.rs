@@ -164,6 +164,7 @@ pub fn requests() -> Vec<Request> {
         Request::SignalForeground { sig: 2, pgid: 4321 },
         Request::Ack { out_offset: 99 },
         Request::Frames { on: false },
+        Request::Clear,
         Request::Find(FindQuery {
             id: 7,
             query: "needle".into(),

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::actions::focus::{Undo, UndoOffer};
+use crate::prefix::Cmd;
 
 impl Shell {
     /// The open menu's items, while its target is there to act on.
@@ -138,7 +139,15 @@ impl Shell {
                 Some(menu::handover_menu(row, &self.model.harnesses, ctx))
             }
             MenuTarget::Sort => Some(menu::sort_menu(self.sidebar_order().sort)),
-            MenuTarget::Link(uri) => Some(menu::link_menu(uri)),
+            MenuTarget::Terminal {
+                id,
+                link,
+                selection,
+            } => {
+                self.terminals.get(id)?;
+                let in_pane = self.terminal_pane_on_screen(*id).is_some();
+                Some(menu::terminal_menu(link.as_deref(), *selection, in_pane))
+            }
             MenuTarget::File(file) => Some(menu::file_menu(file)),
             MenuTarget::Image { image, file } => Some(menu::image_menu(image, file.as_ref())),
             MenuTarget::Worktree(worktree) => {
@@ -315,6 +324,11 @@ impl Shell {
                             this.hint("Copied diff", cx);
                         }
                         menu::Pick::CopyImage(path) => this.copy_image(path, cx),
+                        menu::Pick::Terminal(pick) => {
+                            if let Some(MenuTarget::Terminal { id, .. }) = target {
+                                this.terminal_pick(id, pick, window, cx);
+                            }
+                        }
                         menu::Pick::DismissRunaway { pid, start_us } => {
                             this.hub.update(cx, |hub, _| {
                                 hub.act(chasm_protocol::Action::DismissRunaway { pid, start_us })
@@ -336,6 +350,49 @@ impl Shell {
                 });
             },
         )
+    }
+
+    /// The pane of the tab on screen that shows terminal `id`.
+    fn terminal_pane_on_screen(&self, id: TerminalId) -> Option<PaneId> {
+        if self.loose.is_some() {
+            return None;
+        }
+        let tab = self.tab.as_ref()?;
+        (tab.window.root.leaves().into_iter())
+            .find(|(_, b)| matches!(b, Binding::Terminal { terminal } if *terminal == id))
+            .map(|(pane, _)| pane)
+    }
+
+    /// Does what terminal `id`'s menu picked, giving the terminal the keys.
+    fn terminal_pick(
+        &mut self,
+        id: TerminalId,
+        pick: menu::TerminalPick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use menu::TerminalPick;
+        let Some(pane) = self.terminals.get(&id).map(|m| m.pane.clone()) else {
+            return;
+        };
+        window.focus(&gpui::Focusable::focus_handle(pane.read(cx), cx), cx);
+        let cmd = match pick {
+            TerminalPick::Copy => return pane.update(cx, |p, cx| p.copy(cx)),
+            TerminalPick::Paste => return pane.update(cx, |p, cx| p.paste_clipboard(cx)),
+            TerminalPick::SelectAll => return pane.update(cx, |p, cx| p.select_all(cx)),
+            TerminalPick::Clear => return pane.update(cx, |p, cx| p.clear(cx)),
+            TerminalPick::Find => return pane.update(cx, |p, cx| p.find(window, cx)),
+            TerminalPick::Split(axis) => Cmd::Split { agent: false, axis },
+            TerminalPick::Close => Cmd::ClosePane,
+        };
+        // In a pane, on that pane, which needn't be the selected one.
+        match self.terminal_pane_on_screen(id) {
+            Some(at) => match self.blocked(cmd, cx) {
+                Some(why) => self.hint(why, cx),
+                None => self.run_in_pane(cmd, Some(at), window, cx),
+            },
+            None => self.run(cmd, window, cx),
+        }
     }
 
     /// The toast undoing the last snooze or archive, while it can.

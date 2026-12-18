@@ -112,6 +112,20 @@ pub enum Pick {
     CopyDiff(String),
     /// Puts the pixels of the image file at the path on the clipboard.
     CopyImage(std::path::PathBuf),
+    /// Acts on the menu's terminal.
+    Terminal(TerminalPick),
+}
+
+/// What a terminal's menu does to its terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalPick {
+    Copy,
+    Paste,
+    SelectAll,
+    Clear,
+    Find,
+    Split(chasm_protocol::layout::Axis),
+    Close,
 }
 
 /// Where a worktree opens outside Chasm.
@@ -148,8 +162,13 @@ pub enum MenuTarget {
     /// The jobs listening on a line's ports, by the processes that name
     /// them.
     Jobs(Vec<(i32, u64)>),
-    /// A link in a terminal.
-    Link(String),
+    /// A terminal, at a link when `link`, with text selected when
+    /// `selection`.
+    Terminal {
+        id: chasm_model::TerminalId,
+        link: Option<String>,
+        selection: bool,
+    },
     /// A changed file, where one is listed.
     File(crate::file_actions::FileTarget),
     /// An image in a chat: the file holding its pixels, and the file the
@@ -916,11 +935,41 @@ fn port_items<'a>(
 }
 
 /// What a link in a terminal's menu offers.
-pub fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
+fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
     vec![
         item("Open Link", None, Pick::OpenUrl(uri.to_owned())),
         item("Copy Link", None, Pick::Copy(uri.to_owned())),
     ]
+}
+
+/// A terminal's menu: a link's items first when it opened on one, Copy
+/// while text is selected, and splitting only for a terminal in a pane.
+pub fn terminal_menu(link: Option<&str>, selection: bool, in_pane: bool) -> Vec<MenuItem<Pick>> {
+    let term = |label: &str, pick| item(label.to_owned(), None, Pick::Terminal(pick));
+    let mut items = link.map(link_menu).unwrap_or_default();
+    if !items.is_empty() {
+        items.push(separator());
+    }
+    if selection {
+        items.push(term("Copy", TerminalPick::Copy));
+    }
+    items.extend([
+        term("Paste", TerminalPick::Paste),
+        term("Select All", TerminalPick::SelectAll),
+        term("Clear", TerminalPick::Clear),
+        separator(),
+        term("Find…", TerminalPick::Find),
+    ]);
+    if in_pane {
+        use chasm_protocol::layout::Axis;
+        items.extend([
+            separator(),
+            term("Split Right", TerminalPick::Split(Axis::LeftRight)),
+            term("Split Down", TerminalPick::Split(Axis::TopBottom)),
+        ]);
+    }
+    items.extend([separator(), term("Close", TerminalPick::Close)]);
+    items
 }
 
 /// A changed or linked file's menu: copy its path from its worktree's

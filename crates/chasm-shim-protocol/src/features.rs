@@ -53,6 +53,8 @@ impl Features {
     /// Private RPCs to inspect and settle provider-initiated requests.
     pub const INTERACTIONS: Self = Self(1 << 10);
     pub const SIGNALS: Self = Self(1 << 11);
+    /// `Request::Clear`, for a PTY display.
+    pub const CLEAR: Self = Self(1 << 12);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -66,7 +68,8 @@ impl Features {
             | Self::SIGNAL_FOREGROUND.0
             | Self::PRIVATE_RPC.0
             | Self::INTERACTIONS.0
-            | Self::SIGNALS.0,
+            | Self::SIGNALS.0
+            | Self::CLEAR.0,
     );
 
     pub const fn is_empty(&self) -> bool {
@@ -120,6 +123,7 @@ impl Gated for Request {
             | Request::Ack { .. } => Features::EMPTY,
             Request::Frames { .. } => Features::PAUSE_FRAMES,
             Request::Find(_) => Features::FIND,
+            Request::Clear => Features::CLEAR,
             Request::SignalForeground { .. } => Features::SIGNAL_FOREGROUND,
         }
     }

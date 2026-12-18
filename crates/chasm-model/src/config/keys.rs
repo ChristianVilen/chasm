@@ -313,6 +313,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "find",
     "find-next",
     "find-prev",
+    "terminal-select-all",
+    "terminal-clear",
     "text-larger",
     "text-smaller",
     "text-reset",

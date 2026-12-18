@@ -197,6 +197,11 @@ pub enum Cmd {
     FindNext,
     /// The previous match of the focused pane's find.
     FindPrev,
+    /// Selects the focused terminal's scrollback and screen.
+    TerminalSelectAll,
+    /// Drops the focused terminal's scrollback and the rows above its
+    /// cursor.
+    TerminalClear,
     /// A step up in the text size.
     TextLarger,
     /// A step down in the text size.

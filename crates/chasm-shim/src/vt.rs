@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Grid};
+use alacritty_terminal::index::Line;
 use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor, Timeout as _};
@@ -317,6 +318,28 @@ impl Core {
         }
     }
 
+    /// Drops the primary screen's scrollback and the rows above the
+    /// cursor, so the cursor's row becomes the top one, as a terminal's
+    /// Clear does. A synchronized update in progress ends first. The
+    /// alternate screen is left as it is: its program draws by position
+    /// and would lose track of the screen.
+    pub fn clear(&mut self, out: &mut Vec<Output>) {
+        self.stop_sync(out);
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let grid = self.term.grid_mut();
+        let above = usize::try_from(grid.cursor.point.line.0).unwrap_or(0);
+        if above > 0 {
+            let screen = Line(grid.screen_lines() as i32);
+            grid.scroll_up(&(Line(0)..screen), above);
+            grid.cursor.point.line -= above;
+        }
+        grid.clear_history();
+        self.settle(out);
+        self.rev += 1;
+    }
+
     /// Resizes the terminal. Every line gets a new number: reflow changes
     /// what the old numbers referred to. A synchronized update in progress
     /// ends first: the screen it found no longer fits.
@@ -600,6 +623,7 @@ fn host_name() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use alacritty_terminal::index::{Column, Point};
     use chasm_shim_protocol::MAX_COLS;
 
     use super::*;
@@ -886,6 +910,26 @@ mod tests {
         feed(&mut core, b"\x1b[3Ja\r\nb\r\n");
         assert_eq!(core.term().grid().history_size(), 2);
         assert_eq!(core.history_start(), (HISTORY + 48) as u64);
+    }
+
+    #[test]
+    fn clear_keeps_the_cursor_row_at_the_top_and_drops_history() {
+        let mut core = Core::new(10, 4);
+        feed(&mut core, b"1\r\n2\r\n3\r\n4\r\n5\r\n$ ls");
+        let before = core.history_gen();
+        assert_eq!(core.term().grid().history_size(), 2);
+        core.clear(&mut Vec::new());
+        let grid = core.term().grid();
+        assert_eq!(grid.history_size(), 0);
+        assert_eq!(grid.cursor.point, Point::new(Line(0), Column(4)));
+        let row: String = (0..4).map(|c| grid[Line(0)][Column(c)].c).collect();
+        assert_eq!(row, "$ ls");
+        assert_eq!(grid[Line(1)][Column(0)].c, ' ');
+        assert!(core.history_gen() > before);
+        // On the alternate screen, the program's drawing stays.
+        feed(&mut core, b"\x1b[?1049h\r\nx");
+        core.clear(&mut Vec::new());
+        assert_eq!(core.term().grid()[Line(1)][Column(0)].c, 'x');
     }
 
     #[test]

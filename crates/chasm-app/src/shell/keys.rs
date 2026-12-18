@@ -191,6 +191,20 @@ impl Shell {
         window.dispatch_action(in_panel, cx);
     }
 
+    /// Gives `action` to the terminal that has the keys.
+    fn dispatch_terminal(
+        &mut self,
+        action: Box<dyn gpui::Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.is_action_available(&*action, cx) {
+            window.dispatch_action(action, cx);
+        } else {
+            self.hint("No terminal has the keys.", cx);
+        }
+    }
+
     /// Runs `cmd`. While the popup is up only its own commands run; while
     /// a sheet, a chooser or a rename has the keys, none do.
     pub(super) fn run(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
@@ -248,6 +262,16 @@ impl Shell {
             Cmd::Find => return self.dispatch_find(Find::Open, window, cx),
             Cmd::FindNext => return self.dispatch_find(Find::Next, window, cx),
             Cmd::FindPrev => return self.dispatch_find(Find::Previous, window, cx),
+            Cmd::TerminalSelectAll => {
+                return self.dispatch_terminal(
+                    Box::new(chasm_terminal_view::SelectAll),
+                    window,
+                    cx,
+                );
+            }
+            Cmd::TerminalClear => {
+                return self.dispatch_terminal(Box::new(chasm_terminal_view::Clear), window, cx);
+            }
             Cmd::ShowKeys => return self.toggle_keys(window, cx),
             _ => {}
         }
@@ -441,6 +465,18 @@ impl Shell {
 
     /// Runs a command on the selected worktree's tabs or its active tab.
     fn run_in_tab(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_in_pane(cmd, None, window, cx);
+    }
+
+    /// Runs a command on the selected worktree's tabs or its active tab,
+    /// on pane `at` of that tab rather than its selected one when given.
+    pub(super) fn run_in_pane(
+        &mut self,
+        cmd: Cmd,
+        at: Option<chasm_model::PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.loose.is_some() {
             return;
         }
@@ -458,7 +494,7 @@ impl Shell {
             return;
         };
         let target = workspace::target(&worktree);
-        let (id, pane) = (tab.window.id, tab.window.selected);
+        let (id, pane) = (tab.window.id, at.unwrap_or(tab.window.selected));
         let root = &tab.window.root;
         match cmd {
             Cmd::StepTab { forward } => {

@@ -44,7 +44,7 @@ use crate::geometry::CellGeometry;
 use crate::ime::{Preedit, ime_layer};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::keyboard::PastePrimary;
-use crate::keyboard::{KEY_CONTEXT, KeyDown, Keyboard, Paste, fit};
+use crate::keyboard::{Clear, KEY_CONTEXT, KeyDown, Keyboard, Paste, SelectAll, fit};
 use crate::pointer;
 use crate::theme::TerminalTheme;
 use crate::trace;
@@ -81,10 +81,12 @@ pub enum TerminalPaneEvent {
         target: crate::links::Target,
         inverted: bool,
     },
-    /// Right click on a link: the host offers to open or copy it, at `at`
-    /// in the window.
-    LinkMenu {
-        uri: String,
+    /// Right click where the program doesn't take it: the host offers the
+    /// terminal's menu at `at` in the window, with `link`'s items first when
+    /// it was on one, and Copy when text is `selection`.
+    ContextMenu {
+        link: Option<String>,
+        selection: bool,
         at: Point<Pixels>,
     },
 }
@@ -417,8 +419,13 @@ impl TerminalPane {
                 target: target.clone(),
                 inverted: *inverted,
             }),
-            ViewRequest::LinkMenu { uri, at } => cx.emit(TerminalPaneEvent::LinkMenu {
-                uri: uri.clone(),
+            ViewRequest::ContextMenu {
+                link,
+                selection,
+                at,
+            } => cx.emit(TerminalPaneEvent::ContextMenu {
+                link: link.clone(),
+                selection: *selection,
                 at: *at,
             }),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -722,6 +729,11 @@ impl TerminalPane {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(cx);
+    }
+
+    /// Pastes the clipboard, as ⌘V does.
+    pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if let Some(read) = paste::clipboard_image(cx) {
             self.paste_image(read, cx);
@@ -745,6 +757,40 @@ impl TerminalPane {
         if let Some(text) = chasm_editor::read_primary_text(cx) {
             self.paste_text(text, cx);
         }
+    }
+
+    /// Copies the selection to the clipboard, as ⌘C does.
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        self.view.update(cx, |view, cx| view.copy(cx));
+    }
+
+    /// Selects the scrollback and the screen.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.view.update(cx, |view, cx| view.select_all(cx));
+    }
+
+    fn select_all_action(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_all(cx);
+    }
+
+    /// Drops the scrollback and the rows above the cursor, whose row
+    /// becomes the top one. A program on the alternate screen keeps it.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        match self.viewer.clear() {
+            Ok(()) => self.view.update(cx, |view, cx| {
+                view.clear_selection();
+                view.follow_live(cx);
+            }),
+            Err(SendError::NotNegotiated(_)) => self.show_notice(
+                "This terminal started before Clear existed; a new one can clear".into(),
+                cx,
+            ),
+            Err(e) => self.show_notice(format!("not cleared: {e}"), cx),
+        }
+    }
+
+    fn clear_action(&mut self, _: &Clear, _: &mut Window, cx: &mut Context<Self>) {
+        self.clear(cx);
     }
 
     /// Pastes `text`, as ⌘V does: bracketed when the program asked for
@@ -893,7 +939,9 @@ impl Render for TerminalPane {
             .key_context(KEY_CONTEXT)
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
-            .on_action(cx.listener(Self::paste));
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::select_all_action))
+            .on_action(cx.listener(Self::clear_action));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let terminal = terminal.on_action(cx.listener(Self::paste_primary));
         let terminal = terminal

@@ -355,6 +355,7 @@ fn each_gated_message_needs_its_own_feature() {
             Features::SIGNALS,
         ),
         (Request::Find(FindQuery::default()), Features::FIND),
+        (Request::Clear, Features::CLEAR),
         (
             Request::SignalForeground { sig: 2, pgid: 2 },
             Features::SIGNAL_FOREGROUND,

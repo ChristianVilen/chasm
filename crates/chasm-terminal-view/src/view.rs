@@ -21,7 +21,7 @@ use crate::geometry::CellGeometry;
 use crate::grid::{Grid, ShapeKey};
 use crate::links::Target;
 use crate::pointer::Pointer;
-use crate::selection::{CopyText, Selection};
+use crate::selection::{CopyText, Point as SelectionPoint, Selection};
 use crate::theme::TerminalTheme;
 use crate::viewport::{LineId, Links, Position, Scrollback, Slots};
 
@@ -43,9 +43,14 @@ pub enum ViewRequest {
     /// [`LinkRouter`] opens; `inverted` when Shift was held too, which
     /// asks for the other place it opens.
     OpenLink { target: Target, inverted: bool },
-    /// Right click on a link: offer to open or copy `uri`, at `at` in the
-    /// window.
-    LinkMenu { uri: String, at: Point<Pixels> },
+    /// Right click where the program doesn't take it: offer the terminal's
+    /// menu at `at` in the window, with `link`'s items first when it was on
+    /// one, and Copy when text is selected.
+    ContextMenu {
+        link: Option<String>,
+        selection: bool,
+        at: Point<Pixels>,
+    },
     /// Middle click in local mode: paste the primary selection.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     PastePrimary,
@@ -679,6 +684,41 @@ impl TerminalView {
         out
     }
 
+    /// Whether text is selected.
+    pub fn has_selection(&self) -> bool {
+        self.selection.as_ref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// Selects all the text of the screen shown: on the primary screen the
+    /// scrollback too, down to the last row written or the cursor's.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        let Some(screen) = &self.screen else {
+            return;
+        };
+        let written = (screen.rows.iter())
+            .rposition(|row| !row.cells.iter().all(crate::selection::is_blank))
+            .unwrap_or(0);
+        let last = written.max(usize::from(screen.cursor.row));
+        let (start, end) = if screen.alt_screen {
+            (
+                LineId::Alt(0),
+                LineId::Alt(u16::try_from(last).unwrap_or(u16::MAX)),
+            )
+        } else {
+            let top = screen.history_start + screen.history_len;
+            (
+                LineId::Primary(self.scroll.oldest(screen)),
+                LineId::Primary(top + last as u64),
+            )
+        };
+        let point = |line, col| SelectionPoint { line, col };
+        let cols = usize::from(screen.size.0);
+        self.selection = Some(Selection::between(point(start, 0), point(end, cols)));
+        self.copy.clear_for_new_selection();
+        self.grid.mark_all();
+        cx.notify();
+    }
+
     pub(crate) fn clear_selection(&mut self) {
         self.selection = None;
         self.copy.clear_for_new_selection();
@@ -1040,7 +1080,7 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
     use super::*;
-    use crate::selection::{Mode, Point as SelectionPoint};
+    use crate::selection::Mode;
 
     fn make_row(text: &str) -> Row {
         let mut cells: Vec<Cell> = text
@@ -1113,6 +1153,32 @@ mod tests {
         let mut sel = Selection::new(Mode::Cells, start, 0, 20, |_| None);
         sel.extend(end, end_col.saturating_sub(1), 20, |_| None);
         sel
+    }
+
+    #[gpui::test]
+    fn select_all_copies_the_scrollback_and_the_screen(cx: &mut TestAppContext) {
+        let (view, first_live, evicted_before, history_gen) = view_with_scrollback(cx);
+        let mut requests = cx.events(&view);
+        view.update(cx, |v, cx| {
+            v.select_all(cx);
+            assert!(v.has_selection());
+            v.copy(cx);
+        });
+        assert_eq!(requests.try_recv().unwrap(), ViewRequest::History);
+        let page = HistoryPage {
+            from_abs_line: evicted_before,
+            evicted_before,
+            rows: (evicted_before..first_live)
+                .map(|n| make_row(&format!("line{n}")))
+                .collect(),
+            history_gen,
+            links: Vec::new(),
+        };
+        view.update(cx, |v, cx| v.sync_scroll(vec![page], false, cx));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+            Some("line0\nline1\nline2\nline3\nline4\nline5")
+        );
     }
 
     #[gpui::test]

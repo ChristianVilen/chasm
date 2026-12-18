@@ -398,7 +398,7 @@ impl Scrollback {
     }
 
     /// The oldest line the shim still has.
-    fn oldest(&self, screen: &Screen) -> u64 {
+    pub(crate) fn oldest(&self, screen: &Screen) -> u64 {
         self.floor.max(screen.history_start)
     }
 

@@ -467,17 +467,21 @@ impl TerminalView {
         }
         if event.button == MouseButton::Right
             && (self.reporting().is_none() || link_key || local_override(m))
-            && let Some(Hover {
-                link:
-                    Link {
-                        target: Target::Url(uri),
-                        ..
-                    },
-                ..
-            }) = self.link_at(g, event.position, false, cx)
         {
-            cx.emit(ViewRequest::LinkMenu {
-                uri,
+            let link = match self.link_at(g, event.position, false, cx) {
+                Some(Hover {
+                    link:
+                        Link {
+                            target: Target::Url(uri),
+                            ..
+                        },
+                    ..
+                }) => Some(uri),
+                _ => None,
+            };
+            cx.emit(ViewRequest::ContextMenu {
+                link,
+                selection: self.has_selection(),
                 at: event.position,
             });
             return true;
@@ -996,6 +1000,34 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[gpui::test]
+    fn right_click_asks_for_the_menu_with_its_link_and_keeps_the_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, g) = view_of(b"see http://example.com ok\r\nplain text", cx);
+        select(&view, &g, (0, 1), (5, 1), Modifiers::default(), cx);
+        let mut requests = cx.events(&view);
+        let right = |col, row| MouseDownEvent {
+            button: MouseButton::Right,
+            ..down(at(&g, col, row), 1, Modifiers::default())
+        };
+        view.update(cx, |v, cx| {
+            assert!(v.mouse_down(&right(6, 0), &g, cx));
+            assert!(v.mouse_down(&right(2, 3), &g, cx));
+        });
+        let menu = |link: Option<&str>, col, row| ViewRequest::ContextMenu {
+            link: link.map(str::to_owned),
+            selection: true,
+            at: at(&g, col, row),
+        };
+        assert_eq!(
+            requests.try_recv().unwrap(),
+            menu(Some("http://example.com"), 6, 0)
+        );
+        assert_eq!(requests.try_recv().unwrap(), menu(None, 2, 3));
+        assert!(view.read_with(cx, |v, _| v.has_selection()));
     }
 
     #[gpui::test]

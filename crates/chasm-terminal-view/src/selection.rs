@@ -58,6 +58,16 @@ impl Selection {
         }
     }
 
+    /// A selection of the cells from `start` to `end`.
+    pub fn between(start: Point, end: Point) -> Self {
+        Self {
+            mode: Mode::Cells,
+            anchor: (start, end),
+            start,
+            end,
+        }
+    }
+
     /// Extends the selection from its anchor to boundary `at`, on cell
     /// `cell`. A point on the other screen is ignored.
     pub fn extend<'a>(
@@ -192,7 +202,7 @@ impl CopyText {
     }
 }
 
-fn is_blank(cell: &Cell) -> bool {
+pub(crate) fn is_blank(cell: &Cell) -> bool {
     cell.width != Width::Spacer && cell.text.trim().is_empty()
 }
 

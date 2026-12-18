@@ -1541,7 +1541,8 @@ impl Service for Shim {
             features |= Features::PALETTE_RESETS.0
                 | Features::PACKED_FRAMES.0
                 | Features::PAUSE_FRAMES.0
-                | Features::FIND.0;
+                | Features::FIND.0
+                | Features::CLEAR.0;
             // Only a display can own the terminal, and claim it only with
             // ownership.
             if hello.role == Role::Viewer {
@@ -1712,6 +1713,12 @@ impl Service for Shim {
                 self.changed.notify_all();
             }
             Request::Find(query) => self.submit_find(id, query),
+            Request::Clear => {
+                let mut term = self.term();
+                let mut out = Vec::new();
+                term.core.clear(&mut out);
+                self.publish(Some(&term), 0, out);
+            }
         }
     }
 
