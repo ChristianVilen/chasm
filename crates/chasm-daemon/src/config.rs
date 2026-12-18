@@ -153,6 +153,8 @@ impl Settings {
             copy_on_select: current.config.terminal.copy_on_select,
             padding_color: current.config.terminal.padding_color,
             usage_meters: current.config.ui.usage_meters,
+            spinner: current.config.ui.spinner,
+            spinner_color: current.config.ui.spinner_color,
             inactive_pane_opacity: current.config.ui.inactive_pane_opacity,
             ghostty: current.config.terminal.ghostty.clone(),
             terminal_font: current.config.terminal.font.clone(),

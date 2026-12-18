@@ -13,7 +13,7 @@ pub mod presets;
 #[cfg(test)]
 mod tests;
 
-use chasm_config::ThemeId;
+use chasm_config::{SpinnerColor, ThemeId};
 use gpui::Rgba;
 
 pub use catppuccin::{FRAPPE, LATTE, MACCHIATO, MOCHA};
@@ -159,6 +159,51 @@ pub struct ColorScheme {
     pub syntax: SyntaxScheme,
     pub markup: MarkupScheme,
     pub terminal: TerminalScheme,
+}
+
+impl ColorScheme {
+    /// Resolves a configured `ui.spinner_color` against this scheme, adjusting
+    /// every named colour to the active light or dark theme.
+    pub fn spinner_color(&self, color: SpinnerColor) -> Rgba {
+        match color {
+            SpinnerColor::Green => self.run,
+            SpinnerColor::Accent => self.accent,
+            SpinnerColor::Cyan => self.cyan(),
+            SpinnerColor::Amber => self.wait,
+            SpinnerColor::Purple => self.merged,
+            SpinnerColor::Coral => self.hot,
+            SpinnerColor::Neutral => self.text2,
+            SpinnerColor::Hex { r, g, b } => Rgba {
+                r: r as f32 / 255.,
+                g: g as f32 / 255.,
+                b: b as f32 / 255.,
+                a: 1.,
+            },
+        }
+    }
+
+    fn cyan(&self) -> Rgba {
+        if matches!(self.id, ThemeId::Default) {
+            return self.syntax.ty;
+        }
+        let [r, g, b] = if self.is_dark {
+            self.terminal.ansi[14]
+        } else {
+            self.terminal.ansi[6]
+        };
+        let raw = Rgba {
+            r: r as f32 / 255.,
+            g: g as f32 / 255.,
+            b: b as f32 / 255.,
+            a: 1.,
+        };
+        let toward = if self.is_dark {
+            rgb(0xffffff)
+        } else {
+            rgb(0x000000)
+        };
+        contrast::ensure_contrast_on_all(raw, &[self.bg, self.panel, self.sel], toward, 4.5)
+    }
 }
 
 /// Selection and search-match highlight tints.

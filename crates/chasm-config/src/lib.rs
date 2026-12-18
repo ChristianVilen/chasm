@@ -73,8 +73,9 @@ pub mod worktree;
 use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
     Diagnostic, GhosttyTerminal, Lock, NotificationSound, NotificationSounds, OutsideProcesses,
-    PaddingColor, PopupScope, Script, Setting, Severity, SidebarSort, Source, TerminalColors,
-    TerminalFont, TerminalThemeSetting, ThemeId, ThemeSetting, UsageMeters,
+    PaddingColor, PopupScope, Script, Setting, Severity, SidebarSort, Source, SpinnerColor,
+    SpinnerStyle, TerminalColors, TerminalFont, TerminalThemeSetting, ThemeId, ThemeSetting,
+    UsageMeters,
 };
 
 /// Names the config file instead of the default location.
@@ -257,6 +258,11 @@ pub struct Ui {
     /// `ui.usage_meters`: how the status bar draws each provider's plan
     /// usage. Default columns.
     pub usage_meters: UsageMeters,
+    /// `ui.spinner`: how working agents and spinners animate. Default `spinner`.
+    pub spinner: SpinnerStyle,
+    /// `ui.spinner_color`: the working-agent indicator's colour, either a
+    /// theme-aware named colour or a `#rrggbb` hex value. Default `green`.
+    pub spinner_color: SpinnerColor,
     /// `ui.inactive_pane_opacity`: how opaque the panes other than the
     /// selected one are drawn while a tab is split, from 0 to 1; 1 leaves
     /// them undimmed. Default [`Ui::DEFAULT_INACTIVE_PANE_OPACITY`].
@@ -595,6 +601,8 @@ impl Default for Config {
                 dark_theme: Ui::DEFAULT_DARK_THEME,
                 text_size: Ui::DEFAULT_TEXT_SIZE,
                 usage_meters: UsageMeters::default(),
+                spinner: SpinnerStyle::default(),
+                spinner_color: SpinnerColor::default(),
                 inactive_pane_opacity: Ui::DEFAULT_INACTIVE_PANE_OPACITY,
             },
             sidebar: Sidebar::default(),
@@ -1255,6 +1263,24 @@ const KEYS: &[Key] = &[
         default: "",
     },
     Key {
+        path: "ui.spinner",
+        set: |c, n, _| {
+            c.ui.spinner = spinner_style(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.spinner.as_str().to_owned()),
+        default: "",
+    },
+    Key {
+        path: "ui.spinner_color",
+        set: |c, n, _| {
+            c.ui.spinner_color = spinner_color(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.spinner_color.to_string()),
+        default: "",
+    },
+    Key {
         path: "ui.inactive_pane_opacity",
         set: |c, n, _| {
             c.ui.inactive_pane_opacity = number(n, "an opacity", 0., 1.)?;
@@ -1807,6 +1833,34 @@ fn theme_id(node: &Node) -> Result<ThemeId, String> {
         ));
     }
     Err(format!("expected {}, not {text:?}", expected()))
+}
+
+fn spinner_style(node: &Node) -> Result<SpinnerStyle, String> {
+    let expected = || {
+        let names: Vec<_> = SpinnerStyle::ALL.iter().map(|s| s.as_str()).collect();
+        join_or(&names)
+    };
+    let text = match &node.kind {
+        Kind::Scalar { text, .. } => text.as_str(),
+        _ => return Err(format!("expected {}, not {}", expected(), node.kind_name())),
+    };
+    SpinnerStyle::parse(text.trim()).ok_or_else(|| format!("expected {}, not {text:?}", expected()))
+}
+
+fn spinner_color(node: &Node) -> Result<SpinnerColor, String> {
+    let expected = || {
+        let mut names: Vec<_> = SpinnerColor::NAMED
+            .iter()
+            .filter_map(|c| c.named_str())
+            .collect();
+        names.push("a #rrggbb colour");
+        join_or(&names)
+    };
+    let text = match &node.kind {
+        Kind::Scalar { text, .. } => text.as_str(),
+        _ => return Err(format!("expected {}, not {}", expected(), node.kind_name())),
+    };
+    SpinnerColor::parse(text.trim()).ok_or_else(|| format!("expected {}, not {text:?}", expected()))
 }
 
 fn text_size(node: &Node) -> Result<u8, String> {

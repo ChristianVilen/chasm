@@ -385,7 +385,7 @@ pub(super) fn subagent_rows(row: &AgentRow, guide: f32, cx: &Ctx) -> Option<Div>
             ),
             false => (
                 Icon::StatusRunning,
-                style::run(),
+                style::working(),
                 (s.started_ms)
                     .map(|ms| time_label(clock::run_time(cx.now_ms - ms), style::faint())),
             ),

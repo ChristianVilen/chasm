@@ -386,7 +386,10 @@ fn setup_step(
                 .into_any_element(),
             style::strong(),
         ),
-        Equal => (ui::spinner(style::icon::I11, style::run()), style::strong()),
+        Equal => (
+            ui::spinner(style::icon::I11, style::working()),
+            style::strong(),
+        ),
         Greater => (
             icon(Icon::Circle, style::icon::I12)
                 .text_color(style::faint())

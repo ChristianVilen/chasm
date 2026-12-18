@@ -1,17 +1,34 @@
 //! Shared animation clock and composited ink layer for spinners, shimmers,
 //! and pulsing carets.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
+use chasm_config::SpinnerStyle;
 use gpui::{
-    AnyElement, App, Background, Bounds, ContentMask, Corners, Div, ElementId, EntityId, Font,
-    Global, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Position, Rgba,
-    SharedString, Size, Style, Svg, TextAlign, TextRun, Transformation, TransformationMatrix,
-    Window, div, fill, percentage, prelude::*, size,
+    AnyElement, App, Background, BorderStyle, Bounds, ContentMask, Corners, Div, Edges, ElementId,
+    EntityId, Font, Global, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Position,
+    Rgba, SharedString, Size, Style, Svg, TextAlign, TextRun, TransformationMatrix, Window, div,
+    fill, percentage, point, prelude::*, px, quad, size,
 };
 
 use crate::tokens::motion;
+
+thread_local! {
+    static SPINNER_STYLE: Cell<SpinnerStyle> = const { Cell::new(SpinnerStyle::Spinner) };
+}
+
+/// The `ui.spinner` style currently in force on this thread.
+#[inline]
+pub fn spinner_style() -> SpinnerStyle {
+    SPINNER_STYLE.get()
+}
+
+pub(crate) fn set_spinner_style(style: SpinnerStyle) {
+    SPINNER_STYLE.set(style);
+}
 
 /// Predicate that overrides `window.is_visible()` when deciding whether to
 /// schedule animation frames (e.g. for offscreen controlled demos).
@@ -24,25 +41,43 @@ fn window_shown(window: &Window, cx: &App) -> bool {
         .map_or_else(|| window.is_visible(), |shown| (shown.0)(window))
 }
 
-/// Wraps `svg` (with static asset `path` and `color`) so it turns on the
-/// shared [`SpinClock`], or leaves its place to a [`Spinners`] layer inside a
-/// [`spin_scope`].
+/// Wraps `svg` (with static asset `path` and `color`) so it animates in the
+/// active `ui.spinner` style on the shared [`SpinClock`], or leaves its place
+/// to a [`Spinners`] layer inside a [`spin_scope`].
 pub fn spinner(path: &'static str, color: Rgba, svg: Svg) -> AnyElement {
     Spinner {
         path,
         color,
+        style: None,
         svg: Some(svg),
     }
     .into_any_element()
 }
 
-/// `svg` turning once per [`motion::SPIN`] on the app's [`SpinClock`].
+/// Like [`spinner`], forced to a specific [`SpinnerStyle`] (for previews).
+pub fn spinner_with_style(
+    path: &'static str,
+    style: SpinnerStyle,
+    color: Rgba,
+    svg: Svg,
+) -> AnyElement {
+    Spinner {
+        path,
+        color,
+        style: Some(style),
+        svg: Some(svg),
+    }
+    .into_any_element()
+}
+
+/// Animated spinner glyph on the app's [`SpinClock`].
 ///
 /// Inside a [`spin_scope`], it leaves its place empty and a [`Spinners`]
-/// draws it instead, so turning it doesn't draw the scope's view again.
+/// draws it instead, so animating it doesn't draw the scope's view again.
 struct Spinner {
     path: &'static str,
     color: Rgba,
+    style: Option<SpinnerStyle>,
     svg: Option<Svg>,
 }
 
@@ -92,8 +127,12 @@ impl Default for Frame {
 /// What a [`Slot`] draws.
 #[derive(Clone, Debug, PartialEq)]
 enum Ink {
-    /// `glyph` turning.
-    Glyph { path: &'static str, color: Rgba },
+    /// Working indicator (`style`, or the active `ui.spinner` when `None`).
+    Glyph {
+        path: &'static str,
+        color: Rgba,
+        style: Option<SpinnerStyle>,
+    },
     /// See [`shimmer`].
     Shimmer(ShimmerText),
     /// See [`caret`].
@@ -127,22 +166,9 @@ impl Ink {
         cx: &mut App,
     ) {
         match self {
-            Ink::Glyph { path, color } => {
-                let turn = if still {
-                    0.
-                } else {
-                    SpinClock::phase(motion::SPIN, cx)
-                };
-                // As `Svg` turns its glyph: about its center.
-                let scale = window.scale_factor();
-                let center = bounds.center();
-                let matrix = TransformationMatrix::unit()
-                    .translate(center.scale(scale))
-                    .rotate(percentage(turn).into())
-                    .translate(center.scale(-scale));
-                let path = SharedString::new_static(path);
-                let color = Hsla::from(*color).opacity(opacity);
-                let _ = window.paint_svg(bounds, path, None, matrix, color, cx);
+            Ink::Glyph { path, color, style } => {
+                let active = style.unwrap_or_else(spinner_style);
+                paint_spinner_style(active, path, *color, bounds, opacity, still, window, cx);
             }
             Ink::Shimmer(text) => {
                 let delta = if still {
@@ -177,6 +203,181 @@ impl Ink {
                 };
                 let color = color.opacity(breath(*low, delta) * opacity);
                 window.paint_quad(fill(bounds, color).corner_radii(Corners::all(*radius)));
+            }
+        }
+    }
+}
+
+/// Paints `style` inside `bounds` (scaled from a 16×16 design grid) at
+/// `opacity`, using the shared [`SpinClock`] or a representative static frame
+/// when `still` is true.
+#[allow(clippy::too_many_arguments)]
+fn paint_spinner_style(
+    style: SpinnerStyle,
+    path: &'static str,
+    color: Rgba,
+    bounds: Bounds<Pixels>,
+    opacity: f32,
+    still: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let phase = |period: Duration, still_t: f32, cx: &mut App| -> f32 {
+        if still {
+            still_t
+        } else {
+            SpinClock::phase(period, cx)
+        }
+    };
+
+    if matches!(style, SpinnerStyle::Spinner) {
+        let turn = phase(motion::SPIN, 0., cx);
+        // As `Svg` turns its glyph: about its center.
+        let scale = window.scale_factor();
+        let center = bounds.center();
+        let matrix = TransformationMatrix::unit()
+            .translate(center.scale(scale))
+            .rotate(percentage(turn).into())
+            .translate(center.scale(-scale));
+        let path = SharedString::new_static(path);
+        let color = Hsla::from(color).opacity(opacity);
+        let _ = window.paint_svg(bounds, path, None, matrix, color, cx);
+        return;
+    }
+
+    let base = Hsla::from(color);
+    let side = bounds.size.width.min(bounds.size.height);
+    let unit = f32::from(side) / 16.;
+    let ox = f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - f32::from(side)) * 0.5;
+    let oy = f32::from(bounds.origin.y) + (f32::from(bounds.size.height) - f32::from(side)) * 0.5;
+
+    let paint_rect = |window: &mut Window, x: f32, y: f32, w: f32, h: f32, rx: f32, alpha: f32| {
+        let a = base.a * alpha * opacity;
+        if a <= 0.005 || w <= 0. || h <= 0. {
+            return;
+        }
+        let rect = Bounds::new(
+            point(px(ox + x * unit), px(oy + y * unit)),
+            size(px(w * unit), px(h * unit)),
+        );
+        window.paint_quad(fill(rect, base.opacity(a)).corner_radii(Corners::all(px(rx * unit))));
+    };
+
+    let paint_circle = |window: &mut Window, cx_u: f32, cy_u: f32, r: f32, alpha: f32| {
+        paint_rect(window, cx_u - r, cy_u - r, r * 2., r * 2., r, alpha);
+    };
+
+    match style {
+        SpinnerStyle::Spinner => unreachable!(),
+        SpinnerStyle::PulseBars => {
+            let t = phase(Duration::from_millis(1100), 0.18, cx);
+            const XS: [f32; 3] = [3.6, 8.0, 12.4];
+            const PHASES: [f32; 3] = [0.0, 0.28, 0.56];
+            for (x, ph) in XS.into_iter().zip(PHASES) {
+                let v = 0.5 + 0.5 * (TAU * (t - ph)).sin();
+                let h = 3.6 + 7.4 * v;
+                let y = 8.0 - h * 0.5;
+                let op = 0.44 + 0.56 * v;
+                paint_rect(window, x - 1.15, y, 2.3, h, 1.15, op);
+            }
+        }
+        SpinnerStyle::NeuralMatrix => {
+            let t = phase(Duration::from_millis(1300), 0.22, cx);
+            const COORDS: [f32; 3] = [3.4, 8.0, 12.6];
+            for (r, cy) in COORDS.into_iter().enumerate() {
+                for (c, cx_u) in COORDS.into_iter().enumerate() {
+                    let diag = (r + c) as f32 / 4.0;
+                    let w = 0.5 + 0.5 * (TAU * (t - diag * 0.65)).cos();
+                    let op = 0.18 + 0.82 * w.powf(1.6);
+                    let rad = 1.05 + 0.35 * w;
+                    paint_circle(window, cx_u, cy, rad, op);
+                }
+            }
+        }
+        SpinnerStyle::QuadStepper => {
+            let t = phase(Duration::from_millis(1100), 0.12, cx);
+            const CELLS: [(f32, f32); 4] = [(3.0, 3.0), (8.8, 3.0), (8.8, 8.8), (3.0, 8.8)];
+            let head = t * 4.0;
+            for (idx, (x, y)) in CELLS.into_iter().enumerate() {
+                let dist = (head - idx as f32).rem_euclid(4.0);
+                let inten = if dist < 0.35 {
+                    1.0
+                } else {
+                    (1.0 - (dist - 0.35) / 2.8).max(0.0).powf(1.7)
+                };
+                let op = 0.17 + 0.83 * inten;
+                paint_rect(window, x, y, 4.2, 4.2, 1.15, op);
+            }
+        }
+        SpinnerStyle::BrailleTrace => {
+            let t = phase(Duration::from_millis(1000), 0.16, cx);
+            const DOTS: [(f32, f32); 6] = [
+                (5.4, 3.3),
+                (10.6, 3.3),
+                (10.6, 8.0),
+                (10.6, 12.7),
+                (5.4, 12.7),
+                (5.4, 8.0),
+            ];
+            let head = t * 6.0;
+            for (idx, (cx_u, cy_u)) in DOTS.into_iter().enumerate() {
+                let dist = (head - idx as f32).rem_euclid(6.0);
+                let inten = (1.0 - dist / 3.4).max(0.0).powf(1.4);
+                let op = 0.20 + 0.80 * inten;
+                let rad = 1.25 + 0.35 * inten;
+                paint_circle(window, cx_u, cy_u, rad, op);
+            }
+        }
+        SpinnerStyle::BreathingCore => {
+            let t = phase(Duration::from_millis(1650), 0.50, cx);
+            let b = 0.5 - 0.5 * (TAU * t).cos();
+            let ring_op = 0.34 + 0.48 * b;
+            let halo_r = 2.4 + 2.3 * b;
+            let halo_op = 0.12 + 0.22 * b;
+            let core_r = 1.8 + 0.8 * b;
+            let core_op = 0.72 + 0.28 * b;
+
+            let ring_rect = Bounds::new(
+                point(px(ox + 1.25 * unit), px(oy + 1.25 * unit)),
+                size(px(13.5 * unit), px(13.5 * unit)),
+            );
+            window.paint_quad(quad(
+                ring_rect,
+                Corners::all(px(6.75 * unit)),
+                Hsla::transparent_black(),
+                Edges::all(px(1.5 * unit)),
+                base.opacity(base.a * ring_op * opacity),
+                BorderStyle::Solid,
+            ));
+            paint_circle(window, 8.0, 8.0, halo_r, halo_op);
+            paint_circle(window, 8.0, 8.0, core_r, core_op);
+        }
+        SpinnerStyle::LogTail => {
+            let t = phase(Duration::from_millis(2100), 0.15, cx);
+            const WIDTHS: [f32; 3] = [10.5, 6.0, 8.5];
+            const YS: [f32; 3] = [3.4, 8.0, 12.6];
+            const OPS: [f32; 3] = [0.35, 0.60, 1.0];
+            let s = t * 3.0;
+            let k = (s.floor() as usize) % 3;
+            let f = s - s.floor();
+            let q = ((f - 0.6) / 0.4).clamp(0.0, 1.0);
+            let sc = q * q * (3.0 - 2.0 * q);
+            for i in 0..3 {
+                let full = WIDTHS[(k + i) % 3];
+                let w = if i == 2 {
+                    full * (f / 0.55).min(1.0)
+                } else {
+                    full
+                };
+                if w < 0.05 {
+                    continue;
+                }
+                let y = YS[i] - 4.6 * sc;
+                let next_op = if i > 0 { OPS[i - 1] } else { 0.0 };
+                let op = OPS[i] + (next_op - OPS[i]) * sc;
+                if y + 0.9 > 0.0 {
+                    paint_rect(window, 2.2, y - 0.9, w, 1.8, 0.9, op);
+                }
             }
         }
     }
@@ -614,12 +815,6 @@ impl Element for Spinner {
         cx: &mut App,
     ) -> (LayoutId, AnyElement) {
         let svg = self.svg.take().expect("a spinner is laid out once");
-        let svg = if cx.reduce_motion() {
-            svg
-        } else {
-            let turn = SpinClock::phase(motion::SPIN, cx);
-            svg.with_transformation(Transformation::rotate(percentage(turn)))
-        };
         let mut element = svg.into_any_element();
         (element.request_layout(window, cx), element)
     }
@@ -641,7 +836,7 @@ impl Element for Spinner {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        element: &mut AnyElement,
+        _element: &mut AnyElement,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
@@ -649,9 +844,10 @@ impl Element for Spinner {
         let ink = Ink::Glyph {
             path: self.path,
             color: self.color,
+            style: self.style,
         };
-        if !hand_over(ink, bounds, window, cx) {
-            element.paint(window, cx);
+        if !hand_over(ink.clone(), bounds, window, cx) {
+            ink.paint(bounds, 1., cx.reduce_motion(), window, cx);
         }
     }
 }

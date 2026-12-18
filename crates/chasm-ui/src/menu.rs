@@ -38,6 +38,11 @@ pub struct MenuItem<A> {
     /// Draws the icon as an image in its own colours, not as a one-colour
     /// glyph in `icon_color`.
     pub icon_image: bool,
+    /// An animated spinner preview before the label: style, SVG asset path,
+    /// and size in pixels.
+    pub spinner: Option<(chasm_config::SpinnerStyle, &'static str, f32)>,
+    /// A solid 8 px colour swatch dot before the label.
+    pub swatch: Option<Hsla>,
 }
 
 impl<A> MenuItem<A> {
@@ -55,6 +60,8 @@ impl<A> MenuItem<A> {
             subtitle: None,
             danger: false,
             icon_image: false,
+            spinner: None,
+            swatch: None,
         }
     }
 
@@ -72,6 +79,8 @@ impl<A> MenuItem<A> {
             subtitle: None,
             danger: false,
             icon_image: false,
+            spinner: None,
+            swatch: None,
         }
     }
 
@@ -89,6 +98,8 @@ impl<A> MenuItem<A> {
             subtitle: None,
             danger: false,
             icon_image: false,
+            spinner: None,
+            swatch: None,
         }
     }
 
@@ -119,6 +130,21 @@ impl<A> MenuItem<A> {
 
     pub fn icon_image(mut self, icon_image: bool) -> Self {
         self.icon_image = icon_image;
+        self
+    }
+
+    pub fn spinner(
+        mut self,
+        style: chasm_config::SpinnerStyle,
+        path: &'static str,
+        size: f32,
+    ) -> Self {
+        self.spinner = Some((style, path, size));
+        self
+    }
+
+    pub fn swatch(mut self, color: impl Into<Hsla>) -> Self {
+        self.swatch = Some(color.into());
         self
     }
 
@@ -235,12 +261,24 @@ enum Lead<'a> {
     Check,
     /// An asset path and its size in pixels.
     Icon(&'a SharedString, f32),
+    /// A live spinner preview.
+    Spinner(chasm_config::SpinnerStyle, &'static str, f32),
+    /// A solid 8 px colour swatch dot.
+    Swatch(Hsla),
 }
 
 /// A checked row shows its check in place of its icon.
 fn lead<A>(item: &MenuItem<A>, checks: bool) -> Lead<'_> {
+    if checks && item.checked {
+        return Lead::Check;
+    }
+    if let Some((style, path, size)) = item.spinner {
+        return Lead::Spinner(style, path, size);
+    }
+    if let Some(swatch) = item.swatch {
+        return Lead::Swatch(swatch);
+    }
     match &item.icon {
-        _ if checks && item.checked => Lead::Check,
         Some((path, size)) => Lead::Icon(path, *size),
         None => Lead::Blank,
     }
@@ -278,6 +316,24 @@ fn lead_slot<A>(item: &MenuItem<A>, checks: bool, width: f32, enabled: bool) -> 
                 color::faint().into()
             },
         )),
+        Lead::Spinner(style, path, size) => {
+            let tint: gpui::Rgba = if enabled {
+                item.icon_color
+                    .map(gpui::Rgba::from)
+                    .unwrap_or_else(color::working)
+            } else {
+                color::faint()
+            };
+            let glyph = svg().path(path).flex_none().size(r(size)).text_color(tint);
+            slot.child(crate::spin::spinner_with_style(path, style, tint, glyph))
+        }
+        Lead::Swatch(swatch) => {
+            slot.child(div().flex_none().size(r(8.)).rounded_full().bg(if enabled {
+                swatch
+            } else {
+                color::faint().into()
+            }))
+        }
         Lead::Blank => slot,
     }
 }
@@ -285,10 +341,10 @@ fn lead_slot<A>(item: &MenuItem<A>, checks: bool, width: f32, enabled: bool) -> 
 /// The leading column's width, if a plain menu has checks or a row
 /// with an icon; a heading's icon sits in the heading.
 fn lead_width<A>(items: &[MenuItem<A>], checks: bool) -> Option<f32> {
-    if items
-        .iter()
-        .any(|item| item.action.is_some() && item.icon.is_some())
-    {
+    if items.iter().any(|item| {
+        item.action.is_some()
+            && (item.icon.is_some() || item.spinner.is_some() || item.swatch.is_some())
+    }) {
         Some(16.)
     } else if checks {
         Some(12.)

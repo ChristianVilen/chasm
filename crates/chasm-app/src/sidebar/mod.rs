@@ -1833,7 +1833,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
 fn op_glyph(state: WorktreeOpState) -> AnyElement {
     match state {
         WorktreeOpState::Merging | WorktreeOpState::Removing => {
-            status_icon(Icon::StatusRunning, style::icon::I13, style::run())
+            status_icon(Icon::StatusRunning, style::icon::I13, style::working())
         }
         WorktreeOpState::Review => icon(Icon::Warn, style::icon::I13)
             .text_color(style::wait())
@@ -2268,9 +2268,11 @@ pub fn status_label(
             Some(cmd) => (format!("Idle · {cmd} running"), style::soft()),
             None => ("Idle".into(), style::soft()),
         },
-        SessionStatus::Working {} => ("Working".into(), style::run()),
+        SessionStatus::Working {} => ("Working".into(), style::working()),
         SessionStatus::Blocked {} => ("Waiting".into(), style::soft()),
-        SessionStatus::Ended { starting: true, .. } => ("Starting the agent…".into(), style::run()),
+        SessionStatus::Ended { starting: true, .. } => {
+            ("Starting the agent…".into(), style::working())
+        }
         SessionStatus::Ended {
             outcome, stopped, ..
         } => match abnormal_exit(outcome, *stopped) {
@@ -2287,7 +2289,7 @@ pub fn status_label(
     }
     if let Some(setup) = row.setup {
         let (label, color) = match setup {
-            Setup::Running => ("Setting up the worktree", style::run()),
+            Setup::Running => ("Setting up the worktree", style::working()),
             Setup::Failed => ("Setup failed", style::fail()),
             Setup::Interrupted => ("Setup interrupted", style::wait()),
         };
@@ -2306,7 +2308,7 @@ pub fn status_label(
     });
     if let Some(crew) = crew {
         let (glyph, color) = match crew.tone {
-            crate::subagents::status::Tone::Run => (Icon::StatusRunning, style::run()),
+            crate::subagents::status::Tone::Run => (Icon::StatusRunning, style::working()),
             crate::subagents::status::Tone::Wait => (Icon::StatusApproval, style::wait()),
         };
         return StatusLabel {

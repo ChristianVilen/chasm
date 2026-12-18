@@ -434,6 +434,176 @@ impl UsageMeters {
     }
 }
 
+/// The values of `ui.spinner`: how running agents and spinners animate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SpinnerStyle {
+    /// `spinner`: the classic rotating arc (`status-running.svg`).
+    #[default]
+    Spinner,
+    /// `pulse-bars`: three vertical bars undulating in a smooth wave.
+    PulseBars,
+    /// `neural-matrix`: a 3×3 dot grid with a diagonal brightness sweep.
+    NeuralMatrix,
+    /// `quad-stepper`: four rounded squares stepping clockwise with a trail.
+    QuadStepper,
+    /// `braille-trace`: a 6-dot braille perimeter trail.
+    BrailleTrace,
+    /// `breathing-core`: the status ring with a softly breathing inner core.
+    BreathingCore,
+    /// `log-tail`: ragged-left lines typing in and scrolling upward.
+    LogTail,
+}
+
+impl SpinnerStyle {
+    pub const ALL: &[Self] = &[
+        Self::Spinner,
+        Self::PulseBars,
+        Self::NeuralMatrix,
+        Self::QuadStepper,
+        Self::BrailleTrace,
+        Self::BreathingCore,
+        Self::LogTail,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Spinner => "spinner",
+            Self::PulseBars => "pulse-bars",
+            Self::NeuralMatrix => "neural-matrix",
+            Self::QuadStepper => "quad-stepper",
+            Self::BrailleTrace => "braille-trace",
+            Self::BreathingCore => "breathing-core",
+            Self::LogTail => "log-tail",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Spinner => "Spinner",
+            Self::PulseBars => "Pulse bars",
+            Self::NeuralMatrix => "Neural matrix",
+            Self::QuadStepper => "Quad stepper",
+            Self::BrailleTrace => "Braille trace",
+            Self::BreathingCore => "Breathing core",
+            Self::LogTail => "Log tail",
+        }
+    }
+
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Spinner)
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|v| v.as_str() == s)
+    }
+}
+
+impl std::fmt::Display for SpinnerStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The values of `ui.spinner_color`: either a theme-aware named colour from
+/// the active colour scheme or an explicit `#rrggbb` hex colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SpinnerColor {
+    /// `green`: the active scheme's running green (`run`).
+    #[default]
+    Green,
+    /// `accent`: the active scheme's primary accent colour.
+    Accent,
+    /// `cyan`: a contrast-calibrated cyan/teal from the active scheme.
+    Cyan,
+    /// `amber`: the active scheme's warm amber (`wait`).
+    Amber,
+    /// `purple`: the active scheme's purple (`merged`).
+    Purple,
+    /// `coral`: the active scheme's orange/coral (`hot`).
+    Coral,
+    /// `neutral`: the active scheme's secondary text colour (`text2`).
+    Neutral,
+    /// An explicit `#rrggbb` colour from `config.yaml`.
+    Hex { r: u8, g: u8, b: u8 },
+}
+
+impl SpinnerColor {
+    /// The built-in theme-aware named colours in display order.
+    pub const NAMED: &[Self] = &[
+        Self::Green,
+        Self::Accent,
+        Self::Cyan,
+        Self::Amber,
+        Self::Purple,
+        Self::Coral,
+        Self::Neutral,
+    ];
+
+    pub const fn named_str(self) -> Option<&'static str> {
+        match self {
+            Self::Green => Some("green"),
+            Self::Accent => Some("accent"),
+            Self::Cyan => Some("cyan"),
+            Self::Amber => Some("amber"),
+            Self::Purple => Some("purple"),
+            Self::Coral => Some("coral"),
+            Self::Neutral => Some("neutral"),
+            Self::Hex { .. } => None,
+        }
+    }
+
+    pub const fn named_label(self) -> Option<&'static str> {
+        match self {
+            Self::Green => Some("Green"),
+            Self::Accent => Some("Accent"),
+            Self::Cyan => Some("Cyan"),
+            Self::Amber => Some("Amber"),
+            Self::Purple => Some("Purple"),
+            Self::Coral => Some("Coral"),
+            Self::Neutral => Some("Neutral"),
+            Self::Hex { .. } => None,
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self.named_label() {
+            Some(label) => label.to_owned(),
+            None => self.to_string(),
+        }
+    }
+
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Green)
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        if let Some(named) = Self::NAMED
+            .iter()
+            .copied()
+            .find(|v| v.named_str() == Some(s))
+        {
+            return Some(named);
+        }
+        let hex = s.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some(Self::Hex { r, g, b })
+    }
+}
+
+impl std::fmt::Display for SpinnerColor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Hex { r, g, b } => write!(f, "#{r:02x}{g:02x}{b:02x}"),
+            other => f.write_str(other.named_str().unwrap_or("green")),
+        }
+    }
+}
+
 /// `notifications.sound`: macOS banner sounds, silent unless named.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationSounds {

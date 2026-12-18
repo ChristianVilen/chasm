@@ -526,7 +526,7 @@ pub fn phase_word(phase: SubagentPhase) -> &'static str {
 /// The colour a subagent's phase is told in.
 pub fn phase_color(phase: SubagentPhase) -> gpui::Rgba {
     match phase {
-        SubagentPhase::Starting | SubagentPhase::Working => crate::style::run(),
+        SubagentPhase::Starting | SubagentPhase::Working => crate::style::working(),
         SubagentPhase::NeedsApproval | SubagentPhase::Stopped => crate::style::wait(),
         SubagentPhase::Finished => crate::style::muted(),
         SubagentPhase::Failed => crate::style::fail(),

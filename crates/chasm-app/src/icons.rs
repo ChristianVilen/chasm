@@ -153,8 +153,9 @@ pub fn beside_text(
         .child(glyph)
 }
 
-/// An agent's status `glyph` in `color`; the running one turns, in step
-/// with every other, unless the system asks for reduced motion.
+/// An agent's status `glyph` in `color`; the running one animates in the
+/// configured `ui.spinner` style, in step with every other, unless the system
+/// asks for reduced motion.
 pub fn status_icon(glyph: Icon, size: Rems, color: Rgba) -> AnyElement {
     let svg = icon(glyph, size).text_color(color);
     if glyph == Icon::StatusRunning {
@@ -162,6 +163,12 @@ pub fn status_icon(glyph: Icon, size: Rems, color: Rgba) -> AnyElement {
     } else {
         svg.into_any_element()
     }
+}
+
+/// Live animated preview of a specific [`chasm_config::SpinnerStyle`].
+pub fn spinner_preview(style: chasm_config::SpinnerStyle, size: Rems, color: Rgba) -> AnyElement {
+    let svg = icon(Icon::StatusRunning, size).text_color(color);
+    chasm_ui::spin::spinner_with_style(Icon::StatusRunning.path(), style, color, svg)
 }
 
 pub use chasm_ui::spin::{

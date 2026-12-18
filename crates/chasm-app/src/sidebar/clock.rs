@@ -110,7 +110,7 @@ pub(super) fn slot(row: &AgentRow, now_ms: i64) -> Option<Slot> {
     Some(match phase(row, now_ms)? {
         Phase::Working { worked_ms } => Slot {
             text: run_time(worked_ms),
-            color: style::run(),
+            color: style::working(),
             tip: Some("How long this turn has worked".to_owned()),
         },
         Phase::Waiting {

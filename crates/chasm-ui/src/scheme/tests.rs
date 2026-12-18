@@ -1152,3 +1152,34 @@ fn with_scheme_restores_on_return_panic_and_isolates_threads() {
     assert_eq!(color::current().id, ThemeId::Default);
     assert_eq!(color::bg(), DEFAULT.bg);
 }
+
+#[test]
+fn spinner_colors_adapt_to_every_built_in_theme_with_contrast() {
+    use chasm_config::SpinnerColor;
+
+    for &id in ThemeId::ALL {
+        let s = get(id);
+        assert_eq!(s.spinner_color(SpinnerColor::Green), s.run, "{id:?}");
+        assert_eq!(s.spinner_color(SpinnerColor::Accent), s.accent, "{id:?}");
+        assert_eq!(s.spinner_color(SpinnerColor::Amber), s.wait, "{id:?}");
+        assert_eq!(s.spinner_color(SpinnerColor::Purple), s.merged, "{id:?}");
+        assert_eq!(s.spinner_color(SpinnerColor::Coral), s.hot, "{id:?}");
+        assert_eq!(s.spinner_color(SpinnerColor::Neutral), s.text2, "{id:?}");
+
+        let cyan = s.spinner_color(SpinnerColor::Cyan);
+        for (name, bg) in [("bg", s.bg), ("panel", s.panel), ("sel", s.sel)] {
+            let ratio = contrast::contrast(cyan, bg);
+            assert!(
+                ratio >= 4.5,
+                "{id:?} cyan contrast on {name} is {ratio:.2} (< 4.5)"
+            );
+        }
+
+        let hex = s.spinner_color(SpinnerColor::Hex {
+            r: 0x7a,
+            g: 0xa2,
+            b: 0xf7,
+        });
+        assert_eq!(hex, golden_rgb(0x7aa2f7), "{id:?}");
+    }
+}

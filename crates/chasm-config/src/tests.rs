@@ -2685,3 +2685,87 @@ fn project_input_is_bounded_and_globs_are_checked_before_planning() {
     let deep = format!("{}a{}", "[".repeat(32), "]".repeat(32));
     assert!(project(&deep).unwrap_err().contains("shallow"));
 }
+
+#[test]
+fn ui_spinner_and_color_parse_override_and_edit() {
+    let defaults = config("");
+    assert_eq!(defaults.ui.spinner, SpinnerStyle::Spinner);
+    assert_eq!(defaults.ui.spinner_color, SpinnerColor::Green);
+
+    // Every built-in spinner style parses and round-trips.
+    for &style in SpinnerStyle::ALL {
+        let yaml = format!("ui:\n  spinner: {}\n", style.as_str());
+        let parsed = parse(&yaml);
+        assert_eq!(parsed.diagnostics, [], "{yaml}");
+        assert_eq!(parsed.config.unwrap().ui.spinner, style);
+    }
+
+    // Every named colour and #rrggbb hex parses and normalizes.
+    for &color in SpinnerColor::NAMED {
+        let yaml = format!("ui:\n  spinner_color: {color}\n");
+        let parsed = parse(&yaml);
+        assert_eq!(parsed.diagnostics, [], "{yaml}");
+        assert_eq!(parsed.config.unwrap().ui.spinner_color, color);
+    }
+    let hex = parse("ui:\n  spinner_color: \"#7AA2F7\"\n");
+    assert_eq!(hex.diagnostics, []);
+    let cfg = hex.config.as_ref().unwrap();
+    assert_eq!(
+        cfg.ui.spinner_color,
+        SpinnerColor::Hex {
+            r: 0x7a,
+            g: 0xa2,
+            b: 0xf7,
+        }
+    );
+    assert_eq!(cfg.ui.spinner_color.to_string(), "#7aa2f7");
+
+    // Invalid values keep defaults and report diagnostics without breaking siblings.
+    let bad = parse("ui:\n  spinner: vortex\n  spinner_color: neon\n  text_size: 16\n");
+    assert_eq!(bad.diagnostics.len(), 2, "{:?}", bad.diagnostics);
+    let bad_cfg = bad.config.as_ref().unwrap();
+    assert_eq!(bad_cfg.ui.spinner, SpinnerStyle::Spinner);
+    assert_eq!(bad_cfg.ui.spinner_color, SpinnerColor::Green);
+    assert_eq!(bad_cfg.ui.text_size, 16);
+
+    // Channel override takes precedence.
+    let overridden = super::parse(
+        "ui:\n  spinner: pulse-bars\n  spinner_color: cyan\n\
+         channels:\n  dev-x:\n    ui:\n      spinner: log-tail\n      spinner_color: \"#ff8a5c\"\n",
+        "dev-x",
+        Path::new("/home/test"),
+    );
+    assert_eq!(overridden.diagnostics, []);
+    let cfg = overridden.config.as_ref().unwrap();
+    assert_eq!(cfg.ui.spinner, SpinnerStyle::LogTail);
+    assert_eq!(
+        cfg.ui.spinner_color,
+        SpinnerColor::Hex {
+            r: 0xff,
+            g: 0x8a,
+            b: 0x5c,
+        }
+    );
+    assert_eq!(overridden.source("ui.spinner"), Source::Channel);
+    assert_eq!(overridden.source("ui.spinner_color"), Source::Channel);
+
+    // Editing through with_setting quotes #rrggbb so YAML does not treat it as a comment.
+    let home = Path::new("/home/test");
+    let mut text = String::new();
+    text = with_setting(&text, "stable", home, "ui.spinner", Some("neural-matrix")).unwrap();
+    text = with_setting(&text, "stable", home, "ui.spinner_color", Some("#7aa2f7")).unwrap();
+    let reparsed = parse(&text);
+    assert_eq!(reparsed.diagnostics, [], "{text}");
+    let cfg = reparsed.config.unwrap();
+    assert_eq!(cfg.ui.spinner, SpinnerStyle::NeuralMatrix);
+    assert_eq!(
+        cfg.ui.spinner_color,
+        SpinnerColor::Hex {
+            r: 0x7a,
+            g: 0xa2,
+            b: 0xf7,
+        }
+    );
+    assert!(with_setting(&text, "stable", home, "ui.spinner", Some("bogus")).is_err());
+    assert!(with_setting(&text, "stable", home, "ui.spinner_color", Some("#12345")).is_err());
+}

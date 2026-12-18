@@ -1395,6 +1395,7 @@ impl Shell {
             .config
             .as_ref()
             .map(|c| (c.theme, c.light_theme, c.dark_theme));
+        let spinner_config = view.config.as_ref().map(|c| (c.spinner, c.spinner_color));
         let mut text_size = self.text_size;
         text_size.base = (view.config.as_ref()).map_or(Ui::DEFAULT_TEXT_SIZE, |c| c.text_size);
         let terminal_font = (view.config.as_ref())
@@ -1556,6 +1557,9 @@ impl Shell {
         }
         if let Some((theme, light_theme, dark_theme)) = theme_config {
             chasm_ui::theme::set_theme_config(theme, light_theme, dark_theme, cx);
+        }
+        if let Some((spinner, spinner_color)) = spinner_config {
+            chasm_ui::theme::set_spinner_config(spinner, spinner_color, cx);
         }
         chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
         chasm_ui::theme::set_terminal_offset(f32::from(self.terminal_size.offset), cx);
@@ -5227,6 +5231,8 @@ pub(crate) mod tests {
             copy_on_select: true,
             padding_color: Default::default(),
             usage_meters: Default::default(),
+            spinner: Default::default(),
+            spinner_color: Default::default(),
             inactive_pane_opacity: chasm_config::Ui::DEFAULT_INACTIVE_PANE_OPACITY,
             ghostty: None,
             terminal_font: Default::default(),
@@ -5499,6 +5505,66 @@ pub(crate) mod tests {
             assert!(!theme::system_dark(cx));
             assert_eq!(theme::resolved(cx), ThemeId::Dracula);
             assert_eq!(theme::color_revision(cx), fixed_rev);
+        });
+    }
+
+    #[gpui::test]
+    fn spinner_style_and_color_follow_config_and_active_theme(cx: &mut gpui::TestAppContext) {
+        use crate::style;
+        use chasm_config::{SpinnerColor, SpinnerStyle, ThemeId, ThemeSetting};
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_ui::{scheme, spin, theme};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
+        cx.update(|cx| {
+            theme::init(cx);
+            crate::init_window_appearance(cx);
+            chasm_editor::init(cx);
+            chasm_ui::menu::init(cx);
+            chasm_markup_view::init(cx);
+            super::init(cx);
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let _window = cx.add_window(|window, cx| super::Root::new(paths, window, cx));
+        cx.run_until_parked();
+
+        let mut cfg = theme_app_config(
+            ThemeSetting::Fixed(ThemeId::Default),
+            ThemeId::CatppuccinLatte,
+            ThemeId::Default,
+        );
+        cfg.spinner = SpinnerStyle::PulseBars;
+        cfg.spinner_color = SpinnerColor::Accent;
+        apply_workspace_config(cx, 1, Some(cfg.clone()));
+
+        let rev1 = cx.update(|cx| {
+            assert_eq!(spin::spinner_style(), SpinnerStyle::PulseBars);
+            assert_eq!(style::working(), scheme::DEFAULT.accent);
+            assert_eq!(style::run(), scheme::DEFAULT.run);
+            theme::color_revision(cx)
+        });
+
+        // Switching to a light theme adapts the named Accent colour automatically.
+        cfg.theme = ThemeSetting::Fixed(ThemeId::CatppuccinLatte);
+        apply_workspace_config(cx, 2, Some(cfg.clone()));
+        cx.update(|cx| {
+            assert_eq!(style::working(), scheme::LATTE.accent);
+            assert!(theme::color_revision(cx) > rev1);
+        });
+
+        // Custom #rrggbb stays exact regardless of theme.
+        cfg.spinner = SpinnerStyle::LogTail;
+        cfg.spinner_color = SpinnerColor::Hex {
+            r: 0x33,
+            g: 0x66,
+            b: 0x99,
+        };
+        apply_workspace_config(cx, 3, Some(cfg));
+        cx.update(|_| {
+            assert_eq!(spin::spinner_style(), SpinnerStyle::LogTail);
+            assert_eq!(style::working(), gpui::rgb(0x336699));
         });
     }
 }

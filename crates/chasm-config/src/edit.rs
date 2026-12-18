@@ -46,21 +46,21 @@ pub fn with_setting(
     if more {
         return Err(refused());
     }
-    let edited = match value {
+    let (edited, expected_node) = match value {
         Some(value) => {
-            let node =
-                plain(value).ok_or_else(|| format!("{key} can't be written as {value:?}"))?;
+            let (written, node) = scalar_value(value)
+                .ok_or_else(|| format!("{key} can't be written as {value:?}"))?;
             (spec.set)(&mut config.clone(), &node, home).map_err(|e| format!("{key}: {e}"))?;
-            set_scalar(text, &path, value)?
+            (set_scalar(text, &path, &written)?, Some(node))
         }
         None => match unset_scalar(text, &path)? {
-            Some(edited) => edited,
+            Some(edited) => (edited, None),
             // A key the parser reads and the line editor can't find.
             None if holds(root.as_ref(), &path) => return Err(refused()),
             None => return Ok(text.to_owned()),
         },
     };
-    match reads_as(root.as_ref(), &edited, &path, value) {
+    match reads_as(root.as_ref(), &edited, &path, expected_node) {
         true => Ok(edited),
         false => Err(refused()),
     }
@@ -72,20 +72,20 @@ pub fn with_setting(
 pub(crate) fn unwritable(text: &str, root: Option<&Node>, path: &[&str]) -> bool {
     const PROBE: &str = "x";
     match set_scalar(text, path, PROBE) {
-        Ok(edited) => !reads_as(root, &edited, path, Some(PROBE)),
+        Ok(edited) => !reads_as(root, &edited, path, Some(plain_scalar(PROBE))),
         Err(_) => true,
     }
 }
 
 /// Whether `edited` is one document that says what `root` did with only
 /// the scalar at `path` set to `value`, or taken out.
-fn reads_as(root: Option<&Node>, edited: &str, path: &[&str], value: Option<&str>) -> bool {
+fn reads_as(root: Option<&Node>, edited: &str, path: &[&str], value: Option<Node>) -> bool {
     let Ok((after, false)) = yaml::parse(edited) else {
         return false;
     };
     let mut expected = root.cloned();
     let changed = match value {
-        Some(value) => put(&mut expected, path, plain_scalar(value)),
+        Some(node) => put(&mut expected, path, node),
         None => take(&mut expected, path),
     };
     changed && said(expected) == said(after)
@@ -242,6 +242,35 @@ fn plain(value: &str) -> Option<Node> {
     };
     let reads = matches!(&node.kind, Kind::Scalar { text, plain: true } if text == value);
     (reads && !node.is_null()).then_some(node)
+}
+
+/// `value` written as a plain scalar when YAML reads it back as itself, or
+/// double-quoted for `#rrggbb` hex colours (which would otherwise start a
+/// YAML comment).
+fn scalar_value(value: &str) -> Option<(String, Node)> {
+    if value.is_empty() || value.contains(['\n', '\r']) {
+        return None;
+    }
+    if let Some(node) = plain(value) {
+        return Some((value.to_owned(), node));
+    }
+    let hex_color = value
+        .strip_prefix('#')
+        .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !hex_color {
+        return None;
+    }
+    let written = double_quoted(value);
+    let (root, _) = yaml::parse(&format!("k: {written}\n")).ok()?;
+    let Kind::Map(mut entries) = root?.kind else {
+        return None;
+    };
+    let node = match entries.len() {
+        1 => entries.pop()?.value,
+        _ => return None,
+    };
+    let reads = matches!(&node.kind, Kind::Scalar { text, plain: false } if text == value);
+    reads.then_some((written, node))
 }
 
 /// The line ending `text` uses.

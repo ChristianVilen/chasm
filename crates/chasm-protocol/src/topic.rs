@@ -192,6 +192,18 @@ pub struct AppConfig {
         skip_serializing_if = "chasm_model::config::UsageMeters::is_default"
     )]
     pub usage_meters: chasm_model::config::UsageMeters,
+    /// `ui.spinner`, how working agents and spinners animate.
+    #[serde(
+        default,
+        skip_serializing_if = "chasm_model::config::SpinnerStyle::is_default"
+    )]
+    pub spinner: chasm_model::config::SpinnerStyle,
+    /// `ui.spinner_color`, the working-agent indicator's colour.
+    #[serde(
+        default,
+        skip_serializing_if = "chasm_model::config::SpinnerColor::is_default"
+    )]
+    pub spinner_color: chasm_model::config::SpinnerColor,
     /// `ui.inactive_pane_opacity`, how opaque a split's unselected panes
     /// are drawn.
     #[serde(
@@ -422,6 +434,8 @@ mod tests {
             copy_on_select: true,
             padding_color: Default::default(),
             usage_meters: Default::default(),
+            spinner: Default::default(),
+            spinner_color: Default::default(),
             inactive_pane_opacity: chasm_model::config::DEFAULT_INACTIVE_PANE_OPACITY,
             ghostty: None,
             terminal_font: Default::default(),
@@ -475,5 +489,36 @@ mod tests {
         let encoded = serde_json::to_string(&fixed).unwrap();
         let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, fixed);
+    }
+
+    #[test]
+    fn app_config_spinner_fields_omit_defaults_and_round_trip() {
+        use chasm_model::config::{SpinnerColor, SpinnerStyle};
+
+        let default = sample_app_config();
+        let value = serde_json::to_value(&default).unwrap();
+        let obj = value.as_object().unwrap();
+        assert!(!obj.contains_key("spinner"), "{value}");
+        assert!(!obj.contains_key("spinner_color"), "{value}");
+
+        let decoded: AppConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.spinner, SpinnerStyle::Spinner);
+        assert_eq!(decoded.spinner_color, SpinnerColor::Green);
+
+        let custom = AppConfig {
+            spinner: SpinnerStyle::PulseBars,
+            spinner_color: SpinnerColor::Hex {
+                r: 0x7a,
+                g: 0xa2,
+                b: 0xf7,
+            },
+            ..sample_app_config()
+        };
+        let encoded = serde_json::to_value(&custom).unwrap();
+        let obj = encoded.as_object().unwrap();
+        assert!(obj.contains_key("spinner"), "{encoded}");
+        assert!(obj.contains_key("spinner_color"), "{encoded}");
+        let decoded: AppConfig = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, custom);
     }
 }

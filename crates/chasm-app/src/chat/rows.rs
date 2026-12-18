@@ -2574,7 +2574,7 @@ impl ChatView {
                     .child(glyph),
             ))
         };
-        let spinner = || ui::spinner(style::icon::I10, style::run());
+        let spinner = || ui::spinner(style::icon::I10, style::working());
         let Some(at) = changed else {
             let glyph = if running { Some(spinner()) } else { outcome };
             return slot
@@ -2736,7 +2736,7 @@ impl ChatView {
                 _ => el,
             },
         );
-        let spinner = ui::spinner(style::icon::I11, style::run());
+        let spinner = ui::spinner(style::icon::I11, style::working());
         let header = foldable(fold_row(spinner), cx.listener(toggle(key))).child(counts(
             div()
                 .flex()
@@ -3259,7 +3259,7 @@ fn working_line(since_ms: i64, prior_ms: i64) -> Div {
             },
         );
     status_row()
-        .child(ui::spinner(style::icon::I11, style::run()))
+        .child(ui::spinner(style::icon::I11, style::working()))
         .child(ui::shimmer("Working"))
         .child(div().flex_1())
         .child(elapsed)

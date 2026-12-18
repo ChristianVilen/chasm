@@ -137,7 +137,7 @@ fn tick_color(kind: StepKind, mark: StepMark) -> gpui::Rgba {
     match (mark, kind) {
         (StepMark::Failed, _) => style::fail(),
         (StepMark::Waiting, _) => style::wait(),
-        (StepMark::Current, _) => style::run(),
+        (StepMark::Current, _) => style::working(),
         (StepMark::Done, StepKind::Edit) => style::text2(),
         (StepMark::Done, StepKind::Command) => style::muted(),
         (StepMark::Done, _) => style::faint(),

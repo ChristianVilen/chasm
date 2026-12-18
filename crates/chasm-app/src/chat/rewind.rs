@@ -922,7 +922,7 @@ fn busy(what: &'static str, cx: &App) -> gpui::Div {
         .whitespace_nowrap()
         .text_color(style::muted())
         .child(crate::icons::beside_text(
-            crate::icons::status_icon(Icon::StatusRunning, style::icon::I12, style::run()),
+            crate::icons::status_icon(Icon::StatusRunning, style::icon::I12, style::working()),
             ty,
             cx,
         ))

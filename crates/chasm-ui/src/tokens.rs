@@ -36,7 +36,7 @@ pub fn design_px(length: Rems) -> Pixels {
 pub mod color {
     use std::cell::Cell;
 
-    use chasm_config::ThemeId;
+    use chasm_config::{SpinnerColor, ThemeId};
     use gpui::Rgba;
 
     use crate::scheme::{self, ColorScheme, TerminalScheme};
@@ -48,6 +48,24 @@ pub mod color {
         static PUBLISHED: Cell<&'static ColorScheme> = const { Cell::new(&scheme::DEFAULT) };
         static OVERRIDE_DEPTH: Cell<usize> = const { Cell::new(0) };
         static TERMINAL: Cell<Option<TerminalScheme>> = const { Cell::new(None) };
+        static SPINNER_COLOR: Cell<SpinnerColor> = const { Cell::new(SpinnerColor::Green) };
+    }
+
+    /// The configured working-agent indicator colour resolved against the
+    /// active [`ColorScheme`].
+    #[inline]
+    pub fn working() -> Rgba {
+        current().spinner_color(SPINNER_COLOR.get())
+    }
+
+    /// Resolves a specific `ui.spinner_color` against the active [`ColorScheme`].
+    #[inline]
+    pub fn spinner_color(color: SpinnerColor) -> Rgba {
+        current().spinner_color(color)
+    }
+
+    pub(crate) fn set_spinner_color(color: SpinnerColor) {
+        SPINNER_COLOR.set(color);
     }
 
     /// The terminal colours in force on this thread: those set in place of

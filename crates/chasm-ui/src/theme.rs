@@ -12,7 +12,7 @@ use std::rc::Rc;
 use crate::menu::{MenuItem, menu_panel};
 use crate::scheme::{self, ColorScheme, TerminalScheme};
 use crate::system;
-use chasm_config::{ThemeId, ThemeSetting};
+use chasm_config::{SpinnerColor, SpinnerStyle, ThemeId, ThemeSetting};
 use editor::{ContextMenuItem, Editor, EditorStyle};
 use gpui::{AnyElement, App, Context, Global, Hsla, IntoElement, Window};
 
@@ -38,6 +38,10 @@ pub struct Theme {
     /// Monotonically incremented only when [`Self::resolved`] or the
     /// terminal colours in force change.
     pub color_revision: u64,
+    /// Configured `ui.spinner` style.
+    pub spinner: SpinnerStyle,
+    /// Configured `ui.spinner_color` working-agent colour.
+    pub spinner_color: SpinnerColor,
     /// Terminal colours in place of the scheme's, for a dark and a light
     /// OS appearance: `terminal.theme: ghostty`'s.
     pub terminal_colors: Option<(TerminalScheme, TerminalScheme)>,
@@ -76,6 +80,8 @@ impl Drop for Theme {
     fn drop(&mut self) {
         crate::tokens::color::set_current(&scheme::DEFAULT);
         crate::tokens::color::set_terminal(None);
+        crate::tokens::color::set_spinner_color(SpinnerColor::default());
+        crate::spin::set_spinner_style(SpinnerStyle::default());
     }
 }
 
@@ -156,6 +162,8 @@ pub fn init(cx: &mut App) {
         resolved,
         preview: None,
         color_revision: 0,
+        spinner: SpinnerStyle::default(),
+        spinner_color: SpinnerColor::default(),
         terminal_colors: None,
         terminal_active: None,
         palette: Palette::from_scheme(active),
@@ -167,6 +175,30 @@ pub fn init(cx: &mut App) {
     // Set after `set_global` so replacing an existing `Theme` global cannot
     // reset TLS back to `DEFAULT` during its `Drop`.
     crate::tokens::color::set_current(active);
+    crate::tokens::color::set_spinner_color(SpinnerColor::default());
+    crate::spin::set_spinner_style(SpinnerStyle::default());
+}
+
+/// Installs the user's `ui.spinner` and `ui.spinner_color` choices and
+/// refreshes open windows when either changes; no-op before [`init`].
+pub fn set_spinner_config(spinner: SpinnerStyle, spinner_color: SpinnerColor, cx: &mut App) {
+    if !cx.has_global::<Theme>() {
+        return;
+    }
+    let old = get(cx);
+    if old.spinner == spinner && old.spinner_color == spinner_color {
+        return;
+    }
+    crate::spin::set_spinner_style(spinner);
+    crate::tokens::color::set_spinner_color(spinner_color);
+    let theme = cx.global_mut::<Theme>();
+    theme.spinner = spinner;
+    theme.spinner_color = spinner_color;
+    theme.color_revision = theme
+        .color_revision
+        .checked_add(1)
+        .expect("theme color revision overflow");
+    cx.refresh_windows();
 }
 
 /// Installs the user's theme configuration and updates the active colour

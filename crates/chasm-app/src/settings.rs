@@ -16,7 +16,8 @@ use std::collections::HashMap;
 
 use chasm_client::View;
 use chasm_config::{
-    Diagnostic, Lock, NotificationSound, Setting, Severity, Source, ThemeId, ThemeSetting,
+    Diagnostic, Lock, NotificationSound, Setting, Severity, Source, SpinnerColor, SpinnerStyle,
+    ThemeId, ThemeSetting,
 };
 use chasm_model::Harness;
 use chasm_protocol::{ActResult, Action, AppConfig, FetchError, FetchReq, RootStatus, Topic};
@@ -28,7 +29,7 @@ use gpui::{
 };
 
 use crate::chooser::{Dismiss, key_hint};
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, icon, spinner_preview};
 use crate::notifications::{Banners, Notifier};
 use crate::root_sheet::{RootSheet, RootSheetEvent};
 use crate::style;
@@ -71,6 +72,10 @@ enum Control {
     /// `ui.light_theme` / `ui.dark_theme`: any built-in theme, grouping the
     /// matching polarity first.
     ThemeId { prefer_dark: bool },
+    /// `ui.spinner`: working indicator animation style, with live previews.
+    Spinner,
+    /// `ui.spinner_color`: theme-aware colour presets (or a custom `#rrggbb`).
+    SpinnerColor,
     /// A number changed a step at a time.
     Step { step: f32, min: f32, max: f32 },
     /// Shown as it is in force, and edited in the file.
@@ -230,6 +235,18 @@ const APPEARANCE: &[Row] = &[
         "Plan usage meters",
         "How the status bar draws each provider's plan usage.",
         Control::Segments(&[("columns", "Columns"), ("stacked", "Stacked")]),
+    ),
+    row(
+        "ui.spinner",
+        "Working indicator",
+        "How working agents and spinners animate.",
+        Control::Spinner,
+    ),
+    row(
+        "ui.spinner_color",
+        "Working indicator colour",
+        "Colour for working agents and their elapsed time. Named colours adapt to the active theme; config.yaml also accepts #rrggbb.",
+        Control::SpinnerColor,
     ),
     row(
         "ui.inactive_pane_opacity",
@@ -1708,6 +1725,86 @@ impl SettingsPage {
                     cx,
                 )
             }
+            Control::Spinner => {
+                let parsed = SpinnerStyle::parse(value);
+                let label = parsed.map_or_else(|| value.to_owned(), |s| s.label().to_owned());
+                let lead = parsed.map(|s| spinner_preview(s, style::icon::I14, style::working()));
+                self.select_menu_with_lead(
+                    key,
+                    label,
+                    lead,
+                    locked,
+                    || {
+                        let mut rows = Vec::with_capacity(SpinnerStyle::ALL.len() + 2);
+                        let mut found = false;
+                        let tint = style::working();
+                        for &choice in SpinnerStyle::ALL {
+                            let slug = choice.as_str();
+                            let is_chosen = value == slug;
+                            found |= is_chosen;
+                            rows.push(
+                                MenuItem::action(choice.label(), Some(slug.to_owned()))
+                                    .checked(is_chosen)
+                                    .spinner(choice, Icon::StatusRunning.path(), 14.)
+                                    .icon_color(tint),
+                            );
+                        }
+                        if !found {
+                            rows.push(MenuItem::separator());
+                            rows.push(
+                                MenuItem::action(value.to_owned(), Some(value.to_owned()))
+                                    .checked(true),
+                            );
+                        }
+                        rows
+                    },
+                    cx,
+                )
+            }
+            Control::SpinnerColor => {
+                let parsed = SpinnerColor::parse(value);
+                let label = parsed.map_or_else(|| value.to_owned(), SpinnerColor::label);
+                let lead = parsed.map(|c| {
+                    div()
+                        .flex_none()
+                        .size(style::r(8.))
+                        .rounded_full()
+                        .bg(style::spinner_color(c))
+                        .into_any_element()
+                });
+                self.select_menu_with_lead(
+                    key,
+                    label,
+                    lead,
+                    locked,
+                    || {
+                        let mut rows = Vec::with_capacity(SpinnerColor::NAMED.len() + 2);
+                        let mut found = false;
+                        for &choice in SpinnerColor::NAMED {
+                            let slug = choice.to_string();
+                            let is_chosen = value == slug;
+                            found |= is_chosen;
+                            rows.push(
+                                MenuItem::action(choice.label(), Some(slug))
+                                    .checked(is_chosen)
+                                    .swatch(style::spinner_color(choice)),
+                            );
+                        }
+                        if !found {
+                            rows.push(MenuItem::separator());
+                            let mut item =
+                                MenuItem::action(value.to_owned(), Some(value.to_owned()))
+                                    .checked(true);
+                            if let Some(custom) = parsed {
+                                item = item.swatch(style::spinner_color(custom));
+                            }
+                            rows.push(item);
+                        }
+                        rows
+                    },
+                    cx,
+                )
+            }
             Control::Step { step, min, max } => {
                 let now: f32 = value.parse().unwrap_or(min);
                 let side = |name: &'static str, glyph: Icon, by: f32| {
@@ -1846,6 +1943,18 @@ impl SettingsPage {
         rows: impl FnOnce() -> Vec<MenuItem<Option<String>>>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        self.select_menu_with_lead(key, label, None, locked, rows, cx)
+    }
+
+    fn select_menu_with_lead(
+        &self,
+        key: &'static str,
+        label: String,
+        lead: Option<AnyElement>,
+        locked: bool,
+        rows: impl FnOnce() -> Vec<MenuItem<Option<String>>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let open = self.menu == Some(key) && !locked;
         let owner = (cx.entity_id(), key);
         let menu = open.then(|| {
@@ -1911,6 +2020,7 @@ impl SettingsPage {
                                 }),
                             )
                     })
+                    .children(lead)
                     .child(
                         div()
                             .flex_1()
@@ -2316,6 +2426,8 @@ mod tests {
             copy_on_select: cfg.terminal.copy_on_select,
             padding_color: cfg.terminal.padding_color,
             usage_meters: cfg.ui.usage_meters,
+            spinner: cfg.ui.spinner,
+            spinner_color: cfg.ui.spinner_color,
             inactive_pane_opacity: cfg.ui.inactive_pane_opacity,
             ghostty: cfg.terminal.ghostty,
             terminal_font: cfg.terminal.font,

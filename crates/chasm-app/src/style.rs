@@ -312,7 +312,7 @@ impl GlyphTone {
             Self::Muted => muted(),
             Self::Soft => soft(),
             Self::Accent => accent(),
-            Self::Run => run(),
+            Self::Run => working(),
             Self::Wait => wait(),
             Self::Ask => ask(),
             Self::Fail => fail(),
