@@ -666,18 +666,7 @@ impl Render for SearchPalette {
                             .child(chasm_ui::scroll_edges::scroll_edges(&self.scroll)),
                     )
                     .child(
-                        div()
-                            .flex_none()
-                            .h(style::r(32.))
-                            .px(style::r(14.))
-                            .flex()
-                            .items_center()
-                            .gap(style::r(16.))
-                            .border_t_1()
-                            .border_color(style::border())
-                            .bg(style::panel_low())
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::faint())
+                        crate::sheet::picker_footer()
                             .child(key_hint(&["↑", "↓"], "choose"))
                             .child(key_hint(&["↵"], verb))
                             .when(gone && !narrow, |d| {

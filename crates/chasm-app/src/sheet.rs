@@ -320,6 +320,14 @@ pub(crate) struct ModalShell<'a> {
     pub stop_panel_click: bool,
 }
 
+/// The corner radius of a [`modal_shell`] panel.
+const MODAL_RADIUS: gpui::Pixels = style::radius::R12;
+
+/// The corner radius of what paints a background to a [`modal_shell`]
+/// panel's edge: its radius less its 1 px border. GPUI clips children to a
+/// rectangle, not to rounded corners, so such a child rounds its own.
+const MODAL_INNER_RADIUS: gpui::Pixels = style::radius::R11;
+
 /// The scrim and modal panel frame shared by sheets and pickers.
 pub(crate) fn modal_shell(
     spec: ModalShell<'_>,
@@ -333,7 +341,7 @@ pub(crate) fn modal_shell(
         .max_w(viewport.width - px(48.))
         .flex()
         .flex_col()
-        .rounded(style::radius::R12)
+        .rounded(MODAL_RADIUS)
         .border_1()
         .border_color(style::edge())
         .bg(style::panel())
@@ -398,6 +406,24 @@ pub(crate) fn picker_header(
         .child(crate::icons::icon(glyph, style::icon::I14).text_color(style::faint()))
         .child(div().flex_1().min_w_0().child(editor))
         .children(trailing)
+}
+
+/// The 32px key-hint row along the bottom of a searchable picker, its
+/// lower corners rounded to the [`modal_shell`] panel's.
+pub(crate) fn picker_footer() -> gpui::Div {
+    div()
+        .flex_none()
+        .h(style::r(32.))
+        .px(style::r(14.))
+        .flex()
+        .items_center()
+        .gap(style::r(16.))
+        .border_t_1()
+        .border_color(style::border())
+        .bg(style::panel_low())
+        .rounded_b(MODAL_INNER_RADIUS)
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
 }
 
 /// The scrim and centered panel of a sheet.
