@@ -69,6 +69,7 @@ pub mod plugin;
 mod pool;
 pub mod power;
 pub(crate) mod profile;
+pub(crate) mod project_name;
 pub mod projector;
 pub mod prompts;
 pub mod prune;

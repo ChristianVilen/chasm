@@ -116,8 +116,18 @@ pub enum Request {
         session_id: String,
     },
     /// Register the git project containing `path` and list its worktrees.
+    /// With `name`, also sets its display-name override.
     ProjectAdd {
         path: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Sets or clears (`None`) the display-name override of the registered
+    /// project containing `path`.
+    ProjectRename {
+        path: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// The project containing `path`: as last listed if a worktree chasmd
     /// has listed holds `path`, else registered and listed as by
@@ -230,8 +240,18 @@ pub enum Response {
         /// `git`, `folder` or `home`.
         kind: String,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        renamed: Option<String>,
         root: String,
         worktrees: Vec<String>,
+    },
+    /// The project's display-name override was updated or cleared.
+    ProjectRenamed {
+        project_id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        renamed: Option<String>,
+        root: String,
     },
     /// The project `ProjectOf` asked for.
     ProjectIs {

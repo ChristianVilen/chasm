@@ -101,7 +101,10 @@ impl Fixture {
             "unset PROMPT_COMMAND\nPS1='$ '\n",
         )
         .unwrap();
-        let project = match live.ctl(Ctl::ProjectAdd { path: root }) {
+        let project = match live.ctl(Ctl::ProjectAdd {
+            path: root,
+            name: None,
+        }) {
             Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
             other => panic!("{other:?}"),
         };

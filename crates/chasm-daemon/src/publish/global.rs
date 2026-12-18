@@ -140,6 +140,8 @@ pub enum GlobalMsg {
     StartDefaults(SessionId),
     /// A project's stored row changed: its last harness.
     Projects,
+    /// One project's stored row changed (e.g. its custom display name).
+    RereadProject(ProjectId),
     /// What the daemon row reports of chasmd itself may have changed.
     Daemon,
     /// Whether each harness's agents can start may have changed: the
@@ -1020,6 +1022,15 @@ impl Actor {
                     self.push(ops);
                 }
                 Err(e) => eprintln!("chasmd: cannot read projects: {e}"),
+            },
+            GlobalMsg::RereadProject(id) => match self::db::project_by_id(&self.setup.db, &id) {
+                Ok(Some(row)) => {
+                    if let Some(ops) = self.reread_project(row) {
+                        self.push(ops);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("chasmd: cannot read project {}: {e}", id.0),
             },
             GlobalMsg::Diffs {
                 project,

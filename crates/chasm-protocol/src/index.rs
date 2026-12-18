@@ -511,6 +511,9 @@ pub struct ProjectRow {
     #[serde(default, skip_serializing_if = "is_default")]
     pub kind: ProjectKind,
     pub name: String,
+    /// The user's display-name override for the project, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed: Option<String>,
     /// The main worktree, or the folder of a folder project.
     pub root: String,
     /// The canonical common git directory, which identifies the
@@ -524,6 +527,14 @@ pub struct ProjectRow {
     /// project outside every profile's roots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+}
+
+impl ProjectRow {
+    /// What human-facing surfaces call the project: its custom name if set,
+    /// otherwise its directory-derived name.
+    pub fn display_name(&self) -> &str {
+        self.renamed.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// The agent watching this PR and the token needed to stop its watch.

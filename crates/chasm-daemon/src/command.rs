@@ -109,8 +109,8 @@ pub use worker::Worker;
 use worker::create_project;
 pub(crate) use worker::{Detached, act_detached, stop_task};
 
-/// The longest name [`Action::RenameSession`] keeps, in characters.
-const RENAMED_MAX: usize = 200;
+/// The longest name [`Action::RenameSession`] or [`Action::RenameProject`] keeps, in characters.
+pub(crate) const RENAMED_MAX: usize = 200;
 
 pub(crate) fn hash(action: &Action) -> Vec<u8> {
     let encoded = serde_json::to_vec(action).expect("an action encodes");
@@ -1512,6 +1512,13 @@ fn decide(
                 return Ok(rejected(Rejection::NotFound {}));
             }
             done()
+        }
+        Action::RenameProject { project, name } => {
+            let parsed = crate::project_name::ProjectName::from_action(name);
+            match crate::project_name::set_in_tx(tx, project, &parsed)? {
+                Ok(_) => done(),
+                Err(reason) => rejected(reason),
+            }
         }
         Action::RemoveSidebarProject { project } => {
             let Prep::ProjectWork(owners) = prepared.kind else {

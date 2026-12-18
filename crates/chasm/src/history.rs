@@ -693,6 +693,7 @@ mod tests {
                 former: Vec::new(),
                 id: project.clone(),
                 name: name.into(),
+                renamed: None,
                 root: path.into(),
                 kind,
                 common_git_dir: kind.is_git().then(|| format!("{path}/.git")),

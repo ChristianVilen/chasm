@@ -295,7 +295,7 @@ fn place(shared: &Shared, cwd: &Path) -> Option<(Option<String>, Option<PathBuf>
     let real = chasm_core::os::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     let folder = (shared.db())
         .query_row(
-            "SELECT name FROM projects WHERE kind <> 'git' AND root = ?1",
+            "SELECT COALESCE(renamed, name) FROM projects WHERE kind <> 'git' AND root = ?1",
             [real.to_string_lossy()],
             |r| r.get::<_, String>(0),
         )
@@ -313,7 +313,7 @@ fn place(shared: &Shared, cwd: &Path) -> Option<(Option<String>, Option<PathBuf>
     let git_dir = catalog.project.git_dir.to_string_lossy().into_owned();
     let name = (shared.db())
         .query_row(
-            "SELECT name FROM projects WHERE common_git_dir = ?1",
+            "SELECT COALESCE(renamed, name) FROM projects WHERE common_git_dir = ?1",
             [git_dir],
             |r| r.get::<_, String>(0),
         )

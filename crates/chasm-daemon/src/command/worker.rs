@@ -163,6 +163,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if fx.projects {
         shared.publish(GlobalMsg::Projects);
     }
+    if let (Action::RenameProject { project, .. }, ActResult::Done { .. }) = (action, &result) {
+        shared.publish(GlobalMsg::RereadProject(project.clone()));
+    }
     if fx.schedule {
         shared.wake_schedule();
         // Its live snapshot lists the session's heartbeats, and a handover

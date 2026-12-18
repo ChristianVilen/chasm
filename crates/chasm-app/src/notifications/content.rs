@@ -102,7 +102,7 @@ fn body(row: &SessionSummary, reason: &AttentionReason, preview: Option<&PeekPre
 fn project_name(row: &SessionSummary, rows: &HashMap<Key, Row>) -> Option<String> {
     let id = row.project.clone()?;
     match rows.get(&Key::Project { id }) {
-        Some(Row::Project(project)) => Some(project.name.clone()),
+        Some(Row::Project(project)) => Some(project.display_name().to_owned()),
         _ => None,
     }
 }
@@ -220,6 +220,7 @@ mod tests {
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "infra".into(),
+                renamed: None,
                 root: "/code/infra".into(),
                 common_git_dir: None,
                 kind: Default::default(),
@@ -437,5 +438,23 @@ mod tests {
         row.title = Some("t".repeat(200));
         let title = content(&row, &HashMap::new(), &done, None).title;
         assert_eq!(title.chars().count(), TITLE_CHARS);
+    }
+
+    #[test]
+    fn notifications_use_custom_project_display_name() {
+        let done = AttentionReason::TurnCompleted {};
+        let mut map = rows(Some("main"), Vec::new());
+        if let Some(Row::Project(p)) = map.get_mut(&Key::Project {
+            id: ProjectId("p".into()),
+        }) {
+            p.renamed = Some("billing".into());
+        }
+        let shown = content(&session(&done), &map, &done, None);
+        assert_eq!(shown.subtitle, "billing · main");
+
+        let mut untitled = session(&done);
+        untitled.title = None;
+        let shown = content(&untitled, &map, &done, None);
+        assert_eq!(shown.title, "billing");
     }
 }

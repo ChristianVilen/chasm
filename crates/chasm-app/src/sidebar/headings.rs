@@ -33,6 +33,33 @@ pub(super) fn heading_name(name: &str, color: Rgba, weight: FontWeight) -> Div {
         .child(SharedString::from(name.to_owned()))
 }
 
+/// The inline editor rendered in place of [`heading_name`] while renaming a
+/// project in the sidebar.
+fn heading_editor(editor: gpui::Entity<chasm_editor::Editor>, cx: &Ctx) -> Div {
+    let on_commit = cx.on_event.clone();
+    let on_cancel = cx.on_event.clone();
+    div()
+        .flex_1()
+        .min_w_0()
+        .px(style::r(5.))
+        .py(px(1.))
+        .bg(style::well())
+        .border_1()
+        .border_color(style::accent())
+        .rounded(style::radius::R4)
+        .key_context(crate::tabs::RENAME_CONTEXT)
+        .children(crate::dev_control::maybe_target(|| "project-rename-input"))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_action(move |_: &crate::tabs::CommitRename, window, cx| {
+            on_commit(SidebarEvent::CommitRename, window, cx)
+        })
+        .on_action(move |_: &crate::tabs::CancelRename, window, cx| {
+            on_cancel(SidebarEvent::CancelRename, window, cx)
+        })
+        .child(editor)
+}
+
 /// A 14 px square slot that centers a line's leading glyph, so titles
 /// after glyphs of other sizes line up.
 pub(super) fn tic(child: impl IntoElement) -> Div {
@@ -321,29 +348,42 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
     } else {
         Icon::ChevronDown
     };
+    let editing = cx
+        .props
+        .renaming
+        .filter(|(id, _)| *id == project.group.id)
+        .map(|(_, editor)| editor.clone());
     let tip = SharedString::from(tilde(&project.group.root));
-    heading_frame()
+    let heading_id = project.group.id.0.clone();
+    let mut frame = heading_frame()
+        .relative()
         .id(SharedString::from(format!(
             "project-{}",
             project.group.id.0
         )))
+        .children(crate::dev_control::maybe_target(|| {
+            format!("project-heading-{heading_id}")
+        }))
+        .children(reveal_project_mark(&project.group.id, cx))
         .rounded(style::radius::R6)
-        .cursor_pointer()
-        .hover(|s| s.bg(style::hover()))
+        .when(editing.is_none(), |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(style::hover()))
+                // A click goes to the project; a double click folds or unfolds it,
+                // the project having been gone to by its first click.
+                .on_click(move |event: &ClickEvent, window, cx| {
+                    let event = if event.click_count() >= 2 {
+                        SidebarEvent::FlipProject(select.clone())
+                    } else {
+                        SidebarEvent::SelectProject(select.clone())
+                    };
+                    on_select(event, window, cx)
+                })
+                .on_drag(drag, |drag, _, _, cx| {
+                    cx.new(|_| DragChip(drag.name.clone()))
+                })
+        })
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-        // A click goes to the project; a double click folds or unfolds it,
-        // the project having been gone to by its first click.
-        .on_click(move |event: &ClickEvent, window, cx| {
-            let event = if event.click_count() >= 2 {
-                SidebarEvent::FlipProject(select.clone())
-            } else {
-                SidebarEvent::SelectProject(select.clone())
-            };
-            on_select(event, window, cx)
-        })
-        .on_drag(drag, |drag, _, _, cx| {
-            cx.new(|_| DragChip(drag.name.clone()))
-        })
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
         // The chevron folds it with a single click.
         .child(
@@ -362,13 +402,18 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                     cx.stop_propagation();
                     on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
                 }),
-        )
-        // Gives way to pips that need the user, which always show.
-        .child(heading_name(&project.group.name, color, weight).flex_shrink_1())
-        .children(pips)
-        .children(heat)
-        .children(summary)
-        .children(no_sessions)
+        );
+    frame = match editing {
+        Some(editor) => frame.child(heading_editor(editor, cx)),
+        None => frame
+            // Gives way to pips that need the user, which always show.
+            .child(heading_name(&project.group.name, color, weight).flex_shrink_1())
+            .children(pips)
+            .children(heat)
+            .children(summary)
+            .children(no_sessions),
+    };
+    frame
 }
 
 /// A right click on a project's heading: its menu, at the pointer. The
@@ -434,25 +479,40 @@ pub(super) fn focused_heading(
             on_all(SidebarEvent::ShowAllProjects, window, cx)
         })
         .child("All projects");
+    let editing = cx
+        .props
+        .renaming
+        .filter(|(id, _)| *id == project.group.id)
+        .map(|(_, editor)| editor.clone());
     let tip = SharedString::from(tilde(&project.group.root));
-    heading_frame()
+    let heading_id = project.group.id.0.clone();
+    let frame = heading_frame()
+        .relative()
         .id(SharedString::from(format!(
             "project-{}",
             project.group.id.0
         )))
+        .children(crate::dev_control::maybe_target(|| {
+            format!("project-heading-{heading_id}")
+        }))
+        .children(reveal_project_mark(&project.group.id, cx))
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
         .child(tic(
             icon(Icon::Target, style::icon::I13).text_color(style::accent())
-        ))
-        .child(
-            heading_name(&project.group.name, style::text(), FontWeight::SEMIBOLD)
-                .flex_shrink_1()
-                .min_w_0()
-                .max_w_full(),
-        )
-        .children(elsewhere)
-        .child(all)
+        ));
+    match editing {
+        Some(editor) => frame.child(heading_editor(editor, cx)),
+        None => frame
+            .child(
+                heading_name(&project.group.name, style::text(), FontWeight::SEMIBOLD)
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .max_w_full(),
+            )
+            .children(elsewhere)
+            .child(all),
+    }
 }
 
 /// What a folded heading's pips leave out: "+N", which unfolds the

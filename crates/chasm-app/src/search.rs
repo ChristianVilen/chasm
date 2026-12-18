@@ -746,6 +746,7 @@ mod tests {
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
+                renamed: None,
                 root: "/code/acme".into(),
                 common_git_dir: Some("/code/acme/.git".into()),
                 kind: Default::default(),
@@ -800,6 +801,44 @@ mod tests {
         );
         assert_eq!(place(&m, Some("/elsewhere")), "/elsewhere");
         assert_eq!(place(&m, None), "");
+    }
+
+    #[test]
+    fn search_place_uses_custom_project_display_name() {
+        let mut rows = vec![
+            IndexRow::Project(ProjectRow {
+                former: Vec::new(),
+                profile: None,
+                id: ProjectId("p".into()),
+                name: "master".into(),
+                renamed: Some("billing".into()),
+                root: "/code/billing/master".into(),
+                common_git_dir: Some("/code/billing/master/.git".into()),
+                kind: Default::default(),
+                last_harness: None,
+            }),
+            IndexRow::Worktree(WorktreeRow {
+                project: ProjectId("p".into()),
+                path: "/code/billing/master".into(),
+                branch: Some("master".into()),
+                head: None,
+                main: true,
+                base: None,
+                locked: false,
+                prunable: false,
+                diff: None,
+                uncommitted: None,
+                commits: 0,
+                committed_ms: None,
+                pr: None,
+            }),
+        ];
+        let m = SidebarModel::build(&rows);
+        assert_eq!(
+            place(&m, Some("/code/billing/master/src")),
+            "billing › master · src"
+        );
+        rows.clear();
     }
 
     #[test]

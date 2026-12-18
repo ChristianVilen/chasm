@@ -276,6 +276,7 @@ mod tests {
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
+                renamed: None,
                 root: "/a".into(),
                 common_git_dir: Some("/a/.git".into()),
                 kind: Default::default(),

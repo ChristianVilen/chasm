@@ -134,7 +134,7 @@ pub(crate) fn catalog_of(
     let row: Option<(String, Option<String>, String, String)> = shared
         .with_db(|db| {
             db.query_row(
-                "SELECT root, common_git_dir, name, kind FROM projects WHERE project_id = ?1",
+                "SELECT root, common_git_dir, COALESCE(renamed, name), kind FROM projects WHERE project_id = ?1",
                 [&id.0],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )

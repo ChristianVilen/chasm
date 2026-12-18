@@ -114,6 +114,7 @@ fn classify(request: &Request) -> CtlRoute {
         | Request::SendRaw { .. }
         | Request::Resume { .. }
         | Request::ProjectAdd { .. }
+        | Request::ProjectRename { .. }
         | Request::ProjectNew { .. }
         | Request::ProjectRefresh
         | Request::ProfileMove { .. }
@@ -398,11 +399,26 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             }
             Err(e) => Response::Error(e),
         },
-        Request::ProjectAdd { path } => {
-            // Through the catalog thread, so its rows and those of other
-            // loads reach the global actor in the order git was read.
+        Request::ProjectAdd { path, name } => {
+            let custom = match name.as_deref() {
+                Some(raw) => match crate::project_name::ProjectName::from_cli(
+                    raw,
+                    "use chasm ctl project rename --reset to restore the default name",
+                ) {
+                    Ok(parsed) => {
+                        if crate::folder::is_home(&crate::profile::canonical(&path)) {
+                            return Response::Error("Home can't be renamed".into());
+                        }
+                        Some(parsed)
+                    }
+                    Err(e) => return Response::Error(e),
+                },
+                None => None,
+            };
+            // Through the catalog thread, so its rows (including any custom
+            // display name) reach the global actor in the order git was read.
             let (done, loaded) = std::sync::mpsc::channel();
-            shared.load(super::catalog::Load::opened(path, done));
+            shared.load(super::catalog::Load::opened_named(path, custom, done));
             let loaded = loaded
                 .recv()
                 .unwrap_or_else(|_| Err("the project catalog has stopped".into()));
@@ -411,8 +427,20 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                     project_id: row.id.0.clone(),
                     kind: crate::folder::kind_text(row.kind).into(),
                     name: row.name.clone(),
+                    renamed: row.renamed.clone(),
                     root: row.root.clone(),
                     worktrees: worktrees.iter().map(|w| w.path.clone()).collect(),
+                },
+                Err(e) => Response::Error(e),
+            }
+        }
+        Request::ProjectRename { path, name } => {
+            match crate::project_name::rename_path(shared, &path, name.as_deref()) {
+                Ok(updated) => Response::ProjectRenamed {
+                    project_id: updated.project_id,
+                    name: updated.name,
+                    renamed: updated.renamed,
+                    root: updated.root,
                 },
                 Err(e) => Response::Error(e),
             }
@@ -426,6 +454,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                     project_id: row.id.0.clone(),
                     kind: crate::folder::kind_text(row.kind).into(),
                     name: row.name.clone(),
+                    renamed: row.renamed.clone(),
                     root: row.root.clone(),
                     worktrees: worktrees.iter().map(|w| w.path.clone()).collect(),
                 },

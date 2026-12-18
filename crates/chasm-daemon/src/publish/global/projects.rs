@@ -2,15 +2,26 @@ use super::*;
 
 impl Actor {
     pub(super) fn project(&mut self, mut row: ProjectRow, worktrees: Vec<WorktreeRow>) {
-        // The catalog read it before a move it may not see; the profile
-        // stored now is the one to publish.
+        // The catalog read it before a move or rename it may not see; the
+        // profile and custom name stored now are the ones to publish. On a
+        // transient reread failure, preserve what is already published so a
+        // stale catalog snapshot cannot clobber a newer move or rename.
         match self.setup.db.query_row(
-            "SELECT profile_id FROM projects WHERE project_id = ?1",
+            "SELECT profile_id, renamed FROM projects WHERE project_id = ?1",
             [&row.id.0],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         ) {
-            Ok(profile) => row.profile = profile,
-            Err(e) => eprintln!("chasmd: cannot read project {}'s profile: {e}", row.id.0),
+            Ok((profile, renamed)) => {
+                row.profile = profile;
+                row.renamed = renamed;
+            }
+            Err(e) => {
+                eprintln!("chasmd: cannot read project {}'s profile: {e}", row.id.0);
+                if let Some(existing) = self.index.projects.get(&row.id) {
+                    row.profile.clone_from(&existing.profile);
+                    row.renamed.clone_from(&existing.renamed);
+                }
+            }
         }
         if let Some(shared) = self.setup.shared.upgrade()
             && row.kind.is_git()

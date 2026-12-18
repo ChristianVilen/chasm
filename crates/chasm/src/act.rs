@@ -170,6 +170,9 @@ enum Command {
     /// Name the session TITLE, over every other title it has; a blank
     /// TITLE drops the name
     RenameSession { session: SessionId, title: String },
+    /// Name the project NAME in presentation surfaces; a blank NAME
+    /// restores the directory-derived name
+    RenameProject { project: String, name: String },
     /// Start a side chat of the session and ask it QUESTION: a session
     /// beside it that continues its conversation up to its last finished
     /// reply, placed beside its pane and selected
@@ -578,6 +581,10 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         },
         Command::MarkUnread { session } => Action::MarkUnread { session },
         Command::RenameSession { session, title } => Action::RenameSession { session, title },
+        Command::RenameProject { project, name } => Action::RenameProject {
+            project: ProjectId(project),
+            name,
+        },
         Command::StartSideChat { session, question } => Action::StartSideChat { session, question },
         Command::DeleteSideChat { session } => Action::DeleteSideChat { session },
         Command::ReopenSideChat { session } => Action::ReopenSideChat { session },

@@ -127,7 +127,10 @@ impl Fixture {
                 recorder.display()
             ),
         );
-        let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+        let project = match live.ctl(Ctl::ProjectAdd {
+            path: root.clone(),
+            name: None,
+        }) {
             Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
             other => panic!("{other:?}"),
         };

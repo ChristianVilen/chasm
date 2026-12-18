@@ -1,0 +1,20 @@
+{
+  "Delta": {
+    "sub": 1,
+    "seq": 4,
+    "ops": [
+      {
+        "Upsert": {
+          "Project": {
+            "id": "p-app",
+            "name": "master",
+            "renamed": "app",
+            "root": "/Users/me/projects/app/master",
+            "common_git_dir": "/Users/me/projects/app/master/.git",
+            "profile": "personal"
+          }
+        }
+      }
+    ]
+  }
+}

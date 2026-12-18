@@ -38,6 +38,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0020_goal.sql"),
     include_str!("../migrations/0021_ci.sql"),
     include_str!("../migrations/0022_rewind_carry_from.sql"),
+    include_str!("../migrations/0023_project_renamed.sql"),
 ];
 
 #[derive(Debug)]
@@ -713,5 +714,36 @@ mod tests {
             Err(DbError::TooNew { version: 99, .. })
         ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_v22_database_upgrades_with_null_project_renamed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let mut conn = Connection::open(&path).unwrap();
+        for (version, migration) in MIGRATIONS.iter().enumerate().take(22) {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(migration).unwrap();
+            tx.pragma_update(None, "user_version", version + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute(
+            "INSERT INTO projects (project_id, common_git_dir, root, name, created_at) \
+             VALUES ('p1', '/tmp/app/master/.git', '/tmp/app/master', 'master', 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open(&path).unwrap();
+        assert_eq!(version(&path), MIGRATIONS.len() as u32);
+        let (name, renamed): (String, Option<String>) = conn
+            .query_row(
+                "SELECT name, renamed FROM projects WHERE project_id = 'p1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "master");
+        assert_eq!(renamed, None);
     }
 }

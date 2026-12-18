@@ -280,6 +280,7 @@ mod tests {
             profile: None,
             id: ProjectId("p".into()),
             name: "Chasm".into(),
+            renamed: None,
             root: "/w".into(),
             common_git_dir: Some("/w/.git".into()),
             kind: Default::default(),

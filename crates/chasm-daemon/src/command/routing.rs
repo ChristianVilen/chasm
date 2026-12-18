@@ -84,6 +84,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::SetDisplayState { .. }
         | Action::KeepSidebarProjects { .. }
         | Action::MoveSidebarProject { .. }
+        | Action::RenameProject { .. }
         | Action::RemoveSidebarProject { .. }
         | Action::CloseProject { .. }
         | Action::SetActiveProfile { .. }
@@ -225,6 +226,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         | Action::SetDisplayState { .. }
         | Action::KeepSidebarProjects { .. }
         | Action::MoveSidebarProject { .. }
+        | Action::RenameProject { .. }
         | Action::RemoveSidebarProject { .. }
         | Action::CloseProject { .. }
         | Action::SetActiveProfile { .. }

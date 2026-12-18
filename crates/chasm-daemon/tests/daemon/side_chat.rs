@@ -151,7 +151,10 @@ fn project(live: &Live) -> PathBuf {
         "-m",
         "init",
     ]);
-    match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+    match live.ctl(Ctl::ProjectAdd {
+        path: root.clone(),
+        name: None,
+    }) {
         Response::ProjectAdded { .. } => root,
         other => panic!("{other:?}"),
     }

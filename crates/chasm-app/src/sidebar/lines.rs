@@ -88,7 +88,20 @@ pub(super) fn reveal_mark(
     cx: &Ctx,
 ) -> Option<gpui::Canvas<()>> {
     let placed = (cx.props.reveal)
-        .filter(|r| shows(r.selection))?
+        .filter(|r| matches!(r.target, RevealTarget::Selection(s) if shows(s)))?
+        .placed
+        .clone();
+    let mark = gpui::canvas(
+        move |bounds, _, _| placed.set(Some(bounds)),
+        |_, _, _, _| {},
+    );
+    Some(mark.absolute().top_0().left_0().size_full())
+}
+
+/// What marks where the project heading being revealed is drawn.
+pub(super) fn reveal_project_mark(id: &ProjectId, cx: &Ctx) -> Option<gpui::Canvas<()>> {
+    let placed = (cx.props.reveal)
+        .filter(|r| matches!(&r.target, RevealTarget::Project(p) if p == id))?
         .placed
         .clone();
     let mark = gpui::canvas(

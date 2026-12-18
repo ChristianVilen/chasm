@@ -189,7 +189,10 @@ fn an_archived_agent_leaves_its_split_stops_and_is_restored_by_id() {
         &root,
         &[&commit[..], &["--allow-empty", "-m", "init"]].concat(),
     );
-    let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+    let project = match live.ctl(Ctl::ProjectAdd {
+        path: root.clone(),
+        name: None,
+    }) {
         Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
         other => panic!("{other:?}"),
     };
@@ -463,7 +466,10 @@ fn a_forced_archive_takes_an_agent_waiting_on_a_request_and_keeps_its_queued_pro
         &root,
         &[&commit[..], &["--allow-empty", "-m", "init"]].concat(),
     );
-    match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+    match live.ctl(Ctl::ProjectAdd {
+        path: root.clone(),
+        name: None,
+    }) {
         Response::ProjectAdded { .. } => {}
         other => panic!("{other:?}"),
     };

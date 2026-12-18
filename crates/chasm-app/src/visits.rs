@@ -403,6 +403,7 @@ mod tests {
                     profile: None,
                     id: p(),
                     name: "acme".into(),
+                    renamed: None,
                     root: "/a".into(),
                     common_git_dir: Some("/a/.git".into()),
                     kind: Default::default(),

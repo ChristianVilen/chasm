@@ -915,7 +915,10 @@ fn the_index_follows_sessions_and_projects() {
         project_id,
         worktrees,
         ..
-    } = live.ctl(Ctl::ProjectAdd { path: repo.clone() })
+    } = live.ctl(Ctl::ProjectAdd {
+        path: repo.clone(),
+        name: None,
+    })
     else {
         panic!("not added");
     };
@@ -1094,7 +1097,10 @@ fn an_app_connects_and_syncs_its_shell_topics() {
         &repo,
         &["worktree", "add", "-q", "../repo-wt", "-b", "feature"],
     );
-    let Response::ProjectAdded { project_id, .. } = live.ctl(Ctl::ProjectAdd { path: repo }) else {
+    let Response::ProjectAdded { project_id, .. } = live.ctl(Ctl::ProjectAdd {
+        path: repo,
+        name: None,
+    }) else {
         panic!("not added");
     };
     let cwd = live.env.home.path().join("repo-wt").canonicalize().unwrap();

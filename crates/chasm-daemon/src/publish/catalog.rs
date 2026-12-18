@@ -63,6 +63,9 @@ pub struct Load {
     /// The registered project to read again, which names a Home of
     /// several at the same path.
     pub project: Option<ProjectId>,
+    /// Optional custom display name to apply atomically before publishing the
+    /// project row (used by `chasm ctl project add --name`).
+    pub(crate) rename: Option<crate::project_name::ProjectName>,
 }
 
 /// Whom a load tells what it came to.
@@ -89,6 +92,7 @@ impl Load {
             unless_listed: false,
             open: false,
             project: None,
+            rename: None,
         }
     }
 
@@ -106,6 +110,18 @@ impl Load {
         Self {
             open: true,
             ..Self::waited(path, done)
+        }
+    }
+
+    /// As [`Self::opened`], applying `rename` before publishing the row.
+    pub(crate) fn opened_named(
+        path: impl Into<PathBuf>,
+        rename: Option<crate::project_name::ProjectName>,
+        done: Sender<Loaded>,
+    ) -> Self {
+        Self {
+            rename,
+            ..Self::opened(path, done)
         }
     }
 
@@ -286,6 +302,7 @@ pub(crate) fn spawn(
                 unless_listed,
                 open,
                 project,
+                rename,
             } = load;
             if unless_listed && let Some(id) = listing(&listed, &path) {
                 if let Some(Done::Id(done)) = done {
@@ -294,7 +311,22 @@ pub(crate) fn spawn(
                 continue;
             }
             let config = settings.config();
-            let registered = register(&db, &tools, &path, open, project.as_ref(), &config);
+            let registered = register(&db, &tools, &path, open, project.as_ref(), &config)
+                .and_then(|(mut row, worktrees, catalog)| {
+                    if let Some(rename) = &rename {
+                        match crate::project_name::set_in_tx(&db, &row.id, rename) {
+                            Ok(Ok(updated)) => row.renamed = updated.renamed,
+                            Ok(Err(chasm_protocol::Rejection::Unsupported {})) => {
+                                return Err("Home can't be renamed".into());
+                            }
+                            Ok(Err(other)) => {
+                                return Err(format!("cannot rename project: {other:?}"));
+                            }
+                            Err(e) => return Err(e.to_string()),
+                        }
+                    }
+                    Ok((row, worktrees, catalog))
+                });
             generation += 1;
             let loaded = match registered {
                 // A folder project: no git to watch, diff or ask about pull

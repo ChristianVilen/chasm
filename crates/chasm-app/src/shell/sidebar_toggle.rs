@@ -33,6 +33,19 @@ impl Shell {
             // Hidden, the pointer can't leave its rows to let the order go.
             self.sort_held = None;
             self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
+            if matches!(
+                self.pending_rename,
+                Some(rename::PendingRename::Project { .. })
+            ) {
+                self.pending_rename = None;
+            }
+            if self
+                .renaming
+                .as_ref()
+                .is_some_and(|r| r.project().is_some())
+            {
+                self.commit_rename(cx);
+            }
             if window.focused(cx).is_none_or(|f| f == self.focus) {
                 self.focus_selected = true;
             }

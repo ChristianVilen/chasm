@@ -175,6 +175,9 @@ impl Shell {
                         menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),
                         menu::Pick::Rename(session) => this.start_session_rename(session, cx),
                         menu::Pick::CopySessionLink(session) => this.copy_session_link(session, cx),
+                        menu::Pick::RenameProject(project) => {
+                            this.start_project_rename(project, window, cx)
+                        }
                         menu::Pick::CopyDebugInfo(session) => this.copy_debug_info(session, cx),
                         menu::Pick::ReopenSideChat(session) => this.reopen_side_chat(session, cx),
                         menu::Pick::OpenIn(how) => match target {

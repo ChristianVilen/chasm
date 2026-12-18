@@ -1,0 +1,13 @@
+{
+  "CtlResult": {
+    "req": 73,
+    "response": {
+      "ProjectRenamed": {
+        "project_id": "01JF0000000000000000000002",
+        "name": "master",
+        "renamed": "app",
+        "root": "/code/app/master"
+      }
+    }
+  }
+}

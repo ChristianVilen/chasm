@@ -440,9 +440,9 @@ pub struct Shell {
     /// The command the editor is, in place of one found on the system.
     #[cfg(test)]
     test_editor: Option<crate::open_in::Planned>,
-    /// A session to rename once its pane's header renders, which holds
+    /// A session or project to rename once its surface renders, which holds
     /// the editor: focus given to an editor not yet drawn is lost.
-    pending_rename: Option<SessionId>,
+    pending_rename: Option<rename::PendingRename>,
     submitted_titles: HashMap<SessionId, (ActionId, String)>,
     chooser: Option<keys::Open>,
     /// History, shown in the main area over what's selected.
@@ -1420,13 +1420,14 @@ impl Shell {
         }
         self.text_size = text_size;
         self.terminal_size = terminal_size;
-        // A renamed tab that went away takes its editor with it.
+        // A renamed tab, session, or project that went away takes its editor with it.
         let renamed_gone = self.renaming.as_ref().is_some_and(|r| match &r.target {
             RenameTarget::Tab { worktree, window } => view
                 .layouts
                 .get(worktree)
                 .is_none_or(|l| l.window(*window).is_none()),
             RenameTarget::Session(session) => self.model.agent(*session).is_none(),
+            RenameTarget::Project(project) => !self.model.projects.iter().any(|p| p.id == *project),
         });
         // Only chasmd moving on, not a pick of the app's showing or
         // giving way, takes the main area back from a loose selection.
@@ -1452,8 +1453,12 @@ impl Shell {
         if left {
             // A rename keeps what was typed; a worktree's popup goes with
             // its worktree, while the global popup stays. A session's
-            // rename waiting for this move waits on.
-            let pending = self.pending_rename;
+            // rename waiting for this move waits on, while a pending project
+            // rename is abandoned if the user switches worktrees.
+            let pending = self
+                .pending_rename
+                .clone()
+                .filter(|p| matches!(p, rename::PendingRename::Session(_)));
             self.commit_rename(cx);
             self.pending_rename = pending;
             if self.popup.as_ref().is_some_and(|p| match &p.of {
@@ -2077,6 +2082,8 @@ impl Shell {
                 });
                 cx.notify();
             }
+            SidebarEvent::CommitRename => self.commit_rename(cx),
+            SidebarEvent::CancelRename => self.cancel_rename(cx),
         }
     }
 

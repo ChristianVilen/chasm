@@ -718,6 +718,90 @@ fn act_open_project_registers_the_repository_once() {
     assert!(!ok && body["error"].is_object(), "{out}");
 }
 
+#[test]
+fn ctl_project_rename_and_add_name_cli() {
+    let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let channel = format!("test-ctl-rename-{}", std::process::id());
+    let home = tempfile::tempdir().unwrap();
+    let _ended = ended(&channel, home.path());
+    let repo = home.path().join("projects/app/master");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "master"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "t"],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let ctl = |args: &[&str]| {
+        let out = chasm_fake::locate::channel_command(chasm_bin())
+            .arg("ctl")
+            .args(args)
+            .env("CHASM_CHANNEL", &channel)
+            .env("CHASMD_BIN", &chasmd)
+            .env("HOME", home.path())
+            .env("CHASM_CONFIG", home.path().join("config.yaml"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    let stop = || {
+        ctl(&["stop"]);
+    };
+    let _stopped = Stopped {
+        stop: &stop,
+        child: None,
+    };
+    assert!(ctl(&["start"]).0);
+
+    // Clap enforces mutually exclusive <name> and --reset.
+    let (ok, out) = ctl(&[
+        "project",
+        "rename",
+        repo.to_str().unwrap(),
+        "app",
+        "--reset",
+    ]);
+    assert!(!ok && out.contains("cannot be used with"), "{out}");
+    let (ok, out) = ctl(&["project", "rename", repo.to_str().unwrap()]);
+    assert!(!ok, "{out}");
+
+    // Unregistered path is rejected before adding.
+    let (ok, out) = ctl(&["project", "rename", repo.to_str().unwrap(), "app"]);
+    assert!(!ok && out.contains("chasm ctl project add"), "{out}");
+
+    // Add with --name prints both derived name and custom renamed value.
+    let (ok, out) = ctl(&["project", "add", repo.to_str().unwrap(), "--name", "app"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("name=master\n"), "{out}");
+    assert!(out.contains("renamed=app\n"), "{out}");
+
+    // Rename to a new display name.
+    let (ok, out) = ctl(&["project", "rename", repo.to_str().unwrap(), "My App"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("name=master\n"), "{out}");
+    assert!(out.contains("renamed=My App\n"), "{out}");
+
+    // Empty name is rejected with a hint pointing to --reset.
+    let (ok, out) = ctl(&["project", "rename", repo.to_str().unwrap(), "   "]);
+    assert!(!ok && out.contains("--reset"), "{out}");
+
+    // --reset clears the custom name.
+    let (ok, out) = ctl(&["project", "rename", repo.to_str().unwrap(), "--reset"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("name=master\n"), "{out}");
+    assert!(!out.contains("renamed="), "{out}");
+}
+
 /// The `chasm` under test; see [`chasm_fake::locate::own_bin`].
 fn chasm_bin() -> std::path::PathBuf {
     chasm_fake::locate::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))

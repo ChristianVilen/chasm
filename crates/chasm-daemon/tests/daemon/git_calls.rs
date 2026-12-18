@@ -85,7 +85,10 @@ impl Fixture {
         let path: &'static str = Box::leak(path.into_boxed_str());
         let live = Live::with_vars(&["### respond\n"; 8], &[("PATH", path)]);
         for root in &roots {
-            match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+            match live.ctl(Ctl::ProjectAdd {
+                path: root.clone(),
+                name: None,
+            }) {
                 Response::ProjectAdded { .. } => {}
                 other => panic!("{other:?}"),
             }
@@ -114,6 +117,7 @@ impl Fixture {
     fn barrier(&self) {
         match self.live.ctl(Ctl::ProjectAdd {
             path: self.roots[1].clone(),
+            name: None,
         }) {
             Response::ProjectAdded { .. } => {}
             other => panic!("{other:?}"),

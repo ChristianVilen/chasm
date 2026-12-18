@@ -2701,6 +2701,7 @@ mod tests {
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
+                renamed: None,
                 root: "/a".into(),
                 common_git_dir: Some("/a/.git".into()),
                 kind: Default::default(),
@@ -3748,6 +3749,62 @@ mod offer_tests {
         let model = SidebarModel::default();
         let rows = checked_rows(&model, Some(&repos), &[root(&code, None)], None, "Acme");
         assert!(rows.iter().all(|r| !r.target.makes()));
+    }
+
+    #[test]
+    fn custom_project_name_sorts_searches_and_suppresses_container_create_offer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let code = chasm_core::os::canonicalize(tmp.path()).unwrap();
+        // Workmux container folder ~/code/app exists on disk (not a git repo),
+        // with primary checkout at ~/code/app/master renamed to "app".
+        let container = code.join("app");
+        let master = container.join("master");
+        std::fs::create_dir_all(&master).unwrap();
+        let repos = [
+            Repo {
+                path: master.to_string_lossy().into_owned(),
+                name: "app".into(),
+                kind: ProjectKind::Git,
+                project: Some(ProjectId("p-app".into())),
+                root: Some(code.to_string_lossy().into_owned()),
+                last: None,
+                profile: None,
+            },
+            Repo {
+                path: code.join("zeta").to_string_lossy().into_owned(),
+                name: "zeta".into(),
+                kind: ProjectKind::Git,
+                project: Some(ProjectId("p-zeta".into())),
+                root: Some(code.to_string_lossy().into_owned()),
+                last: None,
+                profile: None,
+            },
+        ];
+        let model = SidebarModel::default();
+        // Sorted by display name: "app" before "zeta".
+        let all = checked_rows(&model, Some(&repos), &[root(&code, None)], None, "");
+        let titles: Vec<_> = all.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["app", "zeta"]);
+
+        // Typing "app" matches the custom display name and suppresses "Set up git in app".
+        let by_name = checked_rows(&model, Some(&repos), &[root(&code, None)], None, "app");
+        assert!(by_name.iter().any(|r| r.title == "app"));
+        assert!(by_name.iter().all(|r| !r.target.makes()));
+
+        // Typing "master" still finds the project via its path detail.
+        let by_path = checked_rows(&model, Some(&repos), &[root(&code, None)], None, "master");
+        assert!(by_path.iter().any(|r| r.title == "app"));
+
+        // Typing an explicit path still offers to create/open a new project.
+        let fresh = code.join("brand-new");
+        let by_explicit = checked_rows(
+            &model,
+            Some(&repos),
+            &[root(&code, None)],
+            None,
+            fresh.to_str().unwrap(),
+        );
+        assert!(by_explicit.iter().any(|r| r.target.makes()));
     }
 
     #[test]

@@ -255,7 +255,7 @@ fn registered(
     active: &str,
 ) -> rusqlite::Result<Vec<Registered>> {
     let mut stmt = db.prepare(
-        "SELECT project_id, name, root, kind FROM projects WHERE kind <> 'home' \
+        "SELECT project_id, COALESCE(renamed, name), root, kind FROM projects WHERE kind <> 'home' \
          UNION ALL SELECT project_id, name, root, kind FROM projects \
          WHERE kind = 'home' AND profile_id = ?1",
     )?;

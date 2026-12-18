@@ -1,0 +1,10 @@
+{
+  "Ctl": {
+    "req": 74,
+    "request": {
+      "ProjectRename": {
+        "path": "/code/app/master"
+      }
+    }
+  }
+}

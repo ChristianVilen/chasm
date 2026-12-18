@@ -5338,7 +5338,10 @@ fn session_in_a_project(live: &Live) -> (App, chasm_client::TopicHandle, Session
         assert!(status.success(), "git {args:?}");
     }
     let repo = fs::canonicalize(&repo).unwrap();
-    match live.ctl(chasm_client::ctl::Request::ProjectAdd { path: repo.clone() }) {
+    match live.ctl(chasm_client::ctl::Request::ProjectAdd {
+        path: repo.clone(),
+        name: None,
+    }) {
         chasm_client::ctl::Response::ProjectAdded { .. } => {}
         other => panic!("{other:?}"),
     }
@@ -7572,7 +7575,10 @@ esac
         );
     }
     assert!(matches!(
-        live.ctl(Ctl::ProjectAdd { path: cwd.clone() }),
+        live.ctl(Ctl::ProjectAdd {
+            path: cwd.clone(),
+            name: None,
+        }),
         Response::ProjectAdded { .. }
     ));
     let main = cwd;

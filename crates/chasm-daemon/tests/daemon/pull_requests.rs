@@ -146,7 +146,10 @@ fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
     git(&repo, &["update-ref", "refs/remotes/origin/feature", &head]);
 
     let mut index = Index::new(&live);
-    let Response::ProjectAdded { .. } = live.ctl(Ctl::ProjectAdd { path: repo.clone() }) else {
+    let Response::ProjectAdded { .. } = live.ctl(Ctl::ProjectAdd {
+        path: repo.clone(),
+        name: None,
+    }) else {
         panic!("not added");
     };
     let row = index.wait("the open pull request", |w| w.pr.is_some());
@@ -185,7 +188,10 @@ fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
     live.kill9();
     live.start();
     let mut index = Index::new(&live);
-    live.ctl(Ctl::ProjectAdd { path: repo });
+    live.ctl(Ctl::ProjectAdd {
+        path: repo,
+        name: None,
+    });
     index.wait("the stored pull request", |w| {
         w.pr.as_ref().is_some_and(|p| p.state == PrState::Draft)
     });
@@ -232,7 +238,10 @@ fn heads_moved_outside_chasm_follow_with_their_pull_requests() {
     let linked = live.env.home.path().join("repo-wt");
 
     let mut index = Index::new(&live);
-    let Response::ProjectAdded { .. } = live.ctl(Ctl::ProjectAdd { path: repo.clone() }) else {
+    let Response::ProjectAdded { .. } = live.ctl(Ctl::ProjectAdd {
+        path: repo.clone(),
+        name: None,
+    }) else {
         panic!("not added");
     };
     index.wait_any("the main checkout's pull request", |w| {
@@ -331,9 +340,10 @@ fn a_merged_pull_request_at_head_is_merge_evidence() {
     fs::write(stub.path().join("answer"), json).unwrap();
 
     let mut index = Index::new(&live);
-    let Response::ProjectAdded { project_id, .. } =
-        live.ctl(Ctl::ProjectAdd { path: repo.clone() })
-    else {
+    let Response::ProjectAdded { project_id, .. } = live.ctl(Ctl::ProjectAdd {
+        path: repo.clone(),
+        name: None,
+    }) else {
         panic!("not added");
     };
     let row = index.wait("the merged pull request", |w| w.pr.is_some());
@@ -445,9 +455,10 @@ fn merged_removal(fail_hook: bool) {
         .unwrap();
     }
     let mut index = Index::new(&live);
-    let Response::ProjectAdded { project_id, .. } =
-        live.ctl(Ctl::ProjectAdd { path: repo.clone() })
-    else {
+    let Response::ProjectAdded { project_id, .. } = live.ctl(Ctl::ProjectAdd {
+        path: repo.clone(),
+        name: None,
+    }) else {
         panic!("not added");
     };
     index.wait("the open pull request", |w| w.pr.is_some());

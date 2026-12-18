@@ -158,7 +158,23 @@ pub(crate) enum Project {
     /// Register the git project containing a path; a directory in no
     /// repository as a folder project (agents and shells, no worktrees),
     /// and the home directory as Home
-    Add { path: PathBuf },
+    Add {
+        path: PathBuf,
+        /// Set a custom display name for the project
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Set or reset the display name of a registered project
+    Rename {
+        /// Any path inside the project (worktree, subdirectory, or folder root)
+        path: PathBuf,
+        /// The custom display name to show instead of the directory name
+        #[arg(conflicts_with = "reset", required_unless_present = "reset")]
+        name: Option<String>,
+        /// Restore the default directory-derived name
+        #[arg(long, conflicts_with = "name")]
+        reset: bool,
+    },
     /// Make a new project: a new directory with git set up in it and an
     /// empty first commit, registered as a project. Prints it as `add`
     /// does
@@ -408,8 +424,9 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
         },
         Ctl::Project(project @ (Project::Add { .. } | Project::New { .. })) => {
             let asked = match project {
-                Project::Add { path } => ctl::Request::ProjectAdd {
+                Project::Add { path, name } => ctl::Request::ProjectAdd {
                     path: std::path::absolute(&path)?,
+                    name,
                 },
                 Project::New { target, root, init } => ctl::Request::ProjectNew {
                     target: project_target(&target)?,
@@ -419,20 +436,24 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
                     },
                     init,
                 },
-                Project::Refresh => unreachable!("matched above"),
+                Project::Rename { .. } | Project::Refresh => unreachable!("matched above"),
             };
             match request(paths, asked)? {
                 Response::ProjectAdded {
                     project_id,
                     kind,
                     name,
+                    renamed,
                     root,
                     worktrees,
                 } => {
-                    println!("project={project_id}");
-                    println!("kind={kind}");
-                    println!("name={name}");
-                    println!("root={root}");
+                    print_project_fields(
+                        &project_id,
+                        Some(&kind),
+                        &name,
+                        renamed.as_deref(),
+                        &root,
+                    );
                     let dir = std::path::Path::new(&root);
                     if !dir.join(chasm_worktree::config::PROJECT_FILE).exists()
                         && chasm_worktree::workmux::project_path(dir).is_some()
@@ -442,6 +463,23 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
                     for worktree in worktrees {
                         println!("worktree={worktree}");
                     }
+                }
+                other => bail!(crate::unexpected("response", other)),
+            }
+        }
+        Ctl::Project(Project::Rename { path, name, reset }) => {
+            let asked = ctl::Request::ProjectRename {
+                path: std::path::absolute(&path)?,
+                name: (!reset).then_some(name).flatten(),
+            };
+            match request(paths, asked)? {
+                Response::ProjectRenamed {
+                    project_id,
+                    name,
+                    renamed,
+                    root,
+                } => {
+                    print_project_fields(&project_id, None, &name, renamed.as_deref(), &root);
                 }
                 other => bail!(crate::unexpected("response", other)),
             }
@@ -630,4 +668,22 @@ fn print_profiles(report: &ctl::ProfileReport) {
     if !report.unknown.is_empty() {
         println!("{}", report.unknown);
     }
+}
+
+fn print_project_fields(
+    project_id: &str,
+    kind: Option<&str>,
+    name: &str,
+    renamed: Option<&str>,
+    root: &str,
+) {
+    println!("project={project_id}");
+    if let Some(kind) = kind {
+        println!("kind={kind}");
+    }
+    println!("name={name}");
+    if let Some(renamed) = renamed {
+        println!("renamed={renamed}");
+    }
+    println!("root={root}");
 }

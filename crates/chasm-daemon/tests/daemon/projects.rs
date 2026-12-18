@@ -1120,3 +1120,402 @@ fn project_roots_are_suggested_added_and_removed() {
     );
     assert!(roots.is_empty());
 }
+
+#[test]
+fn custom_project_names_rename_persist_promote_and_stay_display_only() {
+    let mut live = Live::with_config(&[], &[], ROOTS);
+    let home = live.env.home.path().to_path_buf();
+    fs::write(
+        home.join(".gitconfig"),
+        "[user]\n\tname = t\n\temail = t@example.com\n",
+    )
+    .unwrap();
+
+    // Workmux-style layout: two projects whose primary checkouts are both named "master".
+    let app_master = home.join("code/app/master");
+    let billing_master = home.join("code/billing/master");
+    for repo in [&app_master, &billing_master] {
+        fs::create_dir_all(repo).unwrap();
+        git(repo, &["init", "-q", "-b", "master"]);
+        git(repo, &["config", "user.email", "t@example.com"]);
+        git(repo, &["config", "user.name", "t"]);
+        git(repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    }
+    let app_wt = home.join("code/app/feature-login");
+    git(
+        &app_master,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            app_wt.to_str().unwrap(),
+            "-b",
+            "feature-login",
+        ],
+    );
+    let app_sub = app_wt.join("nested/dir");
+    fs::create_dir_all(&app_sub).unwrap();
+
+    let (mut app, index) = app_with_index(&live);
+
+    // Register via ProjectAdd with --name.
+    let billing_id = match live.ctl(Ctl::ProjectAdd {
+        path: billing_master.clone(),
+        name: Some("billing".into()),
+    }) {
+        Response::ProjectAdded {
+            project_id,
+            name,
+            renamed,
+            ..
+        } => {
+            assert_eq!(name, "master");
+            assert_eq!(renamed.as_deref(), Some("billing"));
+            ProjectId(project_id)
+        }
+        other => panic!("{other:?}"),
+    };
+    app.wait("billing custom name", |app| {
+        rows(app, index).iter().any(|r| {
+            matches!(
+                r,
+                Row::Project(p)
+                    if p.id == billing_id
+                        && p.name == "master"
+                        && p.renamed.as_deref() == Some("billing")
+                        && p.display_name() == "billing"
+            )
+        })
+    });
+
+    // ProjectAdd without --name leaves existing renamed untouched;
+    // ProjectAdd with a new --name updates the override idempotently.
+    match live.ctl(Ctl::ProjectAdd {
+        path: billing_master.clone(),
+        name: None,
+    }) {
+        Response::ProjectAdded {
+            project_id,
+            renamed,
+            ..
+        } => {
+            assert_eq!(project_id, billing_id.0);
+            assert_eq!(renamed.as_deref(), Some("billing"));
+        }
+        other => panic!("{other:?}"),
+    }
+    match live.ctl(Ctl::ProjectAdd {
+        path: billing_master.clone(),
+        name: Some("billing-v2".into()),
+    }) {
+        Response::ProjectAdded {
+            project_id,
+            renamed,
+            ..
+        } => {
+            assert_eq!(project_id, billing_id.0);
+            assert_eq!(renamed.as_deref(), Some("billing-v2"));
+        }
+        other => panic!("{other:?}"),
+    }
+    app.wait("billing updated via ProjectAdd --name", |app| {
+        project(app, index, &billing_id).renamed.as_deref() == Some("billing-v2")
+    });
+
+    // Open app/master without a custom name, then rename via Action::RenameProject
+    // with control chars and extra whitespace.
+    let app_id = open(&mut app, &app_master);
+    assert_eq!(project(&app, index, &app_id).name, "master");
+    assert_eq!(project(&app, index, &app_id).renamed, None);
+
+    assert_eq!(
+        app.act(Action::RenameProject {
+            project: app_id.clone(),
+            name: "  app:\tcore\x00\nservice  ".into(),
+        }),
+        done(None)
+    );
+    app.wait("app normalized rename", |app| {
+        project(app, index, &app_id).renamed.as_deref() == Some("app: core service")
+    });
+    assert_eq!(project(&app, index, &app_id).name, "master");
+
+    // Rename via linked worktree nested subdir resolves via common_git_dir.
+    match live.ctl(Ctl::ProjectRename {
+        path: app_sub.clone(),
+        name: Some("billing".into()), // duplicate display names are allowed
+    }) {
+        Response::ProjectRenamed {
+            project_id,
+            name,
+            renamed,
+            ..
+        } => {
+            assert_eq!(project_id, app_id.0);
+            assert_eq!(name, "master");
+            assert_eq!(renamed.as_deref(), Some("billing"));
+        }
+        other => panic!("{other:?}"),
+    }
+    app.wait("duplicate display name published", |app| {
+        project(app, index, &app_id).renamed.as_deref() == Some("billing")
+    });
+
+    // Rename back to "app" and verify ProjectRefresh + daemon restart preserve it.
+    match live.ctl(Ctl::ProjectRename {
+        path: app_wt.clone(),
+        name: Some("app".into()),
+    }) {
+        Response::ProjectRenamed { renamed, .. } => assert_eq!(renamed.as_deref(), Some("app")),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(live.ctl(Ctl::ProjectRefresh), Response::Done);
+    app.wait("app after refresh", |app| {
+        project(app, index, &app_id).renamed.as_deref() == Some("app")
+    });
+
+    // Session info reports the custom display name.
+    let sid = new_session(&live, &app_wt);
+    let session_id: chasm_model::SessionId = sid.parse().unwrap();
+    match app.fetch(FetchReq::SessionInfo {
+        session: session_id,
+    }) {
+        Ok(FetchBody::SessionInfo { info }) => {
+            assert_eq!(info.project.as_deref(), Some("app"));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Setting name equal to derived directory name clears renamed to None.
+    assert_eq!(
+        app.act(Action::RenameProject {
+            project: billing_id.clone(),
+            name: "master".into(),
+        }),
+        done(None)
+    );
+    app.wait("billing cleared by derived match", |app| {
+        project(app, index, &billing_id).renamed.is_none()
+    });
+
+    // Setting again then resetting via CLI --reset clears renamed.
+    match live.ctl(Ctl::ProjectRename {
+        path: billing_master.clone(),
+        name: Some("billing".into()),
+    }) {
+        Response::ProjectRenamed { renamed, .. } => assert_eq!(renamed.as_deref(), Some("billing")),
+        other => panic!("{other:?}"),
+    }
+    match live.ctl(Ctl::ProjectRename {
+        path: billing_master.clone(),
+        name: None,
+    }) {
+        Response::ProjectRenamed { name, renamed, .. } => {
+            assert_eq!(name, "master");
+            assert_eq!(renamed, None);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Empty name via CLI is rejected; unregistered path points to project add.
+    match live.ctl(Ctl::ProjectRename {
+        path: app_master.clone(),
+        name: Some("  \t\n ".into()),
+    }) {
+        Response::Error(msg) => assert!(msg.contains("--reset"), "{msg}"),
+        other => panic!("{other:?}"),
+    }
+    match live.ctl(Ctl::ProjectAdd {
+        path: app_master.clone(),
+        name: Some("   ".into()),
+    }) {
+        Response::Error(msg) => assert!(msg.contains("--reset"), "{msg}"),
+        other => panic!("{other:?}"),
+    }
+    let unknown_dir = home.join("unregistered");
+    fs::create_dir_all(&unknown_dir).unwrap();
+    match live.ctl(Ctl::ProjectRename {
+        path: unknown_dir.clone(),
+        name: Some("nope".into()),
+    }) {
+        Response::Error(msg) => assert!(msg.contains("chasm ctl project add"), "{msg}"),
+        other => panic!("{other:?}"),
+    }
+
+    // Unknown ProjectId is rejected as NotFound.
+    assert_eq!(
+        app.act(Action::RenameProject {
+            project: ProjectId("no-such-project".into()),
+            name: "x".into(),
+        }),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    );
+
+    // Home project cannot be renamed via Action, ProjectRename, or ProjectAdd --name.
+    let home_id = open(&mut app, &home);
+    assert_eq!(
+        app.act(Action::RenameProject {
+            project: home_id.clone(),
+            name: "my-home".into(),
+        }),
+        ActResult::Rejected {
+            reason: Rejection::Unsupported {}
+        }
+    );
+    match live.ctl(Ctl::ProjectRename {
+        path: home.clone(),
+        name: Some("my-home".into()),
+    }) {
+        Response::Error(msg) => assert!(msg.contains("Home"), "{msg}"),
+        other => panic!("{other:?}"),
+    }
+    match live.ctl(Ctl::ProjectAdd {
+        path: home.clone(),
+        name: Some("my-home".into()),
+    }) {
+        Response::Error(msg) => assert!(msg.contains("Home"), "{msg}"),
+        other => panic!("{other:?}"),
+    }
+
+    // Folder project rename succeeds, no_git reports display name, and survives git init promotion.
+    let folder = home.join("notes-dir");
+    fs::create_dir_all(&folder).unwrap();
+    let folder_id = open(&mut app, &folder);
+    assert_eq!(
+        app.act(Action::RenameProject {
+            project: folder_id.clone(),
+            name: "Team Notes".into(),
+        }),
+        done(None)
+    );
+    app.wait("folder renamed", |app| {
+        project(app, index, &folder_id).renamed.as_deref() == Some("Team Notes")
+    });
+    match app.act(Action::CreateWorktree {
+        start: None,
+        project: folder_id.clone(),
+        name: "feat".into(),
+        base: None,
+        pr: None,
+        prompt: None,
+        attachments: Vec::new(),
+        agent: false,
+        harness: chasm_model::Harness::Claude,
+        from: None,
+        model: None,
+        effort: None,
+    }) {
+        ActResult::Rejected {
+            reason: Rejection::WorktreeFailed(f),
+        } => assert!(
+            f.message.contains("Team Notes is a folder"),
+            "{}",
+            f.message
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        app.act(Action::CreateProject {
+            path: folder.to_str().unwrap().into(),
+            init: true,
+        }),
+        ActResult::Done {
+            created: Some(Created::Project {
+                project: folder_id.clone(),
+                root: fs::canonicalize(&folder).unwrap().to_str().unwrap().into(),
+            }),
+            draft_rev: None,
+        }
+    );
+    app.wait("folder promoted to git preserving custom name", |app| {
+        let p = project(app, index, &folder_id);
+        p.kind == ProjectKind::Git && p.renamed.as_deref() == Some("Team Notes")
+    });
+
+    // Closed project preserves renamed in FetchReq::Repos and across daemon restart.
+    assert_eq!(
+        app.act(Action::RemoveSidebarProject {
+            project: folder_id.clone(),
+        }),
+        done(None)
+    );
+    let fetched = repos(&mut app);
+    let folder_repo = fetched
+        .iter()
+        .find(|r| r.project.as_ref() == Some(&folder_id))
+        .expect("closed project listed in repos");
+    assert_eq!(folder_repo.name, "Team Notes");
+
+    // Survives daemon restart.
+    drop(app);
+    live.kill9();
+    live.start();
+    let (mut app, index) = app_with_index(&live);
+    app.wait("renamed projects survive restart", |app| {
+        rows(app, index).iter().any(|r| {
+            matches!(r, Row::Project(p) if p.id == app_id && p.renamed.as_deref() == Some("app"))
+        }) && rows(app, index).iter().any(|r| {
+            matches!(
+                r,
+                Row::Project(p)
+                    if p.id == folder_id && p.renamed.as_deref() == Some("Team Notes")
+            )
+        })
+    });
+    // Derived name stays untouched for operational consumers.
+    assert_eq!(project(&app, index, &app_id).name, "master");
+    assert_eq!(project(&app, index, &folder_id).name, "notes-dir");
+
+    // A registered folder project nested inside a git repo (and one that ran
+    // `git init` before catalog promotion) still resolves to the folder
+    // project on `ProjectRename`, never mutating the parent repository.
+    let parent_repo = home.join("nested-parent");
+    let nested_folder = parent_repo.join("sub-folder");
+    fs::create_dir_all(&nested_folder).unwrap();
+    let nested_id = open(&mut app, &nested_folder);
+    git(&parent_repo, &["init", "-q", "-b", "main"]);
+    git(
+        &parent_repo,
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    );
+    let parent_id = open(&mut app, &parent_repo);
+    match live.ctl(Ctl::ProjectRename {
+        path: nested_folder.clone(),
+        name: Some("Nested Folder".into()),
+    }) {
+        Response::ProjectRenamed {
+            project_id,
+            renamed,
+            ..
+        } => {
+            assert_eq!(project_id, nested_id.0);
+            assert_eq!(renamed.as_deref(), Some("Nested Folder"));
+        }
+        other => panic!("{other:?}"),
+    }
+    app.wait(
+        "nested folder renamed without touching parent repo",
+        |app| {
+            project(app, index, &nested_id).renamed.as_deref() == Some("Nested Folder")
+                && project(app, index, &parent_id).renamed.is_none()
+        },
+    );
+    // Also immediately after `git init` inside the folder before catalog refresh.
+    git(&nested_folder, &["init", "-q", "-b", "main"]);
+    match live.ctl(Ctl::ProjectRename {
+        path: nested_folder.clone(),
+        name: Some("Pre Promotion".into()),
+    }) {
+        Response::ProjectRenamed {
+            project_id,
+            renamed,
+            ..
+        } => {
+            assert_eq!(project_id, nested_id.0);
+            assert_eq!(renamed.as_deref(), Some("Pre Promotion"));
+        }
+        other => panic!("{other:?}"),
+    }
+}

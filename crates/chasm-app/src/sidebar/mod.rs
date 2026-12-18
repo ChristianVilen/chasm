@@ -223,6 +223,10 @@ pub enum SidebarEvent {
     OpenMenu(menu::MenuTarget, Point<Pixels>),
     /// A worktree's merge or removal on its line: the sheet that runs it.
     ShowWorktreeOp(WorktreeRef),
+    /// Commits the inline project rename editor.
+    CommitRename,
+    /// Cancels the inline project rename editor.
+    CancelRename,
 }
 
 /// A merge or removal of a worktree, as the worktree's line shows it
@@ -299,20 +303,36 @@ pub struct Props<'a> {
     /// Sorted by activity, worktrees and tabs don't drag: their order
     /// isn't the user's.
     pub by_activity: bool,
+    /// The project being renamed inline in its sidebar heading, if any.
+    pub renaming: Option<&'a (ProjectId, gpui::Entity<chasm_editor::Editor>)>,
 }
 
-/// A line to bring into view: the line that shows `selection` marks
+/// What a [`Reveal`] brings into view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RevealTarget {
+    Selection(Selection),
+    Project(ProjectId),
+}
+
+/// A line or project heading to bring into view: what shows `target` marks
 /// where it is drawn in `placed`, in window coordinates.
 #[derive(Clone, Debug)]
 pub struct Reveal {
-    pub selection: Selection,
+    pub target: RevealTarget,
     pub placed: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
 }
 
 impl Reveal {
     pub fn new(selection: Selection) -> Self {
         Self {
-            selection,
+            target: RevealTarget::Selection(selection),
+            placed: Default::default(),
+        }
+    }
+
+    pub fn project(project: ProjectId) -> Self {
+        Self {
+            target: RevealTarget::Project(project),
             placed: Default::default(),
         }
     }
@@ -330,23 +350,32 @@ pub fn reveal_distance(line: gpui::Bounds<Pixels>, view: gpui::Bounds<Pixels>) -
     }
 }
 
-/// The list row of `items` that holds the line showing `selected`.
-pub fn item_showing(focus: &FocusModel, items: &[Item], selected: Selection) -> Option<usize> {
-    let any = |lines: &[Line]| lines.iter().any(|l| l.shows(selected));
-    items.iter().position(|item| match *item {
-        Item::Body { project, part, .. } => {
-            let project = &focus.projects[project];
-            match part {
-                Part::Card(k) => project.cards[k].shown_lines().any(|l| l.shows(selected)),
-                Part::Elsewhere => any(&project.elsewhere),
-                Part::Former(k) => any(&project.former[k].lines),
-                Part::Quiet => false,
-            }
+/// The list row of `items` that holds the line or heading showing `target`.
+pub fn item_showing(focus: &FocusModel, items: &[Item], target: &RevealTarget) -> Option<usize> {
+    match target {
+        RevealTarget::Project(id) => items.iter().position(|item| match *item {
+            Item::Heading(p) => focus.projects[p].group.id == *id,
+            _ => false,
+        }),
+        RevealTarget::Selection(selected) => {
+            let selected = *selected;
+            let any = |lines: &[Line]| lines.iter().any(|l| l.shows(selected));
+            items.iter().position(|item| match *item {
+                Item::Body { project, part, .. } => {
+                    let project = &focus.projects[project];
+                    match part {
+                        Part::Card(k) => project.cards[k].shown_lines().any(|l| l.shows(selected)),
+                        Part::Elsewhere => any(&project.elsewhere),
+                        Part::Former(k) => any(&project.former[k].lines),
+                        Part::Quiet => false,
+                    }
+                }
+                Item::Other => any(&focus.other),
+                Item::Snoozed { n, .. } => selected == Selection::Agent(focus.snoozed[n].id),
+                Item::Heading(_) | Item::OtherHeading | Item::SnoozedHeading | Item::Empty => false,
+            })
         }
-        Item::Other => any(&focus.other),
-        Item::Snoozed { n, .. } => selected == Selection::Agent(focus.snoozed[n].id),
-        Item::Heading(_) | Item::OtherHeading | Item::SnoozedHeading | Item::Empty => false,
-    })
+    }
 }
 
 /// A project's heading while it is dragged to another place in the list.

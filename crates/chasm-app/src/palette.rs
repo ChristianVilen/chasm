@@ -607,6 +607,12 @@ const SPECS: &[Spec] = &[
         Group::Worktrees,
         "init repository folder project",
     ),
+    spec(
+        "rename-project",
+        "Rename project",
+        Group::Worktrees,
+        "title name label display sidebar custom",
+    ),
     toggle(
         "toggle-changes",
         "Show changes",

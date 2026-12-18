@@ -286,6 +286,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "copy-branch-name",
     "rename-session",
     "copy-session-link",
+    "rename-project",
     "copy-debug-info",
     "reopen-side-chat",
     "toggle-focus",

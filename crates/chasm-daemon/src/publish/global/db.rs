@@ -23,7 +23,7 @@ pub(super) fn pending_choices_sql() -> String {
 
 /// The columns of `projects` [`project_row`] reads, in its order.
 pub(crate) const PROJECT_COLUMNS: &str =
-    "project_id, name, root, common_git_dir, last_harness, profile_id, kind";
+    "project_id, name, root, common_git_dir, last_harness, profile_id, kind, renamed";
 
 /// The effort a session starts on: what the harness's settings name,
 /// `read`, and what the agent answered of its own, `asked`, while it
@@ -51,6 +51,7 @@ pub(crate) fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow>
         id: ProjectId(r.get(0)?),
         kind: crate::folder::kind_of(&r.get::<_, String>(6)?),
         name: r.get(1)?,
+        renamed: r.get(7)?,
         root: r.get(2)?,
         common_git_dir: r.get(3)?,
         last_harness: last_harness(r, 4)?,
@@ -64,6 +65,19 @@ pub fn projects(db: &Connection) -> rusqlite::Result<Vec<ProjectRow>> {
         "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY created_at"
     ))?;
     stmt.query_map([], project_row)?.collect()
+}
+
+/// One registered project by ID, if it still exists.
+pub(super) fn project_by_id(
+    db: &Connection,
+    id: &ProjectId,
+) -> rusqlite::Result<Option<ProjectRow>> {
+    db.query_row(
+        &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE project_id = ?1"),
+        [&id.0],
+        project_row,
+    )
+    .optional()
 }
 
 /// Column `idx` of `row`, a `projects.last_harness`.

@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use chasm_client::{View, WorkspaceView};
 use chasm_config::SidebarSort;
+use chasm_editor::Editor;
 use chasm_model::{SessionId, TerminalId};
-use chasm_protocol::WorktreeRef;
+use chasm_protocol::{ProjectId, WorktreeRef};
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, IntoElement, ListAlignment, ListState, Render,
     StyleRefinement, Subscription, Task, WeakEntity, Window, div, list, prelude::*, px, relative,
@@ -82,6 +83,8 @@ pub(super) struct SidebarInputs {
     /// The merges and removals on worktrees' lines.
     pub ops: std::collections::HashMap<WorktreeRef, sidebar::WorktreeOp>,
     pub order: SidebarOrder,
+    /// The project being renamed inline in its sidebar heading, if any.
+    pub renaming: Option<(ProjectId, Entity<Editor>)>,
 }
 
 /// How the sidebar is ordered: see [`Sorting`].
@@ -227,7 +230,7 @@ pub(super) struct SidebarView {
     /// The redraw due when a time it shows next reads differently, and
     /// when that is. One for the whole sidebar, however many clocks tick.
     wake: Option<(i64, Task<()>)>,
-    /// The line a keyboard step selected, to scroll into view once drawn.
+    /// The line or project heading to scroll into view once drawn.
     reveal: Option<Revealing>,
     _observe: [Subscription; 4],
 }
@@ -309,33 +312,90 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// Scrolls to the line being revealed, as drawn: by as little as
-    /// shows it; or, when the list didn't draw it, to its row first, and
+    /// Scrolls, once drawn again, just far enough to show `project`'s heading.
+    pub fn reveal_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        self.reveal = Some(Revealing {
+            line: sidebar::Reveal::project(project),
+            item: 0,
+            tries: 0,
+        });
+        cx.notify();
+    }
+
+    /// Whether `self.reveal` is already targeting `project`.
+    pub fn revealing_project(&self, project: &ProjectId) -> bool {
+        self.reveal.as_ref().is_some_and(
+            |r| matches!(&r.line.target, sidebar::RevealTarget::Project(p) if p == project),
+        )
+    }
+
+    /// Scrolls to the line or heading being revealed, as drawn: by as little
+    /// as shows it; or, when the list didn't draw it, to its row first, and
     /// to the line once that is drawn.
     ///
-    /// It runs as the sidebar is drawn, which a notification doesn't draw
-    /// again: the next frame does.
+    /// For a project heading reveal, confirms the heading's painted bounds sit
+    /// inside the viewport before notifying the shell so an inline rename
+    /// editor is never focused while the heading is still offscreen or in
+    /// measurement-only overdraw.
     fn scroll_to_revealed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(reveal) = self.reveal.take() else {
             return;
+        };
+        let target_project = match &reveal.line.target {
+            sidebar::RevealTarget::Project(id) => Some(id.clone()),
+            sidebar::RevealTarget::Selection(_) => None,
         };
         match reveal.line.placed.get() {
             Some(line) => {
                 let distance = sidebar::reveal_distance(line, self.list.viewport_bounds());
                 if distance != px(0.) {
                     self.list.scroll_by(distance);
-                    cx.on_next_frame(window, |_, _, cx| cx.notify());
+                    if target_project.is_some() && reveal.tries < REVEAL_TRIES {
+                        self.reveal = Some(Revealing {
+                            tries: reveal.tries + 1,
+                            ..reveal
+                        });
+                        cx.defer_in(window, |_, _, cx| cx.notify());
+                    } else if let Some(project) = target_project {
+                        let shell = self.shell.clone();
+                        cx.defer_in(window, move |_, _, cx| {
+                            let _ = shell.update(cx, |shell, _| {
+                                shell.project_rename_reveal_failed(&project)
+                            });
+                        });
+                    } else {
+                        cx.on_next_frame(window, |_, _, cx| cx.notify());
+                    }
+                } else if let Some(project) = target_project {
+                    let shell = self.shell.clone();
+                    cx.defer_in(window, move |_, _, cx| {
+                        let _ = shell
+                            .update(cx, |shell, cx| shell.project_rename_revealed(project, cx));
+                    });
                 }
             }
             None if reveal.tries < REVEAL_TRIES => {
                 self.list.scroll_to_reveal_item(reveal.item);
+                let defer = target_project.is_some();
                 self.reveal = Some(Revealing {
                     tries: reveal.tries + 1,
                     ..reveal
                 });
-                cx.on_next_frame(window, |_, _, cx| cx.notify());
+                if defer {
+                    cx.defer_in(window, |_, _, cx| cx.notify());
+                } else {
+                    cx.on_next_frame(window, |_, _, cx| cx.notify());
+                }
             }
-            None => {}
+            None => {
+                if let Some(project) = target_project {
+                    let shell = self.shell.clone();
+                    cx.defer_in(window, move |_, _, cx| {
+                        let _ = shell
+                            .update(cx, |shell, _| shell.project_rename_reveal_failed(&project));
+                    });
+                }
+            }
         }
     }
 
@@ -435,6 +495,22 @@ impl Shell {
     pub(super) fn reveal_line(&self, selection: Selection, cx: &mut Context<Self>) {
         if let Some((sidebar, _)) = &self.sidebar {
             sidebar.update(cx, |sidebar, cx| sidebar.reveal(selection, cx));
+        }
+    }
+
+    /// Scrolls the sidebar just far enough to show `project`'s heading.
+    pub(super) fn reveal_project(&self, project: ProjectId, cx: &mut Context<Self>) {
+        if let Some((sidebar, _)) = &self.sidebar {
+            sidebar.update(cx, |sidebar, cx| sidebar.reveal_project(project, cx));
+        }
+    }
+
+    /// Starts revealing `project`'s heading if the sidebar isn't already doing so.
+    pub(super) fn ensure_reveal_project(&self, project: ProjectId, cx: &mut Context<Self>) {
+        if let Some((sidebar, _)) = &self.sidebar
+            && !sidebar.read(cx).revealing_project(&project)
+        {
+            sidebar.update(cx, |sidebar, cx| sidebar.reveal_project(project, cx));
         }
     }
 
@@ -606,6 +682,10 @@ impl Shell {
             tab_drop: self.tab_drop.clone(),
             ops: self.worktree_ops(cx),
             order: self.sidebar_order(),
+            renaming: self
+                .renaming
+                .as_ref()
+                .and_then(|r| r.project().map(|id| (id.clone(), r.editor.clone()))),
         }
     }
 
@@ -682,11 +762,17 @@ impl Render for SidebarView {
             self.measured = Some(inputs.clone());
         }
         let focus = listed.listing.borrow_dependent();
+        let mut reveal_failed = None;
         if let Some(reveal) = &mut self.reveal {
             reveal.line.placed.set(None);
-            match sidebar::item_showing(focus, &listed.items, reveal.line.selection) {
+            match sidebar::item_showing(focus, &listed.items, &reveal.line.target) {
                 Some(item) => reveal.item = item,
-                None => self.reveal = None,
+                None => {
+                    if let sidebar::RevealTarget::Project(project) = &reveal.line.target {
+                        reveal_failed = Some(project.clone());
+                    }
+                    self.reveal = None;
+                }
             }
         }
         let now_ms = sidebar::now_ms();
@@ -832,6 +918,12 @@ impl Render for SidebarView {
             sidebar.child(gpui::canvas(scroll, |_, _, _, _| {}).absolute().size_0())
         });
         let sidebar = spin_scope(self.scope, sidebar).into_any_element();
+        if let Some(project) = reveal_failed {
+            let shell = self.shell.clone();
+            cx.defer_in(window, move |_, _, cx| {
+                let _ = shell.update(cx, |shell, _| shell.project_rename_reveal_failed(&project));
+            });
+        }
         self.wake_at(wake, now_ms, window, cx);
         sidebar
     }
@@ -880,6 +972,7 @@ impl Rows {
         let Some(&item) = self.items.get(ix) else {
             return div().into_any_element();
         };
+        let focus = self.listing.borrow_dependent();
         let inputs = &self.inputs;
         let mark = |id: TerminalId| {
             (inputs.marks.binary_search_by_key(&id, |&(id, _)| id))
@@ -906,8 +999,8 @@ impl Rows {
             tab_drop: inputs.tab_drop.as_ref(),
             ops: &inputs.ops,
             by_activity: inputs.order.sort == SidebarSort::Activity,
+            renaming: inputs.renaming.as_ref(),
         };
-        let focus = self.listing.borrow_dependent();
         sidebar::item(
             focus,
             item,
@@ -1549,6 +1642,7 @@ pub(super) mod tests {
             profile: None,
             id: project.clone(),
             name: "acme".into(),
+            renamed: None,
             root: "/w/0".into(),
             common_git_dir: Some("/w/0/.git".into()),
             kind: Default::default(),
@@ -2131,5 +2225,300 @@ pub(super) mod tests {
             frames,
             "a draft the window doesn't show drew a frame"
         );
+    }
+
+    #[gpui::test]
+    fn inline_project_rename_commits_cancels_resets_and_unhides_sidebar(cx: &mut TestAppContext) {
+        use chasm_protocol::{Action, ProjectKind, Topic};
+
+        let (shell, cx) = mount(cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            crate::tabs::init(cx);
+        });
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = super::super::tests::workspace_events(cx, 0, Vec::new());
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, rows(2, 1)), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        let project = ProjectId("p".into());
+        let rename = |a: &Action| matches!(a, Action::RenameProject { .. });
+        let renaming = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| shell.renaming.as_ref()?.project().cloned())
+        };
+
+        // Select the worktree so Cmd::RenameProject targets `project`.
+        let worktree = WorktreeRef {
+            project: project.clone(),
+            path: "/w/0".into(),
+        };
+        shell.update(cx, |shell, cx| {
+            shell.worktree = Some(worktree.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, cx| shell
+                .blocked(crate::prefix::Cmd::RenameProject, cx)),
+            None
+        );
+
+        // Hide the sidebar, then invoke Cmd::RenameProject: it unhides the sidebar
+        // and opens the focused inline editor.
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleSidebar));
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.sidebar_hidden));
+
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |shell, _| shell.sidebar_hidden));
+        assert_eq!(renaming(cx), Some(project.clone()));
+
+        // Escape cancels without sending an action.
+        cx.simulate_input("discarded");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), None);
+        assert!(super::super::tests::last_acted(cx, rename).is_none());
+
+        // Leaving text unchanged sends no action.
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), Some(project.clone()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), None);
+        assert!(super::super::tests::last_acted(cx, rename).is_none());
+
+        // Typing a new name and pressing Enter sends Action::RenameProject.
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), Some(project.clone()));
+        cx.simulate_input("app");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), None);
+        assert_eq!(
+            super::super::tests::last_acted(cx, rename).map(|(_, a)| a),
+            Some(Action::RenameProject {
+                project: project.clone(),
+                name: "app".into(),
+            })
+        );
+
+        // Clearing the input and pressing Enter sends empty name to reset.
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), Some(project.clone()));
+        cx.simulate_keystrokes("backspace enter");
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), None);
+        assert_eq!(
+            super::super::tests::last_acted(cx, rename).map(|(_, a)| a),
+            Some(Action::RenameProject {
+                project: project.clone(),
+                name: String::new(),
+            })
+        );
+
+        // Blur commits the edited name exactly once.
+        let before_blur = super::super::tests::acted(cx)
+            .into_iter()
+            .filter(|(_, a)| rename(a))
+            .count();
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), Some(project.clone()));
+        cx.simulate_input("blurred-name");
+        let focus = shell.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| {
+            window.focus(&focus, cx);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), None);
+        let rename_actions: Vec<_> = super::super::tests::acted(cx)
+            .into_iter()
+            .filter(|(_, a)| rename(a))
+            .collect();
+        assert_eq!(rename_actions.len(), before_blur + 1);
+        assert_eq!(
+            rename_actions.last().map(|(_, a)| a.clone()),
+            Some(Action::RenameProject {
+                project: project.clone(),
+                name: "blurred-name".into(),
+            })
+        );
+
+        // Focus mode inline rename works on the focused heading.
+        shell.update(cx, |shell, cx| {
+            shell.folds.focused = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), Some(project.clone()));
+        cx.simulate_input("focused-app");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(renaming(cx), None);
+        assert_eq!(
+            super::super::tests::last_acted(cx, rename).map(|(_, a)| a),
+            Some(Action::RenameProject {
+                project: project.clone(),
+                name: "focused-app".into(),
+            })
+        );
+
+        // Home is blocked from Cmd::RenameProject.
+        shell.update(cx, |shell, _| {
+            let mut model = (*shell.model).clone();
+            if let Some(p) = model.projects.iter_mut().find(|p| p.id == project) {
+                p.kind = ProjectKind::Home;
+            }
+            shell.model = Rc::new(model);
+        });
+        let blocked = shell.read_with(cx, |shell, cx| {
+            shell.blocked(crate::prefix::Cmd::RenameProject, cx)
+        });
+        assert!(
+            blocked.as_deref().is_some_and(|s| s.contains("Home")),
+            "{blocked:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn offscreen_project_rename_scrolls_into_view_and_cancels_when_hidden(cx: &mut TestAppContext) {
+        use chasm_protocol::{Action, ProjectRow, Row, SessionStatus, Topic, WorktreeRow};
+
+        let (shell, cx) = mount(cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            crate::tabs::init(cx);
+        });
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = super::super::tests::workspace_events(cx, 0, Vec::new());
+
+        // Build 25 projects so the last one starts well below the viewport.
+        let mut all_rows = Vec::new();
+        for i in 0..25u8 {
+            let pid = ProjectId(format!("p{i:02}"));
+            let path = format!("/w/p{i:02}");
+            all_rows.push(Row::Project(ProjectRow {
+                former: Vec::new(),
+                profile: None,
+                id: pid.clone(),
+                name: format!("proj-{i:02}"),
+                renamed: None,
+                root: path.clone(),
+                common_git_dir: Some(format!("{path}/.git")),
+                kind: Default::default(),
+                last_harness: None,
+            }));
+            all_rows.push(Row::Worktree(WorktreeRow {
+                project: pid.clone(),
+                path: path.clone(),
+                branch: Some("main".into()),
+                head: None,
+                main: true,
+                base: None,
+                locked: false,
+                prunable: false,
+                diff: None,
+                uncommitted: None,
+                commits: 0,
+                committed_ms: None,
+                pr: None,
+            }));
+            all_rows.push(Row::Session(chasm_protocol::SessionSummary {
+                id: format!("000000000000000000000000{:02}", i + 1)
+                    .parse()
+                    .unwrap(),
+                cwd: path.clone(),
+                project: Some(pid.clone()),
+                worktree: Some(WorktreeRef { project: pid, path }),
+                title: Some(format!("agent-{i:02}")),
+                status: SessionStatus::Idle {},
+                profile: String::new(),
+                parent: None,
+                side_chat_of: None,
+                harness: chasm_model::Harness::Claude,
+                approvals: Default::default(),
+                model: None,
+                mode: None,
+                effort: None,
+                defaults: None,
+                run_approvals: None,
+                clock: None,
+                effective_attention: None,
+                unseen: false,
+                completed: false,
+                last_turn_failed: false,
+                disposition: None,
+                stop: None,
+                draft_preview: None,
+                queued: 0,
+                background: None,
+                subagents: Vec::new(),
+                open_request: None,
+                open_request_ids: Vec::new(),
+                created_ms: i as i64,
+                last_activity_ms: i as i64,
+            }));
+        }
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, all_rows), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+
+        let last_id = ProjectId("p24".into());
+        let last_wt = WorktreeRef {
+            project: last_id.clone(),
+            path: "/w/p24".into(),
+        };
+        shell.update(cx, |shell, cx| {
+            shell.worktree = Some(last_wt.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Invoke rename on the offscreen last project: it scrolls into view,
+        // mounts, and takes focus so typing + Enter commits.
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.renaming.as_ref()?.project().cloned()),
+            Some(last_id.clone())
+        );
+        cx.simulate_input("bottom-renamed");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            super::super::tests::last_acted(cx, |a| matches!(a, Action::RenameProject { .. }))
+                .map(|(_, a)| a),
+            Some(Action::RenameProject {
+                project: last_id.clone(),
+                name: "bottom-renamed".into(),
+            })
+        );
+
+        // Hiding the sidebar while a project rename is pending cancels it so
+        // reopening the sidebar later does not steal focus.
+        shell.update_in(cx, |shell, window, cx| {
+            shell.start_project_rename(last_id.clone(), window, cx);
+            shell.set_sidebar_hidden(true, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.pending_rename.is_none()));
+        assert!(shell.read_with(cx, |shell, _| shell.renaming.is_none()));
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleSidebar));
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.renaming.is_none()));
     }
 }

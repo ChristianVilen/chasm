@@ -575,6 +575,7 @@ impl Cmd {
             "copy-branch-name" => CopyBranchName,
             "rename-session" => RenameSession,
             "copy-session-link" => CopySessionLink,
+            "rename-project" => RenameProject,
             "copy-debug-info" => CopyDebugInfo,
             "reopen-side-chat" => ReopenSideChat,
             "toggle-focus" => ToggleFocus,

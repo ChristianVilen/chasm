@@ -35,6 +35,8 @@ pub enum Pick {
     Rename(SessionId),
     /// Copies the session's link, `@session:<id>`, to paste into a chat.
     CopySessionLink(SessionId),
+    /// Edits the project's display name in its sidebar heading.
+    RenameProject(ProjectId),
     /// Copies what chasmd knows of the session for a bug report.
     CopyDebugInfo(SessionId),
     /// Shows the side chat beside its parent again.
@@ -947,6 +949,12 @@ pub fn project_menu(
                 Pick::Focus(Some(id.clone())),
             ),
         },
+    ]);
+    if project.kind != ProjectKind::Home {
+        let offline = (!can_act).then(|| "chasmd isn't available".into());
+        items.push(entry("Rename", offline, Pick::RenameProject(id.clone())));
+    }
+    items.extend([
         separator(),
         match (can_act, closing.summary()) {
             (false, _) => disabled(
@@ -1496,6 +1504,7 @@ pub(crate) mod tests {
                 },
                 "Set up git… (git init and an empty first commit)",
                 "Focus on this project",
+                "Rename",
                 "-Close project (nothing to close)",
             ]
         );
@@ -1567,6 +1576,7 @@ pub(crate) mod tests {
                 "Clean up worktrees…",
                 "Recently removed…",
                 "Focus on this project",
+                "Rename",
                 "-Close project (nothing to close)",
             ]
         );
@@ -1940,5 +1950,43 @@ pub(crate) mod tests {
         assert_eq!(items[1].label, "side");
         assert_eq!(items[1].action, Some(Pick::ReopenSideChat(row.id)));
         assert!(!items[1].enabled);
+    }
+
+    #[test]
+    fn project_menu_offers_rename_for_git_and_folder_not_home() {
+        let id = ProjectId("p".into());
+        let closing = super::super::close::Closing::default();
+        let make = |kind, can_act| {
+            project_menu(
+                MenuProject {
+                    id: &id,
+                    name: "app",
+                    kind,
+                    root: "/src/app/master",
+                },
+                &closing,
+                can_act,
+                FocusItem::Focus,
+                &[],
+            )
+        };
+
+        for kind in [ProjectKind::Git, ProjectKind::Folder] {
+            let items = make(kind, true);
+            assert!(items.iter().any(|i| i.label.as_ref() == "Rename"
+                && i.enabled
+                && i.action == Some(Pick::RenameProject(id.clone()))));
+        }
+
+        let offline = make(ProjectKind::Git, false);
+        let item = offline
+            .iter()
+            .find(|i| i.label.as_ref() == "Rename")
+            .unwrap();
+        assert!(!item.enabled);
+        assert_eq!(item.detail.as_deref(), Some("chasmd isn't available"));
+
+        let home = make(ProjectKind::Home, true);
+        assert!(!home.iter().any(|i| i.label.as_ref() == "Rename"));
     }
 }

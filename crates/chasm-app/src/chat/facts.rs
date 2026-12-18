@@ -164,7 +164,7 @@ impl Facts {
             .filter(|_| profiles.len() > 1 && !s.profile.is_empty())
             .and_then(|p| Some((p, p.profile.as_deref()?)))
             .filter(|(_, owner)| *owner != s.profile)
-            .map(|(p, owner)| (label(&s.profile), p.name.clone(), label(owner)));
+            .map(|(p, owner)| (label(&s.profile), p.display_name().to_owned(), label(owner)));
         let mut worktrees: Vec<ProjectWorktree> = rows
             .values()
             .filter_map(|r| match r {
@@ -210,7 +210,7 @@ impl Facts {
             other_account,
             last_harness: project.and_then(|p| p.last_harness),
             project: s.project.clone(),
-            project_name: project.map(|p| p.name.clone()),
+            project_name: project.map(|p| p.display_name().to_owned()),
             worktree,
             place,
             cwd: s.cwd.clone(),
@@ -341,5 +341,27 @@ mod tests {
         assert_eq!(place(ProjectKind::Home, "/a"), Some(Place::Home));
         // Outside every worktree it reads, it's not known.
         assert_eq!(place(ProjectKind::Git, "/b"), None);
+    }
+
+    #[test]
+    fn facts_use_custom_project_display_name() {
+        let Row::Project(mut p) = project("p", "master", "/a") else {
+            unreachable!()
+        };
+        p.renamed = Some("app".into());
+        let rows = vec![
+            of("work", Row::Project(p)),
+            of("work", worktree("p", "/a", Some("master"), true)),
+            of("home", session(1, "/a", Some("p"), SessionStatus::Idle {})),
+        ];
+        let f = facts(
+            rows,
+            vec![profile_row("home", "Home"), profile_row("work", "Work")],
+        );
+        assert_eq!(f.project_name.as_deref(), Some("app"));
+        assert_eq!(
+            f.other_account,
+            Some(("Home".into(), "app".into(), "Work".into()))
+        );
     }
 }

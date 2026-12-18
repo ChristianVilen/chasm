@@ -110,7 +110,10 @@ fn a_project_owns_its_worktrees_and_moves_with_its_sessions_left_behind() {
         ],
     );
     let live = Live::with_config(&[&script(), &script()], &[], &config(&base));
-    let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+    let project = match live.ctl(Ctl::ProjectAdd {
+        path: root.clone(),
+        name: None,
+    }) {
         Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
         other => panic!("{other:?}"),
     };
@@ -396,7 +399,10 @@ fn rows_of_an_unset_profile_are_hidden() {
     git(&root, &["init", "-q", "-b", "main"]);
     let config = config(&base);
     let live = Live::with_config(&[&script()], &[], &config);
-    let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+    let project = match live.ctl(Ctl::ProjectAdd {
+        path: root.clone(),
+        name: None,
+    }) {
         Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
         other => panic!("{other:?}"),
     };

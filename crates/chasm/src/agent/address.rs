@@ -432,6 +432,7 @@ mod tests {
             former: Vec::new(),
             id: ProjectId(id.into()),
             name: name.into(),
+            renamed: None,
             root: format!("/code/{name}"),
             kind: Default::default(),
             common_git_dir: Some(format!("/code/{name}/.git")),
@@ -714,5 +715,24 @@ mod tests {
         assert!(agents.resolve("web:fix").unwrap_err().ambiguous);
         assert_eq!(resolved(&agents, &address(&agents, A)), A);
         assert_eq!(resolved(&agents, &address(&agents, C)), C);
+    }
+
+    #[test]
+    fn custom_project_display_name_does_not_change_agent_addressing() {
+        let mut p = project("p1", "master");
+        if let Row::Project(row) = &mut p {
+            row.renamed = Some("app:core".into());
+        }
+        let agents = Agents::of(&[
+            p,
+            project("p2", "other"),
+            worktree("p1", "/code/app/fix"),
+            worktree("p2", "/code/other/fix"),
+            Row::Session(session(A, "p1", "/code/app/fix", 1)),
+            Row::Session(session(C, "p2", "/code/other/fix", 2)),
+        ]);
+        assert_eq!(address(&agents, A), "master:fix");
+        assert_eq!(resolved(&agents, "master:fix"), A);
+        assert!(agents.resolve("app:core:fix").is_err());
     }
 }

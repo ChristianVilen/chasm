@@ -781,6 +781,12 @@ pub enum Action {
     /// other title back. Rejected as `NotFound` for a session chasm didn't
     /// start.
     RenameSession { session: SessionId, title: String },
+    /// Names the project `name`, which then stands over its directory name
+    /// in presentation surfaces. Control characters are stripped and
+    /// whitespace runs collapse to one space; a blank `name` or one equal
+    /// to the directory name drops the override. Rejected as `NotFound`
+    /// for an unknown project and as `Unsupported` for Home.
+    RenameProject { project: ProjectId, name: String },
     /// Makes a session that never ran run `harness`'s agent instead, and
     /// the harness of its project's next new session. Rejected as `Busy`
     /// once it has a run or a queued prompt, as `HarnessUnavailable` for a

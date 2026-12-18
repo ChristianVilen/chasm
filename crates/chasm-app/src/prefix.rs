@@ -137,6 +137,9 @@ pub enum Cmd {
     /// Copies the shown session's link, `@session:<id>`, as its menu's
     /// "Copy session link" does.
     CopySessionLink,
+    /// Edits the active project's display name in the sidebar, as its
+    /// menu's "Rename" does.
+    RenameProject,
     /// Copies what chasmd knows of the shown session for a bug report, as
     /// its menu's "Copy debug info" does.
     CopyDebugInfo,

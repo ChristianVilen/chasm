@@ -462,7 +462,7 @@ impl SidebarModel {
                         p.id.clone(),
                         ProjectGroup {
                             id: p.id.clone(),
-                            name: p.name.clone(),
+                            name: p.display_name().to_owned(),
                             root: p.root.clone(),
                             kind: p.kind,
                             last_harness: p.last_harness,
@@ -1035,6 +1035,7 @@ pub(crate) mod tests {
             profile: None,
             id: ProjectId(id.into()),
             name: name.into(),
+            renamed: None,
             root: root.into(),
             common_git_dir: Some(format!("{root}/.git")),
             kind: Default::default(),
@@ -1671,5 +1672,27 @@ pub(crate) mod tests {
             assert_eq!(open, [id(2), id(3)], "the parent's, archived aside");
             assert!(scoped.side_chats_of(id(2)).next().is_none());
         }
+    }
+
+    #[test]
+    fn project_group_uses_custom_display_name() {
+        let mut renamed_row = project("p1", "master", "/projects/app/master");
+        if let Row::Project(p) = &mut renamed_row {
+            p.renamed = Some("app".into());
+        }
+        let plain_row = project("p2", "billing", "/projects/billing");
+        let model = SidebarModel::build(&[renamed_row, plain_row]);
+        let p1 = model
+            .projects
+            .iter()
+            .find(|p| p.id == ProjectId("p1".into()))
+            .unwrap();
+        let p2 = model
+            .projects
+            .iter()
+            .find(|p| p.id == ProjectId("p2".into()))
+            .unwrap();
+        assert_eq!(p1.name, "app");
+        assert_eq!(p2.name, "billing");
     }
 }

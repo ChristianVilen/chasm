@@ -1238,6 +1238,7 @@ mod tests {
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
+                renamed: None,
                 root: "/a".into(),
                 common_git_dir: Some("/a/.git".into()),
                 kind: Default::default(),
@@ -1624,7 +1625,12 @@ mod tests {
         assert_eq!(f.numbered(4), Some(Selection::Agent(sid(2))));
         assert_eq!(p.terminals(), 1);
         let (keys, items): (Vec<_>, Vec<_>) = crate::sidebar::items(&f).into_iter().unzip();
-        let index = crate::sidebar::item_showing(&f, &items, Selection::Agent(sid(2))).unwrap();
+        let index = crate::sidebar::item_showing(
+            &f,
+            &items,
+            &crate::sidebar::RevealTarget::Selection(Selection::Agent(sid(2))),
+        )
+        .unwrap();
         assert_eq!(keys[index], crate::sidebar::ItemKey::Former(wt("/old")));
         assert_eq!(keys[index + 1], crate::sidebar::ItemKey::Card(wt("/b")));
     }
@@ -1950,6 +1956,7 @@ mod tests {
                 profile: None,
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
+                renamed: None,
                 root: "/z".into(),
                 common_git_dir: Some("/z/.git".into()),
                 kind: Default::default(),
@@ -2184,7 +2191,11 @@ mod tests {
             let snoozed: Vec<_> = f.shown_snoozed().map(|(n, a)| (n, a.id)).collect();
             let stops: Vec<_> = f.stops().map(|s| s.selection()).collect();
             let (keys, items): (Vec<ItemKey>, Vec<Item>) = items(&f).into_iter().unzip();
-            let at = item_showing(&f, &items, Selection::Agent(sid(showing)));
+            let at = item_showing(
+                &f,
+                &items,
+                &crate::sidebar::RevealTarget::Selection(Selection::Agent(sid(showing))),
+            );
             (snoozed, stops, items, at, keys)
         };
         let a = |n| Selection::Agent(sid(n));
@@ -2280,6 +2291,7 @@ mod tests {
                 profile: None,
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
+                renamed: None,
                 root: "/z".into(),
                 common_git_dir: Some("/z/.git".into()),
                 kind: Default::default(),

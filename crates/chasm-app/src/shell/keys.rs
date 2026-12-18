@@ -100,6 +100,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::RemoveWorktree
         | Cmd::CleanUpWorktrees
         | Cmd::SetUpGit
+        | Cmd::RenameProject
         | Cmd::RebaseWorktree
         | Cmd::MergeWorktree
         | Cmd::MergeAndRemoveWorktree
@@ -358,6 +359,11 @@ impl Shell {
             Cmd::CopySessionLink => {
                 if let Some(Selection::Agent(session)) = self.selected() {
                     self.copy_session_link(session, cx);
+                }
+            }
+            Cmd::RenameProject => {
+                if let Some(worktree) = self.selected_worktree() {
+                    self.start_project_rename(worktree.project, window, cx);
                 }
             }
             Cmd::CopyDebugInfo => {
