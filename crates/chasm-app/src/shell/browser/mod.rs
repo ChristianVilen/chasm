@@ -43,7 +43,9 @@ actions!(
         Reload,
         FocusAddress,
         GoBack,
-        GoForward
+        GoForward,
+        AcceptDialog,
+        CancelDialog
     ]
 );
 
@@ -90,12 +92,60 @@ enum Event {
     /// The page asked for `url` in a new window, as a link with
     /// `target="_blank"` or `window.open` does.
     Open(String),
+    /// The page called alert, confirm or prompt, `default` being a
+    /// prompt's text, and its script waits until the host answers `id`.
+    Dialog {
+        id: u32,
+        ask: Ask,
+        message: String,
+        default: String,
+    },
+    /// The page asks for files, as a file input clicked does, and waits
+    /// until the host is given them for `id`.
+    Files {
+        id: u32,
+        multiple: bool,
+        directories: bool,
+    },
 }
+
+/// Which of the page's dialogs it opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    Alert,
+    Confirm,
+    Prompt,
+}
+
+impl Ask {
+    fn name(self) -> &'static str {
+        match self {
+            Ask::Alert => "alert",
+            Ask::Confirm => "confirm",
+            Ask::Prompt => "prompt",
+        }
+    }
+}
+
+/// A dialog the page opened, shown under the toolbar until answered.
+struct Dialog {
+    id: u32,
+    ask: Ask,
+    message: String,
+}
+
+/// How long after a `chasm browser` call ends the page's dialogs are
+/// still taken to be the agent's doing, as one a timer it started opens.
+const AGENT_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", OpenAddress, Some("BrowserAddress > Editor")),
         KeyBinding::new("enter", SaveNote, Some("BrowserNoteField > Editor")),
+        KeyBinding::new("enter", AcceptDialog, Some("BrowserDialog")),
+        KeyBinding::new("enter", AcceptDialog, Some("BrowserDialog > Editor")),
+        KeyBinding::new("escape", CancelDialog, Some("BrowserDialog")),
+        KeyBinding::new("escape", CancelDialog, Some("BrowserDialog > Editor")),
     ]);
 }
 
@@ -494,6 +544,18 @@ pub(super) struct Browser {
     /// The pane's height as last laid out, which the open tray takes a
     /// share of.
     pane_height: Rc<Cell<Pixels>>,
+    /// The page's alert, confirm or prompt, waiting for the user.
+    dialog: Option<Dialog>,
+    /// A prompt's answer.
+    dialog_field: Entity<Editor>,
+    dialog_focus: FocusHandle,
+    /// `chasm browser` calls under way, and when the last one ended:
+    /// while an agent acts, the page's dialogs are answered for it.
+    agent_calls: usize,
+    agent_ended: Option<std::time::Instant>,
+    /// What the page asked while the agent acted, and how it was
+    /// answered, to tell the agent with the call's answer.
+    answered: Vec<String>,
 }
 
 /// A field's editor, `rows` tall, its text in `role`.
@@ -629,6 +691,12 @@ impl Browser {
             tray_focus: cx.focus_handle(),
             confirm_close: false,
             pane_height: Default::default(),
+            dialog: None,
+            dialog_field: editor(1, style::ty::UI, cx),
+            dialog_focus: cx.focus_handle(),
+            agent_calls: 0,
+            agent_ended: None,
+            answered: Vec::new(),
         }
     }
 
@@ -667,11 +735,28 @@ impl Browser {
                 cx.notify();
             }
             Event::Open(url) => self.open_new_window(&url, cx),
+            Event::Dialog {
+                id,
+                ask,
+                message,
+                default,
+            } => self.ask(id, ask, message, default, window, cx),
+            Event::Files {
+                id,
+                multiple,
+                directories,
+            } => self.choose_files(id, multiple, directories, cx),
             // GPUI saw nothing of the click, and its keys would still go
             // to where they went before it, a chat's composer perhaps.
             // Unless the keys went elsewhere since.
             #[cfg(target_os = "macos")]
             Event::Focused if !self.host.has_focus() => {}
+            // The page waits for its dialog, which keeps the keys.
+            #[cfg(target_os = "macos")]
+            Event::Focused if self.dialog.is_some() && !self.covered.get() => {
+                self.host.return_focus();
+                self.focus_dialog(window, cx)
+            }
             #[cfg(target_os = "macos")]
             Event::Focused if matches!(self.mode, Mode::Live) && !self.covered.get() => {
                 window.focus(&self.focus, cx)
@@ -687,10 +772,143 @@ impl Browser {
         }
     }
 
+    /// Whether an agent is acting on the page through `chasm browser`,
+    /// or did a moment ago.
+    fn agent_acting(&self) -> bool {
+        self.agent_calls > 0
+            || (self.agent_ended).is_some_and(|ended| ended.elapsed() < AGENT_GRACE)
+    }
+
+    /// Shows the page's dialog under the toolbar, with the keys if the
+    /// pane had them. While an agent acts, it is answered at once as
+    /// though cancelled, and the agent told.
+    fn ask(
+        &mut self,
+        id: u32,
+        ask: Ask,
+        message: String,
+        default: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // One at a time: the page waits on the first.
+        if self.dialog.is_some() {
+            return self.host.answer(id, None);
+        }
+        if self.agent_acting() {
+            self.host.answer(id, None);
+            let answer = match ask {
+                Ask::Alert => "Chasm closed it.",
+                Ask::Confirm => {
+                    "Chasm answered Cancel. To answer OK, run `chasm browser eval \
+                     'window.confirm = () => true'` first."
+                }
+                Ask::Prompt => {
+                    "Chasm answered Cancel. To answer it, run `chasm browser eval \
+                     'window.prompt = () => \"text\"'` first."
+                }
+            };
+            let article = if ask == Ask::Alert { "an" } else { "a" };
+            self.answered.push(format!(
+                "The page opened {article} {} dialog ({message:?}); {answer}",
+                ask.name()
+            ));
+            return;
+        }
+        let keys = self.focus.contains_focused(window, cx) || self.host.has_focus();
+        let text = if ask == Ask::Prompt {
+            default.as_str()
+        } else {
+            ""
+        };
+        self.dialog_field.update(cx, |e, cx| {
+            e.set_text(text, cx);
+            e.select_range(0..text.len(), cx)
+        });
+        self.dialog = Some(Dialog { id, ask, message });
+        if keys && !self.covered.get() {
+            self.host.return_focus();
+            self.focus_dialog(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Gives the keys to the dialog: a prompt's field, or its buttons.
+    fn focus_dialog(&self, window: &mut Window, cx: &mut App) {
+        match &self.dialog {
+            Some(Dialog {
+                ask: Ask::Prompt, ..
+            }) => window.focus(&self.dialog_field.focus_handle(cx), cx),
+            Some(_) => window.focus(&self.dialog_focus, cx),
+            None => {}
+        }
+    }
+
+    /// Answers the dialog, OK or Cancel, and gives the page back the keys
+    /// if the dialog had them.
+    fn answer_dialog(&mut self, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        let text = match dialog.ask {
+            Ask::Prompt => self.dialog_field.read(cx).text().to_owned(),
+            Ask::Alert | Ask::Confirm => String::new(),
+        };
+        self.host.answer(dialog.id, ok.then_some(text.as_str()));
+        if self.dialog_focus.contains_focused(window, cx) && !self.covered.get() {
+            self.host.focus_when_shown(&self.focus, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Cancels a dialog the page waits on, as leaving or reloading the
+    /// page must not wait for it.
+    fn drop_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.dialog.take() {
+            self.host.answer(dialog.id, None);
+            cx.notify();
+        }
+    }
+
+    /// Asks the user for the files the page wants, with the system's
+    /// chooser, unless an agent is acting or the app is a controlled
+    /// demo, which never shows the system's windows: then the request is
+    /// cancelled.
+    fn choose_files(&mut self, id: u32, multiple: bool, directories: bool, cx: &mut Context<Self>) {
+        if self.agent_acting() || crate::dev_control::enabled() {
+            if self.agent_acting() {
+                self.answered
+                    .push("The page asked for a file; Chasm cancelled the chooser.".into());
+            }
+            return self.host.choose(id, &[]);
+        }
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories,
+            multiple,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let paths = match chosen.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Err(e)) => {
+                    eprintln!("chasm-app: the file chooser failed: {e:#}");
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+            let _ = this.update(cx, |b, _| b.host.choose(id, &paths));
+        })
+        .detach();
+    }
+
     /// Why Annotate can't start: it needs a page that has loaded, and no
     /// area being marked. A navigation the page was refused leaves it as
     /// it was, to be marked still.
     fn annotate_blocked(&self) -> Option<&'static str> {
+        if self.dialog.is_some() {
+            return Some("The page waits for its dialog to be answered.");
+        }
         match (&self.mode, self.status.as_deref()) {
             (Mode::Address, _) => Some("No local page is open beside the chat."),
             (Mode::Live, None) => None,
@@ -755,6 +973,7 @@ impl Browser {
 
     /// Loads the page again.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.drop_dialog(cx);
         self.error = None;
         self.host.load(None);
         // Until the page says it is loading.
@@ -768,6 +987,7 @@ impl Browser {
     fn go(&mut self, forward: bool, cx: &mut Context<Self>) {
         let can = if forward { self.forward } else { self.back };
         if matches!(self.mode, Mode::Live) && can {
+            self.drop_dialog(cx);
             self.error = None;
             self.notice = None;
             self.host.go(forward);
@@ -873,6 +1093,7 @@ impl Browser {
 
     fn navigate(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         if let Some(address) = host::address(url) {
+            self.drop_dialog(cx);
             let shown = shown_address(url);
             self.address.update(cx, |e, cx| e.set_text(&shown, cx));
             self.page = Some(shown);

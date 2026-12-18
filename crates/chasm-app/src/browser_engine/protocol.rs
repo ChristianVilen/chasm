@@ -7,13 +7,18 @@
 //! button modifiers x y, `K` down keyval modifiers, `W` modifiers x y dx
 //! dy, `A` (a frame was taken), `Z` id script, `E` id world script (world 1
 //! for the page's, 0 for chasm's), `C` script (run in the page's world as
-//! each document starts) and `G` forward (1 to go forward in the page's
-//! history, 0 back). From it: `R` (ready), `S` some text, `U` url (empty
+//! each document starts), `G` forward (1 to go forward in the page's
+//! history, 0 back), `D` id ok text (the answer to dialog `id`: 0 to
+//! cancel, else OK with a prompt's text) and `J` id paths (the files
+//! chosen for request `id`, each ending in a NUL; none cancels). From it: `R` (ready), `S` some text, `U` url (empty
 //! for none), `I` width height (points) width height (pixels) pixels, `Z`
 //! id width height (pixels) layout-length layout pixels (zero width on
 //! failure), `E` id ok text, `N` back forward (whether the history has a
-//! page before and after), `O` url (the page asked for it in a new window)
-//! and `X` text (it couldn't start).
+//! page before and after), `O` url (the page asked for it in a new window),
+//! `D` id kind message-length message default (the page called alert,
+//! kind 0, confirm, 1, or prompt, 2, with its default text, and waits for
+//! the answer), `J` id multiple (the page asks for a file, or several, and
+//! waits for them) and `X` text (it couldn't start).
 use std::io::{self, Read};
 
 use super::{Bitmap, Capture, Frame, Modifiers, read_exact_or_end};
@@ -55,6 +60,11 @@ pub(super) enum Command<'a> {
     },
     Console(&'a str),
     Go(bool),
+    /// The answer to a dialog: `None` cancels, `Some` is OK with a
+    /// prompt's text.
+    Answer(u32, Option<&'a str>),
+    /// The files chosen for a request; none cancels it.
+    Choose(u32, &'a [&'a str]),
 }
 
 impl Command<'_> {
@@ -114,6 +124,20 @@ impl Command<'_> {
                 b.extend_from_slice(script.as_bytes());
             }
             Command::Go(forward) => b.extend_from_slice(&[b'G', forward.into()]),
+            Command::Answer(id, text) => {
+                b.push(b'D');
+                b.extend_from_slice(&id.to_le_bytes());
+                b.push(text.is_some().into());
+                b.extend_from_slice(text.unwrap_or_default().as_bytes());
+            }
+            Command::Choose(id, paths) => {
+                b.push(b'J');
+                b.extend_from_slice(&id.to_le_bytes());
+                for path in paths {
+                    b.extend_from_slice(path.as_bytes());
+                    b.push(0);
+                }
+            }
         }
         let len = (b.len() - 4) as u32;
         b[..4].copy_from_slice(&len.to_le_bytes());
@@ -128,8 +152,21 @@ pub(super) enum Message {
     Frame(Frame),
     Frozen(u32, Option<Capture>),
     Answer(u32, Result<String, String>),
-    History { back: bool, forward: bool },
+    History {
+        back: bool,
+        forward: bool,
+    },
     Open(String),
+    Dialog {
+        id: u32,
+        kind: super::DialogKind,
+        message: String,
+        default: String,
+    },
+    Files {
+        id: u32,
+        multiple: bool,
+    },
 }
 
 fn invalid(what: &str) -> io::Error {
@@ -250,6 +287,29 @@ pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
             }
         }
         b'O' => Message::Open(text(f.0)?.ok_or_else(|| invalid("url"))?),
+        b'D' => {
+            let id = f.u32()?;
+            let kind = match f.take(1)?[0] {
+                0 => super::DialogKind::Alert,
+                1 => super::DialogKind::Confirm,
+                2 => super::DialogKind::Prompt,
+                _ => return Err(invalid("dialog")),
+            };
+            let n = f.u32()? as usize;
+            let message = text(f.take(n)?)?.unwrap_or_default();
+            let default = text(f.0)?.unwrap_or_default();
+            Message::Dialog {
+                id,
+                kind,
+                message,
+                default,
+            }
+        }
+        b'J' => {
+            let id = f.u32()?;
+            let multiple = f.take(1)?[0] != 0;
+            Message::Files { id, multiple }
+        }
         b'X' => {
             let reason = text(f.0)?.unwrap_or_default();
             return Err(io::Error::other(reason));

@@ -191,6 +191,8 @@ impl Browser {
         if self.editor.read(cx).is_composing()
             || self.address.read(cx).is_composing()
             || self.row_editor.read(cx).is_composing()
+            // The dialog's keys are its actions.
+            || self.dialog_focus.contains_focused(window, cx)
         {
             return;
         }
@@ -1020,6 +1022,103 @@ impl Browser {
     }
 }
 
+impl Browser {
+    /// The page's alert, confirm or prompt, under the toolbar: who asks,
+    /// what, a prompt's field, and its buttons. ↵ answers OK and Esc
+    /// Cancel. The page waits until then.
+    fn dialog_banner(
+        &self,
+        dialog: &Dialog,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let asker = match self.page.as_deref() {
+            Some(page) => format!("{} says", page.split('/').next().unwrap_or(page)),
+            None => "The page says".to_owned(),
+        };
+        let field = (dialog.ask == Ask::Prompt).then(|| {
+            let focused = self.dialog_field.focus_handle(cx).is_focused(window);
+            div()
+                .relative()
+                .px(style::space::S8)
+                .py(style::space::S6)
+                .rounded(style::radius::R6)
+                .border_1()
+                .bg(style::bg())
+                .map(|field| match focused {
+                    true => field
+                        .border_color(style::accent())
+                        .child(chasm_ui::focus_ring(
+                            style::radius::R6,
+                            px(1.),
+                            px(3.),
+                            style::ring().into(),
+                        )),
+                    false => field.border_color(style::border()),
+                })
+                .child(self.dialog_field.clone())
+                .children(maybe_target(|| "browser-dialog-field"))
+        });
+        let cancel = (dialog.ask != Ask::Alert).then(|| {
+            ui::button("browser-dialog-cancel", "Cancel", ui::Tone::Secondary, true)
+                .relative()
+                .children(maybe_target(|| "browser-dialog-cancel"))
+                .on_click(cx.listener(|b, _: &ClickEvent, w, cx| b.answer_dialog(false, w, cx)))
+        });
+        div()
+            .id("browser-dialog")
+            .key_context("BrowserDialog")
+            .track_focus(&self.dialog_focus)
+            .on_action(cx.listener(|b, _: &AcceptDialog, w, cx| b.answer_dialog(true, w, cx)))
+            .on_action(cx.listener(|b, _: &CancelDialog, w, cx| b.answer_dialog(false, w, cx)))
+            .relative()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(style::space::S6)
+            .px(style::space::S10)
+            .py(style::space::S8)
+            .bg(style::panel_low())
+            .border_b_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::muted())
+                    .truncate()
+                    .child(asker),
+            )
+            .when(!dialog.message.is_empty(), |banner| {
+                banner.child(
+                    div()
+                        .ty(style::ty::UI)
+                        .text_color(style::text())
+                        .line_clamp(8)
+                        .child(SharedString::from(dialog.message.clone())),
+                )
+            })
+            .children(field)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(style::space::S8)
+                    .children(cancel)
+                    .child(
+                        ui::button("browser-dialog-ok", "OK", ui::Tone::Primary, true)
+                            .relative()
+                            .children(maybe_target(|| "browser-dialog-ok"))
+                            .on_click(
+                                cx.listener(|b, _: &ClickEvent, w, cx| {
+                                    b.answer_dialog(true, w, cx)
+                                }),
+                            ),
+                    ),
+            )
+            .children(maybe_target(|| "browser-dialog"))
+    }
+}
+
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = matches!(self.mode, Mode::Live | Mode::Capturing) && !self.covered.get();
@@ -1184,6 +1283,7 @@ impl Render for Browser {
             .when(self.confirm_close && !self.notes.notes.is_empty(), |pane| {
                 pane.child(self.confirm_close_banner(cx))
             })
+            .children((self.dialog.as_ref()).map(|dialog| self.dialog_banner(dialog, window, cx)))
             .children(status.map(|message| {
                 trouble(message)
                     .relative()

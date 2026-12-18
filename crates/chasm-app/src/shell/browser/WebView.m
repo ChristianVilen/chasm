@@ -22,6 +22,11 @@ typedef void (*Receive)(void *, const void *, size_t, size_t, const char *);
 typedef void (*Answer)(void *, bool, const char *);
 typedef void (*History)(void *, bool, bool);
 typedef void (*Open)(void *, const char *);
+typedef void (*Ask)(void *, uint32_t, int, const char *, const char *);
+typedef void (*Pick)(void *, uint32_t, bool, bool);
+// Settles what the page waits for: a dialog with `text`, nil to cancel,
+// or a file request with `urls`, nil to cancel.
+typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 
 @interface ChasmBrowser : WKWebView <WKNavigationDelegate, WKUIDelegate>
 @property NSUInteger generation;
@@ -31,6 +36,12 @@ typedef void (*Open)(void *, const char *);
 @property(copy) void (^focused)(void);
 @property(copy) void (^history)(bool, bool);
 @property(copy) void (^open)(const char *);
+@property(copy) void (^ask)(uint32_t, int, const char *, const char *);
+@property(copy) void (^pick)(uint32_t, bool, bool);
+// The page's dialogs and file requests that wait for chasm's answer, by
+// the id they were sent with.
+@property NSMutableDictionary<NSNumber *, Settle> *waiting;
+@property uint32_t asked;
 // Take the keys back once shown again, as they were before it hid.
 @property BOOL focusWhenShown;
 // Keep the keys, and the page's focus, but pass what is typed to GPUI.
@@ -120,6 +131,63 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     return nil;
 }
 
+- (uint32_t)wait:(Settle)settle {
+    uint32_t id = ++self.asked;
+    self.waiting[@(id)] = settle;
+    return id;
+}
+
+// Alerts, confirms, prompts and file requests go to chasm, which shows
+// them or answers for an agent; the page's script waits until then.
+- (void)webView:(WKWebView *)web
+    runJavaScriptAlertPanelWithMessage:(NSString *)message
+                      initiatedByFrame:(WKFrameInfo *)frame
+                     completionHandler:(void (^)(void))done {
+    uint32_t id = [self wait:^(NSString *text, NSArray<NSURL *> *urls) {
+      done();
+    }];
+    self.ask(id, 0, message.UTF8String ?: "", "");
+}
+
+- (void)webView:(WKWebView *)web
+    runJavaScriptConfirmPanelWithMessage:(NSString *)message
+                        initiatedByFrame:(WKFrameInfo *)frame
+                       completionHandler:(void (^)(BOOL))done {
+    uint32_t id = [self wait:^(NSString *text, NSArray<NSURL *> *urls) {
+      done(text != nil);
+    }];
+    self.ask(id, 1, message.UTF8String ?: "", "");
+}
+
+- (void)webView:(WKWebView *)web
+    runJavaScriptTextInputPanelWithPrompt:(NSString *)message
+                              defaultText:(NSString *)initial
+                         initiatedByFrame:(WKFrameInfo *)frame
+                        completionHandler:(void (^)(NSString *))done {
+    uint32_t id = [self wait:^(NSString *text, NSArray<NSURL *> *urls) {
+      done(text);
+    }];
+    self.ask(id, 2, message.UTF8String ?: "", initial.UTF8String ?: "");
+}
+
+- (void)webView:(WKWebView *)web
+    runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+              initiatedByFrame:(WKFrameInfo *)frame
+             completionHandler:(void (^)(NSArray<NSURL *> *))done {
+    uint32_t id = [self wait:^(NSString *text, NSArray<NSURL *> *urls) {
+      done(urls.count ? urls : nil);
+    }];
+    self.pick(id, parameters.allowsMultipleSelection, parameters.allowsDirectories);
+}
+
+- (void)settle:(uint32_t)id text:(NSString *)text urls:(NSArray<NSURL *> *)urls {
+    Settle settle = self.waiting[@(id)];
+    if (!settle)
+        return;
+    [self.waiting removeObjectForKey:@(id)];
+    settle(text, urls);
+}
+
 - (void)observeValueForKeyPath:(NSString *)path
                       ofObject:(id)object
                         change:(NSDictionary *)change
@@ -165,7 +233,7 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
 // before its event channel is dropped.
 // `console` runs in the page's world as each of its documents starts.
 void *chasm_browser_new(void *context, Status status, Focused focused, History history, Open open,
-                        const char *console) {
+                        Ask ask, Pick pick, const char *console) {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
@@ -191,6 +259,13 @@ void *chasm_browser_new(void *context, Status status, Focused focused, History h
     web.open = ^(const char *url) {
       open(context, url);
     };
+    web.ask = ^(uint32_t id, int kind, const char *message, const char *initial) {
+      ask(context, id, kind, message, initial);
+    };
+    web.pick = ^(uint32_t id, bool multiple, bool directories) {
+      pick(context, id, multiple, directories);
+    };
+    web.waiting = [NSMutableDictionary new];
     [web addObserver:web forKeyPath:@"canGoBack" options:0 context:NULL];
     [web addObserver:web forKeyPath:@"canGoForward" options:0 context:NULL];
     web.hidden = YES;
@@ -244,6 +319,15 @@ void chasm_browser_drop(void *owned) {
     web.open = ^(const char *url) {
       (void)url;
     };
+    web.ask = ^(uint32_t id, int kind, const char *message, const char *initial) {
+      (void)id, (void)kind, (void)message, (void)initial;
+    };
+    web.pick = ^(uint32_t id, bool multiple, bool directories) {
+      (void)id, (void)multiple, (void)directories;
+    };
+    // WebKit requires every completion handler to be called.
+    for (NSNumber *id in web.waiting.allKeys)
+        [web settle:id.unsignedIntValue text:nil urls:nil];
     [web stopLoading];
     [web removeFromSuperview];
 }
@@ -296,6 +380,20 @@ void chasm_browser_go(ChasmBrowser *web, bool forward) {
         [web goForward];
     else
         [web goBack];
+}
+
+// Answers the page's dialog `id`: NULL cancels it, and text is OK, with
+// what a prompt answers.
+void chasm_browser_answer(ChasmBrowser *web, uint32_t id, const char *text) {
+    [web settle:id text:text ? @(text) : nil urls:nil];
+}
+
+// Gives the page's file request `id` these paths, or cancels it with none.
+void chasm_browser_choose(ChasmBrowser *web, uint32_t id, const char *const *paths, size_t count) {
+    NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:count];
+    for (size_t i = 0; i < count; i++)
+        [urls addObject:[NSURL fileURLWithPath:@(paths[i])]];
+    [web settle:id text:nil urls:urls];
 }
 
 static void deliver(NSImage *image, NSString *layout, void *token, Receive receive) {

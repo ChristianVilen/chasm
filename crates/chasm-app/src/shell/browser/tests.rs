@@ -963,6 +963,75 @@ mod in_the_shell {
         assert_eq!(resolved(FORWARD_KEY, cx), Some("browser::GoForward"));
     }
 
+    /// A dialog the page opens shows under the toolbar and takes the
+    /// keys from the pane; ↵ and Esc answer it and give them back. While
+    /// it waits, agents' calls and Annotate are refused. While an agent
+    /// acts, a dialog is answered for it, and the agent is told.
+    #[gpui::test]
+    fn page_dialogs_go_to_the_user_unless_an_agent_acts(cx: &mut TestAppContext) {
+        use super::super::{Ask, Event};
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
+        let ask = |ask: Ask, cx: &mut VisualTestContext| {
+            browser.update_in(cx, |b, w, cx| {
+                let event = Event::Dialog {
+                    id: 1,
+                    ask,
+                    message: "Delete it?".into(),
+                    default: "draft".into(),
+                };
+                b.hear(event, w, cx)
+            });
+            cx.run_until_parked();
+        };
+        let has_keys = |cx: &mut VisualTestContext| {
+            browser.update_in(cx, |b, w, cx| {
+                (
+                    b.dialog_focus.contains_focused(w, cx),
+                    b.focus.contains_focused(w, cx),
+                )
+            })
+        };
+
+        ask(Ask::Prompt, cx);
+        browser.update_in(cx, |b, w, cx| {
+            assert!(b.dialog.is_some());
+            assert!(b.dialog_field.focus_handle(cx).is_focused(w));
+            assert_eq!(b.dialog_field.read(cx).text(), "draft");
+            assert!(
+                b.free_for(&chasm_protocol::BrowserCommand::Snapshot {})
+                    .is_err()
+            );
+            assert!(b.annotate_blocked().is_some());
+        });
+        cx.simulate_keystrokes("escape");
+        browser.read_with(cx, |b, _| assert!(b.dialog.is_none()));
+        assert_eq!(has_keys(cx), (false, true));
+
+        ask(Ask::Confirm, cx);
+        assert_eq!(has_keys(cx), (true, true));
+        cx.simulate_keystrokes("enter");
+        browser.read_with(cx, |b, _| {
+            assert!(b.dialog.is_none());
+            assert!(
+                b.free_for(&chasm_protocol::BrowserCommand::Snapshot {})
+                    .is_ok()
+            );
+        });
+        assert_eq!(has_keys(cx), (false, true));
+
+        browser.update(cx, |b, _| b.agent_calls = 1);
+        ask(Ask::Confirm, cx);
+        browser.read_with(cx, |b, _| {
+            assert!(b.dialog.is_none());
+            assert_eq!(b.answered.len(), 1);
+            assert!(b.answered[0].starts_with(
+                "The page opened a confirm dialog (\"Delete it?\"); Chasm answered Cancel."
+            ));
+        });
+    }
+
     /// A page the page opens in a new window that isn't local goes to the
     /// system browser, saying so, and the page stays; one that isn't on
     /// the web goes nowhere.

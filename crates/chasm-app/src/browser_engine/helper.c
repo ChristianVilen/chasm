@@ -751,12 +751,6 @@ static gboolean deny_permission(WebKitWebView *view, WebKitPermissionRequest *re
     return TRUE;
 }
 
-static gboolean cancel_file_chooser(WebKitWebView *view, WebKitFileChooserRequest *request,
-                                    gpointer unused) {
-    webkit_file_chooser_request_cancel(request);
-    return TRUE;
-}
-
 static gboolean cancel_authentication(WebKitWebView *view, WebKitAuthenticationRequest *request,
                                       gpointer unused) {
     webkit_authentication_request_cancel(request);
@@ -769,16 +763,99 @@ static gboolean close_option_menu(WebKitWebView *view, WebKitOptionMenu *menu, G
     return TRUE;
 }
 
-// Alerts close, confirms and prompts decline, and leaving a page always
-// goes ahead, as in WebView.m.
-static gboolean answer_dialog(WebKitWebView *view, WebKitScriptDialog *dialog, gpointer unused) {
-    if (webkit_script_dialog_get_dialog_type(dialog) == WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM)
+static void cancel_download(WebKitWebContext *context, WebKitDownload *download, gpointer unused) {
+    webkit_download_cancel(download);
+}
+
+// --- What the page asks chasm-app ------------------------------------------
+
+// The page's dialogs and file requests that wait for chasm-app's answer,
+// by the id it was sent with. The page's script waits with them.
+static GHashTable *dialogs, *choosers;
+static uint32_t last_asked;
+
+// Alerts, confirms and prompts go to chasm-app, which shows them or
+// answers for an agent. Leaving a page always goes ahead, as in WebView.m.
+static gboolean ask(WebKitWebView *view, WebKitScriptDialog *dialog, gpointer unused) {
+    WebKitScriptDialogType type = webkit_script_dialog_get_dialog_type(dialog);
+    if (type == WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM) {
         webkit_script_dialog_confirm_set_confirmed(dialog, TRUE);
+        return TRUE;
+    }
+    uint8_t kind = type == WEBKIT_SCRIPT_DIALOG_ALERT     ? 0
+                   : type == WEBKIT_SCRIPT_DIALOG_CONFIRM ? 1
+                                                          : 2;
+    const char *message = webkit_script_dialog_get_message(dialog);
+    const char *initial = kind == 2 ? webkit_script_dialog_prompt_get_default_text(dialog) : NULL;
+    message = message ? message : "";
+    initial = initial ? initial : "";
+    uint32_t id = ++last_asked;
+    g_hash_table_insert(dialogs, GUINT_TO_POINTER(id), webkit_script_dialog_ref(dialog));
+    size_t m = strlen(message), d = strlen(initial);
+    header('D', 4 + 1 + 4 + m + d);
+    put_u32(id);
+    put(&kind, 1);
+    put_u32((uint32_t)m);
+    put(message, m);
+    put(initial, d);
     return TRUE;
 }
 
-static void cancel_download(WebKitWebContext *context, WebKitDownload *download, gpointer unused) {
-    webkit_download_cancel(download);
+// Closes dialog `id`: OK with `text` for a prompt, or cancelled.
+static void answer_dialog(uint32_t id, gboolean ok, const char *text, size_t len) {
+    WebKitScriptDialog *dialog = NULL;
+    if (!g_hash_table_steal_extended(dialogs, GUINT_TO_POINTER(id), NULL, (gpointer *)&dialog))
+        return;
+    switch (webkit_script_dialog_get_dialog_type(dialog)) {
+    case WEBKIT_SCRIPT_DIALOG_CONFIRM:
+        webkit_script_dialog_confirm_set_confirmed(dialog, ok);
+        break;
+    case WEBKIT_SCRIPT_DIALOG_PROMPT:
+        if (ok) {
+            g_autofree char *answer = g_strndup(text, len);
+            webkit_script_dialog_prompt_set_text(dialog, answer);
+        }
+        break;
+    default:
+        break;
+    }
+    webkit_script_dialog_close(dialog);
+    webkit_script_dialog_unref(dialog);
+}
+
+static gboolean choose_files(WebKitWebView *view, WebKitFileChooserRequest *request,
+                             gpointer unused) {
+    uint32_t id = ++last_asked;
+    g_hash_table_insert(choosers, GUINT_TO_POINTER(id), g_object_ref(request));
+    uint8_t multiple = webkit_file_chooser_request_get_select_multiple(request);
+    header('J', 5);
+    put_u32(id);
+    put(&multiple, 1);
+    return TRUE;
+}
+
+// Gives request `id` the NUL-ended paths in `paths`, or cancels it with none.
+static void chosen(uint32_t id, const char *paths, size_t len) {
+    WebKitFileChooserRequest *request = NULL;
+    if (!g_hash_table_steal_extended(choosers, GUINT_TO_POINTER(id), NULL, (gpointer *)&request))
+        return;
+    g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+    for (const char *p = paths, *end = paths + len; p < end;) {
+        const char *nul = memchr(p, 0, (size_t)(end - p));
+        if (!nul)
+            break;
+        if (nul > p)
+            g_ptr_array_add(files, g_strndup(p, (size_t)(nul - p)));
+        p = nul + 1;
+    }
+    gboolean multiple = webkit_file_chooser_request_get_select_multiple(request);
+    if (!files->len || (files->len > 1 && !multiple)) {
+        webkit_file_chooser_request_cancel(request);
+    } else {
+        g_ptr_array_add(files, NULL);
+        webkit_file_chooser_request_select_files(request, (const char *const *)files->pdata);
+    }
+    g_object_unref(request);
 }
 
 // --- Commands from chasm-app --------------------------------------------------
@@ -846,6 +923,14 @@ static void command(const uint8_t *m, size_t len) {
     case 'G':
         if (n == 1)
             go(a[0] != 0);
+        return;
+    case 'D':
+        if (n >= 5)
+            answer_dialog(u32(a), a[4] != 0, (const char *)a + 5, n - 5);
+        return;
+    case 'J':
+        if (n >= 4)
+            chosen(u32(a), (const char *)a + 4, n - 4);
         return;
     }
 }
@@ -989,10 +1074,10 @@ static WebKitWebView *create_view(void) {
     g_signal_connect(webkit_web_view_get_back_forward_list(view), "changed",
                      G_CALLBACK(history_changed), NULL);
     g_signal_connect(view, "permission-request", G_CALLBACK(deny_permission), NULL);
-    g_signal_connect(view, "run-file-chooser", G_CALLBACK(cancel_file_chooser), NULL);
+    g_signal_connect(view, "run-file-chooser", G_CALLBACK(choose_files), NULL);
     g_signal_connect(view, "authenticate", G_CALLBACK(cancel_authentication), NULL);
     g_signal_connect(view, "show-option-menu", G_CALLBACK(close_option_menu), NULL);
-    g_signal_connect(view, "script-dialog", G_CALLBACK(answer_dialog), NULL);
+    g_signal_connect(view, "script-dialog", G_CALLBACK(ask), NULL);
     const char *quiet[] = {"context-menu", "print", "show-notification", "enter-fullscreen",
                            "run-color-chooser"};
     for (size_t i = 0; i < G_N_ELEMENTS(quiet); i++)
@@ -1041,6 +1126,8 @@ int main(int argc, char **argv) {
     g_object_set(gtk_settings_get_default(), "gtk-xft-dpi", 96 * 1024, NULL);
     gdk_screen_set_resolution(gdk_screen_get_default(), 96.0);
 
+    dialogs = g_hash_table_new(NULL, NULL);
+    choosers = g_hash_table_new(NULL, NULL);
     web = create_view();
     window = gtk_offscreen_window_new();
     gtk_widget_set_size_request(GTK_WIDGET(web), size.pixel_width, size.pixel_height);

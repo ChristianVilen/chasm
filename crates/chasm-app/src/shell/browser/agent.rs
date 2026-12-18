@@ -99,8 +99,15 @@ impl Shell {
 
 impl Browser {
     /// Refuses what could change the page while the user marks an area on
-    /// it.
-    fn free_for(&self, command: &BrowserCommand) -> Result<(), &'static str> {
+    /// it, and all while the page waits for the user to answer its dialog,
+    /// as its scripts wait too.
+    pub(super) fn free_for(&self, command: &BrowserCommand) -> Result<(), &'static str> {
+        if self.dialog.is_some() {
+            return Err(
+                "The page is showing the user a dialog (alert, confirm or prompt) and waits \
+                 for their answer. Try again once they answer it.",
+            );
+        }
         let reads = matches!(
             command,
             BrowserCommand::Snapshot {} | BrowserCommand::Console { .. }
@@ -134,8 +141,31 @@ impl Browser {
                         `chasm browser open <port or URL>`.";
             return reply(call, Err(none.into()), cx);
         }
+        // Until it is answered, the page's dialogs are the agent's doing.
+        self.agent_calls += 1;
         cx.spawn_in(window, async move |this, cx| {
-            let answer = answer(&this, command, cx).await;
+            let mut answer = answer(&this, command, cx).await;
+            let answered = this.update(cx, |b, _| {
+                b.agent_calls -= 1;
+                b.agent_ended = Some(Instant::now());
+                std::mem::take(&mut b.answered)
+            });
+            if let Ok(answered) = answered
+                && !answered.is_empty()
+            {
+                let told = |text: &mut String| {
+                    for line in &answered {
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(line);
+                    }
+                };
+                match &mut answer {
+                    Ok(reply) => told(&mut reply.text),
+                    Err(trouble) => told(trouble),
+                }
+            }
             gpui::AsyncApp::update(cx, |cx| reply(call, answer, cx));
         })
         .detach();

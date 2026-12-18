@@ -143,7 +143,7 @@ pub(crate) enum Pointer {
     Leave,
 }
 
-/// What the page did to its history or asked to open, as `WebView.m`
+/// What the page did to its history or asked for, as `WebView.m`
 /// reports it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Nav {
@@ -151,6 +151,25 @@ pub(crate) enum Nav {
     History { back: bool, forward: bool },
     /// The page asked for this address in a new window.
     Open(String),
+    /// The page called alert, confirm or prompt, and its script waits
+    /// until [`Engine::answer`] answers `id`.
+    Dialog {
+        id: u32,
+        kind: DialogKind,
+        message: String,
+        default: String,
+    },
+    /// The page asks for a file, or several, as a file input clicked
+    /// does, and waits until [`Engine::choose`] answers `id`.
+    Files { id: u32, multiple: bool },
+}
+
+/// Which of the page's dialogs a [`Nav::Dialog`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DialogKind {
+    Alert,
+    Confirm,
+    Prompt,
 }
 
 /// The local page `text` names, reading a bare `host:port` as HTTP.
@@ -247,6 +266,17 @@ impl Engine {
     /// Goes one page back in the page's history, or forward.
     pub fn go(&self, forward: bool) {
         self.send(Cmd::Go(forward));
+    }
+
+    /// Answers the page's dialog `id`: `None` cancels it, and `Some` is
+    /// OK, with the text a prompt answers.
+    pub fn answer(&self, id: u32, text: Option<&str>) {
+        self.send(Cmd::Answer(id, text));
+    }
+
+    /// Gives the page's request `id` these files, or cancels it with none.
+    pub fn choose(&self, id: u32, paths: &[&str]) {
+        self.send(Cmd::Choose(id, paths));
     }
 
     /// The last local address the page showed, once it has shown one.
@@ -672,6 +702,22 @@ impl Reader {
             }
             Message::Open(url) => {
                 let _ = self.nav.force_send(Nav::Open(url));
+            }
+            Message::Dialog {
+                id,
+                kind,
+                message,
+                default,
+            } => {
+                let _ = self.nav.force_send(Nav::Dialog {
+                    id,
+                    kind,
+                    message,
+                    default,
+                });
+            }
+            Message::Files { id, multiple } => {
+                let _ = self.nav.force_send(Nav::Files { id, multiple });
             }
             Message::Frame(frame) => {
                 self.shared.state.lock().unwrap().frame = Some(frame);

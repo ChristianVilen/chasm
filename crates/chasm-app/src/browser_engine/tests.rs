@@ -115,6 +115,38 @@ fn browser_engine_messages_decode_and_reject_bad_input() {
     };
     assert_eq!(url, "https://example.test/");
     assert!(protocol::decode(b"O").is_err(), "open with no address");
+    let mut dialog = b"D".to_vec();
+    dialog.extend_from_slice(&3u32.to_le_bytes());
+    dialog.push(2);
+    dialog.extend_from_slice(&5u32.to_le_bytes());
+    dialog.extend_from_slice(b"name?def");
+    let Ok(Message::Dialog {
+        id: 3,
+        kind: DialogKind::Prompt,
+        message,
+        default,
+    }) = protocol::decode(&dialog)
+    else {
+        panic!("dialog")
+    };
+    assert_eq!((message.as_str(), default.as_str()), ("name?", "def"));
+    dialog[5] = 9;
+    assert!(protocol::decode(&dialog).is_err(), "unknown dialog");
+    assert!(matches!(
+        protocol::decode(b"J\x04\x00\x00\x00\x01"),
+        Ok(Message::Files {
+            id: 4,
+            multiple: true
+        })
+    ));
+    assert_eq!(
+        Cmd::Choose(4, &["/a", "/b"]).encode()[4..],
+        *b"J\x04\x00\x00\x00/a\x00/b\x00"
+    );
+    assert_eq!(
+        Cmd::Answer(3, Some("hi")).encode()[4..],
+        *b"D\x03\x00\x00\x00\x01hi"
+    );
     let err = protocol::decode(b"Xbroadwayd exited").err().unwrap();
     assert_eq!(
         (err.kind(), err.to_string()),
@@ -317,7 +349,6 @@ field.oninput = () => {
     if (field.value === "hi") typed.style.background = "rgb(0, 200, 200)";
 };
 window.open("http://127.0.0.1:9/");
-alert("a dialog shows nothing");
 let on = false;
 setInterval(() => tick.style.background = (on = !on) ? "black" : "white", 40);
 </script></body></html>"#;
@@ -382,8 +413,26 @@ window.open("/store");
 win.onclick = () => window.open("/fine");
 </script></body></html>"#;
 
+    /// A button that opens an alert, a confirm and a prompt in turn and
+    /// puts their answers in the title, and a file input that puts the
+    /// chosen file's name and text there.
+    const DIALOG: &str = r#"<!doctype html><html><body style="margin:0;background:rgb(0,255,0)">
+<button id="ask" style="position:absolute;left:0;top:0;width:100px;height:40px;
+   border:0;background:rgb(0,0,255)"></button>
+<input id="file" type="file" style="position:absolute;left:0;top:60px;width:200px;height:30px">
+<script>
+ask.onclick = () => {
+    alert("hello");
+    const c = confirm("sure?");
+    const p = prompt("name?", "def");
+    document.title = JSON.stringify([c, p]);
+};
+file.onchange = async () => document.title = file.files[0].name + ":" + await file.files[0].text();
+</script></body></html>"#;
+
     /// Serves `STILL` at `/still`, `STORE` at `/store`, `FINE` at `/fine`,
-    /// `OPEN` at `/open` and `PAGE` at anything else on a loopback port.
+    /// `OPEN` at `/open`, `DIALOG` at `/dialog` and `PAGE` at anything else
+    /// on a loopback port.
     fn serve() -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -401,6 +450,8 @@ win.onclick = () => window.open("/fine");
                     FINE
                 } else if request.starts_with("GET /open ") {
                     OPEN
+                } else if request.starts_with("GET /dialog ") {
+                    DIALOG
                 } else {
                     PAGE
                 };
@@ -452,6 +503,22 @@ win.onclick = () => window.open("/fine");
                 std::thread::sleep(Duration::from_millis(10));
             }
             panic!("no {want:?}, saw {:?}", self.navs);
+        }
+
+        /// The next thing the page asks for that `pick` takes.
+        fn wait_ask<T>(&mut self, pick: impl Fn(&Nav) -> Option<T>) -> T {
+            let start = Instant::now();
+            while start.elapsed() < WAIT {
+                while let Ok(nav) = self.nav.try_recv() {
+                    let hit = pick(&nav);
+                    self.navs.push(nav);
+                    if let Some(hit) = hit {
+                        return hit;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("not asked; saw {:?}", self.navs);
         }
 
         fn wait_status(&mut self, want: Option<&str>) {
@@ -846,6 +913,77 @@ win.onclick = () => window.open("/fine");
         assert!(run(read, true).unwrap().contains("warn careful"));
         let failed = run("await Promise.resolve(); throw new Error('nope')", false);
         assert!(failed.is_err_and(|e| e.contains("nope")));
+    }
+
+    /// The page's dialogs and file requests wait for chasm-app, which
+    /// answers them OK, with a prompt's text, or Cancel, and gives files.
+    #[test]
+    fn browser_engine_hands_dialogs_and_file_requests_to_chasm() {
+        let url = address(&format!("127.0.0.1:{}/dialog", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.show(300, 200, 1.);
+        h.engine.load(Some(&url));
+        h.wait_status(None);
+        h.wait_frame("the page", |b| near(b, 50, 20, BLUE));
+        let title = |h: &Harness| {
+            futures_lite::future::block_on(h.engine.run("return document.title", true).recv())
+                .unwrap()
+                .unwrap()
+        };
+        let dialog = |nav: &Nav| match nav {
+            Nav::Dialog {
+                id,
+                kind,
+                message,
+                default,
+            } => Some((*id, *kind, message.clone(), default.clone())),
+            _ => None,
+        };
+        for (ok, text, want) in [
+            (true, "typed", r#"[true,"typed"]"#),
+            (false, "", "[false,null]"),
+        ] {
+            h.click(50., 20.);
+            let (id, kind, message, _) = h.wait_ask(dialog);
+            assert_eq!((kind, message.as_str()), (DialogKind::Alert, "hello"));
+            h.engine.answer(id, None);
+            let (id, kind, message, _) = h.wait_ask(dialog);
+            assert_eq!((kind, message.as_str()), (DialogKind::Confirm, "sure?"));
+            h.engine.answer(id, ok.then_some(""));
+            let (id, kind, message, default) = h.wait_ask(dialog);
+            assert_eq!(
+                (kind, message.as_str(), default.as_str()),
+                (DialogKind::Prompt, "name?", "def")
+            );
+            h.engine.answer(id, ok.then_some(text));
+            let start = Instant::now();
+            while title(&h) != want {
+                assert!(start.elapsed() < WAIT, "title {}", title(&h));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        // A file request cancelled leaves the input empty; one answered
+        // gives the page the file to read.
+        let files = |nav: &Nav| match nav {
+            Nav::Files { id, multiple } => Some((*id, *multiple)),
+            _ => None,
+        };
+        h.click(50., 75.);
+        let (id, multiple) = h.wait_ask(files);
+        assert!(!multiple);
+        h.engine.choose(id, &[]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        std::fs::write(&path, "from disk").unwrap();
+        h.click(50., 75.);
+        let (id, _) = h.wait_ask(files);
+        h.engine.choose(id, &[path.to_str().unwrap()]);
+        let start = Instant::now();
+        while title(&h) != "note.txt:from disk" {
+            assert!(start.elapsed() < WAIT, "title {}", title(&h));
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

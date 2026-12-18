@@ -15,7 +15,7 @@ use gpui::{
 
 use super::capture::{self, Frame};
 use super::{Browser, Event, Mode, Rect};
-use crate::browser_engine::{Button, Engine, Modifiers, Nav, Pointer};
+use crate::browser_engine::{Button, DialogKind, Engine, Modifiers, Nav, Pointer};
 use crate::dev_control::maybe_target;
 use gpui::prelude::*;
 use gpui::{Div, Pixels, Point, Size, Stateful, div, px};
@@ -76,6 +76,27 @@ impl Host {
                 let event = match nav {
                     Nav::History { back, forward } => Event::History { back, forward },
                     Nav::Open(url) => Event::Open(url),
+                    Nav::Dialog {
+                        id,
+                        kind,
+                        message,
+                        default,
+                    } => Event::Dialog {
+                        id,
+                        ask: match kind {
+                            DialogKind::Alert => super::Ask::Alert,
+                            DialogKind::Confirm => super::Ask::Confirm,
+                            DialogKind::Prompt => super::Ask::Prompt,
+                        },
+                        message,
+                        default,
+                    },
+                    // WebKitGTK's requests are for files alone.
+                    Nav::Files { id, multiple } => Event::Files {
+                        id,
+                        multiple,
+                        directories: false,
+                    },
                 };
                 if this
                     .update_in(cx, |b, window, cx| b.hear(event, window, cx))
@@ -112,6 +133,18 @@ impl Host {
     /// The address of the page that is loaded, once one is.
     pub fn url(&self) -> Option<String> {
         self.engine.url()
+    }
+
+    /// Answers the page's dialog `id`: `None` cancels it, and `Some` is
+    /// OK, with the text a prompt answers.
+    pub fn answer(&self, id: u32, text: Option<&str>) {
+        self.engine.answer(id, text)
+    }
+
+    /// Gives the page's request `id` these files, or cancels it with none.
+    pub fn choose(&self, id: u32, paths: &[std::path::PathBuf]) {
+        let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
+        self.engine.choose(id, &paths)
     }
 
     /// Lays the page out at `r`'s size, drawn at the window's scale, and
@@ -290,9 +323,10 @@ fn keys(m: gpui::Modifiers) -> Modifiers {
 }
 
 impl Browser {
-    /// Whether the page takes input: live, loaded or not, and in view.
+    /// Whether the page takes input: live, loaded or not, in view, and
+    /// not waiting for its dialog.
     fn page_live(&self) -> bool {
-        matches!(self.mode, Mode::Live) && !self.covered.get()
+        matches!(self.mode, Mode::Live) && !self.covered.get() && self.dialog.is_none()
     }
 
     /// The live page, as its newest frame shows it. A press on it gives
@@ -400,6 +434,11 @@ impl Browser {
     }
 
     fn page_pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The page waits for its dialog, which keeps the keys.
+        if self.dialog.is_some() && !self.covered.get() {
+            window.prevent_default();
+            return self.focus_dialog(window, cx);
+        }
         if !self.page_live() || cx.has_active_drag() {
             return;
         }

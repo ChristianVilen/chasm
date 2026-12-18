@@ -1,10 +1,10 @@
 //! Main-thread ownership of the WebKit child. AppKit callbacks only enqueue
 //! results, so none can re-enter a GPUI render or borrow the shell.
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 
 use super::capture::Frame;
-use super::{Browser, Event, Rect};
+use super::{Ask, Browser, Event, Rect};
 use gpui::{App, Context, FocusHandle, Window};
 
 type Events = async_channel::Sender<Event>;
@@ -19,9 +19,13 @@ unsafe extern "C" {
         focused: unsafe extern "C" fn(*const c_void),
         history: unsafe extern "C" fn(*const c_void, bool, bool),
         open: unsafe extern "C" fn(*const c_void, *const c_char),
+        ask: unsafe extern "C" fn(*const c_void, u32, c_int, *const c_char, *const c_char),
+        pick: unsafe extern "C" fn(*const c_void, u32, bool, bool),
         console: *const c_char,
     ) -> *mut c_void;
     fn chasm_browser_go(web: *mut c_void, forward: bool);
+    fn chasm_browser_answer(web: *mut c_void, id: u32, text: *const c_char);
+    fn chasm_browser_choose(web: *mut c_void, id: u32, paths: *const *const c_char, count: usize);
     fn chasm_browser_drop(web: *mut c_void);
     fn chasm_browser_load(web: *mut c_void, address: *const c_char);
     fn chasm_browser_url(web: *mut c_void, buf: *mut c_char, len: usize) -> bool;
@@ -81,6 +85,39 @@ unsafe extern "C" fn open(ctx: *const c_void, url: *const c_char) {
         .to_string_lossy()
         .into_owned();
     let _ = tx.try_send(Event::Open(url));
+}
+
+unsafe extern "C" fn ask(
+    ctx: *const c_void,
+    id: u32,
+    kind: c_int,
+    message: *const c_char,
+    default: *const c_char,
+) {
+    // SAFETY: as for `status`, with NUL-terminated texts it owns.
+    let tx = unsafe { &*ctx.cast::<Events>() };
+    let text = |p| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    let ask = match kind {
+        0 => Ask::Alert,
+        1 => Ask::Confirm,
+        _ => Ask::Prompt,
+    };
+    let _ = tx.try_send(Event::Dialog {
+        id,
+        ask,
+        message: text(message),
+        default: text(default),
+    });
+}
+
+unsafe extern "C" fn pick(ctx: *const c_void, id: u32, multiple: bool, directories: bool) {
+    // SAFETY: as for `status`.
+    let tx = unsafe { &*ctx.cast::<Events>() };
+    let _ = tx.try_send(Event::Files {
+        id,
+        multiple,
+        directories,
+    });
 }
 
 unsafe extern "C" fn receive(
@@ -148,6 +185,8 @@ impl Host {
                     focused,
                     history,
                     open,
+                    ask,
+                    pick,
                     concat!(include_str!("console.js"), "\0").as_ptr().cast(),
                 )
             }
@@ -161,6 +200,27 @@ impl Host {
         let Some(&web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_go(web, forward) }
+    }
+
+    /// Answers the page's dialog `id`: `None` cancels it, and `Some` is
+    /// OK, with the text a prompt answers.
+    pub fn answer(&self, id: u32, text: Option<&str>) {
+        let Some(&web) = self.web.get() else { return };
+        let text = text.map(|t| CString::new(t.replace('\0', "")).unwrap_or_default());
+        // SAFETY: Host owns the view, which copies the text at once.
+        unsafe { chasm_browser_answer(web, id, text.as_deref().map_or(ptr::null(), CStr::as_ptr)) }
+    }
+
+    /// Gives the page's request `id` these files, or cancels it with none.
+    pub fn choose(&self, id: u32, paths: &[std::path::PathBuf]) {
+        use std::os::unix::ffi::OsStrExt;
+        let Some(&web) = self.web.get() else { return };
+        let paths: Vec<CString> = (paths.iter())
+            .filter_map(|p| CString::new(p.as_os_str().as_bytes()).ok())
+            .collect();
+        let ptrs: Vec<*const c_char> = paths.iter().map(|p| p.as_ptr()).collect();
+        // SAFETY: Host owns the view, which copies the paths at once.
+        unsafe { chasm_browser_choose(web, id, ptrs.as_ptr(), ptrs.len()) }
     }
 
     /// The address of the page that is loaded, once one is.
