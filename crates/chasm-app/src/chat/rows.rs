@@ -3961,7 +3961,10 @@ impl ChatView {
     ) -> Vec<AnyElement> {
         let view = cx.entity_id();
         let colors = self.markup.syntax.clone();
-        self.diffs.rows(edit, colors.as_ref(), view, select, cx)
+        let path = edit.input.get("file_path").and_then(|p| p.as_str());
+        let open = self.line_opener(path.unwrap_or(""), cx);
+        self.diffs
+            .rows(edit, colors.as_ref(), view, select, open, cx)
     }
 
     /// A tool card's copy button, `id`, doing `copy`: shown while the

@@ -181,6 +181,10 @@ pub(crate) enum Row {
         at: (Option<u32>, Option<u32>),
         /// The hunk it is in, by its order in the edit.
         hunk: usize,
+        /// The new file's line a click on it opens the file at, where the
+        /// hunk says: its own, or for a removed line the one now where it
+        /// was.
+        line: Option<u32>,
     },
 }
 
@@ -281,6 +285,10 @@ impl Prepared {
                         (true, Sign::Same) => (Some(was), Some(is)),
                     },
                     hunk: i,
+                    line: known.then_some(match sign {
+                        Sign::Removed => new,
+                        _ => is,
+                    }),
                 });
             }
         }
@@ -324,6 +332,14 @@ impl Prepared {
         let mut out = format!("--- a/{path}\n+++ b/{path}\n");
         unified(&hunks, &mut out);
         out
+    }
+
+    /// The new file's line of its first change, where its hunk says.
+    pub(crate) fn first_change(&self) -> Option<u32> {
+        self.rows.iter().find_map(|row| match row {
+            Row::Line { sign, line, .. } if *sign != Sign::Same => Some(*line),
+            _ => None,
+        })?
     }
 
     /// Row `row`'s text, without its sign.
@@ -547,6 +563,7 @@ impl DiffCache {
         colors: Option<&SyntaxColors>,
         view: EntityId,
         select: Option<&Select>,
+        open: Option<OpenLine>,
         cx: &mut App,
     ) -> Vec<AnyElement> {
         let prepared = self.get(edit);
@@ -560,7 +577,7 @@ impl DiffCache {
                     key: (select.key.0, select.key.1 + i),
                     ..select.clone()
                 });
-                draw_row(row, code, select)
+                draw_row(row, code, select, open.clone())
             })
             .collect();
         if prepared.hidden > 0 {
@@ -578,14 +595,31 @@ impl DiffCache {
     }
 }
 
+/// Opens a diff's file at a line, or at its top for `None`, on a click
+/// on a row of it.
+pub(crate) type OpenLine = Rc<dyn Fn(Option<u32>, &mut gpui::Window, &mut App)>;
+
 /// One row: the number in 4ch, a space, the sign in 2ch, then the code,
-/// which alone is selectable.
-pub(crate) fn draw_row(row: &Row, code: &[Segment], select: Option<Select>) -> AnyElement {
-    let (sign, number) = match row {
-        Row::Gap => (Sign::Same, None),
-        Row::Line { sign, number, .. } => (*sign, *number),
+/// which alone is selectable. With `open` and `select`, whose key names
+/// it, a line opens its file at it on a click.
+pub(crate) fn draw_row(
+    row: &Row,
+    code: &[Segment],
+    select: Option<Select>,
+    open: Option<OpenLine>,
+) -> AnyElement {
+    let (sign, number, line) = match row {
+        Row::Gap => (Sign::Same, None, None),
+        Row::Line {
+            sign, number, line, ..
+        } => (*sign, *number, *line),
+    };
+    let opens = match (row, &select, open) {
+        (Row::Line { .. }, Some(select), Some(open)) => Some((select.key, open)),
+        _ => None,
     };
     let (bg, bar, gutter) = tint(sign);
+    let over = hovered(sign);
     let number = match (row, number) {
         (Row::Gap, _) => format!("{:>4} ", "⋯"),
         (_, Some(n)) => format!("{n:>4} "),
@@ -603,7 +637,11 @@ pub(crate) fn draw_row(row: &Row, code: &[Segment], select: Option<Select>) -> A
     };
     let gutter = InlineText::new(vec![tinted(number), tinted(sign.to_owned())]);
     let code = InlineText::new(code.to_vec()).selectable(select);
-    div()
+    let code = match opens {
+        Some(_) => code.inherit_cursor(),
+        None => code,
+    };
+    let row = div()
         .flex()
         .pl(style::space::S8)
         .pr(style::space::S12)
@@ -614,8 +652,28 @@ pub(crate) fn draw_row(row: &Row, code: &[Segment], select: Option<Select>) -> A
         .ty(style::ty::CAPTION.code())
         .whitespace_nowrap()
         .child(div().flex_none().child(gutter))
-        .child(div().flex_none().child(code))
-        .into_any_element()
+        .child(div().flex_none().child(code));
+    match opens {
+        Some(((body, n), open)) => row
+            .id(gpui::ElementId::NamedInteger(
+                format!("diff-line-{body}").into(),
+                n as u64,
+            ))
+            .cursor_pointer()
+            .hover(move |s| s.bg(over))
+            .on_click(move |_, window, cx| open(line, window, cx))
+            .into_any_element(),
+        None => row.into_any_element(),
+    }
+}
+
+/// A clickable row's background under the pointer, by its sign.
+fn hovered(sign: Sign) -> Rgba {
+    match sign {
+        Sign::Added => style::alpha(style::run(), 0.22),
+        Sign::Removed => style::alpha(style::fail(), 0.2),
+        Sign::Same => style::hover(),
+    }
 }
 
 /// A row's background, the bar at its left edge, and its gutter's text
@@ -784,6 +842,42 @@ impl ChatView {
         Some(FileTarget::at(root.to_str()?, cwd, path, diff))
     }
 
+    /// What a click on a row of a diff of the file an edit names at `path`
+    /// does: opens the file at the row's line in the changes panel's
+    /// viewer, or in the editor with [`EDIT_CLICK`](super::file_links::EDIT_CLICK).
+    /// A click ending a drag only selects.
+    pub(super) fn line_opener(&self, path: &str, cx: &Context<Self>) -> Option<OpenLine> {
+        if path.is_empty() {
+            return None;
+        }
+        let cwd = &self.facts.as_ref()?.cwd;
+        let path = std::path::Path::new(cwd).join(path);
+        let chat = cx.weak_entity();
+        Some(Rc::new(move |line, window, cx| {
+            let edit = window.modifiers().secondary(cx);
+            let path = path.clone();
+            chat.update(cx, |chat, cx| {
+                if chat.dragged(cx) {
+                    return;
+                }
+                let worktree = chat.worktree();
+                match edit {
+                    true => cx.emit(super::EditFile {
+                        worktree,
+                        path,
+                        line,
+                    }),
+                    false => cx.emit(super::ViewFile {
+                        worktree,
+                        path,
+                        line,
+                    }),
+                }
+            })
+            .ok();
+        }))
+    }
+
     /// The card's unified diff, restricted to `only` if given. Without
     /// a cumulative diff, each edit applies to what the last one left.
     fn copy_diff(&self, members: &[ItemId], only: Option<&str>, cx: &App) -> String {
@@ -881,6 +975,7 @@ impl ChatView {
             let copied = self.copying(&of).is_some();
             let menu_path = path.to_string();
             let menu_members = members.to_vec();
+            let menu_line = (edits.first()).and_then(|e| self.diffs.get(e).first_change());
             let copy_path = path.to_string();
             let copy = copy_path_button(&format!("file-copy-{i}"), &group, copied).on_click(
                 cx.listener(move |this, _, _, cx| {
@@ -901,7 +996,8 @@ impl ChatView {
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             let diff = this.copy_diff(&menu_members, Some(&menu_path), cx);
-                            if let Some(file) = this.file_target(&menu_path, Some(diff)) {
+                            if let Some(mut file) = this.file_target(&menu_path, Some(diff)) {
+                                file.line = menu_line;
                                 let at = event.position;
                                 cx.emit(FileMenuRequested { file, at });
                             }
@@ -963,7 +1059,7 @@ impl ChatView {
                     let rows = self.diff_rows(edit, Some(&select), cx);
                     next += rows.len();
                     if !body.is_empty() && !rows.is_empty() {
-                        body.push(draw_row(&Row::Gap, &[], None));
+                        body.push(draw_row(&Row::Gap, &[], None, None));
                     }
                     body.extend(rows);
                 }
@@ -1071,6 +1167,8 @@ mod tests {
         );
         assert_eq!((prepared.added, prepared.removed), (2, 2));
         assert_eq!(&*prepared.lang, "rs");
+        // A file's menu opens it at its first change.
+        assert_eq!(prepared.first_change(), Some(11));
     }
 
     #[test]
@@ -1101,6 +1199,8 @@ mod tests {
                 "_+z"
             ]
         );
+        // Nothing says where it is, so it opens at the file's top.
+        assert_eq!(prepared.first_change(), None);
         let single = json!({"old_string": "a", "new_string": "b"});
         let prepared = Prepared::new("a.rs", &hunks(ToolKind::Edit, &single, None));
         assert_eq!(numbered(&prepared), ["_-a", "_+b"]);

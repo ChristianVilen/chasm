@@ -45,6 +45,9 @@
 //!   application, oldest first, space separated. Under dev control it
 //!   opens none ([`open_url`] records them), as a demo must not launch
 //!   the user's browser.
+//! - `edited` answers the files the app was asked to open in the editor,
+//!   oldest first, space separated, each as `PATH` or `PATH:LINE`. Under
+//!   dev control it starts no editor.
 //! - `drag X Y X2 Y2` moves to (X, Y), waits for a frame, then presses
 //!   the left button there, moves to (X2, Y2) and releases it there, in
 //!   one turn, as a flick too quick for a frame between does.
@@ -185,6 +188,23 @@ pub fn reveal(path: &std::path::Path) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(path.display().to_string());
+}
+
+/// Files [`edited`] was told of, as `PATH` or `PATH:LINE`.
+static EDITED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that `path` was asked to open in the editor at `line`, for
+/// `edited` to tell.
+pub fn edited(path: &std::path::Path, line: Option<u32>) {
+    let shown = match line {
+        Some(line) => format!("{}:{line}", path.display()),
+        None => path.display().to_string(),
+    };
+    eprintln!("chasm-app: edit {shown}");
+    EDITED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(shown);
 }
 
 /// The files the next file dialog answers with, as `pick` queued them.
@@ -438,6 +458,10 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             Ok(serde_json::to_string(&rows)?)
         }),
         (Some("opened"), []) => Ok(OPENED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .join(" ")),
+        (Some("edited"), []) => Ok(EDITED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .join(" ")),

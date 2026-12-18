@@ -105,6 +105,9 @@ impl Shell {
     ) {
         #[cfg(test)]
         self.edited.push((path.clone(), line));
+        if crate::dev_control::enabled() {
+            crate::dev_control::edited(&path, line);
+        }
         let config = self.app_config(cx);
         let editor = config.map(|c| c.editor).unwrap_or_default();
         let in_worktree = match worktree {

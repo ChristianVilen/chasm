@@ -4125,6 +4125,78 @@ pub(crate) mod tests {
         assert_eq!(end, Some(true), "the new row is out of view");
     }
 
+    /// A click on an edit's line opens its file there in the viewer, and
+    /// one with the platform's modifier opens it there in the editor; a
+    /// removed line opens at the line now where it was.
+    #[gpui::test]
+    fn clicking_an_edit_line_opens_its_file_at_the_line(cx: &mut TestAppContext) {
+        use chasm_model::{Hunk, ToolKind, ToolOutcome, ToolResult};
+        use std::cell::RefCell;
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut row = reply(1, "", chasm_model::ItemStatus::Complete);
+        row.item.body = ItemBody::ToolCall {
+            tool: ToolKind::Edit,
+            name: "Edit".into(),
+            input: serde_json::json!({"file_path": "src/lib.rs"}),
+            result: Some(ToolResult {
+                outcome: ToolOutcome::Success,
+                preview: String::new(),
+                full: None,
+                patch: vec![Hunk {
+                    old_start: 10,
+                    new_start: 12,
+                    lines: vec!["-gone".into(), "+kept".into(), " same".into()],
+                }],
+                exit_code: None,
+            }),
+            ended_ms: None,
+            live_tail: None,
+        };
+        let key = RowKey::Run(ScopeId::Main {}, row.item.id.clone());
+        serve_timeline(cx, 1, vec![row]);
+        chats[0].update(cx, |chat, cx| {
+            chat.facts = Some(facts(chasm_model::Harness::Claude, "/w".into()));
+            chat.toggle(key.clone(), cx);
+        });
+        find::tests::frames(cx);
+        let opened: Rc<RefCell<Vec<(&str, std::path::PathBuf, Option<u32>)>>> = Rc::default();
+        let (viewed, edited) = (opened.clone(), opened.clone());
+        cx.update(|_, cx| {
+            cx.subscribe(&chats[0], move |_, e: &ViewFile, _| {
+                viewed.borrow_mut().push(("view", e.path.clone(), e.line))
+            })
+            .detach();
+            cx.subscribe(&chats[0], move |_, e: &EditFile, _| {
+                edited.borrow_mut().push(("edit", e.path.clone(), e.line))
+            })
+            .detach();
+        });
+        let well = chats[0].read_with(cx, |chat, _| {
+            chat.wells[&(key.clone(), rows::Well::Input)].bounds()
+        });
+        let rows = 3.;
+        let at = |row: f32| {
+            gpui::point(
+                well.origin.x + px(40.),
+                well.origin.y + well.size.height * ((row + 0.5) / rows),
+            )
+        };
+        cx.simulate_click(at(0.), gpui::Modifiers::none());
+        cx.simulate_click(at(2.), gpui::Modifiers::none());
+        let secondary = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
+        cx.simulate_click(at(1.), secondary);
+        let path = std::path::PathBuf::from("/w/src/lib.rs");
+        assert_eq!(
+            *opened.borrow(),
+            [
+                ("view", path.clone(), Some(12)),
+                ("view", path.clone(), Some(13)),
+                ("edit", path, Some(12)),
+            ]
+        );
+    }
+
     /// An edit's line wider than the card scrolls into view sideways,
     /// with the wheel moved sideways over its well, and a long edit down;
     /// a short one doesn't move.
