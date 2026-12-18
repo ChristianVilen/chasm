@@ -4600,7 +4600,11 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
         let root = cx.update(|window, cx| {
-            notify::init(cx);
+            let served = notify::Status::Authorized {
+                alerts: true,
+                badges: false,
+            };
+            notify::init_for_tests(cx, served);
             Notifier::init(&paths, cx);
             window.window_handle().downcast::<super::Root>().unwrap()
         });
@@ -4655,7 +4659,11 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
         let root = vcx.update(|window, cx| {
-            notify::init(cx);
+            let served = notify::Status::Authorized {
+                alerts: true,
+                badges: false,
+            };
+            notify::init_for_tests(cx, served);
             Notifier::init(&paths, cx);
             window.window_handle().downcast::<Root>().unwrap()
         });
@@ -4725,7 +4733,8 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
         let root = cx.update(|window, cx| {
-            chasm_ui::notify::init(cx);
+            let status = chasm_ui::notify::Status::Unavailable;
+            chasm_ui::notify::init_for_tests(cx, status);
             Notifier::init(&paths, cx);
             window.window_handle().downcast::<super::Root>().unwrap()
         });

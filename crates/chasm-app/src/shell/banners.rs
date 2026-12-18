@@ -64,4 +64,13 @@ impl Shell {
     pub(crate) fn say(&mut self, text: &'static str, cx: &mut Context<Self>) {
         self.hint(text, cx);
     }
+
+    /// Says macOS refuses banners, with a button to System Settings.
+    pub(crate) fn say_banners_denied(&mut self, cx: &mut Context<Self>) {
+        self.toast(
+            "Banners are off in System Settings > Notifications.",
+            Some(super::toasts::ToastAction::SystemNotifications),
+            cx,
+        );
+    }
 }

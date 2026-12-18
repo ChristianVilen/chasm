@@ -6,8 +6,9 @@
 //! through [`SyncHub`], decides with [`policy::Policy`] against the current
 //! `Index` and what the main window shows, posts through
 //! [`chasm_ui::notify`] and plays sounds through [`chasm_ui::sound`].
-//! Banners are off until the user turns them on from the app menu or
-//! command palette; the choice is kept per channel in its data directory.
+//! Banners are off until the user turns them on from the app menu, the
+//! command palette or Settings; the choice is kept per channel in its data
+//! directory.
 //! Sounds follow `notifications.sound` alone, with or without banners.
 
 #[cfg(target_os = "linux")]
@@ -44,6 +45,37 @@ const TERMINAL_TAG: &str = "terminal:";
 
 /// The file whose presence turns banners on for the channel.
 const ENABLED_FILE: &str = "app-banners-enabled";
+
+/// macOS's System Settings at its Notifications pane.
+const SYSTEM_NOTIFICATIONS_URL: &str =
+    "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+
+/// Whether banners show, as Settings tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Banners {
+    On,
+    Off,
+    /// The system refuses them, whether the user turned them `on` or not.
+    Denied {
+        on: bool,
+    },
+    /// The system can't show them: no app bundle on macOS, no
+    /// notification server on Linux.
+    Unavailable,
+}
+
+impl Banners {
+    fn of(enabled: bool, status: Option<Status>) -> Self {
+        match status {
+            Some(Status::Unavailable) => Self::Unavailable,
+            Some(Status::Denied | Status::Authorized { alerts: false, .. }) => {
+                Self::Denied { on: enabled }
+            }
+            _ if enabled => Self::On,
+            _ => Self::Off,
+        }
+    }
+}
 
 pub struct Notifier {
     hub: Entity<SyncHub>,
@@ -152,12 +184,37 @@ impl Notifier {
         cx.global::<GlobalNotifier>().0.clone()
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn enabled(cx: &App) -> Option<bool> {
-        Some(cx.try_global::<GlobalNotifier>()?.0.read(cx).enabled)
+    /// The notifier, which notifies its observers when what
+    /// [`Self::banners`] tells changes.
+    pub(crate) fn try_global(cx: &App) -> Option<Entity<Self>> {
+        (cx.try_global::<GlobalNotifier>()).map(|global| global.0.clone())
     }
 
-    #[cfg(target_os = "linux")]
+    /// Whether the user turned banners on, where they can be.
+    pub(crate) fn enabled(cx: &App) -> Option<bool> {
+        let notifier = Self::try_global(cx).filter(|_| cfg!(unix))?;
+        Some(notifier.read(cx).enabled)
+    }
+
+    /// Whether banners show, where they can be.
+    pub(crate) fn banner_state(cx: &App) -> Option<Banners> {
+        Some(Banners::of(Self::enabled(cx)?, notify::status(cx)))
+    }
+
+    /// Reads the system's permission again, as it may have changed in
+    /// System Settings.
+    pub(crate) fn reread(cx: &mut App) {
+        if let Some(notifier) = Self::try_global(cx) {
+            notifier.update(cx, |this, cx| this.refresh(cx));
+        }
+    }
+
+    /// Opens System Settings at Notifications, where macOS keeps whether
+    /// the app may show banners.
+    pub(crate) fn open_system_settings(cx: &mut App) {
+        cx.open_url(SYSTEM_NOTIFICATIONS_URL);
+    }
+
     pub(crate) fn toggle(cx: &mut App) {
         Self::global(cx).update(cx, |this, cx| {
             if this.enabled {
@@ -196,9 +253,7 @@ impl Notifier {
                         cx.observe(&shell, |this, _, cx| this.update_badge(cx)),
                         cx.observe_window_activation(window, |this, window, cx| {
                             if window.is_window_active() {
-                                if this.enabled {
-                                    notify::refresh(cx).detach();
-                                }
+                                this.refresh(cx);
                                 this.dismiss_stale(cx);
                             }
                         }),
@@ -228,9 +283,20 @@ impl Notifier {
         });
     }
 
-    /// Shows banners as on or off in the app menu.
-    fn set_menus(&self, cx: &mut App) {
+    /// Shows banners as on or off in the app menu and Settings.
+    fn set_menus(&self, cx: &mut Context<Self>) {
         crate::menu_bar::set_banners(cfg!(unix).then_some(self.enabled), cx);
+        cx.notify();
+    }
+
+    /// Reads the permission again, then tells Settings.
+    fn refresh(&self, cx: &mut Context<Self>) {
+        let read = notify::refresh(cx);
+        cx.spawn(async move |this, cx| {
+            read.await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
     }
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {
@@ -351,7 +417,13 @@ impl Notifier {
     /// window shows that terminal to the user, and plays the shell sound
     /// unless the user is looking at it. One without a title takes its
     /// terminal's.
-    fn post_notice(&mut self, terminal: TerminalId, title: &str, body: &str, cx: &mut App) {
+    fn post_notice(
+        &mut self,
+        terminal: TerminalId,
+        title: &str,
+        body: &str,
+        cx: &mut Context<Self>,
+    ) {
         let shown = self
             .visible_leaves(cx)
             .contains(&Selection::Terminal(terminal));
@@ -392,7 +464,7 @@ impl Notifier {
             self.posted.shell(terminal);
         }
         if outcome == PostOutcome::NotAuthorized {
-            notify::refresh(cx).detach();
+            self.refresh(cx);
         }
     }
 
@@ -493,7 +565,7 @@ impl Notifier {
         }
         if outcome == PostOutcome::NotAuthorized {
             // Allowed in System Settings since it was last read?
-            notify::refresh(cx).detach();
+            self.refresh(cx);
         }
     }
 
@@ -652,6 +724,8 @@ impl Notifier {
                 let result = request.await;
                 eprintln!("chasm-app: banners turned on: {result:?}");
                 this.update(cx, |this, cx| {
+                    // The permission read with the request.
+                    cx.notify();
                     if !this.enabled || this.opt_ins != attempt {
                         return;
                     }
@@ -661,7 +735,10 @@ impl Notifier {
                             "Desktop notifications are unavailable."
                         }
                         Ok(Status::Unavailable) => "Banners need Chasm to run as an app bundle.",
-                        Ok(_) => "Banners are off in System Settings > Notifications.",
+                        Ok(_) => {
+                            this.say_denied(cx);
+                            return;
+                        }
                         Err(_) => {
                             // Posting stays off; so do the menu and the
                             // next launch.
@@ -703,6 +780,7 @@ impl Notifier {
         cx.spawn(async move |this, cx| {
             let status = read.await;
             this.update(cx, |this, cx| {
+                cx.notify();
                 if !this.enabled {
                     return;
                 }
@@ -728,6 +806,17 @@ impl Notifier {
                 .ok();
         }
     }
+
+    /// Says macOS refuses banners, with a way to System Settings.
+    fn say_denied(&self, cx: &mut App) {
+        if let Some(shell) = self.shell {
+            shell
+                .update(cx, |root, _, cx| {
+                    (root.shell().clone()).update(cx, |shell, cx| shell.say_banners_denied(cx))
+                })
+                .ok();
+        }
+    }
 }
 
 fn workspace_sounds(view: (&View, bool)) -> Option<&NotificationSounds> {
@@ -735,6 +824,35 @@ fn workspace_sounds(view: (&View, bool)) -> Option<&NotificationSounds> {
         return None;
     };
     Some(&view.config.as_ref()?.notification_sounds)
+}
+
+#[test]
+fn banners_tell_what_the_system_allows_before_the_users_choice() {
+    let authorized = |alerts| {
+        Some(Status::Authorized {
+            alerts,
+            badges: true,
+        })
+    };
+    for enabled in [false, true] {
+        assert_eq!(
+            Banners::of(enabled, Some(Status::Unavailable)),
+            Banners::Unavailable
+        );
+        assert_eq!(
+            Banners::of(enabled, Some(Status::Denied)),
+            Banners::Denied { on: enabled }
+        );
+        assert_eq!(
+            Banners::of(enabled, authorized(false)),
+            Banners::Denied { on: enabled }
+        );
+    }
+    // Not asked yet, or not read yet: the user's choice.
+    for status in [None, Some(Status::NotDetermined), authorized(true)] {
+        assert_eq!(Banners::of(true, status), Banners::On);
+        assert_eq!(Banners::of(false, status), Banners::Off);
+    }
 }
 
 #[test]

@@ -776,7 +776,6 @@ pub enum Run {
     Cmd(Cmd),
     /// A popup of `popups`, with no arguments.
     Popup(Call),
-    #[cfg(target_os = "linux")]
     ToggleBanners,
     Script(Option<Box<chasm_protocol::pane::Launch>>),
 }
@@ -798,7 +797,6 @@ pub struct Item {
     pub lost: Vec<Lost>,
 }
 
-#[cfg(target_os = "linux")]
 pub fn banner_toggle(enabled: bool) -> Item {
     Item {
         name: "notification-banners".into(),
@@ -1659,7 +1657,6 @@ impl Palette {
 /// when `prefix` is empty) in the config file `file`, every key that runs it, and the built-in keys the
 /// file took from it, with the lines that did.
 fn key_tip(item: &Item, prefix: &str, file: &str) -> String {
-    #[cfg(target_os = "linux")]
     if item.run == Run::ToggleBanners {
         return "Notification banners for this channel".into();
     }

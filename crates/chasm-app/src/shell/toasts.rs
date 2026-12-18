@@ -28,6 +28,8 @@ pub(super) enum ToastAction {
     RestoreNotes(SessionId),
     /// Opens a chat's markup again with the marks it was cancelled with.
     ReopenMarkup(gpui::WeakEntity<ChatView>),
+    /// Opens System Settings at Notifications.
+    SystemNotifications,
 }
 
 impl ToastAction {
@@ -38,6 +40,7 @@ impl ToastAction {
             ToastAction::Remove(_) => "Remove worktree…",
             ToastAction::WhatsNew => "What's new",
             ToastAction::RestoreNotes(_) | ToastAction::ReopenMarkup(_) => "Undo",
+            ToastAction::SystemNotifications => "Open System Settings",
         }
     }
 
@@ -148,6 +151,9 @@ impl Shell {
                 if let Some(updates) = crate::updates::Updates::try_global(cx) {
                     updates.update(cx, |u, cx| u.whats_new(cx));
                 }
+            }
+            Some(ToastAction::SystemNotifications) => {
+                crate::notifications::Notifier::open_system_settings(cx)
             }
             None => {}
         }

@@ -12,6 +12,10 @@ chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
 gpui.workspace = true
 
+[features]
+# `notify::init_for_tests`, for hosts' tests.
+test-support = []
+
 [target.'cfg(target_os = "linux")'.dependencies]
 async-io.workspace = true
 futures-lite.workspace = true

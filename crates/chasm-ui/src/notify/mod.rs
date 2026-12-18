@@ -1,7 +1,9 @@
 //! System notifications and the Dock badge, behind an explicit opt-in.
 //!
 //! Linux uses the desktop notification service while the app runs. There
-//! is no separate permission query or Dock badge.
+//! is no permission query or Dock badge; banners are
+//! [`Status::Unavailable`] while the session bus has no notification
+//! server.
 //!
 //! On macOS, hosts call [`init`] first thing in their `Application::run` closure, so
 //! the notification response handler is registered before the app finishes
@@ -81,7 +83,8 @@ pub struct Content {
 /// The operating system's notification permission for this app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
-    /// Not running from an app bundle: no banners. The Dock badge works.
+    /// No banners: on macOS the app isn't running from a bundle (the Dock
+    /// badge still works), on Linux no notification server is there.
     Unavailable,
     /// The user hasn't been asked; [`opt_in`] shows the prompt.
     NotDetermined,
@@ -345,6 +348,32 @@ pub fn set_badge(cx: &App, count: usize) {
 /// The Dock badge's current label.
 pub fn badge_label(cx: &App) -> Option<String> {
     cx.global::<Notifications>().native.badge_label()
+}
+
+/// Like [`init`], with a system that grants every request at once and
+/// reads `status` as the permission, for hosts' tests.
+#[cfg(feature = "test-support")]
+pub fn init_for_tests(cx: &mut App, status: Status) {
+    struct Granting(Status);
+    impl Native for Granting {
+        fn supported(&self) -> bool {
+            self.0 != Status::Unavailable
+        }
+        fn listen(&self, _: ClickSender) {}
+        fn post(&self, _: &str, _: &Content) {}
+        fn dismiss(&self, _: &str) {}
+        fn request_authorization(&self, done: Box<dyn FnOnce(Result<bool, String>) + Send>) {
+            done(Ok(self.0 != Status::Denied));
+        }
+        fn status(&self, done: Box<dyn FnOnce(Status) + Send>) {
+            done(self.0);
+        }
+        fn set_badge_label(&self, _: Option<&str>) {}
+        fn badge_label(&self) -> Option<String> {
+            None
+        }
+    }
+    install(Rc::new(Granting(status)), cx);
 }
 
 #[cfg(test)]

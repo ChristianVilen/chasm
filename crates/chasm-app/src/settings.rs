@@ -29,6 +29,7 @@ use gpui::{
 
 use crate::chooser::{Dismiss, key_hint};
 use crate::icons::{Icon, icon};
+use crate::notifications::{Banners, Notifier};
 use crate::root_sheet::{RootSheet, RootSheetEvent};
 use crate::style;
 use crate::style::Typed as _;
@@ -440,7 +441,7 @@ impl Section {
                 "A session's model and effort come from its agent's own settings or a preset."
             }
             Self::Notifications => {
-                "The sound of each kind of banner on macOS. Whether banners show is the system's setting."
+                "Banners when an agent or a terminal program wants you while you aren't looking, and the sound of each kind."
             }
             Self::Appearance | Self::Terminal | Self::System => "",
             Self::Profiles => "The sets of accounts agents and terminals run with.",
@@ -526,7 +527,7 @@ pub struct SettingsPage {
     /// Monotonic counter incremented whenever `last_config` changes.
     config_rev: u64,
     roots: Roots,
-    _observe: [Subscription; 3],
+    _observe: Vec<Subscription>,
 }
 
 /// The project roots block's state; the roots themselves are the hub's,
@@ -559,7 +560,7 @@ impl SettingsPage {
             Some((View::Workspace(view), _)) => view.config.clone(),
             _ => None,
         };
-        let observe = [
+        let mut observe = vec![
             cx.observe(workspace.cell(), |this: &mut Self, _, cx| {
                 if this.on_workspace_update(cx) {
                     cx.notify();
@@ -568,6 +569,9 @@ impl SettingsPage {
             cx.observe(&hub, |_, _, cx| cx.notify()),
             style::observe_theme_colors(cx),
         ];
+        if let Some(notifier) = Notifier::try_global(cx) {
+            observe.push(cx.observe(&notifier, |_, _, cx| cx.notify()));
+        }
         Self {
             hub,
             workspace,
@@ -608,6 +612,9 @@ impl SettingsPage {
         }
         if section == Section::Projects {
             self.list_roots(cx);
+        }
+        if section == Section::Notifications {
+            Notifier::reread(cx);
         }
     }
 
@@ -1053,6 +1060,9 @@ impl SettingsPage {
             .child(div().h(style::r(10.)))
             .when(section == Section::Projects, |d| {
                 d.child(self.project_roots(config, away, cx))
+            })
+            .when(section == Section::Notifications, |d| {
+                d.children(Notifier::banner_state(cx).map(|banners| banners_row(banners, cx)))
             })
             .children(rows)
             .when(in_file, |d| {
@@ -2088,6 +2098,100 @@ fn toggle(key: &'static str, on: bool, locked: bool) -> Stateful<Div> {
         }))
 }
 
+/// Whether banners show: kept for the channel rather than in the file,
+/// and refused or impossible where the system says so.
+fn banners_row(banners: Banners, cx: &Context<SettingsPage>) -> Div {
+    let note = match banners {
+        Banners::On | Banners::Off => None,
+        Banners::Denied { .. } => Some((
+            style::wait(),
+            "Denied by the system. Allow Chasm's banners in System Settings > Notifications.",
+        )),
+        Banners::Unavailable if cfg!(target_os = "linux") => Some((
+            style::faint(),
+            "No desktop notification service is running.",
+        )),
+        Banners::Unavailable => Some((
+            style::faint(),
+            "Banners need Chasm to run as an app bundle.",
+        )),
+    };
+    let on = match banners {
+        Banners::On | Banners::Denied { on: true } => Some(true),
+        Banners::Off | Banners::Denied { on: false } => Some(false),
+        Banners::Unavailable => None,
+    };
+    let key = "notifications.banners";
+    div()
+        .py(style::r(11.))
+        .flex()
+        .items_start()
+        .gap(style::r(20.))
+        .border_b_1()
+        .border_color(style::border())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .ty(style::ty::UI)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(style::text())
+                        .child("Notification banners"),
+                )
+                .child(
+                    div()
+                        .max_w(style::r(460.))
+                        .ty(style::ty::LABEL)
+                        .text_color(style::muted())
+                        .child("Kept for this channel, not in config.yaml."),
+                )
+                .children(note.map(|(tone, text)| {
+                    div()
+                        .id("settings-banners-note")
+                        .relative()
+                        .children(target(|| "settings-banners-note"))
+                        .pt(style::r(4.))
+                        .ty(style::ty::CAPTION)
+                        .text_color(tone)
+                        .child(text)
+                })),
+        )
+        .child(
+            div()
+                .flex_none()
+                .min_h(style::r(26.))
+                .flex()
+                .items_center()
+                .gap(style::r(8.))
+                .when(matches!(banners, Banners::Denied { .. }), |d| {
+                    d.child(
+                        button("settings-open-system-notifications", "Open System Settings")
+                            .debug_selector(|| "settings-open-system-notifications".to_owned())
+                            .on_click(|_, _, cx| Notifier::open_system_settings(cx)),
+                    )
+                })
+                .children(on.map(|on| {
+                    toggle(key, on, false)
+                        .debug_selector(move || format!("settings-{key}"))
+                        .on_click(
+                            cx.listener(|_, _: &ClickEvent, _, cx| cx.defer(Notifier::toggle)),
+                        )
+                }))
+                .when(on.is_none(), |d| {
+                    d.child(
+                        div()
+                            .ty(style::ty::LABEL)
+                            .text_color(style::faint())
+                            .child("Unavailable"),
+                    )
+                }),
+        )
+}
+
 /// The dev control's target for a control, its ID spelt with `-` where a
 /// key has `.`.
 fn target<S: Into<SharedString>>(id: impl FnOnce() -> S) -> Option<impl IntoElement> {
@@ -2204,6 +2308,99 @@ mod tests {
             diagnostics: parsed.diagnostics,
             settings,
         }
+    }
+
+    /// Publishes `yaml` as chasmd's config, connecting first when `rev`
+    /// is 1.
+    fn publish_config(
+        hub: &Entity<SyncHub>,
+        yaml: &str,
+        rev: u32,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        use chasm_client::{ConnState, Event};
+        use chasm_protocol::{DaemonPhase, ServerMsg, SubId, TopicSnapshot};
+
+        let config = app_config_from_yaml(yaml);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Workspace {}).unwrap();
+            let sub = SubId(rev);
+            let mut events = Vec::new();
+            if rev == 1 {
+                events.extend([
+                    Event::State(ConnState::Connecting),
+                    Event::State(ConnState::Negotiating),
+                    Event::Welcome {
+                        instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                        build_id: "b".into(),
+                        build_seq: 1,
+                        projection_epoch: 1,
+                        phase: DaemonPhase::Ready {},
+                    },
+                    Event::State(ConnState::Synchronizing),
+                ]);
+            }
+            events.extend([
+                Event::Resubscribed { handle, sub },
+                Event::Topic {
+                    handle,
+                    msg: ServerMsg::Snapshot {
+                        sub,
+                        seq: 0,
+                        body: TopicSnapshot::Workspace {
+                            sidebar_projects: Vec::new(),
+                            profile: None,
+                            ui_state: None,
+                            display: None,
+                            config: Some(Box::new(config)),
+                            rows: Vec::new(),
+                        },
+                    },
+                },
+                Event::State(ConnState::Ready),
+            ]);
+            hub.apply_events(events, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// The banners row follows what the system allows: a switch, and a
+    /// way to System Settings while it refuses them, or no switch where
+    /// it can't show them.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn the_banners_row_follows_the_system(cx: &mut gpui::TestAppContext) {
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_ui::notify::{self, Status};
+
+        let dir = tempfile::tempdir().unwrap();
+        let shown = |status: Status, cx: &mut gpui::TestAppContext| {
+            let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
+            cx.update(|cx| {
+                chasm_ui::theme::init(cx);
+                chasm_ui::menu::init(cx);
+                SyncHub::init_offline(cx);
+                notify::init_for_tests(cx, status);
+                Notifier::init(&paths, cx);
+                init(cx);
+            });
+            let hub = cx.update(|cx| SyncHub::global(cx));
+            let (page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
+            publish_config(&hub, "", 1, cx);
+            page.update(cx, |page, cx| page.show(Section::Notifications, cx));
+            cx.run_until_parked();
+            (
+                cx.debug_bounds("settings-notifications.banners").is_some(),
+                (cx.debug_bounds("settings-open-system-notifications")).is_some(),
+            )
+        };
+        let authorized = Status::Authorized {
+            alerts: true,
+            badges: true,
+        };
+        assert_eq!(shown(authorized, cx), (true, false));
+        assert_eq!(shown(Status::Denied, cx), (true, true));
+        assert_eq!(shown(Status::Unavailable, cx), (false, false));
     }
 
     #[gpui::test]

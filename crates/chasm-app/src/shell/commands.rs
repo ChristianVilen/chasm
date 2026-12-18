@@ -452,11 +452,9 @@ impl Shell {
         let mut items = palette::items(&hints, &popups, &state, |run| match run {
             Chosen::Cmd(cmd) => self.blocked(*cmd, cx),
             Chosen::Popup(_) => self.popup_blocked(cx).map(SharedString::from),
-            #[cfg(target_os = "linux")]
             Chosen::ToggleBanners => None,
             Chosen::Script(_) => None,
         });
-        #[cfg(target_os = "linux")]
         if let Some(enabled) = crate::notifications::Notifier::enabled(cx) {
             items.push(palette::banner_toggle(enabled));
         }
@@ -667,7 +665,6 @@ impl Shell {
             Chosen::Script(Some(call)) => self.run_script(call.clone(), cx),
             Chosen::Script(None) => {}
             Chosen::Popup(call) => self.run_popup(call.clone(), window, cx),
-            #[cfg(target_os = "linux")]
             Chosen::ToggleBanners => cx.defer(crate::notifications::Notifier::toggle),
         }
     }

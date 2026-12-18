@@ -84,11 +84,25 @@ impl Native for System {
         done(Ok(true));
     }
 
+    /// Unavailable when no notification server runs or can be started.
     fn status(&self, done: Box<dyn FnOnce(Status) + Send>) {
-        done(Status::Authorized {
-            alerts: true,
-            badges: false,
-        });
+        let probe = move || {
+            let served = future::block_on(served(Connection::session));
+            done(if served {
+                Status::Authorized {
+                    alerts: true,
+                    badges: false,
+                }
+            } else {
+                Status::Unavailable
+            });
+        };
+        if let Err(error) = std::thread::Builder::new()
+            .name("chasm-notification-status".into())
+            .spawn(probe)
+        {
+            eprintln!("chasm: cannot look for a notification server: {error}");
+        }
     }
 
     fn set_badge_label(&self, _: Option<&str>) {}
@@ -264,6 +278,33 @@ fn texts(content: &Content, body: bool, markup: bool) -> (String, String) {
         .replace('<', "&lt;")
         .replace('>', "&gt;");
     (summary, escaped)
+}
+
+/// Whether the session bus has a notification server, running or
+/// activatable.
+async fn served(connect: impl AsyncFn() -> Result<Connection>) -> bool {
+    let look = async {
+        let bus = zbus::fdo::DBusProxy::new(&connect().await?).await?;
+        let name = zbus::names::BusName::try_from(SERVICE)?;
+        if bus.name_has_owner(name).await? {
+            return Ok(true);
+        }
+        let activatable = bus.list_activatable_names().await?;
+        Ok::<_, zbus::Error>(activatable.iter().any(|n| n.as_str() == SERVICE))
+    };
+    let timeout = async {
+        async_io::Timer::after(TIMEOUT).await;
+        Err(zbus::Error::Failure(
+            "looking for a notification server timed out".into(),
+        ))
+    };
+    match future::or(look, timeout).await {
+        Ok(served) => served,
+        Err(error) => {
+            eprintln!("chasm: no notification server: {error}");
+            false
+        }
+    }
 }
 
 async fn run(

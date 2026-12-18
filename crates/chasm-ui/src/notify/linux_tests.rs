@@ -270,3 +270,32 @@ fn desktop_replaces_by_tag_and_routes_only_live_clicks() {
         },
     ));
 }
+
+#[test]
+fn a_bus_without_a_notification_server_serves_none() {
+    let (_bus, address) = private_bus();
+    let connect = async || Builder::address(address.as_str())?.build().await;
+    future::block_on(async {
+        assert!(!served(connect).await);
+        let _server = Builder::address(address.as_str())
+            .unwrap()
+            .serve_at(
+                PATH,
+                Fake {
+                    posts: async_channel::unbounded().0,
+                    next: 0,
+                    cancel: None,
+                },
+            )
+            .unwrap()
+            .name(SERVICE)
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        assert!(served(connect).await);
+    });
+    assert!(!future::block_on(served(async || {
+        Err(zbus::Error::Address("none".into()))
+    })));
+}
