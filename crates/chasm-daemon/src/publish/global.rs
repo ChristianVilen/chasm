@@ -1264,7 +1264,13 @@ impl Actor {
             self.stale.retain(|s| *s != id);
             self.catch_up_retry.remove(&id);
             self.working.remove(&id);
-            if self.index.sessions.remove(&id).is_some() {
+            if let Some(old) = self.index.sessions.remove(&id) {
+                if old.title.is_some()
+                    && old.side_chat_of.is_none()
+                    && let Some(shared) = self.setup.shared.upgrade()
+                {
+                    shared.history.set_title(id, None);
+                }
                 ops.push(Op::Remove(Key::Session { id }));
             }
             self.mentioning.extend(self.mentioning(id));
@@ -1552,8 +1558,24 @@ impl Actor {
         if old == Some(&summary) {
             return None;
         }
-        if old.is_some_and(|old| old.title != summary.title) {
+        if old.is_some_and(|old| old.title != summary.title || old.profile != summary.profile) {
             self.mentioning.extend(self.mentioning(id));
+        }
+        if summary.side_chat_of.is_none()
+            && old.and_then(|s| s.title.as_ref().map(|t| (t, &s.profile)))
+                != summary.title.as_ref().map(|t| (t, &summary.profile))
+            && let Some(shared) = self.setup.shared.upgrade()
+        {
+            shared.history.set_title(
+                id,
+                summary
+                    .title
+                    .as_ref()
+                    .map(|text| crate::history::DisplayTitle {
+                        text: text.clone(),
+                        profile: summary.profile.clone(),
+                    }),
+            );
         }
         if summary.status == (SessionStatus::Working {}) {
             self.working.insert(id);
@@ -1566,12 +1588,17 @@ impl Actor {
 
     /// Session `id`'s title as its row shows it: its own
     /// ([`SessionFacts::display_title`]), each session it mentions named
-    /// by that session's own title, so it reads as typed and follows a
-    /// rename. The mentioned title's mentions are named by their IDs.
+    /// by that session's own title within the same profile. Side chats,
+    /// other profiles and mentions in the referenced title use IDs.
     fn shown_title(&self, id: SessionId) -> Option<String> {
-        let title = self.sessions.get(&id)?.facts.display_title()?;
+        let session = self.sessions.get(&id)?;
+        let title = session.facts.display_title()?;
         Some(chasm_model::with_session_titles(&title, |other| {
-            let title = self.sessions.get(&other)?.facts.display_title()?;
+            let referenced = self.sessions.get(&other)?;
+            if referenced.side_chat_of.is_some() || referenced.profile != session.profile {
+                return None;
+            }
+            let title = referenced.facts.display_title()?;
             Some(chasm_model::with_session_titles(&title, |_| None))
         }))
     }

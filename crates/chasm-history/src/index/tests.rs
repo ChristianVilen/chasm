@@ -1345,6 +1345,43 @@ fn hidden_sessions_dont_lead_their_directory() {
     assert_eq!(latest[0].2, mine.last_ms);
 }
 
+#[test]
+fn chasm_title_matches_obey_profiles_limits_and_history_paging() {
+    let mut f = Fixture::new();
+    claude_session(&f, "a", "/a", 1, "first", "done");
+    claude_session(&f, "b", "/b", 2, "second", "done");
+    f.sync();
+    f.index.attribute(|_| Some("work".into())).unwrap();
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let names = [("a", "work"), ("b", "other")].map(|(native_id, profile)| TitleMatch {
+        harness: "claude".into(),
+        native_id: native_id.into(),
+        profile: profile.into(),
+        remaining: String::new(),
+    });
+    let search = |q, profile, limit| {
+        searcher
+            .search_with_titles(q, profile, limit, &names)
+            .unwrap()
+    };
+    assert!(search("alias", Some("other"), 10).is_empty());
+    let hits = search("alias", None, 10);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].native_id, "a");
+    assert_eq!(search("first", None, 10).len(), 1);
+    assert_eq!(search("second", None, 1)[0].native_id, "b");
+    let page = |after| {
+        searcher
+            .browse_with_titles("second", &Filter::default(), after, 1, &names)
+            .unwrap()
+    };
+    let first = page(None);
+    assert_eq!(first.hits[0].native_id, "b");
+    let second = page(Some(first.next.unwrap()));
+    assert_eq!(second.hits[0].native_id, "a");
+    assert!(second.next.is_none());
+}
+
 /// Each session takes the profile its owner names, again whenever that
 /// changes, and searches and browses of a profile list only its sessions.
 #[test]

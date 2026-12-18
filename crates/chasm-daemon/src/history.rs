@@ -40,6 +40,7 @@ use chasm_config::HiddenSource;
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions, SyncStats};
 use chasm_history::{Adapter, Changes, Harness, Role, SessionRef, Stores};
+use chasm_model::SessionId;
 use chasm_protocol::{
     FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistorySnippet,
     HistoryTool,
@@ -107,6 +108,8 @@ impl Search {
 /// What the indexer and the search thread share.
 #[derive(Default)]
 struct Flags {
+    /// Only the latest published change per session needs indexing.
+    titles: Mutex<HashMap<SessionId, Option<DisplayTitle>>>,
     /// The index file has its schema; searches may open it.
     opened: AtomicBool,
     /// The first sync has finished.
@@ -153,6 +156,8 @@ impl History {
         let flags = Arc::new(Flags::default());
         let stores = Stores::new(chasm_history::adapters::env_stores());
         let worker = SearchWorker {
+            titles: HashMap::new(),
+            titles_ready: false,
             index: paths.data_dir.join(INDEX_FILE),
             db: paths.data_dir.join(crate::db::DB_FILE),
             flags: flags.clone(),
@@ -247,6 +252,11 @@ impl History {
         answer
             .recv()
             .map_err(|_| "chasmd cannot open the history index".to_owned())
+    }
+
+    /// Keep search in step with the names published to the sidebar.
+    pub(crate) fn set_title(&self, id: SessionId, title: Option<DisplayTitle>) {
+        self.flags.titles.lock().unwrap().insert(id, title);
     }
 
     /// Answers connection `conn`'s `SearchHistory`, `BrowseHistory` or
@@ -611,7 +621,15 @@ fn browse_filter(filter: chasm_protocol::HistoryFilter) -> index::Filter {
     }
 }
 
+pub(crate) struct DisplayTitle {
+    pub profile: String,
+    pub text: String,
+}
+
 struct SearchWorker {
+    titles: HashMap<SessionId, DisplayTitle>,
+    /// Whether this connection's temporary index reflects `titles`.
+    titles_ready: bool,
     index: PathBuf,
     db: PathBuf,
     flags: Arc<Flags>,
@@ -623,6 +641,95 @@ struct SearchWorker {
 }
 
 impl SearchWorker {
+    /// The publisher sends exactly the names shown to the user. Keep their FTS
+    /// index local to this reader so renaming needs no transcript write or
+    /// rescan. Resolve ownership at query time (a session can resume or rewind).
+    fn title_matches(&mut self, query: &str) -> rusqlite::Result<Vec<index::TitleMatch>> {
+        let changes = std::mem::take(&mut *self.flags.titles.lock().unwrap());
+        let changed: Vec<_> = changes.keys().copied().collect();
+        for (id, title) in changes {
+            match title {
+                Some(title) => self.titles.insert(id, title),
+                None => self.titles.remove(&id),
+            };
+        }
+        let rebuild = !self.titles_ready || self.chasm.is_none();
+        if self.chasm.is_none() {
+            self.chasm = open_chasm(&self.db);
+        }
+        let Some(db) = &mut self.chasm else {
+            return Ok(Vec::new());
+        };
+        if rebuild || !changed.is_empty() {
+            let tx = db.transaction()?;
+            if rebuild {
+                tx.execute_batch(
+                    "CREATE VIRTUAL TABLE temp.names USING fts5(\
+                     session_id UNINDEXED, title, tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3');",
+                )?;
+            }
+            {
+                let mut insert = tx.prepare(
+                    "INSERT OR REPLACE INTO temp.names(rowid, session_id, title) \
+                     SELECT rowid, session_id, ?2 FROM sessions WHERE session_id = ?1",
+                )?;
+                let mut remove = tx.prepare("DELETE FROM temp.names WHERE session_id = ?1")?;
+                let ids = if rebuild {
+                    self.titles.keys().copied().collect()
+                } else {
+                    changed
+                };
+                for id in ids {
+                    if let Some(title) = self.titles.get(&id) {
+                        insert.execute([&id.to_string(), &title.text])?;
+                    } else {
+                        remove.execute([id.to_string()])?;
+                    }
+                }
+            }
+            tx.commit()?;
+            self.titles_ready = true;
+        }
+        let phrases = index::title_phrases(query);
+        if phrases.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = db.prepare_cached(
+            "SELECT s.harness, p.provider_session_id, s.profile_id FROM temp.names n \
+             JOIN sessions s ON s.session_id = n.session_id \
+             JOIN provider_sessions p ON p.session_id = s.session_id \
+             WHERE names MATCH ?1 AND s.side_chat_of IS NULL AND NOT EXISTS (\
+               SELECT 1 FROM session_rewinds r WHERE r.session_id = s.session_id \
+               AND r.provider = p.provider_session_id)",
+        )?;
+        let mut matched = HashMap::new();
+        for (i, phrase) in phrases.iter().enumerate() {
+            let rows = stmt.query_map([phrase], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            for row in rows {
+                matched
+                    .entry(row?)
+                    .or_insert_with(|| vec![false; phrases.len()])[i] = true;
+            }
+        }
+        Ok(matched
+            .into_iter()
+            .map(|((harness, native_id, profile), found)| {
+                let remaining = phrases
+                    .iter()
+                    .zip(found)
+                    .filter_map(|(phrase, found)| (!found).then_some(phrase.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                index::TitleMatch {
+                    harness,
+                    native_id,
+                    profile,
+                    remaining,
+                }
+            })
+            .collect())
+    }
+
     /// Answers each connection's latest request of each kind, in the
     /// order they were asked. What arrives meanwhile is taken in before
     /// every answer, so a request waiting its turn is replaced by a later
@@ -655,6 +762,25 @@ impl SearchWorker {
     }
 
     fn answer(&mut self, req: FetchReq) -> Result<FetchBody, FetchError> {
+        let query = match &req {
+            FetchReq::SearchHistory { query, .. } | FetchReq::BrowseHistory { query, .. } => {
+                query.clone()
+            }
+            _ => String::new(),
+        };
+        let titles = if matches!(
+            req,
+            FetchReq::HistoryMessages { .. } | FetchReq::HistoryDeletion { .. }
+        ) {
+            Vec::new()
+        } else {
+            self.title_matches(&query).unwrap_or_else(|e| {
+                eprintln!("chasmd: cannot search session titles: {e}");
+                self.chasm = None;
+                self.titles_ready = false;
+                Vec::new()
+            })
+        };
         let indexing = !self.flags.indexed.load(Ordering::Acquire);
         if self.searcher.is_none() && self.flags.opened.load(Ordering::Acquire) {
             self.searcher = Searcher::open(&self.index)
@@ -686,6 +812,7 @@ impl SearchWorker {
         if let FetchReq::HistoryDeletion { harness, native_id } = &req {
             if self.chasm.is_none() {
                 self.chasm = open_chasm(&self.db);
+                self.titles_ready = false;
             }
             let Some(chasm) = &self.chasm else {
                 return Err(FetchError::Internal {
@@ -723,7 +850,12 @@ impl SearchWorker {
                 limit,
                 profile,
             } => searcher
-                .search_in(&query, profile.as_deref(), limit.min(MAX_LIMIT) as usize)
+                .search_with_titles(
+                    &query,
+                    profile.as_deref(),
+                    limit.min(MAX_LIMIT) as usize,
+                    &titles,
+                )
                 .map(|hits| Answer::Search(hits, None)),
             FetchReq::BrowseHistory {
                 query,
@@ -731,7 +863,7 @@ impl SearchWorker {
                 after,
                 limit,
             } => searcher
-                .browse(
+                .browse_with_titles(
                     &query,
                     &browse_filter(filter),
                     after.map(|a| index::Position {
@@ -739,6 +871,7 @@ impl SearchWorker {
                         id: a.id,
                     }),
                     limit.clamp(1, MAX_LIMIT) as usize,
+                    &titles,
                 )
                 .map(|page| {
                     let next = page.next.map(|n| HistoryCursor {
@@ -792,7 +925,7 @@ impl SearchWorker {
                             .clone();
                         HistoryHit {
                             no_fork,
-                            ..self.hit(hit)
+                            ..self.hit(hit, &query)
                         }
                     })
                     .collect();
@@ -811,7 +944,7 @@ impl SearchWorker {
                 FetchBody::HistorySession {
                     hit: Box::new(HistoryHit {
                         no_fork,
-                        ..self.hit(hit)
+                        ..self.hit(hit, &query)
                     }),
                 }
             }
@@ -853,13 +986,19 @@ impl SearchWorker {
         })
     }
 
-    fn hit(&mut self, hit: index::Hit) -> HistoryHit {
+    fn hit(&mut self, mut hit: index::Hit, query: &str) -> HistoryHit {
         let cwd = Some(hit.cwd.clone()).filter(|c| !c.is_empty());
         let session = self.chasm_session(hit.harness, &hit.native_id);
         let archived = match session {
             Some(_) => None,
             None => self.archived_session(hit.harness, &hit.native_id),
         };
+        if let Some(id) = session.or(archived)
+            && let Some(title) = self.titles.get(&id)
+            && hit.profile.as_ref() == Some(&title.profile)
+        {
+            hit.set_title(&title.text, query);
+        }
         let resume_command = self
             .adapters
             .iter()
@@ -911,6 +1050,7 @@ impl SearchWorker {
     ) -> Option<chasm_model::SessionId> {
         if self.chasm.is_none() {
             self.chasm = open_chasm(&self.db);
+            self.titles_ready = false;
         }
         let found =
             crate::command::owner_of_provider_session(self.chasm.as_ref()?, harness, native_id);
@@ -954,6 +1094,44 @@ mod tests {
         format!(
             r#"{{"type":"user","sessionId":"{sid}","cwd":"/code/p","timestamp":"2026-01-01T00:00:00Z","message":{{"id":"{text}","content":"{text}"}}}}"#
         ) + "\n"
+    }
+
+    #[test]
+    fn a_title_index_failure_does_not_break_transcript_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(INDEX_FILE);
+        let db = tmp.path().join("chasm.sqlite");
+        let conn = crate::db::open(&db).unwrap();
+        let mut index = Index::open(&path, vec![Box::new(Claude::at(tmp.path().into()))]).unwrap();
+        append(
+            &tmp.path().join("projects/-p/a1.jsonl"),
+            &claude_line("a1", "alpha"),
+        );
+        index
+            .sync(SyncOptions {
+                readers: 1,
+                stop: &AtomicBool::new(false),
+                progress: &mut |_, _| {},
+            })
+            .unwrap();
+        let mut worker = SearchWorker {
+            titles: HashMap::new(),
+            titles_ready: true,
+            index: path.clone(),
+            db,
+            flags: Arc::default(),
+            adapters: Vec::new(),
+            searcher: Some(Searcher::open(&path).unwrap()),
+            chasm: Some(conn),
+            settings: Arc::default(),
+        };
+        // The connection has no temporary title table.
+        let result = worker.answer(FetchReq::SearchHistory {
+            query: "alpha".into(),
+            limit: 1,
+            profile: None,
+        });
+        assert!(matches!(result, Ok(FetchBody::SearchHistory { hits, .. }) if hits.len()==1));
     }
 
     /// A side chat's agent sessions are never kept, which would list them

@@ -124,6 +124,18 @@ impl Searcher {
         after: Option<Position>,
         limit: usize,
     ) -> Result<Page> {
+        self.browse_with_titles(query, filter, after, limit, &[])
+    }
+
+    /// Like [`Self::browse`], including matches on Chasm's session names.
+    pub fn browse_with_titles(
+        &self,
+        query: &str,
+        filter: &Filter,
+        after: Option<Position>,
+        limit: usize,
+        titles: &[super::TitleMatch],
+    ) -> Result<Page> {
         let words = snippet::words(query);
         let terms: Vec<Term> = words.iter().flatten().cloned().collect();
         let expr = snippet::fts_expr(&words);
@@ -146,7 +158,10 @@ impl Searcher {
             false => super::VISIBLE,
         });
         let mut params: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
+        let names;
         if let Some(expr) = &expr {
+            names = serde_json::to_string(titles).unwrap();
+            params.push((":names", &names));
             params.push((":expr", expr));
         }
         if let Some(harness) = &harness {
@@ -185,9 +200,11 @@ impl Searcher {
             // One document per session, so a word in most messages
             // matches each session once.
             Some(_) => format!(
-                "SELECT {COLUMNS}, NULL, {COUNTS_SQL} FROM sessions_text t JOIN sessions s ON s.id = t.rowid \
-                 WHERE sessions_text MATCH :expr AND {conds} \
-                 ORDER BY s.last_ms DESC, s.id DESC LIMIT :limit"
+                "SELECT {COLUMNS}, NULL, {COUNTS_SQL} FROM sessions s WHERE s.id IN (\
+                     SELECT rowid FROM sessions_text WHERE sessions_text MATCH :expr \
+                     UNION ALL {}) AND {conds} \
+                 ORDER BY s.last_ms DESC, s.id DESC LIMIT :limit",
+                super::title_matches("sessions_text")
             ),
         };
         let mut stmt = self.conn.prepare_cached(&sql)?;
