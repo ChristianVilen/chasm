@@ -256,27 +256,13 @@ pub(crate) fn turn_files(diff: &str, paths: &[String], cwd: &str) -> BTreeMap<St
 /// The script of a command Codex runs through a login shell
 /// (`/bin/zsh -lc '<script>'`), else the command as it is.
 pub fn script(command: &str) -> String {
-    for flag in [" -lc ", " -c "] {
-        let Some((shell, quoted)) = command.split_once(flag) else {
-            continue;
-        };
-        let shell = shell.rsplit('/').next().unwrap_or(shell);
-        if !matches!(shell, "sh" | "bash" | "zsh") {
-            continue;
-        }
-        if let Some(script) = single_quoted(quoted) {
-            return script;
+    if let Some([shell, flag, script]) = shlex::split(command).as_deref() {
+        let shell = shell.rsplit(['/', '\\']).next().unwrap_or(shell);
+        if matches!(shell, "sh" | "bash" | "zsh") && matches!(flag.as_str(), "-lc" | "-c") {
+            return script.clone();
         }
     }
     command.to_owned()
-}
-
-/// The text of `quoted`, one shell word in single quotes, with `'\''`
-/// standing for a quote.
-fn single_quoted(quoted: &str) -> Option<String> {
-    let inner = quoted.strip_prefix('\'')?.strip_suffix('\'')?;
-    // Any other quote ends the word early: there is more than one word.
-    (!inner.replace(r"'\''", "").contains('\'')).then(|| inner.replace(r"'\''", "'"))
 }
 
 /// The text of an MCP result's or a dynamic tool's content blocks,
@@ -311,6 +297,9 @@ mod tests {
         assert_eq!(script("ls -la"), "ls -la");
         assert_eq!(script("/bin/zsh -lc 'a' 'b'"), "/bin/zsh -lc 'a' 'b'");
         assert_eq!(script("python -c 'x'"), "python -c 'x'");
+        assert_eq!(script(r#"/bin/zsh -lc "echo 'hi'""#), "echo 'hi'");
+        assert_eq!(script(r#"/bin/zsh -lc "'hello"'!world'"#), "'hello!world");
+        assert_eq!(script("sh -c 'a' b"), "sh -c 'a' b");
     }
 
     #[test]

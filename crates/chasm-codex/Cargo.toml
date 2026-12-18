@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 chasm-model = { path = "../chasm-model" }
 serde_json.workspace = true
+shlex.workspace = true
 
 [dev-dependencies]
 chasm-fake = { path = "../chasm-fake" }

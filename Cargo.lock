@@ -1087,6 +1087,7 @@ dependencies = [
  "chasm-fake",
  "chasm-model",
  "serde_json",
+ "shlex",
 ]
 
 [[package]]
