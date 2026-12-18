@@ -677,8 +677,12 @@ impl Updates {
         let due_in = (self.setup.state.as_ref())
             .and_then(|s| s.load().next_check_ms)
             .map_or(Duration::ZERO, |next| {
-                Duration::from_millis(u64::try_from(next - chasm_update::now_ms()).unwrap_or(0))
-            });
+                Duration::from_millis(
+                    u64::try_from(next.saturating_sub(chasm_update::now_ms())).unwrap_or(0),
+                )
+            })
+            // A clock that jumped forward leaves a far-off schedule.
+            .min(CHECK_INTERVAL);
         let wait = at_least.map_or(due_in, |least| least.max(due_in));
         // A release the last check found, and maybe downloaded, is offered
         // without waiting for the next one to be due.
@@ -723,6 +727,11 @@ impl Updates {
             return;
         };
         self.check = Check::Running { manual };
+        if manual {
+            // Dropping the timer cancels it; `checked` schedules afresh
+            // from the rewritten state.
+            self.timer = None;
+        }
         let found = cx.background_spawn(async move { updater.check(&AtomicBool::new(false)) });
         self.checking = Some(cx.spawn(async move |this, cx| {
             let found = found.await;

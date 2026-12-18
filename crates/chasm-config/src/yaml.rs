@@ -343,8 +343,6 @@ fn strip_inline_comment(val: &str) -> &str {
 /// Charge scalar bytes and a fixed cost per node, including each copy made
 /// for an anchor or alias. Let the normal parser report syntax errors.
 pub fn within_diagnostic_limits(text: &str) -> bool {
-    const MAX_COST: usize = 4 * 1024 * 1024;
-    const MAX_DEPTH: usize = 32;
     let mut anchors = HashMap::new();
     let mut stack = Vec::new();
     let mut total = 0;
@@ -410,6 +408,7 @@ fn parse_document(text: &str, project: bool) -> Result<(Option<Node>, bool), Syn
         project,
         depth: 0,
         nodes: 0,
+        cost: 0,
         events: Parser::new_from_str(text),
         anchors: HashMap::new(),
     };
@@ -437,8 +436,24 @@ struct Reader<'a> {
     project: bool,
     depth: usize,
     nodes: usize,
+    /// What the nodes read so far cost, outside project files: a fixed
+    /// amount each, their scalars' bytes, and each alias's copy.
+    cost: usize,
     events: Parser<'a, saphyr_parser::StrInput<'a>>,
-    anchors: HashMap<usize, Node>,
+    /// Each anchored node with its cost and its height.
+    anchors: HashMap<usize, (Node, usize, usize)>,
+}
+
+const NODE_COST: usize = 128;
+const MAX_COST: usize = 4 * 1024 * 1024;
+const MAX_DEPTH: usize = 32;
+
+fn height(node: &Node) -> usize {
+    1 + match &node.kind {
+        Kind::Scalar { .. } => 0,
+        Kind::Seq(items) => items.iter().map(height).max().unwrap_or(0),
+        Kind::Map(entries) => entries.iter().map(|e| height(&e.value)).max().unwrap_or(0),
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -453,8 +468,16 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn too_big(line: u32) -> SyntaxError {
+        SyntaxError {
+            line: Some(line),
+            message: "the document is too deeply nested or too large".into(),
+        }
+    }
+
     fn node(&mut self, event: Event<'a>, span: Span) -> Result<Node, SyntaxError> {
         let line = line(span.start.line());
+        let start_cost = self.cost;
         if self.project {
             self.nodes += 1;
             if self.depth >= 16 || self.nodes > 65536 || matches!(event, Event::Alias(_)) {
@@ -463,19 +486,27 @@ impl<'a> Reader<'a> {
                     message: "use a small, shallow project mapping without YAML aliases".into(),
                 });
             }
-            self.depth += 1;
+        } else {
+            self.cost += NODE_COST;
+            if self.depth >= MAX_DEPTH || self.cost > MAX_COST {
+                return Err(Self::too_big(line));
+            }
         }
+        self.depth += 1;
         let (node, anchor) = match event {
-            Event::Scalar(text, style, anchor, _) => (
-                Node {
-                    line,
-                    kind: Kind::Scalar {
-                        text: text.into_owned(),
-                        plain: style == ScalarStyle::Plain,
+            Event::Scalar(text, style, anchor, _) => {
+                self.cost += text.len();
+                (
+                    Node {
+                        line,
+                        kind: Kind::Scalar {
+                            text: text.into_owned(),
+                            plain: style == ScalarStyle::Plain,
+                        },
                     },
-                },
-                anchor,
-            ),
+                    anchor,
+                )
+            }
             Event::SequenceStart(anchor, _) => {
                 let mut items = Vec::new();
                 loop {
@@ -523,20 +554,27 @@ impl<'a> Reader<'a> {
                 )
             }
             Event::Alias(id) => {
-                let mut node = self.anchors.get(&id).cloned().ok_or(SyntaxError {
+                let (node, cost, node_height) = self.anchors.get(&id).ok_or(SyntaxError {
                     line: Some(line),
                     message: "an alias to an unknown anchor".to_owned(),
                 })?;
+                self.cost = self.cost.saturating_add(*cost);
+                if self.cost > MAX_COST || self.depth - 1 + node_height > MAX_DEPTH {
+                    return Err(Self::too_big(line));
+                }
+                let mut node = node.clone();
                 node.line = line;
+                self.depth -= 1;
                 return Ok(node);
             }
             event => return Err(unexpected(&event, span)),
         };
-        if self.project {
-            self.depth -= 1;
-        }
+        self.depth -= 1;
         if !self.project && anchor != 0 {
-            self.anchors.insert(anchor, node.clone());
+            let cost = self.cost - start_cost;
+            let node_height = height(&node);
+            self.anchors
+                .insert(anchor, (node.clone(), cost, node_height));
         }
         Ok(node)
     }
@@ -556,6 +594,22 @@ fn line(line: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_files_reject_deep_nesting_and_alias_bombs() {
+        let deep = "a:\n".to_owned()
+            + &(1..40)
+                .map(|i| format!("{}a:\n", "  ".repeat(i)))
+                .collect::<String>();
+        assert!(parse(&deep).is_err());
+        let mut bomb = String::from("l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n");
+        for i in 1..12 {
+            let prev = format!("*l{}", i - 1);
+            bomb += &format!("l{i}: &l{i} [{}]\n", vec![prev; 10].join(", "));
+        }
+        assert!(parse(&bomb).is_err());
+        assert!(parse("a: &x [1, 2]\nb: *x\n").is_ok());
+    }
 
     fn scalar(line: u32, text: &str) -> Node {
         Node {

@@ -159,6 +159,21 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// binary does before it starts anything. Runs on a throwaway channel with
 /// a minimal environment.
 pub(crate) fn probe_version(exe: &Path, name: &str, version: &str) -> Result<()> {
+    let out = probe_output(exe)?;
+    let expected = format!("{name} {version}");
+    if out != expected {
+        return Err(Error::Verification(format!(
+            "{} --version printed {out:?}, expected {expected:?}",
+            exe.display(),
+        )));
+    }
+    Ok(())
+}
+
+/// What `exe --version` prints, without its trailing newline, from a
+/// sandboxed, time-limited run. Fails if it can't run, doesn't finish in
+/// time, or exits unsuccessfully.
+pub(crate) fn probe_output(exe: &Path) -> Result<String> {
     let mut command = Command::new(exe);
     command
         .arg("--version")
@@ -219,15 +234,14 @@ pub(crate) fn probe_version(exe: &Path, name: &str, version: &str) -> Result<()>
     if let Some(mut stdout) = child.stdout.take() {
         let _ = stdout.read_to_string(&mut out);
     }
-    let expected = format!("{name} {version}");
-    if !status.success() || out.trim_end() != expected {
+    if !status.success() {
         return Err(Error::Verification(format!(
-            "{} --version printed {:?} ({status}), expected {expected:?}",
+            "{} --version printed {:?} ({status})",
             exe.display(),
             out.trim_end()
         )));
     }
-    Ok(())
+    Ok(out.trim_end().to_owned())
 }
 
 /// Fails unless the bundle at `path` has a valid code signature, nested

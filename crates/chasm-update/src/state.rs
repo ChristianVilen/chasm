@@ -58,13 +58,17 @@ pub struct State {
 impl State {
     /// Whether an automatic check is due at `now_ms`.
     pub fn check_due(&self, now_ms: i64) -> bool {
-        self.next_check_ms.is_none_or(|next| now_ms >= next)
+        // A schedule further out than one interval is from a clock that
+        // has since jumped back.
+        let latest = now_ms.saturating_add(CHECK_INTERVAL.as_millis() as i64);
+        self.next_check_ms
+            .is_none_or(|next| now_ms >= next || next > latest)
     }
 
     pub(crate) fn checked(&mut self, now_ms: i64) {
         self.last_check_ms = Some(now_ms);
         self.failures = 0;
-        self.next_check_ms = Some(now_ms + CHECK_INTERVAL.as_millis() as i64);
+        self.next_check_ms = Some(now_ms.saturating_add(CHECK_INTERVAL.as_millis() as i64));
     }
 
     pub(crate) fn check_failed(&mut self, now_ms: i64) {
@@ -72,7 +76,7 @@ impl State {
         let backoff = FIRST_BACKOFF
             .saturating_mul(1 << (self.failures - 1).min(16))
             .min(CHECK_INTERVAL);
-        self.next_check_ms = Some(now_ms + backoff.as_millis() as i64);
+        self.next_check_ms = Some(now_ms.saturating_add(backoff.as_millis() as i64));
     }
 }
 
@@ -187,6 +191,20 @@ mod tests {
         assert_eq!(state.failures, 0);
         assert_eq!(state.last_check_ms, Some(1000));
         assert!(state.check_due(1000 + 360 * MIN));
+    }
+
+    #[test]
+    fn a_schedule_beyond_one_interval_is_due() {
+        let now = 1_000_000_000;
+        let mut state = State::default();
+        state.checked(now);
+        assert!(!state.check_due(now));
+        // The clock was far ahead when this was written, then corrected.
+        state.next_check_ms = Some(now + 360 * MIN + 1);
+        assert!(state.check_due(now));
+        state.next_check_ms = Some(i64::MAX);
+        assert!(state.check_due(now));
+        assert!(state.check_due(i64::MAX));
     }
 
     #[cfg(unix)]

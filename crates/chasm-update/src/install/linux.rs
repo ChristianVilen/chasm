@@ -202,10 +202,8 @@ pub(crate) fn verify_tree(root: &Path, version: &semver::Version) -> Result<()> 
 
 /// The version the tree's `chasm --version` prints.
 fn installed_version(tree: &Path) -> Option<semver::Version> {
-    let output =
-        chasm_core::spawn::output(Command::new(tree.join("chasm")).arg("--version")).ok()?;
-    let out = String::from_utf8(output.stdout).ok()?;
-    parse_version(out.trim_end().strip_prefix("chasm ")?)
+    let out = verify::probe_output(&tree.join("chasm")).ok()?;
+    parse_version(out.strip_prefix("chasm ")?)
 }
 
 /// Fails unless `SHA256SUMS` in `root` lists every other file there, as
