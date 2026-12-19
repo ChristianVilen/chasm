@@ -2031,7 +2031,11 @@ impl ChatView {
 /// The transcript's rows in view, from where the list painted them.
 #[derive(Default)]
 struct Shown {
+    /// The "New" divider lies above the view, not yet seen.
     new_above: Cell<bool>,
+    /// The "New" divider has been in view since it was placed, so what
+    /// follows it has been read up to.
+    new_seen: Cell<bool>,
     /// The first and last rows in view.
     rows: Cell<Option<(usize, usize)>>,
     /// The rows painted so far this frame, and where.
@@ -2048,18 +2052,21 @@ impl Shown {
         height: gpui::Pixels,
     ) -> bool {
         let mut painted = self.painted.borrow_mut();
-        let above = new.is_some_and(|ix| {
-            painted
-                .iter()
-                .any(|(i, b)| *i == ix && b.top() + height <= viewport.top())
-        });
+        let at = |pred: &dyn Fn(&gpui::Bounds<gpui::Pixels>) -> bool| {
+            new.is_some_and(|ix| painted.iter().any(|(i, b)| *i == ix && pred(b)))
+        };
+        let above = at(&|b| b.top() + height <= viewport.top());
+        if at(&|b| b.top() + height > viewport.top() && b.top() < viewport.bottom()) {
+            self.new_seen.set(true);
+        }
         let rows = painted
             .drain(..)
             .filter(|(_, b)| b.bottom() > viewport.top() && b.top() < viewport.bottom())
             .fold(None, |acc: Option<(usize, usize)>, (ix, _)| {
                 Some(acc.map_or((ix, ix), |(a, b)| (a.min(ix), b.max(ix))))
             });
-        let above = above || new.zip(rows).is_some_and(|(ix, (first, _))| ix < first);
+        let above = !self.new_seen.get()
+            && (above || new.zip(rows).is_some_and(|(ix, (first, _))| ix < first));
         (self.rows.replace(rows) != rows) | (self.new_above.replace(above) != above)
     }
 }

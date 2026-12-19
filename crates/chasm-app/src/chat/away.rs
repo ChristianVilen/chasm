@@ -125,6 +125,7 @@ impl ChatView {
             }
             if let Some(boundary) = self.first_new(cx) {
                 self.away.boundary = Some(boundary);
+                self.shown.new_seen.set(false);
             }
             self.away.unread_on_open = false;
             self.away.watching = true;

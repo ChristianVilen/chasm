@@ -144,6 +144,60 @@ fn returning_to_a_long_reply_keeps_following_until_jump(cx: &mut TestAppContext)
     assert_eq!(boundary(cx), None);
 }
 
+/// Once the reader has scrolled up to the "New" divider, over a first new
+/// row taller than the view, the pill doesn't come back on the way down.
+#[gpui::test]
+fn reading_up_to_the_new_divider_retires_the_new_messages_pill(cx: &mut TestAppContext) {
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, vec![(1, live(1, ""))], 0);
+    serve(cx, turns(0, 3), None);
+    let chat = &chats[0];
+    activate(cx);
+    cx.deactivate_window();
+    frames(cx);
+    let tall = "a long paragraph of the agent's report ".repeat(150);
+    upsert(
+        cx,
+        vec![
+            reply(6, &tall, ItemStatus::Complete),
+            reply(7, &rich(3, "").repeat(6), ItemStatus::Complete),
+        ],
+        8,
+        1,
+    );
+    activate(cx);
+    assert!(chat.read_with(cx, |c, _| c.away.row.is_some()));
+    let pill = |cx: &mut VisualTestContext| cx.debug_bounds("new-messages").is_some();
+    assert!(pill(cx), "no pill over unread rows above");
+    let scroll = |cx: &mut VisualTestContext, dy: f32| {
+        let over = chat.read_with(cx, |c, _| c.list.viewport_bounds().center());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: over,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        frames(cx);
+    };
+    let divider_in_view = |cx: &mut VisualTestContext| {
+        let view = chat.read_with(cx, |c, _| c.list.viewport_bounds());
+        cx.debug_bounds("new-divider")
+            .is_some_and(|d| d.top() >= view.top() && d.bottom() <= view.bottom())
+    };
+    let mut steps = 0;
+    while !divider_in_view(cx) {
+        scroll(cx, 200.);
+        steps += 1;
+        assert!(steps < 500, "never reached the divider");
+    }
+    assert!(!pill(cx), "the pill showed with the divider in view");
+    for _ in 0..steps + 5 {
+        scroll(cx, -200.);
+    }
+    assert!(chat.read_with(cx, |c, _| c.list.is_scrolled_to_end() == Some(true)));
+    assert!(cx.debug_bounds("new-divider").is_none());
+    assert!(!pill(cx), "the pill came back after the new rows were read");
+}
+
 #[gpui::test]
 fn returning_mid_stream_marks_the_changed_part_and_keeps_the_reader_in_place(
     cx: &mut TestAppContext,
