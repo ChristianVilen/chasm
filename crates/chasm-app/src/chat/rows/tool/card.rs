@@ -113,7 +113,11 @@ impl ChatView {
                 .map(|command| {
                     InputWell::Command(crate::paths::tilde_in(&shown_command(command, &dirs)))
                 })
-        } else if input_well_shown(tool, name, input) {
+        } else if input_well_shown(tool, name, input)
+            || (self.harness() == chasm_model::Harness::OpenCode
+                && tool == ToolKind::Read
+                && input["path"].is_string())
+        {
             Some(match tool_questions(input) {
                 Some(questions) => InputWell::Questions(questions),
                 None => match input_fields(input) {

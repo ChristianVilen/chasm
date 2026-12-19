@@ -7,6 +7,89 @@ use serde_json::json;
 const TURNS: &str = include_str!("../fixtures/turns.jsonl");
 const EVENTS: &str = include_str!("../fixtures/events.jsonl");
 
+#[test]
+fn stock_cards_keep_paths_and_distinguish_rejection_from_execution() {
+    let capture = include_str!("../fixtures/cards.jsonl");
+    let events = replay(capture);
+    assert_eq!(events, replay(capture));
+    for (name, raw_key, kind) in [
+        ("apply_patch", "patchText", ToolKind::Edit),
+        ("read", "path", ToolKind::Read),
+    ] {
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ItemCompleted { item }
+            if matches!(&item.body, ItemBody::ToolCall { tool, name: actual, input, .. }
+                if *tool == kind && actual == name && input["file_path"] == "chasm-smoke.txt"
+                    && input[raw_key].is_string())))
+        );
+    }
+    let result = |call: &str| {
+        let target = ItemId::tool(RunSeq(1), call);
+        let results: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::ItemResult { id, result } if *id == target => Some(result),
+                _ => None,
+            })
+            .collect();
+        let [result] = results.as_slice() else {
+            panic!("{call}: {results:?}")
+        };
+        *result
+    };
+    let denied = result("call_deny");
+    assert_eq!(denied.outcome, ToolOutcome::Error);
+    assert_eq!(denied.exit_code, None);
+    assert_eq!(denied.preview, "The user declined this tool call");
+    let failed = result("call_fail");
+    assert_eq!(failed.outcome, ToolOutcome::Error);
+    assert_eq!(failed.exit_code, Some(7));
+    assert_eq!(failed.preview, "failing\n\nExit code: 7");
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        Event::TurnEnded {
+            outcome: TurnOutcome::Interrupted {},
+            ..
+        }
+    )));
+}
+
+#[test]
+fn an_explicit_stop_after_a_denial_still_interrupts_the_turn() {
+    let mut frames = Vec::new();
+    for line in include_str!("../fixtures/cards.jsonl").lines() {
+        frames.push(line.to_owned());
+        let frame: Value = serde_json::from_str(line).unwrap();
+        let update = &frame["msg"]["params"]["update"];
+        if update["toolCallId"] == "call_deny" && update["status"] == "failed" {
+            frames.push(
+                json!({
+                    "t_ms": frame["t_ms"],
+                    "dir": "in",
+                    "msg": {"jsonrpc": "2.0", "method": "session/cancel",
+                        "params": {"sessionId": frame["msg"]["params"]["sessionId"]}},
+                })
+                .to_string(),
+            );
+        }
+    }
+    assert_eq!(
+        replay(&frames.join("\n"))
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Event::TurnEnded {
+                    outcome: TurnOutcome::Interrupted {},
+                    ..
+                }
+            ))
+            .count(),
+        1,
+    );
+}
+
 fn reduce(events: &[Event]) -> chasm_model::reducer::State {
     use chasm_model::{
         SpoolFile, SpoolPos,
@@ -243,7 +326,7 @@ fn live_choices_permissions_forms_and_steering() {
                 }
             ))
             .count(),
-        3
+        2
     );
 }
 

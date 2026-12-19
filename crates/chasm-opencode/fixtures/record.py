@@ -11,7 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 child = sys.argv[1:] == ["child"]
-events = child or sys.argv[1:] == ["events"]
+cards = sys.argv[1:] == ["cards"]
+events = child or cards or sys.argv[1:] == ["events"]
 background = "sleep 1 && echo blue"
 recovered = threading.Event()
 compacted = threading.Event()
@@ -41,6 +42,16 @@ if events:
     tools["background"] = (
         "shell",
         dict(command=background, description="Print later", background=True),
+    )
+if cards:
+    tools.update(
+        edit=(
+            "apply_patch",
+            dict(patchText="*** Begin Patch\n*** Add File: chasm-smoke.txt\n+sample\n*** End Patch"),
+        ),
+        read=("read", dict(path="chasm-smoke.txt")),
+        deny=("shell", dict(command="touch denied-marker.txt", description="Create marker")),
+        fail=("shell", dict(command="echo failing; exit 7", description="Exit with failure")),
     )
 release = threading.Event()
 image_seen = threading.Event()
@@ -148,6 +159,8 @@ class Provider(BaseHTTPRequestHandler):
 def record(root, port):
     work = root / "work"
     work.mkdir()
+    if cards:
+        (work / "chasm-smoke.txt").write_text("sample\n")
     config = root / "config"
     config.mkdir()
     catalog = root / "models.json"
@@ -248,6 +261,7 @@ def record(root, port):
                         "allow_once"
                         if (action == "allow" and command == "echo allowed")
                         or (action == "background" and command == background)
+                        or (cards and action == "fail" and command == "echo failing; exit 7")
                         else "reject_once"
                     )
                     opt = next(o for o in msg["params"]["options"] if o["kind"] == kind)
@@ -309,6 +323,12 @@ def record(root, port):
             session = call("session/new", **base)
 
             sid = session["sessionId"]
+            if cards:
+                for action in ["edit", "read", "deny", "fail"]:
+                    call("session/prompt", sessionId=sid, prompt=blocks("Probe " + action))
+                assert not (work / "denied-marker.txt").exists()
+                call("session/load", sessionId=sid, **base)
+                return
             if child:
                 action = "allow"
                 call("session/prompt", sessionId=sid, prompt=blocks("Probe delegate"))
@@ -402,7 +422,9 @@ def record(root, port):
             with Path(name + ".jsonl").open("x") as output:
                 output.write(data)
 
-    if events:
+    if cards:
+        run("cards")
+    elif events:
         run("child" if child else "events")
     else:
         run("restart", run("turns"))

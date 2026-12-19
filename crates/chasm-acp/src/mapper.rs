@@ -65,6 +65,8 @@ pub struct AcpMapper<D> {
     /// The failure the turn's latest assistant text reports, if it ends on
     /// it.
     failure: Option<String>,
+    /// An agent can end a prompt as cancelled after a permission rejection.
+    denied_turn: Option<TurnId>,
     /// A child can be speaking while the parent streams its next turn.
     text: HashMap<ScopeId, Text>,
     launches: HashMap<TaskId, ItemId>,
@@ -198,6 +200,7 @@ impl<D: Dialect> AcpMapper<D> {
             missed_steers: Vec::new(),
             usage: UsageSnapshot::default(),
             failure: None,
+            denied_turn: None,
             text: HashMap::new(),
             launches: HashMap::new(),
             background_shell_ms: None,
@@ -336,6 +339,7 @@ impl<D: Dialect> AcpMapper<D> {
             }
             Message::Notification { method, .. } => {
                 if method == "session/cancel" {
+                    self.denied_turn = None;
                     for tool in self
                         .tools
                         .values_mut()
@@ -521,6 +525,7 @@ impl<D: Dialect> AcpMapper<D> {
                     self.flush_text(ItemStatus::Complete, out);
                 }
                 let outcome = match stop {
+                    "cancelled" if self.denied_turn == Some(turn) => TurnOutcome::Completed {},
                     "cancelled" => TurnOutcome::Interrupted {},
                     "end_turn" => match current.then(|| self.failure.take()).flatten() {
                         Some(message) => TurnOutcome::Error { message },
@@ -1029,6 +1034,7 @@ impl<D: Dialect> AcpMapper<D> {
                 // A new tool call means the turn went on past any failure.
                 if child.is_none() {
                     self.failure = None;
+                    self.denied_turn = None;
                 }
                 let body = self.dialect.tool(update);
                 out.push(CanonicalEvent::ItemStarted {
@@ -1097,13 +1103,18 @@ impl<D: Dialect> AcpMapper<D> {
             }
         }
         let tool = self.tools.get_mut(call_id).expect("inserted above");
+        let exit_code = self.dialect.exit_code(&tool.call);
         let outcome = match tool.call["status"].as_str() {
+            Some("completed") if exit_code.is_some_and(|code| code != 0) => ToolOutcome::Error,
             Some("completed") => ToolOutcome::Success,
             Some("failed") if tool.cancelled => ToolOutcome::Interrupted,
             Some("failed") => ToolOutcome::Error,
             _ => return Some(id),
         };
         tool.done = true;
+        if child.is_none() && !tool.cancelled && self.dialect.permission_denied(&tool.call) {
+            self.denied_turn = tool.turn;
+        }
         // The final update's output, else what an earlier one reported.
         let call = std::mem::take(&mut tool.call);
         if outcome == ToolOutcome::Success && self.dialect.background_shell(&call) {
@@ -1140,7 +1151,7 @@ impl<D: Dialect> AcpMapper<D> {
                 preview: preview.to_owned(),
                 full: (cut && readable).then(|| at.position(self.run.seq)),
                 patch: Vec::new(),
-                exit_code: None,
+                exit_code,
             },
         });
         Some(id)

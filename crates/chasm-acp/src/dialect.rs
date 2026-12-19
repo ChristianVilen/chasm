@@ -50,6 +50,16 @@ pub trait Dialect: Send {
         false
     }
 
+    /// A failed call whose permission was declined before execution.
+    fn permission_denied(&self, _call: &Value) -> bool {
+        false
+    }
+
+    /// The process exit status, if the tool was an executed command.
+    fn exit_code(&self, _call: &Value) -> Option<i32> {
+        None
+    }
+
     /// A background launch acknowledgement replaces the tool result.
     fn background_launch(
         &mut self,

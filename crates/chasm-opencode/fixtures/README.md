@@ -88,3 +88,13 @@ The simulated provider delegates a task and asks the child to run
 after the parent's prompt response. Its tool ID includes the child session
 prefix, as do the child's tool updates. Repeated mode requests drain the
 child updates and the parent's subsequent wake.
+
+Run `python3 "$recorder" cards` for `cards.jsonl`, using the same stock
+2.6.4 executable and local provider. The recorder seeds a file, reads it
+with the native `path` argument, rejects `touch denied-marker.txt` and
+verifies that its file is absent. It approves a command that prints a line
+and exits 7. The denied prompt reports `cancelled`. The executed command
+reports tool status `completed` and supplies the exit code in metadata.
+The requested `apply_patch` is unavailable with this provider setup, but
+the tool frames still carry its patch input and location. The capture ends
+with `session/load` replaying the recorded calls.

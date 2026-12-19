@@ -4,7 +4,7 @@
 use super::*;
 use crate::opencode::{blocks, open};
 
-const SNAPSHOT_VERSION: u8 = 1;
+const SNAPSHOT_VERSION: u8 = 2;
 
 struct Session {
     id: String,

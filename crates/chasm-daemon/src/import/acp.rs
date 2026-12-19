@@ -17,7 +17,11 @@ pub(super) enum Message {
         cancelled: bool,
     },
     /// What a tool call returned, or the error that it failed with.
-    Result { output: String, failed: bool },
+    Result {
+        output: String,
+        failed: bool,
+        raw_output: Value,
+    },
 }
 
 /// The messages as what chasm wrote to the agent and it answered in a run that
@@ -98,13 +102,17 @@ pub(super) fn frames(
                     *flag = true;
                 }
             }
-            Message::Result { output, failed } => {
+            Message::Result {
+                output,
+                failed,
+                raw_output,
+            } => {
                 if let Some(id) = awaiting.pop_front() {
                     let status = if failed { "failed" } else { "completed" };
                     out.push((
                         update(
                             json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
-                            "status": status,
+                            "status": status, "rawOutput": raw_output,
                             "content": [{"type": "content",
                                          "content": {"type": "text", "text": output}}]}),
                         ),

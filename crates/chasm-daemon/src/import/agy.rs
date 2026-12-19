@@ -99,7 +99,11 @@ pub(super) fn from(mut reader: impl BufRead, transcript: Transcript) -> Option<V
                 (_, Some(content)) => content.to_string(),
                 _ => String::new(),
             };
-            Message::Result { output, failed }
+            Message::Result {
+                output,
+                failed,
+                raw_output: serde_json::Value::Null,
+            }
         } else {
             continue;
         };

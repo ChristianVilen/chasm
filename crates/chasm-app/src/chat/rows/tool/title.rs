@@ -123,9 +123,19 @@ pub(crate) fn tool_arg(tool: ToolKind, input: &serde_json::Value, dirs: &[String
                 read_range(input)
             )
         }),
-        ToolKind::Edit | ToolKind::Write => {
-            field("file_path").map(|path| crate::paths::shown_path(&path, dirs))
-        }
+        ToolKind::Edit | ToolKind::Write => field("file_path")
+            .map(|path| crate::paths::shown_path(&path, dirs))
+            .or_else(|| {
+                let paths = input["file_paths"].as_array()?;
+                Some(
+                    paths
+                        .iter()
+                        .filter_map(|path| path.as_str())
+                        .map(|path| crate::paths::shown_path(path, dirs))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+            }),
         // A search by what it looks for, a listing by where.
         ToolKind::Glob | ToolKind::Grep => field("pattern")
             .or_else(|| field("path").map(|path| crate::paths::shown_path(&path, dirs))),
@@ -302,6 +312,37 @@ mod tests {
                 format!("a.rs:{offset}–{}", u64::MAX)
             );
         }
+    }
+
+    #[test]
+    fn open_code_summaries_use_native_read_and_patch_paths() {
+        use serde_json::{Value, json};
+        let render = |name, input| {
+            let (tool, input) = chasm_opencode::tool_fields(name, input, &Value::Null);
+            tool_arg(tool, &input, &["/work".to_owned()])
+        };
+        assert_eq!(
+            render(
+                "read",
+                json!({"path": "/work/smoke.txt", "offset": 3, "limit": 4})
+            ),
+            "smoke.txt:3–6"
+        );
+        assert_eq!(
+            render(
+                "apply_patch",
+                json!({"patchText": concat!(
+                    "*** Begin Patch\n",
+                    "*** Update File: /work/old.txt\n",
+                    "*** Move to: /work/new.txt\n",
+                    "@@\n",
+                    "+*** Add File: not-a-header.txt\n",
+                    "*** Delete File: /work/discard.txt\n",
+                    "*** End Patch",
+                )})
+            ),
+            "old.txt, new.txt, discard.txt"
+        );
     }
 
     /// A path reads from the session's directory, and a read in part says

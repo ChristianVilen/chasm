@@ -994,6 +994,7 @@ dependencies = [
  "chasm-markup",
  "chasm-markup-view",
  "chasm-model",
+ "chasm-opencode",
  "chasm-protocol",
  "chasm-run",
  "chasm-terminal-view",

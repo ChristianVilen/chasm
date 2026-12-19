@@ -2,7 +2,7 @@
 use chasm_acp::{Dialect, Route, acp_tool_kind, wire::RpcError};
 use chasm_model::{
     AgentInfo, CanonicalEvent as Event, ItemBody, ItemId, ModelOption, Question, QuestionOption,
-    RunTracker, TaskId, ToolKind,
+    RunTracker, TaskId, ToolKind, ToolOutcome, ToolResult,
 };
 use serde_json::{Map, Value, json};
 
@@ -27,6 +27,37 @@ fn running_shell(meta: &Value) -> Option<&str> {
     meta["shellID"]
         .as_str()
         .filter(|id| !id.is_empty() && meta["status"] == "running")
+}
+
+const DENIED: &str = "The user declined this tool call";
+
+/// The denial receipt survives in the preview of live, replayed and imported calls.
+pub fn permission_denied(result: &ToolResult) -> bool {
+    result.outcome == ToolOutcome::Error && result.exit_code.is_none() && result.preview == DENIED
+}
+
+fn patch_paths(patch: &str) -> Vec<&str> {
+    let mut lines = patch.lines();
+    if lines.next() != Some("*** Begin Patch") {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for line in lines.take_while(|line| *line != "*** End Patch") {
+        if let Some(path) = [
+            "*** Add File: ",
+            "*** Delete File: ",
+            "*** Update File: ",
+            "*** Move to: ",
+        ]
+        .iter()
+        .find_map(|prefix| line.strip_prefix(prefix))
+        .filter(|path| !path.trim().is_empty() && !path.contains(char::is_control))
+            && !paths.contains(&path)
+        {
+            paths.push(path);
+        }
+    }
+    paths
 }
 
 /// Normalize the native fields used by live and historical tool cards.
@@ -59,6 +90,23 @@ pub fn tool_fields(name: &str, mut input: Value, meta: &Value) -> (ToolKind, Val
         ] {
             if let Some(v) = obj.remove(from) {
                 obj.insert(to.into(), v);
+            }
+        }
+        if matches!(tool, ToolKind::Read | ToolKind::Edit | ToolKind::Write)
+            && !obj.contains_key("file_path")
+        {
+            if let Some(path) = obj.get("path").and_then(Value::as_str) {
+                obj.insert("file_path".into(), json!(path));
+            } else if tool == ToolKind::Edit
+                && let Some(patch) = obj.get("patchText").and_then(Value::as_str)
+            {
+                let paths = patch_paths(patch);
+                let (key, value) = match paths.as_slice() {
+                    [] => return (tool, input),
+                    [path] => ("file_path", json!(path)),
+                    _ => ("file_paths", json!(paths)),
+                };
+                obj.insert(key.into(), value);
             }
         }
     }
@@ -104,6 +152,19 @@ impl Dialect for OpenCode {
     fn background_shell(&self, call: &Value) -> bool {
         matches!(call["name"].as_str(), Some("shell" | "bash"))
             && running_shell(&call["rawOutput"]["metadata"]).is_some()
+    }
+
+    fn permission_denied(&self, call: &Value) -> bool {
+        call["status"] == "failed" && call["rawOutput"]["error"] == DENIED
+    }
+
+    fn exit_code(&self, call: &Value) -> Option<i32> {
+        if !matches!(call["name"].as_str(), Some("shell" | "bash"))
+            || call["rawOutput"]["metadata"]["status"] != "completed"
+        {
+            return None;
+        }
+        i32::try_from(call["rawOutput"]["metadata"]["exit"].as_i64()?).ok()
     }
 
     fn background_launch(

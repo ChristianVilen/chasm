@@ -52,13 +52,15 @@ impl ChatView {
                     well()
                         .flex()
                         .gap(style::space::S6)
-                        .child(
-                            div()
-                                .flex_none()
-                                .ty(style::ty::CAPTION.code())
-                                .text_color(style::faint())
-                                .child("$"),
-                        )
+                        .when(!permission_denied(self.harness(), result), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .ty(style::ty::CAPTION.code())
+                                    .text_color(style::faint())
+                                    .child("$"),
+                            )
+                        })
                         .child(
                             pre(command, select)
                                 .flex_1()

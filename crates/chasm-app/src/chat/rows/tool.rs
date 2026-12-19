@@ -123,6 +123,9 @@ impl ChatView {
                 },
             ),
             ToolState::Interrupted => text(took("Interrupted".to_owned()), style::faint()),
+            ToolState::Failed if permission_denied(self.harness(), result.as_ref()) => {
+                text("Permission denied".to_owned(), style::faint())
+            }
             ToolState::Failed => {
                 let what = match result.as_ref().and_then(|r| r.exit_code) {
                     Some(code) if code != 0 => format!("Exit {code}"),
@@ -438,6 +441,14 @@ pub(in crate::chat) fn tool_state(status: ItemStatus, result: Option<&ToolResult
         None if status == ItemStatus::Interrupted => ToolState::Interrupted,
         None => ToolState::Running,
     }
+}
+
+pub(in crate::chat::rows) fn permission_denied(
+    harness: chasm_model::Harness,
+    result: Option<&ToolResult>,
+) -> bool {
+    harness == chasm_model::Harness::OpenCode
+        && result.is_some_and(chasm_opencode::permission_denied)
 }
 
 /// Whether a call's card opens: a finished command that printed nothing

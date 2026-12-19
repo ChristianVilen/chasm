@@ -1984,11 +1984,16 @@ impl HistoryBrowser {
                     [one] => card(one),
                     calls => {
                         let open = preview.open.contains(&first);
-                        let sentence = calls_sentence(
-                            calls
-                                .iter()
-                                .map(|(_, t)| (t.tool, t.name.as_str(), &t.input, false)),
-                        );
+                        // OpenCode's History preview has the requests without their outcomes.
+                        let sentence = if preview.key.0 == Harness::OpenCode {
+                            format!("{} tool calls", calls.len())
+                        } else {
+                            calls_sentence(
+                                calls
+                                    .iter()
+                                    .map(|(_, t)| (t.tool, t.name.as_str(), &t.input, false)),
+                            )
+                        };
                         let header = fold_header(
                             open,
                             cx.listener(move |this, _, _, cx| {

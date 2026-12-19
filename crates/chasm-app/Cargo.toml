@@ -31,6 +31,7 @@ chasm-doctor = { path = "../chasm-doctor" }
 chasm-editor = { path = "../chasm-editor" }
 chasm-markup-view = { path = "../chasm-markup-view" }
 chasm-model = { path = "../chasm-model" }
+chasm-opencode = { path = "../chasm-opencode" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-terminal-view = { path = "../chasm-terminal-view" }

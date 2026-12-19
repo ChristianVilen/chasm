@@ -69,7 +69,7 @@ impl ChatView {
                         crate::chat::dock::duration(ms / 1000)
                     )))
                     .child(dotted(ellipsis(lowercase_first(&sentence)), style::faint()).min_w_0()),
-                (None, [one]) => line.child(what_call_did(one, states[0], &dirs)),
+                (None, [one]) => line.child(what_call_did(one, states[0], self.harness(), &dirs)),
                 (None, _) => line.child(ellipsis(sentence)),
             };
             return fold_header(open, cx.listener(toggle(key)))
@@ -261,10 +261,15 @@ impl ChatView {
 pub(in crate::chat::rows) fn what_call_did(
     row: &TimelineRow,
     state: ToolState,
+    harness: chasm_model::Harness,
     dirs: &[String],
 ) -> Div {
     let ItemBody::ToolCall {
-        tool, name, input, ..
+        tool,
+        name,
+        input,
+        result,
+        ..
     } = &row.item.body
     else {
         return div();
@@ -279,10 +284,42 @@ pub(in crate::chat::rows) fn what_call_did(
     if let Some(patch) = Patch::of(&row.item.body) {
         return div().child(patch.summary(state));
     }
-    step_line(
-        done_verb(*tool, name, failed),
-        call_arg(*tool, name, input, dirs),
-    )
+    let verb = match call_summary(harness, *tool, result.as_ref(), failed) {
+        CallSummary::Denied => "Permission denied for",
+        CallSummary::CommandFailed => "Command failed",
+        summary => done_verb(*tool, name, summary == CallSummary::Failed),
+    };
+    step_line(verb, call_arg(*tool, name, input, dirs))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallSummary {
+    Finished,
+    Failed,
+    Denied,
+    CommandFailed,
+}
+
+fn call_summary(
+    harness: chasm_model::Harness,
+    tool: ToolKind,
+    result: Option<&ToolResult>,
+    failed: bool,
+) -> CallSummary {
+    if permission_denied(harness, result) {
+        CallSummary::Denied
+    } else if harness == chasm_model::Harness::OpenCode
+        && tool == ToolKind::Bash
+        && result
+            .and_then(|r| r.exit_code)
+            .is_some_and(|code| code != 0)
+    {
+        CallSummary::CommandFailed
+    } else if failed {
+        CallSummary::Failed
+    } else {
+        CallSummary::Finished
+    }
 }
 
 /// What a finished call of `tool` named `name` did, as a past-tense verb.
@@ -382,7 +419,12 @@ pub(in crate::chat) fn run_sentence(
             || result
                 .as_ref()
                 .map_or(cut, |r| r.outcome != ToolOutcome::Success);
-        Some((*tool, name.as_str(), input, failed))
+        Some((
+            *tool,
+            name.as_str(),
+            input,
+            call_summary(harness, *tool, result.as_ref(), failed),
+        ))
     });
     work_sentence(calls, &agents, started)
 }
@@ -392,13 +434,28 @@ pub(in crate::chat) fn run_sentence(
 pub(crate) fn calls_sentence<'a>(
     calls: impl IntoIterator<Item = (ToolKind, &'a str, &'a serde_json::Value, bool)>,
 ) -> String {
-    work_sentence(calls, &[], false)
+    work_sentence(
+        calls.into_iter().map(|(tool, name, input, failed)| {
+            (
+                tool,
+                name,
+                input,
+                if failed {
+                    CallSummary::Failed
+                } else {
+                    CallSummary::Finished
+                },
+            )
+        }),
+        &[],
+        false,
+    )
 }
 
 /// [`calls_sentence`], then the subagents `agents` it ran, if any, or,
 /// if they go on on their own, `started`.
-pub(in crate::chat::rows) fn work_sentence<'a>(
-    calls: impl IntoIterator<Item = (ToolKind, &'a str, &'a serde_json::Value, bool)>,
+fn work_sentence<'a>(
+    calls: impl IntoIterator<Item = (ToolKind, &'a str, &'a serde_json::Value, CallSummary)>,
     agents: &[&str],
     started: bool,
 ) -> String {
@@ -409,7 +466,7 @@ pub(in crate::chat::rows) fn work_sentence<'a>(
         args: Vec<String>,
     }
     let mut groups: Vec<Group> = Vec::new();
-    for (tool, name, input, failed) in calls {
+    for (tool, name, input, summary) in calls {
         if tool == ToolKind::Agents {
             // Counted by the subagents it is for.
             let verb = match name {
@@ -440,11 +497,18 @@ pub(in crate::chat::rows) fn work_sentence<'a>(
             continue;
         }
         let (verb, noun) = match tool {
+            ToolKind::Bash if summary == CallSummary::Denied => {
+                ("permission denied for", "command")
+            }
+            _ if summary == CallSummary::Denied => ("permission denied for", "tool call"),
+            ToolKind::Bash if summary == CallSummary::CommandFailed => ("ran", "failed command"),
             ToolKind::Agents => unreachable!("counted above"),
             ToolKind::Other if name == TOOL_SEARCH => ("looked up", "tool"),
             ToolKind::Read => ("read", "file"),
             ToolKind::Grep | ToolKind::Glob | ToolKind::WebSearch => ("searched", "time"),
-            ToolKind::Edit | ToolKind::Write if failed => ("tried to edit", "file"),
+            ToolKind::Edit | ToolKind::Write if summary == CallSummary::Failed => {
+                ("tried to edit", "file")
+            }
             ToolKind::Edit | ToolKind::Write => ("edited", "file"),
             ToolKind::Bash => ("ran", "command"),
             ToolKind::WebFetch => ("fetched", "page"),
@@ -453,25 +517,33 @@ pub(in crate::chat::rows) fn work_sentence<'a>(
             ToolKind::Other => ("performed", "other action"),
         };
         // A file read or edited in parts counts once, by its full path.
-        let arg = match tool {
-            ToolKind::Read | ToolKind::Edit | ToolKind::Write => input
-                .get("file_path")
-                .and_then(|p| p.as_str())
-                .map_or_else(String::new, str::to_owned),
-            _ => tool_arg(tool, input, &[]),
+        let args = match tool {
+            ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
+                if let Some(paths) = input["file_paths"].as_array() {
+                    paths
+                        .iter()
+                        .filter_map(|path| path.as_str().map(str::to_owned))
+                        .collect()
+                } else {
+                    vec![input["file_path"].as_str().unwrap_or_default().to_owned()]
+                }
+            }
+            _ => vec![tool_arg(tool, input, &[])],
         };
-        match groups.iter_mut().find(|g| g.verb == verb) {
+        match groups.iter_mut().find(|g| g.verb == verb && g.noun == noun) {
             Some(g) => {
                 g.calls += 1;
-                if !g.args.contains(&arg) {
-                    g.args.push(arg);
+                for arg in args {
+                    if !g.args.contains(&arg) {
+                        g.args.push(arg);
+                    }
                 }
             }
             None => groups.push(Group {
                 verb,
                 noun,
                 calls: 1,
-                args: vec![arg],
+                args,
             }),
         }
     }
@@ -576,6 +648,39 @@ mod tests {
         assert_eq!(
             run_sentence(&refs, chasm_model::Harness::Claude, false),
             "Read 2 files, searched once and ran 2 commands"
+        );
+    }
+
+    #[test]
+    fn open_code_folds_distinguish_denied_and_failed_commands() {
+        let with_result = |command, preview: &str, exit_code| {
+            let mut row = call(ToolKind::Bash, "shell", command);
+            if let ItemBody::ToolCall { result, .. } = &mut row.item.body {
+                *result = Some(ToolResult {
+                    outcome: ToolOutcome::Error,
+                    preview: preview.into(),
+                    exit_code,
+                    patch: vec![],
+                    full: None,
+                });
+            }
+            row
+        };
+        let denied = with_result(
+            "touch denied-marker.txt",
+            "The user declined this tool call",
+            None,
+        );
+        let failed = with_result("exit 7", "Exit code: 7", Some(7));
+        let ok = call(ToolKind::Bash, "shell", "echo allowed");
+        let calls = [&denied, &failed, &ok];
+        assert_eq!(
+            run_sentence(&calls, chasm_model::Harness::OpenCode, false),
+            "Permission denied for 1 command, ran 1 failed command and ran 1 command"
+        );
+        assert_eq!(
+            run_sentence(&calls, chasm_model::Harness::Claude, false),
+            "Ran 3 commands"
         );
     }
 

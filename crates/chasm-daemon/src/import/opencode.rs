@@ -54,9 +54,7 @@ pub(super) fn read(path: &Path, id: &str) -> Read {
                 };
                 let state = &data["state"];
                 let failed = state["status"] == "error";
-                let (_, input) =
-                    chasm_opencode::tool_fields(name, state["input"].clone(), &state["metadata"]);
-                tools.push((name.to_owned(), input));
+                tools.push((name.to_owned(), state["input"].clone()));
                 let mut output = state["content"]
                     .as_array()
                     .into_iter()
@@ -70,7 +68,14 @@ pub(super) fn read(path: &Path, id: &str) -> Read {
                         .unwrap_or("Tool failed")
                         .to_owned();
                 }
-                result = Some(Message::Result { output, failed });
+                result = Some(Message::Result {
+                    output,
+                    failed,
+                    raw_output: serde_json::json!({
+                        "metadata": state["metadata"],
+                        "error": state["error"]["message"],
+                    }),
+                });
             }
             _ => continue,
         }
@@ -157,4 +162,48 @@ fn resume_replays_only_the_snapshot_before_the_import_note() {
     ] {
         assert!(!text.contains(absent));
     }
+}
+
+#[test]
+fn resume_preserves_native_tool_details_and_exit_status() {
+    use chasm_model::{ItemBody, ToolOutcome};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("opencode.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../../../chasm-history/fixtures/opencode.sql"))
+        .unwrap();
+    db.execute_batch(r#"
+        INSERT INTO session_part VALUES
+        ('ses_main','b',5,'{"type":"tool","name":"read","state":{"status":"completed","input":{"path":"smoke.txt"}}}'),
+        ('ses_main','b',6,'{"type":"tool","name":"apply_patch","state":{"status":"completed","input":{"patchText":"*** Begin Patch\n*** Add File: smoke.txt\n+sample\n*** End Patch"}}}'),
+        ('ses_main','b',7,'{"type":"tool","name":"shell","state":{"status":"error","input":{"command":"touch denied-marker.txt"},"error":{"type":"aborted","message":"The user declined this tool call"}}}'),
+        ('ses_main','b',8,'{"type":"tool","name":"shell","state":{"status":"completed","input":{"command":"exit 7"},"metadata":{"status":"completed","exit":7},"content":[{"type":"text","text":"Exit code: 7"}]}}');
+    "#).unwrap();
+    let items = read(&path, "ses_main").unwrap().unwrap();
+    let call = |field: &str, value: &str| {
+        items
+            .iter()
+            .find_map(|i| match &i.body {
+                ItemBody::ToolCall {
+                    input,
+                    result: Some(result),
+                    ..
+                } if input[field] == value => Some((input, result)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(call("path", "smoke.txt").0["file_path"], "smoke.txt");
+    let patch = call(
+        "patchText",
+        "*** Begin Patch\n*** Add File: smoke.txt\n+sample\n*** End Patch",
+    )
+    .0;
+    assert_eq!(patch["file_path"], "smoke.txt");
+    let denied = call("command", "touch denied-marker.txt").1;
+    assert!(chasm_opencode::permission_denied(denied));
+    let failed = call("command", "exit 7").1;
+    assert_eq!(failed.outcome, ToolOutcome::Error);
+    assert_eq!(failed.exit_code, Some(7));
+    assert_eq!(failed.preview, "Exit code: 7");
 }
