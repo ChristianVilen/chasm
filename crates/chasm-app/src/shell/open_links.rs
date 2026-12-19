@@ -301,9 +301,16 @@ impl Shell {
     }
 
     /// Selects `worktree` in its profile, as it was left or empty, asking
-    /// for the profile of a project that has none.
+    /// for the profile of a project that has none. Its project stays in
+    /// the sidebar, which shows only what it lists.
     fn show_checkout(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
         self.set_stage(Stage::Showing(Goal::Worktree(worktree.clone())));
+        if !self.listed_in_sidebar(&worktree, cx) {
+            let projects = vec![worktree.project.clone()];
+            self.hub.update(cx, |hub, _| {
+                hub.act(Action::KeepSidebarProjects { projects })
+            });
+        }
         let unplaced = self.all.multi() && self.all.worktree_profile(&worktree).is_none();
         if unplaced {
             let root = (self.all.projects.iter())
@@ -369,7 +376,8 @@ impl Shell {
                 Goal::Worktree(worktree) => {
                     let shown = self.loose.is_none()
                         && !self.page_open()
-                        && self.worktree.as_ref() == Some(worktree);
+                        && self.worktree.as_ref() == Some(worktree)
+                        && self.listed_in_sidebar(worktree, cx);
                     // The user didn't choose a profile for it.
                     let unplaced =
                         self.all.multi() && self.all.worktree_profile(worktree).is_none();
@@ -874,6 +882,13 @@ mod shell_tests {
                     if *worktree == checkout("o", other_text)
             ),
             "{selected:?}"
+        );
+        // The sidebar shows only what it lists.
+        let kept = last_acted(cx, |a| matches!(a, Action::KeepSidebarProjects { .. }));
+        assert!(
+            matches!(&kept, Some((_, Action::KeepSidebarProjects { projects }))
+                if *projects == [ProjectId("o".into())]),
+            "{kept:?}"
         );
         only_navigates(cx, from);
     }
