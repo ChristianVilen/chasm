@@ -141,6 +141,9 @@ pub(crate) struct Snapshot {
     pub reply: Option<String>,
     /// The first turn ID of that turn, which a steer doesn't change.
     pub turn: Option<chasm_model::TurnId>,
+    /// The prompts of other agents that turn reports on: each one's action
+    /// and sender.
+    pub owes: Vec<(chasm_model::ActionId, SessionId)>,
 }
 
 enum Msg {
@@ -1229,7 +1232,7 @@ impl Actor {
         );
         if self.reported.as_ref() != Some(&reported) {
             if let Ok(session) = self.session.parse() {
-                let owed = crate::report::owed(
+                let mut owed = crate::report::owed(
                     session,
                     live,
                     turn,
@@ -1238,6 +1241,20 @@ impl Actor {
                     self.projector().last_activity_ms(),
                     self.projector().driver().wakes_for_tasks(),
                 );
+                if let (Some(first), Some(end)) = (turn.first(), &live.last_turn_end)
+                    && !owed.is_empty()
+                {
+                    let armed_in = crate::schedule::armed_in(session, first);
+                    match crate::schedule::wake_ups(db, &armed_in, end.at_ms) {
+                        Ok(wake_ups) => crate::report::hold_for_wake_up(
+                            &mut owed,
+                            live,
+                            &wake_ups,
+                            crate::now_ms(),
+                        ),
+                        Err(e) => eprintln!("chasmd: session {session}: {e}"),
+                    }
+                }
                 let _ = (self.engine.out.reports).send(crate::report::Due { session, owed });
             }
             self.reported = Some(reported);
@@ -1317,6 +1334,10 @@ impl Actor {
                         control: self.projector().pending_control(),
                         reply: self.projector().report().reply().map(str::to_owned),
                         turn: self.projector().report().first(),
+                        owes: match self.session.parse() {
+                            Ok(me) => self.projector().report().owes(me),
+                            Err(_) => Vec::new(),
+                        },
                     }
                 });
                 let _ = reply.send(live);

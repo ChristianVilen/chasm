@@ -191,6 +191,7 @@ fn beat(turn: &Turn<'_>) -> Option<Beat> {
                             name,
                             once: false,
                             run,
+                            ..
                         },
                 }),
             ..
@@ -723,6 +724,7 @@ mod tests {
             name: Some("ci".into()),
             once: false,
             run,
+            reports: Vec::new(),
         };
         prompt(n, "Heartbeat \"ci\"", Some(PromptSource::Chasm { reason }))
     }

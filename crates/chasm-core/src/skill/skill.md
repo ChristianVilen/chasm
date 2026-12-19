@@ -55,7 +55,9 @@ chasm agent send feature-x --file notes.md
   prompt once it ends: into your turn if you are working, else starting
   one. A Claude agent's turn that leaves a background subagent or command
   running isn't reported: its report waits for the turn that work wakes
-  it for. You also get a report if the agent stops to wait on the user or
+  it for. Nor is a turn that arms a wake-up (`heartbeat add --in` or
+  `--at`) due within 10 minutes; the turn the wake-up starts is reported
+  either way. You also get a report if the agent stops to wait on the user or
   fails. Do independent work, then end your turn. Don't wait or poll. Check
   children only after interruptions, to recover context, for a missing
   report or before wrapping up.
@@ -224,6 +226,9 @@ chasm agent heartbeat rm deploy
 - The user sees them in the chat header and can cancel any.
 - For short jobs, use your own background task. Other Chasm agents already
   wake you with reports.
+- A wake-up you arm while working on another agent's prompt carries that
+  agent's report: the turn it starts is reported to it. A heartbeat
+  (`--every`) doesn't.
 
 ## History
 

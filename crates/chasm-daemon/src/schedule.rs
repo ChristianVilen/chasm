@@ -28,7 +28,9 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_model::{ActionId, ChasmSource, LiveState, PromptSource, RunState, SessionId, TurnState};
+use chasm_model::{
+    ActionId, ChasmSource, LiveState, PromptSource, RunState, SessionId, TurnId, TurnState,
+};
 use chasm_protocol::{Heartbeat, HeartbeatCadence, HeartbeatEnd, WakeState};
 use chrono::{DateTime, Local, TimeZone};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -333,11 +335,11 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
         let Some(beat) = load(&tx, id).map_err(sql)? else {
             return Ok(false);
         };
-        let owner: Option<String> = tx
+        let (owner, reports): (Option<String>, Option<String>) = tx
             .query_row(
-                "SELECT session_id FROM schedules WHERE id = ?1",
+                "SELECT session_id, reports FROM schedules WHERE id = ?1",
                 [id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(sql)?;
         // A handover may have moved it since the scan: the next pass reads
@@ -358,12 +360,17 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
         }
         let run = beat.runs + 1;
         let once = beat.cadence.once();
+        // Unreadable reports are dropped: the wake goes all the same.
+        let reports = reports
+            .and_then(|r| serde_json::from_str(&r).ok())
+            .unwrap_or_default();
         let source = PromptSource::Chasm {
             reason: ChasmSource::Heartbeat {
                 id: beat.id.clone(),
                 name: beat.name.clone(),
                 once,
                 run,
+                reports,
             },
         };
         let text = wake_text(&beat, run, now);
@@ -619,12 +626,67 @@ pub(crate) struct NewHeartbeat<'a> {
     pub max_runs: Option<u32>,
 }
 
+/// The reports a wake-up carries on from the turn its agent armed it in
+/// ([`crate::report`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Carry {
+    /// That turn, as [`armed_in`] names it.
+    pub armed_in: String,
+    /// The prompts of other agents it owes reports on: each one's action
+    /// and sender.
+    pub reports: Vec<(ActionId, SessionId)>,
+}
+
+/// What names the turn of `session` whose first ID is `turn` as the one a
+/// wake-up was armed in.
+pub(crate) fn armed_in(session: SessionId, turn: TurnId) -> String {
+    format!("{session}:{}.{}", turn.run.0, turn.n)
+}
+
+/// A wake-up armed in a turn, carrying its reports.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WakeUp {
+    /// When it is due, or fired.
+    pub due_ms: i64,
+    pub reports: Vec<(ActionId, SessionId)>,
+}
+
+/// The wake-ups armed in the turn `armed_in` names that are live, or fired
+/// since `since_ms`, so their wake is on its way.
+pub(crate) fn wake_ups(
+    db: &Connection,
+    armed_in: &str,
+    since_ms: i64,
+) -> rusqlite::Result<Vec<WakeUp>> {
+    let mut stmt = db.prepare(
+        "SELECT COALESCE(pending_ms, next_ms, ended_ms), reports FROM schedules \
+         WHERE armed_in = ?1 AND kind = 'heartbeat' \
+         AND (ended IS NULL OR (ended = 'fired' AND ended_ms >= ?2))",
+    )?;
+    let rows = stmt.query_map(params![armed_in, since_ms], |r| {
+        Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    let mut wake_ups = Vec::new();
+    for row in rows {
+        let (Some(due_ms), Some(reports)) = row? else {
+            continue;
+        };
+        let Ok(reports) = serde_json::from_str(&reports) else {
+            continue;
+        };
+        wake_ups.push(WakeUp { due_ms, reports });
+    }
+    Ok(wake_ups)
+}
+
 /// Adds a heartbeat to `session` in `tx`: its ID, or why it can't be.
+/// `carry` is for a wake-up only.
 pub(crate) fn add(
     tx: &Connection,
     session: &str,
     heartbeat: NewHeartbeat<'_>,
     created_by: Option<SessionId>,
+    carry: Option<&Carry>,
     now: i64,
 ) -> rusqlite::Result<Result<String, String>> {
     let NewHeartbeat {
@@ -703,14 +765,17 @@ pub(crate) fn add(
         },
         None => None,
     };
+    let carry = carry.filter(|c| cadence.once() && !c.reports.is_empty());
+    let reports = carry.map(|c| serde_json::to_string(&c.reports).expect("reports encode"));
     let cadence = serde_json::to_string(&cadence).expect("a cadence encodes");
     // Short enough to type, from the random end of a ULID.
     for _ in 0..8 {
         let id = ulid::Ulid::generate().to_string()[20..].to_ascii_lowercase();
         let inserted = tx.execute(
             "INSERT OR IGNORE INTO schedules (id, kind, name, session_id, prompt, cadence, \
-             created_by, created_ms, anchor_ms, expires_ms, max_runs, next_ms) \
-             VALUES (?1, 'heartbeat', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)",
+             created_by, created_ms, anchor_ms, expires_ms, max_runs, next_ms, armed_in, \
+             reports) \
+             VALUES (?1, 'heartbeat', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 id,
                 name,
@@ -721,7 +786,9 @@ pub(crate) fn add(
                 now,
                 expires,
                 max_runs,
-                next
+                next,
+                carry.map(|c| c.armed_in.as_str()),
+                reports,
             ],
         )?;
         if inserted == 1 {
@@ -933,6 +1000,7 @@ mod tests {
                 name: None,
                 once: true,
                 run: 1,
+                reports: Vec::new(),
             },
         })
         .unwrap();

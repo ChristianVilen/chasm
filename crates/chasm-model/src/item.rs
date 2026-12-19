@@ -353,6 +353,11 @@ pub enum ChasmSource {
         name: Option<String>,
         once: bool,
         run: u32,
+        /// For a wake-up its agent armed in a turn that took prompts of
+        /// other agents: those prompts, each as its action and sender. The
+        /// turn this wake takes is reported to their senders too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reports: Vec<(ActionId, SessionId)>,
     },
     /// To report on a turn of the agent of `session` that took a prompt of
     /// this session's agent: the turn ended, or waits on the user.

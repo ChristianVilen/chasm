@@ -5,6 +5,7 @@ use super::*;
 pub(super) fn decide(
     env: Env<'_>,
     fx: &mut Effects,
+    prepared: Prepared,
     action: &Action,
 ) -> rusqlite::Result<ActResult> {
     let Env { tx, now, .. } = env;
@@ -36,6 +37,7 @@ pub(super) fn decide(
                     max_runs: *max_runs,
                 },
                 *from,
+                prepared.kind.carry().as_ref(),
                 now,
             )? {
                 Ok(heartbeat) => {

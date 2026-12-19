@@ -273,6 +273,7 @@ mod tests {
                     name: Some("ci".into()),
                     once: false,
                     run,
+                    reports: Vec::new(),
                 },
             });
         }

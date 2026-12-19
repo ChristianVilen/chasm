@@ -337,6 +337,9 @@ enum Prep {
     StopAgent(Option<StopAgentSeen>),
     ProjectWork(project_close::Owners),
     CloseProject(project_close::PreparedClose),
+    /// The reports an `AddHeartbeat`'s wake-up carries on from the turn
+    /// that armed it, if it carries any.
+    AddHeartbeat(Option<crate::schedule::Carry>),
 }
 
 /// Takes the one kind of preparation its action made, which [`prepare`]
@@ -377,6 +380,14 @@ impl Prep {
             unreachable!("prepared before deciding")
         };
         *prepared
+    }
+
+    /// What an `AddHeartbeat`'s wake-up carries on, if anything.
+    fn carry(self) -> Option<crate::schedule::Carry> {
+        match self {
+            Prep::AddHeartbeat(carry) => carry,
+            _ => None,
+        }
     }
 
     /// What a `StopAgent` saw, unless its session was unknown.
@@ -635,6 +646,16 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         Action::EnsureGlobalPopup { profile } => {
             prepared.kind =
                 Prep::GlobalPopup(terminal::prepare_global(shared, profile.as_deref())?);
+        }
+        // A wake-up an agent arms for itself, as it ends a turn other
+        // agents wait on, carries their reports on.
+        Action::AddHeartbeat {
+            session,
+            cadence: chasm_protocol::HeartbeatCadence::At { .. },
+            from: Some(from),
+            ..
+        } if from == session => {
+            prepared.kind = Prep::AddHeartbeat(crate::report::carry(shared, *session));
         }
         _ => {}
     }
@@ -1582,7 +1603,7 @@ fn decide(
         | Action::RemoveQueued { .. }
         | Action::MoveQueued { .. } => composer::decide(env, fx, prepared, action)?,
         Action::AddHeartbeat { .. } | Action::RemoveHeartbeat { .. } => {
-            schedule::decide(env, fx, action)?
+            schedule::decide(env, fx, prepared, action)?
         }
         Action::MarkSeen { .. }
         | Action::MarkUnread { .. }

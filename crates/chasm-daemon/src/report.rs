@@ -26,13 +26,26 @@
 //! outlasts [`SUBAGENT_WAIT`] (for a subagent) or [`COMMAND_WAIT`] (for a
 //! background command, which may be a server that never ends). A failed
 //! turn and a request waiting on the user are reported at once.
-//! Heartbeats don't count as such work: they are chasm's prompts, hours
-//! off as often as minutes, and a turn they start is the agent's own.
+//!
+//! A heartbeat's wake is chasm's prompt, and a turn it starts is the
+//! agent's own, but for a wake-up (one that fires once) the agent armed
+//! for itself in a turn other agents' prompts joined: the wake-up carries
+//! those prompts ([`crate::schedule::Carry`]), and the turn its wake
+//! starts reports on them, and carries them on to a wake-up it arms in
+//! turn. So a worker that waits on a long job by arming a wake-up still
+//! reports its outcome to the agent that asked for it. The turn that armed
+//! the wake-up holds its report, if the wake-up carries every prompt it is
+//! on and is due within [`WAKE_UP_WAIT`] of its end, until [`WAKE_GRACE`]
+//! after the wake-up is due (or after the report was offered, for one
+//! overdue), and the wake's turn takes it over, as for background work.
+//! Otherwise it goes out at once, and the wake's turn is reported too. A recurring heartbeat
+//! carries nothing, nor does a wake-up armed in a turn no other agent
+//! prompted.
 //!
 //! A turn's prompts are those its user messages carry: the one that
-//! started it, any steered into it, and those of the turn before it when
-//! a finished background task started it ([`TurnCause::Task`]), as the
-//! receiver's items show them. Its answers are the actions that answered
+//! started it, any steered into it, those of the turn before it when a
+//! finished background task started it ([`TurnCause::Task`]), and those a
+//! wake-up's wake carries, as the receiver's items show them. Its answers are the actions that answered
 //! its requests, as their items show them, and none for an answer given
 //! outside chasm, which the user gave. The session's actor works out what it owes
 //! ([`owed`]) whenever its latest ended turn, open requests, senders or
@@ -94,6 +107,10 @@ pub const SUBAGENT_WAIT: Duration = Duration::from_secs(30 * 60);
 /// that will wake the agent.
 pub const COMMAND_WAIT: Duration = Duration::from_secs(5 * 60);
 
+/// How far after its turn ended a wake-up carrying the turn's prompts may
+/// be due for the turn's report to wait on it.
+pub const WAKE_UP_WAIT: Duration = Duration::from_secs(10 * 60);
+
 /// How long a held report waits, once the work it waited on ended, for the
 /// turn that work starts.
 pub const WAKE_GRACE: Duration = Duration::from_secs(60);
@@ -121,6 +138,14 @@ impl Turn {
 
     pub fn prompt_count(&self) -> usize {
         self.prompts.len()
+    }
+
+    /// The prompts of agents other than `session`'s, whose turn it is, that
+    /// it reports on: each one's action and sender.
+    pub fn owes(&self, session: SessionId) -> Vec<(ActionId, SessionId)> {
+        (self.prompts.iter().copied())
+            .filter(|(_, from)| *from != session)
+            .collect()
     }
 
     /// Whether the user answered one of the turn's requests: an answer
@@ -169,6 +194,19 @@ impl Turn {
                     }),
                 ..
             } => self.prompts.push((*action, *session)),
+            ItemBody::UserMessage {
+                source:
+                    Some(PromptSource::Chasm {
+                        reason: ChasmSource::Heartbeat { reports, .. },
+                    }),
+                ..
+            } => {
+                for prompt in reports {
+                    if !self.prompts.contains(prompt) {
+                        self.prompts.push(*prompt);
+                    }
+                }
+            }
             ItemBody::Request {
                 resolution:
                     Some(
@@ -276,6 +314,47 @@ fn wake(live: &LiveState, end_ms: i64, outcome: &TurnOutcome, wakes: bool) -> Wa
     }
 }
 
+/// Holds the report in `owed` of a completed turn, `live`'s latest, for a
+/// wake-up armed in it (`wake_ups`) that carries every prompt the report
+/// is on and is due within [`WAKE_UP_WAIT`] of the turn's end: until
+/// [`WAKE_GRACE`] after it is due, or after `now_ms` for one overdue.
+pub(crate) fn hold_for_wake_up(
+    owed: &mut [Owed],
+    live: &LiveState,
+    wake_ups: &[crate::schedule::WakeUp],
+    now_ms: i64,
+) {
+    let Some(end) = &live.last_turn_end else {
+        return;
+    };
+    for owed in owed {
+        if !matches!(
+            owed.what,
+            What::Ended {
+                outcome: TurnOutcome::Completed {},
+                ..
+            }
+        ) {
+            continue;
+        }
+        let due = (wake_ups.iter())
+            .filter(|w| w.due_ms.saturating_sub(end.at_ms) <= WAKE_UP_WAIT.as_millis() as i64)
+            .filter(|w| owed.prompts.iter().all(|p| w.reports.contains(p)))
+            .map(|w| w.due_ms)
+            .min();
+        let Some(due) = due else {
+            continue;
+        };
+        let until = (due.max(end.at_ms).max(now_ms)).saturating_add(WAKE_GRACE.as_millis() as i64);
+        owed.wake = Wake::Pending {
+            until_ms: match owed.wake {
+                Wake::Pending { until_ms } => until_ms.max(until),
+                Wake::No | Wake::Maybe => until,
+            },
+        };
+    }
+}
+
 /// Reports of the latest ended turn or each request the session waits on;
 /// of no request once the user answered one of the turn's
 /// (`user_answered`). `active_ms` is
@@ -293,12 +372,7 @@ pub(crate) fn owed(
     if live.last_turn_end.is_none() && live.open_requests.is_empty() {
         return Vec::new();
     }
-    let prompts: Vec<_> = turn
-        .prompts
-        .iter()
-        .copied()
-        .filter(|(_, from)| *from != session)
-        .collect();
+    let prompts = turn.owes(session);
     if prompts.is_empty() {
         return Vec::new();
     }
@@ -662,6 +736,25 @@ fn running(shared: &Shared, worker: SessionId) -> Option<(TurnId, Option<String>
         return None;
     }
     Some((snapshot.turn?, snapshot.reply))
+}
+
+/// What a wake-up `session`'s agent arms now carries on: the prompts of
+/// other agents its running turn reports on, if it has any.
+pub(crate) fn carry(shared: &Shared, session: SessionId) -> Option<crate::schedule::Carry> {
+    let snapshot = match shared.engine().snapshot(&session.to_string()) {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            eprintln!("chasmd: session {session}: its wake-up carries no reports: {e}");
+            return None;
+        }
+    };
+    if !matches!(snapshot.live.turn, TurnState::Running { .. }) || snapshot.owes.is_empty() {
+        return None;
+    }
+    Some(crate::schedule::Carry {
+        armed_in: crate::schedule::armed_in(session, snapshot.turn?),
+        reports: snapshot.owes,
+    })
 }
 
 /// Sends `pending`'s report, `how` saying what became of the worktree.
@@ -1608,5 +1701,133 @@ mod tests {
     fn a_merge_report_past_its_wait_doesnt_claim_the_worktree_stays() {
         let text = merge_text(&pending(&[], None), "its worktree wasn't removed yet");
         assert!(text.ends_with("(2 commits); its worktree wasn't removed yet."));
+    }
+
+    fn wake(reports: Vec<(ActionId, SessionId)>) -> Option<PromptSource> {
+        Some(PromptSource::Chasm {
+            reason: ChasmSource::Heartbeat {
+                id: "h".into(),
+                name: None,
+                once: true,
+                run: 1,
+                reports,
+            },
+        })
+    }
+
+    /// The turn a wake-up's wake starts reports on the prompts the wake
+    /// carries, and owes them on to a wake-up it arms; a wake that carries
+    /// none, a heartbeat's or one armed in the user's turn, reports to
+    /// nobody.
+    #[test]
+    fn a_wake_ups_turn_reports_on_the_prompts_its_wake_carries() {
+        let carried = vec![(action(1), BOSS.parse().unwrap())];
+        let live = ended(2, NOW - 1000, TurnOutcome::Completed {});
+        let items = [
+            prompt(2, 2, NOW - 3000, wake(carried.clone())),
+            reply(2, NOW - 2000, "Screenshot done."),
+        ];
+        let owed = reports(&live, 2, &items);
+        assert_eq!(owed.len(), 1);
+        assert_eq!(owed[0].prompts, carried);
+        assert_eq!(
+            owed[0].what,
+            What::Ended {
+                turn: turn(2),
+                outcome: TurnOutcome::Completed {},
+                reply: Some("Screenshot done.".into()),
+            }
+        );
+        let mut group = Turn::default();
+        group.start(turn(2));
+        group.record(&ItemChange::Upsert {
+            seq: ItemSeq(0),
+            item: items[0].clone(),
+        });
+        assert_eq!(group.owes(me()), carried);
+        assert!(reports(&live, 2, &[prompt(2, 2, NOW - 3000, wake(Vec::new()))]).is_empty());
+    }
+
+    /// A report waits on a wake-up its turn armed that carries its prompts
+    /// and is due soon, until a grace after it is due or, overdue, after
+    /// now; the turn the wake starts takes it over. One due later, one
+    /// that carries less than the report is on, or a failed turn's, goes
+    /// out at once.
+    #[test]
+    fn a_report_waits_for_a_near_wake_up_its_turn_armed() {
+        use crate::schedule::WakeUp;
+        let live = ended(1, NOW, TurnOutcome::Completed {});
+        let owed = reports(&live, 1, &[prompt(1, 1, NOW - 1000, boss())]);
+        let carried = vec![(action(1), BOSS.parse().unwrap())];
+        let wake_up = |due_ms, reports: &Vec<_>| WakeUp {
+            due_ms,
+            reports: reports.clone(),
+        };
+        let held = |live: &LiveState, owed: &[Owed], wake_ups: &[WakeUp], now: i64| {
+            let mut owed = owed.to_vec();
+            hold_for_wake_up(&mut owed, live, wake_ups, now);
+            owed[0].wake
+        };
+        let grace = WAKE_GRACE.as_millis() as i64;
+        let near = NOW + 120_000;
+        let until_ms = near + grace;
+        let soon = [wake_up(near, &carried)];
+        assert_eq!(held(&live, &owed, &soon, NOW), Wake::Pending { until_ms });
+        // Overdue as the turn ends, or once chasmd looks again.
+        let overdue = [wake_up(NOW - 60_000, &carried)];
+        assert_eq!(
+            held(&live, &owed, &overdue, NOW + 5000),
+            Wake::Pending {
+                until_ms: NOW + 5000 + grace
+            }
+        );
+        let far = NOW + WAKE_UP_WAIT.as_millis() as i64 + 1;
+        assert_eq!(held(&live, &owed, &[wake_up(far, &carried)], NOW), Wake::No);
+        assert_eq!(
+            held(&live, &owed, &[wake_up(near, &Vec::new())], NOW),
+            Wake::No
+        );
+        // A prompt steered in after the wake-up was armed: it carries less.
+        let steered = reports(
+            &live,
+            1,
+            &[
+                prompt(1, 1, NOW - 1000, boss()),
+                prompt(2, 1, NOW - 500, boss()),
+            ],
+        );
+        assert_eq!(held(&live, &steered, &soon, NOW), Wake::No);
+        let failed = ended(
+            1,
+            NOW,
+            TurnOutcome::Error {
+                message: "boom".into(),
+            },
+        );
+        let failed_owed = reports(&failed, 1, &[prompt(1, 1, NOW - 1000, boss())]);
+        assert_eq!(held(&failed, &failed_owed, &soon, NOW), Wake::No);
+
+        let mut owed = owed;
+        hold_for_wake_up(&mut owed, &live, &soon, NOW);
+        let mut reports = Held::default();
+        assert!(
+            reports
+                .offer(
+                    Due {
+                        session: me(),
+                        owed
+                    },
+                    NOW
+                )
+                .is_empty()
+        );
+        assert_eq!(reports.next(), Some(until_ms));
+        // The wake's turn runs: nothing is owed until it ends.
+        let due = Due {
+            session: me(),
+            owed: Vec::new(),
+        };
+        assert!(reports.offer(due, NOW + 1).is_empty());
+        assert_eq!(reports.next(), None);
     }
 }

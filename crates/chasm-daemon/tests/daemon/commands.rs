@@ -8172,6 +8172,135 @@ fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
     assert_eq!(chasm_prompts(&live.timeline(&session_id)).len(), 1);
 }
 
+/// A worker's turn, prompted by `boss` (or by the user, without one), that
+/// arms a heartbeat for itself with `cadence` before it ends; the turn its
+/// wake starts, which arms another like it; and the turn that one's wake
+/// starts. Returns the `reports` keys made of the worker's turns once each
+/// of the three ended.
+fn arm_and_wake(
+    from_boss: bool,
+    cadence: impl Fn(i64) -> chasm_protocol::HeartbeatCadence,
+) -> [Vec<String>; 3] {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let init = r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#;
+    let boss_script = format!(">>> {INIT}\n{init}\n### hang\n");
+    let worker_script = format!(
+        ">>> {INIT}\n{init}\n### prompt {}\n{}\n{}\n### await $FAKE_CLAUDE_DIR/armed-1\n{}\n{}\n\
+         ### prompt {}\n{}\n### await $FAKE_CLAUDE_DIR/armed-2\n{}\n{}\n\
+         ### prompt {}\n{}\n{}\n{}\n### hang\n",
+        u(1),
+        system_init(),
+        replay(&u(1), "task"),
+        assistant("msg_1", "build running"),
+        result(),
+        u(2),
+        replay(&u(2), "wake"),
+        assistant("msg_2", "still building"),
+        result(),
+        u(3),
+        replay(&u(3), "wake"),
+        assistant("msg_3", "screenshot done"),
+        result(),
+    );
+    let live = Live::new(&[&boss_script, &worker_script]);
+    let (boss_id, _) = live.new_session();
+    live.sent(&boss_id, INIT);
+    let (worker_id, _) = live.new_session();
+    live.sent(&worker_id, INIT);
+    let boss: SessionId = boss_id.parse().unwrap();
+    let worker: SessionId = worker_id.parse().unwrap();
+    let mut app = App::new(&live);
+    let keys = || -> Vec<String> {
+        let db = live.env.db();
+        let mut stmt = db
+            .prepare("SELECT key FROM reports WHERE session_id = ?1 ORDER BY at_ms, key")
+            .unwrap();
+        stmt.query_map([&worker_id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let mut task = send(worker, "task", SendMode::Queue);
+    if let Action::Send { from, .. } = &mut task {
+        *from = from_boss.then_some(boss);
+    }
+    assert_eq!(app.act(task), done(None));
+    let mut seen = Vec::new();
+    for n in 1..=3 {
+        wait_until("the worker's turn to start", || {
+            live.live_state(&worker_id)
+                .last_turn
+                .is_some_and(|t| t.n == n)
+        });
+        let at_ms = wall_ms() + 120_000;
+        if n < 3 {
+            let mut arm = heartbeat(worker, cadence(at_ms));
+            if let Action::AddHeartbeat { from, .. } = &mut arm {
+                *from = Some(worker);
+            }
+            assert!(
+                matches!(app.act(arm), ActResult::Done { .. }),
+                "{}",
+                live.log()
+            );
+            fs::write(live.fake.path().join(format!("armed-{n}")), "").unwrap();
+        }
+        wait_until("the worker's turn to end", || {
+            live.live_state(&worker_id)
+                .last_turn_end
+                .is_some_and(|e| e.turn.n == n)
+        });
+        // Time for a report to go out, were it not held.
+        std::thread::sleep(Duration::from_millis(500));
+        seen.push(keys());
+        if n < 3 {
+            live.ctl(chasm_client::ctl::Request::Heartbeats {
+                now_ms: Some(at_ms + 1000),
+            });
+        }
+    }
+    seen.try_into().unwrap()
+}
+
+/// A wake-up a worker arms for itself in a turn another agent prompted
+/// carries that agent's report on, and so does one the wake's turn arms:
+/// each turn's report waits for the wake, and only the last turn is
+/// reported.
+#[test]
+fn a_wake_up_armed_in_a_reported_turn_reports_the_turn_it_wakes() {
+    let [first, second, last] =
+        arm_and_wake(true, |at_ms| chasm_protocol::HeartbeatCadence::At { at_ms });
+    assert_eq!((first, second), (Vec::new(), Vec::new()));
+    assert!(
+        matches!(&last[..], [key] if key.starts_with("end:") && key.ends_with(":1.3")),
+        "{last:?}"
+    );
+}
+
+/// A recurring heartbeat carries no report: the turn that set it is
+/// reported at once, and its wakes are the agent's own.
+#[test]
+fn a_recurring_heartbeat_carries_no_report() {
+    let [first, second, last] =
+        arm_and_wake(true, |at_ms| chasm_protocol::HeartbeatCadence::Every {
+            every_ms: u64::try_from(at_ms - wall_ms()).unwrap(),
+        });
+    assert!(
+        matches!(&first[..], [key] if key.ends_with(":1.1")),
+        "{first:?}"
+    );
+    assert_eq!((&second, &last), (&first, &first));
+}
+
+/// A wake-up armed in a turn the user prompted reports to nobody.
+#[test]
+fn a_wake_up_armed_in_the_users_turn_reports_to_nobody() {
+    let seen = arm_and_wake(false, |at_ms| chasm_protocol::HeartbeatCadence::At {
+        at_ms,
+    });
+    assert_eq!(seen, [Vec::<String>::new(), Vec::new(), Vec::new()]);
+}
+
 /// A removed heartbeat's pending wake never reaches the queue, an interval
 /// heartbeat counts slots into one pending wake, and archiving the session
 /// ends what is left.
