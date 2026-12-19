@@ -455,6 +455,12 @@ pub enum RunEvidence<'a> {
 pub trait RunMapper: Send {
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent>;
 
+    /// Latest observed background shell launch without a corresponding
+    /// task lifecycle. A receipt is evidence of activity, not liveness.
+    fn background_shell_ms(&self) -> Option<i64> {
+        None
+    }
+
     /// Steers the agent explicitly refused because their turn was over.
     fn missed_steers(&self) -> &[crate::ActionId] {
         &[]

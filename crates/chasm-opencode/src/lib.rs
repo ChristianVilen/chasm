@@ -23,6 +23,12 @@ pub fn valid_id(id: &str) -> bool {
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
+fn running_shell(meta: &Value) -> Option<&str> {
+    meta["shellID"]
+        .as_str()
+        .filter(|id| !id.is_empty() && meta["status"] == "running")
+}
+
 /// Normalize the native fields used by live and historical tool cards.
 pub fn tool_fields(name: &str, mut input: Value, meta: &Value) -> (ToolKind, Value) {
     let tool = match name {
@@ -41,8 +47,7 @@ pub fn tool_fields(name: &str, mut input: Value, meta: &Value) -> (ToolKind, Val
         // Foreground commands can time out into the background. The
         // receipt, not the requested timeout, tells what happened.
         if tool == ToolKind::Bash
-            && meta["status"] == "running"
-            && let Some(shell) = meta["shellID"].as_str()
+            && let Some(shell) = running_shell(meta)
         {
             obj.insert("background".into(), json!(true));
             obj.insert("shellID".into(), json!(shell));
@@ -94,6 +99,11 @@ impl Dialect for OpenCode {
 
     fn request_scope(&self, run: &RunTracker, params: &Value) -> Option<chasm_model::ScopeId> {
         self.0.request_scope(run, params)
+    }
+
+    fn background_shell(&self, call: &Value) -> bool {
+        matches!(call["name"].as_str(), Some("shell" | "bash"))
+            && running_shell(&call["rawOutput"]["metadata"]).is_some()
     }
 
     fn background_launch(

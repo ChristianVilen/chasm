@@ -44,6 +44,12 @@ pub trait Dialect: Send {
         Some(chasm_model::ScopeId::Main {})
     }
 
+    /// Whether this successful tool result acknowledges a background
+    /// shell that can wake the agent without a turn boundary.
+    fn background_shell(&self, _call: &Value) -> bool {
+        false
+    }
+
     /// A background launch acknowledgement replaces the tool result.
     fn background_launch(
         &mut self,

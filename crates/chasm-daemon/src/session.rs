@@ -135,6 +135,7 @@ type CaughtUp = Result<(), String>;
 
 pub(crate) struct Snapshot {
     pub live: LiveState,
+    pub shell_activity: Option<crate::idle_stop::ShellActivity>,
     pub missed_steers: Vec<ActionId>,
     pub control: Option<(String, Vec<u8>)>,
     /// The last reply of its latest turn an agent's prompt could start,
@@ -1334,6 +1335,7 @@ impl Actor {
                     self.record_close_evidence(&live);
                     Snapshot {
                         live,
+                        shell_activity: self.projector().shell_activity(),
                         missed_steers: self.projector().missed_steers().to_vec(),
                         control: self.projector().pending_control(),
                         reply: self.projector().report().reply().map(str::to_owned),

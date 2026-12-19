@@ -68,6 +68,7 @@ pub struct AcpMapper<D> {
     /// A child can be speaking while the parent streams its next turn.
     text: HashMap<ScopeId, Text>,
     launches: HashMap<TaskId, ItemId>,
+    background_shell_ms: Option<i64>,
     /// Tool calls by `toolCallId`.
     tools: HashMap<String, Tool>,
     /// The agent's requests awaiting chasm's answer.
@@ -158,6 +159,10 @@ impl<D: Dialect> RunMapper for AcpMapper<D> {
         out
     }
 
+    fn background_shell_ms(&self) -> Option<i64> {
+        self.background_shell_ms
+    }
+
     fn missed_steers(&self) -> &[chasm_model::ActionId] {
         &self.missed_steers
     }
@@ -195,6 +200,7 @@ impl<D: Dialect> AcpMapper<D> {
             failure: None,
             text: HashMap::new(),
             launches: HashMap::new(),
+            background_shell_ms: None,
             tools: HashMap::new(),
             asks: HashMap::new(),
         }
@@ -1100,6 +1106,9 @@ impl<D: Dialect> AcpMapper<D> {
         tool.done = true;
         // The final update's output, else what an earlier one reported.
         let call = std::mem::take(&mut tool.call);
+        if outcome == ToolOutcome::Success && self.dialect.background_shell(&call) {
+            self.background_shell_ms = Some(at.at_ms());
+        }
         if let Some(task) = child {
             out.push(CanonicalEvent::TaskStep {
                 task: task.clone(),

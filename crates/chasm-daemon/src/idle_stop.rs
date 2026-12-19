@@ -95,6 +95,20 @@ fn veto(live: &LiveState, run: RunSeq, now: i64, continuing: bool) -> Option<&'s
     None
 }
 
+pub(crate) struct ShellActivity {
+    pub launch: i64,
+    pub latest: i64,
+}
+
+/// OpenCode acknowledges a background shell without promising an exit
+/// event. Allow one extra idle period from the receipt, then count actual
+/// wake activity even though no turn starts. An open item alone never
+/// renews the grace period.
+fn shell_recent(activity: Option<ShellActivity>, now: i64, period: i64) -> bool {
+    activity
+        .is_some_and(|a| now.saturating_sub(a.latest.max(a.launch.saturating_add(period))) < period)
+}
+
 /// When run `run` started idling: its latest turn's end if that was in
 /// this run, else when a sweep first saw it waiting; or the reset of a
 /// rate limit it waited for, if later, which leaves
@@ -161,13 +175,14 @@ pub fn sweep(shared: &Arc<Shared>, now: i64) -> Result<Vec<String>, String> {
         };
         live_runs.insert((session.clone(), seq));
         // One session's trouble doesn't keep the others running.
-        let live = match shared.engine().live(&session) {
-            Ok(live) => live,
+        let snapshot = match shared.engine().snapshot(&session) {
+            Ok(snapshot) => snapshot,
             Err(e) => {
                 eprintln!("chasmd: session {session}: cannot check it for idling: {e}");
                 continue;
             }
         };
+        let live = snapshot.live;
         if veto(&live, seq, now, continuing).is_some() {
             shared
                 .idle_seen
@@ -177,7 +192,9 @@ pub fn sweep(shared: &Arc<Shared>, now: i64) -> Result<Vec<String>, String> {
                 .remove(&(session.clone(), seq));
             continue;
         }
-        if now.saturating_sub(idle_since(&live, &session, seq, &shared.idle_seen, now)) < period {
+        if now.saturating_sub(idle_since(&live, &session, seq, &shared.idle_seen, now)) < period
+            || shell_recent(snapshot.shell_activity, now, period)
+        {
             continue;
         }
         match stop_idle(shared, &session, &run, seq, now, period, continuing) {
@@ -210,8 +227,10 @@ fn stop_idle(
     // started since the sweep looked. A write queued after the mark is
     // one this read may not show yet.
     let mark = writes_mark(&shared.db(), session).map_err(sql)?;
-    let live = shared.engine().live(session)?;
+    let snapshot = shared.engine().snapshot(session)?;
+    let live = snapshot.live;
     if veto(&live, seq, now, continuing).is_some()
+        || shell_recent(snapshot.shell_activity, now, period)
         || now.saturating_sub(idle_since(&live, session, seq, &shared.idle_seen, now)) < period
     {
         return Ok(false);
@@ -272,6 +291,58 @@ mod tests {
             provider_session: Some("p".into()),
             ..LiveState::default()
         }
+    }
+
+    #[test]
+    fn opencode_shell_and_wake_delay_idle_stop_only_while_recent() {
+        use crate::projector::Projector;
+        use chasm_model::Harness;
+
+        let run = RunSeq(1);
+        let mut p = Projector::new(crate::harness::driver(Harness::OpenCode));
+        p.begin_run(run);
+        let period = 60_000;
+        let due = |p: &Projector, now| {
+            assert_eq!(veto(p.live(), run, now, false), None);
+            now - idle_since(p.live(), "s", run, &Seen::default(), now) >= period
+                && !shell_recent(p.shell_activity(), now, period)
+        };
+        let recording = include_str!("../../chasm-opencode/fixtures/events.jsonl");
+        let mut wake = None;
+        let mut delay = 0;
+        for (i, line) in recording.lines().enumerate() {
+            let frame: serde_json::Value = serde_json::from_str(line).unwrap();
+            let msg = &frame["msg"];
+            let bytes = serde_json::to_vec(msg).unwrap();
+            let seq = i as u64 + 1;
+            // Stretch the silent wait and the gap between wake chunks.
+            if delay > 0 && msg["params"]["update"]["sessionUpdate"] == "agent_message_chunk" {
+                delay += 50_000;
+                wake = Some(bytes.clone());
+            }
+            let at = frame["t_ms"].as_i64().unwrap() + delay;
+            if frame["dir"] == "in" {
+                p.input(seq.into(), &bytes, at, seq, &mut |_, _| {});
+            } else {
+                p.line(p.cursor().offset, &bytes, at, Some(seq), &mut |_, _| {});
+            }
+            if msg["params"]["update"]["status"] == "in_progress" {
+                assert!(p.shell_activity().is_none());
+            }
+            if msg["id"] == 29 && msg["result"]["stopReason"] == "end_turn" {
+                assert_eq!(p.shell_activity().unwrap().launch, 3640);
+                assert!(!due(&p, at + period));
+                assert!(due(&p, at + 2 * period));
+                delay = 100_000;
+            }
+        }
+        assert!(!due(&p, 200_000));
+        let chunk = wake.unwrap();
+        p.line(p.cursor().offset, &chunk, 210_000, None, &mut |_, _| {});
+        assert!(!due(&p, 269_999));
+        assert!(due(&p, 270_000));
+        p.begin_run(RunSeq(2));
+        assert!(p.shell_activity().is_none());
     }
 
     /// An idle run is stopped unless something could still need it.

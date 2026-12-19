@@ -162,6 +162,13 @@ impl Projector {
         self.saved.last_activity_ms
     }
 
+    pub(crate) fn shell_activity(&self) -> Option<crate::idle_stop::ShellActivity> {
+        Some(crate::idle_stop::ShellActivity {
+            launch: self.mapper.as_ref()?.background_shell_ms()?,
+            latest: self.last_activity_ms(),
+        })
+    }
+
     pub fn open_items(&self) -> impl Iterator<Item = (ItemSeq, &Item)> {
         self.saved.reducer.open_items()
     }
