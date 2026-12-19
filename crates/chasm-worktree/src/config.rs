@@ -161,10 +161,19 @@ pub fn scope(root: &Path) -> Result<Option<PathBuf>, String> {
     let Some(path) = metadata(root) else {
         return Ok(None);
     };
-    if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-        return Err(format!("{}: expected a regular scope file", path.display()));
+    scope_at(root, &path)
+}
+
+/// Read the scope at the path returned by [`metadata`].
+pub fn scope_at(root: &Path, path: &Path) -> Result<Option<PathBuf>, String> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(m) if !m.is_file() => {
+            return Err(format!("{}: expected a regular scope file", path.display()));
+        }
+        _ => {}
     }
-    match std::fs::read_to_string(&path) {
+    match std::fs::read_to_string(path) {
         Ok(text) => {
             let rel: PathBuf =
                 serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;

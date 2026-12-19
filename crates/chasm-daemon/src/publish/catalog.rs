@@ -482,6 +482,7 @@ struct Followed {
 
 #[derive(Default)]
 struct Checkout {
+    scope_link: Option<(ConfigStamp, PathBuf)>,
     reload: Option<Reload>,
     basis: Option<chasm_catalog::DiffBasis>,
     target: Option<String>,
@@ -508,6 +509,39 @@ struct ConfigStamp {
     identity: Option<(u64, u64, i64, i64)>,
 }
 
+impl ConfigStamp {
+    fn new(path: PathBuf, meta: Option<std::fs::Metadata>) -> Self {
+        Self {
+            path,
+            modified: meta.as_ref().and_then(|m| m.modified().ok()),
+            identity: meta.map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())),
+        }
+    }
+}
+
+impl Checkout {
+    /// Cache only the .git link. The saved scope can appear, change or
+    /// disappear outside the watched tree, even when the link is unchanged.
+    fn nested_config_dir(&mut self, root: &Path) -> Option<PathBuf> {
+        let git = root.join(".git");
+        let meta = git.symlink_metadata().ok().filter(|m| m.is_file())?;
+        let stamp = ConfigStamp::new(git, Some(meta));
+        if self
+            .scope_link
+            .as_ref()
+            .is_none_or(|(old, _)| *old != stamp)
+        {
+            self.scope_link = chasm_worktree::config::metadata(root).map(|path| (stamp, path));
+        }
+        let (_, path) = self.scope_link.as_ref()?;
+        chasm_worktree::config::scope_at(root, path)
+            .ok()
+            .flatten()
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .map(|rel| root.join(rel))
+    }
+}
+
 impl Snapshot {
     fn heads_changed(&self, old: &Self) -> bool {
         self.stamps
@@ -518,6 +552,7 @@ impl Snapshot {
 
     fn take(
         catalog: &Catalog,
+        cache: &mut [Checkout],
         tools: &Tools,
         watches: &Arc<Watches>,
         previous: Option<&Self>,
@@ -525,22 +560,15 @@ impl Snapshot {
         let configs = catalog
             .worktrees
             .iter()
-            .flat_map(|w| {
-                let nested = chasm_worktree::config::scope(&w.path)
-                    .ok()
-                    .flatten()
-                    .filter(|rel| !rel.as_os_str().is_empty())
-                    .map(|rel| w.path.join(rel));
+            .zip(cache)
+            .flat_map(|(w, cached)| {
+                let nested = cached.nested_config_dir(&w.path);
                 std::iter::once(w.path.clone()).chain(nested)
             })
             .map(|dir| dir.join(chasm_worktree::config::PROJECT_FILE))
             .map(|path| {
                 let meta = path.metadata().ok();
-                ConfigStamp {
-                    path,
-                    modified: meta.as_ref().and_then(|m| m.modified().ok()),
-                    identity: meta.map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())),
-                }
+                ConfigStamp::new(path, meta)
             })
             .collect();
         // A linked checkout's Changes panel may have cached a patch
@@ -563,7 +591,7 @@ impl Snapshot {
 }
 
 impl Followed {
-    fn due(&self, tools: &Tools, watches: &Arc<Watches>) -> Option<Snapshot> {
+    fn due(&mut self, tools: &Tools, watches: &Arc<Watches>) -> Option<Snapshot> {
         if !self.fresh && self.read_at.elapsed() < REREAD {
             return None;
         }
@@ -576,7 +604,13 @@ impl Followed {
                 }
             }
         }
-        let snapshot = Snapshot::take(&self.catalog, tools, watches, self.previous.as_ref());
+        let snapshot = Snapshot::take(
+            &self.catalog,
+            &mut self.cache,
+            tools,
+            watches,
+            self.previous.as_ref(),
+        );
         (self.fresh || self.previous.as_ref() != Some(&snapshot) || retry).then_some(snapshot)
     }
 
@@ -1118,6 +1152,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn polling_follows_scope_edits_and_replaced_git_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let git = root.join(".git");
+        let mut checkout = Checkout::default();
+        fs::create_dir(root.join("one")).unwrap();
+        fs::create_dir(root.join("two")).unwrap();
+        fs::write(&git, "gitdir: one\n").unwrap();
+        assert_eq!(checkout.nested_config_dir(root), None);
+
+        let scope = root.join("one/chasm-scope");
+        fs::write(&scope, r#""pkg""#).unwrap();
+        assert_eq!(checkout.nested_config_dir(root), Some(root.join("pkg")));
+        fs::write(&scope, r#""lib""#).unwrap();
+        assert_eq!(checkout.nested_config_dir(root), Some(root.join("lib")));
+        std::os::unix::fs::symlink("pkg", root.join("lib")).unwrap();
+        assert_eq!(checkout.nested_config_dir(root), None);
+        fs::remove_file(root.join("lib")).unwrap();
+        assert_eq!(checkout.nested_config_dir(root), Some(root.join("lib")));
+        fs::remove_file(&scope).unwrap();
+        assert_eq!(checkout.nested_config_dir(root), None);
+
+        fs::write(root.join("two/chasm-scope"), r#""other""#).unwrap();
+        fs::write(root.join("new"), "gitdir: two\n").unwrap();
+        fs::rename(root.join("new"), &git).unwrap();
+        assert_eq!(checkout.nested_config_dir(root), Some(root.join("other")));
+    }
+
+    #[test]
     fn replaced_checkout_does_not_reload() {
         replaced_checkout("main", false);
     }
@@ -1315,7 +1378,14 @@ exec git "$@"
             assert_eq!(actual, generation);
             diffs
         };
-        let snapshot = || Snapshot::take(&catalog, &counted, &watches, None);
+        let snapshot = || {
+            let mut cache: Vec<_> = catalog
+                .worktrees
+                .iter()
+                .map(|_| Checkout::default())
+                .collect();
+            Snapshot::take(&catalog, &mut cache, &counted, &watches, None)
+        };
         let initial = read(entry, snapshot(), 1);
         assert_eq!(initial.len(), 8);
         assert!(initial.iter().all(|w| w.diff.is_some()));
