@@ -83,11 +83,35 @@ The agent receives the project name, branch and absolute path. A detached worktr
 
 ### Linking to a message
 
-Right-click a prompt or a reply in a chat and choose **Copy message link**. Paste the link into another session's composer to refer to that turn of the conversation: the prompt and the reply that followed it. The link reads `@session:<id>#<turn>`, where turns count the session's prompts from 1, a heartbeat's wake included. A link to a reply names the turn of the prompt it answers.
+Right-click a prompt or a reply in a chat and choose **Copy message link**. Paste the link into another session's composer to refer to that turn of the conversation: the prompt and the reply that followed it. The link reads `chasm://session/<id>#<turn>`, where turns count the session's prompts from 1, a heartbeat's wake included. A link to a reply names the turn of the prompt it answers. Prompts written with the older `@session:<id>#<turn>` form still show it as a chip.
 
 The pasted link shows as a chip with the session's title and the turn number. Hover it to see the start of the turn's prompt. Click it in a sent prompt to open the session scrolled to that turn. The agent reads the turn with `chasm agent read <id>#<turn>`.
 
 Turn numbers follow the conversation the chat shows. Rewinding a session to before a turn renumbers the turns after it, so an older link may then name a different turn.
+
+### Links to Chasm
+
+Chasm's links open in the app from anywhere on the same machine: a note, a browser or a terminal (`open` on macOS, `xdg-open` on Linux).
+
+| Link | Opens |
+| --- | --- |
+| `chasm://session/<id>` | The session, from **Copy session link** |
+| `chasm://session/<id>#<turn>` | The session at that turn, from **Copy message link** |
+| `chasm://open?path=<path>` | The checkout or folder holding the path, from **Copy project link** or **Copy worktree link** |
+
+**Copy project link** is in a project heading's menu and links to the project's main folder. **Copy worktree link** is in a worktree's menu, beside **Copy path**, and links to that checkout. Home has neither. A path link names a folder on this machine, so it can open a project you have since closed.
+
+Each installation opens its own links: stable's start with `chasm://`, another channel's with `chasm-<channel>://`. In a chat, a link of this installation shows as a chip; another installation's stays text.
+
+Opening a link brings Chasm to the front, starting it if needed, and switches to the profile that owns the session or project:
+
+- A session opens as a click on its chip does. An archived session shows read-only over the tabs, without restoring it; **Esc** closes it. If the turn isn't in the session, the chat stays where it was and Chasm says so.
+- A path link to a folder Chasm already knows opens its checkout at once. For any other folder, Chasm first asks whether to open it, showing the whole path and the project it belongs to.
+- A missing session or folder, or a link Chasm can't read, changes nothing and gets a short notice. Several links opened at once open in order, and their failures are reported together.
+
+Opening a link never starts an agent, sends a prompt, opens a shell or restores an archived session. The checkout opens with its tabs as you left them, or empty.
+
+On macOS, drop folders on Chasm's Dock icon to open them as projects, without being asked.
 
 ### Hiding the sidebar
 
