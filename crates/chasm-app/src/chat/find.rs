@@ -688,6 +688,10 @@ impl ChatView {
             } => {
                 let attachments = attachments.clone();
                 let mut volatile = !attachments.is_empty();
+                // A folded report shows none of its text but its gist:
+                // any match in it opens it.
+                let report =
+                    super::agent_report::AgentReport::folding(text, source.as_ref()).is_some();
                 // The text the bubble draws.
                 let text = super::rows::bubble_text(text, source.as_ref()).to_owned();
                 let reply = chasm_model::async_questions::display(&text);
@@ -712,22 +716,25 @@ impl ChatView {
                 let full = paras(text);
                 // Where the folded text ends: its last paragraph and that
                 // paragraph's length.
-                let folded = (!open)
-                    .then(|| super::rows::folded_prompt(text))
-                    .flatten()
-                    .map(|shown| {
-                        let shown = paras(&shown);
-                        // Markup cut by the fold can read differently from
-                        // the whole text; any match then opens the prompt.
-                        let prefix = shown.split_last().is_some_and(|(last, rest)| {
-                            full.starts_with(rest)
-                                && full.get(rest.len()).is_some_and(|p| p.starts_with(last))
-                        });
-                        match prefix {
-                            true => (shown.len(), shown.last().map_or(0, String::len)),
-                            false => (0, 0),
-                        }
-                    });
+                let folded = match report {
+                    true => (!open).then_some((0, 0)),
+                    false => (!open)
+                        .then(|| super::rows::folded_prompt(text))
+                        .flatten()
+                        .map(|shown| {
+                            let shown = paras(&shown);
+                            // Markup cut by the fold can read differently from
+                            // the whole text; any match then opens the prompt.
+                            let prefix = shown.split_last().is_some_and(|(last, rest)| {
+                                full.starts_with(rest)
+                                    && full.get(rest.len()).is_some_and(|p| p.starts_with(last))
+                            });
+                            match prefix {
+                                true => (shown.len(), shown.last().map_or(0, String::len)),
+                                false => (0, 0),
+                            }
+                        }),
+                };
                 // Its open pasted texts, as far as their panels show them.
                 let mut paras = RowText::numbered(0, full);
                 for (i, a) in attachments.iter().enumerate() {
@@ -1455,6 +1462,50 @@ pub(super) mod tests {
         assert_eq!((rows.len(), current), (1, Some(0)));
         let key = chat.read_with(cx, |c, _| c.rows[rows[0]].key.clone());
         assert!(chat.read_with(cx, |c, _| c.model.is_open(&key)));
+    }
+
+    #[gpui::test]
+    fn a_folded_report_is_searched_whole_and_a_match_opens_it(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut report = prompt(
+            6,
+            "[Agent w finished its turn, sent through chasm.]\n\n\
+             Added the retry.\n\n## Changes\n\n- a\n- b\n- c\n\nzebra ran 30 times.",
+        );
+        let ItemBody::UserMessage { source, .. } = &mut report.item.body else {
+            unreachable!()
+        };
+        *source = Some(chasm_model::PromptSource::Chasm {
+            reason: chasm_model::ChasmSource::Report {
+                session: "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap(),
+            },
+        });
+        let mut rows = turns(0, 3, &[]);
+        rows.push(report);
+        serve(cx, rows, None);
+        let chat = &chats[0];
+        cx.run_until_parked();
+        // Folded, it shows its header and gist, not its text.
+        assert!(cx.debug_bounds("agent-report").is_some());
+        let key = chat.read_with(cx, |c, _| c.rows.last().unwrap().key.clone());
+        assert!(!chat.read_with(cx, |c, _| c.model.is_open(&key)));
+
+        // Its header isn't searched; its hidden text is, and going to a
+        // match there opens it.
+        find(chat, "sent through", cx);
+        assert!(found(chat, cx).0.is_empty());
+        find(chat, "zebra", cx);
+        let (rows, current, _) = found(chat, cx);
+        assert_eq!(current, Some(0));
+        assert_eq!(chat.read_with(cx, |c, _| c.rows[rows[0]].key.clone()), key);
+        assert!(chat.read_with(cx, |c, _| c.model.is_open(&key)));
+
+        // Its link folds it again.
+        cx.run_until_parked();
+        let link = cx.debug_bounds("agent-report-read").unwrap().center();
+        cx.simulate_click(link, gpui::Modifiers::none());
+        assert!(!chat.read_with(cx, |c, _| c.model.is_open(&key)));
     }
 
     #[gpui::test]

@@ -1269,8 +1269,13 @@ fn shown<'a>(
     chasm_model::browser_note::shown_with(without_header(text, source), attachments)
 }
 
-/// A prompt's words on one line, cut after `chars` characters.
+/// A prompt's words on one line, cut after `chars` characters. A report
+/// chasm sent on another agent says who and what happened, as its card's
+/// header does, before what it says.
 fn one_line(text: &str, chars: usize) -> String {
+    let report = super::agent_report::AgentReport::parse(text)
+        .map(|report| format!("{}: {}", report.head, report.body));
+    let text = report.as_deref().unwrap_or(text);
     let reply = chasm_model::async_questions::display(text);
     let text = reply.as_deref().unwrap_or(text);
     let mut line = Line::new(chars);
@@ -1799,6 +1804,16 @@ mod tests {
         // A comment that quotes an old note keeps all of it.
         let quote = format!("why?\n\n{old}");
         assert_eq!(shown(&quote, None, &[crop(Some(layout))]), quote);
+    }
+
+    #[test]
+    fn a_reports_line_says_who_and_what_happened_before_what_it_says() {
+        let report = "[Agent w (01M9JANFQK) merged its worktree, sent through chasm.]\n\n\
+                      w merged into main.\n\nCommits:\n- fix a";
+        assert_eq!(
+            one_line(report, usize::MAX),
+            "w merged its worktree: w merged into main. Commits: - fix a"
+        );
     }
 
     #[test]

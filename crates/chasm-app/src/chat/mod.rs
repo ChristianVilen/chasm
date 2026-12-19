@@ -14,6 +14,7 @@
 //! Constructing a chat never moves focus.
 
 mod activation;
+mod agent_report;
 #[cfg(test)]
 mod anchoring;
 mod approval;

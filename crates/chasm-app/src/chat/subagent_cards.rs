@@ -780,7 +780,7 @@ pub(crate) fn collapsed(gist: Option<&str>, left: Option<&str>) -> Option<String
 }
 
 /// A paragraph of a report's body.
-fn paragraph(text: String) -> Div {
+pub(crate) fn paragraph(text: String) -> Div {
     div()
         .ty(style::ty::LABEL)
         .text_color(style::text2())
@@ -794,7 +794,7 @@ fn note(text: &'static str, color: gpui::Rgba) -> Div {
 
 /// One of a report's links; `onward` ones lead elsewhere and end in a
 /// chevron.
-fn link(id: String, label: &'static str, onward: bool) -> gpui::Stateful<Div> {
+pub(crate) fn link(id: String, label: &'static str, onward: bool) -> gpui::Stateful<Div> {
     div()
         .id(ElementId::Name(id.into()))
         .relative()

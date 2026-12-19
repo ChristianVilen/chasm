@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat::agent_report::{self, AgentReport};
 
 impl ChatView {
     /// A prompt the user or Chasm sent.
@@ -32,6 +33,9 @@ impl ChatView {
             let rewind = rewindable.then(|| item.id.clone());
             self.prompt_actions(item, rewind, text, &group_name("prompt", key), cx)
         });
+        if let Some(report) = AgentReport::folding(text, source) {
+            return self.report_card(key, &item.id, &report, actions, open, ix, cx);
+        }
         let sender = source.map(|source| match source {
             chasm_model::PromptSource::Agent { session, .. } => Sender::Agent(*session),
             chasm_model::PromptSource::Chasm { reason } => Sender::Chasm(reason.clone()),
@@ -285,18 +289,7 @@ impl ChatView {
                     .gap(style::space::S5)
                     .ty(style::ty::LABEL)
                     .text_color(style::muted())
-                    .child(
-                        div()
-                            .px(style::space::S5)
-                            .rounded(style::radius::R4)
-                            .border_1()
-                            .border_color(style::border())
-                            .bg(style::panel2())
-                            .ty(style::ty::CAPTION)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(style::text2())
-                            .child("Chasm"),
-                    )
+                    .child(chasm_chip())
                     .child(icon(glyph, style::icon::I11).text_color(style::muted()))
                     .child(label)
             }
@@ -381,6 +374,121 @@ impl ChatView {
                 .into_any_element(),
             None => body,
         }
+    }
+
+    /// The card of report `report` chasm sent on another agent, on row
+    /// `key` as row `ix`: a header that says who and what happened, then
+    /// the gist of what it says, or with `open`, all of it, selectable as
+    /// the prompt's text is, and a link that folds and unfolds it.
+    #[allow(clippy::too_many_arguments)]
+    fn report_card(
+        &mut self,
+        key: &RowKey,
+        id: &chasm_model::ItemId,
+        report: &AgentReport,
+        actions: Option<AnyElement>,
+        open: bool,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use agent_report::What;
+        let (glyph, tone) = match report.what {
+            What::Finished => (Icon::ReportBack, style::run()),
+            What::Merged => (Icon::Branch, style::run()),
+            What::Failed => (Icon::StatusFailed, style::fail()),
+            What::NeedsYou => (Icon::StatusAsk, style::ask()),
+        };
+        let failed = report.what == What::Failed;
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .h(style::height::H32)
+            .px(style::space::S10)
+            .whitespace_nowrap()
+            .bg(match failed {
+                true => style::mix(style::fail(), 0.05, style::panel()),
+                false => style::panel(),
+            })
+            .ty(style::ty::LABEL)
+            .child(icon(glyph, style::icon::I13).text_color(tone))
+            .child(
+                ellipsis(report.head.clone())
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(style::strong()),
+            )
+            .child(chasm_chip());
+        let body = if open {
+            // Copying the whole report copies it as sent.
+            let source = SharedString::from(report.body.to_owned());
+            (self.row_selection()).update(cx, |s, _| s.set_source(ix * 2, Some(source)));
+            let doc = self.prompt_docs.get(report.body);
+            let decorations = self.prompt_decorations(&doc, cx);
+            chasm_markup_view::render_decorated(
+                &doc,
+                &self.markup_prompt,
+                ElementId::Name("prompt".into()),
+                Some(self.select_body(ix, 0)),
+                &|text: &str| decorations.get(&text.as_ptr()).cloned(),
+            )
+        } else {
+            crate::chat::subagent_cards::paragraph(report.gist.clone()).into_any_element()
+        };
+        let read = crate::chat::subagent_cards::link(
+            format!("agent-report-read-{id}"),
+            if open {
+                "Hide report"
+            } else {
+                "Read the report"
+            },
+            false,
+        )
+        .debug_selector(|| "agent-report-read".to_owned())
+        .when_some(
+            crate::dev_control::maybe_target(|| format!("agent-report-read-{ix}")),
+            |d, t| d.child(t),
+        )
+        .on_click(cx.listener(toggle(key)));
+        let card = div()
+            .debug_selector(|| "agent-report".to_owned())
+            .w(relative(0.8))
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(match failed {
+                true => style::mix(style::fail(), 0.35, style::border()),
+                false => style::border(),
+            })
+            .rounded(style::radius::R8)
+            .overflow_hidden()
+            .child(head)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(style::space::S9)
+                    .px(style::space::S12)
+                    .pt(style::space::S9)
+                    .pb(style::space::S10)
+                    .border_t_1()
+                    .border_color(style::border())
+                    .text_color(style::text2())
+                    .child(body)
+                    .child(div().flex().justify_end().child(read)),
+            );
+        let group = group_name("prompt", key);
+        div()
+            .group(group.clone())
+            .child(Hover::probe(group))
+            .flex()
+            .w_full()
+            .justify_end()
+            .items_end()
+            .gap(style::space::S4)
+            .children(actions)
+            .child(card)
+            .into_any_element()
     }
 
     /// How far into landing prompt `id` is, from 0 to 1 eased out, while
@@ -705,11 +813,15 @@ impl ChatView {
 
 /// The text of a prompt from `source` its bubble draws: a heartbeat's
 /// own words, an agent's without the header that names it, as the
-/// bubble's label does.
+/// bubble's label does, and a folding report's without the header its
+/// card's says again.
 pub(in crate::chat) fn bubble_text<'a>(
     text: &'a str,
     source: Option<&chasm_model::PromptSource>,
 ) -> &'a str {
+    if let Some(report) = AgentReport::folding(text, source) {
+        return report.body;
+    }
     match source {
         Some(chasm_model::PromptSource::Chasm {
             reason: chasm_model::ChasmSource::Heartbeat { .. },
@@ -717,6 +829,21 @@ pub(in crate::chat) fn bubble_text<'a>(
         Some(chasm_model::PromptSource::Agent { .. }) => chasm_model::without_agent_header(text),
         _ => text,
     }
+}
+
+/// The label that says chasm sent a prompt, not a person.
+fn chasm_chip() -> Div {
+    div()
+        .flex_none()
+        .px(style::space::S5)
+        .rounded(style::radius::R4)
+        .border_1()
+        .border_color(style::border())
+        .bg(style::panel2())
+        .ty(style::ty::CAPTION)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::text2())
+        .child("Chasm")
 }
 
 /// Who sent a prompt the user didn't.
