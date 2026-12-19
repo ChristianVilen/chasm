@@ -37,7 +37,8 @@ function runtimeOf(s) {
 // Processes in a worktree that no chasm window started: found by a slower port scan and attributed by their working
 // directory. A removed worktree's leftovers are listed under the project.
 const STRAY = [
-  { wt: 'b-main', pid: 50312, cmd: 'python3 -m http.server 8000', name: 'Python', cpu: 0, cpu5: 0, mb: 18, ports: [8000], since: Date.now() - 3 * 3600e3 },
+  { wt: 'b-main', pid: 50312, cmd: 'python3 -m http.server 8000', name: 'Python', cpu: 0, cpu5: 0, mb: 18, ports: [{ port: 8000, http: true, namedUrl: 'billing-api.main.localhost:8000' }], since: Date.now() - 3 * 3600e3 },
+  { wt: 'b-round', pid: 49210, cmd: 'target/debug/billing-api', name: 'billing-api', cpu: .4, cpu5: .3, mb: 108, ports: [{ port: 8080, http: true, shared: true, namedUrl: 'billing-api.invoice-rounding.localhost:8080' }], since: Date.now() - 25 * 60e3 },
   { wt: 'b-sqlx', pid: 39877, cmd: 'target/debug/billing-api', name: 'billing-api', cpu: .2, cpu5: .2, mb: 96, ports: [8081], since: Date.now() - 2 * 86400e3 },
 ];
 const held = j => j.tool || (j.role === 'foreground' && Date.now() - j.start < 15 * 60e3);
@@ -50,7 +51,12 @@ function runawayOf(j) {
   const since = was || j.hotSince || Date.now(); FLAG.set(id, since);
   return { kind, since, lvl: kind === 'mem' && S.pressure ? 'bad' : 'hot', over: kind === 'mem' ? j.mb / HOT.mb : j.cpu5 / HOT.cpu5 };
 }
-const portOf = p => typeof p === 'number' ? { port: p, http: true } : { http: true, ...p };
+const portOf = p => {
+  if (typeof p === 'number') return { port: p, http: true, namedUrl: null, shared: false };
+  return { http: true, namedUrl: null, shared: false, ...p };
+};
+const portUrl = p => p.namedUrl ? `http://${p.namedUrl}` : `http://localhost:${p.port}`;
+const portLabel = p => p.namedUrl || `localhost:${p.port}`;
 function job(p, at) {
   const tree = p.tree || [{ pid: p.pid, cmd: p.cmd, mb: p.mb }];
   const j = { ...at, pid: p.pid, start: p.since || 0, cmd: p.cmd, name: p.name || p.cmd.split(' ')[0], tree, cpu: p.cpu ?? 0, cpu5: p.cpu5 ?? 0, mb: tot(tree, 'mb'), grow: !!p.grow, hotSince: p.hotSince,
@@ -83,6 +89,21 @@ function jobs() {
 }
 const jobsAt = key => jobs().filter(j => j.line === key);
 const jobsIn = w => jobs().filter(j => j.wt === w.id);
+// Live HTTP servers listening in a worktree (defaults to the current worktree)
+function wtProcs(w = curWt()) {
+  if (!w) return [];
+  const seen = new Set(), out = [];
+  for (const j of jobsIn(w)) {
+    for (const p of j.ports) {
+      if (!p.http) continue;
+      const key = p.namedUrl || String(p.port);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ port: p.port, http: true, namedUrl: p.namedUrl, shared: !!p.shared, cmd: j.cmd, name: j.name, pid: j.pid, wt: w.name });
+    }
+  }
+  return out;
+}
 const jobOf = pid => jobs().find(j => j.pid === pid);
 const ownJobs = s => jobs().filter(j => j.owner.sid === s.id);
 const runtimeJob = s => ownJobs(s).find(j => j.role === 'runtime');
@@ -109,8 +130,9 @@ const heatChip = (j, bare) => {
 // right-click, opens the menu.
 function portChips(js, key) {
   const pp = js.flatMap(j => j.ports.map(x => ({ ...x, j }))).sort((a, b) => b.http - a.http); if (!pp.length) return '';
-  const { port, http, j } = pp[0];
-  return `<span class="ports"><button class="port" ${http ? `data-port="${port}"` : ''} data-proc="${key}" data-pid="${j.pid}" title="${http ? `Open http://localhost:${port}` : `localhost:${port} doesn't serve web pages; click to copy its address`} · ${esc(j.cmd)}${pp.length > 1 ? '' : ' · right-click for more'}">:${port}</button>${pp.length > 1 ? `<button class="port more" data-procmenu="${key}" title="${esc(pp.slice(1).map(x => ':' + x.port + ' · ' + x.j.cmd).join('\n'))}">+${pp.length - 1}</button>` : ''}</span>`;
+  const p0 = pp[0], { port, http, j } = p0;
+  const tipUrl = portUrl(p0), extraTip = p0.shared && p0.namedUrl ? ` (shared port · ${p0.namedUrl})` : p0.namedUrl ? ` (${p0.namedUrl})` : '';
+  return `<span class="ports"><button class="port" ${http ? `data-port="${port}"` : ''} ${p0.namedUrl ? `data-named-url="${esc(p0.namedUrl)}"` : ''} data-proc="${key}" data-pid="${j.pid}" title="${http ? `Open ${tipUrl}${extraTip}` : `localhost:${port} doesn't serve web pages; click to copy its address`} · ${esc(j.cmd)}${pp.length > 1 ? '' : ' · right-click for more'}">:${port}</button>${pp.length > 1 ? `<button class="port more" data-procmenu="${key}" title="${esc(pp.slice(1).map(x => ':' + x.port + (x.namedUrl ? ' (' + x.namedUrl + ')' : '') + ' · ' + x.j.cmd).join('\n'))}">+${pp.length - 1}</button>` : ''}</span>`;
 }
 // a line's chips: a runaway, or else its ports, so the title keeps its room
 const lineChips = (js, key) => { const h = worst(js); return h ? heatChip(h) : portChips(js, key); };

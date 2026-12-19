@@ -22,6 +22,7 @@
 <link rel="stylesheet" href="css/native.css">
 <link rel="stylesheet" href="css/media.css">
 <link rel="stylesheet" href="css/settings.css">
+<link rel="stylesheet" href="css/diagnostics.css">
 </head>
 <body class="work">
 <!-- Antigravity's colour mark (lobe-icons, MIT), drawn once and reused by every agy icon -->
@@ -34,9 +35,10 @@
       <!-- the sidebar runs to the top of the window, so its first row holds the window controls, the profile and New agent -->
       <div class="sidetop">
         <div class="lights"><i></i><i></i><i></i></div>
+        <button class="sidetog" id="sideTog" data-act="toggleSidebar" title="Hide sidebar (⌃⌘S)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg></button>
         <div id="profArea"></div>
         <button class="focbtn" id="focBtn" data-act="focus" title="Focus on this project (⌥⌘F)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg></button>
-        <button class="newag" data-act="adhoc" title="New agent (⌘T)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg></button>
+        <button class="newag" id="openProjBtn" data-act="openProject" title="Open project…"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h2.6l1.4 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7v3.5M6.25 8.75h3.5"/></svg></button>
       </div>
       <div class="phead" id="projHead" data-act="pick"></div>
       <div class="search">
@@ -47,7 +49,7 @@
       <div class="filters" id="filters"></div>
       <div class="list" id="list"></div>
       <div class="undo" id="undo"></div>
-      <div class="sidefoot"><button class="newbtn" id="histBtn" data-act="hist" title="Browse session history"></button><button class="archivedbtn" id="archivedBtn" data-act="archivedMenu" title="Archived sessions, to restore one" hidden></button><button class="setbtn" id="setBtn" data-setact="open" title="Settings (⌘,)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 5h5M11.5 5h2M2.5 11h2M8.5 11h5"/><circle cx="9.5" cy="5" r="1.8"/><circle cx="6.5" cy="11" r="1.8"/></svg></button></div>
+      <div class="sidefoot"><button class="newbtn" id="histBtn" data-act="hist" title="Browse session history"></button><button class="archivedbtn" id="archivedBtn" data-act="archivedMenu" title="Archived sessions, to restore one" hidden></button><button class="sortbtn" id="sortBtn" data-act="sortMenu" title="Sorted as you arranged it"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M3 8h7M3 11.5h4.5"/></svg></button><button class="setbtn" id="setBtn" data-setact="open" title="Settings (⌘,)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 5h5M11.5 5h2M2.5 11h2M8.5 11h5"/><circle cx="9.5" cy="5" r="1.8"/><circle cx="6.5" cy="11" r="1.8"/></svg></button></div>
     </div>
     <!-- the worktree's windows as tabs, over the current window's split tree; an agent's chat is a pane in its own window -->
     <div class="pane-col">
@@ -70,12 +72,14 @@
       </div>
       <div class="setproto" id="setProto"></div>
     </div>
+    <div class="diagpage" id="diagPage"></div>
     <div class="wtabs" id="wtabs"></div>
     <div class="offbar"></div>
     <div class="cfgban" id="cfgban"></div>
     <div class="pane-area" id="paneArea">
     <div class="main" id="chatPane">
       <div id="mhead"></div>
+      <button class="newpill" id="newpill" data-act="toNew" hidden></button>
       <div class="conv" id="conv"></div>
       <div class="mmap" id="mmap"></div>
       <div class="findbar" id="findbar"><svg class="mi" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input id="findQ" placeholder="Find in session" autocomplete="off" spellcheck="false"><span class="fc" id="fcount"></span><button data-act="findPrev" title="Previous match (⇧↵)"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg></button><button data-act="findNext" title="Next match (↵)"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg></button><button data-act="findClose" title="Close (esc)"><svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
@@ -86,6 +90,7 @@
         <div class="cdock" id="cdock"></div>
         <div class="stashw" id="stashw"></div>
         <div class="chint" id="chint"></div>
+        <div class="checkout-card" id="checkoutCard" hidden></div>
         <div class="cbox" id="cbox">
           <div class="chead" id="chead"></div>
           <div class="lstrip" id="lstrip"></div>
@@ -97,6 +102,7 @@
       </div>
     </div>
     </div>
+    <div class="toasts" id="toasts"></div>
     </div>
     <div class="chg" id="chg"></div>
   </div>
@@ -144,6 +150,11 @@
 <div class="scrim" id="hddlg"><div class="modal rmd hdd" id="hdBody"></div></div>
 <div class="scrim" id="rmdlg"><div class="modal rmd" id="rmBody"></div></div>
 <div class="scrim" id="autodlg"><div class="modal autos" id="autoBody"></div></div>
+<div class="scrim" id="themedlg"><div class="modal picker" id="themeBody"></div></div>
+<div class="scrim" id="updatedlg"><div class="modal rmd" id="updateBody"></div></div>
+<div class="scrim" id="rootdlg"><div class="modal rmd" id="rootBody"></div></div>
+<div class="scrim" id="diagreportdlg"><div class="modal rmd" id="diagReportBody"></div></div>
+<input type="file" id="attachFile" multiple hidden>
 <div class="toast" id="toast"></div>
 <div class="osnote" id="osnote"></div>
 <div class="menu" id="menu"></div>
@@ -204,6 +215,9 @@
 <script src="js/requests.js"></script>
 <script src="js/settings-config.js"></script>
 <script src="js/settings.js"></script>
+<script src="js/themes.js"></script>
+<script src="js/diagnostics.js"></script>
+<script src="js/updates.js"></script>
 <script src="js/boot.js"></script>
 <script src="js/session-restore.js"></script>
 </body>

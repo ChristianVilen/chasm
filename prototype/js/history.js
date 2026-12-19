@@ -19,19 +19,23 @@ function hiDay(ago) {
 function hiHits() {
   const q = HI.q.trim().toLowerCase(), f = HI.f, lim = { any: Infinity, today: 1440, week: 7 * 1440, month: 30 * 1440 }[f.when];
   const out = [];
-  for (const s of SESSIONS.filter(s => !s.draft && profOf(s) === S.profile).sort((a, b) => a.ago - b.ago)) {
-    const w = wtOf(s);
+  for (const s of SESSIONS.filter(s => !s.draft && (S.histAllProfiles || profOf(s) === S.profile)).sort((a, b) => a.ago - b.ago)) {
+    const w = wtOf(s), p = projOf(w);
     if (f.harness && s.harness !== f.harness) continue;
-    if (f.place && w.project !== f.place) continue;
+    if (f.place === 'elsewhere') {
+      if (!w.deleted && !p.temp && p.profile === S.profile) continue;
+    } else if (f.place && w.project !== f.place) continue;
     if (s.ago >= lim) continue;
     if (f.kind === 'branch' && w.main) continue;
     if (f.kind === 'pr' && !w.pr) continue;
     let snip = null;
     for (const m of q ? s.msgs : []) {
-      const t = m.user || m.md || ''; const i = t.toLowerCase().indexOf(q); if (!t || i < 0) continue;
+      const t = m.user || m.md || (S.histTools && m.tool ? `${m.tool} ${m.arg || ''} ${m.out || ''}` : '');
+      if (!t) continue;
+      const i = t.toLowerCase().indexOf(q); if (i < 0) continue;
       const a = Math.max(0, i - 24); snip = { user: m.user !== undefined, text: (a ? '…' : '') + t.slice(a, i + 80).replace(/\s+/g, ' ') }; break;
     }
-    if (!q || snip || (s.title + ' ' + projOf(w).name + ' ' + w.name).toLowerCase().includes(q)) out.push({ s, snip });
+    if (!q || snip || (s.title + ' ' + p.name + ' ' + w.name).toLowerCase().includes(q)) out.push({ s, snip });
   }
   return out;
 }
@@ -47,35 +51,77 @@ function closeHistory() { S.hist = false; $('histPage').classList.remove('on'); 
 function hiChip(which, label, on) { return `<button class="hichip ${on ? 'on' : ''}" data-hichip="${which}">${esc(label)}${mi(MI.down, 10)}</button>`; }
 function renderHistory() {
   if (!S.hist) return;
-  const hits = hiHits(), f = HI.f, q = HI.q.trim().toLowerCase(), nf = (f.harness ? 1 : 0) + (f.place ? 1 : 0) + (f.when !== 'any' ? 1 : 0) + (f.kind !== 'any' ? 1 : 0);
+  const hits = hiHits(), f = HI.f, q = HI.q.trim().toLowerCase(), nf = (f.harness ? 1 : 0) + (f.place ? 1 : 0) + (f.when !== 'any' ? 1 : 0) + (f.kind !== 'any' ? 1 : 0) + (S.histTools ? 1 : 0);
   if (!hits.some(h => h.s.id === HI.sel)) HI.sel = hits[0] ? hits[0].s.id : null;
-  $('hiChips').innerHTML = hiChip('harness', f.harness ? hname(f.harness) : 'Every agent', !!f.harness) + hiChip('place', f.place ? PROJECTS.find(p => p.id === f.place).name : 'Every project', !!f.place)
-    + hiChip('when', HI_WHEN[f.when], f.when !== 'any') + hiChip('kind', HI_KIND[f.kind], f.kind !== 'any')
+  const placeLabel = f.place === 'elsewhere' ? 'Elsewhere' : f.place ? projLabel(PROJECTS.find(p => p.id === f.place)) : 'Place';
+  const agentLabel = (f.harness ? hname(f.harness) : 'Every agent') + (S.histTools ? ' + tools' : '');
+  const allProfBtn = multi() ? `<button class="hichip ${S.histAllProfiles ? 'on' : ''}" data-hiallprof="1">All profiles</button>` : '';
+  $('hiChips').innerHTML = hiChip('harness', agentLabel, !!f.harness || !!S.histTools)
+    + hiChip('when', f.when === 'any' ? 'When' : HI_WHEN[f.when], f.when !== 'any')
+    + hiChip('place', placeLabel, !!f.place)
+    + hiChip('kind', f.kind === 'any' ? 'Kind' : HI_KIND[f.kind], f.kind !== 'any')
+    + allProfBtn
     + (nf ? '<button class="hiclear" data-hiclear="1">Clear</button>' : '') + '<span class="sp"></span><span class="higl">Group by</span>'
     + `<div class="seg"><button class="${HI.group === 'day' ? 'on' : ''}" data-higroup="day">Day</button><button class="${HI.group === 'project' ? 'on' : ''}" data-higroup="project">Project</button></div>`;
   $('hiList').innerHTML = !hits.length ? `<div class="hinote">${q || nf ? 'No session matches.' : 'No past sessions found.'}</div>` : hiGroups(hits).map(([l, hs]) => `<div class="hisec">${esc(l)}</div>` + hs.map(({ s, snip }) => {
-    const w = wtOf(s);
+    const profTag = S.histAllProfiles && profOf(s) !== S.profile ? `<span>·</span><span>${esc(PROFILES[profOf(s)].label)}</span>` : '';
     return `<div class="hirow ${s.id === HI.sel ? 'on' : ''}" data-hi="${s.id}"><span class="ic">${hbHtml(s.harness)}</span><span class="b"><span class="t">${s.title ? ssMark(s.title, q) : '<span class="faint">Untitled session</span>'}</span>`
-      + `<span class="m"><span class="mono">${esc(projOf(w).name)} › ${esc(w.name)}</span>${live(s) ? '<span>·</span><span>in Chasm</span>' : ''}</span>`
+      + `<span class="m">${sessionPlaceHtml(s)}${live(s) ? `<span>·</span>${liveIndHtml()}` : ''}${profTag}</span>`
       + (snip ? `<span class="sn"><b class="${snip.user ? 'u' : 'a'}">${snip.user ? 'You' : hshort(s.harness)}: </b>${ssMark(snip.text, q)}</span>` : '')
-      + `</span><span class="ago">${fmtAgo(s.ago)}</span></div>`;
+      + `</span>${sessionAgeCol(s)}</div>`;
   }).join('')).join('');
   const on = $('hiList').querySelector('.hirow.on'); if (on) on.scrollIntoView({ block: 'nearest' });
   renderHiPreview();
 }
+function hiPreviewBlocks(msgs) {
+  const blocks = [];
+  for (const m of msgs) {
+    if (m.tool) {
+      const prev = blocks[blocks.length - 1];
+      if (prev && prev.kind === 'tools') prev.items.push(m);
+      else blocks.push({ kind: 'tools', items: [m] });
+    } else if (m.md) {
+      blocks.push({ kind: 'md', text: m.md });
+    } else if (m.user !== undefined && !m.held) {
+      blocks.push({ kind: 'user', text: m.user });
+    }
+  }
+  return blocks;
+}
 function renderHiPreview() {
   const s = SESSIONS.find(x => x.id === HI.sel), el = $('hiPrev');
   if (!s) { el.innerHTML = '<div class="hinote mid">Select a session to read it</div>'; return; }
-  const w = wtOf(s), msgs = s.msgs.filter(m => (m.user !== undefined && !m.held) || m.md);
-  const tools = s.msgs.some(m => m.tool);
+  const w = wtOf(s);
+  const prompts = s.msgs.filter(m => m.user !== undefined && !m.held).length;
+  const replies = s.msgs.filter(m => m.md).length;
+  const toolCount = s.msgs.filter(m => m.tool).length;
+  const statItem = (n, unit) => `<b>${n}</b> ${unit}`;
+  const stats = `${statItem(prompts, prompts === 1 ? 'prompt' : 'prompts')} · ${statItem(replies, replies === 1 ? 'reply' : 'replies')} · ${statItem(toolCount, toolCount === 1 ? 'tool call' : 'tool calls')}`;
+  const blocks = hiPreviewBlocks(s.msgs);
+  const actions = w.deleted
+    ? `<div class="hipmissing"><div>Working directory unavailable. Restore it and press Enter to retry.</div><div class="hipa"><button class="btn" data-hiact="findSnapshots">Find snapshots in…</button>${s.harness === 'codex' ? '<button class="btn pri" data-hiact="continueIn">Continue in…</button>' : ''}</div></div>`
+    : `<div class="hipa"><button class="btn pri" data-hiact="go">${live(s) ? 'Show' : 'Continue'}<kbd>↵</kbd></button><button class="btn" data-hiact="fork" ${s.msgs.length ? '' : 'disabled'}>Fork</button><button class="btn" data-hiact="wt">Open worktree</button></div>`;
+  const body = !blocks.length ? '<div class="hinote">Nothing indexed in this session.</div>' : '<div class="hinote">Start of the session</div>' + blocks.map((b, i) => {
+    if (b.kind === 'md') return `<div class="hima">${md(b.text)}</div>`;
+    if (b.kind === 'user') return `<div class="himu">${esc(b.text)}</div>`;
+    const key = 'hitools:' + s.id + ':' + i, open = !!S.open[key];
+    const rows = b.items.map(t => `<div class="hitools-r"><span class="tn">${esc(t.tool)}</span>${t.arg ? ' ' + esc(t.arg) : ''}${t.res ? ' · ' + esc(t.res) : ''}</div>`).join('');
+    return `<div class="hitools ${open ? 'open' : ''}"><button class="hitools-h" data-hitools="${key}"><span class="chev">${mi(MI.chev || '<path d="M6 4l4 4-4 4"/>', 10)}</span><span>${b.items.length} ${b.items.length === 1 ? 'tool call' : 'tool calls'}</span></button><div class="hitools-b">${rows}</div></div>`;
+  }).join('');
   el.innerHTML = `<div class="hiph"><div class="hipt">${s.title ? esc(s.title) : 'Untitled session'}</div>`
-    + `<div class="hipm">${hbHtml(s.harness)}<span>${hname(s.harness)}</span><span>·</span><span class="mono">${esc(projOf(w).name)} › ${esc(w.name)}</span><span>·</span><span>${fmtAgo(s.ago)}</span>${live(s) ? '<span>·</span><span>in Chasm</span>' : ''}</div>`
-    + `<div class="hipa"><button class="btn pri" data-hiact="go">${live(s) ? 'Show' : 'Continue'}<kbd>↵</kbd></button><button class="btn" data-hiact="fork" ${s.msgs.length ? '' : 'disabled'}>Fork</button><button class="btn" data-hiact="wt" ${w.deleted ? 'disabled title="Its worktree was removed"' : ''}>Open worktree</button></div></div>`
-    + `<div class="hipc">${!msgs.length ? '<div class="hinote">Nothing indexed in this session.</div>' : '<div class="hinote">Start of the session</div>' + msgs.map(m => m.md ? `<div class="hima">${md(m.md)}</div>` : `<div class="himu">${esc(m.user)}</div>`).join('')}${tools ? '<div class="hinote">Tool output isn\'t shown in the preview.</div>' : ''}</div>`;
+    + `<div class="hipm">${hbHtml(s.harness)}<span>${hname(s.harness)}</span><span>·</span>${sessionPlaceHtml(s)}<span>·</span><span>${fmtAgo(s.ago)}</span>${live(s) ? `<span>·</span>${liveIndHtml()}` : ''}</div>`
+    + `<div class="hipstats">${stats}</div>`
+    + actions + `</div>`
+    + `<div class="hipc">${body}</div>`;
 }
 function hiAct(act, s) {
   if (!s) return;
-  if (act === 'go') { closeHistory(); return goSession(s); }
+  if (act === 'go') {
+    if (wtOf(s).deleted) return toast('Working directory unavailable', 'Restore it and press Enter to retry.');
+    closeHistory(); return goSession(s);
+  }
+  if (act === 'findSnapshots') { closeHistory(); return typeof openRemoved === 'function' ? openRemoved(wtOf(s).project) : toast('Find snapshots', projLabel(projOf(wtOf(s)))); }
+  if (act === 'continueIn') { closeHistory(); return typeof openLauncher === 'function' ? openLauncher(null, false, 'codex') : toast('Continue in…', 'Pick a working directory for this Codex session'); }
   if (act === 'fork') { closeHistory(); const f = fork(s, s.msgs.length - 1); return select(f.id); }
   if (act === 'wt') { closeHistory(); return select('wt:' + s.wt); }
   if (act === 'copyId') return toast('Copied the session ID', hiNative(s));
@@ -91,13 +137,15 @@ function hiMenu(s) {
 }
 function hiFilterMenu(which) {
   const f = HI.f, opt = (v, t, on) => `<button class="mrow" data-mact="hiFilter" data-v="${which}:${v}"><span class="tic">${on ? mi(MI.check, 12) : ''}</span><span class="t">${esc(t)}</span></button>`;
-  if (which === 'harness') return opt('', 'Every agent', !f.harness) + HARN.map(h => opt(h, hname(h), f.harness === h)).join('');
-  if (which === 'place') return opt('', 'Every project', !f.place) + PROJECTS.filter(p => p.profile === S.profile && !p.temp).map(p => opt(p.id, p.name, f.place === p.id)).join('');
+  if (which === 'harness') return opt('', 'Every agent', !f.harness) + HARN.map(h => opt(h, hname(h), f.harness === h)).join('') + '<hr>' + opt('tools', '+ tools (search tool output)', !!S.histTools);
+  if (which === 'place') return opt('', 'Every project', !f.place) + PROJECTS.filter(p => (S.histAllProfiles || p.profile === S.profile) && !p.temp).map(p => opt(p.id, projLabel(p), f.place === p.id)).join('') + '<hr>' + opt('elsewhere', 'Elsewhere', f.place === 'elsewhere');
   if (which === 'when') return Object.entries(HI_WHEN).map(([k, t]) => opt(k, t, f.when === k)).join('');
   return Object.entries(HI_KIND).map(([k, t]) => opt(k, t, f.kind === k)).join('');
 }
 function hiSetFilter(v) {
-  const [which, val] = v.split(':'); HI.f[which] = which === 'harness' || which === 'place' ? val || null : val; renderHistory();
+  const [which, val] = v.split(':');
+  if (which === 'harness' && val === 'tools') { S.histTools = !S.histTools; return renderHistory(); }
+  HI.f[which] = which === 'harness' || which === 'place' ? val || null : val; renderHistory();
 }
 // Move to Trash… lists the session's files; they can be put back from the Trash, where History finds them again
 function hiDelete(s) {
@@ -115,11 +163,13 @@ function hiDeleteDone(yes) {
 }
 $('hiq').addEventListener('input', e => { HI.q = e.target.value; renderHistory(); });
 $('histPage').addEventListener('click', e => {
-  const r = e.target.closest('[data-hi]'), c = e.target.closest('[data-hichip]'), g = e.target.closest('[data-higroup]'), a = e.target.closest('[data-hiact]');
+  const r = e.target.closest('[data-hi]'), c = e.target.closest('[data-hichip]'), g = e.target.closest('[data-higroup]'), a = e.target.closest('[data-hiact]'), tc = e.target.closest('[data-hitools]');
+  if (tc) { S.open[tc.dataset.hitools] = !S.open[tc.dataset.hitools]; tc.parentElement.classList.toggle('open', S.open[tc.dataset.hitools]); return; }
+  if (e.target.closest('[data-hiallprof]')) { S.histAllProfiles = !S.histAllProfiles; return renderHistory(); }
   if (r) { HI.sel = r.dataset.hi; if (e.detail === 2) return hiAct('go', SESSIONS.find(x => x.id === HI.sel)); renderHistory(); }
   if (c) { e.stopPropagation(); openMenu('hiFilter', c.dataset.hichip, null, c.getBoundingClientRect().left, c.getBoundingClientRect().bottom + 4); }
   if (g) { HI.group = g.dataset.higroup; renderHistory(); }
-  if (e.target.closest('[data-hiclear]')) { HI.f = { harness: null, place: null, when: 'any', kind: 'any' }; renderHistory(); }
+  if (e.target.closest('[data-hiclear]')) { HI.f = { harness: null, place: null, when: 'any', kind: 'any' }; S.histTools = false; renderHistory(); }
   if (a) hiAct(a.dataset.hiact, SESSIONS.find(x => x.id === HI.sel));
   if (e.target.closest('[data-hiclose]')) closeHistory();
 });

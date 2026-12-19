@@ -103,14 +103,17 @@ const CT = {
   sound: n => { const v = cfgScalar(n, 'a macOS sound name or none'); if (v === 'none' || CFG_SOUNDS.includes(v) || /^[^./\\:][^/\\:]*\.(wav|aiff|caf)$/.test(v)) return v; throw `unknown macOS sound "${v}", expected a .wav, .aiff or .caf filename or one of ${CFG_SOUNDS.join(', ')}`; },
   model: n => { const v = cfgScalar(n, 'a model name'); if (!v || /\s/.test(v) || v[0] === '-') throw 'expected a model name without spaces'; return v; },
   str: n => cfgScalar(n, 'a string'),
+  spinnerColor: n => { const v = cfgScalar(n, 'a colour name or #rrggbb').toLowerCase(); if (['green', 'accent', 'cyan', 'amber', 'purple', 'coral', 'neutral'].includes(v) || /^#[0-9a-f]{6}$/.test(v)) return v; throw 'expected green, accent, cyan, amber, purple, coral, neutral or #rrggbb'; },
   list: n => { if (n.kind === 'scalar') return `[${n.v}]`; if (n.kind !== 'list') throw 'expected a list'; return cfgText(n); },
   any: n => cfgText(n),
 };
+const CFG_THEME_IDS = ['default', 'catppuccin-frappe', 'catppuccin-macchiato', 'catppuccin-mocha', 'tokyo-night', 'tokyo-night-storm', 'gruvbox-dark', 'nord', 'dracula', 'rose-pine', 'rose-pine-moon', 'one-dark', 'solarized-dark', 'github-dark', 'kanagawa', 'catppuccin-latte', 'tokyo-night-day', 'gruvbox-light', 'rose-pine-dawn', 'solarized-light', 'github-light'];
 // [key, check, default as `chasm config show` prints it, what stands in when the default isn't a value of the key]
 const CFG_SCHEMA = [
   ['project_roots', CT.list, '[~/code]'],
   ['editor', CT.any, 'zed', 'found: Zed.app'],
   ['agents.default_harness', CT.en('claude', 'agy', 'pi', 'codex'), 'claude'],
+  ['agents.order', CT.list, '[claude, codex, agy, pi]'],
   ['agents.default_mode.claude', CT.en('default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'), '', "Claude Code's own"],
   ['agents.default_mode.agy', CT.en('default', 'acceptEdits', 'plan', 'bypassPermissions'), 'bypassPermissions'],
   ['agents.default_mode.codex', CT.en('default', 'bypassPermissions'), 'bypassPermissions'],
@@ -119,13 +122,22 @@ const CFG_SCHEMA = [
   ['agents.auto_continue', CT.bool, 'true'],
   ['agents.direnv', CT.bool, 'true'],
   ['titles.generate', CT.bool, 'true'],
+  ['titles.harness', CT.en('claude', 'codex', 'pi'), 'claude', 'first installed'],
   ['titles.model', CT.model, 'haiku'],
   ['notifications.sound.needs_you', CT.sound, 'none'],
   ['notifications.sound.finished', CT.sound, 'none'],
   ['notifications.sound.shell', CT.sound, 'none'],
+  ['ui.theme', CT.en('system', ...CFG_THEME_IDS), 'default'],
+  ['ui.light_theme', CT.en(...CFG_THEME_IDS), 'catppuccin-latte'],
+  ['ui.dark_theme', CT.en(...CFG_THEME_IDS), 'default'],
   ['ui.text_size', CT.num(11, 22, true), '14'],
   ['ui.usage_meters', CT.en('columns', 'stacked'), 'columns'],
+  ['ui.spinner', CT.en('spinner', 'pulse-bars', 'neural-matrix', 'quad-stepper', 'braille-trace', 'breathing-core', 'log-tail'), 'spinner'],
+  ['ui.spinner_color', CT.spinnerColor, 'green'],
+  ['ui.inactive_pane_opacity', CT.num(0, 1), '0.62'],
   ['sidebar.outside_processes', CT.en('all', 'none'), 'none'],
+  ['sidebar.sort', CT.en('manual', 'activity'), 'manual'],
+  ['terminal.theme', CT.en('app', 'ghostty'), 'app'],
   ['terminal.shell', CT.str, '/bin/zsh', 'your login shell'],
   ['terminal.scrollback', CT.num(0, 1000000, true), '10000'],
   ['terminal.font_family', CT.list, 'JetBrains Mono'],
@@ -352,6 +364,25 @@ function cfgApply(text, note) {
   CFG.note = note || null; CFG.flash = note && note.line ? note.line : null;
   // the composer's Mode menu offers each harness's default mode, the same key
   for (const h of ['claude', 'agy', 'codex']) { const e = cfgE('agents.default_mode.' + h), v = e.v === 'bypassPermissions' ? 'bypass' : e.v; if (v) S.modeDef[h] = v; else delete S.modeDef[h]; }
+  // sync agents.order, themes, working indicator, opacity and sidebar sort into live state
+  const ordE = cfgE('agents.order');
+  if (ordE && ordE.source !== 'default') {
+    const items = ordE.v.replace(/^\[|\]$/g, '').split(',').map(x => x.trim()).filter(Boolean);
+    S.agentsOrder = items.length ? items : null;
+  } else S.agentsOrder = null;
+  const thE = cfgE('ui.theme'), ltE = cfgE('ui.light_theme'), dtE = cfgE('ui.dark_theme');
+  if (thE) S.theme = thE.v || 'default';
+  if (ltE) S.lightTheme = ltE.v || 'catppuccin-latte';
+  if (dtE) S.darkTheme = dtE.v || 'default';
+  const spE = cfgE('ui.spinner'), spcE = cfgE('ui.spinner_color'), opE = cfgE('ui.inactive_pane_opacity');
+  if (spE) S.spinner = spE.v || 'spinner';
+  if (spcE) S.spinnerColor = spcE.v || 'green';
+  if (opE) S.inactiveOpacity = Number.isFinite(+opE.v) ? +opE.v : 0.62;
+  const sortE = cfgE('sidebar.sort'), prevSort = S.sort;
+  if (sortE) S.sort = sortE.v || 'manual';
+  if (typeof applyTheme === 'function') applyTheme(S.theme, true);
+  else if (typeof applyWorkingIndicator === 'function') applyWorkingIndicator();
+  if (typeof render === 'function' && (sortE && prevSort !== S.sort || note && (note.wrote === 'ui.usage_meters' || note.wrote === 'sidebar.outside_processes' || note.wrote === 'ui.text_size'))) render();
   if (typeof renderSettings === 'function') renderSettings(note && note.typed);
 }
 // An edit the app asks of chasmd (as Action::SetDefaultMode is today): `value` null takes the key out of the file.

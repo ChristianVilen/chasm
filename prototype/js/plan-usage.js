@@ -28,56 +28,107 @@ function usageTip(u) {
   return `<div class="h"><b>${u.p}</b></div>${u.h5 ? win(u.h5, '5-hour window', 300, t) : ''}${u.wk ? win(u.wk, 'Weekly', 10080, day) : ''}<div class="uk"><s></s>time passed in the window</div>`;
 }
 
+function pickMark(text, q) {
+  const s = String(text || '');
+  if (!q) return esc(s);
+  const ql = q.toLowerCase(), i = s.toLowerCase().indexOf(ql);
+  if (i >= 0) return esc(s.slice(0, i)) + '<mark>' + esc(s.slice(i, i + ql.length)) + '</mark>' + esc(s.slice(i + ql.length));
+  // subsequence highlight fallback
+  let qi = 0, out = '';
+  for (const ch of s) {
+    if (qi < ql.length && ch.toLowerCase() === ql[qi]) { out += '<mark>' + esc(ch) + '</mark>'; qi++; }
+    else out += esc(ch);
+  }
+  return qi === ql.length ? out : esc(s);
+}
+function pickStatusIcon(s) {
+  if (sttOf(s) === 'running' && typeof workingGlyph === 'function') return workingGlyph();
+  return statusIcon(s);
+}
+function syncPickAllBtn() {
+  const pin = document.querySelector('#pick .pin'); if (!pin) return;
+  let btn = $('pickAll');
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.id = 'pickAll'; btn.className = 'aptog'; btn.dataset.act = 'pickAllProf';
+    btn.title = 'Include other profiles (⌘J)';
+    btn.textContent = 'All profiles';
+    pin.appendChild(btn);
+  }
+  btn.hidden = !multi();
+  btn.classList.toggle('on', !!S.pickAllProfiles);
+}
 // ⌃J lists live agents first, ordered by how much they need you, then projects. One query filters both.
 function renderPicker() {
-  const all = profSessions(), q = $('pickQ').value.trim().toLowerCase();
+  syncPickAllBtn();
+  const showAll = multi() && !!S.pickAllProfiles;
+  const all = showAll ? SESSIONS : profSessions();
+  const q = $('pickQ').value.trim().toLowerCase();
   if (S.pickTree) {
-    S.pickI = Math.max(0, S.pickI); let h = treeHtml(q);
-    if (S.pickI >= S.pickItems.length) { S.pickI = Math.max(0, S.pickItems.length - 1); h = treeHtml(q); }
-    $('pickList').innerHTML = h || '<div class="empty">No windows match.</div>';
+    S.pickI = Math.max(0, S.pickI); let h = treeHtml(q, showAll);
+    if (S.pickI >= S.pickItems.length) { S.pickI = Math.max(0, S.pickItems.length - 1); h = treeHtml(q, showAll); }
+    $('pickList').innerHTML = h || '<div class="empty">No tabs match.</div>';
     return $('pickList').querySelector('.prow.sel')?.scrollIntoView({ block: 'nearest' });
   }
   const rank = { approval: 0, done: 1, running: 2, idle: 3, draft: 4 }, word = { approval: 'needs you', done: 'finished', running: 'working', idle: 'idle', draft: 'draft' }, cls = { approval: 'w', done: 'd', running: 'r' };
-  const ags = all.filter(s => live(s) && (fz(projOf(wtOf(s)).name + ' ' + wtOf(s).name, q) || fz(s.title, q, false))).sort((a, b) => rank[sttOf(a)] - rank[sttOf(b)] || a.ago - b.ago);
-  const ps = PROJECTS.filter(p => p.profile === S.profile && fz(p.name, q)).map(p => [p, projState(p.id, all)]).sort((a, b) => (a[0].id === curProj()) - (b[0].id === curProj()) || a[1].last - b[1].last);
+  const byProfFirst = (aProf, bProf) => (aProf === S.profile ? 0 : 1) - (bProf === S.profile ? 0 : 1);
+  const ags = all.filter(s => live(s) && (fz(projOf(wtOf(s)).name + ' ' + wtOf(s).name, q) || fz(s.title, q, false)))
+    .sort((a, b) => byProfFirst(profOf(a), profOf(b)) || rank[sttOf(a)] - rank[sttOf(b)] || a.ago - b.ago);
+  const ps = PROJECTS.filter(p => (showAll || p.profile === S.profile) && fz(projLabel(p), q))
+    .map(p => [p, projState(p.id, all)])
+    .sort((a, b) => byProfFirst(a[0].profile, b[0].profile) || (a[0].id === curProj()) - (b[0].id === curProj()) || a[1].last - b[1].last);
   // a typed query that names a project puts that project first; its agents follow
   const pf = !!q && ps.length > 0, a0 = pf ? ps.length : 0, p0 = pf ? 0 : ags.length;
   S.pickItems = pf ? [...ps.map(([p]) => ({ p })), ...ags.map(s => ({ s }))] : [...ags.map(s => ({ s })), ...ps.map(([p]) => ({ p }))];
   S.pickI = Math.max(0, Math.min(S.pickI, S.pickItems.length - 1));
   const on = i => i === S.pickI ? 'sel' : '';
-  const ah = (ags.length ? '<div class="sec">Agents</div>' : '') + ags.map((s, i) => { const w = wtOf(s), st = sttOf(s); const n = S.winIds.indexOf(s.id) + 1; return `<div class="prow tall t-${st} ${on(a0 + i)}" data-sel="${s.id}">
-    <span class="gn">${n > 0 && n < 10 ? n : ''}</span><span class="pav ag">${statusIcon(s)}</span>
-    <div class="sbody"><div class="stitle"><b>${esc(s.title)}</b></div>
-    <div class="sctx">${esc(projOf(w).name)}${w.main ? '' : ` › <span class="mono">${esc(w.name)}</span>`}</div></div>
-    ${s.id === S.sel[S.profile] ? '<span class="tag cur">current</span>' : ''}<span class="tag ${cls[st] || 'c'}">${word[st]}</span><span class="time ${st === 'approval' ? 'w' : st === 'running' ? 'r' : ''}">${st === 'running' ? turnTime(s) : fmtAgo(s.ago)}</span></div>`; }).join('');
-  const ph = (ps.length ? '<div class="sec">Projects</div>' : '') + ps.map(([p, st], i) => `<div class="prow tall ${on(p0 + i)}" data-jump="${p.id}">
+  const ah = (ags.length ? '<div class="sec">Agents</div>' : '') + ags.map((s, i) => {
+    const w = wtOf(s), p = projOf(w), st = sttOf(s), foreign = showAll && profOf(s) !== S.profile;
+    const n = S.winIds.indexOf(s.id) + 1;
+    return `<div class="prow tall t-${st} ${on(a0 + i)}" data-sel="${s.id}">
+    <span class="gn">${n > 0 && n < 10 ? n : ''}</span><span class="pav ag">${pickStatusIcon(s)}</span>
+    <div class="sbody"><div class="stitle"><b>${pickMark(s.title, q)}</b>${foreign ? ` <span class="tag c">${pdot(profOf(s))}${esc(PROFILES[profOf(s)].label)}</span>` : ''}</div>
+    <div class="sctx">${esc(projLabel(p))}${w.main ? '' : ` › <span class="mono">${esc(w.name)}</span>`}</div></div>
+    ${s.id === S.sel[S.profile] ? '<span class="tag cur">current</span>' : ''}<span class="tag ${cls[st] || 'c'}">${word[st]}</span><span class="time ${st === 'approval' ? 'w' : st === 'running' ? 'r' : ''}">${st === 'running' ? turnTime(s) : fmtAgo(s.ago)}</span></div>`;
+  }).join('');
+  const ph = (ps.length ? '<div class="sec">Projects</div>' : '') + ps.map(([p, st], i) => {
+    const foreign = showAll && p.profile !== S.profile;
+    const wtCount = WORKTREES.filter(w => w.project === p.id && !w.deleted).length;
+    return `<div class="prow tall ${on(p0 + i)}" data-jump="${p.id}">
     <span class="pav">${initials(p.name)}</span>
-    <div class="sbody"><div class="stitle"><b>${esc(p.name)}</b><span class="pp">${esc(p.path)}</span></div>
-    <div class="sctx">${WORKTREES.filter(w => w.project === p.id && !w.deleted).length} ${WORKTREES.filter(w => w.project === p.id && !w.deleted).length === 1 ? 'worktree' : 'worktrees'} · ${st.live} live · last active ${fmtAgo(st.last)}</div></div>
-    ${st.needs ? `<span class="tag w"><span class="st approval"></span>${st.needs} need${st.needs === 1 ? 's' : ''} you</span>` : ''}${st.running ? `<span class="tag r"><span class="st running"></span>${st.running} running</span>` : ''}</div>`).join('');
+    <div class="sbody"><div class="stitle"><b>${pickMark(projLabel(p), q)}</b>${foreign ? ` <span class="tag c">${pdot(p.profile)}${esc(PROFILES[p.profile].label)}</span>` : ''}<span class="pp">${esc(p.path)}</span></div>
+    <div class="sctx">${wtCount} ${wtCount === 1 ? 'worktree' : 'worktrees'} · ${st.live} live · last active ${fmtAgo(st.last)}</div></div>
+    ${st.needs ? `<span class="tag w"><span class="st approval"></span>${st.needs} need${st.needs === 1 ? 's' : ''} you</span>` : ''}${st.running ? `<span class="tag r"><span class="st running"></span>${st.running} running</span>` : ''}</div>`;
+  }).join('');
   $('pickList').innerHTML = (pf ? ph + ah : ah + ph) || '<div class="empty">Nothing matches.</div>';
   $('pickList').querySelector('.prow.sel')?.scrollIntoView({ block: 'nearest' });
 }
 function openPicker(tree) { S.pickTree = !!tree; $('pickQ').value = ''; S.pickI = 0; $('pick').classList.add('on'); renderPicker(); $('pickQ').focus(); }
-// ⌃F w: tmux's choose-tree. Projects, their worktrees, and each window, numbered as in its tab strip. Choosing a
-// worktree with no windows opens a shell there.
-function treeHtml(q) {
+// ⌃F w: tmux's choose-tree. Projects, their worktrees, and each tab, numbered as in its tab strip. Choosing a
+// worktree with no tabs opens a shell there.
+function treeHtml(q, showAll) {
   const items = [], on = () => items.length - 1 === S.pickI ? 'sel' : '';
   let h = '';
-  for (const p of PROJECTS.filter(p => p.profile === S.profile)) {
+  const ordered = PROJECTS.filter(p => showAll || p.profile === S.profile)
+    .sort((a, b) => (a.profile === S.profile ? 0 : 1) - (b.profile === S.profile ? 0 : 1));
+  for (const p of ordered) {
     const ws = WORKTREES.filter(w => w.project === p.id && !w.deleted && (!p.temp || fitChat(w).list.length)).map(w => [w, fitChat(w)]);
+    const pMatch = q && fz(projLabel(p), q);
     const rows = [];
     for (const [w, W] of ws) {
-      const wins = W.list.map((L, i) => [L, i]).filter(([L]) => !q || fz(p.name + ' ' + w.name + ' ' + winName(L), q));
-      if (!wins.length && (W.list.length || (q && !fz(p.name + ' ' + w.name, q)))) continue;
+      const wins = W.list.map((L, i) => [L, i]).filter(([L]) => !q || fz(projLabel(p) + ' ' + w.name + ' ' + winName(L), q));
+      if (!wins.length && (W.list.length || (q && !fz(projLabel(p) + ' ' + w.name, q)))) continue;
       items.push({ w }); const cw = curWt() === w;
-      rows.push(`<div class="prow ${on()}" data-gowin="${w.id}:" style="padding-left:30px"><span class="mi-wrap">${mi(MI.branch, 13)}</span><div class="sbody"><div class="stitle"><span class="mono">${esc(noGit(w) ? p.path : w.name)}</span></div></div>${cw ? '<span class="tag cur">current</span>' : ''}<span class="tag c">${W.list.length ? `${W.list.length} window${W.list.length === 1 ? '' : 's'}` : 'no windows'}</span></div>`);
+      rows.push(`<div class="prow ${on()}" data-gowin="${w.id}:" style="padding-left:30px"><span class="mi-wrap">${mi(MI.branch, 13)}</span><div class="sbody"><div class="stitle"><span class="mono">${esc(noGit(w) ? p.path : w.name)}</span></div></div>${cw ? '<span class="tag cur">current</span>' : ''}<span class="tag c">${W.list.length ? `${W.list.length} ${W.list.length === 1 ? 'tab' : 'tabs'}` : 'no tabs'}</span></div>`);
       for (const [L, i] of wins) {
         items.push({ w, i }); const n = chatLeaf(L.root), s = n && SESSIONS.find(x => x.id === n.sid), k = leavesOf(L.root).length;
-        rows.push(`<div class="prow ${on()}" data-gowin="${w.id}:${i}" style="padding-left:52px"><span class="gn">${i + 1}</span><span class="pav ag">${s ? statusIcon(s) : mi(MI.term, 13)}</span><div class="sbody"><div class="stitle">${s ? esc(winName(L)) : `<span class="mono">${esc(winName(L))}</span>`}</div></div>${k > 1 ? `<span class="tag c">${k} panes</span>` : ''}${cw && i === W.cur ? '<span class="tag cur">here</span>' : ''}</div>`);
+        rows.push(`<div class="prow ${on()}" data-gowin="${w.id}:${i}" style="padding-left:52px"><span class="gn">${i + 1}</span><span class="pav ag">${s ? pickStatusIcon(s) : mi(MI.term, 13)}</span><div class="sbody"><div class="stitle">${s ? pickMark(winName(L), q) : `<span class="mono">${pickMark(winName(L), q)}</span>`}</div></div>${k > 1 ? `<span class="tag c">${k} panes</span>` : ''}${cw && i === W.cur ? '<span class="tag cur">here</span>' : ''}</div>`);
       }
     }
-    if (rows.length) h += `<div class="sec">${esc(p.name)}${p.temp ? ' <span class="n">temporary</span>' : ''}</div>` + rows.join('');
+    if (rows.length || pMatch) {
+      const badge = showAll && p.profile !== S.profile ? `<span class="prof-badge">${pdot(p.profile)}${esc(PROFILES[p.profile].label)}</span>` : '';
+      h += `<div class="sec">${pickMark(projLabel(p), q)}${p.temp ? ' <span class="n">temporary</span>' : ''}${badge}</div>` + rows.join('');
+    }
   }
   S.pickItems = items; return h;
 }
@@ -110,10 +161,15 @@ function renderChrome() {
   document.querySelectorAll('#segGone button').forEach(b => b.classList.toggle('on', b.dataset.gone === S.gone));
   const n = profSessions().filter(live).length;
   renderConnBar();
+  const hb = $('histBtn'); if (hb) { hb.textContent = 'History'; hb.classList.toggle('on', !!S.hist); }
   const w = curWt(), meters = (USAGE[S.profile] || []).map((u, j) => `<span class="use" data-use="${j}">${meterHtml(u)}</span>`).join('');
-  $('status').innerHTML = `${connItem()}<span class="sep"></span><span>${n} live</span><span class="sep"></span>${resItem()}`
+  const chan = S.channel ? `<span class="channel">${esc(S.channel)}</span><span class="sep"></span>` : '';
+  const skillWarn = S.pluginProblem ? `<span class="sep"></span><button class="skillwarn" data-act="openDiagnostics" title="${esc(S.pluginProblem)}">${mi(MI.warn, 12)}No chasm skill</button>` : '';
+  const updHtml = typeof renderUpdateStatus === 'function' ? renderUpdateStatus() : '';
+  $('status').innerHTML = `${chan}${connItem()}<span class="sep"></span><span>${n} live</span><span class="sep"></span>${resItem()}`
     + (w?.pr ? `<span class="sep"></span><span class="status-pr">PR ${prBadge(w)}</span>` : '')
-    + `<span class="sp"></span><span class="experiments">${autoStatus()}<button data-act="simMenu" title="Prototype scenarios and experiments">Simulate…</button></span><span class="meters">${meters}</span>`;
+    + skillWarn
+    + `<span class="sp"></span><span class="experiments">${autoStatus()}<button data-act="simMenu" title="Prototype scenarios and experiments">Simulate…</button></span>${updHtml ? `${updHtml}<span class="sep"></span>` : ''}<span class="meters">${meters}</span>`;
 }
 function render() { renderChrome(); renderList(); renderMain(); chgFollow(); renderProcs(); }
 // the panel follows the worktree in view; a new worktree starts on Branch, as does a new recipient in Turn scope
@@ -141,4 +197,4 @@ function nextAttention() {
   if (!list.length) return toast('Nothing needs you', 'No agent is waiting, failed, limited or finished unread');
   const i = list.indexOf(current()); goSession(list[(i + 1) % list.length]);
 }
-function setProfile(k) { saveDraft(); S.profMenu = false; S.profile = k; S.q = $('q').value = ''; if (S.find) closeFind(true); loadDraft(); render(); }
+function setProfile(k) { saveDraft(); if (k !== S.profile) S.lastProfile = S.profile; S.profMenu = false; S.profile = k; S.q = $('q').value = ''; if (S.find) closeFind(true); loadDraft(); render(); }

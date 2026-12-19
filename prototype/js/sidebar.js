@@ -17,7 +17,7 @@ const CHECKS = { pass: '<path d="M1.8 5.3 4 7.5 8.2 2.8"/>', fail: '<path d="M2.
 function prBadge(w) {
   // a project whose PRs can't be looked up says so on its branches, faintly; it is a standing fact, not an alert
   if (!w.pr) return !w.main && projOf(w).prErr ? `<span class="pr unk" title="No PR status: ${esc(projOf(w).prErr)}">PR ?</span>` : '';
-  return `<span class="pr ${w.pr.state} ${w.pr.state !== 'merged' && w.pr.checks === 'fail' ? 'bad' : ''}" title="${w.pr.state} · checks ${w.pr.checks} · cached 2m ago">#${w.pr.n}${w.pr.state === 'merged' ? '' : svg('ck-' + w.pr.checks, 9, CHECKS[w.pr.checks])}</span>`;
+  return `<span class="pr ${w.pr.state} ${w.pr.state !== 'merged' && w.pr.checks === 'fail' ? 'bad' : ''}" data-pr="${esc(w.id)}" title="${esc(w.pr.state)} · checks ${esc(w.pr.checks)} · updated ${esc(w.pr.updatedAgo || '2m')} ago">#${w.pr.n}${w.pr.state === 'merged' ? '' : svg('ck-' + w.pr.checks, 9, CHECKS[w.pr.checks])}</span>`;
 }
 function hl(text) {
   if (!S.q) return esc(text);
@@ -28,7 +28,7 @@ function hl(text) {
 const sidebarQuestion = s => s.msgs.findLast(m => m.inline && !m.skipped && !m.answered);
 function waitOf(s) {
   if (s.draft) return 'draft';
-  if (s.setup) return s.setup.stop === 'failed' ? 'failed' : 'setup'; // a failed setup needs you, like a failed turn
+  if (s.setup) return s.setup.stop === 'failed' ? 'failed' : s.setup.stop ? 'interrupted' : 'setup';
   const m = lastMsg(s);
   if (m.approval) return 'approve';
   if ((!m.inline && (m.ask || m.form)) || sidebarQuestion(s)) return 'ask';
@@ -40,7 +40,22 @@ function waitOf(s) {
   // queued prompt); otherwise it reads as not running, in a dashed ring, with the reason on hover
   if (s.off && s.off.why === 'crash' && s.off.lost) return 'failed';
   if (s.off && !s.done && (!s.end || s.end === 'stopped')) return 'off';
+  if ((s.queue || []).length && !s.end) return 'queued';
   return s.end || (s.bg ? 'bg' : s.done ? 'done' : 'idle');
+}
+// Configurable working indicator styles (7 styles), coloured with var(--working)
+const WORKING_STYLES = ['spinner', 'pulse-bars', 'neural-matrix', 'quad-stepper', 'braille-trace', 'breathing-core', 'log-tail'];
+function workingGlyph(extraClass = '', title = 'Working') {
+  const style = WORKING_STYLES.includes(S.spinner) ? S.spinner : 'spinner';
+  const cls = extraClass ? ' ' + extraClass : '';
+  const t = esc(title);
+  if (style === 'pulse-bars') return `<span class="wi wi-pulse-bars${cls}" title="${t}" aria-label="${t}"><i></i><i></i><i></i></span>`;
+  if (style === 'neural-matrix') return `<span class="wi wi-neural-matrix${cls}" title="${t}" aria-label="${t}">${'<i></i>'.repeat(9)}</span>`;
+  if (style === 'quad-stepper') return `<span class="wi wi-quad-stepper${cls}" title="${t}" aria-label="${t}"><i></i><i></i><i></i><i></i></span>`;
+  if (style === 'braille-trace') return `<span class="wi wi-braille-trace${cls}" title="${t}" aria-label="${t}"></span>`;
+  if (style === 'breathing-core') return `<span class="wi wi-breathing-core${cls}" title="${t}" aria-label="${t}"><i class="ring"></i><i class="core"></i></span>`;
+  if (style === 'log-tail') return `<span class="wi wi-log-tail${cls}" title="${t}" aria-label="${t}"><i></i><i></i><i></i></span>`;
+  return `<svg class="sg g-run wi-spinner${cls}" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><title>${t}</title><circle cx="8" cy="8" r="6" stroke-opacity=".38"/><path d="M8 2a6 6 0 1 1-6 6"/></svg>`;
 }
 // status glyphs: one family on a 16px grid at 14px, a 6px ring with a 1.5 stroke; states that need you get a soft fill
 const RING = '<circle cx="8" cy="8" r="6"/>';
@@ -49,13 +64,15 @@ const SOFT = 'fill="currentColor" fill-opacity=".16"';
 const GLYPH = {
   idle: () => sg('idle', 'Idle', RING),
   off: s => sg(s && s.off && s.off.why === 'crash' ? 'off bad' : 'off', s && s.off && s.off.why === 'crash' ? 'Exited · ' + (s.off.sig || 'crashed') : 'Not running', '<circle cx="8" cy="8" r="6" stroke-dasharray="2.1 2.6"/>'),
-  running: () => sg('run', 'Working', '<circle cx="8" cy="8" r="6" stroke-opacity=".38"/><path d="M8 2a6 6 0 1 1-6 6"/>'),
-  setup: () => sg('run', 'Setting up the worktree', '<circle cx="8" cy="8" r="6" stroke-opacity=".38"/><path d="M8 2a6 6 0 1 1-6 6"/>'),
+  running: () => workingGlyph('', 'Working'),
+  queued: () => workingGlyph('soft', 'Prompt queued'),
+  setup: () => workingGlyph('', 'Setting up the worktree'),
+  interrupted: () => sg('interrupted', 'Setup interrupted', RING + '<rect x="6" y="6" width="4" height="4" rx=".8" fill="currentColor" stroke="none"/>'),
   done: () => sg('done', 'Done', RING + '<path d="M5.5 8.2 7.2 9.9 10.6 6.3"/>'),
   draft: () => sg('draft', 'Unsent draft', '<circle cx="8" cy="8" r="6" stroke-dasharray="2.1 2.6"/>'),
   bg: s => sg('bg', `Idle · ${s.bg.cmd} still running`, RING + '<circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/>'),
   stopped: () => sg('stopped', 'Stopped', RING + '<rect x="6" y="6" width="4" height="4" rx=".8" fill="currentColor" stroke="none"/>'),
-  failed: s => sg('failed', s && s.off ? 'The agent\'s process exited unexpectedly' : 'The last turn failed', `<circle cx="8" cy="8" r="6" ${SOFT}/><path d="M6 6l4 4M10 6l-4 4"/>`),
+  failed: s => sg('failed', s && s.off ? 'The agent\'s process exited unexpectedly' : s && s.setup ? 'Worktree setup failed' : 'The last turn failed', `<circle cx="8" cy="8" r="6" ${SOFT}/><path d="M6 6l4 4M10 6l-4 4"/>`),
   limited: s => sg('limited', s.reset ? `Usage limit · resets at ${s.reset}` : 'Usage limit', `<circle cx="8" cy="8" r="6" ${SOFT}/><path d="M8 8.6 10.6 5.6"/><circle cx="8" cy="8.6" r=".9" fill="currentColor" stroke="none"/><path d="M4.6 10.4h.01M11.4 10.4h.01"/>`),
   approve: () => sg('appr', 'Waiting for approval', `<path d="M8 1.6 13.4 3.5v4.2c0 3.1-2.2 5.5-5.4 6.7-3.2-1.2-5.4-3.6-5.4-6.7V3.5z" ${SOFT}/><path d="M5.7 8 7.4 9.7 10.5 6.4"/>`),
   ask: () => sg('ask', 'Waiting for your answer', `<circle cx="8" cy="8" r="6" ${SOFT}/><path d="M6.3 6.4a1.75 1.75 0 1 1 2.4 1.6c-.45.2-.7.55-.7 1v.3"/><circle cx="8" cy="11.1" r=".55" fill="currentColor" stroke="none"/>`),
@@ -89,10 +106,10 @@ function slotTime(s) {
 }
 // The attention ladder, used everywhere: needs you (approval, question, failed turn, usage limit), then finished and
 // unread, then nothing. Rows, tabs, folded projects, the rail, the profile switcher and notifications all use it.
-const needsYou = s => ['approve', 'ask', 'failed', 'limited'].includes(waitOf(s));
+const needsYou = s => ['approve', 'ask', 'failed', 'limited', 'interrupted'].includes(waitOf(s));
 const attnRank = s => needsYou(s) ? 0 : waitOf(s) === 'done' ? 1 : 2;
-// composer text left in a session you switched away from
-const hasDraft = s => s.id !== S.sel[S.profile] && !!(S.drafts[s.id] || '').trim();
+// composer text left in a session, shown even when selected
+const hasDraft = s => !!(S.drafts[s.id] || '').trim();
 // every live agent rendered gets the next ⌥-number, in sidebar order
 const regId = id => { S.winIds.push(id); return S.winIds.length; };
 const reg = s => s.draft ? 99 : regId(s.id);
@@ -107,19 +124,26 @@ const HICON = {
 };
 HICON.agy = '<svg class="hb agy" viewBox="0 0 24 24" width="13" height="13"><use href="#agy-mark"/></svg>';
 HICON.codex = '<svg class="hb codex" width="13" height="13" viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M8 0.5 14.5 4.25V11.75L8 15.5 1.5 11.75V4.25Z M4.3 5.4 5.4 4.6 8.6 8 5.4 11.4 4.3 10.6 6.8 8Z M8.8 10.2H12V11.6H8.8Z"/></svg>';
-const HARN = ['claude', 'codex', 'pi', 'agy'];
+const HARN = ['claude', 'pi', 'agy', 'codex'];
+function offeredHarnesses(include) {
+  const base = Array.isArray(S.agentsOrder) && S.agentsOrder.length
+    ? S.agentsOrder.filter(h => HARN.includes(h))
+    : [...HARN];
+  const list = base.length ? base : [...HARN];
+  if (include && HARN.includes(include) && !list.includes(include)) list.push(include);
+  return list;
+}
 const hname = h => ({ claude: 'Claude Code', codex: 'Codex', pi: 'Pi', agy: 'Antigravity' })[h];
 // the short name a transcript uses for the agent's turns
 const hshort = h => ({ claude: 'Claude', codex: 'Codex', pi: 'Pi', agy: 'Antigravity' })[h];
 // a new session starts on its harness's default model
 const DEFMODEL = { claude: 'opus', codex: 'gpt-6-astra', pi: 'gpt-5.2', agy: 'gemini-4-neon-high' };
-// What a harness lets chasm do. agy has no "always allow", takes no reason with a denial, can't stop a subagent, doesn't
-// show subagent transcripts and reports context as one number.
+// What a harness lets chasm do. Only Claude Code splits context usage; Pi does not expose subagent transcripts.
 const CAPS = {
   claude: { always: true, denyMsg: true, subItems: true, ctxSplit: true, models: true },
-  codex: { always: false, denyMsg: false, subItems: true, ctxSplit: true, models: true },
-  pi: { always: true, denyMsg: true, subItems: true, ctxSplit: true, models: true },
-  agy: { always: false, denyMsg: false, subItems: false, ctxSplit: false, models: true },
+  codex: { always: false, denyMsg: false, subItems: true, ctxSplit: false, models: true },
+  pi: { always: true, denyMsg: true, subItems: false, ctxSplit: false, models: true },
+  agy: { always: false, denyMsg: false, subItems: true, ctxSplit: false, models: true },
 };
 const caps = s => CAPS[s.harness];
 // [id the agent takes, name shown, description]. Names drop the vendor and keep the version, as the agents' own

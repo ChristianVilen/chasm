@@ -127,18 +127,28 @@ function rewindRows(r) {
     if (m.paste) chips.push('Pasted text');
     const line = m.user.trim().split('\n')[0] || (chips.length ? '' : 'No text');
     rows.unshift(`<span class="rw-num">${at < 9 ? at + 1 : ''}</span>
-      <span class="rw-label">${chips.slice(0, 3).map(name => `<span class="pchip">${esc(name)}</span>`).join('')}${chips.length > 3 ? `+${chips.length - 3}` : ''}
+      <span class="rw-label">${m.steer ? '<span class="rw-steer">steer</span>' : ''}${chips.slice(0, 3).map(name => `<span class="pchip">${esc(name)}</span>`).join('')}${chips.length > 3 ? `+${chips.length - 3}` : ''}
       <span>${esc(line.length > 200 ? line.slice(0, 200) + '…' : line)}</span></span>
       ${work ? `<small>${work[0].toUpperCase() + work.slice(1)}</small>` : ''}<small class="rw-age">${ago === 'now' ? ago : ago + ' ago'}</small>`);
   }
   return rows.map((html, i) => `<button data-rw="${i}" class="${i === r.at ? 'chosen' : i > r.at ? 'going' : ''}"><i></i>${html}</button>`).join('');
 }
+function rewindRowIsJoined(s, msgIdx) {
+  const m = s.msgs[msgIdx];
+  return !!(m && m.steer);
+}
 function rewindDetail({ s, prompts, at, restore, files, others }) {
   const n = prompts.length - at;
   if (!n) return `<div>Nothing is rewound yet. ↑ steps back through your prompts.</div>
     <div class="rw-faint">The conversation ends before the one you stop at, and that prompt returns to the composer.</div>`;
+  const msgIdx = prompts[at];
+  const joinedTurn = rewindRowIsJoined(s, msgIdx);
   const chat = n === 1 ? 'This prompt and its reply go; the prompt returns to the composer.' : `${n} prompts and their replies go; this one returns to the composer.`;
-  const agent = at && ['pi', 'agy'].includes(s.harness) ? 'starts a new session; your next prompt carries the conversation kept.' : 'continues from before this prompt, with no memory of what goes.';
+  const agent = joinedTurn
+    ? 'rolls back to before the turn this steer joined; your next prompt carries that turn up to here.'
+    : at && ['pi', 'agy'].includes(s.harness)
+      ? 'starts a new session; your next prompt carries the conversation kept.'
+      : 'continues from before this prompt, with no memory of what goes.';
   let changes = '<span class="rw-faint">None changed since this prompt.</span>';
   if (files.length) {
     const names = files.slice(0, 3).map(p => esc(p.split('/').pop())).join(', ');
@@ -147,6 +157,7 @@ function rewindDetail({ s, prompts, at, restore, files, others }) {
   }
   return `<div class="rw-consequence"><span>Chat</span><div>${chat}</div></div>
     <div class="rw-consequence"><span>Agent</span><div>${esc(hname(s.harness))} ${agent}</div></div>
+    ${joinedTurn ? '<div class="rw-consequence"><span>Note</span><div class="rw-faint">This prompt steered a turn already in progress. Rewinding rolls back to before that turn and your next prompt carries the turn up to here.</div></div>' : ''}
     ${s.bg ? `<div class="rw-consequence"><span></span><div class="rw-warning">Stopping the agent ends 1 background task: ${esc(s.bg.cmd)}.</div></div>` : ''}
     <div class="rw-consequence"><span>Files</span><div>${changes}</div></div>`;
 }

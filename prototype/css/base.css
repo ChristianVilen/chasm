@@ -1,22 +1,30 @@
 /* Layout is restricted to flexbox and explicit scroll containers so it maps onto GPUI. */
 :root {
-  --bg: #131417; --panel: #191a1e; --panel2: #202227; --hover: #25272d; --sel: #2b2e36;
-  --border: #2b2d33; --text: #d9dbe0; --muted: #8d919b; --faint: #666a74;
+  --bg: #131417; --panel: #191a1e; --panel-low: #16171b; --panel2: #202227; --hover: #25272d; --sel: #2b2e36;
+  --border: #2b2d33; --edge: #3a3d46; --edge-hover: #484c57; --stripe: #3a3d45; --well: #0f1013;
+  --text: #d9dbe0; --text2: #b4b7bf; --strong: #eceef2; --soft: #b6bac3; --muted: #8d919b; --faint: #767a84;
   --run: #6fcf97; --wait: #f2b155; --fail: #ef6b73; --hot: #ff8a5c; --merged: #b48ef0; --draft: #8d919b; --done: #b5d86b;
   /* one accent for every profile; a profile's own colour appears only on its dot in the switcher */
-  --accent: #7aa2f7;
-  --text2: #b4b7bf; --stripe: #3a3d45;
+  --accent: #7aa2f7; --on-accent: #0e1014; --ask: #a3adff; --claude: #d97757;
+  --ring: color-mix(in srgb, var(--accent) 22%, transparent);
+  --diff-added: #a8e0bf; --diff-removed: #f0a3a8;
+  --wash: #ffffff12; --wash-dark: #00000021;
+  --popup-scrim: #00000052; --modal-scrim: #05060894; --lightbox-scrim: #050608d9;
+  --shadow: #00000080; --scroll-edge: #00000066; --image-canvas: #ffffff;
+  --working: var(--run);
+  --inactive-pane-opacity: .62;
   --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
   --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
-body { background: #0b0c0e; color: var(--text); font: 13px/1.45 var(--ui); display: flex; flex-direction: column; -webkit-font-smoothing: antialiased; }
+body { background: var(--well); color: var(--text); font: 13px/1.45 var(--ui); display: flex; flex-direction: column; -webkit-font-smoothing: antialiased; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
 code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 
 /* Prototype control strip: not part of the app */
-.proto { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 7px 14px; background: #0b0c0e; color: var(--faint); font-size: 11.5px; flex: none; }
+.proto { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 7px 14px; background: var(--well); color: var(--faint); font-size: 11.5px; flex: none; }
 .proto b { color: var(--muted); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; font-size: 10.5px; }
 .proto .grp { display: flex; align-items: center; gap: 7px; }
 .seg { display: flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }

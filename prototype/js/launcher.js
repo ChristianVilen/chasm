@@ -1,5 +1,35 @@
 // ---------- new-agent launcher ----------
-const L = { stage: 1, i: 0, wt: null, here: null, newWt: false, harness: 'claude', items: [] };
+const L = { stage: 1, mode: 'agent', i: 0, wt: null, here: null, newWt: false, harness: 'claude', items: [] };
+const lMark = (text, q) => {
+  if (!q) return esc(text);
+  const m = typeof pickMatch === 'function' ? pickMatch(text, q) : null;
+  if (!m || !m.at.length) return esc(text);
+  const set = new Set(m.at);
+  return [...text].map((c, i) => set.has(i) ? `<mark>${esc(c)}</mark>` : esc(c)).join('');
+};
+function rootDiscoveredRepos(q) {
+  if (typeof PROJECT_ROOTS === 'undefined') return [];
+  const out = [];
+  for (const root of PROJECT_ROOTS) {
+    if (root.profile && root.profile !== S.profile) continue;
+    for (const name of (root.repos || [])) {
+      const path = `${root.path}/${name}`;
+      if (PROJECTS.some(p => p.path === path && p.profile)) continue;
+      if (q && !fz(`${name} ${path}`, q)) continue;
+      out.push({ rootRepo: { name, path, profile: root.profile || S.profile, root: root.path } });
+    }
+  }
+  return out;
+}
+function openProjectWt(w) {
+  $('launch').classList.remove('on');
+  const pf = projOf(w).profile;
+  if (pf && pf !== S.profile && typeof setProfile === 'function') setProfile(pf);
+  S.proj[S.profile] = w.project; S.fopen[w.project] = true;
+  const liveSs = profSessions().filter(s => wtOf(s).project === w.project && live(s)).sort(byRecency);
+  if (liveSs.length) { S.q = $('q').value = ''; return select(liveSs[0].id); }
+  return newAdhoc(w.id);
+}
 const slug = t => t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 4).join('-');
 const DIRS = ['~/work/billing-api', '~/work/web-console', '~/work/infra', '~/work/data-pipeline', '~/work/design-system', '~/code/workmux', '~/code/aven', '~/code/blog', '~/code/consult-llm', '~/code/claude-history', '~/code/dotfiles'].map(path => ({ path, git: true }))
   .concat(['~/notes', '~/Downloads', '~/tmp/scratch'].map(path => ({ path, git: false })));
@@ -27,15 +57,40 @@ const canNewWt = () => L.dir ? L.dir.git : !noGit(WORKTREES.find(x => x.id === L
 function pickItem(i, bg) {
   const it = L.items[i]; if (!it) return;
   if (it.np) return npPick(i, bg);
+  if (it.projAct === 'openFolder') {
+    $('lQ').value = '~/'; L.i = 0; renderLauncher(); $('lQ').focus();
+    return;
+  }
+  if (it.projAct === 'addRoot') {
+    $('launch').classList.remove('on');
+    if (typeof window.openRootSheet === 'function') return window.openRootSheet();
+    return toast('Add project root', 'Open Settings → Projects to manage project roots');
+  }
+  if (it.rootRepo) {
+    const p = npRegister(it.rootRepo.path, it.rootRepo.profile);
+    const mw = WORKTREES.find(w => w.project === p.id && w.main);
+    if (L.mode === 'project') return openProjectWt(mw);
+    L.wt = mw.id; L.dir = null; L.newWt = false;
+    if (L.harness === 'term') { $('lQ').value = ''; return launch(bg); }
+    L.stage = 2; $('lQ').value = ''; renderLauncher(); return $('lQ').focus();
+  }
   const known = it.dir && dirProject(it.dir.path);
   if (it.dir && !known && !rootProfile(it.dir.path) && !DIRPROF[it.dir.path]) return askProfile(i, bg);
   if (known) { L.wt = WORKTREES.find(w => w.project === known.id && w.main).id; L.dir = null; } else if (it.dir) { L.dir = it.dir; L.wt = null; } else { L.wt = it.w.id; L.dir = null; }
   if (L.dir && !L.dir.git) L.newWt = false;
+  if (L.mode === 'project' && L.harness !== 'term') {
+    if (L.wt) return openProjectWt(WORKTREES.find(w => w.id === L.wt));
+    if (L.dir) {
+      const p = npRegister(L.dir.path, dirProfile(L.dir.path));
+      return openProjectWt(WORKTREES.find(w => w.project === p.id && w.main));
+    }
+  }
   if (L.harness === 'term') { $('lQ').value = ''; return launch(bg); }
   L.stage = 2; $('lQ').value = ''; renderLauncher(); $('lQ').focus();
 }
 function openLauncher(wtId, newWt, harness) {
   const cur = current();
+  if (wtId === 'project') { L.mode = 'project'; wtId = null; } else L.mode = 'agent';
   L.here = cur && !wtOf(cur).deleted ? cur.wt : null;
   L.stage = wtId ? 2 : 1; L.dir = null; NP.err = null; NP.busy = null; L.wt = wtId || null; L.i = 0; L.newWt = !!newWt; L.harness = harness || 'claude'; L.picked = !!harness;
   $('lQ').value = ''; $('launch').classList.add('on'); renderLauncher(); $('lQ').focus();
@@ -44,31 +99,45 @@ function renderLauncher() {
   const q = $('lQ').value.trim().toLowerCase(), one = L.stage === 1, all = profSessions();
   $('lList').style.display = one ? '' : 'none'; $('lChips').style.display = one ? 'none' : '';
   if (one) {
-    const isPath = /^[~\/.]/.test(q), toks = q.split(/\s+/), mine = w => !w.deleted && projOf(w).profile === S.profile;
+    const rawQ = $('lQ').value.trim(), isProjMode = L.mode === 'project';
+    const isPath = /^[~\/.]/.test(q), mine = w => !w.deleted && projOf(w).profile === S.profile;
     L.items = isPath ? [] : WORKTREES.filter(w => mine(w) && w.main && (fz(projOf(w).name, q) || fz(projOf(w).name + ' ' + w.name, q)))
-      .sort((a, b) => (b.project === curProj()) - (a.project === curProj())).map(w => ({ w, proj: true }));
-    if (q && !isPath) L.items.push(...WORKTREES.filter(w => mine(w) && !w.main && fz(projOf(w).name + ' ' + w.name, q)).map(w => ({ w })));
+      .sort((a, b) => (b.project === curProj()) - (a.project === curProj())).map(w => ({ w, proj: true, sec: isProjMode ? 'Projects' : null }));
+    if (q && !isPath) L.items.push(...WORKTREES.filter(w => mine(w) && !w.main && fz(projOf(w).name + ' ' + w.name, q)).map(w => ({ w, sec: isProjMode ? 'Worktrees' : null })));
     // directories that are not projects yet: matched by name, or by path prefix when the query looks like a path
     if (q) {
       const dirs = DIRS.filter(d => isPath ? d.path.toLowerCase().startsWith(q.replace(/\/$/, '')) : fz(d.path, q) && !PROJECTS.some(p => p.path === d.path && p.profile === S.profile));
       L.items.push(...dirs.map(d => ({ dir: d })));
-      const typed = npNorm($('lQ').value.trim());
+      const typed = npNorm(rawQ);
       if (isPath && typed !== '~' && npDir(typed) && !dirs.some(d => d.path.toLowerCase() === q.replace(/\/$/, ''))) L.items.push({ dir: { path: typed, git: npGit(typed), typed: true } });
+    }
+    if (isProjMode) {
+      const discovered = isPath ? [] : rootDiscoveredRepos(q).map(r => ({ ...r, sec: 'Discovered in project roots' }));
+      L.items.push(...discovered);
     }
     // Home: first for ~, else after the matches; then what the query offers to create
     if (npHomeShown(q)) L.items[q.startsWith('~') ? 'unshift' : 'push']({ np: 'home' });
     L.items.push(...npOffers($('lQ').value));
+    if (isProjMode) {
+      if (!q || fz('open folder', q)) L.items.push({ projAct: 'openFolder', label: 'Open folder…', detail: 'browse by path', sec: 'More' });
+      if (!q || fz('add project root', q)) L.items.push({ projAct: 'addRoot', label: 'Add project root…', detail: 'scan a directory for repos', sec: 'More' });
+    }
     L.i = Math.max(0, Math.min(L.i, L.items.length - 1));
-    $('lQ').placeholder = L.harness === 'term' ? 'Terminal in…  project, branch, or ~/path' : 'New agent in…  project, branch, or ~/path';
+    $('lQ').placeholder = isProjMode ? 'Open project… name, branch or ~/path' : L.harness === 'term' ? 'Terminal in…  project, branch, or ~/path' : 'New agent in…  project, branch, or ~/path';
+    let lastSec = null;
     $('lList').innerHTML = L.items.map((it, i) => {
-      if (it.np) return npRow(it, i);
-      if (it.dir) { const known = dirProject(it.dir.path); return `<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(MI.folder)}</span><div class="sbody"><div class="stitle"><span class="mono">${esc(it.dir.path)}</span></div></div><span class="tag c">${known && known.profile !== S.profile ? `${PROFILES[known.profile].label} project` : it.dir.typed ? 'use this path' : known ? 'project' : it.dir.git ? 'git repo' : 'folder · no worktrees'}</span></div>`; }
-      const w = it.w, n = all.filter(s => (it.proj ? wtOf(s).project === w.project : s.wt === w.id) && live(s)).length; return `<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(noGit(w) ? MI.folder : it.proj ? MI.repo : MI.branch)}</span>
-      <div class="sbody"><div class="stitle"><b>${esc(projOf(w).name)}</b>${noGit(w) ? `<span class="pp">${esc(projOf(w).path)}</span>` : it.proj ? `${mi(MI.chev, 10)}<span class="mono">${esc(w.name)}</span><span class="pp">${esc(projOf(w).path)}</span>` : `${mi(MI.chev, 10)}<span class="mono">${esc(w.name)}</span>`}</div></div>
+      const hdr = it.sec && it.sec !== lastSec ? `<div class="sec">${esc(it.sec)}</div>` : '';
+      if (it.sec) lastSec = it.sec;
+      if (it.projAct) return `${hdr}<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(it.projAct === 'openFolder' ? MI.folder : MI.plus)}</span><div class="sbody"><div class="stitle"><b>${lMark(it.label, rawQ)}</b></div></div><span class="tag c">${esc(it.detail)}</span></div>`;
+      if (it.rootRepo) return `${hdr}<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(MI.repo)}</span><div class="sbody"><div class="stitle"><b>${lMark(it.rootRepo.name, rawQ)}</b><span class="pp">${esc(it.rootRepo.path)}</span></div></div><span class="tag c">repo in ${esc(it.rootRepo.root)}</span></div>`;
+      if (it.np) return hdr + npRow(it, i);
+      if (it.dir) { const known = dirProject(it.dir.path); return `${hdr}<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(MI.folder)}</span><div class="sbody"><div class="stitle"><span class="mono">${lMark(it.dir.path, rawQ)}</span></div></div><span class="tag c">${known && known.profile !== S.profile ? `${PROFILES[known.profile].label} project` : it.dir.typed ? 'use this path' : known ? 'project' : it.dir.git ? 'git repo' : 'folder · no worktrees'}</span></div>`; }
+      const w = it.w, n = all.filter(s => (it.proj ? wtOf(s).project === w.project : s.wt === w.id) && live(s)).length; return `${hdr}<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(noGit(w) ? MI.folder : it.proj ? MI.repo : MI.branch)}</span>
+      <div class="sbody"><div class="stitle"><b>${lMark(projOf(w).name, rawQ)}</b>${noGit(w) ? `<span class="pp">${esc(projOf(w).path)}</span>` : it.proj ? `${mi(MI.chev, 10)}<span class="mono">${lMark(w.name, rawQ)}</span><span class="pp">${esc(projOf(w).path)}</span>` : `${mi(MI.chev, 10)}<span class="mono">${lMark(w.name, rawQ)}</span>`}</div></div>
       ${it.proj ? '' : prBadge(w)}${n ? `<span class="tag c">${n} live</span>` : ''}${it.proj && w.project === curProj() ? '<span class="tag cur">current</span>' : ''}</div>`; }).join('') || '<div class="empty">Nothing matches. Type a path such as ~/code/thing.</div>';
     $('lIcon').innerHTML = mi(MI.search, 15); $('lNote').innerHTML = npErrHtml();
     const mk = (L.items[L.i] || {}).np, make = mk === 'create' ? 'create' : mk === 'init' ? 'set up git' : '';
-    $('lFoot').innerHTML = '<span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span>' + (mk === 'bad' ? '' : make ? `<span class="kh"><kbd>↵</kbd>${make}, open terminal</span><span class="kh"><kbd>⌘↵</kbd>${make}, new agent session</span>` : L.harness === 'term' ? `<span class="kh"><kbd>↵</kbd>${make ? make + ', open terminal' : 'open terminal'}</span><span class="kh"><kbd>⌃↵</kbd>in background</span>` : (make ? `<span class="kh"><kbd>↵</kbd>${make}, open terminal</span><span class="kh"><kbd>⌘↵</kbd>${make}, new agent session</span>` : '<span class="kh"><kbd>↵</kbd>next</span><span class="kh"><kbd>⌘↵</kbd>open terminal</span>')) + '<span class="kh"><kbd>⇥</kbd>complete path</span><span class="kh end"><kbd>esc</kbd>close</span>';
+    $('lFoot').innerHTML = '<span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span>' + (mk === 'bad' ? '' : isProjMode ? '<span class="kh"><kbd>↵</kbd>open</span><span class="kh"><kbd>⌘↵</kbd>open terminal</span>' : make ? `<span class="kh"><kbd>↵</kbd>${make}, open terminal</span><span class="kh"><kbd>⌘↵</kbd>${make}, new agent session</span>` : L.harness === 'term' ? `<span class="kh"><kbd>↵</kbd>${make ? make + ', open terminal' : 'open terminal'}</span><span class="kh"><kbd>⌃↵</kbd>in background</span>` : (make ? `<span class="kh"><kbd>↵</kbd>${make}, open terminal</span><span class="kh"><kbd>⌘↵</kbd>${make}, new agent session</span>` : '<span class="kh"><kbd>↵</kbd>next</span><span class="kh"><kbd>⌘↵</kbd>open terminal</span>')) + '<span class="kh"><kbd>⇥</kbd>complete path</span><span class="kh end"><kbd>esc</kbd>close</span>';
   } else {
     const w = L.dir ? { name: L.dir.git ? 'main' : 'no git' } : WORKTREES.find(x => x.id === L.wt), p = L.dir ? { name: L.dir.path } : projOf(w);
     $('lQ').placeholder = L.newWt ? 'Prompt (required, it names the branch)' : 'Prompt, or leave empty for a blank session';
@@ -87,11 +156,20 @@ function renderLauncher() {
 function harnSeg(w) {
   const def = L.dir ? 'claude' : defHarness(w), p = !L.dir && w && projOf(w), used = h => p && p.lastHarness === h;
   const b = h => { const off = !harnOk(h); return `<button class="${h === L.harness ? 'on' : ''} ${off ? 'off' : ''}" ${off ? '' : `data-lharn="${h}"`} title="${off ? esc(harnTip(h)) : hname(h) + (h === def ? (used(h) ? ` · last used in ${esc(p.name)}` : ' · the default') : '')}">${hbHtml(h)}<span>${hname(h)}</span></button>`; };
-  return `<div class="lharn">${HARN.map(b).join('')}</div>`;
+  return `<div class="lharn">${availHarnesses(L.harness).map(b).join('')}</div>`;
 }
 // A blank session's agent, from its form's buttons or ⇧⇥ in the composer; it becomes the project's default.
-function setDraftHarness(s, h) { s.harness = projOf(wtOf(s)).lastHarness = h; s.model = DEFMODEL[h]; s.mode = S.modeDef[h] || 'default'; s.effort = s.speed = s.mcp = null; s.confirmedSpeeds = []; renderList(); renderMain(); }
-const cycleHarn = () => { const ok = HARN.filter(h => harnOk(h)); L.harness = ok[(ok.indexOf(L.harness) + 1) % ok.length]; L.picked = true; };
+function setDraftHarness(s, h) {
+  const ok = availHarnesses(s.harness).filter(x => harnOk(x));
+  const next = h || ok[(ok.indexOf(s.harness) + 1) % Math.max(1, ok.length)] || s.harness;
+  s.harness = projOf(wtOf(s)).lastHarness = next; s.model = DEFMODEL[next]; s.mode = S.modeDef[next] || 'default'; s.effort = s.speed = s.mcp = null; s.confirmedSpeeds = [];
+  renderList(); renderMain();
+}
+const cycleHarn = () => {
+  const ok = availHarnesses(L.harness).filter(h => harnOk(h));
+  if (!ok.length) return;
+  L.harness = ok[(ok.indexOf(L.harness) + 1) % ok.length]; L.picked = true;
+};
 function launch(bg) {
   const text = $('lQ').value.trim();
   const term = L.harness === 'term';

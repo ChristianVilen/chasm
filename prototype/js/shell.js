@@ -1,12 +1,85 @@
 // ---------- simulated shell ----------
 // each terminal is a long-lived element: its scrollback is the lines in .term-out, capped at 800
 const termRO = new ResizeObserver(es => es.forEach(e => { const t = e.target.term; if (t.stick) t.scr.scrollTop = t.scr.scrollHeight; }));
+const TERM_MOD_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
+const TERM_LINK_RE = /(https?:\/\/[^\s"'<>()]+|(?:[A-Za-z0-9-]+\.)*localhost:\d+(?:\/[^\s"'<>()]*)?|127\.0\.0\.1:\d+(?:\/[^\s"'<>()]*)?)|((?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?::\d+)?)?|[A-Za-z0-9._-]+\.(?:rs|tsx?|jsx?|mjs|css|html|json|toml|ya?ml|md|sql|py|go|tf|sh|snap|png|jpe?g|svg|webp)(?::\d+(?::\d+)?)?)/g;
+const isLoopbackUrl = raw => {
+  try {
+    const u = new URL(/^https?:\/\//i.test(raw) ? raw : 'http://' + raw);
+    return /^https?:$/.test(u.protocol) && (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]' || u.hostname.endsWith('.localhost'));
+  } catch { return false; }
+};
+function linkifyTermEl(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let n; while ((n = walker.nextNode())) {
+    if (n.parentElement && n.parentElement.closest('.term-link')) continue;
+    TERM_LINK_RE.lastIndex = 0;
+    if (TERM_LINK_RE.test(n.nodeValue)) nodes.push(n);
+  }
+  for (const tn of nodes) {
+    const txt = tn.nodeValue, frag = document.createDocumentFragment();
+    let at = 0, m;
+    TERM_LINK_RE.lastIndex = 0;
+    while ((m = TERM_LINK_RE.exec(txt))) {
+      if (m.index > at) frag.append(txt.slice(at, m.index));
+      const raw = m[0];
+      const a = document.createElement('span');
+      if (m[1]) {
+        const cleanUrl = raw.replace(/[.,;]+$/, '');
+        const fullUrl = /^https?:\/\//i.test(cleanUrl) ? cleanUrl : 'http://' + cleanUrl;
+        const trail = raw.slice(cleanUrl.length);
+        a.className = 'term-link url';
+        a.dataset.turl = fullUrl;
+        a.title = `${TERM_MOD_KEY}-click to open ${isLoopbackUrl(fullUrl) ? 'in browser split' : 'URL'}: ${fullUrl}`;
+        a.textContent = cleanUrl;
+        frag.append(a);
+        if (trail) frag.append(trail);
+      } else {
+        const lm = raw.match(/^(.*?)(?::(\d+)(?::\d+)?)?$/);
+        const fpath = lm ? lm[1] : raw, line = lm && lm[2] ? +lm[2] : null;
+        a.className = 'term-link file';
+        a.dataset.tfile = fpath;
+        if (line != null) a.dataset.tline = String(line);
+        a.title = `${TERM_MOD_KEY}-click to open in file viewer: ${raw}`;
+        a.textContent = raw;
+        frag.append(a);
+      }
+      at = m.index + raw.length;
+    }
+    if (at < txt.length) frag.append(txt.slice(at));
+    tn.replaceWith(frag);
+  }
+}
 function newTerm(w) {
   const t = { id: 't' + ++termSeq, wt: w.id, dir: [], input: '', cur: 0, hist: [], hi: -1, code: 0, run: null, stick: true, top: 0, headWas: '' };
-  t.el = document.createElement('div'); t.el.className = 'term-pane';
+  t.el = document.createElement('div'); t.el.className = 'term-pane'; t.el.dataset.termId = t.id;
   t.el.innerHTML = '<div class="pane-head"></div><div class="term-scr"><div class="term-out"></div><div class="term-ln term-in"></div></div>';
   t.head = t.el.firstChild; t.scr = t.el.lastChild; t.out = t.scr.firstChild; t.inp = t.scr.lastChild; t.scr.term = t;
   t.scr.addEventListener('scroll', () => { t.stick = t.scr.scrollHeight - t.scr.scrollTop - t.scr.clientHeight < 24; });
+  t.el.addEventListener('click', e => {
+    const lk = e.target.closest('.term-link');
+    if (!lk || !(e.metaKey || e.ctrlKey)) return;
+    e.preventDefault(); e.stopPropagation();
+    if (lk.dataset.tfile) {
+      const line = lk.dataset.tline ? +lk.dataset.tline : null;
+      if (typeof openFileInViewer === 'function') openFileInViewer(lk.dataset.tfile, line);
+    } else if (lk.dataset.turl) {
+      const url = lk.dataset.turl;
+      if (isLoopbackUrl(url) && typeof openBrowserUrl === 'function') openBrowserUrl(url);
+      else if (isLoopbackUrl(url) && typeof toggleBrowser === 'function') toggleBrowser(url);
+      else toast('Opened external link', url);
+    }
+  });
+  t.el.addEventListener('contextmenu', e => {
+    if (t.popup) return;
+    e.preventDefault(); e.stopPropagation();
+    const lk = e.target.closest('.term-link');
+    const link = lk ? (lk.dataset.turl ? { kind: 'url', value: lk.dataset.turl } : { kind: 'file', value: lk.dataset.tfile, line: lk.dataset.tline ? +lk.dataset.tline : null }) : null;
+    const sel = String(getSelection() || '');
+    const selection = sel && t.el.contains(getSelection().anchorNode) ? sel : '';
+    openMenu('pane', { paneId: t.id, link, selection }, null, e.clientX, e.clientY);
+  });
   termRO.observe(t.scr);
   TERMS[t.id] = t; termInput(t); return t;
 }
@@ -33,7 +106,7 @@ function termInput(t) {
 }
 function termPrint(t, html) {
   if (!t.act && !PV.vis.includes(t.id) && TERMS[t.id]) { t.act = true; renderList(); paintTabs(); }
-  const d = document.createElement('div'); d.className = 'term-ln'; d.innerHTML = html; t.out.append(d);
+  const d = document.createElement('div'); d.className = 'term-ln'; d.innerHTML = html; linkifyTermEl(d); t.out.append(d);
   if (t.out.childElementCount > 800) t.out.firstChild.remove();
   if (t.stick) t.scr.scrollTop = t.scr.scrollHeight;
 }

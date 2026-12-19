@@ -240,9 +240,17 @@
 .sss .ssrow .t, .sss .ssrow .m, .sss .ssrow .sn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sss .ssrow .t { color: var(--text); font-size: 13px; } .sss .ssrow .t.none { color: var(--faint); }
 .sss .ssrow .m { display: flex; gap: 6px; color: var(--faint); font-size: 11px; } .sss .ssrow .m .h { color: var(--muted); } .sss .ssrow .m .mono { font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
-.sss .ssrow .sn { color: var(--muted); font-size: 12px; } .sss .ssrow .sn b.u { color: var(--accent); } .sss .ssrow .sn b.a { color: var(--run); }
-.sss .ssrow .ago { flex: none; padding-top: 2px; color: var(--faint); font-size: 11px; }
-.sss mark { background: none; color: var(--strong); font-weight: 600; }
+.sss .ssrow .sn { color: var(--muted); font-size: 12px; } .sss .ssrow .sn b.u { color: var(--accent); font-weight: 600; } .sss .ssrow .sn b.a { color: var(--run); font-weight: 600; }
+.sss .ssrow .agecol, .hirow .agecol { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; padding-top: 2px; font-variant-numeric: tabular-nums; }
+.sss .ssrow .ago, .hirow .ago { padding-top: 0; color: var(--faint); font-size: 11px; }
+.sss .ssrow .prompts, .hirow .prompts { color: var(--faint); font-size: 10.5px; line-height: 1.2; white-space: nowrap; }
+.sss .ssrow .prompts b, .hirow .prompts b { color: var(--text2); font-weight: 500; }
+.sss .ssrow .m .gone, .hirow .m .gone, .hipm .gone { text-decoration: line-through; color: var(--faint); }
+.sss .ssrow .m .parent, .hirow .m .parent, .hipm .parent { color: var(--faint); }
+.sss .ssrow .m .leaf, .hirow .m .leaf, .hipm .leaf { color: var(--muted); }
+.liveind { display: inline-flex; align-items: center; gap: 4px; color: var(--run); }
+.liveind i { width: 5px; height: 5px; border-radius: 50%; background: var(--run); flex: none; }
+.sss mark { background: none; color: var(--accent); font-weight: 600; }
 .sss .pfoot { border-top: 1px solid var(--border); }
 #q { cursor: text; }
 
@@ -257,7 +265,7 @@
 .hisearch input { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--text); font: inherit; font-size: 13px; }
 .hiesc { display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: 11px; background: none; border: 0; cursor: pointer; }
 .hichips { display: flex; align-items: center; gap: 6px; padding: 8px 18px; border-bottom: 1px solid var(--border); font-size: 12px; }
-.hichip { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 1px solid var(--border); border-radius: 12px; background: none; color: var(--muted); font-size: 12px; cursor: pointer; }
+.hichip { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--muted); font-size: 12px; cursor: pointer; }
 .hichip.on { color: var(--text); border-color: var(--accent); }
 .hiclear { background: none; border: 0; color: var(--accent); font-size: 12px; cursor: pointer; }
 .hichips .sp { flex: 1; } .hichips .higl { color: var(--faint); font-size: 11.5px; }
@@ -271,18 +279,30 @@
 .hirow .t, .hirow .m, .hirow .sn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hirow .t { color: var(--text); font-size: 13px; }
 .hirow .m { display: flex; gap: 6px; color: var(--faint); font-size: 11px; } .hirow .m .mono { font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
-.hirow .sn { color: var(--muted); font-size: 12px; } .hirow .sn b.u { color: var(--accent); } .hirow .sn b.a { color: var(--run); }
-.hirow .ago { flex: none; padding-top: 2px; color: var(--faint); font-size: 11px; }
-.histpage mark { background: none; color: var(--strong); font-weight: 600; }
+.hirow .sn { color: var(--muted); font-size: 12px; } .hirow .sn b.u { color: var(--accent); font-weight: 600; } .hirow .sn b.a { color: var(--run); font-weight: 600; }
+.histpage mark { background: none; color: var(--accent); font-weight: 600; }
 .hinote { padding: 14px 12px; color: var(--faint); font-size: 12px; } .hinote.mid { margin: auto; }
 .hiprev { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .hiph { padding: 16px 22px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .hipt { font-size: 15px; font-weight: 600; color: var(--strong); }
-.hipm { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; } .hipm .mono { font-size: 11.5px; }
-.hipa { display: flex; gap: 8px; margin-top: 4px; }
+.hipm { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; flex-wrap: wrap; } .hipm .mono { font-size: 11.5px; }
+.hipstats { color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.hipstats b { color: var(--text2); font-weight: 500; }
+.hipmissing { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.hipmissing .hipa { margin-top: 0; }
+.hipa { display: flex; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
 .hipc { flex: 1; overflow: auto; padding: 8px 22px 22px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
 .hipc .himu { align-self: flex-end; max-width: 80%; padding: 8px 12px; border-radius: 10px; background: var(--panel2); color: var(--text); white-space: pre-wrap; }
 .hipc .hima { color: var(--text2); line-height: 1.55; }
+.hitools { border: 1px solid var(--border); border-radius: 7px; background: var(--panel); overflow: hidden; font-size: 12px; }
+.hitools-h { width: 100%; display: flex; align-items: center; gap: 7px; padding: 6px 10px; color: var(--muted); text-align: left; }
+.hitools-h:hover { background: var(--hover); color: var(--text); }
+.hitools-h .chev { display: inline-flex; transition: transform .12s; color: var(--faint); }
+.hitools.open .hitools-h .chev { transform: rotate(90deg); }
+.hitools-b { display: none; flex-direction: column; gap: 4px; padding: 6px 10px 8px; border-top: 1px solid var(--border); background: var(--well); color: var(--muted); font: 11.5px/1.45 var(--mono); }
+.hitools.open .hitools-b { display: flex; }
+.hitools-r { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hitools-r .tn { color: var(--text2); }
 .hdd .hdblk { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; }
 .hdd .hdh { display: flex; align-items: center; gap: 6px; color: var(--wait); font-size: 12.5px; }
 .hdd .hdblk .mono { color: var(--muted); font-size: 11.5px; word-break: break-all; }

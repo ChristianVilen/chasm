@@ -99,7 +99,7 @@ const clRows = () => S.cl.run ? WORKTREES.filter(w => w.id in S.cl.run.g) : WORK
 const clCount = pid => WORKTREES.filter(w => w.project === pid && !['held', 'other', null].includes(groupOf(w))).length;
 function clScopeMenu() {
   const ps = PROJECTS.filter(p => p.profile === S.profile && !p.temp), opt = (v, t, n) => `<button class="mrow" data-mact="clScope" data-v="${v}"><span class="ck">${S.cl.scope === v ? mi(MI.check, 12) : ''}</span><span class="t">${t}</span><span class="r">${n || 'none'}</span></button>`;
-  return opt('all', 'All projects', ps.reduce((n, p) => n + clCount(p.id), 0)) + '<hr>' + ps.map(p => opt(p.id, esc(p.name), clCount(p.id))).join('');
+  return opt('all', 'All projects', ps.reduce((n, p) => n + clCount(p.id), 0)) + '<hr>' + ps.map(p => opt(p.id, esc(projLabel(p)), clCount(p.id))).join('');
 }
 const clGroup = w => S.cl.run ? S.cl.run.g[w.id] : groupOf(w);
 // verified merged rows and automation runs are selected, unless removing one deletes ignored files for good; their branches are deleted by default (open question 4)
@@ -280,18 +280,28 @@ function closeRemoved() { S.rr = null; $('rrdlg').classList.remove('on'); }
 function renderRemoved() {
   const p = PROJECTS.find(x => x.id === S.rr.proj), ws = WORKTREES.filter(w => w.project === p.id && w.deleted && w.rm && Date.now() - w.rm.at < 30 * DAY * 60e3).sort((a, b) => b.rm.at - a.rm.at);
   const tag = { merged: '<span class="rtag merged">PR merged</span>', cleanup: '<span class="rtag">Cleanup</span>', manual: '' };
-  $('rrBody').innerHTML = `<h2>Recently removed <span class="dim">in ${esc(p.name)}</span></h2><div class="d">Restoring brings a worktree back with the changes and commits it had, as a new worktree. Each is kept for 30 days.</div>`
-    + (ws.length ? `<div class="loss rrl">${ws.map(w => `<div class="lr rr"><span class="p">${esc(w.name)}</span>${tag[w.rm.why]}${w.pr ? `<span class="r">#${w.pr.n}</span>` : ''}<span class="r kept" title="What the snapshot holds beyond the remote">${esc(w.rm.kept)}</span><span class="r">${minAgo(Math.round((Date.now() - w.rm.at) / 60e3))}</span><button class="btn sm" data-rr="${w.id}">Restore</button></div>`).join('')}</div>`
+  $('rrBody').innerHTML = `<h2>Recently removed <span class="dim">in ${esc(projLabel(p))}</span></h2><div class="d">Restoring brings a worktree back immediately with the changes and commits it had, as a new worktree. Each snapshot is kept for 30 days.</div>`
+    + (ws.length ? `<div class="loss rrl">${ws.map(w => {
+      const hasSnap = w.snapshot !== false;
+      const btn = hasSnap
+        ? `<button class="btn sm" data-rr="${w.id}">Restore worktree</button>`
+        : w.canRecreate
+          ? `<button class="btn sm" data-rr-recreate="${w.id}">Recreate worktree…</button>`
+          : `<span class="dim">Expired</span>`;
+      return `<div class="lr rr"><span class="p">${esc(w.name)}</span>${tag[w.rm.why] || ''}${w.pr ? `<span class="r">#${w.pr.n}</span>` : ''}<span class="r kept" title="What the snapshot holds beyond the remote">${esc(hasSnap ? w.rm.kept : 'no snapshot kept')}</span><span class="r">${minAgo(Math.round((Date.now() - w.rm.at) / 60e3))}</span>${btn}</div>`;
+    }).join('')}</div>`
       : '<div class="d">Nothing was removed in the last 30 days.</div>')
     + '<div class="mfoot"><button class="btn quiet" data-rr="close">Close<kbd>esc</kbd></button></div>';
 }
 function restoreWt(id) {
-  const w = WORKTREES.find(x => x.id === id); w.deleted = false; delete w.rm;
+  const w = WORKTREES.find(x => x.id === id); w.deleted = false; delete w.rm; delete w.removedBy;
   toast(`Restored ${w.name}`, 'As a new worktree, with the changes and commits it had'); render();
   if (S.rr) renderRemoved(); if (S.cl && S.cl.on) renderClean();
 }
 $('rrdlg').addEventListener('click', e => {
   if (e.target.id === 'rrdlg') return closeRemoved();
+  const rc = e.target.closest('[data-rr-recreate]');
+  if (rc) return typeof openRecreateConfirm === 'function' ? openRecreateConfirm(rc.dataset.rrRecreate) : restoreWt(rc.dataset.rrRecreate);
   const t = e.target.closest('[data-rr]'); if (!t) return;
   if (t.dataset.rr === 'close') return closeRemoved();
   restoreWt(t.dataset.rr);

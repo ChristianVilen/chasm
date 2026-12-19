@@ -1,6 +1,8 @@
 /* Window */
 .win { position: relative; flex: 1; min-height: 0; background: var(--bg); display: flex; flex-direction: column; overflow: hidden; }
 .sidetop { height: 44px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 9px 0 13px; }
+.sidetop .sidetog { width: 26px; height: 26px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.sidetop .sidetog:hover { background: var(--hover); color: var(--text); }
 .sidetop .newag { margin-left: auto; width: 26px; height: 26px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
 .sidetop .newag:hover { background: var(--hover); color: var(--text); }
 .sidetop .focbtn { margin-left: auto; width: 26px; height: 26px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--faint); }
@@ -11,10 +13,10 @@
 .lights i { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.25); }
 .lights i:nth-child(1) { background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
 .pdot { width: 7px; height: 7px; flex: none; border-radius: 50%; }
-.sidetop, .status { --edge: #3a3d46; }
 .tbtn { padding: 4px 9px; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
 .tbtn:hover { background: var(--hover); color: var(--text); }
 .body { flex: 1; min-height: 0; display: flex; }
+.body.side-hidden .side { display: none; }
 
 /* Sidebar */
 .rail { width: 54px; flex: none; display: none; flex-direction: column; align-items: center; gap: 8px; padding: 10px 0; background: var(--bg); border-right: 1px solid var(--border); }

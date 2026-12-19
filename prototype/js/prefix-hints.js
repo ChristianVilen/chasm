@@ -19,7 +19,7 @@ const HINT_GROUPS = [
   ]],
   ['Windows', [
     [['new-shell-tab'], ['c'], 'shell window'],
-    [['new-shell-in'], ['i'], 'shell in…'],
+    [['new-shell-in'], ['⌃I'], 'shell in…'],
     [['next-tab', 'prev-tab'], ['n', 'b'], 'next / previous window', X => X.wins > 1],
     [[], ['1–9'], 'window by number', X => X.wins > 1],
     [['last-tab'], ['⇥'], 'last window', X => X.wins > 1],
@@ -37,6 +37,23 @@ const HINT_GROUPS = [
     [['next-attention'], ['Space'], 'next agent that needs you'],
     [['toggle-changes'], ['d'], 'show changes'],
     [['open-in-editor'], ['e'], 'open in editor'],
+    [['rename-session'], ['$'], 'rename session'],
+    [['archive-session'], ['⌃A'], 'archive session'],
+    [['toggle-sidebar'], ['⌃S'], 'show/hide sidebar'],
+    [['maximise-changes'], ['⌃E'], 'maximise changes'],
+    [['switch-project'], ['⌃J'], 'switch project…'],
+    [['last-project'], ['⌃L'], 'last project'],
+    [['move-project-up', 'move-project-down'], ['m u', 'm d'], 'move project up / down'],
+    [['switch-profile'], ['⌃P'], 'switch profile'],
+    [['toggle-focus'], ['⌃O'], 'focus on this project'],
+    [['remove-worktree'], ['⌃X'], 'remove worktree…', null, true],
+    [['clean-up-worktrees'], ['⌃W'], 'clean up worktrees…'],
+    [['select-theme'], ['t'], 'select theme…'],
+  ]],
+  ['Scripts', [
+    [['script:test'], [''], 'Run tests'],
+    [['script:dev'], [''], 'Start dev server'],
+    [['script:lint'], [''], 'Run lint & format'],
   ]],
 ];
 // the keys a row shows: its own grouping while the commands have their built-in keys, else the keys now bound
@@ -80,8 +97,12 @@ const hk = k => `<kbd>${esc(k)}</kbd>`;
 const hintRow = (keys, text, cls = '') => `<div class="hr ${cls}"><span class="hk">${keys.map(hk).join('')}</span><span class="ht">${text}</span></div>`;
 function hintGroups(X) {
   const groups = HINT_GROUPS.map(([g, rows]) => [g, rows
-    .map(([cmds, labels, text, here, dz]) => hintRow(hintKeys(cmds, labels), esc(typeof text === 'function' ? text(X) : text), (dz ? 'dz ' : '') + (here && !here(X) ? 'dim' : '')))
-    .filter(h => !h.includes('<span class="hk"></span>'))]);
+    .map(([cmds, labels, text, here, dz]) => {
+      const ks = g === 'Scripts' ? [] : hintKeys(cmds, labels);
+      if (g !== 'Scripts' && !ks.length) return '';
+      return hintRow(ks, esc(typeof text === 'function' ? text(X) : text), (dz ? 'dz ' : '') + (here && !here(X) ? 'dim' : ''));
+    })
+    .filter(Boolean)]);
   groups.push(['Popups', hintPopups().map(p => hintRow(p.keys, `${esc(p.title)}${p.args ? ` <code>${esc(p.args)}</code>` : ''}`, 'pop'))]);
   return groups.filter(([, rows]) => rows.length).map(([g, rows]) => `<div class="hcol"><div class="hg">${g}</div>${rows.join('')}</div>`).join('');
 }

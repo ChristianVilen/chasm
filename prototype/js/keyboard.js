@@ -18,6 +18,29 @@ document.addEventListener('keydown', e => {
   }
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName), inSearch = document.activeElement === $('q');
   const mod = e.metaKey || e.ctrlKey;
+  if (e.key === 'Escape') {
+    for (const id of ['themedlg', 'updatedlg', 'rootdlg', 'diagreportdlg']) {
+      const el = $(id);
+      if (el && el.classList.contains('on')) { e.preventDefault(); el.classList.remove('on'); return; }
+    }
+    const diag = $('diagPage');
+    if (diag && diag.classList.contains('on')) {
+      e.preventDefault();
+      return typeof closeDiagnostics === 'function' ? closeDiagnostics() : diag.classList.remove('on');
+    }
+  }
+  if (e.ctrlKey && e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyS') {
+    e.preventDefault();
+    return typeof toggleSidebar === 'function' ? toggleSidebar() : (S.sidebarHidden = !S.sidebarHidden, document.body.classList.toggle('sidebar-hidden', S.sidebarHidden));
+  }
+  if (e.shiftKey && e.metaKey && !e.ctrlKey && !e.altKey && e.code === 'KeyB') {
+    e.preventDefault();
+    return typeof maximiseChanges === 'function' ? maximiseChanges() : chgMax();
+  }
+  if (e.shiftKey && e.metaKey && !e.ctrlKey && !e.altKey && e.code === 'KeyM') {
+    e.preventDefault();
+    return typeof annotatePage === 'function' ? annotatePage() : undefined;
+  }
   if (S.rewind && !POP && !S.prefix && !S.menu && !typing && !termHasKeys() && rewindKey(e)) return;
   // a direct key is bound everywhere, a focused terminal and the composer included
   if (!POP && !S.prefix && !$('pal').classList.contains('on') && keysTake(e, 'direct')) return;
@@ -49,11 +72,20 @@ document.addEventListener('keydown', e => {
     if (!s || !stashComposer(s)) return toast('Nothing to stash', 'Stash keeps what you are typing for later');
     composing(); renderComposer(); return toast('Stashed', 'Find it under Stash above the composer');
   }
-  if (mod && e.key === 'z' && !typing && S.undo && !S.undo.btn) { e.preventDefault(); return undo(); }
+  if (mod && e.key === 'z' && !typing) {
+    if (S.undo && !S.undo.btn) { e.preventDefault(); return undo(); }
+    if (typeof undoLatestToast === 'function' && undoLatestToast()) { e.preventDefault(); return; }
+  }
   if (mod && e.key === 't') { e.preventDefault(); return newAgent(); } // a blank session in this worktree; new-agent-in asks where
   if (mod && e.key === 'k') { e.preventDefault(); return openSearch(); }
   if (mod && e.key === 'n') { e.preventDefault(); return newWorktreeDraft(); } // flips a blank session's location to a new worktree; no dialog
-  if (mod && e.key === 'j') { e.preventDefault(); return openPicker(); }
+  if (mod && e.key === 'j') {
+    e.preventDefault();
+    if ($('pick').classList.contains('on') && multi()) {
+      S.pickAllProfiles = !S.pickAllProfiles; S.pickI = 0; return renderPicker();
+    }
+    return openPicker();
+  }
   if ((e.altKey || (e.metaKey && !e.ctrlKey && !e.shiftKey)) && /^Digit[1-9]$/.test(e.code) && S.winIds[e.code[5] - 1]) { e.preventDefault(); return selectRow(S.winIds[e.code[5] - 1]); }
   // ⌥↑ / ⌥↓ step through the current project's sidebar lines and wrap, from anywhere, including the composer
   if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); return stepRow(e.key === 'ArrowDown' ? 1 : -1); }

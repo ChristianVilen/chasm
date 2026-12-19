@@ -8,6 +8,29 @@ function ssMark(t, q) {
   const i = q ? t.toLowerCase().indexOf(q) : -1;
   return i < 0 ? esc(t) : esc(t.slice(0, i)) + '<mark>' + esc(t.slice(i, i + q.length)) + '</mark>' + esc(t.slice(i + q.length));
 }
+function sessionPromptCount(s) {
+  return s.msgs.filter(m => m.user !== undefined && !m.held).length;
+}
+function sessionAgeCol(s) {
+  const n = sessionPromptCount(s);
+  const p = n === 0 ? '' : n === 1 ? '<span class="prompts">1 prompt</span>' : `<span class="prompts"><b>${n}</b> prompts</span>`;
+  return `<span class="agecol"><span class="ago">${fmtAgo(s.ago)}</span>${p}</span>`;
+}
+function sessionPlaceHtml(s) {
+  const w = wtOf(s);
+  if (!w) return '';
+  const p = projOf(w), gone = !!(w.deleted || s.cwdGone);
+  let inner;
+  if (w.main && p && (p.home || (typeof noGit === 'function' && noGit(w)))) {
+    const parts = String(p.path || '').split('/').filter(Boolean);
+    const leaf = parts.pop() || p.name, parent = parts.pop();
+    inner = (parent ? `<span class="parent">${esc(parent)}/</span>` : '') + `<span class="leaf">${esc(leaf)}</span>`;
+  } else {
+    inner = `${esc(projLabel(p))} › ${esc(w.name)}`;
+  }
+  return `<span class="mono ${gone ? 'gone' : ''}">${inner}</span>`;
+}
+const liveIndHtml = () => '<span class="liveind"><i></i>open in Chasm</span>';
 function ssHits() {
   const q = SS.q.trim().toLowerCase(), pool = SESSIONS.filter(s => !s.draft && (SS.all || profOf(s) === S.profile)).sort((a, b) => a.ago - b.ago);
   const hits = [];
@@ -37,13 +60,13 @@ function renderSearch() {
   let last = '';
   $('ssList').innerHTML = !hits.length ? `<div class="ssnone">${typed ? 'No session matches.' : 'No past sessions found.'}</div>` : hits.map(({ s, snip }, k) => {
     const per = ssPeriod(s.ago), head = !typed && per !== last ? `<div class="sssec">${per}</div>` : ''; last = per;
-    const w = wtOf(s), place = w ? `${projOf(w).name} › ${w.name}` : '';
+    const place = sessionPlaceHtml(s);
     const prof = SS.all && profOf(s) !== S.profile ? `<span>·</span><span>${esc(PROFILES[profOf(s)].label)}</span>` : '';
     return head + `<div class="ssrow ${k === SS.i ? 'on' : ''}" data-ss="${k}"><span class="ic">${hbHtml(s.harness)}</span><span class="b">`
       + `<span class="t ${s.title ? '' : 'none'}">${s.title ? ssMark(s.title, q) : 'Untitled session'}</span>`
-      + `<span class="m"><span class="h">${hshort(s.harness)}</span>${place ? `<span>·</span><span class="mono">${esc(place)}</span>` : ''}${live(s) ? '<span>·</span><span>in Chasm</span>' : ''}${prof}</span>`
+      + `<span class="m"><span class="h">${hshort(s.harness)}</span>${place ? `<span>·</span>${place}` : ''}${live(s) ? `<span>·</span>${liveIndHtml()}` : ''}${prof}</span>`
       + (snip ? `<span class="sn"><b class="${snip.user ? 'u' : 'a'}">${snip.user ? 'You' : hshort(s.harness)}: </b>${ssMark(snip.text, q)}</span>` : '')
-      + `</span><span class="ago">${fmtAgo(s.ago)}</span></div>`;
+      + `</span>${sessionAgeCol(s)}</div>`;
   }).join('');
   const on = $('ssList').querySelector('.ssrow.on'); if (on) on.scrollIntoView({ block: 'nearest' });
 }

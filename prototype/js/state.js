@@ -1,10 +1,33 @@
 // ---------- state ----------
-const S = { focus: {}, agyBin: 'ok', proj: { work: 'billing', hobby: 'workmux' }, lastSel: {}, winIds: [], pickI: 0, profile: 'work', layout: 'workspace', fopen: {}, sel: {}, q: '', filter: 'all', open: { 'gone-all': true }, closedGroups: {}, gone: 'recent', hidx: -1, paste: null, qpick: null, rewind: null, drafts: {}, menu: null, undo: null, find: null, sub: null, rm: null, quiet: {}, procs: null };
+const S = {
+  focus: {}, agyBin: 'ok', proj: { work: 'billing', hobby: 'workmux' }, lastSel: {}, winIds: [], pickI: 0,
+  profile: 'work', lastProfile: null, layout: 'workspace', fopen: {}, sel: {}, q: '', filter: 'all',
+  open: { 'gone-all': true }, closedGroups: {}, gone: 'recent', hidx: -1, paste: null, qpick: null,
+  rewind: null, drafts: {}, menu: null, undo: null, find: null, sub: null, rm: null, quiet: {}, procs: null,
+  // Sidebar toggle, activity sort, multi-select, drag order, inline project rename
+  sidebarHidden: false, sort: 'manual', sortHeld: null, chosen: [], chosenAnchor: null, wtOrder: {},
+  renamingProject: null,
+  // Working indicator, themes, inactive pane opacity, agents.order
+  spinner: 'spinner', spinnerColor: 'green', theme: 'default', lightTheme: 'catppuccin-latte',
+  darkTheme: 'default', inactiveOpacity: 0.62, agentsOrder: null,
+  // Attachments, checkout card, subagents, attention
+  pickedAttach: null, checkoutConfirm: null, freshPaste: false, closedNativeTabs: {}, seenNeedsCauses: new Set(),
+  // Chrome, history, chooser, diagnostics, updates, notifications, toasts
+  banners: true, pluginProblem: null, update: null, toasts: [], diag: null,
+  pickAllProfiles: false, histAllProfiles: false, histTools: false, newPill: false,
+};
 PROJECTS.forEach(p => S.open['gone-' + p.id] = true);
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const oneLine = s => String(s || '').replace(/\s+/g, ' ').trim();
+const commandLine = cmd => {
+  const lines = String(cmd || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const first = lines.find(l => !l.startsWith('#')) || lines[0] || '';
+  return lines.length > 1 && first ? first + ' …' : first;
+};
 const wtOf = s => WORKTREES.find(w => w.id === s.wt);
 const projOf = w => PROJECTS.find(p => p.id === w.project);
+const projLabel = p => p ? (p.displayName || p.name) : '';
 // A session belongs to the profile whose harness directory holds it, the account it ran under. chasm starts a session
 // in its project's profile, so only a session started outside chasm can differ (`profile`).
 const profOf = s => s.profile || projOf(wtOf(s)).profile;

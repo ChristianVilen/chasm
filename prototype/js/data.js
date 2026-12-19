@@ -16,40 +16,61 @@ const PROJECTS = [
 ];
 const WORKTREES = [
   { id: 'b-main', project: 'billing', name: 'main', main: true },
-  { id: 'b-round', project: 'billing', name: 'fix/invoice-rounding', pr: { n: 482, state: 'open', checks: 'fail' } },
-  { id: 'b-export', project: 'billing', name: 'feat/usage-export', pr: { n: 479, state: 'draft', checks: 'pending' } },
-  { id: 'b-sqlx', project: 'billing', name: 'chore/sqlx-upgrade', deleted: true, pr: { n: 471, state: 'merged', checks: 'pass' } },
-  { id: 'b-ledger', project: 'billing', name: 'spike/ledger-v2', deleted: true },
-  { id: 'b-tax', project: 'billing', name: 'feat/tax-ids', deleted: true, pr: { n: 455, state: 'merged', checks: 'pass' } },
-  { id: 'b-hooks', project: 'billing', name: 'feat/webhook-retries', pr: { n: 485, state: 'draft', checks: 'pending' } },
+  { id: 'b-round', project: 'billing', name: 'fix/invoice-rounding', base: 'main', pr: {
+    n: 482, state: 'open', checks: 'fail', title: 'Fix off-by-one-cent rounding in 3-way invoice splits',
+    base: 'main', headBranch: 'fix/invoice-rounding', updatedAgo: '12m',
+    checkCounts: { fail: 1, running: 0, pass: 2 },
+    checkRuns: [
+      { name: 'test (ubuntu-latest)', state: 'fail', url: 'https://github.com/acme/billing-api/actions/runs/48201' },
+      { name: 'lint', state: 'pass', url: 'https://github.com/acme/billing-api/actions/runs/48202' },
+      { name: 'build', state: 'pass', url: 'https://github.com/acme/billing-api/actions/runs/48203' },
+    ],
+    review: 'waiting', reviewers: ['maya'], mergeable: true,
+    watch: { sid: '7f3a9c21', title: 'Fix off-by-one-cent in split invoices', status: 'watching' },
+  } },
+  { id: 'b-export', project: 'billing', name: 'feat/usage-export', base: 'main', pr: {
+    n: 479, state: 'draft', checks: 'pending', title: 'Add CSV usage export endpoint with streaming threshold',
+    base: 'main', headBranch: 'feat/usage-export', updatedAgo: '42m',
+    checkCounts: { fail: 0, running: 2, pass: 1 },
+    checkRuns: [
+      { name: 'test (ubuntu-latest)', state: 'running', url: 'https://github.com/acme/billing-api/actions/runs/47901' },
+      { name: 'sqlx-check', state: 'running', url: 'https://github.com/acme/billing-api/actions/runs/47902' },
+      { name: 'lint', state: 'pass', url: 'https://github.com/acme/billing-api/actions/runs/47903' },
+    ],
+    review: null, mergeable: true,
+  } },
+  { id: 'b-sqlx', project: 'billing', name: 'chore/sqlx-upgrade', base: 'main', deleted: true, removedBy: 'chasm', snapshot: true, canRecreate: true, pr: { n: 471, state: 'merged', checks: 'pass', title: 'Upgrade sqlx to 0.9 and regenerate query cache', base: 'main', headBranch: 'chore/sqlx-upgrade', updatedAgo: '3d' } },
+  { id: 'b-ledger', project: 'billing', name: 'spike/ledger-v2', base: 'main', deleted: true, removedBy: 'external', canRecreate: true },
+  { id: 'b-tax', project: 'billing', name: 'feat/tax-ids', base: 'main', deleted: true, removedBy: 'chasm', snapshot: false, canRecreate: false, pr: { n: 455, state: 'merged', checks: 'pass', title: 'Validate EU VAT IDs on customer update', base: 'main', headBranch: 'feat/tax-ids', updatedAgo: '2mo' } },
+  { id: 'b-hooks', project: 'billing', name: 'feat/webhook-retries', base: 'main', pr: { n: 485, state: 'draft', checks: 'pending', title: 'Retry failed webhook deliveries with exponential backoff', base: 'main', headBranch: 'feat/webhook-retries', updatedAgo: '6m', checkCounts: { fail: 0, running: 1, pass: 2 }, checkRuns: [{ name: 'test (ubuntu-latest)', state: 'running' }, { name: 'lint', state: 'pass' }, { name: 'build', state: 'pass' }], mergeable: true } },
   // stale worktrees a week of agent work leaves behind, for Clean up worktrees (cleanup.js)
-  { id: 'b-pdf', project: 'billing', name: 'feat/invoice-pdf-v2', pr: { n: 476, state: 'merged', checks: 'pass' } },
-  { id: 'b-retry', project: 'billing', name: 'fix/stripe-retry-jitter', pr: { n: 480, state: 'merged', checks: 'pass' } },
-  { id: 'b-dec', project: 'billing', name: 'chore/rust-decimal-1.36', pr: { n: 474, state: 'merged', checks: 'pass' } },
-  { id: 'b-dep', project: 'billing', name: 'auto/dep-bump-1207' },
-  { id: 'b-scratch', project: 'billing', name: 'try/sqlx-offline' },
-  { id: 'b-grpc', project: 'billing', name: 'spike/grpc-gateway', pr: { n: 461, state: 'closed', checks: 'pass' } },
-  { id: 'b-fx', project: 'billing', name: 'fix/fx-rate-cache' },
-  { id: 'b-perf', project: 'billing', name: 'perf/batch-inserts' },
-  { id: 'b-vat', project: 'billing', name: 'fix/vat-rounding', pr: { n: 483, state: 'merged', checks: 'pass' } },
-  { id: 'b-audit', project: 'billing', name: 'feat/audit-log-export', pr: { n: 469, state: 'merged', checks: 'pass' } },
-  { id: 'b-cents', project: 'billing', name: 'fix/cents-display', pr: { n: 488, state: 'open', checks: 'pass' } },
-  { id: 'c-tip', project: 'console', name: 'fix/chart-tooltip-overflow', pr: { n: 1198, state: 'merged', checks: 'pass' } },
-  { id: 'c-theme', project: 'console', name: 'try/dark-theme-tokens' },
-  { id: 'w-tabs', project: 'workmux', name: 'tab-titles', pr: { n: 205, state: 'merged', checks: 'pass' } },
-  { id: 'w-kitty', project: 'workmux', name: 'try/kitty-backend' },
-  { id: 'c-flags', project: 'console', name: 'chore/remove-old-flags', deleted: true, pr: { n: 1151, state: 'merged', checks: 'pass' } },
+  { id: 'b-pdf', project: 'billing', name: 'feat/invoice-pdf-v2', base: 'main', ahead: 0, behind: 4, merged: true, lastCommit: '2d', sitsOn: { sha: '8a4f2c1', subject: 'Merge pull request #476 from acme/feat/invoice-pdf-v2', age: '2d' }, pr: { n: 476, state: 'merged', checks: 'pass', title: 'Render invoices with the v2 PDF template', base: 'main', headBranch: 'feat/invoice-pdf-v2', updatedAgo: '2d' } },
+  { id: 'b-retry', project: 'billing', name: 'fix/stripe-retry-jitter', base: 'main', ahead: 0, behind: 6, merged: true, lastCommit: '3d', sitsOn: { sha: '6d1b90e', subject: 'Add jitter to Stripe webhook retry timer', age: '3d' }, pr: { n: 480, state: 'merged', checks: 'pass', title: 'Add jitter to Stripe retry backoff', base: 'main', headBranch: 'fix/stripe-retry-jitter', updatedAgo: '3d' } },
+  { id: 'b-dec', project: 'billing', name: 'chore/rust-decimal-1.36', base: 'main', ahead: 0, behind: 8, merged: true, lastCommit: '5d', pr: { n: 474, state: 'merged', checks: 'pass' } },
+  { id: 'b-dep', project: 'billing', name: 'auto/dep-bump-1207', base: 'main', ahead: 2, behind: 3, lastCommit: '4d', commits: [{ sha: 'c91a3f0', subject: 'chore(deps): bump axum from 0.7.7 to 0.7.9', age: '4d' }, { sha: '4f20b8d', subject: 'chore(deps): regenerate Cargo.lock', age: '4d' }] },
+  { id: 'b-scratch', project: 'billing', name: 'try/sqlx-offline', base: 'main', ahead: 1, behind: 12, lastCommit: '6d', commits: [{ sha: '1e8d44a', subject: 'WIP: test sqlx offline cache in CI matrix', age: '6d' }] },
+  { id: 'b-grpc', project: 'billing', name: 'spike/grpc-gateway', base: 'main', ahead: 3, behind: 14, lastCommit: '1w', pr: { n: 461, state: 'closed', checks: 'pass', title: 'Spike: gRPC gateway for internal ledger calls', base: 'main', headBranch: 'spike/grpc-gateway', updatedAgo: '1w' } },
+  { id: 'b-fx', project: 'billing', name: 'fix/fx-rate-cache', base: 'main', ahead: 2, behind: 1, lastCommit: '1d', commits: [{ sha: '9b22f0c', subject: 'Invalidate FX cache on ECB midnight refresh', age: '1d' }, { sha: '5e11c8a', subject: 'Add regression test for EUR/GBP rounding', age: '1d' }] },
+  { id: 'b-perf', project: 'billing', name: 'perf/batch-inserts', base: 'main', ahead: 4, behind: 2, lastCommit: '2d' },
+  { id: 'b-vat', project: 'billing', name: 'fix/vat-rounding', base: 'main', ahead: 0, behind: 3, merged: true, lastCommit: '2d', pr: { n: 483, state: 'merged', checks: 'pass' } },
+  { id: 'b-audit', project: 'billing', name: 'feat/audit-log-export', base: 'main', ahead: 0, behind: 9, merged: true, lastCommit: '1w', pr: { n: 469, state: 'merged', checks: 'pass' } },
+  { id: 'b-cents', project: 'billing', name: 'fix/cents-display', base: 'main', ahead: 2, behind: 0, lastCommit: '1h', commits: [{ sha: 'a3b71e9', subject: 'Format sub-cent invoice amounts as <$0.01', age: '1h' }, { sha: '7c4e01d', subject: 'Cover sub-cent formatting in PDF snapshot', age: '2h' }], pr: { n: 488, state: 'open', checks: 'pass', title: 'Show amounts under one cent as <$0.01', base: 'main', headBranch: 'fix/cents-display', updatedAgo: '1h', checkCounts: { fail: 0, running: 0, pass: 3 }, checkRuns: [{ name: 'test (ubuntu-latest)', state: 'pass' }, { name: 'lint', state: 'pass' }, { name: 'build', state: 'pass' }], review: 'approved', reviewers: ['alex'], mergeable: true } },
+  { id: 'c-tip', project: 'console', name: 'fix/chart-tooltip-overflow', base: 'main', merged: true, pr: { n: 1198, state: 'merged', checks: 'pass' } },
+  { id: 'c-theme', project: 'console', name: 'try/dark-theme-tokens', base: 'main', ahead: 1, behind: 5, lastCommit: '3d' },
+  { id: 'w-tabs', project: 'workmux', name: 'tab-titles', base: 'main', merged: true, pr: { n: 205, state: 'merged', checks: 'pass' } },
+  { id: 'w-kitty', project: 'workmux', name: 'try/kitty-backend', base: 'main', ahead: 2, behind: 4, lastCommit: '5d' },
+  { id: 'c-flags', project: 'console', name: 'chore/remove-old-flags', base: 'main', deleted: true, removedBy: 'chasm', snapshot: true, canRecreate: true, pr: { n: 1151, state: 'merged', checks: 'pass' } },
   { id: 'c-main', project: 'console', name: 'main', main: true },
-  { id: 'c-charts', project: 'console', name: 'feat/usage-charts', pr: { n: 1203, state: 'open', checks: 'pass' } },
-  { id: 'c-login', project: 'console', name: 'fix/login-redirect' },
+  { id: 'c-charts', project: 'console', name: 'feat/usage-charts', base: 'main', pr: { n: 1203, state: 'open', checks: 'pass', title: 'Add stacked area chart for usage by product', base: 'main', headBranch: 'feat/usage-charts', updatedAgo: '8m', checkCounts: { fail: 0, running: 0, pass: 4 }, checkRuns: [{ name: 'vitest', state: 'pass' }, { name: 'typecheck', state: 'pass' }, { name: 'eslint', state: 'pass' }, { name: 'build', state: 'pass' }], review: 'approved', reviewers: ['sam'], mergeable: true } },
+  { id: 'c-login', project: 'console', name: 'fix/login-redirect', base: 'main' },
   { id: 'i-main', project: 'infra', name: 'main', main: true },
-  { id: 'i-creds', project: 'infra', name: 'chore/rotate-db-creds' },
+  { id: 'i-creds', project: 'infra', name: 'chore/rotate-db-creds', base: 'main' },
   { id: 'w-main', project: 'workmux', name: 'main', main: true },
-  { id: 'w-json', project: 'workmux', name: 'list-json-pr-info', pr: { n: 212, state: 'open', checks: 'pass' } },
-  { id: 'w-core', project: 'workmux', name: 'core-extract' },
-  { id: 'w-zellij', project: 'workmux', name: 'zellij-status', deleted: true, pr: { n: 198, state: 'merged', checks: 'pass' } },
+  { id: 'w-json', project: 'workmux', name: 'list-json-pr-info', base: 'main', pr: { n: 212, state: 'open', checks: 'pass', title: 'Include pr_info and has_unmerged in list --json', base: 'main', headBranch: 'list-json-pr-info', updatedAgo: '18m', checkCounts: { fail: 0, running: 0, pass: 2 }, checkRuns: [{ name: 'cargo test', state: 'pass' }, { name: 'clippy', state: 'pass' }], review: 'approved', reviewers: ['jules'], mergeable: true } },
+  { id: 'w-core', project: 'workmux', name: 'core-extract', base: 'main' },
+  { id: 'w-zellij', project: 'workmux', name: 'zellij-status', base: 'main', deleted: true, removedBy: 'chasm', snapshot: true, canRecreate: true, pr: { n: 198, state: 'merged', checks: 'pass' } },
   { id: 'a-main', project: 'aven', name: 'main', main: true },
-  { id: 'a-tz', project: 'aven', name: 'recur-time-zone', deleted: true, pr: { n: 88, state: 'merged', checks: 'pass' } },
+  { id: 'a-tz', project: 'aven', name: 'recur-time-zone', base: 'main', deleted: true, removedBy: 'external', canRecreate: false, pr: { n: 88, state: 'merged', checks: 'pass' } },
   { id: 'g-main', project: 'blog', name: 'main', main: true },
 ];
 
@@ -247,7 +268,7 @@ let SESSIONS = [
   { id: '2e9f6d18', wt: 'i-main', harness: 'claude', model: 'sonnet', title: 'Find IAM roles unused for 90 days', state: 'idle', ago: 35, end: 'failed', msgs: [
     { user: 'List the IAM roles in the staging account that have not been used for 90 days.' },
     { tool: 'Bash', arg: 'aws iam list-roles --profile staging --output json', exit: 0, ms: 2300, out: '{\n  "Roles": [ … 214 roles … ]\n}' },
-    { note: 'Error · API Error: 529 overloaded_error' },
+    { note: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', failedTurn: true },
   ] },
   { id: 'e5a17c30', wt: 'c-main', harness: 'claude', model: 'sonnet', title: 'Check the usage page renders', state: 'idle', ago: 2, bg: { cmd: 'pnpm dev', name: 'pnpm dev', pid: 48119, cpu: 85, cpu5: 42, tree: [{ pid: 48119, cmd: 'pnpm', mb: 62 }, { pid: 48121, cmd: 'node vite', mb: 520 }, { pid: 48133, cmd: 'esbuild', mb: 58 }], url: 'localhost:5173', t0: Date.now() - 134000, log: '> web-console@4.12.0 dev\n> vite\n\n  VITE v6.0.3  ready in 812 ms\n\n  ➜  Local:   http://localhost:5173/\n  ➜  Network: use --host to expose\n10:41:07 [vite] page reload src/pages/usage/index.tsx\n10:41:09 [vite] hmr update /src/charts/UsageByProduct.tsx' }, msgs: [
     { user: 'Start the dev server and check the usage page renders with the new chart.' },
@@ -281,3 +302,48 @@ if (new URLSearchParams(location.search).has('oneprofile')) {
 }
 // two agents archived earlier today wait in the sidebar footer's Archived menu
 [['2d40f1b6', 90], ['5aa3e9f4', 250]].forEach(([id, m]) => { SESSIONS.find(s => s.id === id).archived = Date.now() - m * 60e3; });
+
+// Sample project roots, release notes, and file-viewer documents for Settings, Updates and File Viewer parity
+const PROJECT_ROOTS = [
+  { path: '~/work', profile: 'work', repos: ['billing-api', 'web-console', 'infra', 'payments-sdk', 'ledger-cli'] },
+  { path: '~/code', profile: 'hobby', repos: ['workmux', 'aven', 'blog', 'dotfiles'] },
+];
+
+const RELEASE_NOTES = {
+  current: '0.1.5',
+  previous: '0.1.4',
+  available: '0.1.6',
+  date: '2026-12-19',
+  items: [
+    'New: 21 built-in dark and light themes with live preview and cycling commands.',
+    'New: File viewer mode in the Changes panel with rendered Markdown, media preview, find and go to line.',
+    'New: Sort sidebar by activity, multi-select sessions, and drag-to-reorder worktrees and tabs.',
+    'UX: Answer questions inline in the transcript, fold long coordinator reports into cards, and mark up composer images before sending.',
+    'UX: In-app Diagnostics page with privacy-safe report previews and contextual config links.',
+  ],
+};
+
+const SAMPLE_FILES = {
+  'docs/rounding.md': {
+    kind: 'md',
+    content: '# Largest-Remainder Allocation\n\nWhen an invoice total is split across weighted lines, rounding each share independently can lose or gain cents.\n\n## Algorithm\n\n1. Compute `floor(total * weight / sum)` for each line.\n2. Track the exact remainder `total * weight % sum`.\n3. Distribute the remaining cents to the lines with the largest remainders, breaking ties by line order.\n\n> Every call satisfies `allocate(total, weights).sum() == total` without changing the public signature.\n\n## Callers\n\n- `crates/billing/src/invoice/split.rs:88`\n- `crates/billing/src/refunds/partial.rs:61`\n- `crates/billing/src/credits/apply.rs:88`\n',
+  },
+  'crates/billing/src/invoice/allocate.rs': {
+    kind: 'code',
+    changed: true,
+    content: 'use std::cmp::Reverse;\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct Cents(pub i64);\n\n/// Allocate `total` across `weights` using the largest-remainder method.\npub fn allocate(total: Cents, weights: &[u32]) -> Vec<Cents> {\n    if weights.is_empty() {\n        return Vec::new();\n    }\n    let sum = weights.iter().map(|&w| w as i64).sum::<i64>();\n    let mut shares: Vec<(i64, i64)> = weights\n        .iter()\n        .map(|&w| {\n            let num = total.0 * w as i64;\n            (num / sum, num % sum)\n        })\n        .collect();\n    let mut left = total.0 - shares.iter().map(|s| s.0).sum::<i64>();\n    let mut by_rem: Vec<usize> = (0..shares.len()).collect();\n    by_rem.sort_by_key(|&i| (Reverse(shares[i].1), i));\n    for i in by_rem {\n        if left == 0 {\n            break;\n        }\n        shares[i].0 += 1;\n        left -= 1;\n    }\n    shares.into_iter().map(|s| Cents(s.0)).collect()\n}\n',
+  },
+  'docs/img/usage-chart.png': {
+    kind: 'image',
+    width: 960,
+    height: 540,
+    bytes: '48 KB',
+    caption: 'Usage by product — stacked area preview',
+  },
+};
+
+// Coordinator message & folded long agent report sample on the main rounding session's history + inter-session link
+T.rounding.splice(4, 0, {
+  user: '[Agent invoice-split-tests finished its turn, sent through chasm.]\n\nFinished checking the 3-way split snapshots and callers across `crates/billing`.\n\n## Findings\n\n1. `crates/billing/tests/snapshots/three_way.snap` records `99.99` instead of `100.00`.\n2. `crates/billing/tests/snapshots/three_way_tax.snap` has the same off-by-one cent on the last tax line.\n3. `crates/billing/src/refunds/partial.rs:61` and `crates/billing/src/credits/apply.rs:88` both round per share instead of calling `allocate()`.\n4. All 41 callers in `invoice/split.rs`, `refund.rs`, `credit.rs`, and `tax.rs` are safe with largest-remainder allocation.\n\nSee chasm://session/ag01c4e7#1 for the follow-up refund port.',
+  fromSession: 'ag01c4e7',
+});

@@ -279,26 +279,102 @@ function winName(L) {
 // The tab strip: the selected worktree's windows, numbered as ⌃F 1–9 picks them, with + for a new one and a chip for
 // its popup shell while one exists.
 let tabsWas = '';
+function syncTabsScroll() {
+  const el = $('wtabs'); if (!el) return;
+  el.classList.toggle('scroll-l', el.scrollLeft > 2);
+  el.classList.toggle('scroll-r', el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+}
 function paintTabs() {
-  const w = curWt(), W = w && fitChat(w); let h = '';
+  const w = curWt(), W = w && fitChat(w), tabsEl = $('wtabs');
+  tabsEl.classList.toggle('titlebar', !!S.sidebarHidden);
+  let h = '';
+  if (S.sidebarHidden) {
+    h += `<div class="wlead"><div class="lights"><i></i><i></i><i></i></div><button class="sidetog" data-act="toggleSidebar" title="Show sidebar (⌃⌘S)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg></button></div>`;
+  }
   if (W && W.list.length) {
-    h = W.list.map((L, i) => {
+    h += W.list.map((L, i) => {
       const ags = chatLeaves(L.root).map(n => SESSIONS.find(x => x.id === n.sid)).filter(Boolean), urg = x => x.state === 'approval' ? 0 : x.state === 'running' ? 1 : 2;
       const s = ags.slice().sort((a, b) => urg(a) - urg(b))[0], ts = leavesOf(L.root).filter(id => TERMS[id]), run = ts.some(id => TERMS[id].run);
       const ic = s ? statusIcon(s) : run ? '<span class="st running"></span>' : mi(MI.term, 13), k = leavesOf(L.root).length;
-      const name = S.renaming && S.renaming.w === w.id && S.renaming.i === i ? `<input id="wrename" value="${esc(winName(L))}" spellcheck="false">` : `<span class="wtn">${esc(winName(L))}</span>`;
-      return `<div class="wtab ${i === W.cur ? 'on' : ''} ${ags.some(needsYou) ? 'need' : ''}" data-win="${i}" title="⌃F ${i + 1} · double-click to rename (⌃F ,)"><b>${i + 1}</b>${ic}${name}${s && s.harness !== 'claude' ? `<span class="hbt" title="${hname(s.harness)}">${HICON[s.harness]}</span>` : ''}${termFlag(ts.map(id => TERMS[id]))}${k > 1 ? `<span class="wsplit" title="${k} panes">${k}</span>` : ''}<span class="wx" data-wclose="${i}" title="${!s ? 'Close window' : unsent(s) ? 'Close this new session' : 'Close window; its agents keep running'} (⌃F &amp;)">${mi(MI.x, 12)}</span></div>`;
-    }).join('') + `<div class="wplus" data-act="newwin" title="New window (⌃F c)">${mi(MI.plus, 13)}</div><div class="wtsp"></div>`;
+      const isRen = S.renaming && S.renaming.w === w.id && S.renaming.i === i;
+      const name = isRen ? `<input id="wrename" value="${esc(winName(L))}" spellcheck="false">` : `<span class="wtn">${esc(winName(L))}</span>`;
+      return `<div class="wtab ${i === W.cur ? 'on' : ''} ${ags.some(needsYou) ? 'need' : ''}" data-win="${i}" ${isRen ? '' : 'draggable="true"'} title="⌃F ${i + 1} · double-click to rename (⌃F ,)"><b>${i + 1}</b>${ic}${name}${s && s.harness !== 'claude' ? `<span class="hbt" title="${hname(s.harness)}">${HICON[s.harness]}</span>` : ''}${termFlag(ts.map(id => TERMS[id]))}${k > 1 ? `<span class="wsplit" title="${k} panes">${k}</span>` : ''}<span class="wx" data-wclose="${i}" title="Close tab">${mi(MI.x, 12)}</span></div>`;
+    }).join('') + `<div class="wplus" data-act="newwin" title="New tab">${mi(MI.plus, 13)}</div><div class="wtsp"></div>`;
     const pt = POPSH[popupKey(w)];
     if (pt && TERMS[pt.id]) h += `<button class="wpop" data-act="popup" title="Popup shell (⌃F p)"><i class="${pt.run ? 'run' : ''}"></i>popup · ${esc(pt.run ? pt.run.cmd : 'zsh')}</button>`;
+  } else if (S.sidebarHidden) {
+    h += '<div class="wtsp"></div>';
   }
-  if (h === tabsWas) return;
-  tabsWas = h; $('wtabs').innerHTML = h;
+  const key = (S.sidebarHidden ? '1:' : '0:') + h;
+  if (key === tabsWas) { syncTabsScroll(); return; }
+  tabsWas = key; tabsEl.innerHTML = h;
+  syncTabsScroll();
   const inp = $('wrename'); if (!inp) return;
   inp.focus(); inp.select();
   inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') endRename(true); else if (e.key === 'Escape') endRename(false); });
   inp.addEventListener('blur', () => endRename(true));
 }
+$('wtabs').addEventListener('scroll', syncTabsScroll, { passive: true });
+addEventListener('resize', syncTabsScroll);
+// Middle-click closes a tab (unless clicking inside the inline rename input)
+$('wtabs').addEventListener('auxclick', e => {
+  if (e.button !== 1 || e.target.closest('#wrename')) return;
+  const t = e.target.closest('.wtab[data-win]'); if (!t) return;
+  e.preventDefault();
+  const w = curWt(); if (w) dropWin(w, +t.dataset.win);
+});
+// Drag-to-reorder tabs with 2px vertical accent indicator
+let tabDragFrom = null, tabDropMark = null;
+function clearTabDrop() {
+  if (tabDropMark) { tabDropMark.remove(); tabDropMark = null; }
+  $('wtabs').querySelectorAll('.wtab.dragging').forEach(el => el.classList.remove('dragging'));
+}
+function showTabDrop(tabEl, side) {
+  if (!tabDropMark) { tabDropMark = document.createElement('div'); }
+  tabDropMark.className = 'wtab-drop ' + side;
+  if (tabDropMark.parentElement !== tabEl) tabEl.appendChild(tabDropMark);
+}
+$('wtabs').addEventListener('dragstart', e => {
+  if (e.target.closest('#wrename,[data-wclose]')) { e.preventDefault(); return; }
+  const t = e.target.closest('.wtab[data-win]'); if (!t) return;
+  tabDragFrom = +t.dataset.win;
+  t.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', String(tabDragFrom));
+});
+$('wtabs').addEventListener('dragover', e => {
+  if (tabDragFrom === null) return;
+  const t = e.target.closest('.wtab[data-win]'); if (!t) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  const r = t.getBoundingClientRect(), side = e.clientX < r.left + r.width / 2 ? 'left' : 'right';
+  showTabDrop(t, side);
+});
+$('wtabs').addEventListener('dragleave', e => {
+  if (!$('wtabs').contains(e.relatedTarget) && tabDropMark) { tabDropMark.remove(); tabDropMark = null; }
+});
+$('wtabs').addEventListener('drop', e => {
+  if (tabDragFrom === null) return;
+  const t = e.target.closest('.wtab[data-win]');
+  const from = tabDragFrom;
+  const side = tabDropMark?.classList.contains('right') ? 'right' : 'left';
+  tabDragFrom = null; clearTabDrop();
+  if (!t) return;
+  e.preventDefault();
+  const w = curWt(); if (!w) return;
+  const W = fitChat(w), target = +t.dataset.win;
+  if (from < 0 || from >= W.list.length || target < 0 || target >= W.list.length) return;
+  let to = target + (side === 'right' ? 1 : 0);
+  if (from < to) to--;
+  if (from === to) return;
+  const curLayoutObj = W.list[W.cur], prevLayoutObj = W.list[W.prev];
+  const [moved] = W.list.splice(from, 1);
+  W.list.splice(to, 0, moved);
+  W.cur = Math.max(0, W.list.indexOf(curLayoutObj));
+  W.prev = Math.max(0, W.list.indexOf(prevLayoutObj));
+  paintTabs(); renderList();
+});
+$('wtabs').addEventListener('dragend', () => { tabDragFrom = null; clearTabDrop(); });
 document.addEventListener('dblclick', e => { const t = e.target.closest('.wtab[data-win]'); if (!t || e.target.closest('[data-wclose]')) return; const w = curWt(), L = winsOf(w).list[+t.dataset.win]; if (L) { S.renaming = { w: w.id, i: +t.dataset.win }; paintTabs(); } });
 function renameWin() { const w = curWt(); if (!w) return; const W = winsOf(w); if (!W.list[W.cur]) return; S.renaming = { w: w.id, i: W.cur }; paintTabs(); }
 function endRename(save) {

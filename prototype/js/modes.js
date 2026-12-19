@@ -9,12 +9,20 @@ const MODES = {
   plan: ['Plan mode', 'Plans without changing anything, then asks to go on', 'plan mode'],
   bypass: ['Bypass permissions', 'Runs every tool without asking', 'bypass'],
 };
-const HMODES = { claude: ['default', 'acceptEdits', 'plan', 'auto', 'bypass'], agy: ['default', 'acceptEdits', 'plan', 'bypass'], codex: ['default', 'bypass'], pi: [] };
-const EFFORTS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], agy: ['low', 'medium', 'high', 'xhigh'], pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] };
+const HMODES = { claude: ['default', 'acceptEdits', 'plan', 'auto', 'bypass'], agy: ['default', 'acceptEdits', 'plan', 'bypass'], codex: ['default', 'acceptEdits', 'auto', 'bypass'], pi: [] };
+const CODEX_MODE_SUB = {
+  default: 'Reads in a sandbox and asks before anything else',
+  acceptEdits: 'Edits the workspace without asking',
+  auto: 'Edits the workspace; Codex reviews anything beyond it',
+  bypass: 'Runs every tool without asking',
+};
+const modeSub = (h, m) => (h === 'codex' && CODEX_MODE_SUB[m]) || MODES[m][1] || '';
+const EFFORTS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], agy: ['low', 'medium', 'high', 'xhigh'], pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], codex: ['low', 'medium', 'high', 'xhigh'] };
 S.modeDef = { codex: 'bypass', agy: 'bypass' };
 // what each harness starts with when no effort is chosen
 const EFFORT0 = { claude: 'high', codex: 'xhigh', agy: 'high', pi: 'medium' };
-const EFFORT_SUB = { low: 'Quickest, for simple tasks', medium: 'Balances speed and depth', high: 'Thinks hard about complex tasks', xhigh: 'Thinks longer still', max: 'Thinks as long as it needs' };
+const EFFORT_SUB = { low: 'Quickest, for simple tasks', medium: 'Balances speed and depth', high: 'Thinks hard about complex tasks', xhigh: 'Thinks longer still', max: 'Thinks as long as it needs', ultra: 'Maximum reasoning depth' };
+const availHarnesses = include => typeof offeredHarnesses === 'function' ? offeredHarnesses(include) : HARN;
 const effortLabel = e => e === 'xhigh' ? 'Extra-high' : e[0].toUpperCase() + e.slice(1);
 // agy keeps its approval setting as a flag on its process: skipping approvals is its Bypass
 function modeOf(s) {
@@ -49,7 +57,7 @@ const stepsModes = s => modeCycle(s).length >= 2;
 function modeMenu(s) {
   const want = s.nextMode || modeOf(s), def = S.modeDef[s.harness] || 'default';
   const detail = m => [s.nextMode === m ? modeTakes(s, m) : s.nextMode && modeOf(s) === m ? 'in force' : '', def === m ? 'default' : ''].filter(Boolean).join(' · ');
-  return '<div class="mh">Mode</div>' + HMODES[s.harness].map(m => `<button class="mrow tall ${want === m ? 'on' : ''}" data-mact="mode" data-v="${m}" ${m === 'auto' && s.autoDisabled ? 'disabled' : ''}><span class="t">${MODES[m][0]}<small>${MODES[m][1]}</small></span><span class="r">${detail(m)}${want === m ? mi(MI.check, 12) : ''}</span></button>`).join('')
+  return '<div class="mh">Mode</div>' + HMODES[s.harness].map(m => `<button class="mrow tall ${want === m ? 'on' : ''}" data-mact="mode" data-v="${m}" ${m === 'auto' && s.autoDisabled ? 'disabled' : ''}><span class="t">${MODES[m][0]}<small>${modeSub(s.harness, m)}</small></span><span class="r">${detail(m)}${want === m ? mi(MI.check, 12) : ''}</span></button>`).join('')
     + (want !== def && HMODES[s.harness].includes(want) ? `<hr><button class="mrow" data-mact="modeDef" data-v="${want}"><span class="t">Use ${MODES[want][2]} for new ${hname(s.harness)} sessions</span></button>` : '');
 }
 function effortMenu(s) {
@@ -138,7 +146,17 @@ function composerMenu(s, kind, confirm) {
   el.style.left = Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 8)) + 'px';
   el.style.top = Math.max(8, r.top - el.offsetHeight - 4) + 'px';
 }
+function syncModelPillTip() {
+  const s = current(); if (!s) return;
+  const pill = document.querySelector('#cmeta [data-act="modelMenu"], #cmeta .mpill.ro');
+  if (!pill) return;
+  const id = s.nextModel || s.model;
+  const base = !caps(s).models ? `${hname(s.harness)}'s default model` : "Model for this session's next turns";
+  const next = s.nextModel ? `\nNext turn: ${mname(s.harness, s.nextModel)}` : '';
+  pill.title = `${base}\nModel ID: ${id}${next}${caps(s).models ? '\nClick to choose model' : ''}`;
+}
 function fitComposer() {
+  syncModelPillTip();
   const el = $('cmeta');
   el.className = 'cmeta';
   for (const step of ['no-notes', 'short-effort', 'short-mode', 'no-effort', 'no-mode']) {
@@ -174,7 +192,7 @@ function restoreComposer(s, x) {
   S.stashOpen = false; composing(); renderComposer(); $('input').focus();
 }
 function composerCommand(s, v) {
-  if (s.harness !== 'agy' && !s.sideChat && /^\/(side|btw)\s+\S/.test(v))
+  if (!s.sideChat && /^\/(side|btw)\s+\S/.test(v))
     return { kind: 'side', label: 'Run', hint: hasAttachments() ? 'Remove attachments to ask a side question' : '' };
   if (s.harness !== 'codex') return;
   const idle = s.draft || s.off || !live(s);

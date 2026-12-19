@@ -15,6 +15,36 @@ function renameSession(s) {
     render();
   };
   inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); end(true); } else if (e.key === 'Escape') { e.preventDefault(); end(false); } });
-  inp.addEventListener('blur', () => end(true));
+  inp.addEventListener('blur', () => { if (inp.isConnected) end(true); });
 }
 document.addEventListener('dblclick', e => { if (e.target.closest('#mhead h1:not(:has(input))')) renameSession(); });
+
+// ---------- rename a project ----------
+function renameProject(p) {
+  p = typeof p === 'string' ? PROJECTS.find(x => x.id === p) : (p || PROJECTS.find(x => x.id === curProj()));
+  if (!p) return;
+  S.renamingProject = p.id;
+  renderList();
+}
+function bindProjectRename(inp, p) {
+  if (!inp || !p) return;
+  let done = false;
+  const end = save => {
+    if (done) return;
+    done = true;
+    if (save) {
+      const v = inp.value.trim();
+      if (!v || v === p.name) delete p.displayName;
+      else p.displayName = v;
+    }
+    S.renamingProject = null;
+    renderList();
+    if (typeof renderChrome === 'function') renderChrome();
+  };
+  inp.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); end(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); end(false); }
+  });
+  inp.addEventListener('blur', () => { if (inp.isConnected) end(true); });
+}

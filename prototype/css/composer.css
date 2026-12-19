@@ -1,5 +1,5 @@
 /* quote a selection */
-.quotebtn { position: fixed; z-index: 20; display: none; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 8px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--edge); box-shadow: 0 6px 18px rgba(0,0,0,.45); font-size: 12px; color: var(--text); }
+.quotebtn { position: fixed; z-index: 20; display: none; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 8px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--edge); box-shadow: 0 6px 18px color-mix(in srgb, var(--shadow) 80%, transparent); font-size: 12px; color: var(--text); }
 .quotebtn.on { display: flex; } .quotebtn:hover { background: var(--hover); }
 /* what the button does from the keyboard */
 .quotebtn kbd { margin-left: 4px; font: 11px var(--mono); color: var(--faint); }
@@ -24,7 +24,11 @@
 .chl { position: absolute; inset: 0; padding: 11px 14px 4px; font: 13.5px/1.5 var(--ui); white-space: pre-wrap; overflow-wrap: break-word; color: transparent; overflow: hidden; pointer-events: none; }
 .chl .tok { border-radius: 4px; --tk: color-mix(in srgb, var(--accent) 20%, transparent); background: var(--tk); box-shadow: 0 0 0 2px var(--tk); }
 .chl .tok.cmd { --tk: color-mix(in srgb, var(--ask) 18%, transparent); }
-.acm { position: absolute; z-index: 25; bottom: calc(100% + 6px); left: 0; width: 100%; display: none; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 9px; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 14px 36px rgba(0,0,0,.5); font-size: 12.5px; overflow: hidden; }
+.chl .tok.skill { --tk: color-mix(in srgb, var(--run) 18%, transparent); }
+.chl .tok.sess { --tk: color-mix(in srgb, var(--merged) 20%, transparent); }
+.chl .tok.wt { --tk: color-mix(in srgb, var(--run) 18%, transparent); }
+.chl .tok.missing { --tk: color-mix(in srgb, var(--wait) 22%, transparent); }
+.acm { position: absolute; z-index: 25; bottom: calc(100% + 6px); left: 0; width: 100%; display: none; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 9px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--shadow) 75%, transparent), 0 14px 36px color-mix(in srgb, var(--shadow) 85%, transparent); font-size: 12.5px; overflow: hidden; }
 .acm.on { display: flex; }
 .acm.at { width: 500px; max-width: 100%; }
 .acl { position: relative; max-height: 296px; overflow-y: auto; padding: 4px; display: flex; flex-direction: column; }
@@ -60,11 +64,26 @@
 .acf { flex: none; display: flex; align-items: center; gap: 12px; height: 29px; padding: 0 10px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 35%, var(--panel2)); color: var(--faint); font-size: 11.5px; white-space: nowrap; }
 .acf .src { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .acf .src code { font-size: 11px; color: var(--muted); }
-/* a sent mention reads as the file it points at; the harness received the plain "@path" */
-.user .umen { padding: 1px 5px 1px 4px; margin: 0 1px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 11%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, var(--border)); font: 12px var(--mono); color: var(--text2); white-space: nowrap; }
-.user .umen .mi { display: inline; vertical-align: -1px; margin-right: 4px; color: var(--accent); }
-.user .umen b { font-weight: 500; color: var(--strong); }
+/* a sent mention reads as the file, session, worktree or agent it points at; the harness received the plain text */
+.user .umen, .user .chasm-link { display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px 1px 4px; margin: 0 1px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 11%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, var(--border)); font: 12px var(--mono); color: var(--text2); white-space: nowrap; vertical-align: baseline; }
+.user .umen.clickable, .user .chasm-link { cursor: pointer; }
+.user .umen.clickable:hover, .user .chasm-link:hover { background: color-mix(in srgb, var(--accent) 19%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--border)); color: var(--strong); }
+.user .umen .mi, .user .chasm-link .mi { display: inline-block; flex: none; color: var(--accent); }
+.user .umen .mp { color: var(--faint); font-weight: 400; }
+.user .umen b, .user .chasm-link b { font-weight: 500; color: var(--strong); }
+.user .umen.missing { background: color-mix(in srgb, var(--wait) 11%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wait) 34%, var(--border)); color: var(--text2); }
+.user .umen.missing .mi { color: var(--wait); }
+.user .umen.missing:hover { background: color-mix(in srgb, var(--wait) 18%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wait) 50%, var(--border)); }
+.user .umen.sess, .user .chasm-link { background: color-mix(in srgb, var(--merged) 11%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--merged) 28%, var(--border)); font-family: var(--ui); font-size: 12px; }
+.user .umen.sess .mi, .user .chasm-link .mi { color: var(--merged); }
+.user .umen.sess:hover, .user .chasm-link:hover { background: color-mix(in srgb, var(--merged) 19%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--merged) 45%, var(--border)); }
+.user .umen.wt { background: color-mix(in srgb, var(--run) 11%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--run) 28%, var(--border)); }
+.user .umen.wt .mi { color: var(--run); }
+.user .umen.wt:hover { background: color-mix(in srgb, var(--run) 19%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--run) 45%, var(--border)); }
+.user .umen.agent { background: color-mix(in srgb, var(--ask) 12%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ask) 28%, var(--border)); }
+.user .umen.agent .mi { color: var(--ask); }
 .user .ucmd { font: 12.5px var(--mono); color: var(--ask); }
+.user .ucmd.skill { color: var(--run); }
 .banner .link { margin-left: auto; }
 
 .cfoot .cmeta { overflow: hidden; gap: 4px; }
@@ -90,5 +109,21 @@
 .mcp-panel .sp { flex: 1; }
 .cfoot .kh { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cfoot .sendb { flex: none; }
+/* composer attachment trigger button */
+#attachBtn { width: 22px; height: 22px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--muted); }
+#attachBtn:hover { background: var(--hover); color: var(--text); }
+
+/* composer-slot checkout recovery card */
+.checkout-card { display: flex; flex-direction: column; gap: 10px; max-width: 752px; margin: 0 auto 8px; padding: 12px 14px; border-radius: 10px; background: color-mix(in srgb, var(--wait) 6%, var(--panel)); border: 1px solid color-mix(in srgb, var(--wait) 28%, var(--edge)); color: var(--text); }
+.checkout-card[hidden] { display: none; }
+.checkout-card .cc-head { display: flex; align-items: flex-start; gap: 10px; }
+.checkout-card .cc-icon { width: 28px; height: 28px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 7px; background: color-mix(in srgb, var(--wait) 14%, var(--panel2)); border: 1px solid color-mix(in srgb, var(--wait) 28%, var(--border)); color: var(--wait); }
+.checkout-card .cc-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.checkout-card .cc-title { font-size: 13px; font-weight: 600; color: var(--strong); }
+.checkout-card .cc-desc { font-size: 12px; color: var(--text2); line-height: 1.45; }
+.checkout-card .cc-path { font: 11.5px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.checkout-card .cc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-left: 38px; }
+.checkout-card .cc-actions .btn { height: 26px; padding: 0 10px; border-radius: 6px; font-size: 12px; }
+
 /* A split with focus elsewhere keeps the live dock above a dimmed editor. */
-.pane-slot:not(.on) #chatPane .cbox:not(:focus-within) { opacity: .6; }
+.pane-slot:not(.on) #chatPane .cbox:not(:focus-within) { opacity: var(--inactive-pane-opacity, .62); }

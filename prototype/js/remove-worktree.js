@@ -54,8 +54,30 @@ function renderRemove() {
     + `<label class="cbx"><input type="checkbox" id="rmBr" ${r.br ? 'checked' : ''}>Also delete the branch<kbd>b</kbd></label>`
     + `<div class="mfoot"><button class="btn quiet" data-act="rmCancel">Cancel<kbd>esc</kbd></button>${(risky || eg) && !r.checking ? `<button class="btn" data-term="${w.id}">${mi(MI.term, 13)}Open terminal<kbd>t</kbd></button>` : ''}<button class="btn danger" data-act="rmOk" ${r.checking || conflict ? 'disabled' : ''}>${nrun && !r.checking ? `Stop ${nrun} and remove` : 'Remove'}<kbd>↵</kbd></button></div>`;
 }
+function openRecreateConfirm(wid) {
+  const w = WORKTREES.find(x => x.id === wid); if (!w) return;
+  S.rm = { wid, recreate: true };
+  $('rmdlg').classList.add('on');
+  $('rmBody').innerHTML = `<h2>Recreate worktree <span class="mono">${esc(w.name)}</span>?</h2>`
+    + `<div class="d">No local snapshot is kept for this worktree. Recreating checks out a fresh copy of <span class="mono">${esc(w.name)}</span> from <span class="mono">${esc(w.base || 'main')}</span>${w.pr ? ` (PR #${w.pr.n})` : ''} without prior uncommitted or ignored files.</div>`
+    + `<div class="mfoot"><button class="btn quiet" data-recreate-cancel="1">Cancel<kbd>esc</kbd></button><button class="btn pri" data-recreate-ok="${esc(w.id)}">Recreate worktree</button></div>`;
+}
 // Stop these: one process tree, by its process group, from the sheet
-$('rmdlg').addEventListener('click', e => { const t = e.target.closest('[data-rmstop]'); if (!t) return; stopJob(+t.dataset.rmstop); render(); renderRemove(); });
+$('rmdlg').addEventListener('click', e => {
+  if (e.target.closest('[data-recreate-cancel]')) { S.rm = null; $('rmdlg').classList.remove('on'); return; }
+  const ro = e.target.closest('[data-recreate-ok]');
+  if (ro) {
+    const id = ro.dataset.recreateOk, w = WORKTREES.find(x => x.id === id);
+    S.rm = null; $('rmdlg').classList.remove('on');
+    if (w) {
+      w.deleted = false; delete w.rm; delete w.removedBy;
+      toast(`Recreated ${w.name}`, `Checked out from ${w.base || 'main'}`);
+      render(); if (S.rr) renderRemoved(); if (S.cl && S.cl.on) renderClean();
+    }
+    return;
+  }
+  const t = e.target.closest('[data-rmstop]'); if (!t) return; stopJob(+t.dataset.rmstop); render(); renderRemove();
+});
 // Removing runs chasmd's steps in turn, and the sheet stays open on the step it is at: Close leaves it running. A
 // project's pre_remove hook is a step of its own, named by its command's first line. When a step fails the sheet
 // says which kind failed, why, and the step's output, with Check again to start over.

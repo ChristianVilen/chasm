@@ -1,6 +1,86 @@
 // ---------- hover peek ----------
-let peekT, peekId = null;
-function hidePeek() { clearTimeout(peekT); peekId = null; $('peek').classList.remove('on', 'wp'); }
+let peekT, peekId = null, prHideT = null, prCardWid = null;
+function hidePeek(keepPr) {
+  clearTimeout(peekT); peekId = null;
+  const p = $('peek');
+  if (keepPr && p.classList.contains('pr-card')) return;
+  clearTimeout(prHideT); prCardWid = null;
+  p.classList.remove('on', 'wp', 'pr-card');
+}
+function hidePrCard(delay = 350) {
+  clearTimeout(prHideT);
+  if (delay <= 0) {
+    if ($('peek').classList.contains('pr-card')) hidePeek();
+    return;
+  }
+  prHideT = setTimeout(() => { if ($('peek').classList.contains('pr-card')) hidePeek(); }, delay);
+}
+function showPrCard(el) {
+  const wid = el && el.dataset && el.dataset.pr;
+  const w = WORKTREES.find(x => x.id === wid);
+  if (!w || !w.pr || S.menu || S.procs || !document.body.contains(el)) return;
+  clearTimeout(prHideT);
+  prCardWid = wid;
+  const pr = w.pr, st = pr.state || 'open';
+  const stLabel = { open: 'Open', draft: 'Draft', merged: 'Merged', closed: 'Closed' }[st] || st;
+  const base = pr.base || w.base || 'main', head = pr.headBranch || w.name;
+  const counts = pr.checkCounts || null;
+  const runs = Array.isArray(pr.checkRuns) ? pr.checkRuns : [];
+  let body = `<div class="prc-head"><span class="pr-pill ${esc(st)}">${esc(stLabel)}</span><span class="prc-num">#${esc(pr.n)}</span>${pr.updatedAgo ? `<span class="prc-upd">updated ${esc(pr.updatedAgo)} ago</span>` : ''}</div>`;
+  if (pr.title) body += `<div class="prc-title">${esc(pr.title)}</div>`;
+  body += `<div class="prc-refs"><span>${esc(base)}</span><span>←</span><span>${esc(head)}</span></div>`;
+  if (pr.watch && pr.watch.status === 'watching') {
+    body += `<div class="prc-watch">${mi(MI.clock, 12)}<span class="wt">Watching CI · ${esc(pr.watch.title || 'active')}</span><button data-pr-stop="${esc(w.id)}">Stop</button></div>`;
+  }
+  if (st === 'merged') {
+    body += `<div class="prc-sec"><div class="prc-row"><span class="lbl">Status</span><span class="val" style="color:var(--merged)">Merged into <span class="mono">${esc(base)}</span></span></div></div>`;
+  } else if (st === 'closed') {
+    body += `<div class="prc-sec"><div class="prc-row"><span class="lbl">Status</span><span class="val bad">Closed without merging</span></div></div>`;
+  } else {
+    const ckCls = pr.checks === 'fail' ? 'bad' : pr.checks === 'pass' ? 'ok' : 'pend';
+    const ckLbl = pr.checks === 'fail' ? 'Failing' : pr.checks === 'pass' ? 'Passing' : 'Pending';
+    const cntParts = counts ? [counts.fail ? `<span class="bad">${counts.fail} failed</span>` : '', counts.running ? `<span class="pend">${counts.running} running</span>` : '', counts.pass ? `<span class="ok">${counts.pass} passed</span>` : ''].filter(Boolean).join(' · ') : '';
+    body += `<div class="prc-sec"><div class="prc-row"><span class="lbl">Checks</span><span class="val">${cntParts || `<span class="${ckCls}">${ckLbl}</span>`}</span></div>`;
+    if (runs.length) {
+      body += `<div class="prc-runs">${runs.map(r => `<button class="prc-run" data-pr-run="${esc(r.url || '')}" data-pr-run-name="${esc(r.name)}"><span class="dot ${esc(r.state || 'pending')}"></span><span class="rn">${esc(r.name)}</span><span class="rs">${esc(r.state || 'pending')}</span></button>`).join('')}</div>`;
+    }
+    body += `</div>`;
+    const revMap = { approved: ['Approved', 'ok'], waiting: ['Waiting for review', 'pend'], changes_requested: ['Changes requested', 'bad'] };
+    const rev = pr.review && revMap[pr.review];
+    const reviewers = Array.isArray(pr.reviewers) && pr.reviewers.length ? ` (${pr.reviewers.map(esc).join(', ')})` : '';
+    const conflict = pr.mergeable === false;
+    body += `<div class="prc-sec">`
+      + (rev ? `<div class="prc-row"><span class="lbl">Review</span><span class="val ${rev[1]}">${rev[0]}${reviewers}</span></div>` : '')
+      + `<div class="prc-row"><span class="lbl">Conflicts</span><span class="val ${conflict ? 'bad' : 'ok'}">${conflict ? `Conflicts with ${esc(base)}` : 'No conflicts'}</span></div></div>`;
+  }
+  const p = $('peek');
+  p.innerHTML = body;
+  p.classList.remove('wp');
+  p.classList.add('on', 'pr-card');
+  const sr = document.querySelector('.side').getBoundingClientRect(), rr = el.getBoundingClientRect();
+  p.style.left = Math.max(8, Math.min(sr.right + 8, innerWidth - p.offsetWidth - 8)) + 'px';
+  p.style.top = Math.max(8, Math.min(rr.top - 6, innerHeight - p.offsetHeight - 12)) + 'px';
+}
+$('peek').addEventListener('mouseenter', () => { clearTimeout(prHideT); });
+$('peek').addEventListener('mouseleave', () => { if ($('peek').classList.contains('pr-card')) hidePrCard(350); });
+$('peek').addEventListener('click', e => {
+  const stopBtn = e.target.closest('[data-pr-stop]');
+  if (stopBtn) {
+    const w = WORKTREES.find(x => x.id === stopBtn.dataset.prStop);
+    if (w && w.pr) {
+      w.pr.watch = null;
+      toast(`Stopped watching CI on PR #${w.pr.n}`, w.name);
+      const badge = document.querySelector(`.pr[data-pr="${w.id}"]`);
+      if (badge) showPrCard(badge); else hidePeek();
+    }
+    return;
+  }
+  const runBtn = e.target.closest('[data-pr-run]');
+  if (runBtn) {
+    const url = runBtn.dataset.prRun, nm = runBtn.dataset.prRunName;
+    toast(`Opened check “${nm}”`, url || 'in the default browser');
+  }
+});
 function showPeek(r) {
   const s = SESSIONS.find(x => x.id === r.dataset.sel);
   if (!s || s.draft || S.menu || s.id === S.sel[S.profile] || !document.body.contains(r)) return;

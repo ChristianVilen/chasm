@@ -3,7 +3,14 @@ document.addEventListener('click', e => {
   const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-archive],[data-dclose],[data-wake],[data-sel],[data-layout],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
   if (S.profMenu && !e.target.closest('#profArea')) { S.profMenu = false; renderChrome(); }
   if (S.menu && !e.target.closest('#menu')) { const same = t?.dataset.act === S.menu.kind + 'Menu'; closeMenu(); if (same) return; if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'handoverMenu' || t.dataset.act === 'locMenu' || t.dataset.act === 'modeMenu' || t.dataset.act === 'effortMenu')) return; }
-  if (!t) { if (['pick', 'launch', 'rmdlg', 'autodlg'].includes(e.target.id)) { e.target.classList.remove('on'); if (e.target.id === 'rmdlg') S.rm = null; if (e.target.id === 'autodlg') S.autoOpen = null; } return; }
+  if (!t) {
+    if (['pick', 'launch', 'rmdlg', 'autodlg', 'themedlg', 'updatedlg', 'rootdlg', 'diagreportdlg'].includes(e.target.id)) {
+      e.target.classList.remove('on');
+      if (e.target.id === 'rmdlg') S.rm = null;
+      if (e.target.id === 'autodlg') S.autoOpen = null;
+    }
+    return;
+  }
   const d = t.dataset;
   if (d.mact) return menuAct(d.mact, d.v);
   if (d.needs) return openMenu('needs', d.needs, t);
@@ -41,6 +48,35 @@ document.addEventListener('click', e => {
   const s = current();
   ({
     hist: () => S.hist ? closeHistory() : openHistory(),
+    toggleSidebar: () => typeof toggleSidebar === 'function' ? toggleSidebar() : (S.sidebarHidden = !S.sidebarHidden, document.body.classList.toggle('sidebar-hidden', S.sidebarHidden)),
+    openProject: () => typeof openLauncher === 'function' ? openLauncher('project') : openLauncher(),
+    sortMenu: () => openMenu('sort', null, t),
+    attach: () => typeof openAttachPicker === 'function' ? openAttachPicker() : $('attachFile')?.click(),
+    openDiagnostics: () => typeof openDiagnostics === 'function' ? openDiagnostics() : toast('Diagnostics'),
+    closeDiagnostics: () => typeof closeDiagnostics === 'function' ? closeDiagnostics() : $('diagPage')?.classList.remove('on'),
+    openUpdate: () => typeof openUpdateSheet === 'function' ? openUpdateSheet() : toast('Updates'),
+    openRootSheet: () => typeof openRootSheet === 'function' ? openRootSheet() : toast('Add project root…'),
+    openThemePicker: () => typeof openThemePicker === 'function' ? openThemePicker() : toast('Theme picker'),
+    toggleBrowser: () => typeof toggleBrowser === 'function' ? toggleBrowser() : $('mhead').querySelector('[data-page-toggle]')?.click(),
+    pickAllProf: () => { S.pickAllProfiles = !S.pickAllProfiles; S.pickI = 0; renderPicker(); $('pickQ')?.focus(); },
+    toNew: () => { const d = $('conv')?.querySelector('.newdiv'); if (d) d.scrollIntoView({ behavior: 'smooth', block: 'center' }); const np = $('newpill'); if (np) np.hidden = true; S.newPill = false; },
+    retryFailed: () => {
+      if (!s) return;
+      const last = [...s.msgs].reverse().find(m => m.user !== undefined);
+      if (last && typeof reply === 'function') { s.off = null; reply(s, FOLLOW, genericSteps()); render(); }
+      else toast('Retrying last prompt…');
+    },
+    copyCheckout: () => { if (!s) return; const p = pathOf(wtOf(s)); navigator.clipboard?.writeText(p).catch(() => {}); toast('Copied path', p); },
+    recreateCheckout: () => { const w = curWt(); if (w) { w.deleted = false; render(); toast('Recreated worktree', w.name); } },
+    restoreCheckout: () => { const w = curWt(); if (typeof openRemoved === 'function' && w) openRemoved(w.project); else toast('Restore checkout'); },
+    archiveCheckout: () => { if (s) archive(s); },
+    checkoutCancel: () => { S.checkoutConfirm = null; renderComposer(); },
+    checkoutConfirm: () => {
+      const act = S.checkoutConfirm; S.checkoutConfirm = null;
+      if (act === 'archive' && s) archive(s);
+      else if (act === 'recreate' && curWt()) { curWt().deleted = false; toast('Recreated worktree', curWt().name); }
+      render();
+    },
     allProf: () => { S.allProf = !S.allProf; renderList(); },
     autoAllProf: () => { S.autoAllProf = !S.autoAllProf; renderAutos(); },
     focus: () => setFocus(!focused()),
@@ -73,7 +109,7 @@ document.addEventListener('click', e => {
     tasks: () => { S.tasksOpen = !S.tasksOpen; renderComposer(); },
     unpaste: () => { S.paste = null; renderComposer(); $('input').focus(); },
     pasteopen: viewPaste, pastetext: pasteAsText,
-    copydiff: () => toast('Copied the diff', 'Unified diff for every file this turn changed'),
+    copydiff: () => { typeof flashCopyBtn === 'function' && flashCopyBtn(t); toast('Copied the diff', 'Unified diff for every file this turn changed'); },
     rewind: () => openRewind(s, +d.i), undoRewind: () => undoRewind(s),
     rewindOk: doRewind, rewindFiles: () => doRewind(true), rewindNo: closeRewind,
     qedit: () => { restoreComposer(s, s.queue.splice(+d.i, 1)[0]); },
@@ -97,7 +133,8 @@ document.addEventListener('click', e => {
     modelMenu: () => openMenu('model', s.id, t), handoverMenu: () => openMenu('handover', s.id, t), locMenu: () => openMenu('wt', wtOf(s).id, t), modeMenu: () => openMenu('mode', s.id, t), effortMenu: () => openMenu('effort', s.id, t),
     findPrev: () => runFind(-1), findNext: () => runFind(1), findClose: () => closeFind(),
     quote: () => quoteSel(),
-    copymsg: () => toast('Copied the reply', 'As Markdown'),
+    copymsg: () => { typeof flashCopyBtn === 'function' && flashCopyBtn(t); toast('Copied the reply', 'As Markdown'); },
+    copyquote: () => { typeof flashCopyBtn === 'function' && flashCopyBtn(t); toast('Copied quote'); },
     btwClose: () => btwClose(s),
     btwQuote: () => { const el = $('input'), v = el.value.replace(/\s+$/, ''), q = s.btw.qa[+d.i].a.split('\n').map(l => l ? '> ' + l : '>').join('\n'); el.value = (v ? v + '\n\n' : '') + q + '\n\n'; el.focus(); el.setSelectionRange(el.value.length, el.value.length); el.dispatchEvent(new Event('input')); },
     fork: () => { const f = fork(s, +d.i); select(f.id); toast('Forked into a new session', `Up to this reply · “${s.title}” is unchanged`); $('input').focus(); },

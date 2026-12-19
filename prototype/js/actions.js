@@ -1,9 +1,96 @@
 // ---------- actions ----------
-let toastT;
-function toast(title, body) {
-  $('toast').innerHTML = `<div class="tt">${esc(title)}</div><div class="mono tb">${esc(body)}</div>`;
-  $('toast').classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => $('toast').classList.remove('on'), 3600);
+let _toastSeq = 0;
+function _toastDur(opts) {
+  if (opts && typeof opts.duration === 'number') return opts.duration;
+  return opts && opts.onAction ? 8000 : 5000;
 }
+function _clearToastTimer(item) {
+  if (item.timer) { clearTimeout(item.timer); item.timer = null; }
+}
+function _startToastTimer(item) {
+  _clearToastTimer(item);
+  if (item.paused || !item.dur) return;
+  item.startedAt = Date.now();
+  item.timer = setTimeout(() => dismissToast(item.key), item.remaining);
+}
+function _pauseToast(key) {
+  const item = S.toasts.find(t => t.key === key); if (!item || item.paused) return;
+  item.paused = true;
+  if (item.startedAt) item.remaining = Math.max(400, item.remaining - (Date.now() - item.startedAt));
+  _clearToastTimer(item);
+}
+function _resumeToast(key) {
+  const item = S.toasts.find(t => t.key === key); if (!item || !item.paused) return;
+  item.paused = false;
+  _startToastTimer(item);
+}
+function dismissToast(key) {
+  const i = S.toasts.findIndex(t => t.key === key); if (i < 0) return;
+  _clearToastTimer(S.toasts[i]);
+  S.toasts.splice(i, 1);
+  renderToasts();
+}
+function triggerToastAction(key) {
+  const item = S.toasts.find(t => t.key === key); if (!item) return;
+  const fn = item.onAction;
+  dismissToast(key);
+  if (typeof fn === 'function') fn();
+}
+function undoLatestToast() {
+  for (let i = S.toasts.length - 1; i >= 0; i--) {
+    const t = S.toasts[i];
+    if (t.undo && typeof t.onAction === 'function') { triggerToastAction(t.key); return true; }
+  }
+  return false;
+}
+function renderToasts() {
+  const el = $('toasts');
+  if (!el) return;
+  el.innerHTML = S.toasts.map(t => {
+    const body = t.body ? `<span class="tb">${esc(t.body)}</span>` : '';
+    const act = t.actionLabel && t.onAction ? `<button class="tact" data-toast-act="${esc(t.key)}">${esc(t.actionLabel)}</button>` : '';
+    return `<div class="toast-item" data-toast-key="${esc(t.key)}" role="status"><span class="tt">${esc(t.title)}</span>${body}${act}<button class="tx" data-toast-x="${esc(t.key)}" title="Dismiss" aria-label="Dismiss">×</button></div>`;
+  }).join('');
+}
+function toast(title, body, opts = {}) {
+  const o = opts || {};
+  const dur = _toastDur(o);
+  const actionLabel = o.actionLabel || (o.undo ? 'Undo' : '');
+  const existing = o.id ? S.toasts.find(t => t.id === o.id) : null;
+  if (existing) {
+    existing.title = title;
+    existing.body = body || '';
+    existing.actionLabel = actionLabel;
+    existing.onAction = o.onAction || null;
+    existing.undo = !!o.undo;
+    existing.dur = dur;
+    existing.remaining = dur;
+    if (!existing.paused) _startToastTimer(existing);
+    renderToasts();
+    return existing.key;
+  }
+  const key = o.id || ('t' + (++_toastSeq));
+  const item = { key, id: o.id || null, title, body: body || '', actionLabel, onAction: o.onAction || null, undo: !!o.undo, dur, remaining: dur, paused: false, timer: null, startedAt: 0 };
+  S.toasts.push(item);
+  while (S.toasts.length > 3) {
+    const dropped = S.toasts.shift();
+    _clearToastTimer(dropped);
+  }
+  _startToastTimer(item);
+  renderToasts();
+  return key;
+}
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-toast-act]'); if (a) return triggerToastAction(a.dataset.toastAct);
+  const x = e.target.closest('[data-toast-x]'); if (x) return dismissToast(x.dataset.toastX);
+});
+document.addEventListener('mouseover', e => {
+  const el = e.target.closest('[data-toast-key]'); if (el) _pauseToast(el.dataset.toastKey);
+});
+document.addEventListener('mouseout', e => {
+  const el = e.target.closest('[data-toast-key]');
+  if (el && !el.contains(e.relatedTarget)) _resumeToast(el.dataset.toastKey);
+});
 function envPrefix() { const e = PROFILES[S.profile].env; return `CLAUDE_CONFIG_DIR=${e.CLAUDE_CONFIG_DIR} `; }
 function pathOf(w) { const p = projOf(w); return w.main ? p.path : `${p.path}__worktrees/${w.name}`; }
 // composer text belongs to its session: it is kept when you switch away and comes back with the session

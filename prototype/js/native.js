@@ -1,17 +1,103 @@
 // Sidebar rows open via data-native-open="${a.id}" data-native-session="${s.id}".
 // Compare s.nativeOpen to a.id for selection. Each agent has id, title, model,
 // state (running, approval, done, failed or stopped), t0 and elapsed seconds.
+function nativeFromAgy(s, m, i) {
+  if (!m.sub || m.sub.msgs) return null;
+  if (m._native) return m._native;
+  const b = m.sub;
+  const working = !!b.since;
+  const parts = String(b.model || '').split('·').map(x => x.trim());
+  const model = parts[0] || b.model || 'Gemini';
+  const effort = parts[1] ? parts[1].toLowerCase() : null;
+  const steps = (b.steps || []).map(st => ({
+    tool: st[0] === 'Searched' ? 'Grep' : st[0] === 'Read' ? 'Read' : st[0] === 'Edited' ? 'Edit' : 'Bash',
+    arg: st[1] || '',
+    res: st[0] || '',
+    out: `${st[0]} ${st[1] || ''}`,
+  }));
+  const last = (b.steps || []).at(-1);
+  const activity = last ? `${working ? last[2] : last[0]} ${last[1]}` : (working ? 'Starting…' : '');
+  const a = {
+    id: `agy-${s.id}-${i}`,
+    title: b.role || '',
+    prompt: b.prompt || '',
+    role: 'subagent',
+    model,
+    effort,
+    harness: 'agy',
+    state: working ? 'running' : 'done',
+    t0: b.since || (Date.now() - (m.ms || 0)),
+    elapsed: (m.ms || 0) / 1000,
+    activity,
+    msgs: [{ user: b.prompt || '' }, ...steps],
+    report: b.report || '',
+  };
+  m._native = a;
+  return a;
+}
 function nativeAgents(s) {
-  return s?.msgs?.flatMap(m => m.native ? [m.native] : []) || [];
+  if (!s?.msgs) return [];
+  const out = [];
+  s.msgs.forEach((m, i) => {
+    if (m.native) out.push(m.native);
+    else if (m.sub && !caps(s).subItems) {
+      const a = nativeFromAgy(s, m, i);
+      if (a) out.push(a);
+    }
+  });
+  return out;
 }
 
 const nativeLive = a => a.state === 'running' || a.state === 'approval';
 const nativeWord = { running: 'Working', approval: 'Needs approval', done: 'Finished', failed: 'Failed', stopped: 'Stopped' };
 const nativeGlyph = a => GLYPH[a.state === 'approval' ? 'approve' : a.state]();
 const nativeTime = a => nativeLive(a) ? since(a.t0) : fmtDur(a.elapsed);
-const nativeLink = (s, a) => `data-native-open="${a.id}" data-native-session="${s.id}" title="Open ${esc(a.title)}"`;
+const nativeCanStop = (s, a) => (a.harness || s?.harness) !== 'agy';
+const nativeTitleOf = a => {
+  const t = oneLine(a.title || '');
+  if (t) return t;
+  const p = String(a.prompt || a.msgs?.[0]?.user || '').split(/\r?\n/).map(l => l.trim()).find(Boolean) || '';
+  return oneLine(p);
+};
+const nativeLink = (s, a) => `data-native-open="${a.id}" data-native-session="${s.id}" title="Open ${esc(nativeTitleOf(a) || a.model)}"`;
 const nativeKind = a => a.role ? `<span class="na-kind">${esc(a.role)}</span>` : '';
-const nativeStop = a => `<button data-native-stop="${a.id}" title="Stop ${esc(a.model)}">▪ Stop</button>`;
+const nativeStop = (s, a) => nativeCanStop(s, a) ? `<button data-native-stop="${a.id}" title="Stop ${esc(a.model)}">▪ Stop</button>` : '';
+function nativeEffortHtml(a) {
+  const eff = a.effort;
+  if (!eff) return '';
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const idx = Math.max(0, levels.indexOf(eff));
+  const bars = levels.slice(0, 4).map((_, k) => `<i class="${k <= idx ? 'on' : ''}" style="height:${4 + k * 2}px"></i>`).join('');
+  return `<span class="na-eff" title="Reasoning effort: ${esc(eff)}"><span class="ebars">${bars}</span><span>${esc(eff)}</span></span>`;
+}
+function closedNativeSet(sid) {
+  S.closedNativeTabs ||= {};
+  if (!Array.isArray(S.closedNativeTabs[sid])) S.closedNativeTabs[sid] = [];
+  return S.closedNativeTabs[sid];
+}
+function closeNativeTab(s, id) {
+  if (!s) return;
+  const closed = closedNativeSet(s.id);
+  if (!closed.includes(id)) closed.push(id);
+  if (s.nativeOpen === id) {
+    const openTabs = nativeAgents(s).filter(x => !closed.includes(x.id));
+    s.nativeOpen = openTabs.at(-1)?.id || null;
+  }
+  renderMain(S.detached);
+}
+function closeOtherNativeTabs(s, keepId) {
+  if (!s) return;
+  S.closedNativeTabs ||= {};
+  S.closedNativeTabs[s.id] = nativeAgents(s).filter(x => x.id !== keepId).map(x => x.id);
+  s.nativeOpen = keepId;
+  renderMain(S.detached);
+}
+function openAllNativeTabs(s) {
+  if (!s) return;
+  S.closedNativeTabs ||= {};
+  S.closedNativeTabs[s.id] = [];
+  renderMain(S.detached);
+}
 
 function nativePlaceholder(s) {
   const agents = nativeAgents(s), active = agents.filter(nativeLive);
@@ -21,7 +107,7 @@ function nativePlaceholder(s) {
 
 function nativeAsker(s, m) {
   const a = nativeAgents(s).find(x => x.id === m.nativeId);
-  return a ? `<button class="na-ask" ${nativeLink(s, a)}>${esc(a.title)}</button>` : '';
+  return a ? `<button class="na-ask" ${nativeLink(s, a)}>${esc(nativeTitleOf(a) || a.model)}</button>` : '';
 }
 
 function nativeTape(a) {
@@ -31,7 +117,7 @@ function nativeTape(a) {
 
 function nativeStats(a) {
   const edits = new Map(a.msgs.filter(m => m.tool === 'Edit').map(m => [m.arg, m.res]));
-  const sums = [...edits.values()].map(v => v.match(/\d+/g));
+  const sums = [...edits.values()].map(v => String(v || '').match(/\d+/g) || []);
   const total = i => sums.reduce((n, pair) => n + Number(pair[i] || 0), 0);
   const lines = edits.size ? `<span class="na-run">+${total(0)}</span><span class="na-minus">−${total(1)}</span>` : '';
   const files = edits.size ? `${edits.size} file${edits.size === 1 ? '' : 's'}` : '';
@@ -42,10 +128,14 @@ function nativeDock(s) {
   const agents = nativeAgents(s).filter(nativeLive);
   if (!agents.length) return '';
   const count = agents.filter(a => a.state === 'approval').length, working = agents.length - count;
-  const row = a => `<div class="na-row ${s.nativeOpen === a.id ? 'chosen' : ''}" ${nativeLink(s,a)}>
-    ${nativeGlyph(a)}<span class="na-title">${esc(a.title)}</span><span>${esc(a.model)}</span>
-    <div class="na-do ${a.state === 'approval' ? 'na-wait' : ''}"><span>${a.state === 'approval' ? 'Waiting for you to allow' : esc(a.activity)}</span>${a.state === 'approval' ? `<code>${esc(a.cmd)}</code>` : ''}</div>
-    ${nativeTape(a)}<span class="na-tail">${nativeTime(a)}${nativeStop(a)}</span></div>`;
+  const row = a => {
+    const title = nativeTitleOf(a);
+    const act = a.state === 'approval' ? `Waiting for you to allow` : oneLine(commandLine(a.activity || 'Working'));
+    return `<div class="na-row ${s.nativeOpen === a.id ? 'chosen' : ''} ${title ? '' : 'nameless'}" ${nativeLink(s,a)}>
+      ${nativeGlyph(a)}${title ? `<span class="na-title">${esc(title)}</span>` : ''}<span class="na-model ${title ? '' : 'lead'}">${esc(a.model)}</span>${nativeEffortHtml(a)}
+      <div class="na-do ${a.state === 'approval' ? 'na-wait' : ''}"><span>${esc(act)}</span>${a.state === 'approval' ? `<code>${esc(commandLine(a.cmd))}</code>` : ''}</div>
+      ${nativeTape(a)}<span class="na-tail"><span>${nativeTime(a)}</span>${nativeStop(s, a)}</span></div>`;
+  };
   return `<div class="tdock na-dock" data-native-session="${s.id}"><div class="th" data-native-fold><h3>Agents</h3>
     ${count ? `<span class="na-wait">${count} need${count === 1 ? 's' : ''} approval</span>` : ''}
     ${working ? `<span class="na-run">${working} working</span>` : ''}
@@ -53,8 +143,9 @@ function nativeDock(s) {
 }
 
 function nativeHandoff(s, a) {
+  const title = nativeTitleOf(a);
   return `<div class="na-hand ${s.nativeOpen === a.id ? 'chosen' : ''}" ${nativeLink(s,a)}>
-    ${mi(MI.steer,13)}<span>Handed to <b>${esc(a.model)}</b></span><span class="na-title">${esc(a.title)}</span>${nativeKind(a)}
+    ${mi(MI.steer,13)}<span>Handed to <b>${esc(a.model)}</b></span>${nativeEffortHtml(a)}${title ? `<span class="na-title">${esc(title)}</span>` : ''}${nativeKind(a)}
     <span class="na-phase ${a.state}">${nativeGlyph(a)}${nativeWord[a.state]}</span>
     <span class="na-tail"><span>${nativeTime(a)}</span><button>Open${mi(MI.chev,11)}</button></span></div>`;
 }
@@ -62,11 +153,12 @@ function nativeHandoff(s, a) {
 function nativeReport(s, id) {
   const a = nativeAgents(s).find(x => x.id === id);
   if (!a) return '';
-  const key = `report:${s.id}:${id}`, open = S.open[key], gist = a.report.split('\n\n')[0];
+  const key = `report:${s.id}:${id}`, open = S.open[key], gist = (a.report || '').split('\n\n')[0];
   const word = a.state === 'done' ? 'reported back' : a.state === 'failed' ? 'failed' : 'was stopped';
   const stats = nativeStats(a);
+  const title = nativeTitleOf(a);
   return `<div class="na-report ${a.state}"><div class="na-head">${nativeGlyph(a)}<b>${esc(a.model)} ${word}</b>
-    <span class="na-title">${esc(a.title)}</span>${stats.lines}${a.state === 'done' ? '' : 'after '}${nativeTime(a)}</div>
+    ${title ? `<span class="na-title">${esc(title)}</span>` : ''}${stats.lines}${a.state === 'done' ? '' : 'after '}${nativeTime(a)}</div>
     <div class="na-body"><div class="asst">${md(open ? a.report : gist)}</div>
     <div class="na-links">${stats.chips}<span class="sp"></span>${gist !== a.report ? `<button data-copen="${key}">${open ? 'Hide report' : 'Read the report'}</button>` : ''}
     <button ${nativeLink(s,a)}>See what it did ${mi(MI.chev,11)}</button></div></div></div>`;
@@ -99,39 +191,48 @@ function renderNativePane(s) {
   previous?.remove();
   chat.classList.toggle('na-split', !!a);
   if (!a) return;
-  const lead = esc(mname(s.harness, s.model)), brief = a.msgs[0].user, key = `brief:${s.id}:${a.id}`;
+  const closed = closedNativeSet(s.id);
+  const openTabs = agents.filter(x => !closed.includes(x.id) || x === a);
+  const lead = esc(mname(s.harness, s.model)), brief = a.msgs[0]?.user || '', key = `brief:${s.id}:${a.id}`;
   const clipped = brief.split('\n').slice(0,4).join('\n').slice(0,320), cut = clipped !== brief;
   const stats = nativeStats(a);
   const clock = new Date(a.t0).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
+  const title = nativeTitleOf(a) || a.model;
   const details = [['Task',a.id],['Type',a.role || 'general-purpose'],['Model',a.model],
     ['Started',`${clock}, by ${mname(s.harness,s.model)}, in the ${a.foreground ? 'foreground' : 'background'}`],['Works in',pathOf(wtOf(s))]];
-  const tab = x => `<button ${nativeLink(s,x)} class="${x === a ? 'chosen' : ''}">${nativeGlyph(x)}<span>${esc(x.title)}</span></button>`;
+  const tab = x => `<div class="na-tab ${x === a ? 'chosen' : ''}" data-nat-tab="${x.id}" data-native-session="${s.id}">
+    <button ${nativeLink(s,x)} class="na-tab-btn">${nativeGlyph(x)}<span>${esc(nativeTitleOf(x) || x.model)}</span></button>
+    <button class="na-tab-x" data-nat-close="${x.id}" data-native-session="${s.id}" title="Close tab">${mi(MI.x, 10)}</button></div>`;
   const rows = [];
   for (let i = 1; i < a.msgs.length;) {
     const m = a.msgs[i];
-    if (!m.tool) { rows.push(`<div class="asst">${md(m.md)}</div>`); i++; continue; }
+    if (!m.tool) { rows.push(`<div class="asst">${md(m.md || '')}</div>`); i++; continue; }
     const start = i;
     while (a.msgs[i]?.tool) i++;
     const tools = a.msgs.slice(start, i), keys = tools.map((_, j) => `${s.id}:${a.id}:${start + j}`);
     rows.push(tools.length === 1 ? toolHtml(m, keys[0]) : runHtml('run:' + keys[0], tools, keys));
   }
+  const latestLiveTool = nativeLive(a) ? [...a.msgs].reverse().find(m => m.tool) : null;
+  const liveRow = nativeLive(a)
+    ? `<div class="na-live-row">${nativeGlyph(a)}<span class="na-live-act">${esc(oneLine(commandLine(a.activity || (latestLiveTool ? `${latestLiveTool.tool} ${latestLiveTool.arg}` : 'Working'))))}</span>${latestLiveTool ? `<code class="mono">${esc(commandLine(latestLiveTool.arg))}</code>` : ''}</div>`
+    : '';
   chat.insertAdjacentHTML('beforeend', `<div id="nativePane" data-agent="${a.id}">
     <div class="na-line"></div>
-    <div class="na-tabs"><div>${agents.map(tab).join('')}</div><button data-native-close title="Close agent pane">${mi(MI.x,13)}</button></div>
-    <div class="na-header"><div><b>${esc(a.title)}</b>${nativeLive(a) ? nativeStop(a) : ''}</div>
+    <div class="na-tabs"><div>${openTabs.map(tab).join('')}</div><button data-native-close title="Close agent pane">${mi(MI.x,13)}</button></div>
+    <div class="na-header"><div><b title="${esc(title)}">${esc(oneLine(title))}</b>${nativeLive(a) ? nativeStop(s, a) : ''}</div>
       <div><span class="na-phase ${a.state}">${nativeGlyph(a)}${nativeWord[a.state]} ${nativeLive(a) ? '' : a.state === 'done' ? 'in' : 'after'} ${nativeTime(a)}</span>
-      <span>${hbHtml(s.harness)} ${esc(a.model)} ${nativeKind(a)}</span><span>for ${lead}</span></div>
+      <span>${hbHtml(a.harness || s.harness)} ${esc(a.model)} ${nativeEffortHtml(a)} ${nativeKind(a)}</span><span>for ${lead}</span></div>
       <div>${nativeTape(a)}${a.msgs.filter(m => m.tool).length} steps ${stats.files} ${stats.lines}</div></div>
     <div class="na-scroll"><div class="col">
-      <div class="na-brief"><div>${lead}'s brief, ${clock}</div>
+      ${brief ? `<div class="na-brief"><div>${lead}'s brief, ${clock}</div>
       <div class="asst ${cut && !S.open[key] ? 'cut' : ''}">${md(S.open[key] ? brief : clipped)}</div>
-      ${cut ? `<button data-copen="${key}">${S.open[key] ? 'Show less' : 'Show all'}</button>` : ''}</div>
+      ${cut ? `<button data-copen="${key}">${S.open[key] ? 'Show less' : 'Show all'}</button>` : ''}</div>` : ''}
       ${rows.join('')}
-      ${a.report ? `<div class="asst">${md(a.report)}</div><div class="na-end">${a.state === 'done' ? 'Reported to ' + lead : nativeWord[a.state]}</div>` : `<div class="na-phase ${a.state}">${nativeGlyph(a)}${esc(a.activity)}</div>`}
+      ${a.report ? `<div class="asst">${md(a.report)}</div><div class="na-end">${a.state === 'done' ? 'Reported to ' + lead : nativeWord[a.state]}</div>` : liveRow}
       <details><summary>Launch details</summary>${details.map(([k,v]) => `<div><span>${k}</span><code>${esc(v)}</code></div>`).join('')}</details>
     </div></div></div>`);
   const pane = $('nativePane'), body = pane.querySelector('.na-scroll');
-  pane.querySelector('.chosen').scrollIntoView({block:'nearest',inline:'nearest'});
+  pane.querySelector('.na-tab.chosen')?.scrollIntoView({block:'nearest',inline:'nearest'});
   body.scrollTop = keep ?? body.scrollHeight;
   const line = pane.querySelector('.na-line');
   line.onpointerdown = e => {
@@ -150,6 +251,13 @@ function renderNativePane(s) {
 }
 
 document.addEventListener('click', e => {
+  const closeTab = e.target.closest('[data-nat-close]');
+  if (closeTab) {
+    e.stopPropagation();
+    const id = closeTab.dataset.nativeSession;
+    const s = id ? SESSIONS.find(x => x.id === id) : current();
+    return closeNativeTab(s, closeTab.dataset.natClose);
+  }
   const el = e.target.closest('[data-native-open],[data-native-close],[data-native-stop],[data-native-fold]');
   if (!el) return;
   e.stopPropagation();
@@ -158,7 +266,7 @@ document.addEventListener('click', e => {
   if (!s) return;
   if (el.dataset.nativeStop) {
     const a = nativeAgents(s).find(x => x.id === el.dataset.nativeStop);
-    if (!a || !nativeLive(a)) return;
+    if (!a || !nativeLive(a) || !nativeCanStop(s, a)) return;
     if (lastMsg(s).nativeId === a.id) {
       s.msgs.pop();
       s.state = 'idle';
@@ -167,14 +275,48 @@ document.addEventListener('click', e => {
     nativeFinish(s, a, 'stopped', `It was ${a.msgs.filter(m => m.tool).length} steps in.`);
     if (request) s.msgs.push(request);
   } else if ('nativeFold' in el.dataset) s.nativeFold = !s.nativeFold;
-  else {
+  else if (el.dataset.nativeOpen) {
     if (s.btw) btwClose(s);
+    const closed = closedNativeSet(s.id);
+    const idx = closed.indexOf(el.dataset.nativeOpen);
+    if (idx >= 0) closed.splice(idx, 1);
     s.nativeOpen = el.dataset.nativeOpen;
+  } else {
+    s.nativeOpen = null;
   }
   if (current() !== s && el.dataset.nativeOpen) return select(s.id);
   renderList();
   renderMain(S.detached);
 }, true);
+
+// Middle-click closes subagent tab
+document.addEventListener('auxclick', e => {
+  if (e.button !== 1) return;
+  const tab = e.target.closest('[data-nat-tab]');
+  if (!tab) return;
+  e.preventDefault(); e.stopPropagation();
+  const s = SESSIONS.find(x => x.id === tab.dataset.nativeSession) || current();
+  closeNativeTab(s, tab.dataset.natTab);
+});
+
+// Right-click menu on subagent tab
+document.addEventListener('contextmenu', e => {
+  const tab = e.target.closest('[data-nat-tab]');
+  if (!tab) return;
+  e.preventDefault(); e.stopPropagation();
+  const s = SESSIONS.find(x => x.id === tab.dataset.nativeSession) || current();
+  const tid = tab.dataset.natTab;
+  const hasClosed = closedNativeSet(s?.id).length > 0;
+  if (typeof showInlineMenu === 'function') {
+    showInlineMenu('natTab', e.clientX, e.clientY, [
+      { label: 'Close tab', run: () => closeNativeTab(s, tid) },
+      { label: 'Close other tabs', run: () => closeOtherNativeTabs(s, tid) },
+      ...(hasClosed ? ['hr', { label: 'Reopen closed tabs', run: () => openAllNativeTabs(s) }] : []),
+    ]);
+  } else {
+    openMenu('natTab', s?.id, null, e.clientX, e.clientY, { tabId: tid });
+  }
+});
 
 // The invoice session's foreground Explore calls carry their own transcripts.
 for (const [i,m] of T.rounding.entries()) {

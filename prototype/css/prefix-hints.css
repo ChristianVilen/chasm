@@ -1,9 +1,9 @@
 /* What ⌃F shows while it waits; see js/prefix-hints.js. The strip replaces the status bar's line and never wraps. */
-.prefix > b { margin-right: 0; padding: 0 7px; height: 18px; display: flex; align-items: center; border-radius: 4px; background: var(--accent); color: var(--bg); }
+.prefix > b { margin-right: 0; padding: 0 7px; height: 18px; display: flex; align-items: center; border-radius: 4px; background: var(--accent); color: var(--on-accent); }
 .prefix kbd + kbd { margin-left: -2px; }
 /* The card: groups flow into as many columns as fit, one key per line, the keycaps right-aligned in a gutter so the
 words line up. */
-.hcard { z-index: 51; position: absolute; display: none; flex-direction: column; gap: 8px; padding: 10px 16px 6px; background: var(--panel); border: 1px solid #3a3d46; border-radius: 10px; box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 22px 60px rgba(0,0,0,.55); color: var(--text2); font-size: 12px; }
+.hcard { z-index: 51; position: absolute; display: none; flex-direction: column; gap: 8px; padding: 10px 16px 6px; background: var(--panel); border: 1px solid var(--edge); border-radius: 10px; box-shadow: 0 0 0 1px var(--shadow), 0 22px 60px var(--shadow); color: var(--text2); font-size: 12px; }
 .hcard.on { display: flex; }
 .hcard .hcols { min-height: 0; overflow-y: auto; }
 .hcard .hhead { color: var(--text); font-size: 12px; font-weight: 500; }
@@ -14,8 +14,8 @@ words line up. */
 .hcard .hg { color: var(--faint); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; padding: 2px 0 3px; }
 .hcard .hr { display: contents; }
 .hcard .hk { height: 22px; display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
-.hcard kbd { min-width: 17px; height: 17px; display: inline-flex; align-items: center; justify-content: center; font-family: var(--ui); font-size: 11px; border-color: transparent; background: rgba(255,255,255,.07); color: var(--text); }
+.hcard kbd { min-width: 17px; height: 17px; display: inline-flex; align-items: center; justify-content: center; font-family: var(--ui); font-size: 11px; border-color: transparent; background: var(--wash); color: var(--text); }
 .hcard .ht { min-width: 0; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hcard .dim > * { opacity: .38; }
-.hcard .dz kbd { color: var(--fail); background: rgba(239,107,115,.12); }
+.hcard .dz kbd { color: var(--fail); background: color-mix(in srgb, var(--fail) 14%, transparent); }
 .hcard .pop code { font: 11px var(--mono); color: var(--text2); margin-left: 3px; }

@@ -102,6 +102,7 @@ const npIdentity = () => 'git has no name and email to commit with. Run git conf
 // The launcher's next step, as for any project: the agent's form, or a terminal straight away
 function npOpen(p, bg) {
   L.wt = WORKTREES.find(w => w.project === p.id && w.main).id; L.dir = null; L.newWt = false;
+  if (L.mode === 'project' && L.harness !== 'term') return openProjectWt(WORKTREES.find(w => w.id === L.wt));
   if (L.harness === 'term') { $('lQ').value = ''; return launch(bg); }
   L.stage = 2; $('lQ').value = ''; renderLauncher(); $('lQ').focus();
 }

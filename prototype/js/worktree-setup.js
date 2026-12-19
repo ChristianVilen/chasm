@@ -35,7 +35,12 @@ function stepSetup(s, now) {
   if (now - st.t0 >= st.ms) { st.dur = now - st.t0; if (++u.i >= u.steps.length) return finishSetup(s, vis); }
   if (vis && tick % 6 === 0 && $('setup')) $('setup').outerHTML = setupHtml(s);
 }
-function setupStop(s) { const u = s.setup; u.stop = 'interrupted'; u.why = 'Stopped before it finished'; renderList(); renderChrome(); renderMain(); }
+function setupStop(s) {
+  const u = s.setup; if (!u) return;
+  u.stop = 'interrupted'; u.why = 'Stopped before it finished';
+  renderList(); renderChrome(); renderMain();
+  if (current() !== s) toast(`Setup interrupted in ${wtName(s)}`, u.why);
+}
 // Retry runs the step it stopped at again; Continue anyway skips it and goes on with the rest
 function setupRetry(s) { const u = s.setup, st = u.steps[u.i]; Object.assign(u, { stop: null, why: '', fails: false, shown: [] }); st.t0 = null; renderList(); renderChrome(); renderMain(); }
 function setupGoOn(s) { const u = s.setup; u.steps[u.i].dur = 0; Object.assign(u, { stop: null, why: '', shown: [] }); if (++u.i >= u.steps.length) return finishSetup(s, true); renderList(); renderChrome(); renderMain(); }

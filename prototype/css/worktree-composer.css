@@ -45,7 +45,7 @@ button.lchip:hover, .lchip.on { background: var(--hover); color: var(--text); }
 .lerr .mi { color: var(--wait); flex: none; } .lerr code { font: 11.5px var(--mono); color: var(--text); }
 .lerr span { flex: 1; min-width: 0; }
 /* the menu, opening above the composer */
-.lpop { position: absolute; z-index: 30; right: 0; bottom: calc(100% + 9px); width: 440px; display: flex; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 10px; box-shadow: 0 12px 36px rgba(0,0,0,.45); overflow: hidden; }
+.lpop { position: absolute; z-index: 30; right: 0; bottom: calc(100% + 9px); width: 440px; display: flex; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 10px; box-shadow: 0 12px 36px color-mix(in srgb, var(--shadow) 80%, transparent); overflow: hidden; }
 .lpop.base { width: 260px; }
 .lpt { display: flex; align-items: center; gap: 6px; padding: 8px 10px 0; color: var(--muted); font-size: 12px; } .lpt b { color: var(--text); font-weight: 500; }
 .lpt .ib { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; border-radius: 5px; } .lpt .ib:hover { background: var(--hover); } .lpt .bk { transform: rotate(180deg); }

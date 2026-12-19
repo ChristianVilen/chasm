@@ -53,9 +53,104 @@ document.addEventListener('keydown', e => {
 // the button follows its selection while the transcript scrolls, and hides once the selection is out of view
 $('conv').addEventListener('scroll', () => { if ($('quotebtn').classList.contains('on')) offerQuote(); });
 // picking from the selection's menu must not drop the selection it acts on
-$('menu').addEventListener('mousedown', e => { if (S.menu && S.menu.kind === 'selq') e.preventDefault(); });
-$('conv').addEventListener('contextmenu', e => {
-  const a = quoteRoot(); if (!a || !a.contains(e.target)) return;
-  e.preventDefault(); e.stopPropagation(); openMenu('selq', null, null, e.clientX, e.clientY);
+$('menu').addEventListener('mousedown', e => { if (S.menu && (S.menu.kind === 'selq' || S.menu.kind === 'msglink' || S.menu.kind === 'bquote')) e.preventDefault(); });
+
+function turnNumberForMsg(s, mi) {
+  if (!s || mi == null || !Number.isFinite(mi)) return 1;
+  const turns = turnsOf(s);
+  const ti = turns.findIndex(idx => idx.includes(mi));
+  return ti >= 0 ? ti + 1 : 1;
+}
+function messageLinkOf(s, mi) {
+  if (!s) return '';
+  return `chasm://session/${s.id}#${turnNumberForMsg(s, mi)}`;
+}
+function showInlineMenu(kind, x, y, items) {
+  hidePeek();
+  S.menu = { kind, items, x, y };
+  const m = $('menu');
+  m.innerHTML = items.map((it, k) => it === 'hr' ? '<hr>' : `<button class="mrow" data-qmenu="${k}"><span class="t">${esc(it.label)}</span>${it.hint ? `<span class="r">${esc(it.hint)}</span>` : ''}</button>`).join('');
+  m.classList.add('on');
+  m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + 'px';
+}
+$('menu').addEventListener('click', e => {
+  const b = e.target.closest('[data-qmenu]');
+  if (!b || !S.menu?.items) return;
+  const item = S.menu.items[+b.dataset.qmenu];
+  closeMenu();
+  item?.run?.();
 });
+function copyTextQuiet(text, label = 'Copied') {
+  navigator.clipboard?.writeText(text).catch(() => {});
+  toast(label, text.split('\n')[0].slice(0, 60));
+}
+function blockquoteText(bq) {
+  const clone = bq.cloneNode(true);
+  clone.querySelectorAll('.cpy, button').forEach(b => b.remove());
+  return (clone.innerText || clone.textContent || '').trim();
+}
+$('conv').addEventListener('contextmenu', e => {
+  const a = quoteRoot();
+  if (a && a.contains(e.target)) {
+    e.preventDefault(); e.stopPropagation();
+    return openMenu('selq', null, null, e.clientX, e.clientY);
+  }
+  const s = current(); if (!s) return;
+  const bq = e.target.closest('blockquote');
+  const wrap = e.target.closest('[data-mi]');
+  const mi = wrap ? +wrap.dataset.mi : -1;
+  const link = mi >= 0 ? messageLinkOf(s, mi) : '';
+  if (bq) {
+    e.preventDefault(); e.stopPropagation();
+    const qt = blockquoteText(bq);
+    const items = [{ label: 'Copy quote', run: () => copyTextQuiet(qt, 'Copied quote') }];
+    if (link) items.push({ label: 'Copy message link', hint: link.replace('chasm://session/', '#').split('#')[1] ? `turn ${turnNumberForMsg(s, mi)}` : '', run: () => copyTextQuiet(link, 'Copied message link') });
+    return showInlineMenu('bquote', e.clientX, e.clientY, items);
+  }
+  if (wrap && (wrap.matches('.uwrap, .awrap, .asst')) && link) {
+    e.preventDefault(); e.stopPropagation();
+    return showInlineMenu('msglink', e.clientX, e.clientY, [
+      { label: 'Copy message link', hint: `turn ${turnNumberForMsg(s, mi)}`, run: () => copyTextQuiet(link, 'Copied message link') },
+    ]);
+  }
+});
+document.addEventListener('click', e => {
+  const qbtn = e.target.closest('[data-copyquote]');
+  if (qbtn) {
+    e.preventDefault(); e.stopPropagation();
+    const bq = qbtn.closest('blockquote');
+    if (bq) {
+      navigator.clipboard?.writeText(blockquoteText(bq)).catch(() => {});
+      if (typeof flashCopyBtn === 'function') flashCopyBtn(qbtn);
+    }
+    return;
+  }
+  const cbtn = e.target.closest('[data-copycode]');
+  if (cbtn) {
+    e.preventDefault(); e.stopPropagation();
+    const code = cbtn.closest('pre')?.querySelector('code');
+    if (code) {
+      navigator.clipboard?.writeText(code.innerText || code.textContent || '').catch(() => {});
+      if (typeof flashCopyBtn === 'function') flashCopyBtn(cbtn);
+    }
+    return;
+  }
+  const slink = e.target.closest('[data-session-link]');
+  if (slink) {
+    e.preventDefault(); e.stopPropagation();
+    const id = slink.dataset.sessionLink, turn = +slink.dataset.sessionTurn;
+    const target = SESSIONS.find(x => x.id === id);
+    if (!target) return toast('Session not found', id);
+    select(target.id);
+    if (turn > 0) {
+      requestAnimationFrame(() => {
+        const turns = turnsOf(target), idx = turns[turn - 1];
+        const first = idx && idx[0];
+        const el = first !== undefined ? $('conv').querySelector(`[data-mi="${first}"]`) : null;
+        if (el) el.scrollIntoView({ block: 'start' });
+      });
+    }
+  }
+}, true);
 $('quotebtn').addEventListener('mousedown', e => e.preventDefault());

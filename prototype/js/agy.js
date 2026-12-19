@@ -20,4 +20,4 @@ const harnOk = (h, k) => !harnWhy(h, k);
 const harnTip = (h, k) => `${harnWhy(h, k)}. ${harnFix(h, k)}.`;
 // a project starts its next agent with the harness it used last; Claude Code until it has used another, or when that
 // one can't run in the profile
-const defHarness = w => { const h = (w && projOf(w).lastHarness) || 'claude'; return harnOk(h) ? h : HARN.find(x => harnOk(x)) || 'claude'; };
+const defHarness = w => { const h = (w && projOf(w).lastHarness) || 'claude', list = availHarnesses(); return harnOk(h) ? h : list.find(x => harnOk(x)) || list[0] || 'claude'; };

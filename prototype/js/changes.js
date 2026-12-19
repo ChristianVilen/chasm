@@ -132,9 +132,23 @@ const TEST_NAME = /(\.(test|spec|e2e)\.[^.\/]+$|_(tests?|spec)\.[^.\/]+$|(^|\/)t
 const isTestFile = p => TEST_DIR.test(p) || TEST_NAME.test(p);
 // Side by side needs two columns of code: number gutter, sign and 56 characters a side.
 const SPLIT_COLS = 56;
-const CH = Object.assign({ open: false, max: false, scope: 'uncommitted', turn: 0, file: null, view: 'one', ws: false, tests: true, split: false, wrap: null, tree: true, tray: false, w: 0, closed: {}, pick: null, draft: null, comments: {}, hold: false },
-  JSON.parse(localStorage.getItem('proto-chg') || '{}'));
-const chgSave = () => localStorage.setItem('proto-chg', JSON.stringify({ view: CH.view, ws: CH.ws, tests: CH.tests, split: CH.split, wrap: CH.wrap, tree: CH.tree, w: CH.w }));
+const savedChg = (() => { try { return JSON.parse(localStorage.getItem('proto-chg') || '{}'); } catch { return {}; } })();
+delete savedChg.tree; // tree open state always defaults to true and is not persisted
+const CH = Object.assign({
+  open: false, max: false, scope: 'uncommitted', turn: 0, file: null, view: 'one',
+  ws: false, tests: true, split: false, wrap: null, tree: true, treeShare: 0,
+  tray: false, w: 0, closed: {}, pick: null, draft: null, comments: {}, hold: false,
+  // File Viewer & navigation stack
+  places: [], placeI: -1, viewer: null, mdMode: 'rendered', fileMode: 'file', moreOpen: false, picZoom: false,
+  // Floating Find & Go-to-line
+  findOpen: false, findQ: '', findI: 0, findCount: 0, findErr: '',
+  // Tray send outcome status
+  sendStatus: '',
+}, savedChg);
+const chgSave = () => localStorage.setItem('proto-chg', JSON.stringify({
+  view: CH.view, ws: CH.ws, tests: CH.tests, split: CH.split, wrap: CH.wrap, treeShare: CH.treeShare, w: CH.w,
+}));
+let chgSendStatusT = null;
 const chgWt = () => curWt();
 // comments go to the selected agent when it works in this worktree, else to the worktree's latest
 function chgTo() {
@@ -216,8 +230,230 @@ function chgWhere(path, A) {
   const R = chgResolve(chgRows(f), A); return !R ? 'not in this view' : R.stale ? 'outdated' : '';
 }
 
+// ---------- file viewer & exported helpers ----------
+function maximiseChanges(on) { chgMax(on); }
+function openChangesScope(scope) {
+  if (!['branch', 'uncommitted', 'turn'].includes(scope)) return;
+  CH.viewer = null;
+  CH.moreOpen = false;
+  CH.scope = scope;
+  CH.turn = 0;
+  chgToggle(true);
+}
+function chgResolveSample(path) {
+  const sf = typeof SAMPLE_FILES !== 'undefined' ? SAMPLE_FILES[path] : null;
+  const w = chgWt();
+  const changed = w ? chgAll(w).find(f => f.p === path) : null;
+  if (sf) return { ...sf, changed: !!(sf.changed || changed), patch: changed ? changed.patch : null, outside: /^(\/|~\/)/.test(path) };
+  if (changed) {
+    // Synthesize file lines from the diff's new side
+    const lines = chgRows(changed).filter(r => r.k !== 'gap' && r.k !== 'del').map(r => r.t);
+    return { kind: /\.md$/i.test(path) ? 'md' : 'code', changed: true, patch: changed.patch, content: lines.join('\n'), outside: /^(\/|~\/)/.test(path) };
+  }
+  const ext = (path.split('.').pop() || '').toLowerCase();
+  if (/^(png|jpe?g|gif|webp|svg)$/.test(ext)) {
+    return { kind: 'image', width: 960, height: 540, bytes: '42 KB', caption: path, changed: false, outside: /^(\/|~\/)/.test(path) };
+  }
+  if (ext === 'md') {
+    return { kind: 'md', changed: false, outside: /^(\/|~\/)/.test(path), content: `# ${path.split('/').pop()}\n\nPreview of \`${path}\` in the Changes panel.\n\n- Supports rendered Markdown and raw source view.\n- Press \`⌘F\` to find or \`⌃G\` to jump to a line.\n` };
+  }
+  const stem = path.split('/').pop().replace(/\..*$/, '');
+  const synth = `// ${path}\n// Synthesized preview for prototype File Viewer\n\npub fn ${stem.replace(/\W+/g, '_') || 'preview'}() {\n    // Line 5: open from terminal or transcript link\n    let status = "ok";\n    let count = 3;\n    for i in 0..count {\n        println!("step {i}: {status}");\n    }\n}\n`;
+  return { kind: 'code', changed: false, outside: /^(\/|~\/)/.test(path), content: synth };
+}
+function openFileInViewer(path, line = null, push = true) {
+  if (!path) return;
+  const clean = String(path).trim();
+  const targetLine = line != null && Number.isFinite(+line) && +line > 0 ? Math.floor(+line) : null;
+  if (push) {
+    const prev = CH.places[CH.placeI];
+    if (!prev || prev.path !== clean || prev.line !== targetLine) {
+      CH.places = CH.places.slice(0, CH.placeI + 1);
+      CH.places.push({ path: clean, line: targetLine });
+      CH.placeI = CH.places.length - 1;
+    }
+  }
+  CH.viewer = { path: clean, line: targetLine };
+  CH.moreOpen = false;
+  CH.picZoom = false;
+  CH.findOpen = false;
+  CH.findQ = '';
+  const data = chgResolveSample(clean);
+  if (data.kind === 'md') CH.mdMode = 'rendered';
+  else CH.fileMode = 'file';
+  CH.open = true;
+  renderChg();
+  syncPanes();
+  renderMap();
+  if (targetLine) {
+    requestAnimationFrame(() => chgScrollToLine(targetLine));
+  }
+}
+function chgNav(step) {
+  const ni = CH.placeI + step;
+  if (ni < 0 || ni >= CH.places.length) return;
+  CH.placeI = ni;
+  const pl = CH.places[ni];
+  openFileInViewer(pl.path, pl.line, false);
+}
+function chgScrollToLine(line) {
+  const d = $('chdiff'); if (!d || !line) return;
+  const row = d.querySelector(`.crw[data-vline="${line}"]`) || d.querySelector(`.crw[data-nline="${line}"]`);
+  if (row) {
+    d.scrollTop = Math.max(0, row.offsetTop - d.clientHeight / 3);
+    if (CH.viewer && CH.viewer.line !== line) {
+      CH.viewer.line = line;
+      d.querySelectorAll('.crw.target').forEach(x => x.classList.remove('target'));
+      row.classList.add('target');
+    }
+  }
+}
+function chgGutterMarks(patch) {
+  const marks = {};
+  if (!patch) return marks;
+  let o = 1, n = 1, sawDel = false;
+  for (const l of patch.split('\n')) {
+    const m = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+    if (m) { o = +m[1]; n = +m[2]; sawDel = false; continue; }
+    if (l[0] === '-') { sawDel = true; o++; }
+    else if (l[0] === '+') { marks[n] = sawDel ? 'gv-mod' : 'gv-add'; n++; }
+    else { if (sawDel && !marks[n]) marks[n] = 'gv-del'; sawDel = false; o++; n++; }
+  }
+  return marks;
+}
+function chgImageMarkup(path, data) {
+  const zoom = CH.picZoom ? 100 : 62;
+  const svgPreview = `<svg viewBox="0 0 640 360" width="${CH.picZoom ? data.width : 580}" height="${CH.picZoom ? data.height : 326}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(data.caption || path)}">
+    <rect width="640" height="360" fill="#f8fafc"/>
+    <text x="32" y="42" font-family="-apple-system,sans-serif" font-size="18" font-weight="700" fill="#1e293b">${esc(data.caption || path)}</text>
+    <text x="32" y="64" font-family="-apple-system,sans-serif" font-size="12" fill="#64748b">Last 14 days · stacked by product tier</text>
+    <path d="M32 290 L110 250 L190 232 L270 198 L350 184 L430 156 L510 132 L608 112 L608 290 Z" fill="#6366f1" fill-opacity=".22"/>
+    <path d="M32 290 L110 265 L190 254 L270 232 L350 222 L430 202 L510 188 L608 174 L608 290 Z" fill="#3b82f6" fill-opacity=".35"/>
+    <path d="M32 290 L110 278 L190 272 L270 262 L350 256 L430 245 L510 238 L608 230 L608 290 Z" fill="#10b981" fill-opacity=".42"/>
+    <polyline points="32,250 110,250 190,232 270,198 350,184 430,156 510,132 608,112" fill="none" stroke="#6366f1" stroke-width="2.5"/>
+    <line x1="32" y1="290" x2="608" y2="290" stroke="#cbd5e1" stroke-width="1"/>
+  </svg>`;
+  return `<div class="ch-picture">
+    <div class="ch-pic-meta"><span>${data.width}×${data.height} · ${esc(data.bytes || '—')} · ${zoom}%</span><span class="sp"></span><span>Click image to ${CH.picZoom ? 'fit' : 'zoom'}</span></div>
+    <div class="ch-pic-stage ${CH.picZoom ? 'zoomed' : ''}" data-chact="picZoom">${svgPreview}</div>
+  </div>`;
+}
+function chgFindBarHtml() {
+  if (!CH.findOpen) return '';
+  const isGoto = CH.findQ.startsWith(':');
+  const label = CH.findErr ? CH.findErr : isGoto ? 'line' : CH.findCount ? `${CH.findI + 1}/${CH.findCount}` : CH.findQ ? '0/0' : '';
+  return `<div id="chfind">
+    ${mi(MI.search, 12)}
+    <input id="chfindInp" value="${esc(CH.findQ)}" placeholder="Find, or :line" autocomplete="off" spellcheck="false">
+    <span class="fc ${CH.findErr ? 'err' : ''}">${esc(label)}</span>
+    <button type="button" data-chact="findPrev" title="Previous match (⇧⌘G)">${mi('<path d="M4 10l4-4 4 4"/>', 12)}</button>
+    <button type="button" data-chact="findNext" title="Next match (⌘G)">${mi('<path d="M4 6l4 4 4-4"/>', 12)}</button>
+    <button type="button" data-chact="findClose" title="Close (esc)">${mi(MI.x, 11)}</button>
+  </div>`;
+}
+function chgClearFindMarks() {
+  const d = $('chdiff'); if (!d) return;
+  d.querySelectorAll('mark.ch-mark').forEach(mk => mk.replaceWith(document.createTextNode(mk.textContent)));
+  d.normalize();
+  const tk = d.parentElement?.querySelector('.ch-ticks');
+  if (tk) tk.remove();
+}
+function chgApplyFind(step = 0) {
+  chgClearFindMarks();
+  CH.findErr = '';
+  const d = $('chdiff');
+  const fc = $('chfind')?.querySelector('.fc');
+  if (!d) return;
+  const q = CH.findQ;
+  if (!q) { CH.findCount = 0; CH.findI = 0; if (fc) { fc.textContent = ''; fc.className = 'fc'; } return; }
+  if (q.startsWith(':')) {
+    const n = parseInt(q.slice(1).trim(), 10);
+    if (!Number.isFinite(n) || n < 1) {
+      CH.findErr = q.slice(1).trim() ? 'bad line' : 'line';
+      if (fc) { fc.textContent = CH.findErr; fc.className = 'fc ' + (q.slice(1).trim() ? 'err' : ''); }
+      return;
+    }
+    if (fc) { fc.textContent = ':' + n; fc.className = 'fc'; }
+    if (step === 'go') chgScrollToLine(n);
+    return;
+  }
+  const needle = q.toLowerCase();
+  const walker = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
+  const hits = [];
+  let node;
+  while ((node = walker.nextNode())) {
+    if (!node.nodeValue || node.parentElement?.closest('#chfind,.g')) continue;
+    const low = node.nodeValue.toLowerCase();
+    let idx = low.indexOf(needle);
+    if (idx < 0) continue;
+    const parent = node.parentNode;
+    const frag = document.createDocumentFragment();
+    let at = 0;
+    while (idx >= 0) {
+      if (idx > at) frag.append(node.nodeValue.slice(at, idx));
+      const mk = document.createElement('mark');
+      mk.className = 'ch-mark';
+      mk.textContent = node.nodeValue.slice(idx, idx + q.length);
+      frag.append(mk);
+      hits.push(mk);
+      at = idx + q.length;
+      idx = low.indexOf(needle, at);
+    }
+    if (at < node.nodeValue.length) frag.append(node.nodeValue.slice(at));
+    parent.replaceChild(frag, node);
+  }
+  CH.findCount = hits.length;
+  if (!hits.length) {
+    CH.findI = 0;
+    if (fc) { fc.textContent = '0/0'; fc.className = 'fc err'; }
+    return;
+  }
+  if (typeof step === 'number' && step !== 0) CH.findI = (CH.findI + step + hits.length) % hits.length;
+  else CH.findI = Math.min(CH.findI, hits.length - 1);
+  hits.forEach((mk, i) => mk.classList.toggle('cur', i === CH.findI));
+  const cur = hits[CH.findI];
+  cur.scrollIntoView({ block: 'center', behavior: 'auto' });
+  if (fc) { fc.textContent = `${CH.findI + 1}/${hits.length}`; fc.className = 'fc'; }
+  // Match ticks along the right edge of the diff wrapper
+  const wrap = d.parentElement;
+  if (wrap && d.scrollHeight > 0) {
+    const tk = document.createElement('div');
+    tk.className = 'ch-ticks';
+    hits.forEach((mk, i) => {
+      const r = mk.getBoundingClientRect(), dr = d.getBoundingClientRect();
+      const topPct = Math.max(0, Math.min(99, ((r.top - dr.top + d.scrollTop) / d.scrollHeight) * 100));
+      const dot = document.createElement('div');
+      dot.className = 'ch-tick' + (i === CH.findI ? ' cur' : '');
+      dot.style.top = topPct + '%';
+      tk.append(dot);
+    });
+    wrap.append(tk);
+  }
+}
+function chgOpenFind(prefill = '') {
+  CH.open = true;
+  CH.findOpen = true;
+  if (prefill !== null) CH.findQ = prefill;
+  CH.findI = 0;
+  renderChg();
+  const inp = $('chfindInp');
+  if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  if (CH.findQ && !CH.findQ.startsWith(':')) chgApplyFind(0);
+}
+function chgCloseFind() {
+  CH.findOpen = false;
+  CH.findQ = '';
+  CH.findCount = 0;
+  CH.findI = 0;
+  CH.findErr = '';
+  chgClearFindMarks();
+  renderChg();
+  $('chg')?.focus();
+}
+
 function renderChg() {
   const el = $('chg');
+  el.tabIndex = -1;
   el.classList.toggle('on', CH.open);
   el.parentElement.classList.toggle('chmax', CH.open && CH.max);
   if (!CH.open) return;
@@ -225,6 +461,83 @@ function renderChg() {
   if (!CH.w) CH.w = 480;
   el.style.width = CH.max ? '' : Math.max(320, Math.min(CH.w, innerWidth - 700)) + 'px';
   el.classList.toggle('narrow', el.clientWidth < 400);
+  el.classList.toggle('fcompact', el.clientWidth < 620);
+  const wrap = chgWrapOn();
+
+  // File Viewer mode
+  if (CH.viewer) {
+    const { path, line } = CH.viewer;
+    const data = chgResolveSample(path);
+    const slash = path.lastIndexOf('/'), dir = slash < 0 ? '' : path.slice(0, slash + 1), name = slash < 0 ? path : path.slice(slash + 1);
+    const canBack = CH.placeI > 0, canFwd = CH.placeI < CH.places.length - 1;
+    const chip = data.outside ? 'Outside the worktree' : !data.changed ? 'Unchanged' : '';
+    const isMd = data.kind === 'md', isImg = data.kind === 'image';
+    const seg = isMd
+      ? `<span class="chf-seg"><button type="button" class="${CH.mdMode === 'rendered' ? 'on' : ''}" data-chact="mdRendered">Rendered</button><button type="button" class="${CH.mdMode === 'source' ? 'on' : ''}" data-chact="mdSource">Source</button></span>`
+      : (data.changed && data.patch
+        ? `<span class="chf-seg"><button type="button" class="${CH.fileMode === 'file' ? 'on' : ''}" data-chact="fmFile">File</button><button type="button" class="${CH.fileMode === 'diff' ? 'on' : ''}" data-chact="fmDiff">Diff</button></span>`
+        : '');
+    const maxIcon = CH.max ? '<path d="M6.5 2v4.5H2M9.5 14V9.5H14M6.5 6.5 2 2M9.5 9.5 14 14"/>' : '<path d="M10 2h4v4M6 14H2v-4M14 2 9.5 6.5M2 14l4.5-4.5"/>';
+    let h = `<div class="chgrip" id="chgrip" title="Drag to resize"></div>
+      <div class="chh chfh">
+        <span class="chf-nav">
+          <button type="button" class="ib" data-chact="navBack" ${canBack ? '' : 'disabled'} title="Back">${mi('<path d="M10 3.5 5.5 8 10 12.5"/>', 13)}</button>
+          <button type="button" class="ib" data-chact="navFwd" ${canFwd ? '' : 'disabled'} title="Forward">${mi('<path d="M6 3.5 10.5 8 6 12.5"/>', 13)}</button>
+        </span>
+        <div class="chf-title" title="${esc(path)}">
+          <div class="chf-name-row">
+            <span class="chf-name">${esc(name)}</span>
+            ${line ? `<span class="chf-line">:${line}</span>` : ''}
+            ${chip ? `<span class="chf-chip">${esc(chip)}</span>` : ''}
+          </div>
+          ${dir ? `<span class="chf-dir">${esc(dir)}</span>` : ''}
+        </div>
+        ${seg}
+        ${!isImg ? `<button type="button" class="chf-btn ${CH.findOpen ? 'on' : ''}" data-chact="findOpen" title="Find in file (⌘F)">Find</button>` : ''}
+        <button type="button" class="chf-btn" data-chact="fvEdit" title="Open in editor">Edit</button>
+        <div class="chf-more-wrap">
+          <button type="button" class="ib" data-chact="fvMore" title="More actions">${mi(MI.more, 14)}</button>
+          ${CH.moreOpen ? `<div class="chf-menu">
+            <button type="button" data-chact="findOpen">Find in the file<kbd>⌘F</kbd></button>
+            <button type="button" data-chact="fvEdit">Open in editor</button>
+            <button type="button" data-chact="fvCopy">Copy path</button>
+            <button type="button" data-chact="fvGoto">Go to line…<kbd>⌃G</kbd></button>
+            <button type="button" data-chact="wrap">${wrap ? 'Don’t wrap long lines' : 'Wrap long lines'}</button>
+            <hr>
+            <button type="button" data-chact="fvReveal">Reveal</button>
+            <button type="button" data-chact="fvBackToChanges">Back to changes</button>
+          </div>` : ''}
+        </div>
+        <button type="button" class="ib" data-chact="max" title="${CH.max ? 'Back beside the chat' : 'Maximise over the chat'}">${mi(maxIcon, 13)}</button>
+        <button type="button" class="ib" data-chact="close" title="Close (⌘B)">${mi(MI.x, 13)}</button>
+      </div>`;
+    let body = '';
+    if (isImg) {
+      body = chgImageMarkup(path, data);
+    } else if (isMd && CH.mdMode === 'rendered') {
+      body = `<div class="ch-md">${md(data.content || '')}</div>`;
+    } else if (data.changed && data.patch && CH.fileMode === 'diff' && !isMd) {
+      body = chgSec({ p: path, st: 'M', patch: data.patch });
+    } else {
+      const marks = chgGutterMarks(data.patch);
+      const lang = path.split('.').pop();
+      const lines = String(data.content || '').split('\n');
+      body = lines.map((ln, idx) => {
+        const num = idx + 1;
+        const gm = marks[num] || '';
+        const isTgt = line && num === line;
+        return `<div class="crw ${gm} ${isTgt ? 'target' : ''}" data-vline="${num}"><span class="g"><span class="ln">${num}</span><span class="sg"></span></span><span class="tx">${hilite(ln, lang) || ' '}</span></div>`;
+      }).join('');
+    }
+    const d0 = $('chdiff'), keep = d0 && CH.key === 'fv:' + path + ':' + CH.mdMode + ':' + CH.fileMode ? [d0.scrollTop, d0.scrollLeft] : [0, 0];
+    CH.key = 'fv:' + path + ':' + CH.mdMode + ':' + CH.fileMode;
+    h += `<div class="chdiff-wrap">${chgFindBarHtml()}<div class="chdiff ${wrap ? 'wrap' : ''}" id="chdiff">${body}</div></div>`;
+    el.innerHTML = h;
+    if ($('chdiff')) [$('chdiff').scrollTop, $('chdiff').scrollLeft] = keep;
+    if (CH.findOpen && CH.findQ && !CH.findQ.startsWith(':')) chgApplyFind(0);
+    return;
+  }
+
   const files = chgFiles(), s = chgTo(), ts = chgTurns(s), tests = files.filter(f => isTestFile(f.p)), shown = chgShown();
   if (!shown.some(f => f.p === CH.file)) CH.file = (shown[0] || {}).p || null;
   const tab = (k, t) => `<button class="tab ${CH.scope === k ? 'on' : ''}" data-chs="${k}">${t}</button>`;
@@ -236,7 +549,7 @@ function renderChg() {
     h += `<div class="chturn"><button class="stp" data-chact="older" ${k <= 1 ? 'disabled' : ''} title="Older turn">‹</button><span class="n">Turn ${n ? k : 0} of ${n}</span><button class="stp" data-chact="newer" ${CH.turn <= 0 ? 'disabled' : ''} title="Newer turn">›</button>${t ? `<span class="q">“${esc(t[0].user.split('\n')[0])}”</span>` : ''}</div>`;
   }
   const tot = shown.reduce((a, f) => { const [x, y] = chgStat(f); return [a[0] + x, a[1] + y]; }, [0, 0]);
-  const fits = chgSplitFits(), wrap = chgWrapOn(), pl = n => n === 1 ? '' : 's';
+  const fits = chgSplitFits(), pl = n => n === 1 ? '' : 's';
   const count = shown.length < files.length ? `${shown.length} of ${files.length} files` : `${shown.length} file${pl(shown.length)}`;
   h += `<div class="chbar"><button class="sum" data-chact="tree" ${files.length ? '' : 'disabled'} title="${CH.tree ? 'Hide' : 'Show'} the file list"><span class="chv ${CH.tree ? '' : 'shut'}">${mi('<path d="M4 6l4 4 4-4"/>', 11)}</span>${count}${shown.length ? `<span class="dstat"><span class="a">+${tot[0]}</span><span class="d">−${tot[1]}</span></span>` : ''}</button>`
     + `<span class="seg"><button class="ctl ${CH.view === 'one' ? 'on' : ''}" data-chact="one" title="One file at a time">${mi(MI.file, 13)}</button><button class="ctl ${CH.view === 'all' ? 'on' : ''}" data-chact="all" title="All files in one scroll">${mi('<rect x="2.5" y="1.5" width="11" height="5" rx="1"/><rect x="2.5" y="9.5" width="11" height="5" rx="1"/>', 13)}</button></span>`
@@ -245,33 +558,37 @@ function renderChg() {
     + `<button class="ctl ${CH.ws ? 'on' : ''}" data-chact="ws" title="${CH.ws ? 'Show whitespace changes' : 'Hide whitespace changes'}">${mi('<path d="M9.5 13.5V2.5M12 2.5v11M12.5 2.5H7a3 3 0 0 0 0 6h2.5"/>', 14)}</button>`
     + (tests.length ? `<button class="ctl wide ${CH.tests ? '' : 'on'}" data-chact="tests" title="${CH.tests ? `Hide ${tests.length} test file${pl(tests.length)}` : `Show ${tests.length} hidden test file${pl(tests.length)}`}">${mi('<path d="M6 1.5h4M6.5 1.5v4.2L2.8 12.4A1.4 1.4 0 0 0 4 14.5h8a1.4 1.4 0 0 0 1.2-2.1L9.5 5.7V1.5"/><path d="M4.5 10h7"/>', 14)}${CH.tests ? '' : `<span class="bd">${tests.length}</span>`}</button>` : '')
     + '</div>';
-  if (!w) h += '<div class="chdiff"><div class="msg">No worktree.</div></div>';
+  if (!w) h += '<div class="chdiff-wrap"><div class="chdiff"><div class="msg">No worktree.</div></div></div>';
   else if (noGit(w)) { el.innerHTML = `<div class="chgrip" id="chgrip" title="Drag to resize"></div><div class="chh"><span class="ttl">Changes</span><span class="sp"></span><button class="ib" data-chact="close" title="Close (⌃F d)">${mi(MI.x, 13)}</button></div>` + npChgEmpty(w); return; }
-  else if (!files.length) h += `<div class="chdiff" id="chdiff"><div class="msg">${CH.scope === 'turn' && ts.length ? 'This turn changed no files.' : 'No changes.'}</div></div>`;
+  else if (!files.length) h += `<div class="chdiff-wrap">${chgFindBarHtml()}<div class="chdiff" id="chdiff"><div class="msg">${CH.scope === 'turn' && ts.length ? 'This turn changed no files.' : 'No changes.'}</div></div></div>`;
   else {
-    if (CH.tree) h += `<div class="chtree" id="chtree">${chgTree(shown)}${CH.tests ? '' : `<div class="hid">${tests.length} test file${pl(tests.length)} hidden<button data-chact="tests">Show</button></div>`}</div>`;
-    h += `<div class="chdiff ${wrap ? 'wrap' : ''}" id="chdiff">${!shown.length ? '<div class="msg">Every changed file here is a test file.</div>' : CH.view === 'all' ? shown.map(chgSec).join('') : chgSec(shown.find(f => f.p === CH.file))}</div>`;
+    if (CH.tree) {
+      const thStyle = CH.treeShare > 0 ? `style="height:${Math.round(CH.treeShare * 100)}%;max-height:none"` : '';
+      h += `<div class="chtree" id="chtree" ${thStyle}>${chgTree(shown)}${CH.tests ? '' : `<div class="hid">${tests.length} test file${pl(tests.length)} hidden<button data-chact="tests">Show</button></div>`}</div><div class="ch-tree-line" id="chTreeLine" title="Drag to resize file list · double-click to reset"></div>`;
+    }
+    h += `<div class="chdiff-wrap">${chgFindBarHtml()}<div class="chdiff ${wrap ? 'wrap' : ''}" id="chdiff">${!shown.length ? '<div class="msg">Every changed file here is a test file.</div>' : CH.view === 'all' ? shown.map(chgSec).join('') : chgSec(shown.find(f => f.p === CH.file))}</div></div>`;
   }
   h += w ? chgTray(s) : '';
-  // the diff keeps its place across renders of the same file or list; another file opens at its top
   const key = CH.view + (CH.view === 'one' ? CH.file : ''), d0 = $('chdiff'), t0 = $('chtree');
   const keep = d0 && CH.key === key ? [d0.scrollTop, d0.scrollLeft] : [0, 0], keepT = t0 ? t0.scrollTop : 0;
   CH.key = key;
   el.innerHTML = h;
   if ($('chdiff')) [$('chdiff').scrollTop, $('chdiff').scrollLeft] = keep;
   if ($('chtree')) $('chtree').scrollTop = keepT;
+  if (CH.findOpen && CH.findQ && !CH.findQ.startsWith(':')) chgApplyFind(0);
   const ta = $('chta'); if (ta && CH.draft && CH.draft.fresh) { CH.draft.fresh = false; ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
 }
 // The comments, folded to one row by default: they're on their lines already. Open, it lists them with any the diff
 // doesn't show right now; a draft whose lines are out of view is listed too, so it can't be lost.
 function chgTray(s) {
   const cm = chgCm(), D = CH.draft, dw = D && chgWhere(D.path, D.A);
-  if (!cm.length && !dw) return '';
+  if (!cm.length && !dw && !CH.sendStatus) return '';
   const pl = cm.length === 1 ? '' : 's', away = cm.filter(c => chgWhere(c.path, c.A)).length;
   const who = s ? (s.title.length > 34 ? s.title.slice(0, 33) + '…' : s.title) : '';
+  const sendDisabled = !s || !!D;
   let h = '<div class="chcm">';
-  if (CH.tray || dw) h += `<div class="cms">${dw ? `<div class="cl drf"><span class="w" data-chgo="draft" title="Go to it">${esc(D.path.split('/').pop())}:${esc(D.A.range)}</span><span class="t">Unfinished comment${D.text ? ': ' + esc(D.text) : ''}</span><span class="tag">${dw}</span></div>` : ''}${CH.tray ? cm.map(c => { const wh = chgWhere(c.path, c.A); return `<div class="cl"><span class="w" data-chgo="${c.id}" title="${esc(c.path)}:${esc(c.A.range)}">${esc(c.path.split('/').pop())}:${esc(c.A.range)}</span><span class="t">${esc(c.text)}</span>${wh ? `<span class="tag">${wh}</span>` : ''}<button class="x" data-chdel="${c.id}" title="Remove">${mi(MI.x, 11)}</button></div>`; }).join('') : ''}</div>`;
-  h += `<div class="bar">${cm.length ? `<button class="tog" data-chact="tray" title="${CH.tray ? 'Hide' : 'List'} the comments"><span class="chv">${mi(CH.tray ? '<path d="M4 6l4 4 4-4"/>' : '<path d="M4 10l4-4 4 4"/>', 11)}</span>${cm.length} comment${pl}${away && !CH.tray ? `<span class="aw">${away} out of view</span>` : ''}</button><span class="sp"></span><button class="btn pri send" data-chact="send" ${s ? '' : 'disabled'} title="${s ? `Send the comment${pl} to ${esc(s.title)} as one prompt${busy(s) ? ', queued until it finishes' : ''}` : 'No agent works in this worktree'}">Send to ${s ? esc(who) : 'agent'}</button>` : ''}</div></div>`;
+  if (CH.tray || dw) h += `<div class="cms">${dw ? `<div class="cl drf"><span class="w" data-chgo="draft" title="Go to it">${esc(D.path.split('/').pop())}:${esc(D.A.range)}</span><span class="t">Unfinished comment${D.text ? ': ' + esc(D.text) : ''}</span><span class="tag">${dw}</span><button class="x" data-chact="dcancel" title="Discard draft">${mi(MI.x, 11)}</button></div>` : ''}${CH.tray ? cm.map(c => { const wh = chgWhere(c.path, c.A); return `<div class="cl"><span class="w" data-chgo="${c.id}" title="${esc(c.path)}:${esc(c.A.range)}">${esc(c.path.split('/').pop())}:${esc(c.A.range)}</span><span class="t">${esc(c.text)}</span>${wh ? `<span class="tag">${wh}</span>` : ''}<button class="x" data-chdel="${c.id}" title="Remove">${mi(MI.x, 11)}</button></div>`; }).join('') : ''}</div>`;
+  h += `<div class="bar">${cm.length ? `<button class="tog" data-chact="tray" title="${CH.tray ? 'Hide' : 'List'} the comments"><span class="chv">${mi(CH.tray ? '<path d="M4 6l4 4 4-4"/>' : '<path d="M4 10l4-4 4 4"/>', 11)}</span>${cm.length} comment${pl}${away && !CH.tray ? `<span class="aw">${away} out of view</span>` : ''}</button>` : ''}${CH.sendStatus ? `<span class="ch-send-status">${esc(CH.sendStatus)}</span>` : ''}<span class="sp"></span>${cm.length ? `<button class="btn pri send" data-chact="send" ${sendDisabled ? 'disabled' : ''} title="${D ? 'Finish or discard the comment you are editing first' : s ? `Send the comment${pl} to ${esc(s.title)} as one prompt${busy(s) ? ', queued until it finishes' : ''}` : 'No agent works in this worktree'}">Send to ${s ? esc(who) : 'agent'}</button>` : ''}</div></div>`;
   return h;
 }
 function chgTree(files) {
@@ -281,7 +598,7 @@ function chgTree(files) {
     const i = f.p.lastIndexOf('/'), d = i < 0 ? '' : f.p.slice(0, i + 1), name = f.p.slice(i + 1);
     if (d !== dir) { dir = d; if (d) h += `<div class="tr dir" style="padding-left:12px">${esc(d)}</div>`; }
     const [a, x] = chgStat(f), n = cm.filter(c => c.path === f.p).length, wo = wsOnly(f);
-    h += `<div class="tr ${f.p === CH.file ? 'on' : ''} ${wo ? 'wso' : ''}" data-chf="${esc(f.p)}" style="padding-left:${d ? 26 : 12}px" title="${esc(f.p)}"><span class="stl ${f.st}">${f.st}</span><span class="nm">${esc(name)}</span>${n ? `<span class="cc">${n}</span>` : ''}${wo ? '<span class="wsl">whitespace only</span>' : `<span class="dstat"><span class="a">+${a}</span><span class="d">−${x}</span></span>`}</div>`;
+    h += `<div class="tr ${f.p === CH.file ? 'on' : ''} ${wo ? 'wso' : ''}" data-chf="${esc(f.p)}" style="padding-left:${d ? 26 : 12}px" title="${esc(f.p)}"><span class="stl ${f.st}">${f.st}</span><span class="nm">${esc(name)}</span>${n ? `<span class="cc">${n}</span>` : ''}<button type="button" class="tr-cp" data-chcp="${esc(f.p)}" title="Copy path">${mi('<rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M3 10V3.5A1.5 1.5 0 0 1 4.5 2H11"/>', 11)}</button>${wo ? '<span class="wsl">whitespace only</span>' : `<span class="dstat"><span class="a">+${a}</span><span class="d">−${x}</span></span>`}</div>`;
   }
   return h;
 }
@@ -397,15 +714,18 @@ function chgPrompt(cm) {
 }
 // Sending hands the panel back to the chat when it was maximised, to watch the agent take the comments up.
 function chgSend() {
-  const s = chgTo(), cm = chgCm(); if (!s || !cm.length) return;
-  const um = { user: chgPrompt(cm) };
+  const s = chgTo(), cm = chgCm(); if (!s || !cm.length || CH.draft) return;
+  const n = cm.length, um = { user: chgPrompt(cm) };
   if (busy(s) || s.state === 'approval') s.queue.push(um); else { s.msgs.push(um); reply(s, "I'll go through the review comments in order and come back when each is addressed.", genericSteps()); }
   CH.comments[chgWt().id] = []; CH.tray = false;
-  toast(`Sent ${cm.length} comment${cm.length === 1 ? '' : 's'}`, `to ${s.title}`);
+  CH.sendStatus = `Sent ${n} comment${n === 1 ? '' : 's'} to ${s.title}`;
+  clearTimeout(chgSendStatusT);
+  chgSendStatusT = setTimeout(() => { CH.sendStatus = ''; if (CH.open && !CH.viewer) renderChg(); }, 4000);
+  toast(`Sent ${n} comment${n === 1 ? '' : 's'}`, `to ${s.title}`);
   if (CH.max) chgMax(false); else renderChg();
   if (current() === s) renderMain(); renderList();
 }
-function chgToggle(on) { CH.open = on === undefined ? !CH.open : on; if (!CH.open) CH.max = false; CH.at = null; chgFollow(); renderChg(); syncPanes(); renderMap(); }
+function chgToggle(on) { CH.open = on === undefined ? !CH.open : on; if (!CH.open) { CH.max = false; CH.moreOpen = false; CH.findOpen = false; } CH.at = null; chgFollow(); renderChg(); syncPanes(); renderMap(); }
 function chgMax(on) { CH.max = on === undefined ? !CH.max : on; if (CH.max) CH.open = true; renderChg(); syncPanes(); renderMap(); }
 
 $('chg').addEventListener('mousedown', e => {
@@ -413,6 +733,20 @@ $('chg').addEventListener('mousedown', e => {
     e.preventDefault(); const x0 = e.clientX, w0 = $('chg').offsetWidth; $('chg').classList.add('drag');
     const mv = ev => { CH.w = Math.max(320, Math.min(innerWidth - 700, w0 + x0 - ev.clientX)); $('chg').style.width = CH.w + 'px'; syncPanes(); };
     const up = () => { removeEventListener('mousemove', mv); removeEventListener('mouseup', up); $('chg').classList.remove('drag'); chgSave(); renderChg(); renderMap(); };
+    addEventListener('mousemove', mv); addEventListener('mouseup', up); return;
+  }
+  if (e.target.id === 'chTreeLine') {
+    e.preventDefault();
+    const tree = $('chtree'), panel = $('chg'); if (!tree || !panel) return;
+    const line = e.target; line.classList.add('drag');
+    const y0 = e.clientY, h0 = tree.getBoundingClientRect().height, ph = Math.max(200, panel.clientHeight);
+    const mv = ev => {
+      const nh = Math.max(44, Math.min(ph * 0.65, h0 + (ev.clientY - y0)));
+      CH.treeShare = Math.round((nh / ph) * 1000) / 1000;
+      tree.style.height = Math.round(CH.treeShare * 100) + '%';
+      tree.style.maxHeight = 'none';
+    };
+    const up = () => { removeEventListener('mousemove', mv); removeEventListener('mouseup', up); line.classList.remove('drag'); chgSave(); };
     addEventListener('mousemove', mv); addEventListener('mouseup', up); return;
   }
   const g = e.target.closest('.crw[data-cr] .g'); if (!g || e.button !== 0) return;
@@ -429,10 +763,31 @@ $('chg').addEventListener('mousedown', e => {
   const up = () => { removeEventListener('mousemove', mv); removeEventListener('mouseup', up); if (CH.pick) chgOpenDraft(false); };
   addEventListener('mousemove', mv); addEventListener('mouseup', up);
 });
+$('chg').addEventListener('dblclick', e => {
+  if (e.target.id === 'chTreeLine') {
+    CH.treeShare = 0; chgSave(); renderChg();
+  }
+});
+$('chg').addEventListener('contextmenu', e => {
+  const row = e.target.closest('#chtree .tr[data-chf]'); if (!row) return;
+  e.preventDefault(); e.stopPropagation();
+  openMenu('file', row.dataset.chf, null, e.clientX, e.clientY);
+});
 $('chg').addEventListener('click', e => {
+  const cp = e.target.closest('[data-chcp]');
+  if (cp) {
+    e.stopPropagation();
+    const p = cp.dataset.chcp;
+    navigator.clipboard?.writeText(p).catch(() => {});
+    return toast('Copied path', p);
+  }
+  if (CH.moreOpen && !e.target.closest('.chf-more-wrap')) {
+    CH.moreOpen = false;
+    if (!e.target.closest('[data-chact]')) return renderChg();
+  }
   const t = e.target.closest('[data-chs],[data-chact],[data-chf],[data-chfold],[data-chdel],[data-chgo],[data-chedit]'); if (!t) return;
   const d = t.dataset;
-  if (d.chs) { CH.scope = d.chs; CH.turn = 0; return renderChg(); }
+  if (d.chs) { CH.viewer = null; CH.scope = d.chs; CH.turn = 0; return renderChg(); }
   if (d.chf) {
     CH.file = d.chf;
     if (CH.view === 'all') { CH.closed[d.chf] = false; CH.hold = true; renderChg(); const sec = [...$('chdiff').querySelectorAll('.fsec')].find(x => x.dataset.sec === d.chf); if (sec) $('chdiff').scrollTop = sec.offsetTop; return; }
@@ -451,23 +806,78 @@ $('chg').addEventListener('click', e => {
   if (a === 'refresh') return renderChg();
   if (a === 'older') { CH.turn++; return renderChg(); }
   if (a === 'newer') { CH.turn = Math.max(0, CH.turn - 1); return renderChg(); }
-  if (a === 'tree') { CH.tree = !CH.tree; chgSave(); return renderChg(); }
+  if (a === 'tree') { CH.tree = !CH.tree; return renderChg(); }
   if (a === 'tray') { CH.tray = !CH.tray; return renderChg(); }
   if (a === 'one' || a === 'all') { CH.view = a; chgSave(); renderChg(); if (a === 'all' && CH.file) { CH.hold = true; const sec = [...$('chdiff').querySelectorAll('.fsec')].find(x => x.dataset.sec === CH.file); if (sec) $('chdiff').scrollTop = sec.offsetTop; } return; }
   if (a === 'split') { CH.split = !CH.split; chgSave(); return renderChg(); }
-  if (a === 'wrap') { CH.wrap = !chgWrapOn(); chgSave(); return renderChg(); }
+  if (a === 'wrap') { CH.wrap = !chgWrapOn(); CH.moreOpen = false; chgSave(); return renderChg(); }
   if (a === 'ws') { CH.ws = !CH.ws; chgSave(); return renderChg(); }
   if (a === 'tests') { CH.tests = !CH.tests; chgSave(); return renderChg(); }
   if (a === 'dcancel') return chgDropDraft();
   if (a === 'dadd') return chgAddDraft();
   if (a === 'send') return chgSend();
+  // File viewer actions
+  if (a === 'navBack') return chgNav(-1);
+  if (a === 'navFwd') return chgNav(1);
+  if (a === 'mdRendered') { CH.mdMode = 'rendered'; return renderChg(); }
+  if (a === 'mdSource') { CH.mdMode = 'source'; return renderChg(); }
+  if (a === 'fmFile') { CH.fileMode = 'file'; return renderChg(); }
+  if (a === 'fmDiff') { CH.fileMode = 'diff'; return renderChg(); }
+  if (a === 'picZoom') { CH.picZoom = !CH.picZoom; return renderChg(); }
+  if (a === 'fvMore') { CH.moreOpen = !CH.moreOpen; return renderChg(); }
+  if (a === 'findOpen') { CH.moreOpen = false; return chgOpenFind(''); }
+  if (a === 'findClose') return chgCloseFind();
+  if (a === 'findNext') return chgApplyFind(1);
+  if (a === 'findPrev') return chgApplyFind(-1);
+  if (a === 'fvGoto') { CH.moreOpen = false; return chgOpenFind(':'); }
+  if (a === 'fvEdit' && CH.viewer) { CH.moreOpen = false; toast('Opens in your editor', CH.viewer.path + (CH.viewer.line ? ':' + CH.viewer.line : '')); return renderChg(); }
+  if (a === 'fvCopy' && CH.viewer) { CH.moreOpen = false; navigator.clipboard?.writeText(CH.viewer.path).catch(() => {}); toast('Copied path', CH.viewer.path); return renderChg(); }
+  if (a === 'fvReveal' && CH.viewer) { CH.moreOpen = false; toast('Revealed in Finder', CH.viewer.path); return renderChg(); }
+  if (a === 'fvBackToChanges') { CH.moreOpen = false; CH.viewer = null; return renderChg(); }
 });
-$('chg').addEventListener('input', e => { if (e.target.id === 'chta' && CH.draft) CH.draft.text = e.target.value; });
+$('chg').addEventListener('input', e => {
+  if (e.target.id === 'chta' && CH.draft) CH.draft.text = e.target.value;
+  if (e.target.id === 'chfindInp') { CH.findQ = e.target.value; CH.findI = 0; chgApplyFind(0); }
+});
 $('chg').addEventListener('keydown', e => {
-  if (e.target.id !== 'chta' || e.metaKey || e.ctrlKey && e.shiftKey) return;
-  e.stopPropagation();
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chgAddDraft(); }
-  else if (e.key === 'Escape') { e.preventDefault(); chgDropDraft(); }
+  if (e.target.id === 'chta' && !e.metaKey && !(e.ctrlKey && e.shiftKey)) {
+    e.stopPropagation();
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chgAddDraft(); }
+    else if (e.key === 'Escape') { e.preventDefault(); chgDropDraft(); }
+    return;
+  }
+  if (e.target.id === 'chfindInp') {
+    const mod = e.metaKey || e.ctrlKey;
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); chgCloseFind(); return; }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (CH.findQ.startsWith(':')) chgApplyFind('go');
+      else chgApplyFind(e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (mod && e.code === 'KeyG') { e.preventDefault(); chgApplyFind(e.shiftKey ? -1 : 1); return; }
+    return;
+  }
+  if (!CH.open) return;
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.code === 'KeyF') { e.preventDefault(); e.stopPropagation(); return chgOpenFind(''); }
+  if (e.ctrlKey && !e.metaKey && e.code === 'KeyG') { e.preventDefault(); e.stopPropagation(); return chgOpenFind(':'); }
+  if (mod && e.code === 'KeyG' && CH.findOpen) { e.preventDefault(); e.stopPropagation(); return chgApplyFind(e.shiftKey ? -1 : 1); }
+  if (e.key === 'Tab' && !mod && !e.altKey && !CH.viewer && !['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
+    e.preventDefault(); e.stopPropagation();
+    const scopes = ['branch', 'uncommitted', 'turn'];
+    const i = scopes.indexOf(CH.scope);
+    CH.scope = scopes[(i + (e.shiftKey ? -1 : 1) + scopes.length) % scopes.length];
+    CH.turn = 0;
+    return renderChg();
+  }
+  if (e.key === 'Escape') {
+    e.stopPropagation();
+    if (CH.moreOpen) { CH.moreOpen = false; return renderChg(); }
+    if (CH.findOpen) return chgCloseFind();
+    return chgToggle(false);
+  }
 });
 // In the all-files scroll the tree marks the file whose header is at the top. After a jump the file jumped to stays
 // marked until the reader scrolls, since a short last file can't reach the top.

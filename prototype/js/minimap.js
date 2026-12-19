@@ -4,7 +4,7 @@ const turnOfIdx = (s, i) => turnsOf(s).find(t => t.includes(i)) || [];
 // Orca's rail: a centred stack of ticks at an 11px pitch with no gaps, so the pointer is always on one. One tick per
 // prompt up to 20; past that 20 ticks sample the chat and hovering the rail opens a filterable list of every prompt
 // instead of a single preview. Re-renders keep the rail, and an open preview or list, unless the prompts changed.
-const MAP = { us: [], ids: [], sig: '', hov: null, list: false, q: '', kb: -1, openT: 0, closeT: 0 };
+const MAP = { us: [], ids: [], sig: '', hov: null, list: false, q: '', kb: -1, openT: 0, closeT: 0, drag: false };
 const MAP_MAX = 20;
 function renderMap() {
   const c = $('conv'), mm = $('mmap'), us = MAP.us = [...c.querySelectorAll('.col > .uwrap[data-mi]')], n = us.length;
@@ -12,7 +12,7 @@ function renderMap() {
   MAP.ids = n <= MAP_MAX ? [...Array(n).keys()] : [...Array(MAP_MAX)].map((_, k) => Math.round(k / (MAP_MAX - 1) * (n - 1)));
   mm.style.top = c.offsetTop + (c.clientHeight - MAP.ids.length * 11) / 2 + 'px';
   const sig = `${current().id}:${n}`;
-  if (sig === MAP.sig && mm.classList.contains('on')) { mapVis(); if (MAP.hov !== null) mapPop(MAP.hov); if (MAP.list) mapList(); return; }
+  if (sig === MAP.sig && mm.classList.contains('on')) { mapVis(); if (MAP.hov !== null) mapPop(MAP.hov); if (MAP.list && !MAP.drag) mapList(); return; }
   MAP.sig = sig; MAP.hov = null; mapClose();
   mm.innerHTML = MAP.ids.map((i, k) => `<div class="tb" data-k="${k}"><i></i></div>`).join('') + '<div class="mpop" id="mpop"></div>';
   mm.classList.add('on'); mapVis();
@@ -31,14 +31,60 @@ function mapVis() {
 }
 const mapGo = i => { const el = MAP.us[i]; if (el) $('conv').scrollTop = el.offsetTop - 16; };
 const mapPrompt = i => { const u = current().msgs[+MAP.us[i].dataset.mi]; return u ? u.user : ''; };
-function mapPop(k) {
+function mapPop(k, forceIdx) {
   const mm = $('mmap'), p = $('mpop'); MAP.hov = k;
   mm.querySelectorAll('.tb').forEach((t, j) => t.classList.toggle('hov', j === k));
-  if (k === null) return p && p.classList.remove('on');
-  const s = current(), i = MAP.ids[k], mi = +MAP.us[i].dataset.mi, turn = turnOfIdx(s, mi), ans = [...turn].reverse().map(j => s.msgs[j]).find(m => m.md), u = s.msgs[mi];
+  if (k === null && forceIdx === undefined) return p && p.classList.remove('on');
+  const s = current(); if (!s || !MAP.us.length) return;
+  const i = Math.max(0, Math.min(MAP.us.length - 1, forceIdx !== undefined ? forceIdx : MAP.ids[k]));
+  const mi = +MAP.us[i].dataset.mi, turn = turnOfIdx(s, mi), ans = [...turn].reverse().map(j => s.msgs[j]).find(m => m.md), u = s.msgs[mi];
+  if (!u) return;
   p.innerHTML = `<div class="p">${esc(u.user)}</div>${ans ? `<div class="r">${esc(plain(ans.md))}</div>` : ''}<div class="m">Turn ${i + 1} of ${MAP.us.length}${u.secs ? ' · ' + fmtDur(u.secs) : ''}</div>`;
-  p.classList.add('on'); p.style.top = k * 11 + 5.5 - 16 + 'px';
+  const tickPos = MAP.ids.length > 1 ? (i / (MAP.us.length - 1)) * (MAP.ids.length - 1) : 0;
+  p.classList.add('on'); p.style.top = (forceIdx !== undefined ? tickPos : k) * 11 + 5.5 - 16 + 'px';
 }
+function mapScrubAt(clientY) {
+  const mm = $('mmap'), r = mm.getBoundingClientRect(), n = MAP.us.length;
+  if (!n || !r.height) return;
+  const h = MAP.ids.length * 11;
+  const frac = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, h)));
+  const idx = Math.max(0, Math.min(n - 1, Math.round(frac * (n - 1))));
+  const k = Math.max(0, Math.min(MAP.ids.length - 1, Math.round(frac * (MAP.ids.length - 1))));
+  mapGo(idx);
+  mapPop(k, idx);
+}
+// Drag scrubbing through every prompt on the rail (even when >20 turns)
+(() => {
+  const mm = $('mmap');
+  if (!mm) return;
+  let dragId = null;
+  mm.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !MAP.us.length) return;
+    dragId = e.pointerId;
+    MAP.drag = true;
+    mm.classList.add('dragging');
+    mapClose();
+    try { mm.setPointerCapture(e.pointerId); } catch {}
+    e.preventDefault();
+    e.stopPropagation();
+    mapScrubAt(e.clientY);
+  });
+  mm.addEventListener('pointermove', e => {
+    if (!MAP.drag || e.pointerId !== dragId) return;
+    e.preventDefault();
+    mapScrubAt(e.clientY);
+  });
+  const end = e => {
+    if (!MAP.drag || (e && e.pointerId !== dragId)) return;
+    MAP.drag = false;
+    dragId = null;
+    mm.classList.remove('dragging');
+    mapPop(null);
+  };
+  mm.addEventListener('pointerup', end);
+  mm.addEventListener('pointercancel', end);
+  mm.addEventListener('lostpointercapture', end);
+})();
 // the long-chat list: every prompt, numbered, with its turn's duration; typing filters, ↑↓ and ↵ pick
 function mapList() {
   const mm = $('mmap'), l = $('mlist'), v = mapInView(), q = MAP.q.trim().toLowerCase(), s = current();
