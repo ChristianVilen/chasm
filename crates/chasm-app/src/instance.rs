@@ -30,6 +30,14 @@ static INSTANCE: Mutex<Option<Instance>> = Mutex::new(None);
 /// be, and so is one that didn't take the links of `first`.
 pub fn launch(paths: &ChannelPaths, first: Request) -> Result<Option<Receiver<Request>>> {
     let (sender, requests) = async_channel::unbounded::<Request>();
+    // This app opens its own links as it would another launch's, before
+    // another launch's can arrive. Should another app take `first`,
+    // this process ends without opening anything.
+    if let Request::Open(links) = &first
+        && handler(sender.clone())(Request::Open(links.clone())) == Admission::Full
+    {
+        anyhow::bail!("too many links at once");
+    }
     let listener = match app_instance::launch(paths, &first, handler(sender.clone())) {
         Ok(Some(listener)) => Some(listener),
         Ok(None) => return Ok(None),
@@ -40,12 +48,6 @@ pub fn launch(paths: &ChannelPaths, first: Request) -> Result<Option<Receiver<Re
             None
         }
     };
-    // This app opens its own links as it would another launch's.
-    if let Request::Open(links) = &first
-        && handler(sender.clone())(Request::Open(links.clone())) == Admission::Full
-    {
-        anyhow::bail!("too many links at once");
-    }
     *INSTANCE.lock().unwrap() = Some(Instance {
         paths: paths.clone(),
         requests: sender,
@@ -54,12 +56,14 @@ pub fn launch(paths: &ChannelPaths, first: Request) -> Result<Option<Receiver<Re
     Ok(Some(requests))
 }
 
-/// Passes each request on, the links only if the queue has room for them.
+/// Passes each request on, the links only if the queue has room for them;
+/// links turned away still show the window, which says so.
 fn handler(requests: Sender<Request>) -> impl Fn(Request) -> Admission + Send + Sync + 'static {
     move |request| {
         if let Request::Open(links) = &request {
             let admitted = crate::open_links::admit(links.len());
             if admitted == Admission::Full {
+                let _ = requests.send_blocking(Request::Show);
                 return admitted;
             }
         }
@@ -74,12 +78,16 @@ pub fn listen(requests: Receiver<Request>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Ok(request) = requests.recv().await {
             cx.update(|cx| {
-                if let Request::Open(links) = request {
-                    let targets = (links.into_iter())
-                        .map(crate::open_links::Target::Link)
-                        .collect();
-                    crate::open_links::Queue::global(cx)
-                        .update(cx, |queue, cx| queue.push(targets, cx));
+                let queue = crate::open_links::Queue::global(cx);
+                match request {
+                    Request::Open(links) => {
+                        let targets = (links.into_iter())
+                            .map(crate::open_links::Target::Link)
+                            .collect();
+                        queue.update(cx, |queue, cx| queue.push(targets, cx));
+                    }
+                    // What was turned away is told.
+                    Request::Show => queue.update(cx, |_, cx| cx.notify()),
                 }
                 show(cx);
             });
@@ -95,12 +103,16 @@ pub fn open_native(urls: Vec<String>, cx: &mut App) {
     if urls.is_empty() {
         return;
     }
+    let queue = crate::open_links::Queue::global(cx);
     if crate::open_links::admit(urls.len()) == Admission::Taken {
         let targets = urls
             .iter()
             .map(|url| crate::open_links::native_target(url))
             .collect();
-        crate::open_links::Queue::global(cx).update(cx, |queue, cx| queue.push(targets, cx));
+        queue.update(cx, |queue, cx| queue.push(targets, cx));
+    } else {
+        // What was turned away is told.
+        queue.update(cx, |_, cx| cx.notify());
     }
     show(cx);
 }

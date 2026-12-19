@@ -1580,6 +1580,8 @@ mod tests {
         // A jump to the third waits for the page, then goes to it.
         chat.update(cx, |c, cx| c.go_to_prompt(2, cx));
         assert!(chat.read_with(cx, |c, _| c.jumping()));
+        // A link to a turn still waits on it.
+        assert!(chat.read_with(cx, |c, _| c.turn_pending()));
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let handle = hub.read_with(cx, |hub, _| {
             hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
@@ -1599,6 +1601,7 @@ mod tests {
             (c.jumping(), c.minimap.earlier.len(), c.minimap.len())
         });
         assert_eq!((jumping, earlier, count), (false, 0, 30));
+        assert!(!chat.read_with(cx, |c, _| c.turn_pending()));
         let row = chat.read_with(cx, |c, _| c.minimap.prompts[2]);
         assert!(in_view(&chat, row, cx));
         let (top, gap, viewport) = chat.read_with(cx, |c, _| {

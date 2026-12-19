@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use chasm_model::link::{Link, LinkError};
 use chasm_model::{SessionId, SessionMention};
-use chasm_protocol::{ActResult, Action, Created, ProjectId, WorktreeRef};
+use chasm_protocol::{ActResult, Action, Created, ProjectId, ProjectKind, WorktreeRef};
 use gpui::{AppContext as _, Context, Task, Window};
 
 use super::{PendingSheet, Selection, Shell, describe, profiles};
@@ -30,11 +30,21 @@ pub(super) struct Opener {
     timer: Option<Task<()>>,
     /// Set once the timer fired.
     late: bool,
+    /// The last [`Opening::id`].
+    last_id: u64,
 }
 
 struct Opening {
+    /// Tells this request's answers from an earlier one's.
+    id: u64,
     request: Request,
     stage: Stage,
+    /// Whether it asked chasmd to list its checkout's project.
+    listed: bool,
+    /// Whether the user was asked something when it last went on.
+    asking: bool,
+    /// Whether the user chose a profile for its checkout's project.
+    placed: bool,
 }
 
 /// What a request waits on.
@@ -45,11 +55,11 @@ enum Stage {
     Confirming(Checked),
     /// chasmd's answer to registering the folder's project.
     Registering,
-    /// The registered project in the index.
+    /// The registered project in the index, with the checkout or folder
+    /// that holds the folder.
     Indexing {
         project: ProjectId,
-        root: String,
-        path: PathBuf,
+        checked: Checked,
     },
     /// What it shows, showing.
     Showing(Goal),
@@ -75,11 +85,17 @@ struct Batch {
 /// A folder as a request resolves it, before anything registers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Checked {
+    /// As the request gave it.
+    requested: PathBuf,
     /// Resolved: absolute, without symlinks.
     pub path: PathBuf,
-    /// The nearest directory above or at `path` with a `.git`, if any.
+    /// The nearest directory above or at `path` with a `.git`, if any: the
+    /// checkout holding it.
+    checkout: Option<PathBuf>,
+    /// The repository's main checkout, `checkout` unless that is a linked
+    /// worktree.
     pub root: Option<PathBuf>,
-    /// The deepest known checkout or folder project holding `path`.
+    /// The known checkout or folder project that opens for `path`.
     known: Option<WorktreeRef>,
 }
 
@@ -88,8 +104,26 @@ impl Checked {
     fn key(&self) -> PathBuf {
         match &self.known {
             Some(w) => PathBuf::from(&w.path),
-            None => self.root.clone().unwrap_or_else(|| self.path.clone()),
+            None => self.checkout.clone().unwrap_or_else(|| self.path.clone()),
         }
+    }
+
+    /// Whether it resolves to the same folder and repository as `other`.
+    fn same_place(&self, other: &Checked) -> bool {
+        self.path == other.path && self.checkout == other.checkout && self.root == other.root
+    }
+
+    /// Of `worktrees`, the one opening the folder: its checkout, else the
+    /// folder itself.
+    fn holder<'a>(&self, mut worktrees: impl Iterator<Item = &'a str> + Clone) -> Option<String> {
+        let wanted = |dir: &Path| {
+            let mut worktrees = worktrees.clone();
+            worktrees.find(|w| Path::new(w) == dir)
+        };
+        (self.checkout.as_deref())
+            .and_then(wanted)
+            .or_else(|| worktrees.find(|w| Path::new(w) == self.path))
+            .map(str::to_owned)
     }
 }
 
@@ -103,6 +137,7 @@ impl Shell {
                 format!("{turned_away} links or folders weren't opened: too many were waiting."),
                 cx,
             );
+            cx.defer_in(window, |_, _, cx| cx.notify());
         }
         if !self.loaded || !self.workspace_loaded {
             return;
@@ -110,11 +145,15 @@ impl Shell {
         let mut progressed = false;
         loop {
             if self.opener.opening.is_some() {
-                self.advance_opening(cx);
+                progressed |= self.advance_opening(cx);
                 if self.opener.opening.is_some() {
                     break;
                 }
                 progressed = true;
+            }
+            // A sheet a menu asked for opens first.
+            if self.pending_sheet.is_some() {
+                break;
             }
             let Some(request) = Queue::global(cx).update(cx, |queue, _| queue.take()) else {
                 break;
@@ -147,9 +186,14 @@ impl Shell {
             batch.total += 1;
         }
         let target = request.target.clone();
+        self.opener.last_id += 1;
         self.opener.opening = Some(Opening {
+            id: self.opener.last_id,
             request,
             stage: Stage::Checking,
+            listed: false,
+            asking: false,
+            placed: false,
         });
         self.wait_patiently(cx);
         match target {
@@ -169,6 +213,8 @@ impl Shell {
             .is_some_and(|a| a.archived());
         match self.show_session_link(mention, cx) {
             Ok(()) => {
+                // A maximised changes panel would cover it.
+                self.unmaximise_changes(cx);
                 let goal = match archived {
                     true => Goal::Archive(mention.session),
                     false => Goal::Session(mention.session),
@@ -190,14 +236,31 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.set_stage(Stage::Checking);
-        let known = known_checkouts(&self.all);
+        let id = self.opening_id();
+        let here: HashSet<_> = self.model.projects.iter().map(|p| p.id.clone()).collect();
+        let known = known_checkouts(&self.all, &here);
         let check = cx.background_spawn(async move { check_folder(&path, &known) });
         cx.spawn(async move |this, cx| {
             let checked = check.await;
-            this.update(cx, |this, cx| this.folder_checked(checked, ask, asked, cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                if this.still_at(id, |s| matches!(s, Stage::Checking)) {
+                    this.folder_checked(checked, ask, asked, cx);
+                }
+            })
+            .ok();
         })
         .detach();
+    }
+
+    /// The id of the request being opened, else 0.
+    fn opening_id(&self) -> u64 {
+        self.opener.opening.as_ref().map_or(0, |o| o.id)
+    }
+
+    /// Whether the request being opened is still request `id`, at a stage
+    /// `at` accepts.
+    fn still_at(&self, id: u64, at: impl FnOnce(&Stage) -> bool) -> bool {
+        (self.opener.opening.as_ref()).is_some_and(|o| o.id == id && at(&o.stage))
     }
 
     fn folder_checked(
@@ -207,9 +270,6 @@ impl Shell {
         asked: Option<Checked>,
         cx: &mut Context<Self>,
     ) {
-        if !(self.opener.opening.as_ref()).is_some_and(|o| matches!(o.stage, Stage::Checking)) {
-            return;
-        }
         let checked = match checked {
             Ok(checked) => checked,
             Err(why) => return self.finish_opening(Some(why), cx),
@@ -221,12 +281,16 @@ impl Shell {
         {
             return self.finish_opening(None, cx);
         }
-        if let Some(worktree) = checked.known.clone() {
+        // What the user agreed to open is what opens, or they are asked
+        // again.
+        let changed = asked.as_ref().is_some_and(|a| !a.same_place(&checked));
+        if let Some(worktree) = checked.known.clone()
+            && !changed
+        {
             return self.show_checkout(worktree, cx);
         }
         let agreed = asked.as_ref().is_some_and(|a| *a == checked);
         if ask && !agreed {
-            let changed = asked.is_some();
             self.pending_sheet = Some(PendingSheet::OpenFolder {
                 checked: Box::new(checked.clone()),
                 changed,
@@ -234,7 +298,7 @@ impl Shell {
             self.set_stage(Stage::Confirming(checked));
             return cx.notify();
         }
-        self.register_folder(checked.path, cx);
+        self.register_folder(checked, cx);
     }
 
     /// The user answered the sheet asking to open a folder.
@@ -251,12 +315,13 @@ impl Shell {
             return self.finish_opening(None, cx);
         }
         self.wait_patiently(cx);
-        self.check_folder(checked.path.clone(), true, Some(checked), cx);
+        self.check_folder(checked.requested.clone(), true, Some(checked), cx);
     }
 
-    fn register_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(text) = path.to_str().map(str::to_owned) else {
-            return self.finish_opening(Some(format!("Can't open {}.", path.display())), cx);
+    fn register_folder(&mut self, checked: Checked, cx: &mut Context<Self>) {
+        let Some(text) = checked.path.to_str().map(str::to_owned) else {
+            return self
+                .finish_opening(Some(format!("Can't open {}.", checked.path.display())), cx);
         };
         if !self.hub.read(cx).state().can_act() {
             return self.finish_opening(
@@ -265,23 +330,18 @@ impl Shell {
             );
         }
         self.set_stage(Stage::Registering);
+        let id = self.opening_id();
         let action = Action::OpenProject { path: text.clone() };
         self.act_then(action, cx, move |this, _, result, cx| {
-            if !(this.opener.opening.as_ref())
-                .is_some_and(|o| matches!(o.stage, Stage::Registering))
-            {
+            if !this.still_at(id, |s| matches!(s, Stage::Registering)) {
                 return;
             }
             match result {
                 ActResult::Done {
-                    created: Some(Created::Project { project, root }),
+                    created: Some(Created::Project { project, .. }),
                     ..
                 } => {
-                    this.set_stage(Stage::Indexing {
-                        project,
-                        root,
-                        path,
-                    });
+                    this.set_stage(Stage::Indexing { project, checked });
                     cx.notify();
                 }
                 ActResult::Done { .. } => this.finish_opening(
@@ -301,16 +361,10 @@ impl Shell {
     }
 
     /// Selects `worktree` in its profile, as it was left or empty, asking
-    /// for the profile of a project that has none. Its project stays in
-    /// the sidebar, which shows only what it lists.
+    /// for the profile of a project that has none.
     fn show_checkout(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
         self.set_stage(Stage::Showing(Goal::Worktree(worktree.clone())));
-        if !self.listed_in_sidebar(&worktree, cx) {
-            let projects = vec![worktree.project.clone()];
-            self.hub.update(cx, |hub, _| {
-                hub.act(Action::KeepSidebarProjects { projects })
-            });
-        }
+        self.unmaximise_changes(cx);
         let unplaced = self.all.multi() && self.all.worktree_profile(&worktree).is_none();
         if unplaced {
             let root = (self.all.projects.iter())
@@ -329,31 +383,54 @@ impl Shell {
     }
 
     /// Finishes the request being opened once what it shows shows, or
-    /// once it is clear it won't.
-    fn advance_opening(&mut self, cx: &mut Context<Self>) {
-        let Some(opening) = &self.opener.opening else {
-            return;
-        };
+    /// once it is clear it won't; whether it went on to another step.
+    fn advance_opening(&mut self, cx: &mut Context<Self>) -> bool {
         let asking = self.sheet.is_some()
             || self.pending_sheet.is_some()
             || self.switcher.is_some()
             || self.unplaced.is_some()
             || self.assigning.is_some();
+        let Some(opening) = &mut self.opener.opening else {
+            return false;
+        };
+        opening.placed |= self.assigning.is_some();
+        let answered = opening.asking && !asking;
+        opening.asking = asking;
+        // The user's answer took none of the patience.
+        if answered {
+            self.wait_patiently(cx);
+        }
+        let Some(opening) = &self.opener.opening else {
+            return false;
+        };
         let settled = !self.switch_pending() && self.pending_jump.is_none();
         let indexed = match &opening.stage {
-            Stage::Indexing {
-                project,
-                root,
-                path,
-            } => (self.all.projects.iter())
+            Stage::Indexing { project, checked } => (self.all.projects.iter())
                 .find(|p| p.id == *project)
-                .map(|p| holding(path, root, p.worktrees.iter().map(|w| w.path.as_str())))
+                .and_then(|p| checked.holder(p.worktrees.iter().map(|w| w.path.as_str())))
                 .map(|w| WorktreeRef {
                     project: project.clone(),
                     path: w,
                 }),
             _ => None,
         };
+        // The sidebar shows only what it lists, and a path link reopens a
+        // project the user removed from it. Its profile's list, once the
+        // window shows that profile.
+        if let Stage::Showing(Goal::Worktree(worktree)) = &opening.stage
+            && !opening.listed
+            && !self.switch_pending()
+            && self.all.worktree_profile(worktree).is_some()
+            && !self.listed_in_sidebar(worktree, cx)
+        {
+            let project = worktree.project.clone();
+            self.hub
+                .update(cx, |hub, _| hub.act(Action::ListSidebarProject { project }));
+            if let Some(opening) = &mut self.opener.opening {
+                opening.listed = true;
+            }
+            return true;
+        }
         let failed = match &opening.stage {
             // The sheet went without an answer.
             Stage::Confirming(_) if self.sheet.is_none() && self.pending_sheet.is_none() => {
@@ -365,6 +442,9 @@ impl Shell {
                         && self.pending_turn.is_none()
                         && !self.turn_pending(self.selected_chat().cloned(), cx);
                     shown.then_some(None)
+                }
+                Goal::Archive(id) if self.all.agent(*id).is_none() => {
+                    Some(Some("That session wasn't found.".to_owned()))
                 }
                 Goal::Archive(id) => {
                     let shown = self.archive_wanted.is_none()
@@ -379,21 +459,24 @@ impl Shell {
                         && self.worktree.as_ref() == Some(worktree)
                         && self.listed_in_sidebar(worktree, cx);
                     // The user didn't choose a profile for it.
-                    let unplaced =
-                        self.all.multi() && self.all.worktree_profile(worktree).is_none();
+                    let unplaced = !opening.placed
+                        && self.all.multi()
+                        && self.all.worktree_profile(worktree).is_none();
                     (shown || unplaced).then_some(None)
                 }
             },
             _ => None,
         };
         if let Some(worktree) = indexed {
-            return self.show_checkout(worktree, cx);
+            self.show_checkout(worktree, cx);
+            return true;
         }
         if let Some(failure) = failed {
-            return self.finish_opening(failure, cx);
+            self.finish_opening(failure, cx);
+            return true;
         }
         if (self.opener.opening.as_ref()).is_some_and(|o| matches!(o.stage, Stage::Confirming(_))) {
-            return;
+            return false;
         }
         if self.opener.late && !asking {
             let what = match &opening.request.target {
@@ -401,7 +484,9 @@ impl Shell {
                 Target::Folder(_) => "The folder",
             };
             self.finish_opening(Some(format!("{what} took too long to open.")), cx);
+            return true;
         }
+        false
     }
 
     fn turn_pending(
@@ -421,11 +506,14 @@ impl Shell {
     /// Starts [`PATIENCE`] over for the request being opened.
     fn wait_patiently(&mut self, cx: &mut Context<Self>) {
         self.opener.late = false;
+        let id = self.opening_id();
         self.opener.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PATIENCE).await;
             this.update(cx, |this, cx| {
-                this.opener.late = true;
-                cx.notify();
+                if this.still_at(id, |_| true) {
+                    this.opener.late = true;
+                    cx.notify();
+                }
             })
             .ok();
         }));
@@ -481,27 +569,38 @@ fn link_error(e: &LinkError) -> String {
     }
 }
 
+/// A checkout or folder project the index lists, in any profile.
+#[derive(Clone)]
+struct Known {
+    worktree: WorktreeRef,
+    kind: ProjectKind,
+    /// Whether its project is the window's profile's.
+    here: bool,
+}
+
 /// The checkouts and folder projects the index lists, every profile's.
-fn known_checkouts(all: &crate::sidebar::SidebarModel) -> Vec<WorktreeRef> {
+fn known_checkouts(all: &crate::sidebar::SidebarModel, here: &HashSet<ProjectId>) -> Vec<Known> {
     (all.projects.iter())
         .flat_map(|p| {
-            let root = WorktreeRef {
-                project: p.id.clone(),
-                path: p.root.clone(),
+            let known = |path: &str| Known {
+                worktree: WorktreeRef {
+                    project: p.id.clone(),
+                    path: path.to_owned(),
+                },
+                kind: p.kind,
+                here: here.contains(&p.id),
             };
             (p.worktrees.iter())
-                .map(|w| WorktreeRef {
-                    project: p.id.clone(),
-                    path: w.path.clone(),
-                })
-                .chain([root])
+                .map(|w| known(&w.path))
+                .chain([known(&p.root)])
+                .collect::<Vec<_>>()
         })
         .collect()
 }
 
 /// Resolves the folder a request asks to open, and what Chasm knows of
 /// it, reading the file system alone: nothing registers or runs.
-fn check_folder(path: &Path, known: &[WorktreeRef]) -> Result<Checked, String> {
+fn check_folder(path: &Path, known: &[Known]) -> Result<Checked, String> {
     let shown = crate::paths::tilde(&path.to_string_lossy()).to_string();
     if !path.is_absolute() {
         return Err(format!("{shown} isn't an absolute path."));
@@ -516,36 +615,46 @@ fn check_folder(path: &Path, known: &[WorktreeRef]) -> Result<Checked, String> {
     if !resolved.is_dir() {
         return Err(format!("{shown} isn't a folder."));
     }
-    let root = resolved
+    let checkout = resolved
         .ancestors()
         .find(|dir| dir.join(".git").exists())
         .map(Path::to_path_buf);
+    let root = checkout.as_deref().map(main_checkout);
+    // A repository's checkout holds the folders under it but those of a
+    // repository nested in it; a folder project only its own folder.
     let known = known
         .iter()
-        .filter_map(|w| {
-            let dir = chasm_core::os::canonicalize(&w.path).ok()?;
-            resolved
-                .starts_with(&dir)
-                .then(|| (dir.components().count(), w))
+        .filter_map(|k| {
+            let dir = chasm_core::os::canonicalize(&k.worktree.path).ok()?;
+            let holds = match k.kind {
+                ProjectKind::Git => checkout.as_ref() == Some(&dir),
+                ProjectKind::Folder | ProjectKind::Home => resolved == dir,
+            };
+            holds.then(|| ((dir.components().count(), k.here), &k.worktree))
         })
-        .max_by_key(|(depth, _)| *depth)
+        .max_by_key(|(rank, _)| *rank)
         .map(|(_, w)| w.clone());
     Ok(Checked {
+        requested: path.to_owned(),
         path: resolved,
+        checkout,
         root,
         known,
     })
 }
 
-/// The deepest of `root` and `worktrees` holding `path`, else `root`: the
-/// checkout `chasm open` opens for it.
-fn holding<'a>(path: &Path, root: &'a str, worktrees: impl Iterator<Item = &'a str>) -> String {
-    worktrees
-        .chain([root])
-        .filter(|w| path.starts_with(w))
-        .max_by_key(|w| Path::new(w).components().count())
-        .unwrap_or(root)
-        .to_owned()
+/// The main checkout of the repository whose checkout `checkout` is:
+/// itself, unless it is a linked worktree, whose `.git` file names its
+/// git directory inside the main checkout's.
+fn main_checkout(checkout: &Path) -> PathBuf {
+    let linked = || -> Option<PathBuf> {
+        let file = std::fs::read_to_string(checkout.join(".git")).ok()?;
+        let gitdir = checkout.join(file.strip_prefix("gitdir:")?.trim());
+        let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+        let common = chasm_core::os::canonicalize(gitdir.join(common.trim())).ok()?;
+        (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
+    };
+    linked().unwrap_or_else(|| checkout.to_owned())
 }
 
 #[cfg(test)]
@@ -566,14 +675,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_folder_opens_its_deepest_checkout() {
-        let worktrees = ["/r/.worktrees/a", "/r/.worktrees/a-b"];
-        let at = |p: &str| holding(Path::new(p), "/r", worktrees.into_iter());
-        assert_eq!(at("/r/src"), "/r");
-        assert_eq!(at("/r/.worktrees/a/src"), "/r/.worktrees/a");
-        assert_eq!(at("/r/.worktrees/a-b"), "/r/.worktrees/a-b");
-        assert_eq!(at("/elsewhere"), "/r");
+    fn known(project: &str, path: &Path, kind: ProjectKind, here: bool) -> Known {
+        Known {
+            worktree: WorktreeRef {
+                project: ProjectId(project.into()),
+                path: path.to_string_lossy().into_owned(),
+            },
+            kind,
+            here,
+        }
     }
 
     #[test]
@@ -587,11 +697,9 @@ mod tests {
         std::fs::write(base.join("file"), "").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(repo.join("src"), base.join("link")).unwrap();
-        let project = WorktreeRef {
-            project: ProjectId("p".into()),
-            path: repo.to_string_lossy().into_owned(),
-        };
+        let project = known("p", &repo, ProjectKind::Git, true);
         let known = [project.clone()];
+        let project = project.worktree;
 
         let deep = check_folder(&repo.join("src/deep"), &known).unwrap();
         assert_eq!(deep.path, repo.join("src/deep"));
@@ -602,6 +710,7 @@ mod tests {
         {
             let linked = check_folder(&base.join("link"), &known).unwrap();
             assert_eq!(linked.path, repo.join("src"));
+            assert_eq!(linked.requested, base.join("link"));
             assert_eq!(linked.known, Some(project));
         }
         let plain = check_folder(&base.join("plain"), &known).unwrap();
@@ -614,6 +723,81 @@ mod tests {
         assert!(file.ends_with("isn't a folder."), "{file}");
         let relative = check_folder(Path::new("relative"), &known).unwrap_err();
         assert!(relative.ends_with("isn't an absolute path."), "{relative}");
+    }
+
+    #[test]
+    fn a_folder_project_holds_only_its_folder_and_a_repository_not_one_inside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = chasm_core::os::canonicalize(tmp.path()).unwrap();
+        let repo = home.join("repo");
+        let nested = repo.join("vendor/lib");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(nested.join(".git")).unwrap();
+        std::fs::create_dir_all(home.join("notes/sub")).unwrap();
+        let known = [
+            known("h", &home, ProjectKind::Home, true),
+            known("n", &home.join("notes"), ProjectKind::Folder, true),
+            known("r", &repo, ProjectKind::Git, true),
+        ];
+        let at = |p: PathBuf| {
+            let checked = check_folder(&p, &known).unwrap();
+            checked.known.map(|w| w.project.0)
+        };
+        assert_eq!(at(home.clone()).as_deref(), Some("h"));
+        assert_eq!(at(home.join("notes")).as_deref(), Some("n"));
+        // Under a folder project, a folder is new.
+        assert_eq!(at(home.join("notes/sub")), None);
+        assert_eq!(at(repo.join("vendor")).as_deref(), Some("r"));
+        // A repository nested in a checkout is its own.
+        assert_eq!(at(nested.clone()), None);
+        assert_eq!(check_folder(&nested, &known).unwrap().key(), nested);
+    }
+
+    #[test]
+    fn a_checkout_known_twice_opens_in_the_window_s_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = chasm_core::os::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        for (first, second) in [(false, true), (true, false)] {
+            let known = [
+                known("a", &repo, ProjectKind::Git, first),
+                known("b", &repo, ProjectKind::Git, second),
+            ];
+            let checked = check_folder(&repo, &known).unwrap();
+            let want = if first { "a" } else { "b" };
+            assert_eq!(checked.known.unwrap().project.0, want);
+        }
+    }
+
+    #[test]
+    fn a_linked_worktree_names_its_main_checkout_and_opens_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
+        let main = base.join("main");
+        let linked = main.join(".worktrees/feature");
+        let gitdir = main.join(".git/worktrees/feature");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::create_dir_all(linked.join("src")).unwrap();
+        std::fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}\n", gitdir.display()),
+        )
+        .unwrap();
+        std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+
+        let checked = check_folder(&linked.join("src"), &[]).unwrap();
+        assert_eq!(checked.root.as_deref(), Some(main.as_path()));
+        assert_eq!(checked.key(), linked);
+        // It waits for its own checkout, not the main one holding it.
+        let main_text = main.to_str().unwrap();
+        let linked_text = linked.to_str().unwrap();
+        assert_eq!(checked.holder([main_text].into_iter()), None);
+        assert_eq!(
+            checked
+                .holder([main_text, linked_text].into_iter())
+                .as_deref(),
+            Some(linked_text)
+        );
     }
 }
 
@@ -714,6 +898,7 @@ mod shell_tests {
                     action,
                     Action::OpenProject { .. }
                         | Action::KeepSidebarProjects { .. }
+                        | Action::ListSidebarProject { .. }
                         | Action::Layout(
                             LayoutAction::SelectWorktree { .. }
                                 | LayoutAction::OpenAgent { .. }
@@ -796,6 +981,7 @@ mod shell_tests {
             .unwrap()
             .join("repo");
         std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
         let repo_text = repo.to_str().unwrap();
         let (shell, cx) = shown(cx, repo_text);
         let from = acted(cx).len();
@@ -884,13 +1070,48 @@ mod shell_tests {
             "{selected:?}"
         );
         // The sidebar shows only what it lists.
-        let kept = last_acted(cx, |a| matches!(a, Action::KeepSidebarProjects { .. }));
+        let listed = last_acted(cx, |a| matches!(a, Action::ListSidebarProject { .. }));
         assert!(
-            matches!(&kept, Some((_, Action::KeepSidebarProjects { projects }))
-                if *projects == [ProjectId("o".into())]),
-            "{kept:?}"
+            matches!(&listed, Some((_, Action::ListSidebarProject { project }))
+                if project.0 == "o"),
+            "{listed:?}"
         );
         only_navigates(cx, from);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_folder_that_changes_after_the_user_agreed_is_asked_about_again(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
+        let (first, second, link_path) = (base.join("a"), base.join("b"), base.join("l"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::os::unix::fs::symlink(&first, &link_path).unwrap();
+        let (shell, cx) = shown(cx, "/repo");
+        let from = acted(cx).len();
+
+        open(
+            cx,
+            vec![link(open_link(STABLE_SCHEME, &link_path).unwrap())],
+        );
+        let asked = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| match &shell.opener.opening {
+                Some(Opening {
+                    stage: Stage::Confirming(checked),
+                    ..
+                }) => Some(checked.path.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(asked(&shell, cx), Some(first));
+        std::fs::remove_file(&link_path).unwrap();
+        std::os::unix::fs::symlink(&second, &link_path).unwrap();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(asked(&shell, cx), Some(second));
+        shell.read_with(cx, |shell, _| assert!(shell.sheet.is_some()));
+        assert_eq!(acted(cx).len(), from, "{:?}", &acted(cx)[from..]);
     }
 
     #[gpui::test]

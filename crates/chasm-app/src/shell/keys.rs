@@ -1147,6 +1147,16 @@ impl Shell {
         window.focus(&view.focus_handle(cx), cx);
     }
 
+    /// Puts a maximised changes panel back beside the tabs, so what's
+    /// selected shows.
+    pub(super) fn unmaximise_changes(&mut self, cx: &mut Context<Self>) {
+        if let Some(changes) = self.changes.as_mut().filter(|c| c.max) {
+            changes.max = false;
+            let view = changes.view.clone();
+            view.update(cx, |view, cx| view.set_maximised(false, cx));
+        }
+    }
+
     /// Hides the changes panel; what's selected takes the keys again.
     pub(super) fn close_changes(&mut self, cx: &mut Context<Self>) {
         if let Some(changes) = &mut self.changes

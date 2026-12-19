@@ -305,11 +305,7 @@ impl Shell {
             Place::Auto | Place::Tab | Place::App => None,
         };
         // A maximised changes panel would cover it.
-        if let Some(changes) = self.changes.as_mut().filter(|c| c.max) {
-            changes.max = false;
-            let view = changes.view.clone();
-            view.update(cx, |view, cx| view.set_maximised(false, cx));
-        }
+        self.unmaximise_changes(cx);
         // A split is of the pane in view, in the worktree it opens in.
         let beside = (self.loose.is_none() && self.worktree.as_ref() == Some(&worktree))
             .then_some(self.tab.as_ref())

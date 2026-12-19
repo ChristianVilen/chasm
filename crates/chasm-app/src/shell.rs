@@ -2879,6 +2879,11 @@ impl Shell {
             return;
         };
         if self.modal_open() {
+            // A folder waits to be asked about, holding up the links queued
+            // after it; what a menu asked for goes.
+            if matches!(pending, PendingSheet::OpenFolder { .. }) {
+                self.pending_sheet = Some(pending);
+            }
             return;
         }
         let sheet: (gpui::AnyView, Subscription) = match pending {

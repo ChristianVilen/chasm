@@ -247,9 +247,9 @@ impl ChatView {
     }
 
     /// Whether a turn [`Self::go_to_turn`] asked for waits for the prompts
-    /// to be counted.
+    /// to be counted, or for the page that holds it.
     pub(crate) fn turn_pending(&self) -> bool {
-        self.minimap.turn.is_some()
+        self.minimap.turn.is_some() || self.jumping()
     }
 }
 
