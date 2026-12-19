@@ -14,10 +14,11 @@ use crate::style;
 
 const SECOND: i64 = 1_000;
 const MINUTE: i64 = 60 * SECOND;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
 
 /// A turn's work where room is short: `12s` in its first minute, then
-/// `4m`, `1h 3m` and `1d 2h`, rounded down. Past the first minute it
-/// changes once a minute.
+/// `4m`, `1h 3m` and `1d 2h`, rounded down.
 pub fn run_time(ms: i64) -> String {
     let secs = ms.max(0) / SECOND;
     let (m, h) = (secs / 60, secs / 3600);
@@ -165,23 +166,28 @@ pub fn words(row: &AgentRow, now_ms: i64) -> Option<String> {
 }
 
 /// When `row`'s time slot, or the time of a subagent at work under it,
-/// next reads differently after `now_ms`: within a second while a clock
-/// shows seconds, else at the next minute.
+/// next reads differently after `now_ms`. A duration keeps a second unit
+/// (e.g. `1h 3m`) where an age shows only the largest one (`1h`).
 pub fn next_change(row: &AgentRow, now_ms: i64) -> Option<i64> {
     let at = |elapsed: i64, step: i64| now_ms + step - elapsed % step;
+    let running = |elapsed| match elapsed {
+        t if t < MINUTE => at(t, SECOND),
+        t if t < DAY => at(t, MINUTE),
+        t => at(t, HOUR),
+    };
     let lead = phase(row, now_ms).map(|phase| match phase {
-        Phase::Working { worked_ms } if worked_ms < MINUTE => at(worked_ms, SECOND),
-        Phase::Working { worked_ms } => at(worked_ms, MINUTE),
+        Phase::Working { worked_ms } => running(worked_ms),
         Phase::Waiting { since_ms: ms, .. } | Phase::Quiet { ms, .. } => {
-            at((now_ms - ms).max(0), MINUTE)
+            match (now_ms - ms).max(0) {
+                t if t < HOUR => at(t, MINUTE),
+                t if t < DAY => at(t, HOUR),
+                t => at(t, DAY),
+            }
         }
     });
     let subagents = (row.subagents.iter())
         .filter(|s| !s.needs_approval)
-        .filter_map(|s| {
-            let elapsed = (now_ms - s.started_ms?).max(0);
-            Some(at(elapsed, if elapsed < MINUTE { SECOND } else { MINUTE }))
-        });
+        .filter_map(|s| Some(running((now_ms - s.started_ms?).max(0))));
     lead.into_iter().chain(subagents).min()
 }
 
@@ -234,6 +240,33 @@ mod tests {
 
     fn slot_text(row: &AgentRow, now: i64) -> String {
         slot(row, now).unwrap().text
+    }
+
+    #[test]
+    fn older_clocks_wake_at_the_next_visible_change() {
+        let now = 10 * DAY;
+        let check = |agent: AgentRow, delay| {
+            let due = now + delay;
+            assert_eq!(next_change(&agent, now), Some(due));
+            assert_eq!(slot_text(&agent, now), slot_text(&agent, due - 1));
+            assert_ne!(slot_text(&agent, now), slot_text(&agent, due));
+        };
+        for (age, delay) in [
+            (HOUR - 1, 1),
+            (HOUR, HOUR),
+            (DAY - MINUTE, MINUTE),
+            (DAY + HOUR, DAY - HOUR),
+        ] {
+            let mut idle = row(SessionStatus::Idle {});
+            idle.last_activity_ms = now - age;
+            check(idle, delay);
+            check(
+                waiting(AttentionReason::Question {}, now - age, None),
+                delay,
+            );
+        }
+        check(working(now - HOUR, 0), MINUTE);
+        check(working(now - DAY, MINUTE), HOUR - MINUTE);
     }
 
     #[test]
