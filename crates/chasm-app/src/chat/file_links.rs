@@ -625,7 +625,7 @@ impl ChatView {
             Some(Place::Home | Place::Folder)
         );
         let paths = worktree.filter(|_| !folder).and_then(|(w, _)| {
-            FileIndex::global(cx).update(cx, |index, cx| index.paths(Path::new(&w.path), cx))
+            FileIndex::global(cx).update(cx, |index, cx| index.citations(Path::new(&w.path), cx))
         });
         let key = self
             .files_root()

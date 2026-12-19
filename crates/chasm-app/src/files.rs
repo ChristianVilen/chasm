@@ -4,8 +4,8 @@
 //! where it is a git checkout (tracked files and untracked ones it doesn't
 //! ignore), and shared by every chat in it. A list in use is read again
 //! once it is [`STALE`], keeping the old one until the new one is ready, so
-//! files that come and go show up while the user goes on typing. With it
-//! come the files changed in the checkout, as `git status` tells.
+//! files that come and go show up while the user goes on typing. Only the
+//! composer asks for changes from `git status`. Transcript links use names.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -25,11 +25,16 @@ const CAP: usize = 200_000;
 pub type Paths = Arc<Listing>;
 
 #[derive(Debug, Default, PartialEq)]
-pub struct Listing {
+struct Packed {
     /// Worktree-relative paths packed end to end, sorted for citation lookups.
     names: String,
     /// Each path starts at the previous path's end, or byte zero.
     ends: Vec<usize>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Listing {
+    packed: Arc<Packed>,
     /// Its files changed since the last commit, still there, the latest
     /// changed first.
     pub changed: Vec<Changed>,
@@ -46,9 +51,12 @@ impl Listing {
             names.push_str(&path);
             ends.push(names.len());
         }
+        Self::with_changes(Arc::new(Packed { names, ends }), changed)
+    }
+
+    fn with_changes(packed: Arc<Packed>, changed: Vec<Changed>) -> Self {
         let mut listing = Self {
-            names,
-            ends,
+            packed,
             changed,
             changes: HashMap::new(),
         };
@@ -61,12 +69,13 @@ impl Listing {
     }
 
     fn path(&self, i: usize) -> &str {
-        let start = if i == 0 { 0 } else { self.ends[i - 1] };
-        &self.names[start..self.ends[i]]
+        let Packed { names, ends } = self.packed.as_ref();
+        let start = if i == 0 { 0 } else { ends[i - 1] };
+        &names[start..ends[i]]
     }
 
     fn index(&self, path: &str) -> Option<usize> {
-        let mut search = 0..self.ends.len();
+        let mut search = 0..self.packed.ends.len();
         while !search.is_empty() {
             let mid = search.start.midpoint(search.end);
             match self.path(mid).cmp(path) {
@@ -79,7 +88,7 @@ impl Listing {
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
-        (0..self.ends.len()).map(|i| self.path(i))
+        (0..self.packed.ends.len()).map(|i| self.path(i))
     }
 
     /// Whether `path`, relative to the worktree, is one of its paths.
@@ -113,6 +122,10 @@ struct Root {
     paths: Option<Paths>,
     read: Option<Instant>,
     reading: bool,
+    /// The last read included the composer's changed files.
+    with_changes: bool,
+    /// A completion request arrived while a read was in progress.
+    requested_changes: bool,
     used: Option<Instant>,
 }
 
@@ -130,9 +143,17 @@ impl FileIndex {
         index
     }
 
-    /// The paths of the worktree at `root`, if read; reads them if they
-    /// aren't, or are stale. The index notifies once a read is done.
+    /// The composer's paths, with the most recently changed files.
     pub fn paths(&mut self, root: &Path, cx: &mut Context<Self>) -> Option<Paths> {
+        self.read(root, true, cx)
+    }
+
+    /// Only the names are needed to resolve citations.
+    pub fn citations(&mut self, root: &Path, cx: &mut Context<Self>) -> Option<Paths> {
+        self.read(root, false, cx)
+    }
+
+    fn read(&mut self, root: &Path, with_changes: bool, cx: &mut Context<Self>) -> Option<Paths> {
         let now = Instant::now();
         if !self.roots.contains_key(root) && self.roots.len() >= KEPT {
             let oldest = self
@@ -148,14 +169,30 @@ impl FileIndex {
         let entry = self.roots.entry(root.to_owned()).or_default();
         entry.used = Some(now);
         let stale = entry.read.is_none_or(|at| now - at >= STALE);
-        if stale && !entry.reading {
+        if entry.reading {
+            entry.requested_changes |= with_changes;
+        } else if stale || (with_changes && !entry.with_changes) {
             entry.reading = true;
             let dir = root.to_owned();
             let old = entry.paths.clone();
             // Compared off the main thread too: only a changed list comes back.
             let task = cx.background_spawn(async move {
-                let listing = Listing::new(list(&dir), changed(&dir));
-                (old.as_deref() != Some(&listing)).then(|| Arc::new(listing))
+                let listing = match &old {
+                    Some(old) if !stale => Listing::with_changes(old.packed.clone(), changed(&dir)),
+                    _ => Listing::new(
+                        list(&dir),
+                        if with_changes {
+                            changed(&dir)
+                        } else {
+                            Vec::new()
+                        },
+                    ),
+                };
+                let same = old.is_some_and(|old| {
+                    old.packed == listing.packed
+                        && (!with_changes || old.changed == listing.changed)
+                });
+                (!same).then(|| Arc::new(listing))
             });
             let root = root.to_owned();
             cx.spawn(async move |this, cx| {
@@ -165,15 +202,28 @@ impl FileIndex {
                         return;
                     };
                     entry.reading = false;
-                    entry.read = Some(Instant::now());
+                    if stale {
+                        entry.read = Some(Instant::now());
+                    }
+                    let upgraded = with_changes && !entry.with_changes;
+                    entry.with_changes = with_changes;
+                    let requested = std::mem::take(&mut entry.requested_changes);
+                    if changed.is_some() || upgraded {
+                        cx.notify();
+                    }
                     if let Some(paths) = changed {
                         entry.paths = Some(paths);
-                        cx.notify();
+                    }
+                    if requested && !with_changes {
+                        this.paths(&root, cx);
                     }
                 })
                 .ok();
             })
             .detach();
+        }
+        if with_changes && !entry.with_changes {
+            return None;
         }
         entry.paths.clone()
     }
@@ -199,37 +249,39 @@ pub fn list(root: &Path) -> Vec<String> {
 /// Git's tracked and untracked, not ignored files, less those deleted
 /// from the worktree.
 fn git_files(root: &Path) -> Option<Vec<String>> {
-    let ls = |args: &[&str]| -> Option<Vec<String>> {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(["ls-files", "-z"])
-            .args(args)
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        out.status.success().then(|| {
-            out.stdout
-                .split(|b| *b == 0)
-                .filter(|p| !p.is_empty())
-                .filter_map(|p| std::str::from_utf8(p).ok())
-                .map(str::to_owned)
-                .collect()
-        })
-    };
-    let all = ls(&[
-        "--cached",
-        "--others",
-        "--exclude-standard",
-        "--deduplicate",
-    ])?;
-    let deleted: BTreeSet<String> = ls(&["--deleted"])?.into_iter().collect();
-    let mut files: Vec<String> = all
-        .into_iter()
-        .filter(|f| !deleted.contains(f))
-        .take(CAP)
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "ls-files",
+            "-z",
+            "-t",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--deleted",
+        ])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    // A deleted path occurs twice, once in the index and once tagged R.
+    // Collect the deletions before applying the limit to the surviving paths.
+    let records = out.stdout.split(|b| *b == 0);
+    let deleted: BTreeSet<_> = records
+        .clone()
+        .filter_map(|p| p.strip_prefix(b"R "))
         .collect();
-    files.sort();
+    let mut files: Vec<String> = records
+        .filter_map(|p| p.get(2..))
+        .filter(|p| !deleted.contains(p))
+        .filter_map(|p| std::str::from_utf8(p).ok())
+        .take(CAP)
+        .map(str::to_owned)
+        .collect();
+    files.sort_unstable();
     files.dedup();
     Some(files)
 }
@@ -405,6 +457,7 @@ mod tests {
             "target/out",
             ".gitignore",
             "new.txt",
+            "R keep.txt",
         ] {
             std::fs::write(root.join(f), "x").unwrap();
         }
@@ -420,11 +473,49 @@ mod tests {
                 "src/",
                 "src/deep/",
                 ".gitignore",
+                "R keep.txt",
                 "new.txt",
                 "src/deep/a b.rs",
                 "src/main.rs"
             ]
         );
+    }
+
+    #[gpui::test]
+    fn completion_during_a_citation_read_adds_status_to_the_same_names(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        std::fs::write(root.join("new.txt"), "new").unwrap();
+        let index = cx.new(|_| FileIndex::default());
+        index.update(cx, |index, cx| {
+            assert!(index.citations(root, cx).is_none());
+            assert!(index.paths(root, cx).is_none());
+        });
+        cx.run_until_parked();
+        let paths = index.update(cx, |index, cx| index.paths(root, cx).unwrap());
+        assert!(paths.change("new.txt").unwrap().added);
+
+        std::fs::write(root.join("second.txt"), "next").unwrap();
+        index.update(cx, |index, cx| {
+            let entry = index.roots.get_mut(root).unwrap();
+            entry.read = Some(Instant::now() - STALE);
+            assert!(Arc::ptr_eq(&index.citations(root, cx).unwrap(), &paths));
+        });
+        cx.run_until_parked();
+        let citations = index.update(cx, |index, cx| {
+            let names = index.citations(root, cx).unwrap();
+            assert!(names.contains("second.txt"));
+            assert!(names.changed.is_empty());
+            assert!(index.paths(root, cx).is_none());
+            names
+        });
+        cx.run_until_parked();
+        let complete = index.update(cx, |index, cx| index.paths(root, cx).unwrap());
+        assert!(Arc::ptr_eq(&citations.packed, &complete.packed));
+        assert!(complete.change("second.txt").unwrap().added);
     }
 
     #[test]
