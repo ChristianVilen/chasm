@@ -1295,21 +1295,22 @@ fn layouts_are_stored_published_and_survive_restarts() {
         ),
         Err(Rejection::NotFound {})
     );
+    // Selecting another pane unzooms, so select before zooming.
     for action in [
-        L::SetZoom {
+        L::SelectPane {
             target: target(Some(3)),
+            window,
+            pane: p1,
+        },
+        L::SetZoom {
+            target: target(Some(4)),
             window,
             zoomed: true,
         },
         L::RenameTab {
-            target: target(Some(4)),
-            window,
-            name: Some("servers".into()),
-        },
-        L::SelectPane {
             target: target(Some(5)),
             window,
-            pane: p1,
+            name: Some("servers".into()),
         },
         L::SelectWorktree {
             worktree: owner.clone(),
