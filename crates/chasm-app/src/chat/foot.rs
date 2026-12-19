@@ -146,7 +146,10 @@ impl ChatView {
         };
         if let Some((view, menu)) = self.model_view(cx) {
             pills += 1;
-            let name = view.now.as_deref().unwrap_or(super::meta::DEFAULT_MODEL);
+            let name = match self.model_listing(cx) {
+                true => super::meta::LISTING_MODEL,
+                false => view.now.as_deref().unwrap_or(super::meta::DEFAULT_MODEL),
+            };
             need += MODEL_CHROME + width(name, style::ty::LABEL);
             if menu {
                 need += MODEL_MENU;

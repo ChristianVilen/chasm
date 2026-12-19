@@ -854,6 +854,10 @@ pub struct StartDefaults {
     pub mode: Option<Preset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Preset>,
+    /// For a session that never ran, what each other harness would start
+    /// with in its place, so a change of harness shows them at once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<(Harness, StartDefaults)>,
 }
 
 /// One of a session's [`StartDefaults`].

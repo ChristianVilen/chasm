@@ -2494,17 +2494,45 @@ impl ChatView {
             .is_some_and(|l| matches!(l.state.turn, chasm_model::TurnState::Running { .. }))
     }
 
-    /// Before Live arrives, the Index can already name the starting model
-    /// and show its effort scale. The picker always uses Live's full list.
+    /// Before Live lists models, the Index can already name the starting
+    /// model and show its effort scale. The picker always uses Live's full
+    /// list.
     pub(super) fn display_models<'a>(&'a self, cx: &'a App) -> &'a [chasm_model::ModelOption] {
-        match self.live_ref(cx).filter(|_| !self.harness_pending()) {
-            Some(live) => live.models(),
+        match (self.live_ref(cx).filter(|_| !self.harness_pending()))
+            .map(LiveSnapshot::models)
+            .filter(|m| !m.is_empty())
+        {
+            Some(models) => models,
             None => self
                 .facts
                 .as_ref()
                 .and_then(|f| f.defaults.listed_model.as_deref())
                 .map_or(&[], std::slice::from_ref),
         }
+    }
+
+    /// Whether the model the pill shows is one the agent lists but hasn't
+    /// yet, so its name is still to come: shown as a blank, never as the
+    /// ID it would replace.
+    pub(super) fn model_listing(&self, cx: &App) -> bool {
+        let Some(facts) = self.facts.as_ref().filter(|f| f.caps().reported_models) else {
+            return false;
+        };
+        let live = self.live_ref(cx).filter(|_| !self.harness_pending());
+        // A list being read again may lack a model the new one names.
+        let listing = live.is_none_or(|l| {
+            l.state.models.is_empty() && l.catalog.as_ref().is_some_and(|c| c.pending)
+        });
+        let reported = self.live_ref(cx).and_then(|l| l.state.model.as_deref());
+        let id = (facts.model.as_deref()).or(reported).or(facts
+            .defaults
+            .model
+            .as_ref()
+            .map(chasm_protocol::Preset::value));
+        listing
+            && id.is_some_and(|id| {
+                chasm_model::ModelOption::find(self.display_models(cx), id).is_none()
+            })
     }
 
     /// What the model pill shows, and whether it opens a menu; nothing
@@ -2517,18 +2545,23 @@ impl ChatView {
         let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
         let listed = self.display_models(cx);
         let default = self.facts.as_ref().and_then(|f| f.defaults.model.as_ref());
-        let view = meta::ModelView::of(
+        let mut view = meta::ModelView::of(
             harness,
             listed,
             reported.as_deref(),
             chosen.as_deref(),
             default,
         );
+        let listing = self.model_listing(cx);
+        if listing {
+            view.now = None;
+            view.next = None;
+        }
         // An agent that lists its own models has no choice until it does.
         let choosable = choosable && (!harness.caps().reported_models || !listed.is_empty());
         // Before its first run it says what it starts with, known or not.
         let blank = self.facts.as_ref().is_some_and(|f| f.blank);
-        (view.now.is_some() || choosable || blank).then_some((view, choosable))
+        (view.now.is_some() || listing || choosable || blank).then_some((view, choosable))
     }
 
     fn model_choices(
@@ -2551,7 +2584,10 @@ impl ChatView {
                 .when_some(subtitle, MenuItem::subtitle)
         };
         if harness.caps().reported_models {
-            let listed = self.live_ref(cx).map_or(&[][..], |l| l.models());
+            // Not another harness's, while a change of harness is on its way.
+            let listed = (self.live_ref(cx))
+                .filter(|_| !self.harness_pending())
+                .map_or(&[][..], |l| l.models());
             meta::picker_models(listed, hide_older, checked)
                 .map(|m| choice(m.id.clone(), m.name.clone(), m.provider.clone()))
                 .collect()
@@ -2585,8 +2621,13 @@ impl ChatView {
             view.next.is_none() && view.now.as_deref() != Some(*id) && ran.as_deref() != Some(*id)
         });
         let enabled = enabled && choosable;
-        let pill = meta::model_pill(harness, view.now, id, ran.as_deref(), choosable, inert, cx)
-            .when(enabled, |p| {
+        let name = match self.model_listing(cx) {
+            true => meta::PillName::Listing,
+            false => meta::PillName::of(view.now),
+        };
+        let pill = meta::model_pill(harness, name, id, ran.as_deref(), choosable, inert, cx).when(
+            enabled,
+            |p| {
                 p.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
                     .on_menu_click(
@@ -2596,7 +2637,8 @@ impl ChatView {
                             cx.notify();
                         }),
                     )
-            });
+            },
+        );
         let menu = (enabled && self.model_menu).then(|| {
             let heading = MenuItem::heading(harness.display_name())
                 .when(harness == Harness::Claude, |h| {

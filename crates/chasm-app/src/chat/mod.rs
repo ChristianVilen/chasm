@@ -249,7 +249,7 @@ pub struct ChatView {
     /// Harness, effort and mode choices chasmd hasn't answered, in the
     /// order made: shown over what the `Index` says until it answers.
     unanswered: Vec<(chasm_model::ActionId, settings::Choice)>,
-    /// What each harness the never-run session was set to starts with,
+    /// What each harness the never-run session can be set to starts with,
     /// as the `Index` last said, for a choice of it to show at once.
     start_defaults: HashMap<chasm_model::Harness, chasm_protocol::StartDefaults>,
     /// The effort and mode the `Index` stopped naming once chasmd gave
@@ -824,16 +824,24 @@ impl ChatView {
         };
         let facts = facts.map(|mut f| {
             if f.blank {
+                for (harness, defaults) in std::mem::take(&mut f.defaults.others) {
+                    self.start_defaults.insert(harness, defaults);
+                }
                 self.start_defaults.insert(f.harness, f.defaults.clone());
             }
             self.unanswered_over(&mut f);
             f
         });
         if facts != self.facts {
+            let harness = |f: &Option<Facts>| f.as_ref().map(|f| f.harness);
+            let new_harness = harness(&facts) != harness(&self.facts);
             self.hand_over(facts.as_ref(), cx);
             self.facts = facts;
             self.sync_mcp(cx);
             self.choices_changed(completion::Kind::File, cx);
+            if new_harness {
+                self.commands_changed(cx);
+            }
             cx.notify();
         }
         // A session the draft mentions may have a new title or place.
@@ -871,11 +879,21 @@ impl ChatView {
         }
     }
 
+    /// Follows a change in what a prompt can name.
+    fn commands_changed(&mut self, cx: &mut Context<Self>) {
+        self.choices_changed(completion::Kind::Command, cx);
+        // A prompt that starts a skill says so under it.
+        self.dirty = true;
+    }
+
     fn prompt_commands<'a>(
         &self,
         cx: &'a App,
     ) -> impl Iterator<Item = &'a chasm_model::AgentCommand> + use<'a> {
-        let reported = self.live_ref(cx).map_or(&[][..], LiveSnapshot::commands);
+        // Another harness's, while a change of harness is on its way.
+        let reported = (self.live_ref(cx))
+            .filter(|_| !self.harness_pending())
+            .map_or(&[][..], LiveSnapshot::commands);
         // A skill named $compact remains a separate choice. Put the
         // native commands first so they win an exact tie.
         let native: &[_] = match self.harness() {
@@ -1088,9 +1106,7 @@ impl ChatView {
             }
             self.live_shown = live;
             if new_commands {
-                self.choices_changed(completion::Kind::Command, cx);
-                // A prompt that starts a skill says so under it.
-                self.dirty = true;
+                self.commands_changed(cx);
             }
             if new_turn {
                 self.dirty = true;

@@ -942,18 +942,19 @@ impl ChatView {
         if self.starts_worktree() {
             return None;
         }
-        let live = self.live_ref(cx)?;
+        // Another harness's, while a change of harness is on its way.
+        let live = self.live_ref(cx).filter(|_| !self.harness_pending());
         let id = facts
             .model
             .as_deref()
-            .or(live.state.model.as_deref())
+            .or(live.and_then(|l| l.state.model.as_deref()))
             .or_else(|| facts.defaults.model.as_ref().map(Preset::value));
-        let model = chasm_model::ModelOption::speed_model(live.models(), id)
+        let model = chasm_model::ModelOption::speed_model(self.display_models(cx), id)
             .filter(|m| !m.speeds.is_empty())?;
         Some(SpeedView {
             model,
-            selected: live.speed.tier.as_deref().unwrap_or(chasm_model::STANDARD),
-            report: live.state.speed.as_ref(),
+            selected: (live.and_then(|l| l.speed.tier.as_deref())).unwrap_or(chasm_model::STANDARD),
+            report: live.and_then(|l| l.state.speed.as_ref()),
         })
     }
 
@@ -1369,6 +1370,10 @@ impl ChatView {
             return;
         };
         let (_, choice) = self.unanswered.remove(at);
+        // The agent's own commands are back.
+        if matches!(choice, Choice::Harness { .. }) && !self.harness_pending() {
+            self.commands_changed(cx);
+        }
         if let chasm_protocol::ActResult::Rejected { reason } = &acked.result {
             let what = match choice {
                 Choice::Harness { .. } => "the agent",
@@ -1863,6 +1868,230 @@ mod tests {
         // Codex's defaults, seen on the way, show from the next press on.
         cx.simulate_keystrokes("shift-tab shift-tab");
         assert_eq!(shown(cx), (Harness::Codex, None, fallback(Harness::Codex)));
+    }
+
+    #[gpui::test]
+    fn a_change_of_agent_shows_what_it_starts_with_in_its_first_frame(cx: &mut TestAppContext) {
+        use super::super::tests::serve_live;
+        use chasm_model::{AgentCommand, CommandKind, ModelOption, SpeedTier};
+        use chasm_protocol::{
+            ActResult, Availability, CommandCatalog, DaemonPhase, DaemonRow, HarnessRow, Row,
+            SessionStatus,
+        };
+        // Claude's commands and a model with speeds, which Pi has neither of.
+        let mut claude = live(1, "");
+        claude.state.commands.push(AgentCommand {
+            kind: CommandKind::Command,
+            name: "release".into(),
+            description: None,
+            argument_hint: None,
+            source: None,
+        });
+        claude.state.models.push(ModelOption {
+            id: "opus".into(),
+            name: "Opus".into(),
+            provider: None,
+            default: true,
+            efforts: vec![],
+            default_effort: None,
+            speeds: vec![SpeedTier {
+                id: "priority".into(),
+                name: "Fast".into(),
+                description: "2x speed".into(),
+            }],
+        });
+        let (chat, cx) = asked(cx, claude);
+        let pi = StartDefaults {
+            model: Some(Preset::Set {
+                value: "openai/gpt-6.2-sol".into(),
+            }),
+            effort: Some(Preset::Set {
+                value: "high".into(),
+            }),
+            ..StartDefaults::default()
+        };
+        let blank = |harness: Harness, defaults: StartDefaults| {
+            let mut row = indexed("high", "a");
+            row.harness = harness;
+            row.effort = None;
+            row.status = SessionStatus::New {};
+            row.defaults = Some(defaults);
+            Row::Session(row)
+        };
+        let daemon = Row::Daemon(DaemonRow {
+            phase: DaemonPhase::Ready {},
+            harnesses: [Harness::Claude, Harness::Pi]
+                .map(|harness| HarnessRow {
+                    harness,
+                    availability: Availability::Ready {},
+                })
+                .to_vec(),
+            usage: Vec::new(),
+            plugin_problem: None,
+            profiles: Vec::new(),
+        });
+        // The blank session's row says what Pi would start with, before
+        // it was ever set to Pi.
+        let claude_defaults = StartDefaults {
+            others: vec![(Harness::Pi, pi.clone())],
+            ..StartDefaults::default()
+        };
+        serve_rows(
+            cx,
+            1,
+            vec![daemon, blank(Harness::Claude, claude_defaults)],
+            Vec::new(),
+        );
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.speed_label(cx).as_deref(), Some("Standard"));
+            assert!(chat.prompt_commands(cx).any(|c| c.name == "release"));
+        });
+        // The model pill, the effort, the speed pill and the commands a
+        // prompt can name.
+        let shown = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, cx| {
+                let (view, _) = chat.model_view(cx).unwrap();
+                (
+                    chat.harness(),
+                    view.now,
+                    chat.model_listing(cx),
+                    chat.effort_text(cx).map(|t| t.label),
+                    chat.speed_label(cx),
+                    chat.mode_text(cx).map(|t| t.label),
+                    chat.prompt_commands(cx).any(|c| c.name == "release"),
+                )
+            })
+        };
+        let listing = (
+            Harness::Pi,
+            None,
+            true,
+            Some("High effort".to_owned()),
+            None,
+            None,
+            false,
+        );
+
+        // Pi's model and effort at once; its model's name is still to be
+        // listed, so no raw ID stands in for it.
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(shown(cx), listing);
+        let sent = cx.update(|_, cx| {
+            let hub = crate::sync::SyncHub::global(cx).read(cx);
+            (hub.acted().iter())
+                .find_map(|(id, a)| matches!(a, Action::SetHarness { .. }).then_some(*id))
+                .unwrap()
+        });
+
+        // chasmd takes it and starts listing Pi's models.
+        serve_rows(
+            cx,
+            2,
+            vec![blank(Harness::Pi, pi.clone())],
+            vec![(
+                sent,
+                ActResult::Done {
+                    created: None,
+                    draft_rev: None,
+                },
+            )],
+        );
+        let pending = |models: Vec<ModelOption>| chasm_protocol::LiveSnapshot {
+            catalog: Some(CommandCatalog {
+                commands: Vec::new(),
+                pending: models.is_empty(),
+                models,
+            }),
+            ..live(1, "")
+        };
+        serve_live(cx, vec![(1, pending(Vec::new()))], 1);
+        assert_eq!(shown(cx), listing);
+
+        // Its list names the model.
+        let sol = ModelOption {
+            id: "openai/gpt-6.2-sol".into(),
+            name: "GPT-6.2 Sol".into(),
+            provider: Some("openai".into()),
+            default: false,
+            efforts: vec!["low".into(), "medium".into(), "high".into()],
+            default_effort: None,
+            speeds: vec![],
+        };
+        serve_live(cx, vec![(1, pending(vec![sol]))], 2);
+        assert_eq!(
+            shown(cx),
+            (
+                Harness::Pi,
+                Some("GPT-6.2 Sol".to_owned()),
+                false,
+                Some("High effort".to_owned()),
+                None,
+                None,
+                false,
+            )
+        );
+    }
+
+    #[gpui::test]
+    fn a_list_read_again_hides_a_model_it_lacks_until_read(cx: &mut TestAppContext) {
+        use super::super::tests::serve_live;
+        let listed = |pending: bool| chasm_protocol::LiveSnapshot {
+            catalog: Some(chasm_protocol::CommandCatalog {
+                commands: Vec::new(),
+                models: vec![chasm_model::ModelOption {
+                    id: "local/tiny".into(),
+                    name: "Tiny".into(),
+                    provider: None,
+                    default: true,
+                    efforts: vec![],
+                    default_effort: None,
+                    speeds: vec![],
+                }],
+                pending,
+            }),
+            ..live(1, "")
+        };
+        let (chat, cx) = asked(cx, listed(true));
+        let mut session = facts(Harness::Pi, "/".into());
+        session.blank = true;
+        session.defaults.model = Some(Preset::Set {
+            value: "openai/gpt-6.2-sol".into(),
+        });
+        chat.update(cx, |chat, cx| {
+            chat.facts = Some(session.clone());
+            assert!(chat.model_listing(cx));
+            assert_eq!(chat.model_name(cx), None);
+        });
+        serve_live(cx, vec![(1, listed(false))], 1);
+        chat.update(cx, |chat, cx| {
+            chat.facts = Some(session);
+            assert!(!chat.model_listing(cx));
+            assert_eq!(chat.model_name(cx).as_deref(), Some("openai/gpt-6.2-sol"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_model_missing_from_the_agents_list_shows_by_its_id(cx: &mut TestAppContext) {
+        // The list is read and lacks the model: its ID is all there is.
+        let snapshot = chasm_protocol::LiveSnapshot {
+            catalog: Some(chasm_protocol::CommandCatalog {
+                commands: Vec::new(),
+                models: Vec::new(),
+                pending: false,
+            }),
+            ..live(1, "")
+        };
+        let (chat, cx) = asked(cx, snapshot);
+        chat.update(cx, |chat, cx| {
+            let mut session = facts(Harness::Pi, "/".into());
+            session.blank = true;
+            session.defaults.model = Some(Preset::Set {
+                value: "local/custom".into(),
+            });
+            chat.facts = Some(session);
+            assert!(!chat.model_listing(cx));
+            assert_eq!(chat.model_name(cx).as_deref(), Some("local/custom"));
+        });
     }
 
     #[gpui::test]

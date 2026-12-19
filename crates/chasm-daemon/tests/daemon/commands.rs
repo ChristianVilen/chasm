@@ -6894,6 +6894,7 @@ fn a_queued_prompt_waits_out_a_removal_of_its_worktree() {
 /// reports its own, and the row keeps only the effort it started on.
 #[test]
 fn an_unstarted_session_shows_what_its_agent_starts_with() {
+    use chasm_model::Harness;
     use chasm_protocol::{Preset, StartDefaults};
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("notes.txt");
@@ -6913,6 +6914,16 @@ fn an_unstarted_session_shows_what_its_agent_starts_with() {
     assert_eq!(defaults.model, set("sonnet"));
     assert_eq!(defaults.effort, set("low"));
     assert_eq!(defaults.mode, None);
+    // And what each other harness would start with in its place.
+    let others: Vec<_> = defaults.others.iter().map(|(h, _)| *h).collect();
+    assert_eq!(others, [Harness::Pi, Harness::Agy, Harness::Codex]);
+    let pi = &defaults.others[0].1;
+    assert_eq!(
+        pi.effort,
+        Some(Preset::Fallback {
+            value: "medium".into()
+        })
+    );
 
     // An edit of the settings shows with the row's next change. The
     // user's `effortLevel` isn't Claude's for any model.

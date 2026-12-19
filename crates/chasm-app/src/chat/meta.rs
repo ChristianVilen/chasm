@@ -136,6 +136,26 @@ pub(super) fn picker_models<'a>(
 /// known.
 pub(super) const DEFAULT_MODEL: &str = "Default model";
 
+/// What stands in for a model's name while the agent's list of models,
+/// which names it, is read: a blank about as wide as a name.
+pub(super) const LISTING_MODEL: &str = "GPT-0.0 Model";
+
+/// What the model pill names.
+pub(super) enum PillName {
+    /// The model, by this name.
+    Named(String),
+    /// A model not known yet.
+    Unknown,
+    /// A model whose name is still to be listed.
+    Listing,
+}
+
+impl PillName {
+    pub fn of(name: Option<String>) -> Self {
+        name.map_or(Self::Unknown, Self::Named)
+    }
+}
+
 /// The model pill (`.mpill`): the harness's mark and the model's name, cut
 /// short to fit, with a chevron when it opens a menu, and a tooltip unless
 /// `inert`. The tooltip gives the model's `id` as the agent reported it,
@@ -143,7 +163,7 @@ pub(super) const DEFAULT_MODEL: &str = "Default model";
 /// record says.
 pub(super) fn model_pill(
     harness: Harness,
-    name: Option<String>,
+    name: PillName,
     id: Option<&str>,
     ran: Option<&str>,
     menu: bool,
@@ -179,13 +199,23 @@ pub(super) fn model_pill(
             style::ty::LABEL,
             cx,
         ))
-        .child(
-            div()
+        .child(match name {
+            PillName::Listing => div()
+                .min_w_0()
+                .overflow_hidden()
+                .rounded(style::radius::R5)
+                .bg(style::alpha(style::muted(), 0.14))
+                .text_color(transparent_black())
+                .child(LISTING_MODEL),
+            name => div()
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
-                .child(name.unwrap_or_else(|| DEFAULT_MODEL.to_owned())),
-        )
+                .child(match name {
+                    PillName::Named(name) => name,
+                    _ => DEFAULT_MODEL.to_owned(),
+                }),
+        })
         .when(menu, |pill| {
             pill.child(crate::icons::beside_text(
                 icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()),

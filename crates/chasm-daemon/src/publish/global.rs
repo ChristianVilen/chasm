@@ -1444,14 +1444,38 @@ impl Actor {
     /// starts on while listing its commands.
     fn start_defaults(&self, id: SessionId) -> Option<StartDefaults> {
         let entry = self.sessions.get(&id)?;
-        let cwd = Path::new(&entry.cwd);
         let config = self.setup.settings.config();
         let profile = crate::profile::of_session(&self.setup.db, &config, &id.to_string())
             .inspect_err(|e| eprintln!("chasmd: session {id}: {e}"))
             .ok()?;
+        let mut defaults = self.harness_defaults(
+            entry,
+            entry.harness,
+            entry.chosen.model.as_deref(),
+            &profile,
+        );
+        if matches!(entry.facts.status, SessionStatus::New {}) {
+            defaults.others = (Harness::ALL.into_iter())
+                .filter(|h| *h != entry.harness)
+                .map(|h| (h, self.harness_defaults(entry, h, None, &profile)))
+                .collect();
+        }
+        Some(defaults)
+    }
+
+    /// What `entry`'s session would start with running `harness` on
+    /// `chosen`, or its default model.
+    fn harness_defaults(
+        &self,
+        entry: &SessionEntry,
+        harness: Harness,
+        chosen: Option<&str>,
+        profile: &crate::profile::Profile,
+    ) -> StartDefaults {
+        let cwd = Path::new(&entry.cwd);
         // Where Claude run there last said it keeps its settings, without
         // profiles; a profile's Claude keeps them in its own.
-        let claude_config = (entry.harness == Harness::Claude && !profile.is_configured())
+        let claude_config = (harness == Harness::Claude && !profile.is_configured())
             .then(|| crate::claude_jsonl::reported_for(&self.setup.db, cwd))
             .and_then(|found| {
                 found
@@ -1459,14 +1483,9 @@ impl Actor {
                     .ok()
                     .flatten()
             });
-        let mut defaults = crate::harness::defaults::of_session(
-            &profile,
-            entry.harness,
-            cwd,
-            entry.chosen.model.as_deref(),
-            claude_config,
-        );
-        let model = (entry.chosen.model.as_deref()).or(defaults.model.as_ref().map(Preset::value));
+        let mut defaults =
+            crate::harness::defaults::of_session(profile, harness, cwd, chosen, claude_config);
+        let model = chosen.or(defaults.model.as_ref().map(Preset::value));
         let (listed, asked) = self
             .setup
             .shared
@@ -1475,11 +1494,11 @@ impl Actor {
                 shared
                     .engine()
                     .slash()
-                    .start_model(entry.harness, cwd, &profile, model)
+                    .start_model(harness, cwd, profile, model)
             });
         defaults.listed_model = listed;
-        defaults.effort = start_effort(entry.harness, defaults.effort, asked);
-        Some(defaults)
+        defaults.effort = start_effort(harness, defaults.effort, asked);
+        defaults
     }
 
     /// Updates the session's summary row; the op to publish if it changed.
