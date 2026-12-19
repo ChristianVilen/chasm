@@ -1,7 +1,7 @@
 //! What the agents named the sessions chasmd lists before their actors
 //! load, which read the same from the agents' files as they run
 //! ([`crate::harness::Observer`]). Each store is read once, when the first
-//! session that needs it is listed: Claude's and Pi's names as the history
+//! session that needs it is listed: Claude's, OpenCode's and Pi's names as the history
 //! index last read them from their transcripts, and Codex's and agy's from
 //! where the session profile keeps them.
 
@@ -20,7 +20,7 @@ pub(super) struct AgentTitles<'a> {
     /// The history index.
     index: PathBuf,
     config: &'a Config,
-    /// Claude's and Pi's, by harness.
+    /// Claude's, OpenCode's and Pi's, by harness.
     indexed: HashMap<Harness, Names>,
     /// Codex's and agy's, by harness and profile.
     profiled: HashMap<(Harness, String), Names>,
@@ -45,8 +45,7 @@ impl<'a> AgentTitles<'a> {
         provider: &str,
     ) -> Option<String> {
         let names = match harness {
-            Harness::OpenCode => return None,
-            Harness::Claude | Harness::Pi => {
+            Harness::Claude | Harness::Pi | Harness::OpenCode => {
                 let index = &self.index;
                 self.indexed.entry(harness).or_insert_with(|| {
                     chasm_history::index::Searcher::open(index)

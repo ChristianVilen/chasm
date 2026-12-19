@@ -136,13 +136,15 @@ impl Index {
     }
 
     /// Hides `sessions`, those chasm side chats run, in place of those it
-    /// hid as side chats' before.
+    /// hid as side chats' before. OpenCode's shared store retains a side
+    /// chat after Chasm purges its owner. Keep its exclusion while indexed.
     pub fn set_side_chats(&mut self, sessions: &HashSet<(Harness, String)>) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM side_chats", [])?;
+        tx.execute("DELETE FROM side_chats WHERE harness != 'opencode' OR NOT EXISTS (
+                 SELECT 1 FROM sessions s WHERE s.harness=side_chats.harness AND s.native_id=side_chats.native_id)", [])?;
         {
-            let mut insert =
-                tx.prepare("INSERT INTO side_chats (harness, native_id) VALUES (?1, ?2)")?;
+            let mut insert = tx
+                .prepare("INSERT OR IGNORE INTO side_chats (harness, native_id) VALUES (?1, ?2)")?;
             for (harness, id) in sessions {
                 insert.execute(params![harness.as_str(), id])?;
             }

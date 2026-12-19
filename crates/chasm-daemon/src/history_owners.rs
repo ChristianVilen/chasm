@@ -4,11 +4,11 @@
 //!
 //! With profiles, only their directories are listed, a session being the
 //! profile's whose directory lists its transcript, the first profile's of
-//! a directory two name. agy keeps every profile's sessions in one store:
+//! a directory two name. agy and OpenCode each share a store:
 //! one chasm ran is its chasm session's profile's, while that profile is
-//! configured; else that of the profile with agy on whose roots hold its
+//! configured; else that of the profile with that harness on whose roots hold its
 //! directory most closely; else, roots of two such profiles holding it as
-//! closely or none holding it, the default profile's if agy is on there.
+//! closely or none holding it, the default profile's if enabled there.
 //! Without profiles, every session is the implicit profile's.
 
 use std::collections::HashMap;
@@ -26,19 +26,22 @@ use crate::profile::{canonical, closest};
 pub(crate) struct Owners {
     /// The directories sessions are listed from, with their profiles.
     pub(crate) stores: Vec<Store>,
-    /// agy sessions chasm ran, by native ID, with their profiles.
-    agy_runs: HashMap<String, String>,
-    /// The roots, canonical, of the profiles with agy on.
-    agy_roots: Vec<(PathBuf, String)>,
-    /// The profile an agy session under no root is, if any.
-    agy_default: Option<String>,
+    shared: HashMap<Harness, SharedStore>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SharedStore {
+    runs: HashMap<String, String>,
+    roots: Vec<(PathBuf, String)>,
+    default: Option<String>,
 }
 
 impl Owners {
-    /// The owners `config` gives, the agy sessions chasm ran read from
+    /// The owners `config` gives, the shared-store sessions chasm ran read from
     /// `db`; sessions under each directory runs reported too without
     /// profiles (`claude`).
     pub(crate) fn of(db: &Connection, config: &Config, claude: Vec<PathBuf>) -> Self {
+        let shared = [Harness::Agy, Harness::OpenCode];
         let Some(profiles) = &config.profiles else {
             let implicit = chasm_config::IMPLICIT_PROFILE;
             let mut stores: Vec<Store> = (claude.into_iter())
@@ -51,8 +54,17 @@ impl Owners {
             );
             return Self {
                 stores,
-                agy_default: Some(implicit.to_owned()),
-                ..Self::default()
+                shared: shared
+                    .map(|h| {
+                        (
+                            h,
+                            SharedStore {
+                                default: Some(implicit.to_owned()),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .into(),
             };
         };
         let mut stores = Vec::new();
@@ -66,57 +78,70 @@ impl Owners {
                 stores.push(Store::new(harness, canonical(dir), &p.id));
             }
         }
-        let agy_runs = agy_runs(db)
-            .unwrap_or_else(|e| {
-                eprintln!("chasmd: cannot read the agy sessions chasm ran: {e}");
-                HashMap::new()
+        let shared = shared
+            .map(|h| {
+                let enabled =
+                    |p: &chasm_config::Profile| if h == Harness::Agy { p.agy } else { p.opencode };
+                let runs = runs(db, h)
+                    .unwrap_or_else(|e| {
+                        eprintln!(
+                            "chasmd: cannot read the {} sessions chasm ran: {e}",
+                            h.as_str()
+                        );
+                        HashMap::new()
+                    })
+                    .into_iter()
+                    .filter(|(_, profile)| profiles.iter().any(|p| p.id == *profile))
+                    .collect();
+                let roots = profiles
+                    .iter()
+                    .filter(|p| enabled(p))
+                    .flat_map(|p| p.roots.iter().map(|r| (canonical(r), p.id.clone())))
+                    .collect();
+                let default = chasm_config::default_profile(profiles)
+                    .filter(|p| enabled(p))
+                    .map(|p| p.id.clone());
+                (
+                    h,
+                    SharedStore {
+                        runs,
+                        roots,
+                        default,
+                    },
+                )
             })
-            .into_iter()
-            .filter(|(_, profile)| profiles.iter().any(|p| p.id == *profile))
-            .collect();
-        let agy_roots = (profiles.iter())
-            .filter(|p| p.agy)
-            .flat_map(|p| p.roots.iter().map(|r| (canonical(r), p.id.clone())))
-            .collect();
-        let agy_default = chasm_config::default_profile(profiles)
-            .filter(|p| p.agy)
-            .map(|p| p.id.clone());
-        Self {
-            stores,
-            agy_runs,
-            agy_roots,
-            agy_default,
-        }
+            .into();
+        Self { stores, shared }
     }
 
     /// The profile whose session `session` is, if any is.
     pub(crate) fn owner(&self, session: &Owned<'_>) -> Option<String> {
-        if session.harness != Harness::Agy {
+        let Some(store) = self.shared.get(&session.harness) else {
             return chasm_history::adapters::owner(&self.stores, session.harness, session.path)
                 .map(str::to_owned);
-        }
-        if let Some(profile) = self.agy_runs.get(session.native_id) {
+        };
+        if let Some(profile) = store.runs.get(session.native_id) {
             return Some(profile.clone());
         }
         let by_roots = match session.cwd {
             "" => None,
-            cwd => closest(&self.agy_roots, Path::new(cwd)),
+            cwd => closest(&store.roots, Path::new(cwd)),
         };
         match by_roots {
             Some(Some(profile)) => Some(profile.to_owned()),
-            _ => self.agy_default.clone(),
+            _ => store.default.clone(),
         }
     }
 }
 
-/// Each agy session chasm ran, with its chasm session's profile.
-fn agy_runs(db: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+/// Each session of this harness chasm ran, with its chasm session's profile.
+fn runs(db: &Connection, harness: Harness) -> rusqlite::Result<HashMap<String, String>> {
     let mut stmt = db.prepare_cached(
         "SELECT p.provider_session_id, s.profile_id \
          FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id \
          WHERE s.harness = ?1",
     )?;
-    let rows = stmt.query_map([Harness::Agy.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows = stmt.query_map([harness.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
 }
 
@@ -205,6 +230,17 @@ mod tests {
             )
         };
         let work_dir = base.join("work/app");
+        assert_eq!(
+            owner(
+                &owners,
+                Harness::OpenCode,
+                "ses_demo",
+                base.join("opencode.db"),
+                work_dir.to_str().unwrap()
+            )
+            .as_deref(),
+            Some("work")
+        );
         assert_eq!(agy(&owners, "ran", &base).as_deref(), Some("work"));
         assert_eq!(agy(&owners, "own", &work_dir).as_deref(), Some("work"));
         assert_eq!(agy(&owners, "lost", &base).as_deref(), Some("personal"));

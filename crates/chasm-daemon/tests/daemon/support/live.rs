@@ -108,6 +108,10 @@ impl Live {
         );
         live.os_vars
             .push(("CHASM_OPENCODE_BIN", bin.into_os_string()));
+        live.os_vars.push((
+            "OPENCODE_DB",
+            live.env.home.path().join("opencode.db").into_os_string(),
+        ));
         live.start();
         live
     }

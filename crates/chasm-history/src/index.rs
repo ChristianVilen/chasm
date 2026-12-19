@@ -360,6 +360,7 @@ impl Index {
     /// newest first, and forgets those that are gone.
     pub fn sync(&mut self, opts: SyncOptions<'_>) -> Result<SyncStats> {
         let mut stats = SyncStats::default();
+        self.sync_opencode(&mut stats, opts.stop)?;
         let mut sources = Vec::new();
         for a in &self.adapters {
             a.discover(&mut sources);
@@ -384,6 +385,9 @@ impl Index {
             jobs.push(Job { source, stat });
         }
         for (path, k) in &known {
+            if k.harness == Harness::OpenCode.as_str() {
+                continue;
+            }
             let gone = || match Harness::parse(&k.harness).and_then(|h| self.adapter(h)) {
                 Some(adapter) => adapter.gone(Path::new(path)),
                 None => !Path::new(path).exists(),
@@ -429,6 +433,9 @@ impl Index {
             return Ok((self.sync(opts)?, None));
         }
         let mut stats = SyncStats::default();
+        if changes.opencode {
+            self.sync_opencode(&mut stats, opts.stop)?;
+        }
         let mut sessions = Vec::new();
         let mut cursors = HashMap::new();
         let mut jobs = Vec::new();
@@ -482,7 +489,7 @@ impl Index {
         }
         sessions.sort_unstable();
         sessions.dedup();
-        Ok((stats, Some(sessions)))
+        Ok((stats, (!changes.opencode).then_some(sessions)))
     }
 
     /// Reads `jobs`, newest first, the files known before read on from
@@ -1516,6 +1523,7 @@ const IN_PROFILE: &str = "(?3 IS NULL OR s.profile_id = ?3)";
 
 mod browse;
 pub mod hidden;
+mod opencode;
 
 pub use browse::{Filter, Message, Messages, Page, Position, Scope};
 pub use hidden::HiddenStats;

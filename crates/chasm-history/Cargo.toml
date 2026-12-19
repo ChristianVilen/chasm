@@ -14,6 +14,7 @@ chasm-claude = { path = "../chasm-claude" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
 chasm-model = { path = "../chasm-model" }
+chasm-opencode = { path = "../chasm-opencode" }
 chasm-pi = { path = "../chasm-pi" }
 memchr.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "fallible_uint"] }

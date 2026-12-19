@@ -59,6 +59,11 @@ pub struct Metadata {
 pub trait Adapter: Send + Sync {
     fn harness(&self) -> Harness;
 
+    /// A shared SQLite store instead of individual transcript files.
+    fn database(&self) -> Option<&Path> {
+        None
+    }
+
     /// Appends every transcript of the harness to `out`. A missing root
     /// is no transcripts.
     fn discover(&self, out: &mut Vec<Source>);
@@ -115,6 +120,7 @@ pub struct Changes {
     /// Every transcript is to be listed again: a directory listing them
     /// changed, or changes may have been missed.
     pub rescan: bool,
+    pub opencode: bool,
     /// What a harness keeps outside its transcripts changed
     /// ([`Adapter::metadata`]).
     pub metadata: bool,
@@ -124,7 +130,7 @@ pub struct Changes {
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        !self.rescan && !self.metadata && self.sources.is_empty()
+        !self.rescan && !self.opencode && !self.metadata && self.sources.is_empty()
     }
 
     fn source(&mut self, source: Source) {
@@ -271,6 +277,7 @@ pub fn adapters_with(stores: Stores) -> Vec<Box<dyn Adapter>> {
             root: env_dir(crate::agy::STORE_ENV).unwrap_or_else(|| home.join(crate::agy::STORE)),
         }),
         Box::new(Codex { stores }),
+        Box::new(crate::opencode::OpenCode::default()),
     ]
 }
 

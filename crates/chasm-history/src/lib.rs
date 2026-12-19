@@ -20,6 +20,7 @@ pub mod adapters;
 pub mod agy;
 pub mod cursor;
 pub mod index;
+pub mod opencode;
 mod snippet;
 
 use std::path::{Path, PathBuf};

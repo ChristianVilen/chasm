@@ -476,9 +476,9 @@ Each entry in `history.hidden_sources` describes either a JSON Lines log file or
 | `path` | Absolute file path (`~/` allowed) | Either `path` or `dir` | JSON Lines file, one object per line. |
 | `dir` | Absolute directory path (`~/` allowed) | Either `path` or `dir` | Directory of `*.json` files, one object per file. |
 | `id_field` | Non-empty string | Yes | Top-level JSON string field holding the harness's session ID. |
-| `harness` | `claude` \| `codex` \| `agy` \| `pi` | Either `harness` or `harness_field` | Fixed harness for every entry in this source. Cannot be combined with `harness_field` or `harness_values`. |
-| `harness_field` | Non-empty string | Either `harness` or `harness_field` | Top-level JSON string field naming the harness. Without `harness_values`, values must be `claude`, `codex`, `agy`, or `pi`. |
-| `harness_values` | Non-empty mapping of string → `claude` \| `codex` \| `agy` \| `pi` | No (only with `harness_field`) | Maps custom values in `harness_field` to Chasm harness names. |
+| `harness` | `claude` \| `codex` \| `agy` \| `opencode` \| `pi` | Either `harness` or `harness_field` | Fixed harness for every entry in this source. Cannot be combined with `harness_field` or `harness_values`. |
+| `harness_field` | Non-empty string | Either `harness` or `harness_field` | Top-level JSON string field naming the harness. Without `harness_values`, values must be `claude`, `codex`, `agy`, `opencode`, or `pi`. |
+| `harness_values` | Non-empty mapping of string → `claude` \| `codex` \| `agy` \| `opencode` \| `pi` | No (only with `harness_field`) | Maps custom values in `harness_field` to Chasm harness names. |
 
 ```yaml
 history:

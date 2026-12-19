@@ -33,7 +33,7 @@ The model picker opens a temporary session and deletes it after reading its opti
 
 OpenCode applies its own permission rules. Set permissions in OpenCode’s configuration. Chasm rejects `--ask-approvals` for this harness because a blanket ask rule can override explicit denials. Chasm presents permission requests and questions inline. Chasm adds its instructions and skills to the process’s `OPENCODE_CONFIG_CONTENT` JSON without editing project or user files.
 
-OpenCode resumes sessions from its own store and forks whole sessions. Rewinding starts a fresh session with carried context. Chasm does not import OpenCode history into search.
+OpenCode resumes sessions from its own store and forks whole sessions. Rewinding starts a fresh session with carried context.
 
 When OpenCode advertises child updates, expand a subagent to see its own
 reasoning, messages and tool calls. Children can finish after the parent
@@ -368,7 +368,11 @@ For detailed agent-facing instructions on messaging, delegation and merging, poi
 
 ## History and search
 
-Chasm indexes past sessions across all four harnesses (`claude`, `codex`, `agy`, `pi`), including sessions started outside Chasm.
+Chasm indexes past sessions across all five harnesses (`claude`, `codex`, `agy`, `opencode`, `pi`), including sessions started outside Chasm.
+
+For OpenCode 2.x, Chasm reads the local database at `$XDG_DATA_HOME/opencode/opencode.db` (by default `~/.local/share/opencode/opencode.db`). An absolute `OPENCODE_DB` selects another file. Relative names resolve inside the same OpenCode data directory. Chasm uses each session’s own directory to identify its worktree. History lists top-level conversations and skips child transcripts and synthetic messages such as background shell notifications. Continuing an external session captures its earlier conversation once, before new replies arrive.
+
+OpenCode stores all sessions together. Delete individual conversations in OpenCode. History disables **Move to Trash** and **Reveal transcript** for these sessions. Missing or incompatible stores leave other harnesses available.
 
 - **Search** (`search`: **Cmd+K** on macOS, **Ctrl+Shift+S** on Linux) finds sessions across harnesses by title, directory and messages. An empty search lists recent sessions. As you type, exact session names and names starting with your query come first. Words together in a prompt can rank alongside words scattered through a name. For equally strong matches, open sessions come first, then the most recently active.
 - **History** (`show-history`: **Cmd+Y** on macOS, **Ctrl+Shift+Y** on Linux) browses past sessions a page at a time with a conversation preview beside the list (tool calls folded into summary lines). Filter by harness, time (**Today**, **Last 7 days**, **Last 30 days**), project and worktree state (**On a branch**, **Has a PR**). Right-click a row (or use the preview actions) to **Continue**, **Fork**, open its worktree, copy its ID or resume command, reveal its transcript or delete it (**Cmd+Backspace** on macOS / **Ctrl+Shift+Backspace** on Linux when the query is empty). Deleting moves the session's transcript files to the Trash (on Linux, the freedesktop.org Trash that Dolphin, Nautilus and other file managers show); restore them from there and History lists the session again.
@@ -397,7 +401,7 @@ chasm agent resume codex:019a…                         # continue an ended or 
 
 ### Hiding external tool sessions
 
-Other tools sometimes invoke `claude`, `codex`, `agy` or `pi` in the background and leave transcripts behind. Configure `history.hidden_sources` in `config.yaml` to keep those tool sessions out of Search, History and recent-session lists (sessions Chasm itself ran are never hidden):
+Other tools sometimes invoke `claude`, `codex`, `agy`, `opencode` or `pi` in the background and leave transcripts behind. Configure `history.hidden_sources` in `config.yaml` to keep those tool sessions out of Search, History and recent-session lists (sessions Chasm itself ran are never hidden):
 
 ```yaml
 history:
@@ -416,7 +420,7 @@ history:
         claude_cli: claude
 ```
 
-Each entry names either a JSON Lines log (`path`) or a directory of `*.json` files (`dir`), the `id_field` holding the harness session ID, and either a fixed `harness` or `harness_field` (with optional `harness_values` mapping non-standard backend names to `claude`, `codex`, `agy` or `pi`).
+Each entry names either a JSON Lines log (`path`) or a directory of `*.json` files (`dir`), the `id_field` holding the harness session ID, and either a fixed `harness` or `harness_field` (with optional `harness_values` mapping non-standard backend names to `claude`, `codex`, `agy`, `opencode` or `pi`).
 
 - **Default**: hides `consult-llm`'s finished log (`$XDG_STATE_HOME/consult-llm/sessions/history.jsonl`) and active directory (`active/`, falling back to `~/.local/state/...`). Set `history.hidden_sources: []` to hide nothing.
 - **Showing hidden sessions again**: Enable **Tool sessions** in History's agent filter menu, or pass `--hidden` to `chasm history list`.

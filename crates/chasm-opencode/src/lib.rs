@@ -15,6 +15,51 @@ pub use live::capabilities;
 #[derive(Default)]
 pub struct OpenCode(live::Live);
 
+/// Whether OpenCode accepts this session ID for resume.
+pub fn valid_id(id: &str) -> bool {
+    id.len() <= 64
+        && id
+            .strip_prefix("ses_")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// Normalize the native fields used by live and historical tool cards.
+pub fn tool_fields(name: &str, mut input: Value, meta: &Value) -> (ToolKind, Value) {
+    let tool = match name {
+        "shell" | "bash" => ToolKind::Bash,
+        "read" => ToolKind::Read,
+        "write" => ToolKind::Write,
+        "edit" | "apply_patch" => ToolKind::Edit,
+        "glob" => ToolKind::Glob,
+        "grep" => ToolKind::Grep,
+        "websearch" => ToolKind::WebSearch,
+        "webfetch" => ToolKind::WebFetch,
+        "skill" => ToolKind::Skill,
+        _ => ToolKind::Other,
+    };
+    if let Some(obj) = input.as_object_mut() {
+        // Foreground commands can time out into the background. The
+        // receipt, not the requested timeout, tells what happened.
+        if tool == ToolKind::Bash
+            && meta["status"] == "running"
+            && let Some(shell) = meta["shellID"].as_str()
+        {
+            obj.insert("background".into(), json!(true));
+            obj.insert("shellID".into(), json!(shell));
+        }
+        for (from, to) in [
+            ("filePath", "file_path"),
+            ("oldString", "old_string"),
+            ("newString", "new_string"),
+        ] {
+            if let Some(v) = obj.remove(from) {
+                obj.insert(to.into(), v);
+            }
+        }
+    }
+    (tool, input)
+}
+
 fn supported(version: &str) -> bool {
     let Some(core) = version.split(['-', '+']).next() else {
         return false;
@@ -161,41 +206,14 @@ impl Dialect for OpenCode {
                 },
             };
         }
-        let tool = match name {
-            "shell" | "bash" => ToolKind::Bash,
-            "read" => ToolKind::Read,
-            "write" => ToolKind::Write,
-            "edit" | "apply_patch" => ToolKind::Edit,
-            "glob" => ToolKind::Glob,
-            "grep" => ToolKind::Grep,
-            "websearch" => ToolKind::WebSearch,
-            "webfetch" => ToolKind::WebFetch,
-            "skill" => ToolKind::Skill,
-            // Code mode can invoke multiple tools. Keep its actual input visible.
-            "execute" => ToolKind::Other,
-            _ => call["kind"].as_str().map_or(ToolKind::Other, acp_tool_kind),
-        };
-        let mut input = call["rawInput"].clone();
-        if let Some(obj) = input.as_object_mut() {
-            // Foreground commands can time out into the background. The
-            // receipt, not the requested timeout, tells what happened.
-            let meta = &call["rawOutput"]["metadata"];
-            if tool == ToolKind::Bash
-                && meta["status"] == "running"
-                && let Some(shell) = meta["shellID"].as_str()
-            {
-                obj.insert("background".into(), json!(true));
-                obj.insert("shellID".into(), json!(shell));
-            }
-            for (from, to) in [
-                ("filePath", "file_path"),
-                ("oldString", "old_string"),
-                ("newString", "new_string"),
-            ] {
-                if let Some(v) = obj.remove(from) {
-                    obj.insert(to.into(), v);
-                }
-            }
+        let (mut tool, input) = tool_fields(
+            name,
+            call["rawInput"].clone(),
+            &call["rawOutput"]["metadata"],
+        );
+        // Code mode can invoke multiple tools. Keep its actual input visible.
+        if tool == ToolKind::Other && name != "execute" {
+            tool = call["kind"].as_str().map_or(ToolKind::Other, acp_tool_kind);
         }
         ItemBody::ToolCall {
             tool,

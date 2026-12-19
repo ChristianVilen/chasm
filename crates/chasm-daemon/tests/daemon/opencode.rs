@@ -140,11 +140,15 @@ fn choices_denial_question_and_steering_survive_replay() {
 }
 
 fn new_session(live: &Live, app: &mut App) -> chasm_model::SessionId {
+    create(live, app, None)
+}
+
+fn create(live: &Live, app: &mut App, resume: Option<String>) -> chasm_model::SessionId {
     let result = app.act(Action::NewSession {
         parent: None,
         harness: Harness::OpenCode,
         cwd: live.env.home.path().to_str().unwrap().into(),
-        resume: None,
+        resume,
         fork: false,
         ask_approvals: false,
     });
@@ -218,4 +222,76 @@ fn child_permission_and_report_survive_daemon_restart() {
         matches!(&item.body, chasm_model::ItemBody::SubagentReport { text: Some(text), .. } if text == "Done.")
     }).count();
     assert_eq!(reports, 1);
+}
+
+#[test]
+fn external_resume_keeps_one_snapshot_across_restart() {
+    use chasm_model::{ItemBody, Notice};
+    let script = include_str!("../../../chasm-opencode/fixtures/restart.jsonl")
+        .lines()
+        .take(11)
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+        .replace("ses_d70506b0fffevjdb9BuZXC6kq7", "ses_main");
+    let mut live = Live::opencode(&[script]);
+    let db = rusqlite::Connection::open(live.env.home.path().join("opencode.db")).unwrap();
+    db.execute_batch(include_str!("../../../chasm-history/fixtures/opencode.sql"))
+        .unwrap();
+    let mut app = App::new(&live);
+    let session = create(&live, &mut app, Some("ses_main".to_owned()));
+    let id = session.to_string();
+    let shown = |live: &Live| {
+        live.timeline(&id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::UserMessage { text, .. } | ItemBody::AssistantText { text, .. } => {
+                    Some(text)
+                }
+                ItemBody::Notice {
+                    notice:
+                        Notice::Imported {
+                            harness: Harness::OpenCode,
+                            ..
+                        },
+                } => Some("imported".into()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    wait_until("earlier conversation", || shown(&live).len() >= 4);
+    assert_eq!(
+        shown(&live),
+        ["Show colors", "Started.", "Finished.", "imported"]
+    );
+    assert!(matches!(
+        app.act(Action::Send {
+            session,
+            text: "After resume".into(),
+            mode: SendMode::Queue,
+            attachments: vec![],
+            consumes_draft_rev: None,
+            from: None,
+            no_report: false
+        }),
+        ActResult::Done { .. }
+    ));
+    wait_until("live reply", || {
+        shown(&live).iter().any(|text| text == "Done.")
+    });
+    db.execute_batch(r#"INSERT INTO session_message VALUES ('live','ses_main','user',5,60,'{"text":"After resume"}');
+        UPDATE event_sequence SET seq=43;"#).unwrap();
+    drop(app);
+    live.kill9();
+    live.start();
+    assert_eq!(
+        shown(&live),
+        [
+            "Show colors",
+            "Started.",
+            "Finished.",
+            "imported",
+            "After resume",
+            "Done."
+        ]
+    );
 }

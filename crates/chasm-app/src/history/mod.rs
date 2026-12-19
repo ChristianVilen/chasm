@@ -1073,7 +1073,10 @@ impl HistoryBrowser {
         cx.notify();
         // One Chasm runs isn't deleted from here.
         self.act(
-            |h| (h.session.is_none()).then(|| HistoryEvent::Delete(Box::new(h.clone()))),
+            |h| {
+                (h.session.is_none() && h.harness != Harness::OpenCode)
+                    .then(|| HistoryEvent::Delete(Box::new(h.clone())))
+            },
             cx,
         );
     }
@@ -1149,7 +1152,9 @@ impl HistoryBrowser {
             entry(
                 "Move to Trash…",
                 Some(
-                    if live {
+                    if hit.harness == Harness::OpenCode {
+                        "delete in OpenCode"
+                    } else if live {
                         "open in Chasm"
                     } else {
                         chasm_editor::by_platform!("⌘⌫", "Ctrl+Shift+Backspace")
@@ -1157,7 +1162,7 @@ impl HistoryBrowser {
                     .into(),
                 ),
                 RowPick::Delete,
-                !live,
+                !live && hit.harness != Harness::OpenCode,
             ),
         ]
     }
@@ -1321,8 +1326,14 @@ impl HistoryBrowser {
         let items = match which {
             Menu::Harness => std::iter::once((Pick::Harness(None), "Every agent".to_owned()))
                 .chain(
-                    [Harness::Claude, Harness::Pi, Harness::Codex, Harness::Agy]
-                        .map(|h| (Pick::Harness(Some(h)), harness::short_name(h).to_owned())),
+                    [
+                        Harness::Claude,
+                        Harness::Pi,
+                        Harness::Codex,
+                        Harness::Agy,
+                        Harness::OpenCode,
+                    ]
+                    .map(|h| (Pick::Harness(Some(h)), harness::short_name(h).to_owned())),
                 )
                 .map(|(p, l)| item(l, Pick::Harness(self.filters.harness) == p, p))
                 .chain([

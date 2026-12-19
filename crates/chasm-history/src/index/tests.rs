@@ -31,6 +31,117 @@ fn deletion_with_mixed_separators() {
     assert_eq!(f.sync_changed(&[rel]).0.removed, 1);
 }
 
+#[test]
+fn opencode_tracks_the_root_projection_through_wal_updates_and_deletes() {
+    let mut f = Fixture::new();
+    let path = f.path("oc/opencode.db");
+    f.index
+        .adapters
+        .push(Box::new(crate::opencode::OpenCode(Some(path.clone()))));
+    assert_eq!(f.sync().files, 0);
+    assert!(!path.exists());
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+    db.execute_batch(include_str!("../../fixtures/opencode.sql"))
+        .unwrap();
+    let cwd = f.path("worktrees/blue");
+    db.execute(
+        "UPDATE session_v2 SET directory=?1",
+        [cwd.to_str().unwrap()],
+    )
+    .unwrap();
+    assert!(f.changes(&["oc/opencode.db-shm"]).is_empty());
+    let wal = ["oc/opencode.db-wal"];
+    assert_eq!(f.sync_changed(&wal).0.replaced, 1);
+    assert_eq!(f.sync().unchanged, 1);
+    let hits = f.search("");
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    assert_eq!(hit.cwd, crate::canonical_dir(cwd.to_str().unwrap()));
+    assert_eq!(hit.native_id, "ses_main");
+    assert_eq!(hit.title, "Pick a color");
+    let adapter = f.index.adapter(Harness::OpenCode).unwrap();
+    assert!(
+        adapter
+            .deleted(&hit.native_id, std::slice::from_ref(&path))
+            .is_empty()
+    );
+    let argv = adapter.resume(&crate::SessionRef {
+        native_id: &hit.native_id,
+        cwd: Some(&hit.cwd),
+        path: &hit.path,
+    });
+    assert_eq!(&argv[1..], ["--session", "ses_main"]);
+    let search = Searcher::open(&f.path(INDEX_FILE)).unwrap();
+    let messages = || {
+        search
+            .messages_page(Harness::OpenCode, "ses_main", None, 20)
+            .unwrap()
+            .unwrap()
+            .messages
+    };
+    let items = messages();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0].text, "Show colors");
+    let call: crate::ToolCall = serde_json::from_str(&items[1].text).unwrap();
+    assert_eq!(call.tool, crate::ToolKind::Bash);
+    assert_eq!(call.input["command"], "echo blue");
+    assert_eq!(call.input["shellID"], "sh_123");
+    assert_eq!(items[2].text, "Started.");
+    assert_eq!(items[3].text, "Finished.");
+    for hidden in ["thoughtonly", "outputonly", "wakeonly", "childonly"] {
+        assert!(f.search(hidden).is_empty());
+    }
+    db.execute_batch("UPDATE session_part SET data='{\"type\":\"text\",\"text\":\"Revised\"}' WHERE message_id='b' AND ordinal=1; UPDATE event_sequence SET seq=43;").unwrap();
+    assert_eq!(f.sync_changed(&wal).0.replaced, 1);
+    assert_eq!(messages().len(), 4);
+    assert!(f.search("Finished").is_empty());
+    assert_eq!(f.search("Revised").len(), 1);
+    db.execute_batch("UPDATE session_v2 SET title=NULL")
+        .unwrap();
+    assert_eq!(f.sync().replaced, 1);
+    assert_eq!(f.search("")[0].title, "Show colors");
+    db.execute_batch("ALTER TABLE session_v2 RENAME TO incompatible")
+        .unwrap();
+    assert_eq!(f.sync().failed, 1);
+    assert_eq!(messages().len(), 4);
+    db.execute_batch("ALTER TABLE incompatible RENAME TO session_v2; DELETE FROM session_v2")
+        .unwrap();
+    assert_eq!(f.sync_changed(&wal).0.removed, 1);
+    assert!(f.search("").is_empty());
+}
+
+#[test]
+fn opencode_disabled_store_clears_index() {
+    let mut f = Fixture::new();
+    let path = f.path("oc/db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../../fixtures/opencode.sql"))
+        .unwrap();
+    f.index.adapters = vec![Box::new(crate::opencode::OpenCode(Some(path)))];
+    f.sync();
+    assert_eq!(f.search("").len(), 1);
+    f.index.adapters = vec![Box::new(crate::opencode::OpenCode(None))];
+    f.sync();
+    assert!(f.search("").is_empty());
+}
+
+#[test]
+fn opencode_side_chat_stays_hidden_after_purge() {
+    let mut f = Fixture::new();
+    let path = f.path("oc/db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../../fixtures/opencode.sql"))
+        .unwrap();
+    f.index.adapters = vec![Box::new(crate::opencode::OpenCode(Some(path)))];
+    f.index
+        .set_side_chats(&HashSet::from([(Harness::OpenCode, "ses_main".to_owned())]))
+        .unwrap();
+    f.sync();
+    f.index.set_side_chats(&HashSet::new()).unwrap();
+    assert!(f.search("").is_empty());
+}
+
 fn claude_line(sid: &str, kind: &str, ts: &str, text: &str) -> String {
     let content = if kind == "assistant" {
         format!(r#"[{{"type":"text","text":"{text}"}}]"#)

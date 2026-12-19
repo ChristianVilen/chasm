@@ -1092,7 +1092,11 @@ impl SearchWorker {
             }),
             session,
             archived,
-            path: hit.path.to_string_lossy().into_owned(),
+            path: if hit.harness == Harness::OpenCode {
+                String::new()
+            } else {
+                hit.path.to_string_lossy().into_owned()
+            },
             profile: hit.profile,
             counts: Some(chasm_protocol::HistoryCounts {
                 prompts: hit.counts.prompts,

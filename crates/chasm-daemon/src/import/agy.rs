@@ -9,15 +9,21 @@
 //!
 //! A transcript is linear.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use chasm_history::agy::{Step, ToolCalls, Transcript};
 use chasm_model::{Harness, Item};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
-use super::{MAX_LINE, Read, Wire, cap, finish, replay, tail};
+use super::{
+    MAX_LINE, Read,
+    acp::{Message, frames},
+    cap, finish, replay, tail,
+};
 
 /// The transcript of agy's conversation `native`, in the store of a session
 /// whose files are where `env` says. The store `CHASM_AGY_STORE` names, if
@@ -44,22 +50,6 @@ pub(crate) fn store(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 
 pub(super) fn read(path: &Path) -> Read {
     Ok(from(tail(path)?, Transcript::of(path)))
-}
-
-/// What a step of the transcript is, as far as it shows.
-enum Message {
-    /// A prompt the user typed.
-    Prompt(String),
-    /// A model call: its thinking, reply and tool calls, and whether the
-    /// user cancelled it.
-    Call {
-        thinking: Option<String>,
-        reply: Option<String>,
-        tools: Vec<(String, Value)>,
-        cancelled: bool,
-    },
-    /// What a tool call returned, or the error that it failed with.
-    Result { output: String, failed: bool },
 }
 
 /// What the transcript `reader` reads, written as `transcript`, shows.
@@ -118,100 +108,9 @@ pub(super) fn from(mut reader: impl BufRead, transcript: Transcript) -> Option<V
     let (messages, omitted) = cap(messages, |(m, _)| matches!(m, Message::Prompt(_)));
     finish(
         Harness::Agy,
-        replay(Harness::Agy, frames(messages)),
+        replay(Harness::Agy, frames(Harness::Agy, messages)),
         omitted,
     )
-}
-
-/// The messages as what chasm wrote to agy and agy answered in a run that
-/// did them.
-fn frames(messages: Vec<(Message, Option<i64>)>) -> Vec<(Wire, Option<i64>)> {
-    const SESSION: &str = "S";
-    let mut out = Vec::new();
-    let update = |update: Value| {
-        Wire::Out(json!({"jsonrpc": "2.0", "method": "session/update",
-            "params": {"sessionId": SESSION, "update": update}}))
-    };
-    let chunk = |kind: &str, text: &str| {
-        update(json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}))
-    };
-    // The prompt open, and whether a step of it was cancelled.
-    let mut open: Option<(u64, bool)> = None;
-    let mut prompts = 0;
-    let mut calls = 0;
-    let mut awaiting: VecDeque<String> = VecDeque::new();
-    let mut last = None;
-    let close = |open: &mut Option<(u64, bool)>, out: &mut Vec<(Wire, Option<i64>)>, at| {
-        if let Some((id, cancelled)) = open.take() {
-            let stop = if cancelled { "cancelled" } else { "end_turn" };
-            out.push((
-                Wire::Out(json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}})),
-                at,
-            ));
-        }
-    };
-    for (message, at) in messages {
-        let at = at.or(last);
-        match message {
-            Message::Prompt(text) => {
-                close(&mut open, &mut out, last);
-                awaiting.clear();
-                prompts += 1;
-                out.push((
-                    Wire::In(
-                        json!({"jsonrpc": "2.0", "id": prompts, "method": "session/prompt",
-                        "params": {"sessionId": SESSION,
-                                   "prompt": [{"type": "text", "text": text}]}}),
-                    ),
-                    at,
-                ));
-                open = Some((prompts, false));
-            }
-            Message::Call {
-                thinking,
-                reply,
-                tools,
-                cancelled,
-            } => {
-                if let Some(thinking) = thinking {
-                    out.push((chunk("agent_thought_chunk", &thinking), at));
-                }
-                if let Some(reply) = reply {
-                    out.push((chunk("agent_message_chunk", &reply), at));
-                }
-                for (name, args) in tools {
-                    calls += 1;
-                    let id = format!("call-{calls}");
-                    out.push((
-                        update(json!({"sessionUpdate": "tool_call", "toolCallId": id,
-                            "name": name, "title": name, "rawInput": args})),
-                        at,
-                    ));
-                    awaiting.push_back(id);
-                }
-                if cancelled && let Some((_, flag)) = &mut open {
-                    *flag = true;
-                }
-            }
-            Message::Result { output, failed } => {
-                if let Some(id) = awaiting.pop_front() {
-                    let status = if failed { "failed" } else { "completed" };
-                    out.push((
-                        update(
-                            json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
-                            "status": status,
-                            "content": [{"type": "content",
-                                         "content": {"type": "text", "text": output}}]}),
-                        ),
-                        at,
-                    ));
-                }
-            }
-        }
-        last = at;
-    }
-    close(&mut open, &mut out, last);
-    out
 }
 
 #[cfg(test)]

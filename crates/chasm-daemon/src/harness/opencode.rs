@@ -14,6 +14,7 @@ use chasm_acp::{
 use chasm_model::{
     ActionId, AgentMode, LiveState, PromptContent, Request, RunMapper, RunSeq, TaskId, TurnCause,
 };
+use chasm_opencode::valid_id;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -27,13 +28,6 @@ fn bin(env: &BTreeMap<String, String>) -> Result<String, String> {
     }
     // A versioned launcher can coexist with a 1.x opencode.
     find_bin("opencode2", None, env).or_else(|_| find_bin("opencode", None, env))
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() <= 64
-        && id
-            .strip_prefix("ses_")
-            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 pub(crate) fn inherits(key: &str) -> bool {
