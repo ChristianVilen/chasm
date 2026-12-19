@@ -148,16 +148,27 @@ impl ChangesView {
                     .when(!self.narrow(), |d| {
                         d.child(
                             div()
+                                .min_w_0()
+                                // Gives way before the tabs.
+                                .flex_shrink(100.)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .ty(style::ty::UI)
                                 .text_color(style::strong())
                                 .child("Changes"),
                         )
                     })
                     // A folder has no scopes to choose or changes to read.
-                    .when(self.folder.is_none(), |d| d.child(tabs))
+                    // The tabs are cut before the buttons at the end are
+                    // pushed out of the panel.
+                    .when(self.folder.is_none(), |d| {
+                        d.child(tabs.min_w_0().overflow_hidden())
+                    })
                     .child(div().flex_1())
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(style::space::S2)

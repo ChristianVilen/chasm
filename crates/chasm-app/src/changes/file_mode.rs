@@ -107,7 +107,8 @@ fn views(markdown: bool, changed: bool) -> Vec<View> {
 
 /// What the file bar has room for beside its fixed buttons, in a panel
 /// `width` wide (zero before it is known) whose switch offers `views`,
-/// showing a diff or not.
+/// showing a diff or not. A state chip, such as "Unchanged", takes about
+/// a view's room, so it counts as one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BarFit {
     /// The file's folder after its name, and the Edit button's label.
@@ -962,7 +963,16 @@ impl ChangesView {
             _ => None,
         };
         let views = views(viewing.rendered.is_some(), changed.is_some());
-        let fit = bar_fit(self.width, views.len(), viewing.tab == Tab::Diff);
+        let chip_label = match &viewing.git {
+            _ if outside => Some("Outside the worktree"),
+            Git::Unchanged => Some("Unchanged"),
+            Git::Unknown | Git::Changed(_) => None,
+        };
+        let fit = bar_fit(
+            self.width,
+            views.len() + usize::from(chip_label.is_some()),
+            viewing.tab == Tab::Diff,
+        );
         let button = |id: &'static str, glyph: Icon, on: bool, enabled: bool| {
             let color = match (on, enabled) {
                 (_, false) => style::alpha(style::muted(), 0.35),
@@ -1030,6 +1040,7 @@ impl ChangesView {
             .items_baseline()
             .gap(style::space::S8)
             .min_w_0()
+            .flex_shrink(100.)
             .ml(style::space::S4)
             .overflow_hidden()
             .whitespace_nowrap()
@@ -1096,9 +1107,11 @@ impl ChangesView {
                     )
                 },
             );
-        let chip = |label: &'static str| {
+        // Once the name is gone, the chip gives way to an ellipsis, so the
+        // buttons at the end keep their place.
+        let chip = chip_label.map(|label| {
             div()
-                .flex_none()
+                .min_w_0()
                 .ml(style::space::S10)
                 .h(style::height::H20)
                 .px(style::space::S7)
@@ -1109,13 +1122,16 @@ impl ChangesView {
                 .border_color(style::border())
                 .ty(style::ty::CAPTION)
                 .text_color(style::faint())
-                .child(label)
-        };
-        let chip = match &viewing.git {
-            _ if outside => Some(chip("Outside the worktree").into_any_element()),
-            Git::Unchanged => Some(chip("Unchanged").into_any_element()),
-            Git::Unknown | Git::Changed(_) => None,
-        };
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                )
+                .into_any_element()
+        });
         let showing = match (viewing.tab, viewing.rendered.is_some(), viewing.source) {
             (Tab::Diff, _, _) => View::Diff,
             (Tab::File, true, false) => View::Rendered,
@@ -1320,14 +1336,24 @@ impl ChangesView {
             .items_center()
             .gap(style::space::S2)
             .pl(style::space::S6)
-            .pr(style::space::S8)
+            .pr(style::space::S12)
             .border_b_1()
             .border_color(style::border())
-            .child(step("changes-back", false, self))
-            .child(step("changes-forward", true, self))
-            .child(name)
-            .children(state)
-            .child(div().flex_1())
+            // What `bar_fit` misjudges is cut here, before the buttons at
+            // the end are pushed out of the panel.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S2)
+                    .child(step("changes-back", false, self))
+                    .child(step("changes-forward", true, self))
+                    .child(name)
+                    .children(state),
+            )
             .children(diff_controls.into_iter().flatten())
             .when(fit.tools && !lines_less, |d| d.child(find).child(edit))
             .child(more)
@@ -1487,6 +1513,8 @@ mod tests {
         // Three views need more room side by side than two.
         assert!(!bar_fit(px(450.), 3, false).full_switch);
         assert!(bar_fit(px(450.), 2, false).full_switch);
+        // A state chip beside two views takes the room of a third.
+        assert!(!bar_fit(px(450.), 2 + 1, false).full_switch);
         // A plain file with no switch keeps its folder longer.
         assert!(bar_fit(px(500.), 0, false).labels);
     }

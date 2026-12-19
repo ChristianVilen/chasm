@@ -421,8 +421,11 @@ pub struct ChangesView {
     split: bool,
     /// Long lines wrap, or scroll; none wraps them in a narrow panel.
     wrap: Option<bool>,
-    /// The diff's width at the last frame.
+    /// The diff's width at the last frame, or the panel's while nothing
+    /// shows a list to measure, such as with no changes.
     width: Pixels,
+    /// The panel's width at the last frame.
+    panel_width: std::rc::Rc<std::cell::Cell<Pixels>>,
     /// The diff's items, as `list` has them.
     items: Vec<Item>,
     list: ListState,
@@ -560,6 +563,7 @@ impl ChangesView {
             split: prefs.split,
             wrap: prefs.wrap,
             width: px(0.),
+            panel_width: Default::default(),
             items: Vec::new(),
             selection: code_selection(&list, cx),
             list,
@@ -2175,9 +2179,16 @@ impl Render for ChangesView {
         for image in dropped {
             cx.drop_image(image, Some(window));
         }
+        let panel_width = self.panel_width.clone();
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
+            .on_children_prepainted(move |children, window, _| {
+                let width = (children.iter()).fold(px(0.), |w, b| w.max(b.size.width));
+                if panel_width.replace(width) != width {
+                    window.refresh();
+                }
+            })
             .on_action(cx.listener(|this, _: &Close, window, cx| {
                 // Esc closes the find bar first.
                 match this.find.is_some() {

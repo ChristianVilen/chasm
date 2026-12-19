@@ -79,7 +79,10 @@ impl ChangesView {
         let ch = ch_width(window);
         self.ch = ch;
         self.scale = window.scale_factor();
-        let width = self.shown_list().viewport_bounds().size.width;
+        let width = match self.shown_list().viewport_bounds().size.width {
+            width if width > px(0.) => width,
+            _ => self.panel_width.get(),
+        };
         if width != self.width {
             // The list learns its new width as it is drawn: the next
             // frame lays out by it.
