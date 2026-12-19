@@ -197,6 +197,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::SetDisplayState { .. }
             | Action::KeepSidebarProjects { .. }
             | Action::MoveSidebarProject { .. }
+            | Action::ListSidebarProject { .. }
             | Action::RemoveSidebarProject { .. }
             | Action::CloseProject { .. }
             | Action::SetActiveProfile { .. }

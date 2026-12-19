@@ -50,6 +50,19 @@ pub(crate) fn keep(tx: &Connection, projects: &[ProjectId]) -> rusqlite::Result<
     Ok(())
 }
 
+/// Lists `project` last unless it is listed, even if it was closed;
+/// whether it is a project.
+pub(crate) fn reopen(tx: &Connection, project: &ProjectId) -> rusqlite::Result<bool> {
+    let found = tx.execute(
+        "UPDATE projects SET sidebar_closed = 0 WHERE project_id = ?1",
+        [&project.0],
+    )? > 0;
+    if found {
+        keep(tx, std::slice::from_ref(project))?;
+    }
+    Ok(found)
+}
+
 /// Moves listed `project` next to listed `to`'s project; whether both
 /// were listed.
 pub(crate) fn place(
@@ -138,6 +151,18 @@ mod tests {
         assert!(!place(&db, &id("a"), &SidebarPlace::After(id("d"))).unwrap());
         assert!(!place(&db, &id("a"), &SidebarPlace::After(id("a"))).unwrap());
         assert_eq!(ids(&db), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn reopening_lists_a_closed_project_last_and_keeps_a_listed_one() {
+        let db = db();
+        keep(&db, &[id("a"), id("b")]).unwrap();
+        remove(&db, &id("a")).unwrap();
+        assert!(reopen(&db, &id("a")).unwrap());
+        assert!(reopen(&db, &id("b")).unwrap());
+        assert_eq!(ids(&db), ["b", "a"]);
+        assert!(closed(&db, &[id("a")]).unwrap().is_empty());
+        assert!(!reopen(&db, &id("nope")).unwrap());
     }
 
     #[test]

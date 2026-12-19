@@ -1508,6 +1508,12 @@ fn decide(
             project_close::keep(env, &owners, projects)?;
             done()
         }
+        Action::ListSidebarProject { project } => {
+            if !crate::sidebar::reopen(tx, project)? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            done()
+        }
         Action::MoveSidebarProject { project, to } => {
             if !crate::sidebar::place(tx, project, to)? {
                 return Ok(rejected(Rejection::NotFound {}));

@@ -630,6 +630,26 @@ fn the_sidebar_lists_projects_in_the_order_the_app_keeps_them() {
         done(None)
     );
     order(&mut app, &[b, c]);
+    // A removed project without work stays closed to an automatic keep,
+    // and listing it on purpose reopens it last.
+    assert_eq!(app.act(keep(vec![a.clone()])), done(None));
+    let list = |project: &ProjectId| Action::ListSidebarProject {
+        project: project.clone(),
+    };
+    assert_eq!(app.act(list(b)), done(None));
+    assert_eq!(app.act(list(a)), done(None));
+    order(&mut app, &[b, c, a]);
+    assert_eq!(
+        app.act(list(&missing)),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    );
+    assert_eq!(
+        app.act(Action::RemoveSidebarProject { project: a.clone() }),
+        done(None)
+    );
+    order(&mut app, &[b, c]);
 
     // It is the daemon's, not the window's.
     drop(app);

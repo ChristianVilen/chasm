@@ -631,6 +631,10 @@ pub enum Action {
     ///
     /// [`Topic::Workspace`]: crate::Topic::Workspace
     KeepSidebarProjects { projects: Vec<ProjectId> },
+    /// Lists `project` in the sidebar, after those it lists, even if it was
+    /// closed; a listed project keeps its place. Rejected as `NotFound`
+    /// unless `project` is a project.
+    ListSidebarProject { project: ProjectId },
     /// Moves `project`, which the sidebar lists, next to another it lists.
     /// Rejected as `NotFound` unless both are listed.
     MoveSidebarProject {
