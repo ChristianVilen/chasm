@@ -509,6 +509,13 @@ struct ConfigStamp {
 }
 
 impl Snapshot {
+    fn heads_changed(&self, old: &Self) -> bool {
+        self.stamps
+            .iter()
+            .zip(&old.stamps)
+            .any(|(new, old)| matches!((new, old), (Some(new), Some(old)) if new.heads > old.heads))
+    }
+
     fn take(
         catalog: &Catalog,
         tools: &Tools,
@@ -597,6 +604,27 @@ impl Followed {
                         .zip(&current.stamps)
                         .any(|(a, b)| a.map(|s| s.shared) != b.map(|s| s.shared))
             });
+        // A commit can reach the diff watcher before the catalog watcher.
+        // Check for a stale listing before computing a whole batch of diffs
+        // that would be discarded. Leave known HEAD mismatches to the
+        // per-checkout retry logic, which compares the exact ref and oid.
+        let project = &self.catalog.project;
+        if trees.len() > 1
+            && !self.fresh
+            && !self.needs_reload
+            && !retry
+            && let Some(old) = previous
+            && current.heads_changed(old)
+            && self.cache.iter().all(|c| c.reload.is_none())
+            && let Ok(latest) =
+                Catalog::load_by(tools, &project.root, Some(Instant::now() + DIFF_TIMEOUT))
+            && latest.project == *project
+            && latest.worktrees != *trees
+        {
+            self.previous = Some(snapshot);
+            self.needs_reload = true;
+            return self.reload();
+        }
         let mut targets = None;
         let mut selected = Vec::new();
         for (i, (w, cached)) in trees.iter().zip(&mut self.cache).enumerate() {
@@ -613,7 +641,6 @@ impl Followed {
             // Resolve once for both the displayed target and the stat. A failed
             // lookup uses the main HEAD fallback until both can be read again.
             if shared || cached.retry_target {
-                let project = &self.catalog.project;
                 let deadline = Instant::now() + DIFF_TIMEOUT;
                 let target = if shared && trees.len() > 2 && w.path != project.root {
                     targets
@@ -658,9 +685,7 @@ impl Followed {
             }
         }
         if self.needs_reload {
-            self.read_at = Instant::now();
-            self.retry = Some(self.read_at + RETRY);
-            return GlobalMsg::Reload(self.catalog.project.root.clone());
+            return self.reload();
         }
         let mut diffs = Vec::with_capacity(selected.len());
         for (request, stat) in selected.into_iter().zip(stats) {
@@ -708,6 +733,12 @@ impl Followed {
             generation: self.generation,
             diffs,
         }
+    }
+
+    fn reload(&mut self) -> GlobalMsg {
+        self.read_at = Instant::now();
+        self.retry = Some(self.read_at + RETRY);
+        GlobalMsg::Reload(self.catalog.project.root.clone())
     }
 }
 
@@ -1492,10 +1523,30 @@ exec git "$@"
             )
             .unwrap();
         assert_ne!(moved, seen.moved);
+        fs::write(&log, "").unwrap();
+        // The index event can arrive before the ref event. Deliver both
+        // before the updated catalog, regardless of the watcher's timing.
+        let head_change = |entry: &Followed| {
+            let mut changed = snapshot();
+            let old = entry.previous.as_ref().unwrap().stamps[4].unwrap();
+            let stamp = changed.stamps[4].as_mut().unwrap();
+            stamp.shared = old.shared + 1;
+            stamp.heads = stamp.shared;
+            changed
+        };
         assert!(matches!(
-            entry.read(&counted, snapshot()),
+            entry.read(&counted, head_change(entry)),
             GlobalMsg::Reload(_)
         ));
+        let calls = fs::read_to_string(&log).unwrap();
+        let probes = calls
+            .lines()
+            .filter(|l| !l.contains("check-ignore"))
+            .count();
+        eprintln!("stale refresh: {probes} Git calls");
+        assert_eq!(probes, 2, "{calls}");
+        assert!(calls.contains("worktree list"));
+        assert!(entry.retry.is_some());
         queue(
             &mut followed,
             (project.clone(), 2, Catalog::load(&tools, &root).unwrap()),
@@ -1511,9 +1562,11 @@ exec git "$@"
         assert!(stale[0].diff.is_some());
         assert!(stale[4].diff.is_none());
         assert!(followed[0].retry.is_some());
+        // A second shared event for the same mismatch respects its backoff.
+        let repeated = head_change(&followed[0]);
+        assert!(read(&mut followed[0], repeated, 4)[4].diff.is_none());
         git(&path, &["commit", "--allow-empty", "-qm", "another head"]);
-        let mut next = snapshot();
-        next.stamps[4].as_mut().unwrap().shared += 1;
+        let next = head_change(&followed[0]);
         assert!(matches!(
             followed[0].read(&counted, next),
             GlobalMsg::Reload(_)

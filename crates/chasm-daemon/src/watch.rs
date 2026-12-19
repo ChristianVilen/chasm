@@ -94,16 +94,19 @@ struct FailedWatch {
     error: String,
 }
 
-/// A new watch advances both counts, including after an observation gap.
+/// A new watch advances the moved and shared counts after an observation gap.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Stamp {
     pub moved: u64,
     pub shared: u64,
+    /// A hint that a checkout's HEAD may no longer match the catalog.
+    pub heads: u64,
 }
 
 struct Watch {
     member: Option<Arc<Member>>,
     shared: u64,
+    heads: u64,
     /// The `clock` at its last change.
     moved: u64,
     /// When it last changed.
@@ -242,6 +245,7 @@ impl Watches {
             return Ok(Stamp {
                 moved: watch.moved,
                 shared: watch.shared,
+                heads: watch.heads,
             });
         }
         Err(state.failed.get(top).map_or_else(
@@ -364,6 +368,7 @@ impl Watches {
                 member: None,
                 moved,
                 shared: moved,
+                heads: 0,
                 at: Instant::now(),
                 waiters: 0,
                 idle_since: Instant::now(),
@@ -524,8 +529,11 @@ impl State {
         let clock = self.clock;
         if let Some(watch) = self.watched.get_mut(top) {
             watch.moved = clock;
-            if change == Change::Shared {
+            if change >= Change::Shared {
                 watch.shared = clock;
+            }
+            if change == Change::Heads {
+                watch.heads = clock;
             }
             watch.at = Instant::now();
             moved.notify_all();
@@ -665,6 +673,7 @@ enum Change {
     Local,
     Index,
     Shared,
+    Heads,
 }
 
 /// Classify common metadata once, especially the volume of object writes.
@@ -702,9 +711,13 @@ fn common_change(event: &notify::Event, common: &Path) -> Option<Change> {
 fn git(rel: &Path, own: bool) -> Change {
     if own && rel == Path::new("index") {
         Change::Index
+    } else if rel == Path::new("HEAD")
+        || rel == Path::new("packed-refs")
+        || rel.starts_with("refs/heads")
+        || rel.starts_with("reftable")
+    {
+        Change::Heads
     } else if [
-        "HEAD",
-        "packed-refs",
         "config",
         "config.worktree",
         "info/exclude",
@@ -714,7 +727,6 @@ fn git(rel: &Path, own: bool) -> Change {
     .iter()
     .any(|name| rel == Path::new(name))
         || rel.starts_with("refs")
-        || rel.starts_with("reftable")
     {
         Change::Shared
     } else {
@@ -903,13 +915,18 @@ mod tests {
             "/w/.chasm.yaml",
             "/repo/.git/config",
             "/repo/.git/worktrees/w/config.worktree",
+            "/repo/.git/refs/remotes/origin/HEAD",
+            "/repo/.git/refs/tags/v1",
+        ] {
+            assert_eq!(change(path), Change::Shared, "{path}");
+        }
+        for path in [
             "/repo/.git/worktrees/w/HEAD",
             "/repo/.git/HEAD",
             "/repo/.git/packed-refs",
-            "/repo/.git/refs/remotes/origin/HEAD",
             "/repo/.git/refs/heads/main",
         ] {
-            assert_eq!(change(path), Change::Shared, "{path}");
+            assert_eq!(change(path), Change::Heads, "{path}");
         }
     }
 
@@ -994,6 +1011,7 @@ mod tests {
         let after = sample();
         for i in 0..2 {
             assert!(after[i].shared > before[i].shared);
+            assert!(after[i].heads > before[i].heads);
         }
 
         // Expiring the main checkout leaves the common directory covered.
