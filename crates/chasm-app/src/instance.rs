@@ -1,12 +1,12 @@
 //! The channel's one app: a second launch, or `chasm open`, shows this
-//! app's window instead of starting another app
-//! ([`chasm_core::app_instance`]).
+//! app's window, or hands it the links it was given, instead of starting
+//! another app ([`chasm_core::app_instance`]).
 
 use std::sync::Mutex;
 
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
-use chasm_core::app_instance::{self, Listener};
+use chasm_core::app_instance::{self, Admission, Listener, Request};
 use chasm_core::channel::ChannelPaths;
 use gpui::App;
 
@@ -16,50 +16,93 @@ use crate::app_window;
 /// take it back if the relaunch fails.
 struct Instance {
     paths: ChannelPaths,
-    shown: Sender<()>,
+    requests: Sender<Request>,
     listener: Option<Listener>,
 }
 
 static INSTANCE: Mutex<Option<Instance>> = Mutex::new(None);
 
-/// Makes this process the channel's app, before it opens anything: the
-/// requests to show its window, or `None` once an app already running
-/// showed its own. Without the socket the app still runs; only a second
-/// launch can't reach it. An app that holds the channel without answering
-/// is an error, as starting another beside it would be.
-pub fn launch(paths: &ChannelPaths) -> Result<Option<Receiver<()>>> {
-    let (shown, requests) = async_channel::unbounded::<()>();
-    let listener = match app_instance::launch(paths, request(shown.clone())) {
+/// Makes this process the channel's app, before it opens anything, with
+/// `first` its first request: the requests to come, or `None` once an app
+/// already running took `first`. Without the socket the app still runs;
+/// only a second launch can't reach it. An app that holds the channel
+/// without answering is an error, as starting another beside it would
+/// be, and so is one that didn't take the links of `first`.
+pub fn launch(paths: &ChannelPaths, first: Request) -> Result<Option<Receiver<Request>>> {
+    let (sender, requests) = async_channel::unbounded::<Request>();
+    let listener = match app_instance::launch(paths, &first, handler(sender.clone())) {
         Ok(Some(listener)) => Some(listener),
         Ok(None) => return Ok(None),
         Err(err) if err.kind() == std::io::ErrorKind::TimedOut => return Err(err.into()),
+        Err(err) if first != Request::Show => return Err(err.into()),
         Err(err) => {
             eprintln!("chasm-app: no single-instance socket: {err}");
             None
         }
     };
+    // This app opens its own links as it would another launch's.
+    if let Request::Open(links) = &first
+        && handler(sender.clone())(Request::Open(links.clone())) == Admission::Full
+    {
+        anyhow::bail!("too many links at once");
+    }
     *INSTANCE.lock().unwrap() = Some(Instance {
         paths: paths.clone(),
-        shown,
+        requests: sender,
         listener,
     });
     Ok(Some(requests))
 }
 
-fn request(shown: Sender<()>) -> impl Fn() + Send + Sync + 'static {
-    move || {
-        let _ = shown.send_blocking(());
+/// Passes each request on, the links only if the queue has room for them.
+fn handler(requests: Sender<Request>) -> impl Fn(Request) -> Admission + Send + Sync + 'static {
+    move |request| {
+        if let Request::Open(links) = &request {
+            let admitted = crate::open_links::admit(links.len());
+            if admitted == Admission::Full {
+                return admitted;
+            }
+        }
+        let _ = requests.send_blocking(request);
+        Admission::Taken
     }
 }
 
-/// Shows the window for each request [`launch`] takes.
-pub fn listen(requests: Receiver<()>, cx: &mut App) {
+/// Shows the window for each request [`launch`] takes, and queues the
+/// links of each.
+pub fn listen(requests: Receiver<Request>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        while requests.recv().await.is_ok() {
-            cx.update(show);
+        while let Ok(request) = requests.recv().await {
+            cx.update(|cx| {
+                if let Request::Open(links) = request {
+                    let targets = (links.into_iter())
+                        .map(crate::open_links::Target::Link)
+                        .collect();
+                    crate::open_links::Queue::global(cx)
+                        .update(cx, |queue, cx| queue.push(targets, cx));
+                }
+                show(cx);
+            });
         }
     })
     .detach();
+}
+
+/// Queues what the system asked the app to open, `application:openURLs:`
+/// on macOS, if there is room, and shows the window.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn open_native(urls: Vec<String>, cx: &mut App) {
+    if urls.is_empty() {
+        return;
+    }
+    if crate::open_links::admit(urls.len()) == Admission::Taken {
+        let targets = urls
+            .iter()
+            .map(|url| crate::open_links::native_target(url))
+            .collect();
+        crate::open_links::Queue::global(cx).update(cx, |queue, cx| queue.push(targets, cx));
+    }
+    show(cx);
 }
 
 /// Gives up the socket to the app `start` starts to replace this one, and
@@ -74,7 +117,7 @@ pub fn hand_over(start: impl FnOnce() -> Result<()>) -> Result<()> {
     if started.is_err()
         && let Some(instance) = instance.as_mut()
     {
-        instance.listener = Listener::try_bind(&instance.paths, request(instance.shown.clone()))
+        instance.listener = Listener::try_bind(&instance.paths, handler(instance.requests.clone()))
             .unwrap_or_else(|err| {
                 eprintln!("chasm-app: no single-instance socket: {err}");
                 None
@@ -110,11 +153,15 @@ mod tests {
             ChannelPaths::new(Channel::parse("test-instance").unwrap(), tmp.path(), uid);
         paths.runtime_dir = tmp.path().join("run");
         std::fs::create_dir_all(&paths.runtime_dir).unwrap();
-        let requests = launch(&paths).unwrap().unwrap();
+        let requests = launch(&paths, Request::Show).unwrap().unwrap();
         assert!(app_instance::running(&paths));
         assert!(hand_over(|| anyhow::bail!("no app to start")).is_err());
         assert!(app_instance::show_running(&paths).unwrap());
-        requests.recv_blocking().unwrap();
+        assert_eq!(requests.recv_blocking().unwrap(), Request::Show);
+        // Links still reach it after the failed relaunch.
+        let open = Request::Open(vec!["chasm://session/x".into()]);
+        assert!(app_instance::ask_running(&paths, &open).unwrap());
+        assert_eq!(requests.recv_blocking().unwrap(), open);
         hand_over(|| {
             assert!(!app_instance::running(&paths));
             Ok(())

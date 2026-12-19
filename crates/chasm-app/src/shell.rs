@@ -6,6 +6,7 @@
 //! is an agent or shell outside every worktree, which no tab can show: it
 //! shows in the main area by itself until something else is selected.
 
+mod archive;
 mod banners;
 mod browser;
 mod chosen;
@@ -32,6 +33,7 @@ mod menu_commands;
 pub(crate) mod merge;
 mod navigation;
 mod open_close;
+mod open_links;
 mod popup;
 mod prefix_mode;
 mod processes;
@@ -284,6 +286,12 @@ enum PendingSheet {
     },
     /// The update sheet, or What's new.
     Update(crate::updates::Mode),
+    /// Asking before a link opens a folder Chasm doesn't know, `changed`
+    /// since the user was last asked.
+    OpenFolder {
+        checked: Box<open_links::Checked>,
+        changed: bool,
+    },
 }
 
 /// A session menu open in the window.
@@ -479,6 +487,13 @@ pub struct Shell {
     /// The settings page, shown in the main area as History is.
     settings: Option<keys::OpenSettings>,
     diagnostics: Option<diagnostics::Open>,
+    /// An archived session's transcript, shown in the main area as
+    /// History is.
+    archive: Option<archive::Open>,
+    /// The archived session to show, once its profile shows.
+    archive_wanted: Option<chasm_model::SessionMention>,
+    /// What the app was asked to open from outside, being opened.
+    opener: open_links::Opener,
     /// The changes panel, kept while hidden so its comments stay.
     changes: Option<keys::Changes>,
     /// A brief word shown in the prefix bar's place, until its task ends.
@@ -745,6 +760,9 @@ impl Shell {
             .detach();
         cx.observe(jobs.cell(), |this, _, cx| this.jobs_changed(cx))
             .detach();
+        // What the app is asked to open is opened in a frame.
+        let queue = crate::open_links::Queue::global(cx);
+        cx.observe(&queue, |_, _, cx| cx.notify()).detach();
         let worktree_hover = cx.new(|_| WorktreeHover::new());
         cx.observe(&worktree_hover, |this, _, cx| {
             this.sync_jobs_watch(cx);
@@ -936,6 +954,9 @@ impl Shell {
             history: None,
             settings: None,
             diagnostics: None,
+            archive: None,
+            archive_wanted: None,
+            opener: open_links::Opener::default(),
             changes: None,
             hint: None,
             toasts: ToastStack::default(),
@@ -2937,6 +2958,25 @@ impl Shell {
                 let shown = cx.observe(&view, |_, _, cx| cx.notify());
                 (view.into(), shown)
             }
+            PendingSheet::OpenFolder { checked, changed } => {
+                let path = checked.path.to_string_lossy().into_owned();
+                let root = (checked.root.as_ref())
+                    .filter(|root| **root != checked.path)
+                    .map(|root| root.to_string_lossy().into_owned());
+                let view = cx
+                    .new(|cx| crate::open_folder::OpenFolder::new(path, root, changed, window, cx));
+                let sub = cx.subscribe(
+                    &view,
+                    |this, _, e: &crate::open_folder::OpenFolderEvent, cx| {
+                        this.sheet = None;
+                        this.focus_selected = true;
+                        let open = *e == crate::open_folder::OpenFolderEvent::Confirmed;
+                        this.folder_answered(open, cx);
+                        cx.notify();
+                    },
+                );
+                (view.into(), sub)
+            }
             PendingSheet::Update(mode) => {
                 let Some(updates) = crate::updates::Updates::try_global(cx) else {
                     return;
@@ -3379,6 +3419,10 @@ impl Shell {
             self.focus_selected = false;
             return window.focus(&open.view.focus_handle(cx), cx);
         }
+        if let Some(open) = &self.archive {
+            self.focus_selected = false;
+            return window.focus(&open.chat.read(cx).transcript_focus(cx), cx);
+        }
         if let Some(open) = &self.settings {
             self.focus_selected = false;
             let handle = open.view.focus_handle(cx);
@@ -3797,6 +3841,14 @@ impl Shell {
                 .children(self.banner(cx))
                 .child(edge(self.main_edge.clone()))
                 .child(div().flex_1().min_h_0().child(open.view.clone()));
+        }
+        if let Some(open) = &self.archive {
+            return area
+                .children(self.title_row(cx))
+                .children(self.crash_banner(cx))
+                .children(self.banner(cx))
+                .child(edge(self.main_edge.clone()))
+                .child(self.archive_page(open, cx));
         }
         if let Some(open) = &self.settings {
             return area
@@ -4256,6 +4308,7 @@ struct PaneStamp {
     history: Option<EntityId>,
     settings: Option<EntityId>,
     diagnostics: Option<EntityId>,
+    archive: Option<EntityId>,
     changes: Option<EntityId>,
     renaming: Option<EntityId>,
     /// The window's controls the main area's top row holds, while the
@@ -4292,6 +4345,7 @@ impl Shell {
             history: self.history.as_ref().map(|h| h.view.entity_id()),
             settings: self.settings.as_ref().map(|s| s.view.entity_id()),
             diagnostics: self.diagnostics.as_ref().map(|s| s.view.entity_id()),
+            archive: self.archive.as_ref().map(|a| a.chat.entity_id()),
             recent: self.recent.as_ref().map(projects::Recent::stamp),
             worktree_log: self.worktree_log.as_ref().map(worktree_log::Shown::stamp),
             changes: self.shown_changes().map(|v| v.entity_id()),
@@ -4317,6 +4371,8 @@ impl Shell {
         self.open_pending_worktree_form(cx);
         self.open_pending_subagent(cx);
         self.open_pending_turn(cx);
+        self.open_queued(window, cx);
+        self.open_wanted_archive(window, cx);
         self.run_pending_cmd(cx);
         self.flush_insert(window, cx);
         self.park_hidden(cx);
@@ -4468,7 +4524,9 @@ impl Shell {
             )
             .on_action(
                 cx.listener(|this, show: &crate::chat::ShowMentionedSession, _, cx| {
-                    this.show_mentioned(show.0, cx);
+                    if let Err(why) = this.show_session_link(show.0, cx) {
+                        this.hint(why, cx);
+                    }
                 }),
             )
             .on_action(

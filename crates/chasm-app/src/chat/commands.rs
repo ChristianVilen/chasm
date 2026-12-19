@@ -31,6 +31,9 @@ impl ChatView {
         if self.mode == Mode::ReadOnly {
             return Some(NOT_ACTIVE);
         }
+        if self.archived {
+            return Some("The session is archived.");
+        }
         (!self.hub.read(cx).state().can_act()).then_some("chasmd isn't connected.")
     }
 

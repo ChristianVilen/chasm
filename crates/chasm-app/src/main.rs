@@ -28,7 +28,9 @@ mod macos;
 mod markdown_demo;
 mod menu_bar;
 mod notifications;
+mod open_folder;
 mod open_in;
+mod open_links;
 mod palette;
 mod paths;
 mod prefix;
@@ -101,9 +103,11 @@ fn main() -> Result<()> {
             return browser_engine::check();
         }
     }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let links = links_of(&args);
     // Only the shell supports hidden dev control. The markdown viewer
     // always opens a desktop window.
-    let controlled = dev_control::enabled() && std::env::args_os().len() == 1;
+    let controlled = dev_control::enabled() && (args.is_empty() || links.is_some());
     if !controlled && agent_window_refused(|name| std::env::var_os(name)) {
         bail!(
             "refusing to show a window on the user's screen from a coding agent; \
@@ -111,14 +115,29 @@ fn main() -> Result<()> {
              opts in to a visible one with CHASM_DEMO_VISIBLE=1"
         );
     }
-    let mut args = std::env::args_os().skip(1);
+    if let Some(links) = links {
+        return run_shell(links);
+    }
+    let mut args = args.into_iter();
     match (args.next(), args.next(), args.next()) {
-        (None, _, _) => run_shell(),
         (Some(flag), Some(path), None) if flag == "--markdown-demo" => {
             markdown_demo::run(&PathBuf::from(path))
         }
-        _ => bail!("usage: chasm-app [--markdown-demo <file>]"),
+        _ => bail!("usage: chasm-app [--markdown-demo <file> | <chasm link>...]"),
     }
+}
+
+/// The links the app was started with, each an argument with a scheme,
+/// as a desktop entry's `%U` passes them; no arguments are none. `None`
+/// if any argument is something else.
+fn links_of(args: &[std::ffi::OsString]) -> Option<Vec<String>> {
+    args.iter()
+        .map(|arg| {
+            arg.to_str()
+                .filter(|a| a.contains("://"))
+                .map(str::to_owned)
+        })
+        .collect()
 }
 
 /// Keeps native window appearance (title bars, native controls, sheets) aligned
@@ -152,15 +171,26 @@ fn observe_window_appearance(
     .detach();
 }
 
-fn run_shell() -> Result<()> {
+fn run_shell(links: Vec<String>) -> Result<()> {
     chasm_core::fds::raise_limit_logged("chasm-app");
     let paths = ChannelPaths::current()?;
     paths.ensure_runtime_dir()?;
     chasm_model::link::set_scheme(chasm_model::link::scheme_for_channel(
         paths.channel.as_str(),
     ));
-    // The channel's app is already running: it shows its window instead.
-    let Some(show_requests) = instance::launch(&paths)? else {
+    let first = match links.len() {
+        0 => chasm_core::app_instance::Request::Show,
+        n if n <= chasm_core::app_instance::MAX_BATCH => {
+            chasm_core::app_instance::Request::Open(links)
+        }
+        _ => bail!(
+            "at most {} links open at once",
+            chasm_core::app_instance::MAX_BATCH
+        ),
+    };
+    // The channel's app is already running: it shows its window, or opens
+    // the links, instead.
+    let Some(show_requests) = instance::launch(&paths, first)? else {
         return Ok(());
     };
     // The window menu and Mission Control show the title; any channel but
@@ -196,6 +226,15 @@ fn run_shell() -> Result<()> {
         notifications::Notifier::init(&paths, cx);
         window_state::init(&paths.data_dir, cx);
         instance::listen(show_requests.clone(), cx);
+        #[cfg(target_os = "macos")]
+        if let Some(opened) = NATIVE_OPENS.with(|n| n.borrow_mut().take()) {
+            cx.spawn(async move |cx| {
+                while let Ok(urls) = opened.recv().await {
+                    cx.update(|cx| instance::open_native(urls, cx));
+                }
+            })
+            .detach();
+        }
         let open = {
             let paths = paths.clone();
             move |cx: &mut App| open_window(&paths, &title, controlled, cx)
@@ -223,6 +262,17 @@ fn run_shell() -> Result<()> {
         // An agent's app: no Dock icon, no menu bar, never the active app.
         app = app.with_windowing(gpui::WindowingRequest::Headless);
     }
+    // Links and folders the system asks the app to open, the first of them
+    // perhaps before the app has finished launching: they wait in the
+    // queue until the window can open them.
+    #[cfg(target_os = "macos")]
+    {
+        let (native, opened) = async_channel::unbounded::<Vec<String>>();
+        app.on_open_urls(move |urls| {
+            let _ = native.send_blocking(urls);
+        });
+        NATIVE_OPENS.with(|n| *n.borrow_mut() = Some(opened));
+    }
     // Clicking the Dock icon with no window open.
     app.on_reopen(|cx| {
         if app_window::show(cx).is_some() {
@@ -240,6 +290,13 @@ fn run_shell() -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// What the system asked the app to open, until the app listens.
+    static NATIVE_OPENS: std::cell::RefCell<Option<async_channel::Receiver<Vec<String>>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Opens a shell window and gives it to the notifier.

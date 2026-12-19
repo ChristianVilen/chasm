@@ -912,6 +912,7 @@ impl Shell {
         }
         self.settings = None;
         self.diagnostics = None;
+        self.archive = None;
         let hub = self.hub.clone();
         let model = self.all.clone();
         let profile = self.profile.clone().filter(|_| self.all.multi());
@@ -957,6 +958,7 @@ impl Shell {
         }
         self.history = None;
         self.diagnostics = None;
+        self.archive = None;
         let hub = self.hub.clone();
         let view = cx.new(|cx| SettingsPage::new(hub, cx));
         let events = cx.subscribe_in(
@@ -998,7 +1000,10 @@ impl Shell {
 
     /// Whether a page shows in the main area.
     pub(super) fn page_open(&self) -> bool {
-        self.history.is_some() || self.settings.is_some() || self.diagnostics.is_some()
+        self.history.is_some()
+            || self.settings.is_some()
+            || self.diagnostics.is_some()
+            || self.archive.is_some()
     }
 
     /// Shows the changes panel and gives it the keys, or hides it wherever
@@ -1270,6 +1275,7 @@ impl Shell {
             self.history = None;
             self.settings = None;
             self.diagnostics = None;
+            self.archive = None;
             self.focus_selected = true;
             self.refresh_status(cx);
             cx.notify();

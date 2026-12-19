@@ -64,6 +64,9 @@ impl Shell {
         if self.page_open() && over_history(cmd) == OverHistory::Waits {
             return why(match self.settings.is_some() {
                 _ if self.diagnostics.is_some() => "Diagnostics covers the tabs. Esc closes it.",
+                _ if self.archive.is_some() => {
+                    "The archived session covers the tabs. Esc closes it."
+                }
                 true => "Settings cover the tabs; Esc closes them.",
                 false => "History covers the tabs; Esc closes it.",
             });

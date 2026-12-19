@@ -59,6 +59,8 @@ impl Unplaced {
 pub(super) enum Retry {
     Act(Box<Action>, AgentIntent),
     Layout(Box<LayoutAction>, AgentIntent),
+    /// Selects the worktree of a project just opened.
+    Select(WorktreeRef),
 }
 
 /// An agent, shell or worktree of another profile, shown once the
@@ -70,6 +72,8 @@ pub(super) struct PendingJump {
 
 enum Jump {
     Show(Selection),
+    /// An archived session, shown read-only.
+    Archive(chasm_model::SessionMention),
     /// The worktree, and that tab of it if one is given.
     Worktree(WorktreeRef, Option<WindowId>),
     /// The pending Back or Forward visit, going `forward` or not.
@@ -294,6 +298,23 @@ impl Shell {
         self.jump_to(profile.to_owned(), Jump::Show(selection), cx)
     }
 
+    /// Shows the archived session `mention` names once its profile shows,
+    /// if it is another profile's; `false` if it is the profile shown's.
+    pub(super) fn archive_elsewhere(
+        &mut self,
+        mention: chasm_model::SessionMention,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.pending_jump = None;
+        if self.model.scope.is_none() {
+            return false;
+        }
+        let Some(profile) = self.all.profile_of(Selection::Agent(mention.session)) else {
+            return false;
+        };
+        self.jump_to(profile.to_owned(), Jump::Archive(mention), cx)
+    }
+
     /// Selects `worktree`, and its tab `tab` if one is given, once its
     /// profile shows, if it is another profile's project's; `false` if it
     /// is the profile shown's.
@@ -366,6 +387,10 @@ impl Shell {
                 };
             }
             Jump::Navigate { forward } => return self.land_navigation(forward, cx),
+            Jump::Archive(mention) => {
+                self.archive_wanted = Some(mention);
+                return cx.notify();
+            }
             Jump::Show(selection) => selection,
         };
         let there = match selection {
@@ -509,6 +534,14 @@ impl Shell {
             Retry::Act(action, AgentIntent::NewWorktree) => self.worktree_retry = Some(action),
             Retry::Act(_, AgentIntent::Chat) => {
                 self.hint("The profile is chosen; start the agent again.", cx)
+            }
+            Retry::Select(worktree) => {
+                let elsewhere = (unplaced.chosen).is_some_and(|chosen| {
+                    self.jump_to(chosen, Jump::Worktree(worktree.clone(), None), cx)
+                });
+                if !elsewhere {
+                    self.select_worktree_showing(worktree, None, cx);
+                }
             }
             Retry::Layout(action, intent) => {
                 // In another profile's project now, shown once that shows.

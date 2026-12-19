@@ -96,7 +96,7 @@ use chasm_protocol::{ItemRev, LiveSnapshot, Topic};
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
-    App, Context, Entity, EventEmitter, ExternalPaths, Focusable, FollowMode, ListAlignment,
+    App, Context, Div, Entity, EventEmitter, ExternalPaths, Focusable, FollowMode, ListAlignment,
     ListOffset, ListState, MouseButton, MouseDownEvent, Render, ScrollHandle, Subscription, Window,
     div, list, prelude::*, px,
 };
@@ -129,6 +129,9 @@ const LANDING_FRESH_MS: i64 = 1000;
 pub struct ChatView {
     session: SessionId,
     mode: Mode,
+    /// An archived session's transcript, to read: no composer, dock or
+    /// drops, and nothing that acts on the session.
+    archived: bool,
     checkout_missing: bool,
     /// Files chosen in the file picker while the chat wasn't active, taken
     /// into the composer once it is.
@@ -433,6 +436,12 @@ pub struct ModelChanged;
 
 impl EventEmitter<ModelChanged> for ChatView {}
 
+/// The turn [`ChatView::go_to_turn`] asked for isn't in the session; the
+/// transcript stays where it was.
+pub struct TurnMissing(pub u32);
+
+impl EventEmitter<TurnMissing> for ChatView {}
+
 /// The user asked to fork the session from its reply `at`.
 pub struct ForkRequested {
     pub at: chasm_model::ItemId,
@@ -679,6 +688,7 @@ impl ChatView {
         let mut view = Self {
             session,
             mode,
+            archived: false,
             checkout_missing: false,
             picked: Vec::new(),
             hub,
@@ -959,6 +969,11 @@ impl ChatView {
 
     /// The transcript, an inline answer, its find bar, its image viewer or
     /// its output view has focus, or the markup is open, which takes it.
+    /// What takes the keys in the transcript, to scroll, find and copy.
+    pub(crate) fn transcript_focus(&self, cx: &App) -> gpui::FocusHandle {
+        self.selection.focus_handle(cx)
+    }
+
     pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
         self.selection.focus_handle(cx).contains_focused(window, cx)
             || self.agent_pane_focused(window, cx)
@@ -976,7 +991,9 @@ impl ChatView {
     /// Whether files dropped on the chat go into its composer: only while
     /// it is typed into and shows one.
     fn takes_drops(&self) -> bool {
-        self.mode == Mode::Active && (!self.checkout_missing || self.answering.is_some())
+        self.mode == Mode::Active
+            && !self.archived
+            && (!self.checkout_missing || self.answering.is_some())
     }
 
     /// Takes files dropped on the chat or beside it into the composer, as
@@ -2171,6 +2188,36 @@ impl ChatView {
             cx.notify();
         }
     }
+
+    /// Shows the transcript of an archived session, to read alone.
+    pub(crate) fn set_archived(&mut self, cx: &mut Context<Self>) {
+        self.archived = true;
+        cx.notify();
+    }
+
+    /// What stands where the composer would: that the session is archived.
+    fn archived_foot(&self) -> Div {
+        use crate::style::Typed as _;
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .min_h(style::r(34.))
+            .px(style::space::S16)
+            .py(style::space::S8)
+            .border_t_1()
+            .border_color(style::border())
+            .bg(style::panel())
+            .ty(style::ty::LABEL)
+            .text_color(style::muted())
+            .child(
+                crate::icons::icon(crate::icons::Icon::Archive, style::icon::I13)
+                    .flex_none()
+                    .text_color(style::faint()),
+            )
+            .child("This session is archived. Its transcript is read-only.")
+    }
 }
 
 impl Render for ChatView {
@@ -2389,6 +2436,7 @@ impl Render for ChatView {
         let show_composer = !self.checkout_missing || self.answering.is_some();
         let rewind_dock = self.rewind_dock();
         let pane = match (self.mode, rewind_dock) {
+            _ if self.archived => pane.child(edge).child(self.archived_foot()),
             // The rewind dock has the keys, and stands where the dock and
             // the composer do.
             (Mode::Active, Some(rewind)) => pane.child(edge).child(rewind),

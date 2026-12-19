@@ -225,7 +225,7 @@ impl ChatView {
     }
 
     /// Goes on with [`Self::go_to_turn`]: to the turn once the prompts are
-    /// counted; nowhere if the chat has no such turn.
+    /// counted; nowhere, saying so, if the chat has no such turn.
     pub(super) fn resume_turn(&mut self, cx: &mut Context<Self>) {
         let Some(turn) = self.minimap.turn else {
             return;
@@ -241,7 +241,15 @@ impl ChatView {
         let k = (turn as usize).saturating_sub(1);
         if turn > 0 && k < self.minimap.len() {
             self.go_to_prompt(k, cx);
+        } else {
+            cx.emit(super::TurnMissing(turn));
         }
+    }
+
+    /// Whether a turn [`Self::go_to_turn`] asked for waits for the prompts
+    /// to be counted.
+    pub(crate) fn turn_pending(&self) -> bool {
+        self.minimap.turn.is_some()
     }
 }
 
@@ -386,6 +394,20 @@ mod tests {
         frames(cx);
         assert!(in_view(&chat, question_2, cx));
         assert!(chat.read_with(cx, |c, _| c.minimap.turn.is_none()));
+
+        // A turn the session lacks is reported, and the transcript stays.
+        let missing = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = missing.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&chat, move |_, e: &super::super::TurnMissing, _| {
+                seen.borrow_mut().push(e.0)
+            })
+        });
+        chat.update(cx, |c, cx| c.go_to_turn(42, cx));
+        frames(cx);
+        assert_eq!(*missing.borrow(), [42]);
+        assert!(in_view(&chat, question_2, cx));
+        assert!(chat.read_with(cx, |c, _| !c.turn_pending()));
     }
 
     /// A right-click on a quote in a reply offers its markdown first.
