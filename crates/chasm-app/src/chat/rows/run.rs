@@ -35,7 +35,10 @@ impl ChatView {
             .iter()
             .map(|m| match &m.item.body {
                 ItemBody::ToolCall { result, .. } => {
-                    self.call_state(m.item.status, result.as_ref())
+                    match self.call_state(m.item.status, result.as_ref()) {
+                        ToolState::Running if self.answered_call(key, m, cx) => ToolState::Done,
+                        state => state,
+                    }
                 }
                 _ => ToolState::Done,
             })
@@ -190,6 +193,7 @@ impl ChatView {
                 .collect(),
         };
         div()
+            .debug_selector(|| "run-working".to_owned())
             .flex()
             .flex_col()
             .child(header)
@@ -207,6 +211,48 @@ impl ChatView {
                 )
             })
             .into_any_element()
+    }
+
+    /// Whether `call` asks questions the user has answered, as the request
+    /// after it in the transcript says: its result is only the agent
+    /// taking the answer, so the user is done with it.
+    fn answered_call(&self, key: &RowKey, call: &TimelineRow, cx: &App) -> bool {
+        let RowKey::Run(scope, _) = key else {
+            return false;
+        };
+        let ItemBody::ToolCall {
+            input,
+            result: None,
+            ..
+        } = &call.item.body
+        else {
+            return false;
+        };
+        let Some(asked) = tool_questions(input) else {
+            return false;
+        };
+        let Some(view) = self.view(self.hub.read(cx), scope) else {
+            return false;
+        };
+        let after = (
+            std::ops::Bound::Excluded(call.pos),
+            std::ops::Bound::Unbounded,
+        );
+        view.rows
+            .range(after)
+            .find_map(|(_, row)| match &row.item.body {
+                ItemBody::Request {
+                    req: Request::Question { questions },
+                    resolution,
+                    ..
+                } => Some(
+                    matches!(resolution, Some(Resolution::Answered { .. }))
+                        && questions.len() == asked.len()
+                        && (questions.iter().zip(&asked)).all(|(q, a)| q.question == a.text),
+                ),
+                _ => None,
+            })
+            == Some(true)
     }
 }
 

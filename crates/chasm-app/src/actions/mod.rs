@@ -17,7 +17,9 @@ pub mod worktree;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use chasm_model::{ActionId, Attachment, MAX_ATTACHMENTS, RequestId, SessionId, TaskId, TurnId};
+use chasm_model::{
+    ActionId, Attachment, MAX_ATTACHMENTS, OpenRequest, RequestId, SessionId, TaskId, TurnId,
+};
 use chasm_protocol::{ActResult, Action, Draft, SendMode};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task, Window};
 
@@ -102,6 +104,10 @@ pub struct Actions {
     drafts: HashMap<SessionId, DraftMachine>,
     pub prompts: Prompts,
     busy: HashMap<ActionId, Busy>,
+    /// Requests chasmd took an answer to, by session, until their
+    /// sessions' `Live` closes them: answered, they are not answered
+    /// again.
+    answered: HashSet<(SessionId, RequestId)>,
     /// Why the session's last action failed, until its next one.
     notices: HashMap<SessionId, String>,
     /// The latest turn marked seen, being marked or refused.
@@ -158,6 +164,7 @@ impl Actions {
                 drafts: HashMap::new(),
                 prompts: Prompts::default(),
                 busy: HashMap::new(),
+                answered: HashSet::new(),
                 notices: HashMap::new(),
                 seen: HashMap::new(),
                 timer: None,
@@ -258,9 +265,17 @@ impl Actions {
         self.busy.values().any(|b| b == what)
     }
 
-    /// Whether any action answering a request of the session is in flight.
+    /// Whether an action answering a request of the session is in flight,
+    /// or chasmd took one and the request is still open.
     pub fn request_busy(&self, session: SessionId, request: &RequestId) -> bool {
         self.is_busy(&Busy::Request(session, request.clone()))
+            || self.answered.contains(&(session, request.clone()))
+    }
+
+    /// Forgets the answers taken to requests of `session` not in `open`.
+    pub fn closed_requests(&mut self, session: SessionId, open: &[OpenRequest]) {
+        self.answered
+            .retain(|(s, id)| *s != session || open.iter().any(|r| r.id == *id));
     }
 
     pub fn edited(&mut self, session: SessionId, text: &str, cx: &mut Context<Self>) {
@@ -848,7 +863,13 @@ impl Actions {
             self.stopped_prompts
                 .retain(|(s, p)| prompts.all(*s).any(|pending| pending.id == *p));
         }
-        if let Some(what) = self.busy.remove(&acked.id)
+        let what = self.busy.remove(&acked.id);
+        if let Some(Busy::Request(session, request)) = &what
+            && let ActResult::Done { .. } = acked.result
+        {
+            self.answered.insert((*session, request.clone()));
+        }
+        if let Some(what) = what
             && let ActResult::Rejected { reason } = &acked.result
         {
             match what {

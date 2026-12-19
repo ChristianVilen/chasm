@@ -404,11 +404,12 @@ impl ChatView {
                 resolution: Some(Resolution::Refused {}),
                 ..
             } => refused_row(req, self.harness()).into_any_element(),
-            // An open question is answered where it was asked.
+            // An open question is answered where it was asked, until
+            // `Live` closes it.
             ItemBody::Request {
                 id,
                 req: Request::Question { .. },
-                resolution: None,
+                ..
             } if matches!(key, RowKey::Item(ScopeId::Main {}, _))
                 && let Some(card) = self.asked_card(id, window, cx) =>
             {

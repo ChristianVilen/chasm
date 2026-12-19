@@ -249,18 +249,16 @@ impl ChatView {
         let Some(view) = self.view(self.hub.read(cx), &ScopeId::Main {}) else {
             return Vec::new();
         };
-        // Open requests are the transcript's latest items.
+        // Open requests are the transcript's latest items. The transcript
+        // can have a question's answer before `Live` closes it; its card
+        // stays in its row until then.
         let mut asked = Vec::new();
         for (ix, row) in self.rows.iter().enumerate().rev() {
             if asked.len() == open.len() {
                 break;
             }
             if let RowKey::Item(ScopeId::Main {}, item) = &row.key
-                && let Some(ItemBody::Request {
-                    id,
-                    resolution: None,
-                    ..
-                }) = view.get(item).map(|r| &r.item.body)
+                && let Some(ItemBody::Request { id, .. }) = view.get(item).map(|r| &r.item.body)
                 && open.contains(&id)
             {
                 asked.push((ix, id.clone()));
@@ -558,7 +556,7 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let session = self.session;
-        let busy = actions.request_busy(session, &open.id);
+        let busy = self.answer_taken(&open.id, cx);
         let enabled = can_act && !busy;
         let tone = match open.req {
             Request::Question { .. } => style::ask(),
@@ -1512,11 +1510,27 @@ impl ChatView {
         }
     }
 
+    /// Whether `request` has its answer, or one is on its way: sent from
+    /// here, or in the transcript already, which can have it before `Live`
+    /// closes the request. Its card waits until then.
+    pub(super) fn answer_taken(&self, request: &RequestId, cx: &App) -> bool {
+        self.actions.read(cx).request_busy(self.session, request)
+            || (self.view(self.hub.read(cx), &ScopeId::Main {}))
+                .and_then(|v| v.get(&chasm_model::ItemId::request(request)))
+                .is_some_and(|row| {
+                    matches!(
+                        row.item.body,
+                        ItemBody::Request {
+                            resolution: Some(_),
+                            ..
+                        }
+                    )
+                })
+    }
+
     /// The questions of `request` if it is open and can be answered now.
     pub(super) fn can_pick(&self, request: &RequestId, cx: &App) -> Option<Vec<Question>> {
-        if !self.hub.read(cx).state().can_act()
-            || self.actions.read(cx).request_busy(self.session, request)
-        {
+        if !self.hub.read(cx).state().can_act() || self.answer_taken(request, cx) {
             return None;
         }
         let open = &self.live_ref(cx)?.state.open_requests;
@@ -1884,6 +1898,8 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.picks.retain(|id, _| open.iter().any(|r| r.id == *id));
+        let session = self.session;
+        (self.actions).update(cx, |a, _| a.closed_requests(session, open));
         let closed: Vec<RequestId> = (self.answered.keys())
             .filter(|id| !open.iter().any(|r| r.id == **id))
             .cloned()
@@ -2100,7 +2116,7 @@ impl ChatView {
         else {
             return false;
         };
-        if self.actions.read(cx).request_busy(self.session, &open.id) {
+        if self.answer_taken(&open.id, cx) {
             return false;
         }
         let text = self.draft_text(cx);
@@ -3297,6 +3313,118 @@ mod asked_tests {
             assert!(docked(&chat, cx));
             assert!(cx.debug_bounds("calls-row").is_some(), "{call_last}");
             assert!(cx.debug_bounds("status-row").is_some());
+        }
+    }
+
+    /// chasmd's change of `row` in the main transcript, its `seq`th.
+    fn upsert(cx: &mut VisualTestContext, seq: u64, row: chasm_protocol::TimelineRow) {
+        let op = chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item(row)));
+        crate::chat::tests::scope_delta(cx, 1, ScopeId::Main {}, 201, seq, op);
+    }
+
+    /// Answered, by its option's key or in the user's own words, a
+    /// question's card waits in its row, taken, while chasmd's ack, the
+    /// transcript's answer, `Live` and the call's result come in, in
+    /// separate updates. Only `Live` closing it changes the transcript:
+    /// the answer and the working turn take the card's place at once, and
+    /// the call reads as done already, its result changing nothing.
+    #[gpui::test]
+    fn an_answered_question_leaves_in_one_step(cx: &mut TestAppContext) {
+        use crate::chat::tests::KEY_PICK_TIME;
+        for own in [false, true] {
+            let (live, rows) = paused(true, false);
+            let (chat, cx) = shown(cx, live.clone(), rows.clone());
+            if own {
+                cx.simulate_keystrokes("escape 3");
+                cx.simulate_input("Redis");
+                cx.simulate_keystrokes("enter");
+            } else {
+                cx.simulate_keystrokes("escape 1");
+                cx.executor().advance_clock(KEY_PICK_TIME);
+            }
+            frames(cx);
+            let answered = chasm_model::Resolution::Answered {
+                action: None,
+                answers: vec![if own { "Redis" } else { "o0" }.into()],
+            };
+            // The card in its row, taken, the turn's lines left out.
+            let waits = |cx: &mut VisualTestContext, when: &str| {
+                let taken = chat.read_with(cx, |chat, cx| {
+                    (chat.asked_rows(cx).len(), chat.answer_taken(&ask_id(), cx))
+                });
+                assert_eq!(taken, (1, true), "{when} ({own})");
+                assert!(!docked(&chat, cx), "{when} ({own})");
+                assert!(cx.debug_bounds("status-row").is_none(), "{when} ({own})");
+                assert!(cx.debug_bounds("calls-row").is_none(), "{when} ({own})");
+                assert!(
+                    chat.read_with(cx, |chat, cx| chat.can_pick(&ask_id(), cx))
+                        .is_none()
+                );
+            };
+            waits(cx, "sent");
+            let hub = cx.update(|_, cx| crate::sync::SyncHub::global(cx));
+            let action_id = hub.read_with(cx, |hub, _| {
+                (hub.acted().iter())
+                    .find(|(_, a)| matches!(a, Action::Answer { .. }))
+                    .map(|(id, _)| *id)
+                    .expect("no answer sent")
+            });
+            hub.update(cx, |hub, cx| {
+                let result = chasm_protocol::ActResult::Done {
+                    created: None,
+                    draft_rev: None,
+                };
+                hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
+            });
+            frames(cx);
+            waits(cx, "acked");
+            // The transcript has the answer before `Live` closes it.
+            let mut rows = rows;
+            let request = rows.last_mut().unwrap();
+            let ItemBody::Request { resolution, .. } = &mut request.item.body else {
+                unreachable!("the question's row is last");
+            };
+            *resolution = Some(answered);
+            request.rev.n += 1;
+            upsert(cx, 1, request.clone());
+            frames(cx);
+            waits(cx, "in the transcript");
+            // `Live` closes it and the turn works again.
+            let mut working = live;
+            working.state.open_requests.clear();
+            if let chasm_model::TurnState::Running { work, .. } = &mut working.state.turn {
+                *work = chasm_model::WorkClock::Running {
+                    since_ms: 0,
+                    prior_ms: 2000,
+                };
+            }
+            serve_live(cx, vec![(1, working)], 1);
+            frames(cx);
+            let gone = chat.read_with(cx, |chat, cx| chat.asked_rows(cx).is_empty());
+            assert!(gone && !docked(&chat, cx), "{own}");
+            assert!(cx.debug_bounds("asked-heading-0").is_some(), "{own}");
+            assert!(cx.debug_bounds("status-row").is_some(), "{own}");
+            assert!(cx.debug_bounds("calls-row").is_some(), "{own}");
+            assert!(cx.debug_bounds("run-working").is_none(), "{own}");
+            let call_row = cx.debug_bounds("calls-row");
+            // The call's result comes in last, and moves nothing.
+            let call = rows.iter_mut().rev().nth(1).unwrap();
+            let ItemBody::ToolCall { result, .. } = &mut call.item.body else {
+                unreachable!("the call is before the question");
+            };
+            *result = Some(chasm_model::ToolResult {
+                outcome: chasm_model::ToolOutcome::Success,
+                preview: "The user answered".into(),
+                full: None,
+                exit_code: None,
+                patch: Vec::new(),
+            });
+            call.item.status = ItemStatus::Complete;
+            call.rev.n += 1;
+            upsert(cx, 2, call.clone());
+            frames(cx);
+            assert_eq!(cx.debug_bounds("calls-row"), call_row, "{own}");
+            assert!(cx.debug_bounds("run-working").is_none(), "{own}");
         }
     }
 
