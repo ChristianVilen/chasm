@@ -445,7 +445,6 @@ mod tests {
                 mode: None,
                 effort: None,
                 defaults: Default::default(),
-                recall: Vec::new(),
                 blank: false,
                 side_chat_of: None,
                 harnesses: Vec::new(),

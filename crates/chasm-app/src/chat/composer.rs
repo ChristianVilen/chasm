@@ -1605,10 +1605,12 @@ impl ChatView {
             if self.recall.asked.is_some() {
                 return true;
             }
-            let sessions = self
-                .facts
-                .as_ref()
-                .map_or_else(|| vec![self.session], |f| f.recall.clone());
+            let sessions = match self.hub.read(cx).view(&self.index.lease) {
+                Some((chasm_client::View::Index(rows), _)) => {
+                    super::facts::recall_sessions(rows, self.session)
+                }
+                _ => vec![self.session],
+            };
             let what = FetchReq::PromptHistory {
                 sessions,
                 limit: recall::LIMIT,

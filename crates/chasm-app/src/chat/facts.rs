@@ -47,9 +47,6 @@ pub(super) struct Facts {
     pub effort: Option<String>,
     /// What its agent starts with where nothing is chosen, as known.
     pub defaults: chasm_protocol::StartDefaults,
-    /// The sessions whose prompts its composer recalls, in order: itself,
-    /// then its project's others, the latest active first.
-    pub recall: Vec<SessionId>,
     /// The launch mode while a change to `approvals` needs a restart.
     pub run_approvals: Option<ApprovalMode>,
     /// Its first run hasn't started, so its harness can still change.
@@ -101,16 +98,41 @@ pub(super) fn sender_name(rows: &HashMap<Key, Row>, id: SessionId) -> Option<Str
     )
 }
 
+/// The first step back through prompts asks for this session, then its
+/// project's others, most recently active first. Their order can change
+/// with every index update without changing anything the chat draws.
+pub(super) fn recall_sessions(rows: &HashMap<Key, Row>, session: SessionId) -> Vec<SessionId> {
+    let Some(Row::Session(s)) = rows.get(&Key::Session { id: session }) else {
+        return vec![session];
+    };
+    let Some(project) = s.project.as_ref() else {
+        return vec![session];
+    };
+    let mut others: Vec<_> = rows
+        .values()
+        .filter_map(|row| match row {
+            Row::Session(o) if o.id != session && o.project.as_ref() == Some(project) => {
+                Some((o.last_activity_ms, o.id))
+            }
+            _ => None,
+        })
+        .collect();
+    others.sort_unstable_by(|a, b| b.cmp(a));
+    std::iter::once(session)
+        .chain(others.into_iter().map(|(_, id)| id))
+        .collect()
+}
+
 impl Facts {
     pub fn of(rows: &HashMap<Key, Row>, session: SessionId) -> Option<Self> {
-        let s = rows.values().find_map(|r| match r {
-            Row::Session(s) if s.id == session => Some(s),
-            _ => None,
-        })?;
+        let Row::Session(s) = rows.get(&Key::Session { id: session })? else {
+            return None;
+        };
         let mut daemon = Vec::new();
         let mut profiles = Vec::new();
         let mut project = None;
         let mut worktree: Option<(WorktreeRef, Option<String>)> = None;
+        let mut worktrees = Vec::new();
         let mut main = false;
         let mut setup = None;
         for row in rows.values() {
@@ -124,37 +146,29 @@ impl Facts {
                     profiles = d.profiles.clone();
                 }
                 Row::Project(p) if Some(&p.id) == s.project.as_ref() => project = Some(p),
-                Row::Worktree(w)
-                    if Some(&w.project) == s.project.as_ref()
-                        && Path::new(&s.cwd).starts_with(&w.path)
+                Row::Worktree(w) if Some(&w.project) == s.project.as_ref() => {
+                    let at = WorktreeRef {
+                        project: w.project.clone(),
+                        path: w.path.clone(),
+                    };
+                    if Path::new(&s.cwd).starts_with(&w.path)
                         && worktree
                             .as_ref()
-                            .is_none_or(|(k, _)| k.path.len() < w.path.len()) =>
-                {
-                    main = w.main;
-                    worktree = Some((
-                        WorktreeRef {
-                            project: w.project.clone(),
-                            path: w.path.clone(),
-                        },
-                        w.branch.clone(),
-                    ));
+                            .is_none_or(|(k, _)| k.path.len() < w.path.len())
+                    {
+                        main = w.main;
+                        worktree = Some((at.clone(), w.branch.clone()));
+                    }
+                    worktrees.push(ProjectWorktree {
+                        at,
+                        branch: w.branch.clone(),
+                        main: w.main,
+                        pr: w.pr.as_ref().map(|p| p.number),
+                    });
                 }
                 _ => {}
             }
         }
-        let mut others: Vec<_> = rows
-            .values()
-            .filter_map(|r| match r {
-                Row::Session(o)
-                    if o.id != session && s.project.is_some() && o.project == s.project =>
-                {
-                    Some((o.last_activity_ms, o.id))
-                }
-                _ => None,
-            })
-            .collect();
-        others.sort_by(|a, b| b.cmp(a));
         let label = |id: &str| {
             (profiles.iter())
                 .find(|p| p.id == id)
@@ -165,23 +179,6 @@ impl Facts {
             .and_then(|p| Some((p, p.profile.as_deref()?)))
             .filter(|(_, owner)| *owner != s.profile)
             .map(|(p, owner)| (label(&s.profile), p.display_name().to_owned(), label(owner)));
-        let mut worktrees: Vec<ProjectWorktree> = rows
-            .values()
-            .filter_map(|r| match r {
-                Row::Worktree(w) if Some(&w.project) == s.project.as_ref() => {
-                    Some(ProjectWorktree {
-                        at: WorktreeRef {
-                            project: w.project.clone(),
-                            path: w.path.clone(),
-                        },
-                        branch: w.branch.clone(),
-                        main: w.main,
-                        pr: w.pr.as_ref().map(|p| p.number),
-                    })
-                }
-                _ => None,
-            })
-            .collect();
         worktrees.sort_by(|a, b| {
             (!a.main, &a.branch, &a.at.path).cmp(&(!b.main, &b.branch, &b.at.path))
         });
@@ -192,9 +189,6 @@ impl Facts {
             // Or the new one it waits on.
             ProjectKind::Git => (worktree.is_some() || setup.is_some()).then_some(Place::Worktree),
         });
-        let recall = std::iter::once(session)
-            .chain(others.into_iter().map(|(_, id)| id))
-            .collect();
         Some(Self {
             harness: s.harness,
             approvals: s.approvals,
@@ -202,7 +196,6 @@ impl Facts {
             mode: s.mode,
             effort: s.effort.clone(),
             defaults: s.defaults.clone().unwrap_or_default(),
-            recall,
             run_approvals: s.run_approvals,
             blank: s.status == SessionStatus::New {},
             side_chat_of: s.side_chat_of,
@@ -238,7 +231,33 @@ mod tests {
     use chasm_protocol::{DaemonPhase, DaemonRow, HarnessRow};
 
     use super::*;
-    use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
+    use crate::sidebar::model::tests::{id, of, profile_row, project, session, worktree};
+
+    #[test]
+    fn project_activity_changes_recall_order_without_changing_the_chat() {
+        let mut rows = HashMap::new();
+        for (n, project) in [
+            (1, Some("p")),
+            (2, Some("p")),
+            (3, Some("p")),
+            (4, Some("q")),
+            (5, None),
+        ] {
+            let row = session(n, "/acme", project, SessionStatus::Idle {});
+            rows.insert(row.key(), row);
+        }
+        let before = Facts::of(&rows, id(1)).unwrap();
+        assert_eq!(recall_sessions(&rows, id(1)), [id(1), id(3), id(2)]);
+        let Some(Row::Session(other)) = rows.get_mut(&Key::Session { id: id(2) }) else {
+            unreachable!()
+        };
+        other.last_activity_ms = 42;
+        other.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 43 });
+        assert_eq!(Facts::of(&rows, id(1)).unwrap(), before);
+        assert_eq!(recall_sessions(&rows, id(1)), [id(1), id(2), id(3)]);
+        assert_eq!(recall_sessions(&rows, id(5)), [id(5)]);
+        assert_eq!(recall_sessions(&rows, id(6)), [id(6)]);
+    }
 
     #[test]
     fn sender_names_distinguish_sessions_in_one_worktree() {

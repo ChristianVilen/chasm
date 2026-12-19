@@ -40,7 +40,6 @@ fn a_new_model_name_is_told_once(cx: &mut TestAppContext) {
                 mode: None,
                 effort: None,
                 defaults: Default::default(),
-                recall: Vec::new(),
                 blank: false,
                 side_chat_of: None,
                 harnesses: Vec::new(),

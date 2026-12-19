@@ -777,7 +777,6 @@ pub(super) fn facts(harness: chasm_model::Harness, cwd: String) -> Facts {
         mode: None,
         effort: None,
         defaults: Default::default(),
-        recall: Vec::new(),
         blank: false,
         side_chat_of: None,
         harnesses: Vec::new(),
