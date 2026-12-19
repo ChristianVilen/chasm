@@ -87,8 +87,12 @@ fn welcome_then_close_backs_off_and_reports() {
         stamps.lock().unwrap().len() >= 6
     });
     let gaps = gaps(&stamps);
-    assert!(gaps[4] >= gaps[0] * 3, "pinned at the minimum: {gaps:?}");
-    assert!(gaps[4] >= Duration::from_millis(150), "{gaps:?}");
+    // Waits double from 20 ms, so the fifth is at least 320 ms. Sleeps only
+    // overshoot, so an absolute bound holds however the runner schedules.
+    assert!(
+        gaps[4] >= Duration::from_millis(300),
+        "pinned at the minimum: {gaps:?}"
+    );
     assert_eq!(failures.len(), 1, "reported once: {failures:?}");
     drop(client);
 }
@@ -168,7 +172,11 @@ fn frame_then_drop_backs_off_and_becomes_unreachable() {
     });
     let gaps = gaps(&stamps);
     assert!(gaps.len() >= 4, "{gaps:?}");
-    assert!(gaps[3] >= gaps[0] * 3, "pinned at the minimum: {gaps:?}");
+    // Waits double from 50 ms, so the fourth is at least 400 ms.
+    assert!(
+        gaps[3] >= Duration::from_millis(350),
+        "pinned at the minimum: {gaps:?}"
+    );
 }
 
 fn full_frame() -> shim::Frame {
