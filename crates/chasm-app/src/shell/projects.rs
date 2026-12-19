@@ -306,22 +306,22 @@ impl Shell {
 
     /// A dragged project is over where `at` says it would land.
     pub(super) fn project_dragged(&mut self, at: Option<DropAt>, cx: &mut Context<Self>) {
-        if self.project_drop != at {
-            self.project_drop = at;
+        if self.project_drop.as_ref() != Some(&at) {
+            self.project_drop = Some(at);
             cx.notify();
         }
     }
 
     /// `project` was let go: it lands where the drag was last over, else
-    /// at `fallback`.
+    /// at `fallback`, if anywhere.
     pub(super) fn project_dropped(
         &mut self,
         project: ProjectId,
-        fallback: DropAt,
+        fallback: Option<DropAt>,
         cx: &mut Context<Self>,
     ) {
         let at = self.project_drop.take().unwrap_or(fallback);
-        if project != at.project {
+        if let Some(at) = at.filter(|at| project != at.project) {
             self.move_in_sidebar(project, at.place(), cx);
         }
         cx.notify();
@@ -337,7 +337,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        let Some(at) = (self.worktree_drop.take().or(fallback))
+        let Some(at) = (self.worktree_drop.take().unwrap_or(fallback))
             .filter(|at| at.worktree.project == worktree.project)
         else {
             return;
@@ -368,9 +368,9 @@ impl Shell {
         }
     }
 
-    /// The line of `worktree`'s tab `window` was let go on its card: the
-    /// tab moves where the drag was last over, else to `fallback`, in the
-    /// worktree's strip.
+    /// The line of `worktree`'s tab `window` was let go on its card, or
+    /// its tab on the strip: the tab moves where the drag was last over,
+    /// else to `fallback`.
     pub(super) fn tab_dropped(
         &mut self,
         worktree: WorktreeRef,
@@ -379,7 +379,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        let Some(at) = (self.tab_drop.take().or(fallback)).filter(|at| at.worktree == worktree)
+        let Some(at) =
+            (self.tab_drop.take().unwrap_or(fallback)).filter(|at| at.worktree == worktree)
         else {
             return;
         };

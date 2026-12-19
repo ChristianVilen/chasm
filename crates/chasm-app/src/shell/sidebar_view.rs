@@ -76,12 +76,13 @@ pub(super) struct SidebarInputs {
     pub profile: Option<crate::switcher::ButtonState>,
     /// The key that opens a project, which the empty sidebar names.
     pub open_key: Option<String>,
-    /// Where the project being dragged would land.
-    pub drop: Option<crate::sidebar::folds::DropAt>,
-    /// Where the worktree being dragged would land.
-    pub worktree_drop: Option<crate::sidebar::folds::WorktreeDropAt>,
-    /// Where the tab whose line is dragged would land.
-    pub tab_drop: Option<crate::sidebar::folds::TabDropAt>,
+    /// Where the project being dragged would land, once seen over a
+    /// row: `None` in it where it can't or would stay.
+    pub drop: Option<Option<crate::sidebar::folds::DropAt>>,
+    /// Where the worktree being dragged would land, the same way.
+    pub worktree_drop: Option<Option<crate::sidebar::folds::WorktreeDropAt>>,
+    /// Where the tab whose line is dragged would land, the same way.
+    pub tab_drop: Option<Option<crate::sidebar::folds::TabDropAt>>,
     /// The merges and removals on worktrees' lines.
     pub ops: std::collections::HashMap<WorktreeRef, sidebar::WorktreeOp>,
     pub order: SidebarOrder,

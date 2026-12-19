@@ -42,6 +42,33 @@ pub struct DropAt {
     pub after: bool,
 }
 
+/// The place among `listed` that landing beside `at`, after it if
+/// `after`, names, said the one way: before the item there, or after the
+/// last item at the end. The gap between two neighbours is after one and
+/// before the other, so naming it one way keeps its line in one place.
+/// `None` when `moving` would land where it is, in the gap before or
+/// after itself; an `at` not listed is taken as it is.
+pub fn settle<T: PartialEq + Clone>(
+    listed: &[T],
+    moving: &T,
+    at: &T,
+    after: bool,
+) -> Option<(T, bool)> {
+    let Some(k) = listed.iter().position(|x| x == at) else {
+        return Some((at.clone(), after));
+    };
+    let gap = k + usize::from(after);
+    if let Some(from) = listed.iter().position(|x| x == moving)
+        && (gap == from || gap == from + 1)
+    {
+        return None;
+    }
+    match listed.get(gap) {
+        Some(next) => Some((next.clone(), false)),
+        None => Some((at.clone(), true)),
+    }
+}
+
 /// Where moving `project` one place up or down among `listed` puts it,
 /// if it can move.
 pub fn step_place(listed: &[ProjectId], project: &ProjectId, down: bool) -> Option<SidebarPlace> {
@@ -112,6 +139,24 @@ pub fn moved(paths: &[(String, bool)], moving: &str, at: &str, after: bool) -> O
 }
 
 impl TabDropAt {
+    /// Where `moving`, a tab of `worktree`, lands beside `target`, after
+    /// it if `after`, settled among `windows`, the tabs in the order
+    /// shown: `None` where it would stay.
+    pub fn settled(
+        worktree: &chasm_protocol::WorktreeRef,
+        windows: &[chasm_model::WindowId],
+        moving: chasm_model::WindowId,
+        target: chasm_model::WindowId,
+        after: bool,
+    ) -> Option<Self> {
+        let (window, after) = settle(windows, &moving, &target, after)?;
+        Some(Self {
+            worktree: worktree.clone(),
+            window,
+            after,
+        })
+    }
+
     /// The tab `MoveTab` puts `moving` in front of, `None` for the end,
     /// among `windows`, the worktree's tabs in strip order; `None` when
     /// it would stay where it is.
@@ -343,6 +388,27 @@ mod tests {
             after: true,
         };
         assert_eq!(at.place(), SidebarPlace::After(p("b")));
+    }
+
+    #[test]
+    fn settles_a_landing_on_one_name_per_gap() {
+        let listed = ["a", "b", "c", "d"];
+        let settle = |moving, at, after| super::settle(&listed, &moving, &at, after);
+        // After one and before the next are the same gap.
+        assert_eq!(settle("a", "b", true), Some(("c", false)));
+        assert_eq!(settle("a", "c", false), Some(("c", false)));
+        // The end is after the last.
+        assert_eq!(settle("a", "d", true), Some(("d", true)));
+        assert_eq!(settle("d", "a", false), Some(("a", false)));
+        // Either gap beside itself, or itself, leaves it where it is.
+        assert_eq!(settle("c", "b", true), None);
+        assert_eq!(settle("c", "c", false), None);
+        assert_eq!(settle("c", "c", true), None);
+        assert_eq!(settle("c", "d", false), None);
+        assert_eq!(settle("d", "d", true), None);
+        // One not listed can't be still; one it can't place stays named.
+        assert_eq!(settle("x", "b", true), Some(("c", false)));
+        assert_eq!(settle("a", "x", true), Some(("x", true)));
     }
 
     #[test]

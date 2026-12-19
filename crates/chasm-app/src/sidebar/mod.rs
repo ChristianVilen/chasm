@@ -17,6 +17,8 @@ pub mod traversal;
 mod workers;
 pub mod worktree_hover;
 
+use std::rc::Rc;
+
 use chasm_model::config::SidebarSort;
 use chasm_model::{Harness, InterruptReason, RunOutcome, SessionId, TerminalId, WindowId};
 use chasm_protocol::{
@@ -181,11 +183,12 @@ pub enum SidebarEvent {
     /// A double click on a project's heading: flips the fold it had
     /// before the click that went to the project.
     FlipProject(ProjectId),
-    /// A project dragged over where it would land, or over nowhere it can.
+    /// A project dragged over where it would land, or over nowhere it
+    /// can or where it would stay.
     DragOver(Option<folds::DropAt>),
-    /// A project let go on another's rows: it lands where the drag was
-    /// last over, else at the place given.
-    DropProject(ProjectId, folds::DropAt),
+    /// A project let go on a project's rows: it lands where the drag was
+    /// last over, else at the place given, if any.
+    DropProject(ProjectId, Option<folds::DropAt>),
     /// A worktree dragged over where it would land, or over nowhere it can.
     DragWorktreeOver(Option<folds::WorktreeDropAt>),
     /// A worktree let go on its project's cards: it lands where the drag
@@ -305,12 +308,13 @@ pub struct Props<'a> {
     pub open_key: Option<&'a str>,
     /// The line to bring into view, which tells where it is drawn.
     pub reveal: Option<&'a Reveal>,
-    /// Where the project being dragged would land.
-    pub drop: Option<&'a folds::DropAt>,
-    /// Where the worktree being dragged would land.
-    pub worktree_drop: Option<&'a folds::WorktreeDropAt>,
-    /// Where the tab whose line is dragged would land.
-    pub tab_drop: Option<&'a folds::TabDropAt>,
+    /// Where the project being dragged would land, once seen over a
+    /// row: `None` in it where it can't or would stay.
+    pub drop: Option<&'a Option<folds::DropAt>>,
+    /// Where the worktree being dragged would land, the same way.
+    pub worktree_drop: Option<&'a Option<folds::WorktreeDropAt>>,
+    /// Where the tab whose line is dragged would land, the same way.
+    pub tab_drop: Option<&'a Option<folds::TabDropAt>>,
     /// The merges and removals to show, by worktree.
     pub ops: &'a std::collections::HashMap<WorktreeRef, WorktreeOp>,
     /// Sorted by activity, worktrees and tabs don't drag: their order
@@ -463,16 +467,23 @@ fn drop_line(bottom: bool) -> Div {
 }
 
 /// Makes `row`, one of project `p`'s rows, a place to drop a dragged
-/// project: `place` says where one at a point in the row's bounds lands.
+/// project: `place` says where one at a point in the row's bounds lands,
+/// settled among `listed`, the projects in the order the list shows.
 fn drop_target(
     row: Div,
     p: &FocusProject,
+    listed: Rc<[ProjectId]>,
     cx: &Ctx,
     place: impl Fn(gpui::Bounds<Pixels>, Point<Pixels>) -> bool + 'static,
 ) -> Div {
     let id = p.group.id.clone();
     let (on_over, on_drop) = (cx.on_event.clone(), cx.on_event.clone());
-    let (over, dropped) = (id.clone(), id.clone());
+    let lands = move |moving: &ProjectId, after| {
+        let (project, after) = folds::settle(&listed, moving, &id, after)?;
+        Some(folds::DropAt { project, after })
+    };
+    let lands = Rc::new(lands);
+    let lands_over = lands.clone();
     let now = cx.props.drop.cloned();
     row.on_drag_move(
         move |event: &gpui::DragMoveEvent<ProjectDrag>, window, cx| {
@@ -480,21 +491,16 @@ fn drop_target(
             if !event.bounds.contains(&at) {
                 return;
             }
-            let own = event.drag(cx).project == over;
-            let to = (!own).then(|| folds::DropAt {
-                project: over.clone(),
-                after: place(event.bounds, at),
-            });
-            if to != now {
+            let to = lands_over(&event.drag(cx).project, place(event.bounds, at));
+            if now.as_ref() != Some(&to) {
                 on_over(SidebarEvent::DragOver(to), window, cx);
             }
         },
     )
     .on_drop(move |drag: &ProjectDrag, window, cx| {
-        let fallback = folds::DropAt {
-            project: dropped.clone(),
-            after: false,
-        };
+        // Before the row's project, as a drag too quick to be seen over
+        // it lands.
+        let fallback = lands(&drag.project, false);
         on_drop(
             SidebarEvent::DropProject(drag.project.clone(), fallback),
             window,
@@ -504,15 +510,20 @@ fn drop_target(
 }
 
 /// Makes `row` answer a dragged worktree, which can land beside `card`
-/// when it is another card of its project, not quiet, and nowhere else;
-/// and a tab's line, which nothing but its own card takes.
-fn reorder_target(row: Div, card: Option<&Card>, cx: &Ctx) -> Div {
+/// when it is another card of its project, not quiet, and nowhere else,
+/// settled among `listed`, the project's cards that take one; and a
+/// tab's line, which nothing but its own card takes.
+fn reorder_target(row: Div, card: Option<&Card>, listed: Rc<[WorktreeRef]>, cx: &Ctx) -> Div {
     let card = card.map(|c| (c.worktree.clone(), c.quiet(), c.group.main));
     let (on_worktree, on_tab) = (cx.on_event.clone(), cx.on_event.clone());
     let worktree_now = cx.props.worktree_drop.cloned();
-    let tab_now = cx.props.tab_drop.is_some();
-    let (over, dropped) = (card.clone(), card.clone());
+    let tab_now = cx.props.tab_drop.cloned();
     let own = card.as_ref().map(|(w, ..)| w.clone());
+    let over = card.clone();
+    let lands = Rc::new(move |drag: &WorktreeDrag, after| {
+        worktree_lands(over.as_ref()?, &listed, drag, after)
+    });
+    let lands_over = lands.clone();
     let row = row
         .on_drag_move(
             move |event: &gpui::DragMoveEvent<WorktreeDrag>, window, cx| {
@@ -520,8 +531,8 @@ fn reorder_target(row: Div, card: Option<&Card>, cx: &Ctx) -> Div {
                 if !event.bounds.contains(&at) {
                     return;
                 }
-                let to = worktree_lands(&over, event.drag(cx), at.y > event.bounds.center().y);
-                if to != worktree_now {
+                let to = lands_over(event.drag(cx), at.y > event.bounds.center().y);
+                if worktree_now.as_ref() != Some(&to) {
                     on_worktree(SidebarEvent::DragWorktreeOver(to), window, cx);
                 }
             },
@@ -530,13 +541,13 @@ fn reorder_target(row: Div, card: Option<&Card>, cx: &Ctx) -> Div {
             // Its own card's lines say where it lands.
             if !event.bounds.contains(&event.event.position)
                 || own.as_ref() == Some(&event.drag(cx).worktree)
-                || !tab_now
+                || tab_now == Some(None)
             {
                 return;
             }
             on_tab(SidebarEvent::DragTabOver(None), window, cx);
         });
-    let Some((worktree, ..)) = card else {
+    let Some(worktree) = card.map(|(w, ..)| w) else {
         return row;
     };
     let (on_worktree, on_tab) = (cx.on_event.clone(), cx.on_event.clone());
@@ -545,7 +556,7 @@ fn reorder_target(row: Div, card: Option<&Card>, cx: &Ctx) -> Div {
         if drag.worktree.project == project {
             // Before the card let go on, as a drag too quick to be seen
             // over it lands.
-            let fallback = worktree_lands(&dropped, drag, false);
+            let fallback = lands(drag, false);
             on_worktree(
                 SidebarEvent::DropWorktree(drag.worktree.clone(), fallback),
                 window,
@@ -564,20 +575,34 @@ fn reorder_target(row: Div, card: Option<&Card>, cx: &Ctx) -> Div {
     })
 }
 
+/// The projects in the order the list shows them.
+fn listed_projects(focus: &FocusModel) -> Rc<[ProjectId]> {
+    focus.projects.iter().map(|p| p.group.id.clone()).collect()
+}
+
+/// `project`'s cards a dragged worktree can land beside, in order.
+fn taking_cards(project: &FocusProject) -> Rc<[WorktreeRef]> {
+    (project.cards.iter())
+        .filter(|c| !c.quiet())
+        .map(|c| c.worktree.clone())
+        .collect()
+}
+
 /// Where `drag` lands over `card`, its worktree, whether it is quiet and
-/// whether it is the main worktree: before it, or after it if `after`.
+/// whether it is the main worktree: before it, or after it if `after`,
+/// settled among `listed`.
 fn worktree_lands(
-    card: &Option<(WorktreeRef, bool, bool)>,
+    (worktree, quiet, main): &(WorktreeRef, bool, bool),
+    listed: &[WorktreeRef],
     drag: &WorktreeDrag,
     after: bool,
 ) -> Option<folds::WorktreeDropAt> {
-    let (worktree, quiet, main) = card.as_ref()?;
-    let fits = worktree.project == drag.worktree.project && *worktree != drag.worktree && !*quiet;
-    fits.then(|| folds::WorktreeDropAt {
-        worktree: worktree.clone(),
-        // Nothing goes before the main worktree.
-        after: *main || after,
-    })
+    if worktree.project != drag.worktree.project || *quiet {
+        return None;
+    }
+    // Nothing goes before the main worktree.
+    let (worktree, after) = folds::settle(listed, &drag.worktree, worktree, *main || after)?;
+    Some(folds::WorktreeDropAt { worktree, after })
 }
 
 /// Where a line stands among its tab's lines: a tab with several agents
@@ -629,52 +654,48 @@ fn tab_drag_source(
 }
 
 /// `element`, the line `l` of `worktree`'s card, made a place a dragged
-/// tab of the worktree lands before or after `l`'s tab, with the line
-/// that shows where it would.
+/// tab of the worktree lands before or after `l`'s tab, settled among
+/// `windows`, the card's tabs, with the line that shows where it would.
 fn tab_target(
     element: AnyElement,
     l: &Line,
     ends: TabEnds,
     worktree: &WorktreeRef,
+    windows: Rc<[WindowId]>,
     cx: &Ctx,
 ) -> Div {
     let Some(target) = l.window() else {
         return div().child(element);
     };
-    let indicator = (cx.props.tab_drop)
+    let indicator = (cx.props.tab_drop.and_then(Option::as_ref))
         .filter(|d| &d.worktree == worktree && d.window == target)
         .filter(|d| if d.after { ends.last } else { ends.first })
         .map(|d| drop_line(d.after));
     let now = cx.props.tab_drop.cloned();
     let (on_over, on_drop) = (cx.on_event.clone(), cx.on_event.clone());
-    let (worktree, dropped) = (worktree.clone(), worktree.clone());
+    let (over, dropped) = (worktree.clone(), worktree.clone());
+    let worktree = worktree.clone();
+    let lands = Rc::new(move |drag: &TabDrag, after| {
+        folds::TabDropAt::settled(&worktree, &windows, drag.window, target, after)
+    });
+    let lands_over = lands.clone();
     div()
         .relative()
         .child(element)
         .children(indicator)
         .on_drag_move(move |event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
             let at = event.event.position;
-            if !event.bounds.contains(&at) {
-                return;
-            }
             let drag = event.drag(cx);
-            if drag.worktree != worktree {
+            if !event.bounds.contains(&at) || drag.worktree != over {
                 return;
             }
             let after = at.y > event.bounds.center().y;
-            let to = if drag.window == target {
-                None
-            } else if (after && !ends.last) || (!after && !ends.first) {
-                // The halves inside a tab of several lines are no place.
+            // The halves inside a tab of several lines are no place.
+            if drag.window != target && ((after && !ends.last) || (!after && !ends.first)) {
                 return;
-            } else {
-                Some(folds::TabDropAt {
-                    worktree: worktree.clone(),
-                    window: target,
-                    after,
-                })
-            };
-            if to != now {
+            }
+            let to = lands_over(drag, after);
+            if now.as_ref() != Some(&to) {
                 on_over(SidebarEvent::DragTabOver(to), window, cx);
             }
         })
@@ -682,13 +703,9 @@ fn tab_target(
             if drag.worktree != dropped {
                 return;
             }
-            // Before the tab let go on, as a drag too quick to be seen
-            // over it lands.
-            let fallback = (drag.window != target).then(|| folds::TabDropAt {
-                worktree: dropped.clone(),
-                window: target,
-                after: false,
-            });
+            // Before its tab, as a drag too quick to be seen over it
+            // lands.
+            let fallback = lands(drag, false);
             on_drop(
                 SidebarEvent::DropTab(drag.worktree.clone(), drag.window, fallback),
                 window,
@@ -1067,15 +1084,19 @@ pub fn item(
             let project = &focus.projects[p];
             // Its last row: nothing of it shows under its heading.
             let alone = !matches!(items_after_heading(focus, p), Some(true));
-            let line = (props.drop)
+            let line = (props.drop.and_then(Option::as_ref))
                 .filter(|d| d.project == project.group.id && (!d.after || alone))
                 .map(|d| drop_line(d.after));
             let row = row.relative().child(project_heading(project, cx, window));
             // Over the upper half it lands before; over the lower, after
             // a project with no rows under it, else before.
-            drop_target(row, project, cx, move |bounds, at| {
-                alone && at.y > bounds.top() + bounds.size.height / 2.
-            })
+            drop_target(
+                row,
+                project,
+                listed_projects(focus),
+                cx,
+                move |bounds, at| alone && at.y > bounds.top() + bounds.size.height / 2.,
+            )
             .children(line)
         }
         Item::Body {
@@ -1099,18 +1120,18 @@ pub fn item(
                     loose_card("no worktree", &project.elsewhere, cx).into_any_element()
                 }
             };
-            let line = (props.drop)
+            let line = (props.drop.and_then(Option::as_ref))
                 .filter(|d| d.project == project.group.id && d.after && edge.last)
                 .map(|_| drop_line(true));
-            let worktree_line = (props.worktree_drop)
+            let worktree_line = (props.worktree_drop.and_then(Option::as_ref))
                 .filter(|d| shown.is_some_and(|c| c.worktree == d.worktree))
                 .map(|d| drop_line(d.after));
-            let row = reorder_target(row.relative().child(body_part(edge).child(part)), shown, cx)
-                .children(worktree_line);
+            let row = row.relative().child(body_part(edge).child(part));
+            let row = reorder_target(row, shown, taking_cards(project), cx).children(worktree_line);
             if focus.focused {
                 row
             } else {
-                drop_target(row, project, cx, |_, _| true).children(line)
+                drop_target(row, project, listed_projects(focus), cx, |_, _| true).children(line)
             }
         }
         Item::OtherHeading => row.child(heading("Other")),
@@ -1139,7 +1160,7 @@ pub fn item(
     // A card answers drags of its own.
     match item {
         Item::Body { .. } => row,
-        _ => reorder_target(row, None, cx),
+        _ => reorder_target(row, None, Rc::new([]), cx),
     }
     .into_any_element()
 }
@@ -1594,6 +1615,9 @@ fn card_frame(on: bool, quiet: bool) -> Div {
 
 fn card(card: &Card, cx: &Ctx) -> Div {
     let worktree = &card.worktree;
+    let mut windows: Vec<WindowId> = card.lines.iter().filter_map(Line::window).collect();
+    windows.dedup();
+    let windows: Rc<[WindowId]> = windows.into();
     let group = card.group;
     let on = cx.props.worktree == Some(worktree);
     let quiet = card.lines.is_empty();
@@ -1828,7 +1852,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                                 }
                                 None => line_styled(l, cx, |f| tab_drag_source(f, l, worktree, cx)),
                             };
-                            tab_target(element, l, ends, worktree, cx)
+                            tab_target(element, l, ends, worktree, windows.clone(), cx)
                         }),
                 )
                 .children(
@@ -2473,6 +2497,7 @@ mod tests {
 
     use super::menu::tests::row;
     use super::{IdleStop, Setup, agent_glyph, process_tip, status_label};
+    use super::{WorktreeDrag, folds::WorktreeDropAt, worktree_lands};
     use crate::icons::Icon;
     use crate::style;
 
@@ -2492,6 +2517,51 @@ mod tests {
             super::HeadingSummary::Text(text, _) => text,
             super::HeadingSummary::NeedsYou(n) => panic!("unexpected attention count {n}"),
         }
+    }
+
+    #[test]
+    fn a_worktree_lands_in_one_place_per_gap_after_main() {
+        let wt = |path: &str| chasm_protocol::WorktreeRef {
+            project: chasm_protocol::ProjectId("p".into()),
+            path: path.into(),
+        };
+        let listed = [wt("/p"), wt("/p/b"), wt("/p/c"), wt("/p/d")];
+        let drag = |path: &str| WorktreeDrag {
+            worktree: wt(path),
+            name: path.to_owned().into(),
+        };
+        let lands = |moving, card: &str, main, after| {
+            worktree_lands(&(wt(card), false, main), &listed, &drag(moving), after)
+        };
+        let at = |path: &str, after| {
+            Some(WorktreeDropAt {
+                worktree: wt(path),
+                after,
+            })
+        };
+        // The halves either side of a gap name it the same.
+        assert_eq!(lands("/p/d", "/p/b", false, true), at("/p/c", false));
+        assert_eq!(lands("/p/d", "/p/c", false, false), at("/p/c", false));
+        assert_eq!(lands("/p/b", "/p/d", false, true), at("/p/d", true));
+        // Nothing goes before main: its upper half is after it.
+        assert_eq!(lands("/p/d", "/p", true, false), at("/p/b", false));
+        // Beside itself it stays.
+        assert_eq!(lands("/p/c", "/p/b", false, true), None);
+        assert_eq!(lands("/p/c", "/p/d", false, false), None);
+        assert_eq!(lands("/p/b", "/p", true, false), None);
+        // A quiet card, or another project's, takes none.
+        assert_eq!(
+            worktree_lands(&(wt("/p/c"), true, false), &listed, &drag("/p/b"), true),
+            None
+        );
+        let other = chasm_protocol::WorktreeRef {
+            project: chasm_protocol::ProjectId("q".into()),
+            path: "/q".into(),
+        };
+        assert_eq!(
+            worktree_lands(&(other, false, true), &listed, &drag("/p/b"), true),
+            None
+        );
     }
 
     #[test]

@@ -546,12 +546,15 @@ pub struct Shell {
     recent: Option<projects::Recent>,
     /// The log of the worktree shown without tabs.
     worktree_log: Option<worktree_log::Shown>,
-    /// Where the project being dragged in the sidebar would land.
-    project_drop: Option<sidebar::folds::DropAt>,
-    /// Where the worktree being dragged in the sidebar would land.
-    worktree_drop: Option<sidebar::folds::WorktreeDropAt>,
-    /// Where the tab whose line is dragged in the sidebar would land.
-    tab_drop: Option<sidebar::folds::TabDropAt>,
+    /// Where the project being dragged in the sidebar would land, once
+    /// seen over a row: `None` in it where it can't or would stay.
+    project_drop: Option<Option<sidebar::folds::DropAt>>,
+    /// Where the worktree being dragged in the sidebar would land, the
+    /// same way.
+    worktree_drop: Option<Option<sidebar::folds::WorktreeDropAt>>,
+    /// Where the tab whose line or tab is dragged would land, the same
+    /// way.
+    tab_drop: Option<Option<sidebar::folds::TabDropAt>>,
     /// A confirmed close waiting for local draft saves.
     project_close: Option<(ProjectId, chasm_protocol::ProjectClosePlan)>,
     /// The projects last asked of chasmd to keep in the sidebar.
@@ -2016,8 +2019,8 @@ impl Shell {
             TabEvent::NewShell => self.new_shell(worktree, cx),
             TabEvent::TogglePopup => self.toggle_popup(window, cx),
             TabEvent::DragOver(at) => {
-                if self.tab_drop != at {
-                    self.tab_drop = at;
+                if self.tab_drop.as_ref() != Some(&at) {
+                    self.tab_drop = Some(at);
                     cx.notify();
                 }
             }
@@ -2091,8 +2094,8 @@ impl Shell {
                 self.project_dropped(project, fallback, cx)
             }
             SidebarEvent::DragWorktreeOver(at) => {
-                if self.worktree_drop != at {
-                    self.worktree_drop = at;
+                if self.worktree_drop.as_ref() != Some(&at) {
+                    self.worktree_drop = Some(at);
                     cx.notify();
                 }
             }
@@ -2100,8 +2103,8 @@ impl Shell {
                 self.worktree_dropped(worktree, fallback, cx)
             }
             SidebarEvent::DragTabOver(at) => {
-                if self.tab_drop != at {
-                    self.tab_drop = at;
+                if self.tab_drop.as_ref() != Some(&at) {
+                    self.tab_drop = Some(at);
                     cx.notify();
                 }
             }

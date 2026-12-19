@@ -61,8 +61,9 @@ pub struct Props {
     /// The worktree whose tabs these are.
     pub worktree: WorktreeRef,
     pub tabs: Vec<Tab>,
-    /// Where a tab dragged over the strip, or the sidebar, would land.
-    pub drop: Option<TabDropAt>,
+    /// Where a tab dragged over the strip, or the sidebar, would land,
+    /// once seen over a tab or line: `None` in it where it would stay.
+    pub drop: Option<Option<TabDropAt>>,
     pub shell_target: Option<String>,
     pub can_act: bool,
     /// The tab being renamed and its editor.
@@ -207,20 +208,27 @@ pub fn render(
 }
 
 /// `element`, tab `tab`'s, made a place a dragged tab of the worktree
-/// lands before or after it, with the line that shows where it would.
+/// lands before or after it, settled among the strip's tabs, with the
+/// line that shows where it would.
 fn drop_target(element: AnyElement, target: WindowId, props: &Props, on_event: &OnEvent) -> Div {
-    let indicator = (props.drop.as_ref())
+    let indicator = (props.drop.as_ref().and_then(Option::as_ref))
         .filter(|d| d.worktree == props.worktree && d.window == target)
         .map(|d| drop_line(d.after));
     let now = props.drop.clone();
     let (on_over, on_drop) = (on_event.clone(), on_event.clone());
-    let (worktree, dropped) = (props.worktree.clone(), props.worktree.clone());
+    let worktree = props.worktree.clone();
+    let windows: Rc<[WindowId]> = props.tabs.iter().map(|t| t.id).collect();
+    let lands = Rc::new(move |drag: &TabDrag, after| {
+        (drag.worktree == worktree)
+            .then(|| TabDropAt::settled(&worktree, &windows, drag.window, target, after))
+    });
     // Where the drag would land on this tab, worked out from the drag and
     // the tab's bounds, then told only if the pointer is over the part of
     // the tab the strip shows: one scrolled past the strip's edge lies
     // under its buttons.
     let landing = Rc::new(RefCell::new(None));
     let told = landing.clone();
+    let lands_over = lands.clone();
     div()
         .relative()
         .flex()
@@ -229,34 +237,22 @@ fn drop_target(element: AnyElement, target: WindowId, props: &Props, on_event: &
         .children(indicator)
         .on_drag_move(move |event: &DragMoveEvent<TabDrag>, _, cx| {
             let at = event.event.position;
-            let drag = event.drag(cx);
-            *landing.borrow_mut() = (drag.worktree == worktree).then(|| {
-                (drag.window != target).then(|| TabDropAt {
-                    worktree: worktree.clone(),
-                    window: target,
-                    after: at.x > event.bounds.center().x,
-                })
-            });
+            *landing.borrow_mut() = lands_over(event.drag(cx), at.x > event.bounds.center().x);
         })
         .on_mouse_move(move |_, window, cx| {
             let Some(to) = told.borrow_mut().take() else {
                 return;
             };
-            if to != now {
+            if now.as_ref() != Some(&to) {
                 on_over(TabEvent::DragOver(to), window, cx);
             }
         })
         .on_drop(move |drag: &TabDrag, window, cx| {
-            if drag.worktree != dropped {
-                return;
-            }
             // Before the tab let go on, as a drag too quick to be seen
             // over it lands.
-            let fallback = (drag.window != target).then(|| TabDropAt {
-                worktree: dropped.clone(),
-                window: target,
-                after: false,
-            });
+            let Some(fallback) = lands(drag, false) else {
+                return;
+            };
             on_drop(TabEvent::Drop(drag.window, fallback), window, cx);
         })
 }
@@ -520,7 +516,7 @@ fn tab_element(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Modifiers, TestAppContext, point, px};
+    use gpui::{Modifiers, Pixels, Point, TestAppContext, point, px};
 
     use super::*;
 
@@ -685,5 +681,68 @@ mod tests {
         assert_eq!(events.first(), Some(&TabEvent::Select(w(1))));
         assert!(events.contains(&TabEvent::DragOver(Some(at))), "{events:?}");
         assert_eq!(events.last(), Some(&TabEvent::Drop(w(1), Some(fallback))));
+    }
+
+    /// Drags tab `n` to `to`, in steps, and lets go there.
+    fn drag_tab(cx: &mut gpui::VisualTestContext, n: u8, to: &[Point<Pixels>]) {
+        let from = bounds(cx, n).center();
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            from + point(px(10.), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        for &at in to {
+            cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        }
+        cx.simulate_mouse_up(*to.last().unwrap(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_gap_between_two_tabs_is_one_place(cx: &mut TestAppContext) {
+        let (events, cx) = strip(cx);
+        let (two, three) = (bounds(cx, 2), bounds(cx, 3));
+        let end_of_two = point(two.right() - px(4.), two.center().y);
+        let start_of_three = point(three.left() + px(4.), three.center().y);
+        drag_tab(cx, 1, &[end_of_two, start_of_three]);
+        let before_three = TabDropAt {
+            worktree: worktree(),
+            window: w(3),
+            after: false,
+        };
+        let events = events.borrow();
+        let over: Vec<_> = (events.iter())
+            .filter(|e| matches!(e, TabEvent::DragOver(_)))
+            .collect();
+        // Both sides of the gap name it the same; the strip in the test
+        // isn't told where it lands, so each move tells it again.
+        assert_eq!(
+            over,
+            [&TabEvent::DragOver(Some(before_three.clone())); 2],
+            "{events:?}"
+        );
+        assert_eq!(
+            events.last(),
+            Some(&TabEvent::Drop(w(1), Some(before_three)))
+        );
+    }
+
+    #[gpui::test]
+    fn beside_itself_a_tab_lands_nowhere(cx: &mut TestAppContext) {
+        let (events, cx) = strip(cx);
+        let (one, three) = (bounds(cx, 1), bounds(cx, 3));
+        let end_of_one = point(one.right() - px(4.), one.center().y);
+        let start_of_three = point(three.left() + px(4.), three.center().y);
+        drag_tab(cx, 2, &[end_of_one, start_of_three]);
+        let events = events.borrow();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, TabEvent::DragOver(Some(_)))),
+            "{events:?}"
+        );
+        // Even unseen, let go there it stays.
+        assert_eq!(events.last(), Some(&TabEvent::Drop(w(2), None)));
     }
 }
