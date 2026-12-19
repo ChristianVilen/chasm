@@ -127,9 +127,25 @@ fn ask(mut stream: IpcStream, request: &Request) -> io::Result<()> {
             "the links are too long together",
         ));
     }
-    stream.write_all(text.as_bytes())?;
+    let unsupported = || {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the running app doesn't open links; quit it and open the link again",
+        )
+    };
+    // An app before links reads the first line of a request and closes,
+    // which cuts off the rest of a long one.
+    let cut_off = |err: io::Error| match (request, err.kind()) {
+        (Request::Open(_), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) => {
+            unsupported()
+        }
+        _ => err,
+    };
+    stream.write_all(text.as_bytes()).map_err(cut_off)?;
     let mut answer = String::new();
-    BufReader::new(stream.take(MAX_LINE as u64)).read_line(&mut answer)?;
+    BufReader::new(stream.take(MAX_LINE as u64))
+        .read_line(&mut answer)
+        .map_err(cut_off)?;
     let answer = answer.trim_end();
     match (request, answer) {
         (Request::Show, SHOWN) | (Request::Open(_), QUEUED) => Ok(()),
@@ -137,10 +153,7 @@ fn ask(mut stream: IpcStream, request: &Request) -> io::Result<()> {
             io::ErrorKind::WouldBlock,
             "the running app has too many links waiting to open",
         )),
-        (Request::Open(_), "") => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the running app doesn't open links; quit it and open the link again",
-        )),
+        (Request::Open(_), "") => Err(unsupported()),
         (_, answer) => Err(io::Error::other(format!(
             "the running app answered {answer:?}"
         ))),
@@ -592,8 +605,13 @@ mod tests {
         let open = Request::Open(vec!["chasm://open?path=%2Ftmp".into()]);
         let err = ask_running(&paths, &open).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        // More than it reads before closing.
+        let link = format!("chasm://open?path=%2F{}", "a".repeat(4000));
+        let many = Request::Open(vec![link; MAX_BATCH]);
+        let err = ask_running(&paths, &many).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported, "{err}");
         assert!(show_running(&paths).unwrap());
-        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
     #[test]

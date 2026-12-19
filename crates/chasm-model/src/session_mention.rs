@@ -110,7 +110,12 @@ pub fn session_mentions(text: &str) -> Vec<(Range<usize>, SessionMention)> {
 /// it: a quick check before reading it.
 pub fn may_mention_session(text: &str) -> bool {
     text.contains(SESSION_PREFIX)
-        || crate::link::scheme().is_some_and(|scheme| text.contains(&format!("{scheme}://")))
+        || crate::link::scheme().is_some_and(|scheme| {
+            // A scheme is any case.
+            let prefix = format!("{scheme}://");
+            (text.as_bytes().windows(prefix.len()))
+                .any(|w| w.eq_ignore_ascii_case(prefix.as_bytes()))
+        })
 }
 
 /// [`session_mentions`] with links of `scheme`, if any.

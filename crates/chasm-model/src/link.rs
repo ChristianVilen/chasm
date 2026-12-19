@@ -126,14 +126,17 @@ pub fn session_link(scheme: &str, mention: SessionMention) -> String {
     }
 }
 
-/// The link of the folder `path` in `scheme`: absolute and valid UTF-8,
-/// or it can't be one.
+/// The link of the folder `path` in `scheme`: absolute, valid UTF-8,
+/// without NUL and short enough for [`Link::parse`], or it can't be one.
 pub fn open_link(scheme: &str, path: &Path) -> Result<String, LinkError> {
     let Some(text) = path.to_str() else {
         return Err(LinkError::Unrepresentable("not valid UTF-8"));
     };
     if !path.is_absolute() {
         return Err(LinkError::Unrepresentable("not an absolute path"));
+    }
+    if text.contains('\0') {
+        return Err(LinkError::Unrepresentable("a NUL in the path"));
     }
     let mut out = format!("{scheme}://{OPEN_ROUTE}");
     for byte in text.bytes() {
@@ -142,6 +145,9 @@ pub fn open_link(scheme: &str, path: &Path) -> Result<String, LinkError> {
         } else {
             out.push_str(&format!("%{byte:02X}"));
         }
+    }
+    if out.len() > MAX_LINK_LEN {
+        return Err(LinkError::TooLong);
     }
     Ok(out)
 }
@@ -240,10 +246,12 @@ fn starts_word(before: Option<char>) -> bool {
 /// follows punctuation that can't be part of a scheme. Text that starts
 /// like one but isn't a whole link stays text.
 pub fn session_links(text: &str, scheme: &str) -> Vec<(Range<usize>, SessionMention)> {
-    let prefix = format!("{scheme}://{SESSION_ROUTE}");
+    let prefix = format!("{scheme}://{SESSION_ROUTE}").to_ascii_lowercase();
+    // A scheme is any case; lowering ASCII keeps every byte where it is.
+    let lower = text.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut at = 0;
-    while let Some(found) = text[at..].find(&prefix) {
+    while let Some(found) = lower[at..].find(&prefix) {
         let start = at + found;
         at = start + prefix.len();
         if !starts_word(text[..start].chars().next_back()) {
@@ -345,6 +353,16 @@ mod tests {
                 Err(LinkError::Unrepresentable(_))
             ));
         }
+        // What the parser would refuse isn't made.
+        assert!(matches!(
+            open_link("chasm", Path::new("/a\0b")),
+            Err(LinkError::Unrepresentable(_))
+        ));
+        let long = format!("/{}", "a".repeat(MAX_LINK_LEN));
+        assert_eq!(
+            open_link("chasm", Path::new(&long)),
+            Err(LinkError::TooLong)
+        );
     }
 
     #[test]
@@ -419,6 +437,12 @@ mod tests {
             ]
         );
         assert!(session_links(&format!("chasm://session/{ID}x"), "chasm").is_empty());
+        // As the parser reads a scheme in any case, so does text.
+        let upper = format!("see CHASM://session/{ID}#2");
+        assert_eq!(
+            session_links(&upper, "chasm"),
+            [(4..upper.len(), mention(Some(2)))]
+        );
         assert!(session_links(&text, "chasm-other").is_empty());
     }
 }
