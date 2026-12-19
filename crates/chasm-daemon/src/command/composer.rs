@@ -149,12 +149,19 @@ pub(super) fn decide(
                     reason: format!("{} can't take attachments", text.trim()),
                 }));
             }
-            if from.is_none() && command == Some(chasm_model::ContextCommand::Compact) {
+            let compacting =
+                from.is_none() && command == Some(chasm_model::ContextCommand::Compact);
+            // The open thread compacts now. Without one, the compaction
+            // queues as a prompt would, starting or resuming the run, and
+            // goes once its thread is open ([`crate::scheduler`]).
+            if compacting && compacts_now(tx, &session, live)? {
                 return compact(env, fx, &session, draft_rev);
             }
-            // Codex starts its new thread between turns, never in one.
+            // Codex starts its new thread, and compacts, between turns,
+            // never in one.
             let mode = match command {
                 Some(chasm_model::ContextCommand::Clear) => SendMode::Queue,
+                _ if compacting => SendMode::Queue,
                 _ => *mode,
             };
             let driver = crate::harness::driver(harness);
@@ -351,6 +358,18 @@ pub(super) fn decide(
             done()
         }
         _ => unreachable!("routed to its own domain"),
+    })
+}
+
+/// Whether a manual compaction goes to the running run's open thread
+/// now, rather than queue to start or resume a run. A run being stopped
+/// for idling is resumed from, as for a prompt.
+fn compacts_now(tx: &Connection, session: &str, live: &LiveState) -> rusqlite::Result<bool> {
+    Ok(match live.run {
+        RunState::Running { run } => {
+            live.ready_session(run).is_some() && resume_mark(tx, session)?.is_none()
+        }
+        _ => false,
     })
 }
 

@@ -1139,12 +1139,6 @@ fn codex_compact_runs_on_an_idle_thread_and_recovers_from_refusal() {
         from: None,
         no_report: false,
     };
-    assert_eq!(
-        app.act(compact()),
-        ActResult::Rejected {
-            reason: Rejection::RunUnavailable {}
-        }
-    );
     send(&mut app, session, "Reply with one word: pong.");
     wait_turn(&live, &id, RunSeq(1), 1);
     done(app.act(compact()));
@@ -1208,6 +1202,98 @@ fn codex_compact_runs_on_an_idle_thread_and_recovers_from_refusal() {
             .count(),
         2
     );
+}
+
+/// The user's `/compact` to a Codex that no longer runs resumes its thread
+/// and compacts it, with no prompt of its own; a compaction Codex refuses
+/// shows as failed.
+#[test]
+fn compacting_a_codex_that_exited_resumes_its_thread_first() {
+    use chasm_model::Notice;
+    for refuse in [false, true] {
+        let mut runs = scripts("resume");
+        runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
+        let mut script = runs[1]
+            .lines()
+            .take_while(|line| !line.contains("turn/start"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        script.push_str(match refuse {
+            false => r#"
+{"dir":"in","msg":{"id":"a","method":"thread/compact/start"},"match":{"params":{"threadId":"01a24df0-4e49-7532-a01e-c4730af5d480"}}}
+{"dir":"out","msg":{"id":"a","result":{}}}
+{"dir":"out","msg":{"method":"turn/started","params":{"turn":{"id":"manual"}}}}
+{"dir":"out","msg":{"method":"item/started","params":{"turnId":"manual","item":{"type":"contextCompaction","id":"c"}}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"turnId":"manual","item":{"type":"contextCompaction","id":"c"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"manual","status":"completed"}}}}
+"#,
+            true => r#"
+{"dir":"in","msg":{"id":"a","method":"thread/compact/start"}}
+{"dir":"out","msg":{"id":"a","error":{"code":-32601,"message":"unsupported"}}}
+"#,
+        });
+        runs[1] = script;
+        let live = Live::codex(&runs);
+        let file = rollout(&live);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "{}\n").unwrap();
+        let mut app = App::new(&live);
+        let session = new_session(&live, &mut app, false);
+        let id = session.to_string();
+        send(&mut app, session, "Reply with one word: pong.");
+        wait_until("Codex to exit", || {
+            matches!(live.live_state(&id).run, RunState::Ended { .. })
+        });
+        done(app.act(Action::Send {
+            session,
+            text: "/compact".into(),
+            attachments: vec![],
+            mode: SendMode::Steer,
+            consumes_draft_rev: None,
+            from: None,
+            no_report: false,
+        }));
+        wait_turn(&live, &id, RunSeq(2), 1);
+        let writes = written(&live, &id, "2");
+        assert_eq!(
+            &methods(&writes)[5..],
+            ["thread/resume", "thread/compact/start"]
+        );
+        let notices: Vec<Notice> = live
+            .timeline(&id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::Notice { notice }
+                    if matches!(
+                        notice,
+                        Notice::Compacted { .. } | Notice::CompactFailed { .. }
+                    ) =>
+                {
+                    Some(notice)
+                }
+                _ => None,
+            })
+            .collect();
+        let outcome = match refuse {
+            false => Notice::Compacted {
+                pre_tokens: None,
+                post_tokens: None,
+            },
+            true => Notice::CompactFailed {
+                message: Some("unsupported".into()),
+            },
+        };
+        assert_eq!(notices, [outcome]);
+        // Only the first prompt is the user's.
+        assert_eq!(
+            texts(&live.timeline(&id))
+                .iter()
+                .filter(|(who, _)| who == "user")
+                .count(),
+            1
+        );
+        assert!(matches!(live.live_state(&id).turn, TurnState::Idle {}));
+    }
 }
 
 /// Codex refuses to steer a manual compaction's turn: a prompt sent while

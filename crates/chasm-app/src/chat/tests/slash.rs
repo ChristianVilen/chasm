@@ -36,11 +36,11 @@ fn a_slash_lists_commands_and_enter_chooses_then_sends(cx: &mut TestAppContext) 
     assert_eq!(sent(cx), 1, "enter didn't send once the menu closed");
 }
 
+/// `/compact` to a Codex that isn't running compacts it all the same:
+/// chasmd starts or resumes it first.
 #[gpui::test]
-fn codex_compact_wins_over_skills_and_needs_a_thread(cx: &mut TestAppContext) {
-    use chasm_model::{
-        AgentCommand, CommandKind, Handshake, Harness, RunHandshake, RunSeq, RunState,
-    };
+fn codex_compact_wins_over_skills_without_a_running_codex(cx: &mut TestAppContext) {
+    use chasm_model::{AgentCommand, CommandKind, Harness};
     let mut snapshot = live(1, "");
     snapshot.state.commands = ["template-creator:template-creator", "compact"]
         .map(|name| AgentCommand {
@@ -51,27 +51,27 @@ fn codex_compact_wins_over_skills_and_needs_a_thread(cx: &mut TestAppContext) {
             source: None,
         })
         .into();
-    let (chat, cx) = asked(cx, snapshot.clone());
+    let (chat, cx) = asked(cx, snapshot);
     chat.update(cx, |chat, _| {
         chat.facts = Some(facts(Harness::Codex, String::new()))
     });
     cx.simulate_input("/compact");
     assert!(enter_sends(&chat, cx));
     assert_eq!(menu(&chat, cx).len(), 3);
-    cx.simulate_keystrokes("enter");
-    assert_eq!(text(&chat, cx), "/compact");
-    let run = RunSeq(1);
-    snapshot.state.run = RunState::Running { run };
-    snapshot.state.handshake = Some(RunHandshake {
-        run,
-        stage: Handshake::Ready {
-            session: "T".into(),
-        },
-    });
-    serve_live(cx, vec![(1, snapshot)], 1);
+    assert!(cx.debug_bounds("Compact").is_some());
     cx.simulate_keystrokes("enter");
     assert_eq!(text(&chat, cx), "");
     assert_eq!(sent(cx), 0, "a native command has no pending prompt");
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let compactions = hub.read_with(cx, |hub, _| {
+        hub.acted()
+            .iter()
+            .filter(|(_, action)| {
+                matches!(action, chasm_protocol::Action::Send { text, .. } if text == "/compact")
+            })
+            .count()
+    });
+    assert_eq!(compactions, 1);
 }
 
 #[gpui::test]

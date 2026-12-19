@@ -2455,12 +2455,7 @@ impl ChatView {
         if !self.draft_attachments(cx).is_empty() {
             return Some("Remove attachments to compact");
         }
-        let ready = self.live_ref(cx).is_some_and(|l| {
-            matches!(l.state.run, chasm_model::RunState::Running { run } if l.state.ready_session(run).is_some())
-        });
-        if !ready {
-            return Some("Start or resume Codex before compacting");
-        }
+        // Codex not running is started or resumed to compact.
         self.in_turn(cx)
             .then_some("Wait for Codex to finish before compacting")
     }

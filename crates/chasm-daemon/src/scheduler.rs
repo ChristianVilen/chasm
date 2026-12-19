@@ -249,6 +249,8 @@ fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
 
 struct Queued {
     goal: bool,
+    /// The user's own, not chasm's or another agent's.
+    user: bool,
     seq: i64,
     action: ActionId,
     text: String,
@@ -258,7 +260,7 @@ struct Queued {
 
 fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
     let mut stmt = db.prepare_cached(
-        "SELECT seq, action_id, text, mode, attachments, goal FROM prompts \
+        "SELECT seq, action_id, text, mode, attachments, goal, source IS NULL FROM prompts \
          WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
     )?;
     let rows = stmt.query_map([session], |r| {
@@ -269,14 +271,16 @@ fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, bool>(5)?,
+            r.get::<_, bool>(6)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (seq, action, text, mode, attachments, goal) = row?;
+        let (seq, action, text, mode, attachments, goal, user) = row?;
         if let Ok(action) = action.parse() {
             out.push(Queued {
                 goal,
+                user,
                 seq,
                 action,
                 text,
@@ -1578,6 +1582,9 @@ struct Prepared {
     owed: Option<ActionId>,
     /// The notes of stopped commands it carries.
     notes: Vec<i64>,
+    /// A manual compaction: no prompt, so it carries nothing and its turn
+    /// takes no checkpoint.
+    compact: bool,
 }
 
 /// Whether [`commit`] moved the prompt.
@@ -1633,6 +1640,25 @@ fn prepare(
     if clear && (turn.steer_only || turn.ready.is_none()) {
         return Ok(None);
     }
+    // The user's `/compact` has Codex compact the open thread, between
+    // turns; it has no input of its own.
+    if compacts(harness, &prompt) {
+        let Some(thread) = turn.ready.as_deref().filter(|_| !turn.steer_only) else {
+            return Ok(None);
+        };
+        let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
+        let request = chasm_codex::wire::compact(&crate::harness::rpc_id(&intent), thread);
+        return Ok(Some(Prepared {
+            prompt,
+            intent,
+            payload: chasm_codex::wire::line(&request),
+            mode,
+            catch_up: None,
+            owed: None,
+            notes: vec![],
+            compact: true,
+        }));
+    }
     // The files as the turn finds them, for a rewind to before it. A side
     // chat shares its parent's worktree, so its baseline would hold the
     // parent's edits; it can't rewind, and takes none.
@@ -1675,6 +1701,7 @@ fn prepare(
             catch_up: None,
             owed: None,
             notes: vec![],
+            compact: false,
         }));
     }
     let attachments = crate::attach::from_json(&prompt.attachments);
@@ -1726,6 +1753,7 @@ fn prepare(
             catch_up: None,
             owed: owed.map(|o| o.action),
             notes,
+            compact: false,
         }));
     }
     let ready = turn.ready.as_deref();
@@ -1758,7 +1786,17 @@ fn prepare(
         catch_up,
         owed: owed.map(|o| o.action),
         notes,
+        compact: false,
     }))
+}
+
+/// Whether the queued `prompt` is the user's `/compact` to Codex, which
+/// goes as a manual compaction rather than a prompt.
+fn compacts(harness: chasm_model::Harness, prompt: &Queued) -> bool {
+    harness == chasm_model::Harness::Codex
+        && prompt.user
+        && !prompt.goal
+        && harness.context_command(&prompt.text) == Some(chasm_model::ContextCommand::Compact)
 }
 
 /// The bytes of owed conversation a prompt of `text` with
@@ -1794,6 +1832,7 @@ fn commit(
         catch_up,
         owed,
         notes,
+        compact,
     } = prepared;
     let mut db = shared.db();
     let tx = db
@@ -1905,7 +1944,7 @@ fn commit(
     }
     // Owed as it was, or the rewind was undone or another prompt carried
     // it.
-    if !turn.steer_only && !prompt.goal {
+    if !turn.steer_only && !prompt.goal && !compact {
         let now = crate::carry::owed(&tx, session).map_err(|e| e.to_string())?;
         if now.map(|o| o.action) != owed {
             return Ok(Committed::Again);
@@ -1920,14 +1959,14 @@ fn commit(
     }
     // The notes owed as they were, so none is told twice nor missed.
     let owed_notes = crate::stop_job::owed(&tx, session).map_err(|e| e.to_string())?;
-    if !prompt.goal && owed_notes.iter().map(|n| n.id).ne(notes.iter().copied()) {
+    if !prompt.goal && !compact && owed_notes.iter().map(|n| n.id).ne(notes.iter().copied()) {
         return Ok(Committed::Again);
     }
     if !notes.is_empty() {
         crate::stop_job::carried(&tx, &notes, next.action, next.seq).map_err(|e| e.to_string())?;
     }
     // It starts a turn: the turn before it ends here.
-    if !turn.steer_only {
+    if !turn.steer_only && !compact {
         crate::checkpoints::started(&tx, session, &next.action.to_string())
             .map_err(|e| e.to_string())?;
     }
