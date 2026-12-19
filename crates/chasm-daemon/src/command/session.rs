@@ -366,9 +366,9 @@ pub(super) fn decide(
         // turns ([`crate::scheduler`]).
         Action::SetModel { session, model } => {
             let id = session.to_string();
-            if session_row(tx, &id)?.is_none() {
+            let Some((_, current_run)) = session_row(tx, &id)? else {
                 return Ok(rejected(Rejection::NotFound {}));
-            }
+            };
             let harness = crate::harness::session_harness(tx, &id)?;
             let caps = harness.caps();
             // Before its agent lists them, a model of the form it takes:
@@ -384,12 +384,31 @@ pub(super) fn decide(
             if !offered {
                 return Ok(rejected(Rejection::Unsupported {}));
             }
-            // The choice already made stands: its run was given it, or will be.
             let changed = tx.execute(
                 "UPDATE sessions SET model = ?1, model_action = ?2 \
                  WHERE session_id = ?3 AND model IS NOT ?1",
                 params![model, action_id.to_string(), id],
             )?;
+            // OpenCode can refuse a switch and keep the previous model.
+            // Only a deliberate retry after the reply gets a fresh intent.
+            if changed == 0
+                && harness == Harness::OpenCode
+                && live.model.as_deref() != Some(model)
+                && let RunState::Running { run } = live.run
+                && let Some(current) = current_run
+                && crate::source::parse_run(&current) == Some(run)
+                && !crate::scheduler::choice_unanswered(tx, &id, &current, live)?
+            {
+                let intent = IntentId::setting_sql("model", "?2", "?3", "model_action");
+                fx.poke = tx.execute(
+                    &format!(
+                        "UPDATE sessions SET model_action = ?1 WHERE session_id = ?2 \
+                        AND EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = {intent})"
+                    ),
+                    params![action_id.to_string(), id, current],
+                )? > 0;
+                return Ok(done());
+            }
             if changed > 0 && harness == Harness::OpenCode && live.model.as_deref() != Some(model) {
                 // A different model has its own variants. Do not replay a
                 // previous model's effort when this session resumes.

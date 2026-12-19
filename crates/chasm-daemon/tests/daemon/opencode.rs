@@ -5,6 +5,81 @@ use chasm_model::{Harness, Request, RunSeq, TurnState};
 use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, SendMode};
 
 #[test]
+fn retry_refused_model_releases_queued_prompt_once() {
+    let turns = include_str!("../../../chasm-opencode/fixtures/turns.jsonl");
+    let frame = |n: usize| turns.lines().nth(n - 1).unwrap();
+    let refusal = r#"{"dir":"out","msg":{"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"Model unavailable"}}}"#;
+    let script = (1..=5)
+        .map(frame)
+        .chain([r#"{"do":"wait","file":"refuse"}"#])
+        .chain([refusal, frame(5), frame(6), frame(7), frame(65), frame(79)])
+        .collect::<Vec<_>>()
+        .join("\n");
+    let live = Live::opencode(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    let choose = || Action::SetModel {
+        session,
+        model: "test/second".into(),
+    };
+    assert!(matches!(app.act(choose()), ActResult::Done { .. }));
+    let sent = app.act(Action::Send {
+        session,
+        text: "Probe steer".into(),
+        mode: SendMode::Queue,
+        attachments: vec![],
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    });
+    assert!(matches!(sent, ActResult::Done { .. }));
+    let db = live.env.db();
+    let writes = || {
+        db.query_row(
+            "SELECT count(*) FROM outbox WHERE session_id=?1 AND intent_id LIKE 'model:%'",
+            [&id],
+            |r| r.get::<_, u32>(0),
+        )
+        .unwrap()
+    };
+    wait_until("first model request", || writes() == 1);
+    let model_action = || {
+        db.query_row(
+            "SELECT model_action FROM sessions WHERE session_id=?1",
+            [&id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    // Reselecting while the peer is still deciding must not schedule a retry.
+    let first = model_action();
+    assert!(matches!(app.act(choose()), ActResult::Done { .. }));
+    assert_eq!(model_action(), first);
+    std::fs::write(live.agy_dir().join("refuse"), "").unwrap();
+    wait_until("model refused", || {
+        live.live_state(&id).choices_answered == 1
+    });
+    let state = live.live_state(&id);
+    assert_eq!(state.model.as_deref(), Some("test/first"));
+    assert!(state.last_turn.is_none());
+    assert_eq!(writes(), 1);
+    assert!(matches!(app.act(choose()), ActResult::Done { .. }));
+    let retry = model_action();
+    assert_ne!(retry, first);
+    wait_until("queued prompt finished", || {
+        let state = live.live_state(&id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 1)
+    });
+    let state = live.live_state(&id);
+    assert_eq!(state.model.as_deref(), Some("test/second"));
+    assert_eq!(state.choices_answered, 2);
+    assert!(matches!(app.act(choose()), ActResult::Done { .. }));
+    assert_eq!(model_action(), retry);
+    assert_eq!(writes(), 2);
+}
+
+#[test]
 fn choices_denial_question_and_steering_survive_replay() {
     let turns = include_str!("../../../chasm-opencode/fixtures/turns.jsonl");
     // Open, choose model and effort, deny shell, answer question, steer, cancel.

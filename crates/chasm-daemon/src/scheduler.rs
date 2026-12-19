@@ -574,7 +574,7 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
     {
         return Ok(None);
     }
-    if choice_unanswered(&shared.db(), session, run, &live)? {
+    if choice_unanswered(&shared.db(), session, run, &live).map_err(|e| e.to_string())? {
         return Ok(None);
     }
     let (steer_only, wait_turn) = match live.turn {
@@ -1035,7 +1035,7 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             .any(|r| matches!(r.req, Request::Unsupported { .. }))
         || (!mid_turn
             && in_flight(&db, session, &run_id, live.last_turn).map_err(|e| e.to_string())?)
-        || choice_unanswered(&db, session, &run_id, &live)?
+        || choice_unanswered(&db, session, &run_id, &live).map_err(|e| e.to_string())?
     {
         return Ok(());
     }
@@ -1234,26 +1234,25 @@ fn speed_available(live: &LiveState, tier: &str) -> bool {
 /// Whether run `run` of `session` has yet to answer a choice chasm gave
 /// it, for a harness that answers them: one written, or to be, that
 /// can reach it, beyond those `live` shows it answered.
-fn choice_unanswered(
+pub(crate) fn choice_unanswered(
     db: &Connection,
     session: &str,
     run: &str,
     live: &LiveState,
-) -> Result<bool, String> {
-    let all = crate::harness::session_driver(db, session)?.answers_choices();
+) -> rusqlite::Result<bool> {
+    let all =
+        crate::harness::driver(crate::harness::session_harness(db, session)?).answers_choices();
     let mut given = 0;
     for setting in CHOICES {
         if !all && setting != "speed" {
             continue;
         }
-        let n: u32 = db
-            .query_row(
-                "SELECT COUNT(*) FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
+        let n: u32 = db.query_row(
+            "SELECT COUNT(*) FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
                  AND intent_id LIKE ?3 AND status IN ('pending', 'written')",
-                params![session, run, format!("{setting}:%")],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?;
+            params![session, run, format!("{setting}:%")],
+            |r| r.get(0),
+        )?;
         given += n;
     }
     let answered = if matches!(live.run, RunState::Running { .. }) {
