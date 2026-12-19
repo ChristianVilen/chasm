@@ -2,7 +2,34 @@
 
 ## Unreleased
 
+- New: Open sessions, messages, projects and worktrees from other apps with `chasm://` links. Older `@session:` mentions still work.
+- New: Drop folders on Chasm’s Dock icon on macOS to open them as projects.
+- New: Open projects from the sidebar, File menu or command palette and return to your last active tab.
 - New: Choose which agents new sessions offer, and in what order, with `agents.order` in `config.yaml`. The agent picker, ⇧⇥ cycling and Continue in… follow it.
+- New: Drag along the chat minimap to scrub through every prompt with a live preview.
+- New: Watch CI on branches without a pull request, including pushes straight to the default branch, with `chasm agent ci watch`.
+- New: Workers that schedule a one-time wake-up report the outcome of their continued work to the agent that dispatched them.
+- UX: Choose New agent or New terminal from the + menu in the tab strip.
+- UX: On macOS, ⌘J switches projects, ⇧⌘J returns to the previous profile and ⇧⌘U opens the profile picker.
+- UX: Switching projects scrolls the sidebar to the selected project.
+- UX: Projects kept in the sidebar still show their worktrees after the last session closes.
+- UX: Moving focus to another pane unzooms the tab, as in tmux.
+- UX: Long worker reports in a coordinator’s chat fold into expandable cards. Find and Copy still use the full report.
+- UX: Antigravity subagent definitions show their description, permissions and system prompt in an expandable row.
+- UX: New sessions remember model and command lists across restarts and show the selected agent’s settings sooner.
+- UX: Keep effort and permission settings visible longer in narrow composers.
+- UX: Untitled sessions keep the name “New session” and their draft indicator when selected.
+- Perf: Use less CPU while typing, streaming replies and updating the sidebar, especially with a large session archive.
+- Perf: Reduce background CPU use and redundant Git operations in projects with many worktrees.
+- Perf: Refresh file links in chat without scanning entire folders or running Git status.
+- Perf: Draw text-heavy terminals with less CPU.
+- Fix: Prevent a startup crash on Linux Wayland. ([#5](https://github.com/raine/chasm/issues/5), [#4](https://github.com/raine/chasm/pull/4))
+- Fix: Compact a stopped or idle Codex session without sending a prompt first.
+- Fix: Keep answered questions and approvals from briefly reappearing.
+- Fix: Stop showing the New messages button once you’ve seen the divider.
+- Fix: Keep sidebar and tab drop indicators steady and hide them where dropping would change nothing.
+- Fix: Keep the Changes panel’s close and maximize buttons visible at narrow widths.
+- Fix: Keep elapsed times inside narrow subagent cards and dock rows.
 
 ## v0.1.4 (2026-12-19)
 
