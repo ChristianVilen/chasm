@@ -522,6 +522,7 @@ mod tests {
         let e = |code, message: &str| RpcError {
             code,
             message: message.into(),
+            data: None,
         };
         assert_eq!(
             Agy.error_message("session/new", &e(-32000, "Authentication required")),

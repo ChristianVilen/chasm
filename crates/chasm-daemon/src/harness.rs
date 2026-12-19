@@ -8,6 +8,7 @@
 //! [`startable`] refuses a harness chasmd can't start agents of, so no
 //! session of one is created, and none of one gets a new run.
 
+mod acp;
 pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;

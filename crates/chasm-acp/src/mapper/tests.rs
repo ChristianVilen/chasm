@@ -606,6 +606,63 @@ fn a_prompt_error_ends_its_turn_with_the_error() {
 }
 
 #[test]
+fn a_missing_session_reaches_the_dialect_with_its_error_data() {
+    struct Missing;
+    impl Dialect for Missing {
+        fn error_message(&self, method: &str, error: &RpcError) -> String {
+            assert_eq!(method, "session/resume");
+            assert_eq!(error.code, -32602);
+            format!(
+                "missing {}",
+                error.data.as_ref().unwrap()["sessionId"].as_str().unwrap()
+            )
+        }
+    }
+
+    let mut f = Feed::with(Missing);
+    f.written(wire::resume_session(1.into(), "old", "/w"));
+    let response = json!({"jsonrpc":"2.0", "id":1, "error":{
+        "code":-32602, "message":"Invalid params: session not found: old",
+        "data":{"sessionId":"old"}
+    }});
+    assert_eq!(
+        Message::from_value(response.clone()).unwrap().to_value(),
+        response
+    );
+    let events = f.out(response);
+    assert_eq!(ended(&events), [(turn(1), error("missing old"))]);
+}
+
+#[test]
+fn replay_keeps_overlapping_prompt_and_permission_ids_separate() {
+    let replay = || {
+        let mut f = Feed::new();
+        f.session();
+        let mut events = f.prompt(2, "go");
+        events.extend(f.out(
+            json!({"id": 2, "method": "session/request_permission", "params": {
+                "sessionId": S,
+                "options": [{"optionId":"reject", "name":"Reject", "kind":"reject_once"}],
+                "toolCall":{"toolCallId":"c1", "title":"echo", "kind":"execute"}
+            }}),
+        ));
+        events.extend(f.written(wire::permission_selected(2.into(), "reject")));
+        events.extend(f.reply(2, "cancelled"));
+        events
+    };
+    let events = replay();
+    assert_eq!(events, replay());
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::RequestResolved {
+        id, how: Resolution::Denied { .. }
+    } if id.provider == "#2"))
+    );
+    assert_eq!(ended(&events), [(turn(1), TurnOutcome::Interrupted {})]);
+}
+
+#[test]
 fn permission_requests_are_approvals_resolved_by_the_written_answer() {
     let options = json!([
         {"optionId": "yes", "name": "Allow", "kind": "allow_once"},

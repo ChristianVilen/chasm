@@ -85,6 +85,7 @@ impl From<i64> for Id {
 pub struct RpcError {
     pub code: i64,
     pub message: String,
+    pub data: Option<Value>,
 }
 
 /// One JSON-RPC message.
@@ -136,9 +137,10 @@ impl Message {
         let id = id?;
         let error = obj.remove("error").filter(|e| !e.is_null());
         let result = match (obj.remove("result"), error) {
-            (_, Some(error)) => Err(RpcError {
+            (_, Some(mut error)) => Err(RpcError {
                 code: error["code"].as_i64().unwrap_or(0),
                 message: error["message"].as_str().unwrap_or_default().to_owned(),
+                data: error.as_object_mut().and_then(|e| e.remove("data")),
             }),
             (Some(result), None) => Ok(result),
             (None, None) => return None,
@@ -156,8 +158,14 @@ impl Message {
             }
             Self::Response { id, result } => match result {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id.to_value(), "result": result}),
-                Err(e) => json!({"jsonrpc": "2.0", "id": id.to_value(),
-                    "error": {"code": e.code, "message": e.message}}),
+                Err(e) => {
+                    let mut response = json!({"jsonrpc": "2.0", "id": id.to_value(),
+                        "error": {"code": e.code, "message": e.message}});
+                    if let Some(data) = &e.data {
+                        response["error"]["data"] = data.clone();
+                    }
+                    response
+                }
             },
         }
     }
@@ -324,6 +332,7 @@ pub fn error(id: Id, code: i64, message: &str) -> Message {
         result: Err(RpcError {
             code,
             message: message.to_owned(),
+            data: None,
         }),
     }
 }
@@ -368,6 +377,17 @@ mod tests {
             assert_eq!(Id::from_provider(&id.provider()), id, "{id:?}");
         }
         assert_ne!(Id::from(7).provider(), Id::from("#7").provider());
+    }
+
+    #[test]
+    fn error_data_distinguishes_null_from_absent() {
+        let mut response = error(1.into(), METHOD_NOT_FOUND, "no").to_value();
+        assert!(response["error"].get("data").is_none());
+        response["error"]["data"] = Value::Null;
+        assert_eq!(
+            Message::from_value(response.clone()).unwrap().to_value(),
+            response
+        );
     }
 
     #[test]

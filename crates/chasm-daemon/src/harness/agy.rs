@@ -20,11 +20,12 @@ use chasm_agy::form;
 use chasm_history::agy::LatestCall;
 use chasm_model::PromptContent;
 use chasm_model::{
-    ActionId, AgentMode, AlwaysOffer, ApprovalOptions, Handshake, LiveState, ModelCall, Request,
-    RunHandshake, RunMapper, RunSeq, TaskId, TurnCause,
+    ActionId, AgentMode, Handshake, LiveState, ModelCall, Request, RunMapper, RunSeq, TaskId,
+    TurnCause,
 };
 use rusqlite::Connection;
 
+use super::acp;
 use super::{
     Choice, ForkAt, HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id,
 };
@@ -45,9 +46,6 @@ pub(crate) fn inherits(key: &str) -> bool {
         || key.starts_with("AGY_")
         || key.starts_with("ANTIGRAVITY_")
 }
-
-/// The `stopReason` of a `session/prompt` reply, which ends a turn.
-const STOP_REASON: &str = r#""stopReason""#;
 
 impl HarnessDriver for Agy {
     fn argv(
@@ -126,7 +124,7 @@ impl HarnessDriver for Agy {
     }
 
     fn sync_markers(&self) -> Vec<String> {
-        vec![STOP_REASON.to_owned()]
+        acp::sync_markers()
     }
 
     fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper> {
@@ -143,53 +141,16 @@ impl HarnessDriver for Agy {
     }
 
     fn handshake(&self, run: &RunCtx<'_>, live: &LiveState) -> Next {
-        let stage = match &live.handshake {
-            Some(RunHandshake { run: r, stage }) if *r == run.run => Some(stage),
-            _ => None,
-        };
-        let (step, message) = match stage {
-            // A session ID chasm can't write back fails the run, rather than
-            // every prompt sent to it.
-            Some(Handshake::Ready { session }) if !self.valid_native_id(session) => {
-                return Next::Failed;
+        acp::handshake(run, live, valid_id, |stage, params| {
+            if matches!(
+                stage,
+                Some(Handshake::Initialized {
+                    appends_system_prompt: true
+                })
+            ) {
+                params["_meta"] = chasm_agy::launch::system_prompt_meta(crate::skill::HINT);
             }
-            Some(Handshake::Ready { .. }) => return Next::Ready,
-            Some(Handshake::Failed {}) => return Next::Failed,
-            None => {
-                let intent = intent("initialize", run);
-                let id = Id::Str(rpc_id(&intent));
-                let msg = wire::initialize(id, "chasm", env!("CARGO_PKG_VERSION"));
-                (intent, msg)
-            }
-            Some(stage @ (Handshake::Initialized { .. } | Handshake::Configured { .. })) => {
-                let intent = intent("open", run);
-                let id = Id::Str(rpc_id(&intent));
-                let mut msg = match run.resume {
-                    // Until the fork's agent names a session of its own.
-                    Some(session) if run.fork_at.is_some() && live.provider_session.is_none() => {
-                        wire::fork_session(id, session, run.cwd)
-                    }
-                    Some(session) => wire::resume_session(id, session, run.cwd),
-                    None => wire::new_session(id, run.cwd),
-                };
-                // agy adds the hint to the system prompt of the session
-                // it opens, new, resumed or forked alike.
-                if let (
-                    Handshake::Initialized {
-                        appends_system_prompt: true,
-                    },
-                    wire::Message::Request { params, .. },
-                ) = (stage, &mut msg)
-                {
-                    params["_meta"] = chasm_agy::launch::system_prompt_meta(crate::skill::HINT);
-                }
-                (intent, msg)
-            }
-        };
-        Next::Write {
-            intent: step,
-            payload: message.to_line(),
-        }
+        })
     }
 
     fn refuses_unsupported(&self) -> bool {
@@ -224,16 +185,7 @@ impl HarnessDriver for Agy {
         _harness_env: &BTreeMap<String, String>,
         _mode: AgentMode,
     ) -> Option<Vec<u8>> {
-        let id = Id::Str(rpc_id(intent));
-        // agy's `initialize` offers `promptCapabilities.image`.
-        let blocks = content
-            .iter()
-            .map(|part| match part {
-                PromptContent::Text(text) => wire::text_block(text),
-                PromptContent::Image { media_type, data } => wire::image_block(media_type, data),
-            })
-            .collect();
-        Some(wire::prompt_blocks(id, session?, blocks, Some(action)).to_line())
+        acp::prompt(intent, action, content, session)
     }
 
     /// `session/cancel` stops whatever turn runs when agy reads it: ACP
@@ -245,7 +197,7 @@ impl HarnessDriver for Agy {
         session: Option<&str>,
         _turn: Option<&str>,
     ) -> Option<Vec<u8>> {
-        Some(wire::cancel(session?).to_line())
+        acp::cancel(session)
     }
 
     fn stop_task(&self, _intent: &str, _task: &TaskId) -> Option<Vec<u8>> {
@@ -281,59 +233,22 @@ impl HarnessDriver for Agy {
     }
 
     fn reply(&self, provider: &str, req: &Request, reply: Reply<'_>) -> Option<Vec<u8>> {
-        let id = Id::from_provider(provider);
-        let msg = match (req, reply) {
-            (_, Reply::Refuse) => {
-                let method = match req {
-                    Request::Unsupported { subtype, .. } => subtype.as_str(),
-                    _ => "this request",
-                };
-                wire::error(
-                    id,
-                    wire::METHOD_NOT_FOUND,
-                    &format!("chasm doesn't serve {method}"),
-                )
-            }
-            (Request::Approval { options, .. }, Reply::Approve { .. }) => {
-                wire::permission_selected(id, options.as_ref()?.allow.as_deref()?)
-            }
-            (
-                Request::Approval { .. },
-                Reply::ApproveAlways {
-                    offer: AlwaysOffer::Option { option_id, .. },
-                    ..
-                },
-            ) => wire::permission_selected(id, option_id),
-            // ACP's rejection takes no reason.
-            (Request::Approval { options, .. }, Reply::Deny { .. }) => {
-                match options
-                    .as_ref()
-                    .and_then(|o: &ApprovalOptions| o.reject.as_deref())
-                {
-                    Some(reject) => wire::permission_selected(id, reject),
-                    None => wire::permission_cancelled(id),
-                }
-            }
-            (Request::Question { .. }, Reply::Deny { .. }) => wire::elicitation_decline(id),
-            (Request::Question { .. }, Reply::Answer { questions, answers }) => {
-                let answers: Vec<form::Answer> = questions
-                    .iter()
-                    .map(|q| {
-                        answers
-                            .iter()
-                            .find(|a| a.question == q.question)
-                            .map(|a| form::Answer {
-                                labels: a.labels.clone(),
-                                text: a.text.clone(),
-                            })
-                            .unwrap_or_default()
-                    })
-                    .collect();
-                wire::elicitation_accept(id, form::content(questions, &answers))
-            }
-            _ => return None,
-        };
-        Some(msg.to_line())
+        acp::reply(provider, req, reply, |questions, answers| {
+            let answers: Vec<form::Answer> = questions
+                .iter()
+                .map(|q| {
+                    answers
+                        .iter()
+                        .find(|a| a.question == q.question)
+                        .map(|a| form::Answer {
+                            labels: a.labels.clone(),
+                            text: a.text.clone(),
+                        })
+                        .unwrap_or_default()
+                })
+                .collect();
+            Some(form::content(questions, &answers))
+        })
     }
 
     /// agy forks only a whole session, and says on `session/fork` whether
@@ -496,11 +411,6 @@ fn valid_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// The handshake step `step` of `run`.
-fn intent(step: &str, run: &RunCtx<'_>) -> String {
-    format!("{step}:{}:{}", run.session, run.run)
-}
-
 /// `agy`: [`chasm_agy::launch::BIN_ENV`], else the first on `env`'s `PATH`.
 pub(crate) fn bin(env: &BTreeMap<String, String>) -> Result<String, String> {
     find_bin(
@@ -513,6 +423,9 @@ pub(crate) fn bin(env: &BTreeMap<String, String>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use chasm_model::{AgentCommand, CommandKind, Question, QuestionOption, RawJson};
+    use chasm_model::{
+        AlwaysOffer, ApprovalOptions, RunEvidence, RunHandshake, SpoolFile, SpoolPos, reducer,
+    };
     use chasm_protocol::QuestionAnswer;
     use serde_json::{Value, json};
 
@@ -534,6 +447,50 @@ mod tests {
         }
     }
 
+    fn replay_initialize(run: RunSeq, request: &[u8]) -> LiveState {
+        let recording = include_str!("../../../chasm-agy/fixtures/resume-1.ndjson");
+        let frame: Value = serde_json::from_str(recording.lines().nth(1).unwrap()).unwrap();
+        let mut response = frame["msg"].clone();
+        response["id"] = parse(request)["id"].clone();
+        let line = format!("{response}\n");
+        let mut mapper = Agy.mapper(run);
+        let mut state = reducer::State::default();
+        for (file, len, evidence) in [
+            (
+                SpoolFile::In,
+                request.len(),
+                RunEvidence::In {
+                    req_id: 1,
+                    bytes: request,
+                    at_ms: 0,
+                },
+            ),
+            (
+                SpoolFile::Out,
+                line.len(),
+                RunEvidence::Out {
+                    offset: 0,
+                    line: line.as_bytes(),
+                    at_ms: 0,
+                },
+            ),
+        ] {
+            let ev = reducer::Evidence {
+                pos: SpoolPos {
+                    run,
+                    file,
+                    offset: 0,
+                    len: len as u64,
+                },
+                at_ms: 0,
+            };
+            for event in mapper.evidence(evidence) {
+                state.apply(&ev, event);
+            }
+        }
+        state.live().clone()
+    }
+
     #[test]
     fn the_handshake_initializes_then_opens_the_session_once_per_run() {
         let env = BTreeMap::new();
@@ -553,6 +510,7 @@ mod tests {
             panic!("initialize first");
         };
         assert_eq!(intent, "initialize:S:2");
+        let replayed = replay_initialize(RunSeq(2), &payload);
         let init = parse(&payload);
         assert_eq!(init["method"], "initialize");
         assert_eq!(init["id"], rpc_id("initialize:S:2"));
@@ -581,6 +539,7 @@ mod tests {
         };
         assert_eq!(intent, "open:S:2");
         let open = parse(&payload);
+        assert_eq!(open["id"], rpc_id("open:S:2"));
         assert_eq!(open["method"], "session/resume");
         assert_eq!(
             open["params"],
@@ -626,7 +585,9 @@ mod tests {
             (ctx(Some("old")), "session/resume"),
             (fork, "session/fork"),
         ] {
-            let Next::Write { payload, .. } = Agy.handshake(&run, &appends) else {
+            let write = Agy.handshake(&run, &appends);
+            assert_eq!(Agy.handshake(&run, &replayed), write);
+            let Next::Write { payload, .. } = write else {
                 panic!();
             };
             let open = parse(&payload);
@@ -641,6 +602,10 @@ mod tests {
         };
         assert_eq!(Agy.handshake(&ctx(None), &live), Next::Ready);
         assert_eq!(live.ready_session(RunSeq(2)), Some("new"));
+        live.handshake.as_mut().unwrap().stage = Handshake::Ready {
+            session: "../invalid".into(),
+        };
+        assert_eq!(Agy.handshake(&ctx(None), &live), Next::Failed);
         live.handshake.as_mut().unwrap().stage = Handshake::Failed {};
         assert_eq!(Agy.handshake(&ctx(None), &live), Next::Failed);
     }
