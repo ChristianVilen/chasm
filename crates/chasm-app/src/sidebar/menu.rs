@@ -913,7 +913,12 @@ fn nothing_to_carry(row: &AgentRow) -> bool {
 /// The harnesses an agent's conversation can continue in, but its own:
 /// each hands it over to a new agent of that harness in its worktree,
 /// unless that harness can't run or the agent is busy.
-pub fn handover_menu(row: &AgentRow, harnesses: &[HarnessRow], cx: MenuCtx) -> Vec<MenuItem<Pick>> {
+pub fn handover_menu(
+    row: &AgentRow,
+    harnesses: &[HarnessRow],
+    order: Option<&[Harness]>,
+    cx: MenuCtx,
+) -> Vec<MenuItem<Pick>> {
     let busy = if nothing_to_carry(row) {
         Some("nothing to carry yet")
     } else if row.open_request.is_some() || row.status == (SessionStatus::Blocked {}) {
@@ -925,7 +930,7 @@ pub fn handover_menu(row: &AgentRow, harnesses: &[HarnessRow], cx: MenuCtx) -> V
     };
     let busy = cx.unavailable().or(busy);
     let mut items = vec![heading("Continue in…")];
-    for harness in crate::harness::CHOICES {
+    for &harness in crate::harness::offered(order) {
         if harness == row.harness {
             continue;
         }

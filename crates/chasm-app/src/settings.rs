@@ -116,6 +116,12 @@ const AGENTS: &[Row] = &[
         ]),
     ),
     row(
+        "agents.order",
+        "Agent order",
+        "The agents a new session offers, in order, for its picker and ⇧⇥. Agents left out are hidden.",
+        Control::Fixed,
+    ),
+    row(
         "agents.default_mode.claude",
         "Claude Code starts in",
         "The mode a new Claude Code session starts in.",
@@ -2438,6 +2444,7 @@ mod tests {
             notification_sounds: cfg.notification_sounds,
             default_modes: cfg.agents.default_mode,
             hide_older_codex_models: cfg.agents.hide_older_codex_models,
+            agent_order: cfg.agents.order,
             diagnostics: parsed.diagnostics,
             settings,
         }

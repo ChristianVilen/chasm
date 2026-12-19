@@ -1986,6 +1986,32 @@ fn default_harness_names_a_harness_or_is_left_unset() {
 }
 
 #[test]
+fn agent_order_lists_each_harness_once_or_is_left_unset() {
+    assert_eq!(config("").agents.order, None);
+    assert_eq!(
+        config("agents: { order: [codex, claude] }\n").agents.order,
+        Some(vec![Harness::Codex, Harness::Claude])
+    );
+    for (text, message) in [
+        ("[codex, gpt]", "not \"gpt\""),
+        ("[pi, pi]", "pi is listed twice"),
+        ("[]", "expected at least one agent"),
+        ("codex", "expected a list of claude, agy, pi or codex"),
+    ] {
+        let yaml = format!("agents: {{ order: {text} }}\n");
+        let parsed = parse(&yaml);
+        assert!(
+            rendered(&parsed)
+                .iter()
+                .any(|d| d.contains("agents.order") && d.contains(message)),
+            "{text}: {:?}",
+            rendered(&parsed)
+        );
+        assert_eq!(parsed.config.unwrap().agents.order, None, "{text}");
+    }
+}
+
+#[test]
 fn scripts_bind_only_personal_names_without_arguments() {
     let parsed = parse(
         "scripts:\n  dev: {command: x}\n  bad: {command: ' '}\nkeys:\n  prefix:\n    d: script dev\n    b: script bad\n  direct:\n    cmd-d: script dev\n    cmd-y: script dev extra\nchannels:\n  dev-x:\n    scripts:\n      dev: {command: y}\n",

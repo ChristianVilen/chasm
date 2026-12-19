@@ -347,7 +347,7 @@ impl Shell {
         }
         let action = Action::NewSession {
             cwd: worktree.path.clone(),
-            harness: self.new_harness(Some(&worktree.project)),
+            harness: self.new_harness(Some(&worktree.project), cx),
             resume: None,
             fork: false,
             ask_approvals: false,

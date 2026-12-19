@@ -2492,7 +2492,7 @@ impl Shell {
                 target: workspace::target(&worktree),
                 resource: PlaceResource::Agent {
                     cwd: None,
-                    harness: self.new_harness(Some(&worktree.project)),
+                    harness: self.new_harness(Some(&worktree.project), cx),
                     ask_approvals: false,
                 },
                 at: Placement::NewTab {
@@ -2547,7 +2547,7 @@ impl Shell {
         let action = Action::NewSession {
             parent: None,
             cwd: target.cwd,
-            harness: self.new_harness(target.project.as_ref()),
+            harness: self.new_harness(target.project.as_ref(), cx),
             resume: None,
             fork: false,
             ask_approvals: false,
@@ -2589,8 +2589,9 @@ impl Shell {
     /// What a new agent in `project` runs: what it last ran, if that can
     /// run in its profile, else the first harness that
     /// can. Its blank session's form can change it before its first turn.
-    fn new_harness(&self, project: Option<&ProjectId>) -> Harness {
-        crate::harness::default_for(&self.model, project)
+    fn new_harness(&self, project: Option<&ProjectId>, cx: &App) -> Harness {
+        let order = self.app_config(cx).and_then(|c| c.agent_order);
+        crate::harness::default_for(&self.model, project, order.as_deref())
     }
 
     fn remember_worktree_form(&mut self, session: SessionId, open: bool) {
@@ -5245,6 +5246,7 @@ pub(crate) mod tests {
             notification_sounds: Default::default(),
             default_modes: Default::default(),
             hide_older_codex_models: false,
+            agent_order: None,
             diagnostics: Vec::new(),
             settings: Vec::new(),
         }

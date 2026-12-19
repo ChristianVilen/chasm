@@ -21,7 +21,7 @@ If the file does not exist, every setting uses its default.
 
 `chasmd` reads `config.yaml` at startup, polls its metadata every 250 ms, and reloads once the file stays unchanged for 50 ms. Atomic saves by rename, updated symlinks, and newly created files are all picked up automatically, and changes are published to the desktop app.
 
-- UI (including [themes](/configuration/#themes)), sidebar, notification sound, terminal appearance (`cursor_blink`, `option_as_meta`, `padding_color`, `copy_on_select`, font settings), keymap, popup, script, and `agents.hide_older_models.codex` changes take effect immediately in the app.
+- UI (including [themes](/configuration/#themes)), sidebar, notification sound, terminal appearance (`cursor_blink`, `option_as_meta`, `padding_color`, `copy_on_select`, font settings), keymap, popup, script, `agents.order` and `agents.hide_older_models.codex` changes take effect immediately in the app.
 - Process-level settings such as `terminal.shell`, `terminal.scrollback`, `agents.direnv`, and `worktree.hook_timeout` apply to what starts afterwards. Running terminals and hooks keep those process-level settings, and `retention.prune_every` takes effect after the current wait.
 
 ### Diagnostics
@@ -164,6 +164,7 @@ See [Harnesses and modes](/agents/#harnesses-and-modes), [Presets](/agents/#pres
 | `agents.auto_continue` | Boolean | `true` | After a rate limit with a reported reset time ends the latest turn, automatically send a short continuation prompt once the limit resets (unless you messaged, archived, or snoozed the session). |
 | `agents.direnv` | Boolean | `true` | Load `direnv export json` (3-second timeout) in the run's directory when `direnv` is on `PATH` for agents, `chasm terminal create --command`, popups, and personal scripts. Respects `direnv allow`; missing, blocked, failing, or slow direnv is skipped. Profile settings, harness variables, `CHASM_*`, and Chasm's `PATH` prefix always override direnv. |
 | `agents.default_harness` | `claude` \| `agy` \| `pi` \| `codex` | `claude` | Fallback harness for `chasm agent new` when `--harness`, `--agent`, and the calling session do not specify one. |
+| `agents.order` | List of `claude` \| `agy` \| `pi` \| `codex`, each at most once | `[claude, pi, agy, codex]` | Agents the app offers for new sessions, in order: the agent picker, ⇧⇥ in a new session's composer, and **Continue in…**. Agents left out are hidden there. See [Agent order](/agents/#agent-order). |
 | `titles.generate` | Boolean | `true` | Generate short session titles using `titles.harness` (in the session's profile, with no tools or session persistence, kept out of history). Runs as soon as the first prompt starts a turn. |
 | `titles.harness` | `claude` \| `codex` \| `pi` | The first of `claude`, `codex` and `pi` installed | Agent that generates session titles and branch names for worktrees created from a prompt: `claude -p`, a read-only `codex exec` that reads only your Codex login, or `pi -p` with no tools, extensions or saved session. |
 | `titles.model` | Model name (no whitespace, cannot start with `-`) | `haiku` for `claude`; the agent's default for `codex` and `pi` | Model alias or full name passed to the `titles.harness` agent's `--model` for titles and branch names. |

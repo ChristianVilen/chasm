@@ -377,6 +377,24 @@ pub struct Agents {
     /// else the harness's own settings, as for a new chat in the app;
     /// never from the session running the command. Default `claude`.
     pub default_harness: Option<Harness>,
+    /// `agents.order`: the agents the app offers for a new session, in the
+    /// order it lists them: its agent picker, ⇧⇥ in a new session's
+    /// composer and the sidebar's Continue in… menu. An agent left out is
+    /// hidden from them and skipped by ⇧⇥. A new session starts the
+    /// project's last agent if it's listed and can run, else the first
+    /// listed that can, and only when none can, an unlisted one that can.
+    /// A session already running a hidden agent keeps it, and `chasm agent
+    /// new`, `--harness` and `agents.default_harness` still start any
+    /// agent. Each entry is `claude`, `agy`, `pi` or `codex`, at most once;
+    /// a list naming no agent, another name or one twice is an error and
+    /// the default applies. Default: every agent, in the order `claude`,
+    /// `pi`, `agy`, `codex`.
+    ///
+    /// ```yaml
+    /// agents:
+    ///   order: [codex, claude, pi]
+    /// ```
+    pub order: Option<Vec<Harness>>,
     /// `agents.presets.<name>`: a named way to start an agent, which
     /// `chasm agent new --agent <name>` applies. Each has the optional keys
     /// `harness` (`claude`, `agy`, `pi` or `codex`; without it the harness
@@ -415,6 +433,7 @@ impl Default for Agents {
             auto_continue: true,
             direnv: true,
             default_harness: None,
+            order: None,
             presets: BTreeMap::new(),
         }
     }
@@ -1365,6 +1384,19 @@ const KEYS: &[Key] = &[
         default: "claude",
     },
     Key {
+        path: "agents.order",
+        set: |c, n, _| {
+            c.agents.order = Some(harnesses(n)?);
+            Ok(())
+        },
+        get: |c| {
+            let order = c.agents.order.as_ref()?;
+            let names: Vec<_> = order.iter().map(|h| h.as_str()).collect();
+            Some(format!("[{}]", names.join(", ")))
+        },
+        default: "[claude, pi, agy, codex]",
+    },
+    Key {
         path: "titles.generate",
         set: |c, n, _| {
             c.titles.generate = boolean(n)?;
@@ -1765,6 +1797,28 @@ fn names(node: &Node) -> Result<Vec<String>, String> {
             Ok(name)
         })
         .collect()
+}
+
+/// A list of harnesses, each named once, with at least one.
+fn harnesses(node: &Node) -> Result<Vec<Harness>, String> {
+    const EXPECTED: &str = "a list of claude, agy, pi or codex";
+    let Kind::Seq(items) = &node.kind else {
+        return Err(format!("expected {EXPECTED}"));
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let text = scalar(item, EXPECTED)?;
+        let harness = (text.trim().parse::<Harness>())
+            .map_err(|_| format!("expected claude, agy, pi or codex, not {text:?}"))?;
+        if out.contains(&harness) {
+            return Err(format!("{} is listed twice", harness.as_str()));
+        }
+        out.push(harness);
+    }
+    if out.is_empty() {
+        return Err("expected at least one agent".to_owned());
+    }
+    Ok(out)
 }
 
 fn boolean(node: &Node) -> Result<bool, String> {

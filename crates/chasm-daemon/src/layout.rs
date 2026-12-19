@@ -701,7 +701,8 @@ pub(crate) fn prepare(
             let Some(last) = last else {
                 return Ok(Some(Err(Rejection::NotFound {})));
             };
-            last.unwrap_or(chasm_protocol::pane::FALLBACKS[0])
+            let order = shared.settings.config().agents.order.clone();
+            chasm_protocol::pane::first_harness(last, order.as_deref())
         } else {
             harness
         };
@@ -718,7 +719,9 @@ pub(crate) fn prepare(
         };
         let ready = |h| crate::harness::startable(h, &profile).is_ok();
         let harness = if automatic {
-            chasm_protocol::pane::ready_harness(Some(harness), ready).unwrap_or(harness)
+            let order = shared.settings.config().agents.order.clone();
+            chasm_protocol::pane::ready_harness(Some(harness), order.as_deref(), ready)
+                .unwrap_or(harness)
         } else {
             harness
         };

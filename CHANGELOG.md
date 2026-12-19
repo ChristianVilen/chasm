@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New: Choose which agents new sessions offer, and in what order, with `agents.order` in `config.yaml`. The agent picker, ⇧⇥ cycling and Continue in… follow it.
+
 ## v0.1.4 (2026-12-19)
 
 - New: Link to a specific prompt or reply from another chat with Copy message link. Click the link to jump to that turn, or let an agent read it.

@@ -41,6 +41,21 @@ agents:
 - You can also save a default mode from the composer's Mode menu (**Use … for new … sessions**). This is the only setting Chasm writes back to `config.yaml`.
 - `agents.default_harness` chooses the harness `chasm agent new` starts when nothing else specifies one (`claude`, `codex`, `agy` or `pi`; default `claude`).
 
+### Agent order
+
+Set `agents.order` to choose which agents the app offers for a new session and in what order. The agent picker, ⇧⇥ in a new session's composer and the sidebar's **Continue in…** menu follow it. An agent you leave out is hidden from them and skipped by ⇧⇥:
+
+```yaml
+agents:
+  order: [codex, claude, pi]
+```
+
+- Without `agents.order`, every agent is offered in the order `claude`, `pi`, `agy`, `codex`.
+- A new session starts the project's last agent if it's in the list and can run, otherwise the first listed agent that can. A hidden agent is chosen only when no listed agent can run.
+- A session already running a hidden agent keeps running it. `chasm agent new`, `--harness` and `agents.default_harness` can still start any agent.
+- An unknown name, a repeated name or an empty list is a config error, and every agent is offered in the default order until you fix it.
+- Saving `config.yaml` applies the new order in the app immediately.
+
 ### Hiding older Codex models
 
 Set `agents.hide_older_models.codex: true` (default `false`) to show only the newest version of each GPT family in the Codex model picker:

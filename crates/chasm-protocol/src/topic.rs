@@ -247,6 +247,10 @@ pub struct AppConfig {
     /// `agents.hide_older_models.codex`, for the composer's model picker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_older_codex_models: bool,
+    /// `agents.order`: the agents new sessions offer, in order; `None`
+    /// offers every one in the default order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_order: Option<Vec<chasm_model::Harness>>,
     /// The file's problems as of its last reading, for the app to show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<chasm_model::config::Diagnostic>,
@@ -446,6 +450,7 @@ mod tests {
             notification_sounds: Default::default(),
             default_modes: Default::default(),
             hide_older_codex_models: false,
+            agent_order: None,
             diagnostics: Vec::new(),
             settings: Vec::new(),
         }

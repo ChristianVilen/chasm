@@ -172,6 +172,7 @@ impl Settings {
             notification_sounds: current.config.notification_sounds.clone(),
             default_modes: current.config.agents.default_mode.clone(),
             hide_older_codex_models: current.config.agents.hide_older_codex_models,
+            agent_order: current.config.agents.order.clone(),
             diagnostics: current.diagnostics.clone(),
             settings: current.settings.clone(),
         }

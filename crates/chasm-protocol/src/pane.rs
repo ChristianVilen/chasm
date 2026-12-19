@@ -6,10 +6,28 @@ use serde::{Deserialize, Serialize};
 
 pub const FALLBACKS: [Harness; 4] = [Harness::Claude, Harness::Codex, Harness::Pi, Harness::Agy];
 
-pub fn ready_harness(last: Option<Harness>, ready: impl Fn(Harness) -> bool) -> Option<Harness> {
-    last.into_iter()
-        .chain(FALLBACKS.into_iter().filter(|h| Some(*h) != last))
+/// What a new session runs when nothing else chooses, of those `ready`
+/// says can run: `last`, its project's last harness, if `order` offers
+/// it, else the first `order` offers, else the first of [`FALLBACKS`].
+/// `order` is `agents.order`; `None` offers every harness in
+/// [`FALLBACKS`] order. A harness it leaves out is picked only when none
+/// it offers can run.
+pub fn ready_harness(
+    last: Option<Harness>,
+    order: Option<&[Harness]>,
+    ready: impl Fn(Harness) -> bool,
+) -> Option<Harness> {
+    let offered = |h: &Harness| order.is_none_or(|o| o.contains(h));
+    last.filter(offered)
+        .into_iter()
+        .chain(order.unwrap_or(&FALLBACKS).iter().copied())
+        .chain(FALLBACKS)
         .find(|h| ready(*h))
+}
+
+/// The harness `ready_harness` would pick if every one could run.
+pub fn first_harness(last: Option<Harness>, order: Option<&[Harness]>) -> Harness {
+    ready_harness(last, order, |_| true).unwrap_or(FALLBACKS[0])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

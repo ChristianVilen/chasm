@@ -155,7 +155,13 @@ impl Shell {
                 let row = self.model.agent(*id).filter(|r| !r.archived())?;
                 let mut ctx = ctx(*id);
                 ctx.pending |= self.handing_over.is_some();
-                Some(menu::handover_menu(row, &self.model.harnesses, ctx))
+                let order = self.app_config(cx).and_then(|c| c.agent_order);
+                Some(menu::handover_menu(
+                    row,
+                    &self.model.harnesses,
+                    order.as_deref(),
+                    ctx,
+                ))
             }
             MenuTarget::Sort => Some(menu::sort_menu(self.sidebar_order().sort)),
             MenuTarget::Terminal {

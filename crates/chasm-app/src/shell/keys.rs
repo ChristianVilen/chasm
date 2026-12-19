@@ -572,7 +572,7 @@ impl Shell {
                 let resource = if agent {
                     PlaceResource::Agent {
                         cwd: None,
-                        harness: self.new_harness(Some(&worktree.project)),
+                        harness: self.new_harness(Some(&worktree.project), cx),
                         ask_approvals: false,
                     }
                 } else {

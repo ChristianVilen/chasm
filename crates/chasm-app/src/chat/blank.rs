@@ -11,7 +11,7 @@ use gpui::{AnyElement, App, Context, Div, SharedString, div, prelude::*};
 use super::ChatView;
 use super::facts::{Facts, Place};
 use super::ui::{Cap, kbd, text_button};
-use crate::harness::{CHOICES, FALLBACKS, mark, next_choice, pick, unavailable};
+use crate::harness::{CHOICES, FALLBACKS, mark, next_choice, offered, pick, unavailable};
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
 use crate::style;
@@ -81,9 +81,12 @@ impl ChatView {
         let facts = self.blank_facts(cx)?;
         let can_act = can_act && self.mode == super::Mode::Active && !self.launching();
         let own_unavailable = facts.unavailable().is_some();
-        // The agents that can run, and its own even if it can't.
-        let shown: Vec<_> = CHOICES
-            .into_iter()
+        let order = self.agent_order(cx);
+        // The agents offered that can run, and its own even if it can't
+        // or isn't offered.
+        let shown: Vec<_> = offered(order.as_deref())
+            .iter()
+            .copied()
             .filter(|h| *h == facts.harness || facts.availability(*h).ready())
             .collect();
         let agent = if shown.len() > 1 {
@@ -143,7 +146,7 @@ impl ChatView {
                                 _ => style::text(),
                             })
                             .icon_image(h == Harness::Agy)
-                            .when_some(default_why(facts, h), MenuItem::subtitle)
+                            .when_some(default_why(facts, h, order.as_deref()), MenuItem::subtitle)
                     })
                     .collect();
                 let this = cx.entity().downgrade();
@@ -260,7 +263,7 @@ impl ChatView {
                 .children(
                     self.setup_note(facts, can_act, cx)
                         .or_else(|| own_note(facts))
-                        .or_else(|| fallback_note(facts)),
+                        .or_else(|| fallback_note(facts, order.as_deref())),
                 )
                 .child(
                     div()
@@ -436,10 +439,11 @@ impl ChatView {
 
     /// Whether the session never ran and more than one agent can start it.
     pub(super) fn agents_choosable(&self, cx: &App) -> bool {
+        let order = self.agent_order(cx);
         self.blank_facts(cx).is_some_and(|f| {
-            CHOICES
-                .into_iter()
-                .filter(|h| *h == f.harness || f.availability(*h).ready())
+            offered(order.as_deref())
+                .iter()
+                .filter(|&&h| h == f.harness || f.availability(h).ready())
                 .count()
                 > 1
         })
@@ -526,7 +530,8 @@ impl ChatView {
             return true;
         }
         let ready = |h: Harness| Some(h) != from && facts.availability(h).ready();
-        if let Some(next) = next_choice(facts.harness, ready) {
+        let order = self.agent_order(cx);
+        if let Some(next) = next_choice(facts.harness, order.as_deref(), ready) {
             self.set_harness(next, cx);
         }
         true
@@ -535,8 +540,8 @@ impl ChatView {
 
 /// Why a new session in the project starts `harness`, if it does: the
 /// project's last harness, or the first that can run when that can't.
-fn default_why(facts: &Facts, harness: Harness) -> Option<String> {
-    if pick(&facts.harnesses, facts.last_harness).0 != harness {
+fn default_why(facts: &Facts, harness: Harness, order: Option<&[Harness]>) -> Option<String> {
+    if pick(&facts.harnesses, facts.last_harness, order).0 != harness {
         return None;
     }
     Some(match (facts.last_harness, &facts.project_name) {
@@ -562,8 +567,8 @@ fn own_note(facts: &Facts) -> Option<Div> {
 
 /// The project's last harness can't run, so the session starts the first
 /// that can.
-fn fallback_note(facts: &Facts) -> Option<Div> {
-    let (first, last) = pick(&facts.harnesses, facts.last_harness);
+fn fallback_note(facts: &Facts, order: Option<&[Harness]>) -> Option<Div> {
+    let (first, last) = pick(&facts.harnesses, facts.last_harness, order);
     let last = last.filter(|_| facts.harness == first)?;
     let (reason, fix) = unavailable(last, &facts.availability(last))?;
     let name = last.as_str();

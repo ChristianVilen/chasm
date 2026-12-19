@@ -567,6 +567,12 @@ impl ChatView {
         }
     }
 
+    /// `agents.order`, the agents a new session offers, if the file sets
+    /// it.
+    pub(super) fn agent_order(&self, cx: &gpui::App) -> Option<Vec<chasm_model::Harness>> {
+        self.app_config(cx)?.agent_order.clone()
+    }
+
     /// `agents.default_mode` for the session's harness, if the file names
     /// one.
     fn configured_mode(&self, cx: &gpui::App) -> Option<AgentMode> {

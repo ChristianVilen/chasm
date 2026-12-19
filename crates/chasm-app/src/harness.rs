@@ -10,8 +10,14 @@ use crate::sidebar::model::SidebarModel;
 use crate::style;
 
 /// The harnesses a new session can run, in the order the chooser shows
-/// them.
+/// them without `agents.order`.
 pub const CHOICES: [Harness; 4] = [Harness::Claude, Harness::Pi, Harness::Agy, Harness::Codex];
+
+/// The harnesses the choosers offer, in their order: `order`, which is
+/// `agents.order`, else [`CHOICES`].
+pub fn offered(order: Option<&[Harness]>) -> &[Harness] {
+    order.unwrap_or(&CHOICES)
+}
 
 /// The name a transcript or a session's fallback title uses.
 pub fn short_name(harness: Harness) -> &'static str {
@@ -78,35 +84,51 @@ pub fn availability(rows: &[HarnessRow], harness: Harness) -> Availability {
 pub use chasm_protocol::pane::FALLBACKS;
 
 /// What a new session runs, as `rows` say what its profile can start:
-/// `last`, its project's last harness, if that can run, else the first of
-/// [`FALLBACKS`] that can, else Claude Code, which its blank chat then
-/// says how to set up. The second is `last` when it falls back from it.
-pub fn pick(rows: &[HarnessRow], last: Option<Harness>) -> (Harness, Option<Harness>) {
+/// `last`, its project's last harness, if `order` offers it and it can
+/// run, else the first offered that can, else the first of [`FALLBACKS`]
+/// that can, else Claude Code, which its blank chat then says how to set
+/// up. The second is `last` when it falls back from it because it can't
+/// run.
+pub fn pick(
+    rows: &[HarnessRow],
+    last: Option<Harness>,
+    order: Option<&[Harness]>,
+) -> (Harness, Option<Harness>) {
     let ready = |h: Harness| availability(rows, h).ready();
-    let first = chasm_protocol::pane::ready_harness(last, ready).unwrap_or(Harness::Claude);
-    (first, last.filter(|h| *h != first))
+    let first = chasm_protocol::pane::ready_harness(last, order, ready).unwrap_or(Harness::Claude);
+    let offered = |h: &Harness| offered(order).contains(h);
+    (first, last.filter(|h| *h != first && offered(h)))
 }
 
 /// What a new session in `project` runs, by [`pick`], with what its
 /// profile can start: the project's, or with none chosen yet the one
-/// `model` shows.
-pub fn default_for(model: &SidebarModel, project: Option<&ProjectId>) -> Harness {
+/// `model` shows, among those `order` offers.
+pub fn default_for(
+    model: &SidebarModel,
+    project: Option<&ProjectId>,
+    order: Option<&[Harness]>,
+) -> Harness {
     let group = project.and_then(|id| model.projects.iter().find(|p| p.id == *id));
     let rows = (group.and_then(|p| p.profile.as_deref()))
         .and_then(|id| model.profile(id))
         .map_or(&model.harnesses, |p| &p.harnesses);
-    pick(rows, group.and_then(|p| p.last_harness)).0
+    pick(rows, group.and_then(|p| p.last_harness), order).0
 }
 
-/// The harness ⇧⇥ moves to from `current`: the next of [`CHOICES`], in
+/// The harness ⇧⇥ moves to from `current`: the next `order` offers, in
 /// order and wrapping round, that `ready` says can run, or the first that
-/// can when `current` isn't a choice; `None` when no other can.
-pub fn next_choice(current: Harness, ready: impl Fn(Harness) -> bool) -> Option<Harness> {
-    let Some(at) = CHOICES.iter().position(|h| *h == current) else {
-        return CHOICES.into_iter().find(|h| ready(*h));
+/// can when `current` isn't offered; `None` when no other can.
+pub fn next_choice(
+    current: Harness,
+    order: Option<&[Harness]>,
+    ready: impl Fn(Harness) -> bool,
+) -> Option<Harness> {
+    let choices = offered(order);
+    let Some(at) = choices.iter().position(|h| *h == current) else {
+        return choices.iter().copied().find(|h| ready(*h));
     };
-    (1..CHOICES.len())
-        .map(|d| CHOICES[(at + d) % CHOICES.len()])
+    (1..choices.len())
+        .map(|d| choices[(at + d) % choices.len()])
         .find(|h| ready(*h))
 }
 
@@ -149,47 +171,105 @@ mod tests {
                 .collect()
         };
         let all = rows(&Harness::ALL);
-        assert_eq!(pick(&all, Some(Harness::Pi)), (Harness::Pi, None));
-        assert_eq!(pick(&all, None), (Harness::Claude, None));
+        assert_eq!(pick(&all, Some(Harness::Pi), None), (Harness::Pi, None));
+        assert_eq!(pick(&all, None, None), (Harness::Claude, None));
         // Only Codex is installed: not Claude, which can't run.
         let codex = rows(&[Harness::Codex]);
-        assert_eq!(pick(&codex, None), (Harness::Codex, None));
+        assert_eq!(pick(&codex, None, None), (Harness::Codex, None));
         assert_eq!(
-            pick(&codex, Some(Harness::Pi)),
+            pick(&codex, Some(Harness::Pi), None),
             (Harness::Codex, Some(Harness::Pi))
         );
         // Codex before Pi before Antigravity.
         let late = rows(&[Harness::Agy, Harness::Pi]);
-        assert_eq!(pick(&late, None), (Harness::Pi, None));
+        assert_eq!(pick(&late, None, None), (Harness::Pi, None));
         // Nothing can run: Claude, which says how to set one up.
         let none = rows(&[]);
-        assert_eq!(pick(&none, None), (Harness::Claude, None));
+        assert_eq!(pick(&none, None, None), (Harness::Claude, None));
         assert_eq!(
-            pick(&none, Some(Harness::Codex)),
+            pick(&none, Some(Harness::Codex), None),
             (Harness::Claude, Some(Harness::Codex))
         );
         // Before chasmd reports, Claude's can run.
-        assert_eq!(pick(&[], None), (Harness::Claude, None));
+        assert_eq!(pick(&[], None, None), (Harness::Claude, None));
     }
 
     #[test]
     fn shift_tab_steps_through_the_harnesses_that_can_run() {
         let all = |_| true;
-        assert_eq!(next_choice(Harness::Claude, all), Some(Harness::Pi));
-        assert_eq!(next_choice(Harness::Pi, all), Some(Harness::Agy));
-        assert_eq!(next_choice(Harness::Agy, all), Some(Harness::Codex));
-        assert_eq!(next_choice(Harness::Codex, all), Some(Harness::Claude));
-        // One that can't run is skipped.
-        let no_agy = |h| h != Harness::Agy;
-        assert_eq!(next_choice(Harness::Pi, no_agy), Some(Harness::Codex));
-        let no_pi = |h| h != Harness::Pi;
-        assert_eq!(next_choice(Harness::Claude, no_pi), Some(Harness::Agy));
-        // Nothing else can run.
-        let only_claude = |h| h == Harness::Claude;
-        assert_eq!(next_choice(Harness::Claude, only_claude), None);
+        assert_eq!(next_choice(Harness::Claude, None, all), Some(Harness::Pi));
+        assert_eq!(next_choice(Harness::Pi, None, all), Some(Harness::Agy));
+        assert_eq!(next_choice(Harness::Agy, None, all), Some(Harness::Codex));
         assert_eq!(
-            next_choice(Harness::Codex, only_claude),
+            next_choice(Harness::Codex, None, all),
             Some(Harness::Claude)
         );
+        // One that can't run is skipped.
+        let no_agy = |h| h != Harness::Agy;
+        assert_eq!(next_choice(Harness::Pi, None, no_agy), Some(Harness::Codex));
+        let no_pi = |h| h != Harness::Pi;
+        assert_eq!(
+            next_choice(Harness::Claude, None, no_pi),
+            Some(Harness::Agy)
+        );
+        // Nothing else can run.
+        let only_claude = |h| h == Harness::Claude;
+        assert_eq!(next_choice(Harness::Claude, None, only_claude), None);
+        assert_eq!(
+            next_choice(Harness::Codex, None, only_claude),
+            Some(Harness::Claude)
+        );
+    }
+
+    #[test]
+    fn agents_order_sets_what_is_offered_and_picked_first() {
+        let rows = |ready: &[Harness]| -> Vec<HarnessRow> {
+            (Harness::ALL.into_iter())
+                .map(|harness| HarnessRow {
+                    harness,
+                    availability: match ready.contains(&harness) {
+                        true => Availability::Ready {},
+                        false => Availability::Missing {
+                            path: String::new(),
+                        },
+                    },
+                })
+                .collect()
+        };
+        let order: &[Harness] = &[Harness::Codex, Harness::Claude, Harness::Pi];
+        let all = |_| true;
+        // ⇧⇥ follows the order and skips Antigravity, which it leaves out.
+        assert_eq!(
+            next_choice(Harness::Codex, Some(order), all),
+            Some(Harness::Claude)
+        );
+        assert_eq!(
+            next_choice(Harness::Pi, Some(order), all),
+            Some(Harness::Codex)
+        );
+        // From a hidden harness, to the first offered.
+        assert_eq!(
+            next_choice(Harness::Agy, Some(order), all),
+            Some(Harness::Codex)
+        );
+        let every = rows(&Harness::ALL);
+        // Without a last harness, the first offered.
+        assert_eq!(pick(&every, None, Some(order)), (Harness::Codex, None));
+        // An offered last harness still wins.
+        assert_eq!(
+            pick(&every, Some(Harness::Pi), Some(order)),
+            (Harness::Pi, None)
+        );
+        // A hidden last harness gives way, without a note that it can't run.
+        assert_eq!(
+            pick(&every, Some(Harness::Agy), Some(order)),
+            (Harness::Codex, None)
+        );
+        // The first offered that can run.
+        let no_codex = rows(&[Harness::Claude, Harness::Agy]);
+        assert_eq!(pick(&no_codex, None, Some(order)), (Harness::Claude, None));
+        // A hidden harness only when nothing offered can run.
+        let only_agy = rows(&[Harness::Agy]);
+        assert_eq!(pick(&only_agy, None, Some(order)), (Harness::Agy, None));
     }
 }
