@@ -3,6 +3,15 @@
 //! next, so the pointer is always on one. A click on a tick jumps to its
 //! prompt.
 //!
+//! A press held on the rail scrubs, as a scrollbar's thumb drags: the
+//! transcript goes to each prompt the pointer passes, with its preview
+//! beside the rail, wherever the pointer goes until the button is let go;
+//! above or below the rail it holds the first or last prompt. A long
+//! chat's rail scrubs through every prompt, not only those its ticks
+//! sample. A prompt on a page not loaded yet is gone to once the scrub
+//! rests on it or ends there, so passing over earlier prompts loads no
+//! pages.
+//!
 //! Up to [`MAX_TICKS`] prompts, each has a tick, and the pointer on one
 //! previews its turn beside the rail. Past that, the ticks sample the
 //! chat evenly, and resting on the rail opens a list of every prompt
@@ -16,17 +25,20 @@
 //! re-renders, such as a reply streaming or a page arriving, until the
 //! count of prompts changes.
 
+use std::cell::Cell;
 use std::ops::{ControlFlow, Range};
-use std::time::Instant;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use chasm_client::TimelineView;
 use chasm_editor::{Editor, EditorEvent};
 use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use chasm_protocol::{FetchBody, FetchId, FetchReq, PageCursor, PromptSummary};
 use gpui::{
-    App, ClickEvent, Context, Entity, FocusHandle, Focusable, HighlightStyle, KeyBinding,
-    ListOffset, MouseButton, Pixels, Rems, Rgba, ScrollHandle, SharedString, StyledText,
-    Subscription, Task, Window, actions, div, prelude::*, px,
+    App, Bounds, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable,
+    HighlightStyle, KeyBinding, ListOffset, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Rems, Rgba, ScrollHandle, SharedString, StyledText, Subscription, Task,
+    Window, actions, canvas, div, prelude::*, px,
 };
 
 use super::ChatView;
@@ -91,6 +103,8 @@ const REPLY_CHARS: usize = 400;
 const PROMPT_CHARS: usize = 200;
 /// The space a jump leaves above the prompt it goes to.
 const JUMP_MARGIN: Pixels = px(16.);
+/// How long a scrub rests on an earlier prompt before its pages load.
+const SCRUB_SETTLE: Duration = Duration::from_millis(250);
 
 /// The prompts the rail's ticks stand for, of `prompts`: each one up to
 /// [`MAX_TICKS`], else that many sampled evenly, the first and last
@@ -102,6 +116,29 @@ pub(super) fn ticks(prompts: usize) -> Vec<usize> {
     (0..MAX_TICKS)
         .map(|k| (k as f32 / (MAX_TICKS - 1) as f32 * (prompts - 1) as f32).round() as usize)
         .collect()
+}
+
+/// The prompt, of `prompts`, a scrub is on at `y` down the rail from its
+/// top. Each tick's middle is its own prompt, and between ticks the
+/// prompts run evenly, so a sampled rail passes every one. Past either
+/// end it holds the first or last.
+pub(super) fn scrubbed(y: Pixels, prompts: usize) -> usize {
+    let rows = prompts.min(MAX_TICKS);
+    if rows < 2 {
+        return 0;
+    }
+    let last = (rows - 1) as f32;
+    let at = ((f32::from(y) - PITCH / 2.) / PITCH).clamp(0., last);
+    (at / last * (prompts - 1) as f32).round() as usize
+}
+
+/// The tick nearest prompt `i` of `prompts`.
+pub(super) fn tick_of(i: usize, prompts: usize) -> usize {
+    let rows = prompts.min(MAX_TICKS);
+    if rows < 2 {
+        return 0;
+    }
+    (i as f32 / (prompts - 1) as f32 * (rows - 1) as f32).round() as usize
 }
 
 /// Whether tick `k` of `ticks` is lit: whether any prompt it stands for,
@@ -166,6 +203,16 @@ struct List {
     _subscriptions: [Subscription; 2],
 }
 
+/// A press held on the rail.
+#[derive(Default)]
+struct Scrub {
+    /// The prompt under the pointer.
+    at: Option<usize>,
+    /// An earlier prompt the scrub is on, gone to once it rests or ends.
+    pending: Option<usize>,
+    settle: Option<Task<()>>,
+}
+
 /// The minimap's state between frames.
 #[derive(Default)]
 pub(super) struct Minimap {
@@ -200,6 +247,9 @@ pub(super) struct Minimap {
     /// Whether the ticks are wide, and since when, for their easing.
     wide: bool,
     since: Option<Instant>,
+    scrub: Option<Scrub>,
+    /// Where the rail was last drawn, in the window.
+    rail: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl Minimap {
@@ -230,6 +280,12 @@ impl Minimap {
     #[cfg(test)]
     pub(super) fn list_open(&self) -> bool {
         self.list.is_some()
+    }
+
+    /// Whether a press on the rail is held.
+    #[cfg(test)]
+    pub(super) fn scrubbing(&self) -> bool {
+        self.scrub.is_some()
     }
 
     /// The ask for the earlier prompts on its way.
@@ -506,6 +562,10 @@ impl ChatView {
     fn hover_rail(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) {
         let m = &mut self.minimap;
         m.over_rail = over;
+        if m.scrub.is_some() {
+            // The scrub keeps the preview, and leaves the list shut.
+            return;
+        }
         if over {
             m.closing = None;
             if m.long() && m.list.is_none() && m.opening.is_none() {
@@ -515,7 +575,7 @@ impl ChatView {
                         .await;
                     this.update_in(cx, |this, window, cx| {
                         this.minimap.opening = None;
-                        if this.minimap.over_rail {
+                        if this.minimap.over_rail && this.minimap.scrub.is_none() {
                             this.open_rail_list(window, cx);
                         }
                     })
@@ -538,6 +598,69 @@ impl ChatView {
         } else {
             self.close_rail_soon(window, cx);
         }
+    }
+
+    /// A press on the rail at `y` in the window starts a scrub there.
+    fn press_rail(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        self.minimap.opening = None;
+        self.close_rail(&CloseRail, window, cx);
+        self.minimap.scrub = Some(Scrub::default());
+        self.scrub_to(y, cx);
+    }
+
+    /// The scrub moved to `y` in the window: to the prompt there, or, of
+    /// an earlier one, once it rests there.
+    pub(super) fn scrub_to(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let n = self.minimap.len();
+        let (Some(rail), Some(scrub)) = (self.minimap.rail.get(), &mut self.minimap.scrub) else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        let i = scrubbed(y - rail.top(), n);
+        if scrub.at == Some(i) {
+            return;
+        }
+        scrub.at = Some(i);
+        self.minimap.hovered = Some(tick_of(i, n));
+        if i < self.minimap.earlier.len() {
+            scrub.pending = Some(i);
+            scrub.settle = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SCRUB_SETTLE).await;
+                this.update(cx, |this, cx| this.settle_scrub(cx)).ok();
+            }));
+        } else {
+            scrub.pending = None;
+            scrub.settle = None;
+            self.go_to_prompt(i, cx);
+        }
+        cx.notify();
+    }
+
+    /// Goes to the earlier prompt the scrub is on.
+    fn settle_scrub(&mut self, cx: &mut Context<Self>) {
+        let Some(scrub) = &mut self.minimap.scrub else {
+            return;
+        };
+        scrub.settle = None;
+        if let Some(i) = scrub.pending.take() {
+            self.go_to_prompt(i, cx);
+        }
+    }
+
+    /// The press on the rail was let go.
+    pub(super) fn end_scrub(&mut self, cx: &mut Context<Self>) {
+        if self.minimap.scrub.is_none() {
+            return;
+        }
+        self.settle_scrub(cx);
+        let m = &mut self.minimap;
+        m.scrub = None;
+        if !m.over_rail || m.long() {
+            m.hovered = None;
+        }
+        cx.notify();
     }
 
     /// Closes the list a moment after the pointer and focus have both left
@@ -684,7 +807,9 @@ impl ChatView {
         let in_view = self.turns_in_view();
 
         // The ticks ease between their widths at rest and in use.
-        let wide = self.minimap.over_rail || self.minimap.list.is_some();
+        let scrub = self.minimap.scrub.as_ref().map(|s| s.at);
+        let scrubbing = scrub.is_some();
+        let wide = self.minimap.over_rail || self.minimap.list.is_some() || scrubbing;
         if wide != self.minimap.wide {
             self.minimap.wide = wide;
             self.minimap.since = Some(Instant::now());
@@ -707,8 +832,14 @@ impl ChatView {
 
         let selecting = self.selecting(cx);
         let hovered = self.minimap.hovered;
-        let preview = (hovered.filter(|_| !self.minimap.long()))
-            .and_then(|k| self.render_preview(k, ids[k], cx));
+        // A scrub previews its prompt on a sampled rail too.
+        let previewed = match scrub {
+            Some(at) => hovered.zip(at),
+            None => hovered
+                .filter(|_| !self.minimap.long())
+                .map(|k| (k, ids[k])),
+        };
+        let preview = previewed.and_then(|(k, i)| self.render_preview(k, i, cx));
         let ticks = (0..ids.len()).map(|k| {
             let lit = tick_lit(&ids, k, &in_view);
             let color: Rgba = match () {
@@ -717,7 +848,6 @@ impl ChatView {
                 _ if lit => style::alpha(style::text(), 0.5),
                 _ => style::alpha(style::text(), 0.22),
             };
-            let prompt = ids[k];
             div()
                 .id(("minimap-tick", k))
                 .h(px(PITCH))
@@ -728,7 +858,7 @@ impl ChatView {
                 .pr(px(3.))
                 .when(!selecting, |tick| tick.cursor_pointer())
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                    if *over && this.selecting(cx) {
+                    if *over && this.selecting(cx) || this.minimap.scrub.is_some() {
                         return;
                     }
                     let m = &mut this.minimap;
@@ -739,12 +869,40 @@ impl ChatView {
                     }
                     cx.notify();
                 }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.go_to_prompt(prompt, cx);
-                }))
                 .child(div().w(px(width)).h(px(2.)).rounded(px(1.)).bg(color))
         });
+
+        // Where the rail is, and while a scrub holds, the pointer's moves
+        // and release wherever they are.
+        let bounds = self.minimap.rail.clone();
+        let me = cx.weak_entity();
+        let track = canvas(
+            move |rail, _, _| bounds.set(Some(rail)),
+            move |_, _, window, _| {
+                if !scrubbing {
+                    return;
+                }
+                let moved = me.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    (moved.update(cx, |this, cx| match e.pressed_button {
+                        Some(MouseButton::Left) => this.scrub_to(e.position.y, cx),
+                        _ => this.end_scrub(cx),
+                    }))
+                    .ok();
+                });
+                let released = me.clone();
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                        released.update(cx, |this, cx| this.end_scrub(cx)).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
 
         let rail = div()
             .id("minimap")
@@ -759,10 +917,17 @@ impl ChatView {
                     this.hover_rail(*over, window, cx)
                 }
             }))
-            // A press on the rail doesn't start a selection.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // A press on the rail scrubs, and doesn't start a selection.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.press_rail(e.position.y, window, cx);
+                }),
+            )
             .debug_selector(|| "minimap-rail".into())
             .children(ticks)
+            .child(track)
             .children(preview);
 
         let list = self.render_rail_list(&in_view, window, cx);
@@ -1266,7 +1431,7 @@ mod tests {
 
     use chasm_model::ItemStatus;
     use chasm_protocol::{ItemRev, TimelineRow};
-    use gpui::{Modifiers, Point, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, MouseButton, Point, TestAppContext, VisualTestContext};
 
     use super::super::find::tests::{frames, in_view, prompt, serve};
     use super::super::tests::{live, mount_split, reply, serve_live, session};
@@ -1348,13 +1513,34 @@ mod tests {
         frames(cx);
     }
 
+    /// chasmd lists the ten prompts on the page before those loaded.
+    fn list_ten_earlier(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
+        use chasm_protocol::TimelinePos;
+        let (req, _) = chat.read_with(cx, |c, _| c.minimap.asking.unwrap());
+        let prompts = (0..10)
+            .map(|t| PromptSummary {
+                id: ItemId::user(&format!("i{}", t * 2)),
+                pos: TimelinePos(t * 2),
+                text: format!("Question {t}"),
+                at_ms: 0,
+                reply_ms: None,
+                attachments: Vec::new(),
+                rewindable: false,
+            })
+            .collect();
+        let body = Ok(FetchBody::SessionPrompts { prompts });
+        chat.update(cx, |c, cx| {
+            c.earlier_listed(&crate::sync::Fetched { req, body }, cx)
+        });
+        frames(cx);
+    }
+
     /// A chat whose earlier pages aren't loaded lists their prompts as
     /// chasmd tells them, and a jump to one loads the page and leaves
     /// [`JUMP_MARGIN`] above it.
     #[gpui::test]
     fn earlier_pages_prompts_are_listed_and_jumped_to(cx: &mut TestAppContext) {
         use chasm_client::Event;
-        use chasm_model::ItemId;
         use chasm_protocol::{ServerMsg, SubId, TimelinePos};
 
         use super::super::find::tests::turns;
@@ -1378,23 +1564,7 @@ mod tests {
             c.minimap.failed.as_mut().unwrap().0 += 1;
             c.list_earlier(cx);
         });
-        let (req, _) = chat.read_with(cx, |c, _| c.minimap.asking.unwrap());
-        let prompts = (0..10)
-            .map(|t| PromptSummary {
-                id: ItemId::user(&format!("i{}", t * 2)),
-                pos: TimelinePos(t * 2),
-                text: format!("Question {t}"),
-                at_ms: 0,
-                reply_ms: None,
-                attachments: Vec::new(),
-                rewindable: false,
-            })
-            .collect();
-        let body = Ok(FetchBody::SessionPrompts { prompts });
-        chat.update(cx, |c, cx| {
-            c.earlier_listed(&crate::sync::Fetched { req, body }, cx)
-        });
-        frames(cx);
+        list_ten_earlier(&chat, cx);
         let texts = chat.read_with(cx, |c, cx| c.prompt_texts(cx));
         assert_eq!(texts.len(), 30);
         assert_eq!(texts[0].0.as_ref(), "Question 0");
@@ -1743,6 +1913,169 @@ mod tests {
         let (prompt, reply) = chat.update(cx, |c, cx| c.turn_preview(5, cx)).unwrap();
         assert_eq!(prompt.as_ref(), "Question 5");
         assert_eq!(reply.unwrap().as_ref(), "Answer 5. And more.");
+    }
+
+    #[test]
+    fn a_scrub_hits_each_ticks_prompt_and_every_prompt_between() {
+        let y = |k: f32| px(k * PITCH + PITCH / 2.);
+        // A tick each: the rows have no gaps, and past the ends hold.
+        assert_eq!(scrubbed(y(3.), 6), 3);
+        assert_eq!(scrubbed(px(3. * PITCH + 0.5), 6), 3);
+        assert_eq!(scrubbed(px(3. * PITCH - 0.5), 6), 2);
+        assert_eq!(scrubbed(px(-50.), 6), 0);
+        assert_eq!(scrubbed(px(500.), 6), 5);
+        // A sampled rail: each tick's middle is its own prompt...
+        let t = ticks(100);
+        for (k, &i) in t.iter().enumerate() {
+            assert_eq!(scrubbed(y(k as f32), 100), i);
+            assert_eq!(tick_of(i, 100), k);
+        }
+        // ...and a scrub down it passes every prompt.
+        let passed: std::collections::BTreeSet<_> = (0..=20 * PITCH as usize * 4)
+            .map(|q| scrubbed(px(q as f32 / 4.), 100))
+            .collect();
+        assert_eq!(passed.len(), 100);
+        assert_eq!(scrubbed(px(-50.), 100), 0);
+        assert_eq!(scrubbed(px(900.), 100), 99);
+    }
+
+    /// Mounts a chat of `n` turns long enough to scroll.
+    fn mount_turns(n: u64, cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        serve(cx, super::super::find::tests::turns(0, n, &[]), None);
+        frames(cx);
+        (chats[0].clone(), cx)
+    }
+
+    fn press(at: Point<Pixels>, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        frames(cx);
+    }
+
+    fn drag(at: Point<Pixels>, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        frames(cx);
+    }
+
+    fn release(at: Point<Pixels>, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        frames(cx);
+    }
+
+    /// Whether loaded prompt `k` is in view.
+    fn prompt_in_view(chat: &Entity<ChatView>, k: usize, cx: &mut VisualTestContext) -> bool {
+        let row = chat.read_with(cx, |c, _| c.minimap.prompts[k]);
+        in_view(chat, row, cx)
+    }
+
+    #[gpui::test]
+    fn dragging_on_the_rail_scrubs_the_transcript(cx: &mut TestAppContext) {
+        let (chat, cx) = mount_turns(15, cx);
+        let hovered = |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.minimap.hovered);
+        assert!(!prompt_in_view(&chat, 0, cx));
+
+        press(tick(0, cx), cx);
+        assert!(chat.read_with(cx, |c, _| c.minimap.scrubbing()));
+        assert!(prompt_in_view(&chat, 0, cx), "the press didn't jump");
+        for k in [1, 2, 3] {
+            drag(tick(k, cx), cx);
+            assert_eq!(hovered(cx), Some(k), "the preview didn't follow");
+            assert!(prompt_in_view(&chat, k, cx), "didn't scrub to {k}");
+        }
+        // Off the rail, the scrub goes on: below it to the last prompt,
+        // above it to the first.
+        let rail = cx.debug_bounds("minimap-rail").unwrap();
+        let below = gpui::point(rail.left() - px(300.), rail.bottom() + px(200.));
+        drag(below, cx);
+        assert_eq!(hovered(cx), Some(14));
+        assert!(prompt_in_view(&chat, 14, cx));
+        let above = gpui::point(rail.left() - px(300.), rail.top() - px(200.));
+        drag(above, cx);
+        assert_eq!(hovered(cx), Some(0));
+        assert!(prompt_in_view(&chat, 0, cx));
+
+        // Let go away from the rail, the scrub and its preview end.
+        release(above, cx);
+        chat.read_with(cx, |c, _| {
+            assert!(!c.minimap.scrubbing());
+            assert_eq!(c.minimap.hovered, None);
+        });
+        // A move with the button up scrubs nothing.
+        hover(below, cx);
+        assert!(prompt_in_view(&chat, 0, cx));
+
+        // A plain click still jumps.
+        let at = tick(9, cx);
+        cx.simulate_click(at, Modifiers::none());
+        frames(cx);
+        assert!(prompt_in_view(&chat, 9, cx));
+        assert!(!chat.read_with(cx, |c, _| c.minimap.scrubbing()));
+    }
+
+    #[gpui::test]
+    fn a_scrub_on_a_long_rail_previews_and_leaves_the_list_shut(cx: &mut TestAppContext) {
+        let (chat, cx) = mount_turns(28, cx);
+        let t = ticks(28);
+        press(tick(3, cx), cx);
+        cx.executor().advance_clock(Duration::from_millis(1000));
+        frames(cx);
+        assert!(!open(&chat, cx), "the list opened mid-scrub");
+        chat.read_with(cx, |c, _| {
+            assert_eq!(c.minimap.hovered, Some(3));
+            assert_eq!(c.minimap.scrub.as_ref().unwrap().at, Some(t[3]));
+        });
+        assert!(prompt_in_view(&chat, t[3], cx));
+        // Between two ticks, a prompt neither samples.
+        let between = (4..=5).find(|&k| t[k + 1] - t[k] == 2).unwrap();
+        let mid = tick(between, cx) + gpui::point(px(0.), px(PITCH / 2.));
+        drag(mid, cx);
+        let at = chat.read_with(cx, |c, _| c.minimap.scrub.as_ref().unwrap().at.unwrap());
+        assert!(!t.contains(&at), "{at} is a tick's own");
+        assert!(prompt_in_view(&chat, at, cx));
+
+        drag(tick(19, cx), cx);
+        release(tick(19, cx), cx);
+        assert!(prompt_in_view(&chat, 27, cx));
+        cx.executor().advance_clock(Duration::from_millis(1000));
+        frames(cx);
+        assert!(!open(&chat, cx), "the list opened after the scrub");
+        assert_eq!(chat.read_with(cx, |c, _| c.minimap.hovered), None);
+    }
+
+    /// Scrubbing over prompts on pages not loaded loads nothing until it
+    /// rests on one or ends there.
+    #[gpui::test]
+    fn a_scrub_loads_earlier_pages_only_once_it_settles(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        serve(cx, super::super::find::tests::turns(10, 30, &[]), Some(20));
+        frames(cx);
+        let chat = chats[0].clone();
+        list_ten_earlier(&chat, cx);
+        let jumping = |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.jumping());
+        // Ticks 0 to 5 stand for earlier prompts.
+        assert!(ticks(30)[5] < 10);
+
+        press(tick(0, cx), cx);
+        for k in 1..=5 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            drag(tick(k, cx), cx);
+            assert!(!jumping(cx), "tick {k} loaded a page mid-scrub");
+        }
+        // Resting on one goes to it.
+        cx.executor().advance_clock(SCRUB_SETTLE);
+        frames(cx);
+        assert!(jumping(cx), "a rest didn't go to the prompt");
+        // Back on a loaded prompt, the jump gives way to it.
+        drag(tick(19, cx), cx);
+        assert!(!jumping(cx));
+        assert!(prompt_in_view(&chat, 19, cx));
+        // Letting go on an earlier prompt goes to it at once.
+        drag(tick(2, cx), cx);
+        assert!(!jumping(cx));
+        release(tick(2, cx), cx);
+        assert!(jumping(cx), "the release didn't go to the prompt");
     }
 
     #[test]
