@@ -5,6 +5,8 @@
 //! Source citations resolve against the session worktree's file index:
 //! tracked files and untracked files that aren't ignored. The index is
 //! read off the main thread and kept, so checking a citation is a lookup.
+//! In Home and folder projects the probe checks just the paths cited,
+//! leaving recursive listings to the composer's file search.
 //! Explicit HTML and Markdown links can also open unindexed documents,
 //! written as relative or absolute paths or `file://` URLs: HTML in the
 //! browser at its fragment, Markdown rendered in the file viewer. A `#L42`
@@ -42,9 +44,10 @@ use markup::file_links;
 
 use super::ChatView;
 use super::attachments::video;
+use super::facts::Place;
 use super::path_probe::{PathProbe, Probe};
 use crate::file_actions::{FileMenuRequested, FileTarget};
-use crate::files::{FileIndex, Paths};
+use crate::files::FileIndex;
 use crate::style;
 
 /// The chat asks its host to show the file at `path` in `worktree`, at
@@ -150,6 +153,8 @@ fn file_menu(chat: WeakEntity<ChatView>, paths: Vec<PathBuf>, line: Option<u32>)
 pub(super) struct LinkContext {
     workspace: (PathBuf, String),
     cwd: PathBuf,
+    /// A folder can become a checkout at the same path.
+    folder: bool,
     /// Address of the file listing held by the citation resolver.
     listing: Option<usize>,
 }
@@ -615,7 +620,11 @@ impl ChatView {
     /// `restyle` asks for new styles anyway.
     pub(super) fn style_links(&mut self, restyle: bool, cx: &mut Context<Self>) -> bool {
         let worktree = self.facts.as_ref().and_then(|f| f.worktree.as_ref());
-        let paths = worktree.and_then(|(w, _)| {
+        let folder = matches!(
+            self.facts.as_ref().and_then(|f| f.place),
+            Some(Place::Home | Place::Folder)
+        );
+        let paths = worktree.filter(|_| !folder).and_then(|(w, _)| {
             FileIndex::global(cx).update(cx, |index, cx| index.paths(Path::new(&w.path), cx))
         });
         let key = self
@@ -624,6 +633,7 @@ impl ChatView {
             .map(|(workspace, facts)| LinkContext {
                 cwd: PathBuf::from(&facts.cwd),
                 workspace,
+                folder,
                 listing: paths.as_ref().map(|p| Arc::as_ptr(p) as usize),
             });
         if !restyle && key == self.links_for && self.markup.image.is_some() {
@@ -633,7 +643,7 @@ impl ChatView {
         let workspace = self.links_for.as_ref().map(|key| key.workspace.clone());
         // Paths in the worktree wait for its index, so they link as cited.
         let locator = (self.links_for.as_ref())
-            .filter(|_| worktree.is_none() || paths.is_some())
+            .filter(|_| folder || worktree.is_none() || paths.is_some())
             .map(|key| Locator {
                 root: key.workspace.0.clone(),
                 cwd: key.cwd.clone(),
@@ -641,8 +651,18 @@ impl ChatView {
                 probe: PathProbe::global(cx).read(cx).probe(),
             });
         let indexed = match (worktree, &workspace, paths) {
+            (Some((w, _)), Some((root, inside)), _) if folder => {
+                let probe = PathProbe::global(cx).read(cx).probe();
+                let root = root.clone();
+                Some(self.file_links(
+                    w.clone(),
+                    inside.clone(),
+                    move |p| probe.listed(&root, p),
+                    cx,
+                ))
+            }
             (Some((w, _)), Some((_, inside)), Some(paths)) => {
-                Some(self.file_links(w.clone(), inside.clone(), paths, cx))
+                Some(self.file_links(w.clone(), inside.clone(), move |p| paths.contains(p), cx))
             }
             _ => None,
         };
@@ -679,14 +699,13 @@ impl ChatView {
         &self,
         worktree: WorktreeRef,
         inside: String,
-        paths: Paths,
+        contains: impl Fn(&str) -> bool + 'static,
         cx: &mut Context<Self>,
     ) -> FileLinks {
         let me = cx.weak_entity();
         Rc::new(move |text: &str, plain: bool| {
             let cite = file_links::parse(text, plain)?;
-            let path =
-                file_links::resolve(&cite.path, &worktree.path, &inside, |p| paths.contains(p))?;
+            let path = file_links::resolve(&cite.path, &worktree.path, &inside, &contains)?;
             let line = cite.line;
             if video::is_video_path(Path::new(&path)) {
                 let absolute = Path::new(&worktree.path).join(&path);
@@ -864,6 +883,79 @@ mod tests {
             cx.opened_url(),
             Some(url::Url::from_file_path(&path).unwrap().to_string())
         );
+    }
+
+    #[gpui::test]
+    fn folder_citations_check_only_named_paths_until_file_search(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cwd = root.join("sub");
+        std::fs::create_dir_all(&cwd).unwrap();
+        for path in [
+            "sub/report.md",
+            "report.md",
+            "notes.txt",
+            "sub/justfile",
+            ".hidden",
+        ] {
+            std::fs::write(root.join(path), "").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&cwd, root.join("alias")).unwrap();
+        let (chats, cx) = mount_split(cx);
+        let chat = &chats[0];
+        let links = chat.update(cx, |chat, cx| {
+            let mut session = facts(chasm_model::Harness::Codex, cwd.display().to_string());
+            session.place = Some(Place::Home);
+            session.worktree = Some((
+                WorktreeRef {
+                    project: ProjectId("home".into()),
+                    path: root.display().to_string(),
+                },
+                None,
+            ));
+            chat.facts = Some(session);
+            chat.style_links(false, cx);
+            chat.markup.file_links.clone().unwrap()
+        });
+        for (text, plain) in [
+            ("report.md:4", true),
+            ("notes.txt", true),
+            ("justfile", false),
+            (".hidden", true),
+            ("alias/report.md", true),
+            ("sub", false),
+        ] {
+            assert!(links(text, plain).is_none());
+        }
+        cx.run_until_parked();
+        let Some(Link::Action(link)) = links("report.md:4", true) else {
+            panic!("missing citation");
+        };
+        assert_eq!(link.target.as_ref(), "sub/report.md:4");
+        assert!(links("notes.txt", true).is_some());
+        assert!(links("justfile", false).is_some());
+        assert!(links(".hidden", true).is_none());
+        assert!(links("alias/report.md", true).is_none());
+        assert!(links("sub", false).is_none());
+
+        std::fs::remove_file(cwd.join("report.md")).unwrap();
+        cx.update(|_, cx| PathProbe::global(cx).read(cx).probe().age());
+        assert!(links("report.md:4", true).is_some());
+        cx.run_until_parked();
+        let Some(Link::Action(link)) = links("report.md:4", true) else {
+            panic!("missing root citation");
+        };
+        assert_eq!(link.target.as_ref(), "report.md:4");
+
+        // The composer can still request the full list, including uncited files.
+        std::fs::write(root.join("new.txt"), "").unwrap();
+        let listing = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| FileIndex::global(cx).update(cx, |index, cx| index.paths(root, cx)))
+        };
+        assert!(listing(cx).is_none());
+        cx.run_until_parked();
+        assert!(listing(cx).unwrap().contains("new.txt"));
     }
 
     #[gpui::test]
