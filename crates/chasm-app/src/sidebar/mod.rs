@@ -212,8 +212,6 @@ pub enum SidebarEvent {
     HideSidebar,
     /// Turns focus mode off.
     ShowAllProjects,
-    /// A new agent in a new tab, as ⌃F a c.
-    NewAgent,
     /// Open or resume a project.
     OpenProject,
     /// The search of past sessions, as ⌘K.
@@ -1209,8 +1207,7 @@ fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
                 })),
         )
         .child(focus_button(focused, on_event))
-        .child(top_button(top.can_act, on_event, Cmd::OpenProject))
-        .child(top_button(top.can_act, on_event, Cmd::NewAgentTab))
+        .child(open_project_button(top.can_act, on_event))
         .children(top.controls.render(crate::actions::Actions::close_window))
 }
 
@@ -1256,18 +1253,9 @@ fn focus_button(focused: bool, on_event: &OnEvent) -> Stateful<Div> {
         )
 }
 
-fn top_button(can_act: bool, on_event: &OnEvent, cmd: Cmd) -> Stateful<Div> {
-    let on_new = on_event.clone();
-    let (id, label, glyph, event) = match cmd {
-        Cmd::OpenProject => (
-            "sidebar-open-project",
-            "Open project…",
-            Icon::FolderPlus,
-            SidebarEvent::OpenProject,
-        ),
-        Cmd::NewAgentTab => ("new-agent", "New agent", Icon::Plus, SidebarEvent::NewAgent),
-        _ => unreachable!(),
-    };
+fn open_project_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
+    let on_open = on_event.clone();
+    let id = "sidebar-open-project";
     div()
         .id(id)
         .group(id)
@@ -1277,15 +1265,17 @@ fn top_button(can_act: bool, on_event: &OnEvent, cmd: Cmd) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded(style::radius::R6)
-        .tooltip_beside(move |_, cx| crate::tooltip::command(label, cmd, cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::command("Open project…", Cmd::OpenProject, cx))
         .when(can_act, |d| {
             d.cursor_pointer()
                 .hover(|s| s.bg(style::hover()))
                 .active(|s| s.bg(style::press()))
-                .on_click(move |_: &ClickEvent, window, cx| on_new(event.clone(), window, cx))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    on_open(SidebarEvent::OpenProject, window, cx)
+                })
         })
         .child(
-            icon(glyph, style::icon::I14)
+            icon(Icon::FolderPlus, style::icon::I14)
                 .text_color(style::muted())
                 .when(can_act, |i| {
                     i.group_hover(id, |s| s.text_color(style::text()))

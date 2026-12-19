@@ -1,7 +1,6 @@
 //! The tab strip over the main area: the selected worktree's tabs in
-//! order, numbered as ⌃F 1–9 will pick them, with a `+` for a new shell
-//! tab and a chip for the worktree's popup shell. A new agent tab is the
-//! sidebar header's `+`.
+//! order, numbered as ⌃F 1–9 will pick them, with agent and terminal
+//! buttons and a chip for the worktree's popup shell.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -48,6 +47,7 @@ pub enum TabEvent {
     Rename(WindowId),
     /// Opens the menu of the session the tab shows, at that point.
     Menu(WindowId, gpui::Point<gpui::Pixels>),
+    NewAgent,
     NewShell,
     TogglePopup,
     /// A tab dragged over where it would land, or over nowhere it can.
@@ -64,7 +64,6 @@ pub struct Props {
     /// Where a tab dragged over the strip, or the sidebar, would land,
     /// once seen over a tab or line: `None` in it where it would stay.
     pub drop: Option<Option<TabDropAt>>,
-    pub shell_target: Option<String>,
     pub can_act: bool,
     /// The tab being renamed and its editor.
     pub renaming: Option<(WindowId, AnyElement)>,
@@ -124,13 +123,18 @@ pub fn render(
         tabs = tabs.child(drop_target(element, tab.id, &props, &on_event));
     }
     strip = strip.child(chasm_ui::scroll_edges::shaded(tabs));
-    let plus = |id: &'static str, glyph: Icon, label: &'static str, cmd: Cmd, event: TabEvent| {
+    let launch = |id: &'static str, glyph: Icon, label: &'static str, cmd: Cmd, event: TabEvent| {
         let on_event = on_event.clone();
         div()
             .id(id)
-            .when_some(props.shell_target, |d, target| {
-                d.children(crate::dev_control::maybe_target(|| target))
-            })
+            .debug_selector(move || id.into())
+            .children(crate::dev_control::maybe_target(|| {
+                format!(
+                    "{}-{}",
+                    id.trim_start_matches("tab-"),
+                    crate::paths::basename(&props.worktree.path)
+                )
+            }))
             .group(id)
             .flex_none()
             .flex()
@@ -150,10 +154,17 @@ pub fn render(
             )
     };
     strip = strip
-        .child(plus(
+        .child(launch(
+            "tab-new-agent",
+            Icon::Agent,
+            "New agent",
+            Cmd::NewAgentTab,
+            TabEvent::NewAgent,
+        ))
+        .child(launch(
             "tab-new-shell",
-            Icon::Plus,
-            "New window with a shell",
+            Icon::Terminal,
+            "New terminal",
             Cmd::NewShellTab,
             TabEvent::NewShell,
         ))
@@ -554,7 +565,6 @@ mod tests {
                 worktree: worktree(),
                 tabs,
                 drop: None,
-                shell_target: None,
                 can_act: true,
                 renaming: self.1.map(|n| {
                     let editor = div().debug_selector(|| "rename-editor".into()).h(px(14.));
@@ -597,6 +607,18 @@ mod tests {
     fn bounds(cx: &mut gpui::VisualTestContext, n: u8) -> gpui::Bounds<gpui::Pixels> {
         let selector: &'static str = format!("tab-{}", w(n)).leak();
         cx.debug_bounds(selector).unwrap()
+    }
+
+    #[gpui::test]
+    fn launch_buttons_open_distinct_tabs(cx: &mut TestAppContext) {
+        let (events, cx) = strip(cx);
+        for id in ["tab-new-agent", "tab-new-shell"] {
+            let at = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        }
+        assert_eq!(*events.borrow(), [TabEvent::NewAgent, TabEvent::NewShell]);
     }
 
     #[gpui::test]

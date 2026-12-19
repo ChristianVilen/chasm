@@ -2016,6 +2016,7 @@ impl Shell {
                 self.start_rename(worktree, id, window, cx)
             }
             TabEvent::Rename(_) => {}
+            TabEvent::NewAgent => self.new_agent(cx),
             TabEvent::NewShell => self.new_shell(worktree, cx),
             TabEvent::TogglePopup => self.toggle_popup(window, cx),
             TabEvent::DragOver(at) => {
@@ -2113,7 +2114,6 @@ impl Shell {
             }
             SidebarEvent::ToggleFocus => self.toggle_focus(cx),
             SidebarEvent::ShowAllProjects => self.set_focused(false, cx),
-            SidebarEvent::NewAgent => self.new_agent(cx),
             // It needs the window, so it is taken where it arrives.
             SidebarEvent::OpenProject
             | SidebarEvent::SelectProject(_)
@@ -3885,8 +3885,6 @@ impl Shell {
                 tabs: tabs.unwrap_or_default(),
                 // A drag let go anywhere takes its indicator with it.
                 drop: self.tab_drop.clone().filter(|_| cx.has_active_drag()),
-                shell_target: crate::dev_control::targets_enabled()
-                    .then(|| format!("new-shell-{}", crate::paths::basename(&worktree.path))),
                 can_act: self.hub.read(cx).state().can_act(),
                 renaming,
                 popup,

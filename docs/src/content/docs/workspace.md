@@ -9,7 +9,7 @@ Chasm arranges your work into projects in the left sidebar and per-worktree tabs
 
 ### Discovering and adding projects
 
-Click the folder-plus button at the top of the sidebar or choose **File → Open Project…** (`open-project`). Chasm returns to your last active tab in the project. If the project has no tabs, it opens a fresh agent composer. Choosing a specific branch keeps you on that branch. The adjacent **+** starts a new agent in the current worktree.
+Click the folder-plus button at the top of the sidebar or choose **File → Open Project…** (`open-project`). Chasm returns to your last active tab in the project. If the project has no tabs, it opens a fresh agent composer. Choosing a specific branch keeps you on that branch.
 
 The picker lists Home, the projects you have opened, and the git repositories directly inside your project roots. Until you add a project root it lists only Home, and offers:
 
@@ -132,7 +132,7 @@ Each worktree keeps its own tabs and split panes, persisted by `chasmd`. Every p
 
 Use direct shortcuts, prefix keys or the command palette to arrange panes (see [Keys](/keys/) for full macOS and Linux bindings, and [Using Chasm pane](/popups/#using-chasm-pane) for scripting layouts):
 
-- **Create tabs**: `new-agent-tab`, `new-shell-tab`, or pick a project first with `new-agent-in` and `new-shell-in`.
+- **Create tabs** with the bot (`new-agent-tab`) or terminal (`new-shell-tab`) button after the last tab in the current worktree. To pick a project first, use `new-agent-in` or `new-shell-in`.
 - **Split panes**: `split-right` and `split-down` open a shell split; `split-agent-right` and `split-agent-down` open an agent split.
 - **Move, resize and close**: `focus-left`/`down`/`up`/`right`, `next-pane`/`prev-pane`, `swap-left`/`down`/`up`/`right`, `resize-left`/`down`/`up`/`right`, `rotate-panes`, `close-pane`, `close-tab` and `rename-tab`.
 - **Zoom**: `toggle-zoom` (`⇧⌘↩` or `⌃⌘Z` on macOS, `Ctrl+Shift+↩` on Linux, or prefix `z`) maximizes the focused pane over the rest of the tab and toggles back.
