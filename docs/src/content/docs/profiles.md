@@ -33,7 +33,7 @@ Without profiles, every agent uses whichever account is signed in to `~/.claude`
 
    `personal` has no `claude_dir`, so it uses `~/.claude`.
 
-3. Switch between them with the profile button in the sidebar or **Option+Cmd+P** (prefix **Ctrl+P** on Linux). **Cmd+J** toggles back to the previous profile. See [Switching in the app](#switching-in-the-app).
+3. Switch between them with the profile button in the sidebar or **Shift+Cmd+U** (prefix **Ctrl+P** on Linux). **Shift+Cmd+J** toggles back to the previous profile. See [Switching in the app](#switching-in-the-app).
 
 The sidebar shows one profile at a time: work projects and sessions are hidden while the personal profile is active, and the other way round. Agents keep running in the background whichever profile you are viewing.
 
@@ -127,8 +127,8 @@ If a directory matches no profile's `roots`, or ties between two profiles at the
 
 ### Switching in the app
 
-- Open the profile switcher with `switch-profile` (**Option+Cmd+P** on macOS; prefix **Ctrl+P** on both macOS and Linux) or click the profile button in the sidebar. The switcher is available whenever two or more profiles are configured.
-- Press **Cmd+J** on macOS (`last-profile`) to return to the previous profile without opening the switcher. If you haven’t switched yet in this window or the previous profile is gone, Chasm picks the next profile in the list, wrapping at the end. With two profiles, each press toggles between them. On Linux, bind `last-profile` in [Keys](/keys/) or run it from the command palette.
+- Open the profile switcher with `switch-profile` (**Shift+Cmd+U** on macOS; prefix **Ctrl+P** on both macOS and Linux) or click the profile button in the sidebar. The switcher is available whenever two or more profiles are configured.
+- Press **Shift+Cmd+J** on macOS (`last-profile`) to return to the previous profile without opening the switcher. If you haven’t switched yet in this window or the previous profile is gone, Chasm picks the next profile in the list, wrapping at the end. With two profiles, each press toggles between them. On Linux, bind `last-profile` in [Keys](/keys/) or run it from the command palette.
 - **Back and Forward** (`navigate-back` and `navigate-forward`; see [Tabs and splits](/workspace/#tabs-and-splits) and [Keys](/keys/)) automatically switch profiles when retracing visits across profiles. Switching profiles with the switcher or `last-profile` counts as a visit, so Back returns to where you were in the previous profile.
 - **`choose-window`** (**Cmd+P** on macOS, **Ctrl+Shift+O** on Linux) lists the active profile's worktrees and tabs. Press the key again while it is open to list every profile's; choosing another profile's worktree or tab switches to that profile and shows it.
 - **Next attention** (`next-attention`: **Shift+Cmd+A** on macOS, **Ctrl+Shift+A** on Linux, or prefix **Space**) stays within the active profile, even when it wraps around.

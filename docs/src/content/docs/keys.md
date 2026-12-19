@@ -259,9 +259,9 @@ On macOS, the default prefix key is `⌃F` (`ctrl-f`). Every built-in direct sho
 | `⌃⌘S` | `ctrl-cmd-s` | `toggle-sidebar` |
 | `⇧⌘M` | `shift-cmd-m` | `annotate-page` |
 | `⌘O` | `cmd-o` | `open-in-editor` |
-| `⇧⌘J` | `shift-cmd-j` | `switch-project` |
-| `⌥⌘P` | `alt-cmd-p` | `switch-profile` |
-| `⌘J` | `cmd-j` | `last-profile` |
+| `⌘J` | `cmd-j` | `switch-project` |
+| `⇧⌘U` | `shift-cmd-u` | `switch-profile` |
+| `⇧⌘J` | `shift-cmd-j` | `last-profile` |
 | `⌥⌘F` | `alt-cmd-f` | `toggle-focus` |
 | `⌥⌘A` | `alt-cmd-a` | `choose-agent` |
 | `⌥⌘O` | `alt-cmd-o` | `choose-model` |

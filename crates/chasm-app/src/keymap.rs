@@ -1407,8 +1407,16 @@ mod tests {
     fn last_profile_and_the_picker_bind_independently() {
         let map = Keymap::default();
         assert_eq!(
-            map.shortcut(Cmd::LastProfile).as_deref(),
+            map.direct_shortcut(Cmd::SwitchProfile).as_deref(),
+            by_platform!(Some("⇧⌘U"), None)
+        );
+        assert_eq!(
+            map.direct_shortcut(Cmd::SwitchProject).as_deref(),
             by_platform!(Some("⌘J"), None)
+        );
+        assert_eq!(
+            map.shortcut(Cmd::LastProfile).as_deref(),
+            by_platform!(Some("⇧⌘J"), None)
         );
         let map = configured(
             "keys:\n  prefix:\n    shift-p: switch-profile\n    shift-j: last-profile\n",

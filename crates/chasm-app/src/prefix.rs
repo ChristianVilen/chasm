@@ -561,14 +561,14 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             row(&["toggle-sidebar"], &["⌃⌘S"], "show / hide sidebar"),
             row(&["maximise-changes"], &["⇧⌘B"], "maximise changes"),
             row(&["open-in-editor"], &["⌘O"], "open in editor"),
-            row(&["switch-project"], &["⇧⌘J"], "switch project…"),
+            row(&["switch-project"], &["⌘J"], "switch project…"),
             row(
                 &["move-project-up", "move-project-down"],
                 &["⌥⇧⌘K", "⌥⇧⌘J"],
                 "move project up / down",
             ),
-            row(&["switch-profile"], &["⌥⌘P"], "switch profile"),
-            row(&["last-profile"], &["⌘J"], "last profile"),
+            row(&["switch-profile"], &["⇧⌘U"], "switch profile"),
+            row(&["last-profile"], &["⇧⌘J"], "last profile"),
         ],
     ),
     (
