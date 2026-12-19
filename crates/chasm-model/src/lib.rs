@@ -71,6 +71,7 @@ mod event;
 mod harness;
 mod id;
 mod item;
+pub mod link;
 mod live;
 mod model_name;
 mod partial_json;

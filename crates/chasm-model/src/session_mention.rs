@@ -79,7 +79,7 @@ impl fmt::Display for SessionMention {
 }
 
 /// A turn as a mention writes it: digits, from 1, no leading zero.
-fn parse_turn(text: &str) -> Option<u32> {
+pub(crate) fn parse_turn(text: &str) -> Option<u32> {
     if text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -99,9 +99,32 @@ pub fn mentioned_session(word: &str) -> Option<SessionMention> {
 }
 
 /// The mentions of sessions and their turns in `text`, where each is, in
-/// order. A mention starts a word and may be followed by
-/// [`MENTION_TRAILING`] punctuation.
+/// order: `@session:` mentions, and links of the scheme this process
+/// recognizes ([`crate::link::set_scheme`]). A mention starts a word and
+/// may be followed by [`MENTION_TRAILING`] punctuation.
 pub fn session_mentions(text: &str) -> Vec<(Range<usize>, SessionMention)> {
+    session_mentions_in(text, crate::link::scheme())
+}
+
+/// Whether `text` may mention a session, as [`session_mentions`] reads
+/// it: a quick check before reading it.
+pub fn may_mention_session(text: &str) -> bool {
+    text.contains(SESSION_PREFIX)
+        || crate::link::scheme().is_some_and(|scheme| text.contains(&format!("{scheme}://")))
+}
+
+/// [`session_mentions`] with links of `scheme`, if any.
+pub fn session_mentions_in(
+    text: &str,
+    scheme: Option<&str>,
+) -> Vec<(Range<usize>, SessionMention)> {
+    let mut out = scheme.map_or_else(Vec::new, |scheme| crate::link::session_links(text, scheme));
+    out.extend(prefixed_mentions(text));
+    out.sort_by_key(|(range, _)| range.start);
+    out
+}
+
+fn prefixed_mentions(text: &str) -> Vec<(Range<usize>, SessionMention)> {
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(found) = text[at..].find(SESSION_PREFIX) {
@@ -244,6 +267,26 @@ mod tests {
         assert_eq!(split_turn("feature-x#3"), Some(("feature-x", 3)));
         assert_eq!(split_turn("feature-x"), None);
         assert_eq!(split_turn("feature-x#03"), None);
+    }
+
+    #[test]
+    fn links_and_mentions_read_alike() {
+        let text = format!("as in chasm://session/{A}#4, and @session:{B} (chasm://session/{B})");
+        let found: Vec<_> = (session_mentions_in(&text, Some("chasm")).into_iter())
+            .map(|(r, m)| (text[r].to_owned(), m))
+            .collect();
+        assert_eq!(
+            found.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+            [
+                format!("chasm://session/{A}#4"),
+                format!("@session:{B}"),
+                format!("chasm://session/{B}"),
+            ]
+        );
+        assert_eq!(found[0].1, SessionMention::turn(id(A), 4));
+        // Another installation's links stay text.
+        assert_eq!(session_mentions_in(&text, Some("chasm-dev")).len(), 1);
+        assert_eq!(session_mentions_in(&text, None).len(), 1);
     }
 
     #[test]
