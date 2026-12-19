@@ -416,6 +416,56 @@ fn a_hook_is_stopped_by_its_flag_and_its_timeout() {
 }
 
 #[test]
+fn a_refresh_resolves_recorded_bases_and_each_checkouts_default_like_single_lookups() {
+    let sb = Sandbox::new("");
+    sb.git(&sb.root, &["branch", "release"]);
+    sb.git(
+        &sb.root,
+        &["update-ref", "refs/remotes/origin/release", "HEAD"],
+    );
+    for branch in ["topic.One", "two", "three", "four", "five"] {
+        sb.git(
+            &sb.root,
+            &["worktree", "add", "-qb", branch, &format!("../{branch}")],
+        );
+    }
+    for (branch, base) in [
+        ("topic.One", "main"),
+        ("topic.One", "origin/release"),
+        ("two", "origin/release"),
+        ("three", "missing"),
+        ("four", "missing"),
+    ] {
+        sb.git(
+            &sb.root,
+            &[
+                "config",
+                "--add",
+                &format!("branch.{branch}.workmux-base"),
+                base,
+            ],
+        );
+    }
+    fs::write(
+        sb.base().join("three/.chasm.yaml"),
+        "worktree: {main_branch: release}\n",
+    )
+    .unwrap();
+    let catalog = Catalog::load(&sb.tools, &sb.root).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut targets = land::Targets::read(&sb.tools, &catalog.project, deadline);
+    for w in &catalog.worktrees {
+        let expected = land::base(&sb.tools, &catalog.project, w);
+        assert_eq!(
+            targets.target_by(w, None, Some(deadline)).unwrap(),
+            expected,
+            "{:?}",
+            w.branch
+        );
+    }
+}
+
+#[test]
 fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
     let sb = Sandbox::new("");
     let remote = sb.base().join("remote.git");

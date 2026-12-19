@@ -597,6 +597,7 @@ impl Followed {
                         .zip(&current.stamps)
                         .any(|(a, b)| a.map(|s| s.shared) != b.map(|s| s.shared))
             });
+        let mut targets = None;
         let mut selected = Vec::new();
         for (i, (w, cached)) in trees.iter().zip(&mut self.cache).enumerate() {
             let changed = !shared
@@ -612,13 +613,17 @@ impl Followed {
             // Resolve once for both the displayed target and the stat. A failed
             // lookup uses the main HEAD fallback until both can be read again.
             if shared || cached.retry_target {
-                let target = chasm_worktree::land::target_by(
-                    tools,
-                    &self.catalog.project,
-                    w,
-                    None,
-                    Some(Instant::now() + DIFF_TIMEOUT),
-                );
+                let project = &self.catalog.project;
+                let deadline = Instant::now() + DIFF_TIMEOUT;
+                let target = if shared && trees.len() > 2 && w.path != project.root {
+                    targets
+                        .get_or_insert_with(|| {
+                            chasm_worktree::land::Targets::read(tools, project, deadline)
+                        })
+                        .target_by(w, None, Some(deadline))
+                } else {
+                    chasm_worktree::land::target_by(tools, project, w, None, Some(deadline))
+                };
                 cached.retry_target = target.is_err();
                 cached.target = target.ok().flatten();
                 cached.basis = None;
@@ -1253,7 +1258,8 @@ exec git "$@"
             r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
 if test -f "$HOME/fail"; then exit 2; fi
-case "$*" in *branch.topic4.workmux-base*) if test -f "$HOME/fail-target"; then sleep 3; touch "$HOME/stalled"; exit 2; fi;; esac
+case "$*" in *--get-regexp*) if test -f "$HOME/fail-batch"; then exit 2; fi;; esac
+case "$*" in *"show-ref --verify --quiet refs/heads/external") if test -f "$HOME/fail-target"; then sleep 3; touch "$HOME/stalled"; exit 2; fi;; esac
 exec git "$@"
 "#,
         )
@@ -1284,7 +1290,8 @@ exec git "$@"
         assert!(initial.iter().all(|w| w.diff.is_some()));
         let calls = fs::read_to_string(&log).unwrap();
         assert_eq!(calls.matches("--git-path index").count(), 8);
-        assert_eq!(calls.matches("config --local --get").count(), 7);
+        assert_eq!(calls.matches("config --local").count(), 1);
+        assert_eq!(calls.matches("symbolic-ref ").count(), 1);
         assert_eq!(calls.matches("merge-base ").count(), 7);
         eprintln!("full refresh: {} Git calls", calls.lines().count());
         fs::write(&log, "").unwrap();
@@ -1427,7 +1434,12 @@ exec git "$@"
         );
         assert_eq!(calls.lines().count(), 4);
         assert_eq!(read(entry, snapshot(), 1).len(), 8);
-        git(&root, &["config", "branch.topic4.workmux-base", "topic2"]);
+        for i in 1..8 {
+            git(
+                &root,
+                &["config", &format!("branch.topic{i}.workmux-base"), "topic2"],
+            );
+        }
         watches.ask((2, 1));
         watches
             .wait(
@@ -1439,17 +1451,32 @@ exec git "$@"
                 || false,
             )
             .unwrap();
+        fs::write(&log, "").unwrap();
         let refreshed = read(entry, snapshot(), 1);
         assert_eq!(refreshed.len(), 8);
-        assert_eq!(
-            refreshed
+        assert!(
+            refreshed[1..]
                 .iter()
-                .find(|w| w.path == path.to_str().unwrap())
-                .unwrap()
-                .base
-                .as_deref(),
-            Some("topic2")
+                .all(|w| w.base.as_deref() == Some("topic2"))
         );
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.matches("config --local").count(), 1);
+        assert_eq!(
+            calls
+                .matches("show-ref --verify --quiet refs/heads/topic2")
+                .count(),
+            1
+        );
+        // A failed batch still reads each key and respects the recorded base.
+        fs::write(dir.join("fail-batch"), "").unwrap();
+        entry.fresh = true;
+        let individual = read(entry, snapshot(), 1);
+        assert!(
+            individual[1..]
+                .iter()
+                .all(|w| w.base.as_deref() == Some("topic2"))
+        );
+        fs::remove_file(dir.join("fail-batch")).unwrap();
 
         git(&path, &["commit", "-qam", "new head"]);
         watches.ask((2, 2));

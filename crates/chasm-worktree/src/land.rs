@@ -1,6 +1,7 @@
 //! A worktree's branch merged into its base branch, by fast-forward, after
 //! a rebase if needed, and after the config's `pre_merge` hooks.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -412,41 +413,126 @@ pub(crate) fn target_branch(
     branch: &str,
     into: Option<&str>,
 ) -> Result<String, String> {
-    target_branch_by(tools, project, config, branch, into, None)
+    Targets::single(tools, project).branch(config, branch, into, None)
 }
 
-fn target_branch_by(
-    tools: &Tools,
-    project: &Project,
-    config: &crate::config::Config,
-    branch: &str,
-    into: Option<&str>,
-    deadline: Option<Instant>,
-) -> Result<String, String> {
-    let root = &project.root;
-    if let Some(into) = into {
-        return match git::branch_exists_by(tools, root, into, deadline)? {
-            true => Ok(into.to_owned()),
-            false => Err(format!("no local branch {into}")),
+/// Target lookups for one refresh of one project's worktrees. Only the
+/// repository's answers are shared. Each checkout reads its own config.
+pub struct Targets<'a> {
+    tools: &'a Tools,
+    project: &'a Project,
+    recorded: Option<HashMap<String, String>>,
+    bases: HashMap<String, Option<String>>,
+    mains: HashMap<Option<String>, String>,
+}
+
+impl<'a> Targets<'a> {
+    fn single(tools: &'a Tools, project: &'a Project) -> Self {
+        Self {
+            tools,
+            project,
+            recorded: None,
+            bases: HashMap::new(),
+            mains: HashMap::new(),
+        }
+    }
+
+    /// Read all recorded bases together. If the read fails or exceeds
+    /// its limit, ask for individual keys as in a single lookup.
+    pub fn read(tools: &'a Tools, project: &'a Project, deadline: Instant) -> Self {
+        Self {
+            recorded: recorded_bases(tools, &project.root, deadline),
+            ..Self::single(tools, project)
+        }
+    }
+
+    fn branch(
+        &mut self,
+        config: &crate::config::Config,
+        branch: &str,
+        into: Option<&str>,
+        deadline: Option<Instant>,
+    ) -> Result<String, String> {
+        let root = &self.project.root;
+        let tools = self.tools;
+        if let Some(into) = into {
+            return match git::branch_exists_by(tools, root, into, deadline)? {
+                true => Ok(into.to_owned()),
+                false => Err(format!("no local branch {into}")),
+            };
+        }
+        let base = match &self.recorded {
+            Some(bases) => bases.get(branch).cloned(),
+            None => git::maybe_by(
+                tools,
+                root,
+                [
+                    "config",
+                    "--local",
+                    "--get",
+                    &format!("branch.{branch}.workmux-base"),
+                ],
+                deadline,
+            )?,
         };
+        if let Some(base) = base {
+            let name = match self.bases.get(&base) {
+                Some(name) => name.clone(),
+                None => {
+                    let name = base_branch_by(tools, root, &base, deadline)?;
+                    self.bases.insert(base, name.clone());
+                    name
+                }
+            };
+            if let Some(name) = name {
+                return Ok(name);
+            }
+        }
+        if let Some(main) = self.mains.get(&config.main_branch) {
+            return Ok(main.clone());
+        }
+        let main = create::main_branch_by(tools, root, config, deadline)?;
+        if !git::branch_exists_by(tools, root, &main, deadline)? {
+            return Err(format!(
+                "the main branch {main} isn't a local branch; give --into"
+            ));
+        }
+        self.mains.insert(config.main_branch.clone(), main.clone());
+        Ok(main)
     }
-    let key = format!("branch.{branch}.workmux-base");
-    if let Some(base) = git::maybe_by(
-        tools,
-        root,
-        ["config", "--local", "--get", key.as_str()],
-        deadline,
-    )? && let Some(name) = base_branch_by(tools, root, &base, deadline)?
-    {
-        return Ok(name);
+}
+
+fn recorded_bases(
+    tools: &Tools,
+    root: &Path,
+    deadline: Instant,
+) -> Option<HashMap<String, String>> {
+    let mut cmd = git::command(tools, root);
+    cmd.args([
+        "config",
+        "--local",
+        "--null",
+        "--get-regexp",
+        r"^branch\..*\.workmux-base$",
+    ]);
+    let mut run = chasm_catalog::proc::Run::spawn(&mut cmd, 1 << 20).ok()?;
+    run.stop_at_cap();
+    let status = run
+        .wait(deadline.saturating_duration_since(Instant::now()))
+        .ok()??;
+    if run.stdout_truncated || !run.stdout_eof || !matches!(status.code(), Some(0 | 1)) {
+        return None;
     }
-    let main = create::main_branch_by(tools, root, config, deadline)?;
-    match git::branch_exists_by(tools, root, &main, deadline)? {
-        true => Ok(main),
-        false => Err(format!(
-            "the main branch {main} isn't a local branch; give --into"
-        )),
-    }
+    // With --null Git separates keys from values with a newline.
+    // As with --get, the last value of a repeated key wins.
+    let text = std::str::from_utf8(&run.stdout).ok()?;
+    text.split_terminator('\0')
+        .map(|record| {
+            let (key, value) = record.split_once('\n')?;
+            let branch = key.strip_prefix("branch.")?.strip_suffix(".workmux-base")?;
+            Some((branch.to_owned(), value.trim().to_owned()))
+        })
+        .collect()
 }
 
 /// The local branch a recorded base `base` stands for: itself if it is one,
@@ -579,20 +665,32 @@ pub fn target_by(
     into: Option<&str>,
     deadline: Option<Instant>,
 ) -> Result<Option<String>, String> {
-    let Some(branch) = worktree.branch_name() else {
-        return Ok(None);
-    };
-    if worktree.path == project.root {
-        return Ok(None);
+    Targets::single(tools, project).target_by(worktree, into, deadline)
+}
+
+impl Targets<'_> {
+    /// Like [`target_by`] with the repository's shared base lookups.
+    pub fn target_by(
+        &mut self,
+        worktree: &Worktree,
+        into: Option<&str>,
+        deadline: Option<Instant>,
+    ) -> Result<Option<String>, String> {
+        let Some(branch) = worktree.branch_name() else {
+            return Ok(None);
+        };
+        if worktree.path == self.project.root {
+            return Ok(None);
+        }
+        let readable = !worktree.bare && worktree.prunable.is_none();
+        let dir = if readable {
+            &worktree.path
+        } else {
+            &self.project.root
+        };
+        let config = crate::config::landing(self.tools, dir)?;
+        self.branch(&config, branch, into, deadline).map(Some)
     }
-    let readable = !worktree.bare && worktree.prunable.is_none();
-    let dir = if readable {
-        &worktree.path
-    } else {
-        &project.root
-    };
-    let config = crate::config::landing(tools, dir)?;
-    target_branch_by(tools, project, &config, branch, into, deadline).map(Some)
 }
 
 /// The files in conflict in `dir` if a rebase stopped there, else none.
