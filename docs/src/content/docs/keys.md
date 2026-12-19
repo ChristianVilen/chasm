@@ -299,6 +299,7 @@ On Linux, the default prefix key is `Ctrl+Shift+Space` (`ctrl-shift-space`).
 - **Terminals**: `Ctrl+Shift+C` copies and `Ctrl+Shift+V` pastes. Plain `Ctrl` letters (such as `Ctrl+C` to interrupt, `Ctrl+V` and `Ctrl+F`), `Alt` chords and function keys go to the running program.
 - **Alt and AltGr**: `Alt` sends Meta (`Esc`-prefixed) by default (`terminal.option_as_meta` defaults to `true` on Linux). AltGr and composed text follow your keyboard layout.
 - **Text fields**: `Ctrl+C`/`Ctrl+X`/`Ctrl+V` copy, cut and paste, `Ctrl+Shift+V` pastes plain text, `Ctrl+A` selects all, `Ctrl+Z` undoes, and `Ctrl+Y` or `Ctrl+Shift+Z` redoes.
+- **Primary selection**: selecting text with the mouse in a terminal or text field sets the primary selection, and middle click or `Shift+Insert` pastes it. In a terminal whose program asks for mouse reports, middle click goes to the program; hold `Shift` or `Alt` to paste instead.
 - **Reserved and modal keys**: `Ctrl+Shift+Q` is reserved for Quit and cannot be rebound. `Ctrl+Shift+F5` restarts the app unless rebound. In History, `Ctrl+Shift+Backspace` asks to delete the selected session when the query is empty. In the terminal find bar, `Alt+C` toggles case sensitivity and `Alt+R` toggles regular expressions.
 
 ### Default Linux direct shortcuts
