@@ -1,6 +1,7 @@
 /* ---------- action palette: every command with its key, and the config banner about bad bindings ---------- */
 .modal.pal { width: 620px; }
 .pal .plist { max-height: min(56vh, 520px); }
+.pal .plist .sec { text-transform: none; letter-spacing: 0; font-size: 11.5px; font-weight: 500; color: var(--muted); padding: 10px 10px 4px; }
 .pal .prow { height: 32px; gap: 10px; }
 .pal .prow .pt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .pal .prow .pt b { font-weight: 600; color: var(--strong); }
@@ -17,7 +18,7 @@
 @keyframes palNudge { 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
 @media (prefers-reduced-motion: reduce) { .pal .prow.nudge { animation: none; box-shadow: inset 0 0 0 1px var(--wait); } }
 /* the chosen command's name in the config file and where each of its keys comes from */
-.paldet { flex: none; display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 6px 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11.5px; }
+.paldet { display: none; }
 .paldet .nm { font: 11.5px var(--mono); color: var(--text2); }
 .paldet .src { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .paldet .src .y { color: var(--accent); }

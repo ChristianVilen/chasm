@@ -147,6 +147,17 @@ document.addEventListener('click', e => {
     tui: () => toast('Resuming in the CLI', s.harness === 'claude' ? `${envPrefix()}claude --resume ${s.id}` : `PI_CODING_AGENT_DIR=${PROFILES[S.profile].env.PI_CODING_AGENT_DIR} pi --session ${s.id}`),
   })[d.act]?.();
 });
+$('q').addEventListener('click', e => {
+  e.preventDefault();
+  $('q').blur();
+  if (typeof openSearch === 'function' && !$('ssdlg')?.classList.contains('on')) openSearch();
+});
+$('q').closest('.search')?.addEventListener('click', e => {
+  if (e.target === $('q')) return;
+  e.preventDefault();
+  $('q').blur();
+  if (typeof openSearch === 'function' && !$('ssdlg')?.classList.contains('on')) openSearch();
+});
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); document.querySelector('#list [data-adhoc], #list [data-sel]')?.click(); } });
 document.addEventListener('change', e => { if (e.target.id === 'rmBr' && S.rm) { S.rm.br = e.target.checked; return renderRemove(); } if ('draftwt' in e.target.dataset) { current().wt = e.target.value; renderList(); renderMain(); $('input').focus(); } });
 $('lQ').addEventListener('input', () => { L.i = 0; NP.err = null; renderLauncher(); });

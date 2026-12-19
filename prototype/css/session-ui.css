@@ -271,7 +271,7 @@
 .hichips .sp { flex: 1; } .hichips .higl { color: var(--faint); font-size: 11.5px; }
 .hibody { flex: 1; min-height: 0; display: flex; }
 .hilist { width: 44%; min-width: 320px; max-width: 520px; overflow: auto; padding: 0 6px 10px; border-right: 1px solid var(--border); }
-.hisec { padding: 12px 12px 5px; color: var(--faint); font-size: 11px; }
+.hisec { padding: 12px 12px 5px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .hirow { display: flex; align-items: flex-start; gap: 10px; padding: 7px 12px; border-radius: 7px; cursor: pointer; }
 .hirow:hover { background: var(--hover); } .hirow.on { background: var(--sel); }
 .hirow .ic { flex: none; width: 16px; padding-top: 2px; display: flex; justify-content: center; }
@@ -291,6 +291,10 @@
 .hipmissing { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--muted); font-size: 12.5px; line-height: 1.45; }
 .hipmissing .hipa { margin-top: 0; }
 .hipa { display: flex; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+.hipa .btn.pri { background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--strong); font-weight: 500; }
+.hipa .btn.pri:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); border-color: color-mix(in srgb, var(--accent) 70%, var(--border)); filter: none; }
+.hipa .btn.pri kbd { background: transparent; border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); color: var(--text2); }
+.hifoot { flex: none; padding: 8px 22px; border-top: 1px solid var(--border); color: var(--faint); font-size: 11.5px; }
 .hipc { flex: 1; overflow: auto; padding: 8px 22px 22px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
 .hipc .himu { align-self: flex-end; max-width: 80%; padding: 8px 12px; border-radius: 10px; background: var(--panel2); color: var(--text); white-space: pre-wrap; }
 .hipc .hima { color: var(--text2); line-height: 1.55; }

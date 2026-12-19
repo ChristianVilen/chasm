@@ -238,9 +238,22 @@ function diagBuildReport() {
   return lines.join('\n');
 }
 
+function diagFormatTime(ts) {
+  const d = new Date(ts);
+  const mon = d.toLocaleString('en-US', { month: 'short' });
+  const day = String(d.getDate()).padStart(2, '0');
+  const hms = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return `${mon} ${day} · ${hms}`;
+}
+
+function diagCount(n, label) {
+  const noun = n === 1 ? label.replace(/s$/, '') : label;
+  return `${n} ${noun}`;
+}
+
 function diagRenderRow(item, showGroup) {
   const hasDetail = !!(item.effect || item.evidence || item.remedy || (item.acts && item.acts.length) || item.cmd);
-  const open = DIAG.expanded[item.key] ?? (DIAG.filter === 'review' && item.sev === 'fail');
+  const open = !!DIAG.expanded[item.key];
   const tag = hasDetail ? 'button' : 'div';
   const attr = hasDetail ? `data-diag-tog="${esc(item.key)}" aria-expanded="${open}"` : '';
   const actsHtml = ((item.acts && item.acts.length) || item.cmd)
@@ -252,8 +265,9 @@ function diagRenderRow(item, showGroup) {
   return `<div class="diag-row">`
     + `<${tag} class="diag-rhd" ${attr}>`
     + diagIcon(item.sev)
-    + `<strong>${esc(item.title)}</strong>`
-    + (showGroup ? `<span class="dgrp">${esc(item.group)}</span>` : `<span class="dval">${esc(item.summary || '')}</span>`)
+    + `<code class="dkey">${esc(item.key)}</code>`
+    + `<span class="dval">${esc(item.title)}</span>`
+    + (showGroup ? `<span class="dgrp">${esc(item.group)}</span>` : '')
     + (hasDetail ? `<span class="dcv ${open ? 'o' : ''}">${mi(MI.chev || '<path d="m6 4 4 4-4 4"/>', 12)}</span>` : '<span class="dcv"></span>')
     + `</${tag}>`
     + (open && hasDetail
@@ -274,75 +288,59 @@ function renderDiagnostics() {
   const { groups, all, counts, down, cfgBad } = diagCollect();
   const chan = typeof CFG !== 'undefined' ? CFG.channel : 'stable';
   const ver = typeof RELEASE_NOTES !== 'undefined' ? RELEASE_NOTES.current : '0.1.5';
-  const showFallback = down || cfgBad;
-  const statusText = DIAG.running
-    ? `Checking ${Math.min(DIAG.progress + 1, DIAG.total)} of ${DIAG.total}…`
-    : `Checked ${new Date(DIAG.checkedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
-  const verdictTone = counts.fail ? 'var(--fail)' : counts.warn ? 'var(--wait)' : 'var(--run)';
-  const verdictIcon = counts.fail ? 'fail' : counts.warn ? 'warn' : 'ok';
-  const verdictTitle = down
-    ? 'Daemon offline · local checks only'
-    : counts.fail
-      ? `${counts.fail} ${counts.fail === 1 ? 'problem needs' : 'problems need'} attention`
-      : counts.warn
-        ? `${counts.warn} ${counts.warn === 1 ? 'warning' : 'warnings'} to review`
-        : 'Everything checks out';
-  const verdictDesc = down
-    ? `${counts.skip} checks skipped while disconnected. Reconnecting will recheck daemon and harnesses.`
-    : counts.review
-      ? `${counts.fail} ${counts.fail === 1 ? 'problem' : 'problems'} and ${counts.warn} ${counts.warn === 1 ? 'warning' : 'warnings'} across ${counts.all} checks.`
-      : `All ${counts.all} checks passed or are informational.`;
+  const verdictIcon = down && !counts.fail ? 'warn' : counts.fail ? 'fail' : counts.warn ? 'warn' : 'ok';
+  const verdictTitle = DIAG.running
+    ? `Checking…  ${Math.min(DIAG.progress, DIAG.total)} / ${DIAG.total} probes`
+    : counts.fail + counts.warn > 0
+      ? `${diagCount(counts.fail, 'problems')} · ${diagCount(counts.warn, 'warnings')}`
+      : down
+        ? 'Waiting for daemon'
+        : 'No problems or warnings';
+  const fallbackNote = down || cfgBad ? ' · Offline or recovering. Using the last published daemon config.' : '';
+  const verdictDesc = `Run started · ${diagFormatTime(DIAG.checkedAt)}${fallbackNote}`;
 
   const chips = [
-    ['all', 'All checks', counts.all, null],
-    ['review', 'to review', counts.review, counts.fail ? 'var(--fail)' : counts.warn ? 'var(--wait)' : 'var(--run)'],
-    ['fail', counts.fail === 1 ? 'problem' : 'problems', counts.fail, 'var(--fail)'],
-    ['warn', counts.warn === 1 ? 'warning' : 'warnings', counts.warn, 'var(--wait)'],
-    ['ok', 'passed', counts.ok, 'var(--run)'],
-    ['info', counts.info === 1 ? 'note' : 'notes', counts.info, 'var(--accent)'],
-    ['skip', 'skipped', counts.skip, 'var(--faint)'],
+    ['all', `All checks  ${counts.all}`, counts.all],
+    ['review', `${counts.review} to review`, counts.review],
+    ['fail', diagCount(counts.fail, 'problems'), counts.fail],
+    ['warn', diagCount(counts.warn, 'warnings'), counts.warn],
+    ['ok', `${counts.ok} passed`, counts.ok],
+    ['info', diagCount(counts.info, 'notes'), counts.info],
+    ['skip', `${counts.skip} skipped`, counts.skip],
   ];
 
   let bodyHtml = '';
   if (DIAG.filter === 'all') {
-    bodyHtml = groups.map(g => {
-      const bad = g.counts.fail > 0 || g.counts.warn > 0;
+    bodyHtml = `<div class="diag-list">` + groups.map(g => {
       const sorted = [...g.items].sort((a, b) => DIAG_SEV_ORDER[a.sev] - DIAG_SEV_ORDER[b.sev]);
-      return `<section class="diag-group ${bad ? 'bad' : ''}">`
-        + `<div class="diag-ghd"><span class="gt">${esc(g.title)}</span><span class="sum">${diagSumHtml(g.counts)}</span></div>`
-        + sorted.map(it => diagRenderRow(it, false)).join('')
-        + `</section>`;
-    }).join('');
+      return `<div class="diag-ghd"><span class="gt">${esc(g.title)}</span><span class="sum">${diagSumHtml(g.counts)}</span></div>`
+        + sorted.map(it => diagRenderRow(it, false)).join('');
+    }).join('') + `</div>`;
   } else {
     const filtered = (DIAG.filter === 'review'
       ? all.filter(it => it.sev === 'fail' || it.sev === 'warn')
       : all.filter(it => it.sev === DIAG.filter)
     ).sort((a, b) => DIAG_SEV_ORDER[a.sev] - DIAG_SEV_ORDER[b.sev]);
     if (!filtered.length) {
-      bodyHtml = `<div class="diag-empty"><b>Nothing here</b>No checks match this filter.</div>`;
+      bodyHtml = `<div class="diag-empty"><b>Nothing here</b>${DIAG.filter === 'review' ? 'See All checks for values and optional notes.' : 'No checks match this filter.'}</div>`;
     } else {
-      bodyHtml = `<section class="diag-group ${DIAG.filter === 'fail' || DIAG.filter === 'review' ? 'bad' : ''}">`
-        + filtered.map(it => diagRenderRow(it, true)).join('')
-        + `</section>`;
+      bodyHtml = `<div class="diag-list">` + filtered.map(it => diagRenderRow(it, true)).join('') + `</div>`;
     }
   }
 
   const pct = DIAG.total ? Math.round((DIAG.progress / DIAG.total) * 100) : 0;
   page.innerHTML = `<div class="diaghead">`
     + `<h1>Diagnostics</h1>`
-    + `<span class="dchan">channel <b>${esc(chan)} ${esc(ver)}</b></span>`
-    + `<span class="dstat">${esc(statusText)}</span>`
-    + `<span class="sp"></span>`
+    + `<span class="dmeta">macos · ${esc(chan)} ${esc(ver)}</span>`
     + `<button class="btn" data-diag-act="report">${DIAG.running ? 'Copy partial report' : 'Copy report'}</button>`
-    + `<button class="btn pri" data-diag-act="${DIAG.running ? 'cancel' : 'run'}">${DIAG.running ? 'Cancel' : 'Run again'}</button>`
-    + `<button class="btn quiet diag-esc" data-diag-act="close" title="Close diagnostics"><kbd>esc</kbd>close</button>`
+    + `<button class="btn diag-run" data-diag-act="${DIAG.running ? 'cancel' : 'run'}">${DIAG.running ? 'Cancel' : 'Run again'}</button>`
+    + `<button class="btn" data-act="closeDiagnostics">Close</button>`
     + `</div>`
-    + (showFallback ? `<div class="diag-offline">${mi(DIAG_IC.warn, 14)}<span>Offline or recovering. Using the last published daemon config.</span></div>` : '')
     + `<div class="diag-scroll"><div class="diag-wrap">`
-    + `<div class="diag-verdict"><div class="diag-vic" style="--c:${verdictTone}">${mi(DIAG_IC[verdictIcon], 16)}</div>`
-    + `<div class="diag-vtx"><div class="diag-vt">${esc(verdictTitle)}</div><div class="diag-vd">${esc(verdictDesc)}</div></div></div>`
+    + `<div class="diag-verdict"><div class="diag-vrow">${diagIcon(verdictIcon)}<span class="diag-vt">${esc(verdictTitle)}</span></div>`
+    + `<div class="diag-vd">${esc(verdictDesc)}</div></div>`
     + `<div class="diag-pbar ${DIAG.running ? 'on' : ''}"><i style="width:${pct}%"></i></div>`
-    + `<div class="diag-chips">${chips.map(([id, label, n, color]) => `<button class="diag-chip ${DIAG.filter === id ? 'on' : ''} ${n === 0 ? 'z' : ''}" data-diag-filter="${id}">${color ? `<i class="ddot" style="--c:${color}"></i>` : ''}<b>${n}</b><span>${label}</span></button>`).join('')}</div>`
+    + `<div class="diag-chips">${chips.map(([id, label, n]) => `<button class="diag-chip ${DIAG.filter === id ? 'on' : ''} ${n === 0 ? 'z' : ''}" data-diag-filter="${id}">${esc(label)}</button>`).join('')}</div>`
     + bodyHtml
     + `</div></div>`;
 }
@@ -404,6 +402,7 @@ function openDiagnostics() {
   if (typeof closeMenu === 'function') closeMenu();
   DIAG.on = true;
   DIAG.filter = 'review';
+  DIAG.expanded = {};
   $('diagPage').classList.add('on');
   renderDiagnostics();
 }
@@ -441,7 +440,7 @@ document.addEventListener('click', e => {
   const filt = e.target.closest('[data-diag-filter]');
   if (filt) { DIAG.filter = filt.dataset.diagFilter; return renderDiagnostics(); }
   const tog = e.target.closest('[data-diag-tog]');
-  if (tog) { const k = tog.dataset.diagTog; DIAG.expanded[k] = !(DIAG.expanded[k] ?? (DIAG.filter === 'review' && tog.querySelector('.diag-si.fail'))); return renderDiagnostics(); }
+  if (tog) { const k = tog.dataset.diagTog; DIAG.expanded[k] = !DIAG.expanded[k]; return renderDiagnostics(); }
   const cmd = e.target.closest('[data-diag-cmd]');
   if (cmd) {
     const c = cmd.dataset.diagCmd;

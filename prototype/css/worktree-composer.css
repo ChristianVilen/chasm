@@ -4,12 +4,24 @@
 .chint b { color: var(--text2); font-weight: 500; }
 .chint kbd, .lerr kbd, .lpop kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--edge); background: var(--panel2); color: var(--muted); font: 500 10.5px/1 var(--ui); }
 .chead { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 8px 0 6px; border-bottom: 1px solid var(--border); }
-.chead .sp, .htabs { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.htabs button { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
-.htabs button:hover { color: var(--text); background: var(--hover); }
-.htabs button.on { color: var(--strong); background: var(--sel); }
-.htabs button.off { opacity: .4; }
-.htabs .cyc { margin-left: 6px; display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--edge); color: var(--faint); font: 500 10.5px/1 var(--ui); }
+.chead .sp { flex: 1; min-width: 0; }
+.hwrap { position: relative; flex: none; display: flex; align-items: center; }
+.hchip { flex: none; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border-radius: 5px; background: var(--sel); color: var(--text); font-size: 12.5px; white-space: nowrap; }
+.hchip:hover, .hchip.on { background: var(--hover); }
+.hchip.static { background: none; color: var(--text2); cursor: default; }
+.hchip.off { opacity: .4; }
+.hchip .mi { color: var(--faint); flex: none; }
+.hchip .hb.claude { color: var(--claude); }
+.hpop { position: absolute; z-index: 30; left: 0; bottom: calc(100% + 6px); min-width: 220px; max-width: 320px; padding: 4px; display: flex; flex-direction: column; gap: 1px; background: var(--panel2); border: 1px solid var(--edge); border-radius: 8px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--shadow) 65%, transparent), 0 14px 36px color-mix(in srgb, var(--shadow) 80%, transparent); }
+.hrow { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 4px 8px; border-radius: 5px; color: var(--text); font-size: 12.5px; text-align: left; }
+.hrow:hover:not(.off) { background: var(--sel); }
+.hrow.off { opacity: .45; cursor: default; }
+.hrow .hmk { flex: none; width: 14px; height: 14px; display: flex; align-items: center; justify-content: center; }
+.hrow .hmk .hb.claude { color: var(--claude); }
+.hrow .hbd { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.hrow .hnm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hrow .hsub { font-size: 11px; color: var(--faint); white-space: normal; line-height: 1.3; }
+.hrow .hck { flex: none; color: var(--accent); display: flex; align-items: center; }
 .lwrap { position: relative; display: flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; }
 .lchip { display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 8px; border-radius: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; min-width: 0; }
 button.lchip:hover, .lchip.on { background: var(--hover); color: var(--text); }

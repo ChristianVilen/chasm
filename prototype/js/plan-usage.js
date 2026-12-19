@@ -142,9 +142,6 @@ function jump(pid) {
 }
 function renderChrome() {
   document.body.className = S.profile + ' L-' + S.layout + (S.offline ? ' offline' : '');
-  const allP = profSessions(), cp = PROJECTS.find(p => p.id === curProj());
-  $('rail').innerHTML = PROJECTS.filter(p => p.profile === S.profile).map(p => { const st = projState(p.id, allP); return `<button class="ritem ${p.id === curProj() ? 'on' : ''}" data-jump="${p.id}" title="${esc(p.name)}${st.needs ? ' · ' + st.needs + ' needs you' : ''}">${initials(p.name)}${st.needs ? '<i class="rb approval"></i>' : st.running ? '<i class="rb running"></i>' : ''}</button>`; }).join('');
-  $('projHead').innerHTML = `<span class="pn">${esc(cp.name)}</span><span class="pp">${esc(cp.path)}</span><kbd>⌃J</kbd>`;
   const dot = k => `<span class="pdot" style="background:${PROFILES[k].color}"></span>`;
   $('profArea').innerHTML = !multi() ? ''
     : (() => {

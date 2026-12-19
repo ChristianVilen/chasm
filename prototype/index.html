@@ -30,7 +30,6 @@
 <div class="winwrap">
 <div class="win">
   <div class="body">
-    <div class="rail" id="rail"></div>
     <div class="side">
       <!-- the sidebar runs to the top of the window, so its first row holds the window controls, the profile and New agent -->
       <div class="sidetop">
@@ -40,16 +39,14 @@
         <button class="focbtn" id="focBtn" data-act="focus" title="Focus on this project (⌥⌘F)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg></button>
         <button class="newag" id="openProjBtn" data-act="openProject" title="Open project…"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h2.6l1.4 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7v3.5M6.25 8.75h3.5"/></svg></button>
       </div>
-      <div class="phead" id="projHead" data-act="pick"></div>
       <div class="search">
         <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="6" cy="6" r="4.25"/><path d="M9.2 9.2 12.5 12.5"/></svg>
-        <input id="q" placeholder="Search sessions" autocomplete="off" spellcheck="false">
+        <input id="q" placeholder="Search sessions" autocomplete="off" spellcheck="false" readonly>
         <kbd>⌘K</kbd>
       </div>
-      <div class="filters" id="filters"></div>
       <div class="list" id="list"></div>
       <div class="undo" id="undo"></div>
-      <div class="sidefoot"><button class="newbtn" id="histBtn" data-act="hist" title="Browse session history"></button><button class="archivedbtn" id="archivedBtn" data-act="archivedMenu" title="Archived sessions, to restore one" hidden></button><button class="sortbtn" id="sortBtn" data-act="sortMenu" title="Sorted as you arranged it"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M3 8h7M3 11.5h4.5"/></svg></button><button class="setbtn" id="setBtn" data-setact="open" title="Settings (⌘,)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 5h5M11.5 5h2M2.5 11h2M8.5 11h5"/><circle cx="9.5" cy="5" r="1.8"/><circle cx="6.5" cy="11" r="1.8"/></svg></button></div>
+      <div class="sidefoot"><button class="newbtn" id="histBtn" data-act="hist" title="Browse session history"></button><button class="archivedbtn" id="archivedBtn" data-act="archivedMenu" title="Archived sessions, to restore one" hidden></button><button class="sortbtn" id="sortBtn" data-act="sortMenu" title="Sorted as you arranged it"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5v11M2.5 11.5l2 2 2-2M2.5 4.5l2-2 2 2M9 4h4.5M9 8h4.5M9 12h4.5"/></svg></button><button class="setbtn" id="setBtn" data-setact="open" title="Settings (⌘,)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 5h5M11.5 5h2M2.5 11h2M8.5 11h5"/><circle cx="9.5" cy="5" r="1.8"/><circle cx="6.5" cy="11" r="1.8"/></svg></button></div>
     </div>
     <!-- the worktree's windows as tabs, over the current window's split tree; an agent's chat is a pane in its own window -->
     <div class="pane-col">

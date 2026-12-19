@@ -5,7 +5,7 @@
 // don't suit controls (profiles, keys, scripts, popups, projects, worktrees) are summaries with "Edit in
 // config.yaml", which opens the editor at the key's line. While the file doesn't read, the page shows its
 // problems as `chasm config check` prints them, keeps showing what chasmd read last, and its controls are read-only.
-const ST = { on: false, sec: 'agents', file: true, typeT: null, rmRoot: null };
+const ST = { on: false, sec: 'agents', file: false, typeT: null, rmRoot: null, dd: null };
 const ST_ICON = '<path d="M2.5 5h5M11.5 5h2M2.5 11h2M8.5 11h5"/><circle cx="9.5" cy="5" r="1.8"/><circle cx="6.5" cy="11" r="1.8"/>';
 const ST_MODE = { default: 'Default mode', acceptEdits: 'Accept edits', plan: 'Plan mode', auto: 'Auto mode', bypassPermissions: 'Bypass permissions' };
 const ST_LOCK = '<rect x="3.5" y="7.5" width="9" height="6" rx="1.5"/><path d="M5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2"/>';
@@ -43,14 +43,16 @@ const stSelect = (key, opts, unset, name = v => v) => (e, dis) => {
   return `<span class="sel"><select data-setk="${key}" ${dis}>${unset ? `<option value="" ${e.v ? '' : 'selected'}>${unset}</option>` : ''}${all.map(([v, l]) => `<option value="${esc(v)}" ${e.v === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>${mi(MI.down, 10)}</span>`;
 };
 const stStep = (key, lo, hi, by, unit) => (e, dis) => {
-  const x = +e.v, r = n => String(Math.round(n * 10) / 10);
+  const x = +e.v, r = n => String(Math.round(n * 100) / 100);
   return `<div class="step"><button data-setk="${key}" data-setv="${r(x - by)}" ${x - by < lo ? 'disabled' : dis} title="Less">−</button><span class="mono">${esc(e.v)}${unit}</span><button data-setk="${key}" data-setv="${r(x + by)}" ${x + by > hi ? 'disabled' : dis} title="More">+</button></div>`;
 };
 const stInput = (key, w = 120) => (e, dis) => `<input class="sin mono" style="width:${w}px" data-setk="${key}" value="${esc(e.v)}" spellcheck="false" autocomplete="off" ${dis}>`;
 const stSound = key => (e, dis) => stSelect(key, [['none', 'No sound'], ...CFG_SOUNDS.map(s => [s, s])])(e, dis) + `<button class="play" data-setplay="${esc(e.v)}" title="Play it" ${e.v === 'none' ? 'disabled' : ''}>${mi('<path d="M5 3.5v9l7-4.5z"/>', 12)}</button>`;
 const stDur = (key, opts) => stSelect(key, opts.map(v => [v, v === 'off' ? 'Never' : stDurWords(v)]), null, v => stDurWords(v));
 const stDurWords = v => v.replace(/(\d+)\s*([smhd])/g, (_, n, u) => `${n} ${{ s: 'second', m: 'minute', h: 'hour', d: 'day' }[u]}${n === '1' ? '' : 's'}`);
-const stGroup = (title, rows, note) => `<div class="sgrp"><div class="sgh">${title}</div>${rows.join('')}${note ? `<div class="sgn">${note}</div>` : ''}</div>`;
+const stGroup = (title, rows, note) => `<div class="sgrp">${title ? `<div class="sgh">${title}</div>` : ''}${rows.join('')}${note ? `<div class="sgn">${note}</div>` : ''}</div>`;
+const stSection = (title, rows, note) => `<h2 class="stitle">${title}</h2><div class="sgrp">${rows.join('')}${note ? `<div class="sgn">${note}</div>` : ''}</div>`;
+const stFixedCtl = key => e => `<span class="ro mono">${esc(e.v || e.defNote || '')}</span><button class="btn" data-setline="${e.line || ''}" data-setkey="${key}">${e.line ? 'Edit' : 'Set'} in config.yaml</button>`;
 
 // ----- a summary of a section the page doesn't edit -----
 function stCard(title, key, line, source, body, note) {
@@ -114,18 +116,31 @@ const stThemeSelect = (key, includeSystem, onlyMode, withPreview) => (e, dis) =>
     inner += `<optgroup label="Light">${light.map(t => opt([t.id, t.name])).join('')}</optgroup>`;
   }
   const btn = withPreview ? `<button class="btn" data-setact="previewTheme">Preview…</button>` : '';
-  return `<span class="sel"><select data-setk="${key}" ${dis}>${inner}</select>${mi(MI.down, 10)}</span>${btn}`;
+  return `${btn}<span class="sel"><select data-setk="${key}" ${dis}>${inner}</select>${mi(MI.down, 10)}</span>`;
 };
-const stSpinnerPicker = (e, dis) => {
+const ST_CHECK = '<path d="M3.5 8.2 6.5 11.2 12.5 5"/>';
+const stSpinnerDropdown = (e, dis) => {
   const styles = typeof SPINNER_STYLES !== 'undefined' ? SPINNER_STYLES : [['spinner', 'Spinner']];
   const glyph = id => typeof renderSpinnerGlyph === 'function' ? renderSpinnerGlyph(id) : '<span class="spv spv-arc"></span>';
-  return `<div class="spgrid">${styles.map(([id, label]) => `<button class="sptile ${e.v === id ? 'on' : ''}" data-setk="ui.spinner" data-setv="${id}" ${dis} title="${esc(label)}">${glyph(id)}<span>${esc(label)}</span></button>`).join('')}</div>`;
+  const cur = styles.find(([id]) => id === e.v) || [e.v, e.v];
+  const open = ST.dd === 'ui.spinner' && !dis;
+  return `<div class="stdd">`
+    + `<button type="button" class="stdd-btn" data-setdd="ui.spinner" aria-haspopup="listbox" aria-expanded="${open}" ${dis}>${glyph(cur[0])}<span class="stdd-lbl">${esc(cur[1])}</span>${mi(MI.down, 10)}</button>`
+    + (open ? `<div class="stdd-menu" role="listbox">${styles.map(([id, label]) => `<button type="button" class="stdd-opt ${e.v === id ? 'on' : ''}" role="option" aria-selected="${e.v === id}" data-setk="ui.spinner" data-setv="${esc(id)}">${glyph(id)}<span>${esc(label)}</span>${e.v === id ? `<span class="stdd-chk">${mi(ST_CHECK, 12)}</span>` : ''}</button>`).join('')}</div>` : '')
+    + `</div>`;
 };
 const stSpinnerColor = (e, dis) => {
   const colors = typeof SPINNER_COLORS !== 'undefined' ? SPINNER_COLORS : [['green', 'Green', 'var(--run)']];
-  const isCustom = /^#[0-9a-f]{6}$/i.test(e.v || '');
-  const hexVal = isCustom ? e.v : '';
-  return `<div class="spcolors">${colors.map(([id, label, css]) => `<button class="swbtn ${e.v === id ? 'on' : ''}" data-setk="ui.spinner_color" data-setv="${id}" ${dis} title="${esc(label)}"><i style="background:${css}"></i></button>`).join('')}<input class="sin mono swhex ${isCustom ? 'on' : ''}" data-setk="ui.spinner_color" value="${esc(hexVal)}" placeholder="#rrggbb" maxlength="7" spellcheck="false" autocomplete="off" ${dis} title="Custom #rrggbb colour"></div>`;
+  const match = colors.find(([id]) => id === e.v);
+  const isCustom = !match && /^#[0-9a-f]{6}$/i.test(e.v || '');
+  const dotColor = match ? match[2] : isCustom ? e.v : 'var(--run)';
+  const label = match ? match[1] : isCustom ? e.v : (e.v || 'Green');
+  const open = ST.dd === 'ui.spinner_color' && !dis;
+  return (isCustom ? `<input class="sin mono swhex on" data-setk="ui.spinner_color" value="${esc(e.v)}" placeholder="#rrggbb" maxlength="7" spellcheck="false" autocomplete="off" ${dis} title="Custom #rrggbb colour">` : '')
+    + `<div class="stdd">`
+    + `<button type="button" class="stdd-btn" data-setdd="ui.spinner_color" aria-haspopup="listbox" aria-expanded="${open}" ${dis}><i class="spdot" style="background:${esc(dotColor)}"></i><span class="stdd-lbl${isCustom ? ' mono' : ''}">${esc(label)}</span>${mi(MI.down, 10)}</button>`
+    + (open ? `<div class="stdd-menu" role="listbox">${colors.map(([id, lbl, css]) => `<button type="button" class="stdd-opt ${e.v === id ? 'on' : ''}" role="option" aria-selected="${e.v === id}" data-setk="ui.spinner_color" data-setv="${esc(id)}"><i class="spdot" style="background:${esc(css)}"></i><span>${esc(lbl)}</span>${e.v === id ? `<span class="stdd-chk">${mi(ST_CHECK, 12)}</span>` : ''}</button>`).join('')}</div>` : '')
+    + `</div>`;
 };
 const stLocalToggle = (key, label, desc, prop) => {
   const on = !!S[prop];
@@ -156,78 +171,71 @@ const ST_BODY = {
   agents: () => {
     const modes = h => CFG_DEF['agents.default_mode.' + h][1] && ({ claude: ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'], agy: ['default', 'acceptEdits', 'plan', 'bypassPermissions'], codex: ['default', 'bypassPermissions'] })[h].map(m => [m, ST_MODE[m]]);
     const presets = stNamed('agents.presets', n => ['harness', 'model', 'effort'].map(f => stField(n, f)).filter(Boolean).join(' · ') || 'the defaults', 'No presets. A preset names a harness, model and effort for <code>chasm agent new --agent &lt;name&gt;</code>.');
-    return stGroup('New sessions', [
-      stRow('agents.default_harness', 'Default agent', '<code>chasm agent new</code> starts it when no flag, preset or calling session chooses one.', stSeg('agents.default_harness', Object.entries(ST_HARN))),
-      stRow('agents.order', 'Agent order', 'The agents a new session offers, in order, for its picker and ⇧⇥. Agents left out are hidden.', e => `<span class="ro mono">${esc(e.v)}</span><button class="btn" data-setline="${e.line || ''}" data-setkey="agents.order">${e.line ? 'Edit' : 'Set'} in config.yaml</button>`),
-      stRow('agents.default_mode.claude', 'Claude Code starts in', 'The composer\'s Mode menu writes this key too ("Use … for new sessions").', stSelect('agents.default_mode.claude', modes('claude'), "Claude Code's own setting")),
-      stRow('agents.default_mode.agy', 'Antigravity starts in', '', stSelect('agents.default_mode.agy', modes('agy'))),
+    return stSection('Agents', [
+      stRow('agents.default_harness', 'Default agent', 'What chasm agent new starts when nothing else chooses one.', stSeg('agents.default_harness', Object.entries(ST_HARN))),
+      stRow('agents.order', 'Agent order', 'The agents a new session offers, in order, for its picker and ⇧⇥. Agents left out are hidden.', stFixedCtl('agents.order')),
+      stRow('agents.default_mode.claude', 'Claude Code starts in', 'The mode a new Claude Code session starts in.', stSelect('agents.default_mode.claude', modes('claude'), "Claude Code's own setting")),
       stRow('agents.default_mode.codex', 'Codex starts in', '', stSelect('agents.default_mode.codex', modes('codex'))),
+      stRow('agents.default_mode.agy', 'Antigravity starts in', '', stSelect('agents.default_mode.agy', modes('agy'))),
+      stRow('agents.idle_stop', 'Stop idle agents after', 'An agent waiting for a prompt this long has its process stopped to free memory. Its next prompt resumes the conversation.', stDur('agents.idle_stop', ['off', '15m', '30m', '1h', '2h', '4h', '8h', '1d'])),
+      stRow('agents.auto_continue', 'Continue after a rate limit', 'When a rate limit ends a turn, send a short prompt to go on once the limit resets.', stToggle('agents.auto_continue')),
+      stRow('agents.hide_older_models.codex', 'Hide older Codex models', 'The Codex model picker lists only the newest version of each GPT family.', stToggle('agents.hide_older_models.codex')),
+      stRow('titles.generate', 'Name sessions with a model', 'Ask a model for a short title once a session has its first prompt. Without it the prompt is the title.', stToggle('titles.generate')),
+      stRow('titles.harness', 'Agent for titles', 'The agent that writes titles and names branches. Unset, the first of Claude Code, Codex and Pi installed.', stSeg('titles.harness', [['claude', 'Claude Code'], ['codex', 'Codex'], ['pi', 'Pi']])),
+      stRow('titles.model', 'Model for titles', 'What the agent for titles is given as --model. Unset, haiku for Claude Code and the agent\'s default model for Codex and Pi.', stSelect('titles.model', [['haiku', 'haiku'], ['sonnet', 'sonnet'], ['opus', 'opus']])),
     ], 'Pi has no modes. A new session\'s model and effort come from its harness\'s own settings, or from a preset: chasm has no key for them.')
-      + stGroup('While they run', [
-        stRow('agents.idle_stop', 'Stop idle agents after', 'Frees the memory of an agent waiting for a prompt. Its session stays open and the next prompt resumes it.', stDur('agents.idle_stop', ['off', '15m', '30m', '1h', '2h', '4h', '8h', '1d'])),
-        stRow('agents.auto_continue', 'Continue after a rate limit', 'Sends a short prompt once the limit resets, unless you wrote to the session since.', stToggle('agents.auto_continue')),
-        stRow('agents.hide_older_models.codex', 'Hide older Codex models', 'The model picker lists the newest version of each GPT family.', stToggle('agents.hide_older_models.codex')),
-      ])
-      + stGroup('Session titles', [
-        stRow('titles.generate', 'Name sessions with a model', 'Until it answers, the first prompt is the title.', stToggle('titles.generate')),
-        stRow('titles.harness', 'Agent for titles', 'The agent that writes titles and names branches. Unset, the first of Claude Code, Codex and Pi installed.', stSeg('titles.harness', [['claude', 'Claude Code'], ['codex', 'Codex'], ['pi', 'Pi']])),
-        stRow('titles.model', 'Model for titles', 'What the agent for titles is given as --model. Unset, haiku for Claude Code and the agent\'s default model for Codex and Pi.', stSelect('titles.model', [['haiku', 'haiku'], ['sonnet', 'sonnet'], ['opus', 'opus']])),
-      ])
-      + stGroup('Presets', [stCard('Agent presets', 'agents.presets', presets.sec.line, presets.sec.source, presets.body)]);
+      + stGroup('Agent presets', [stCard('Agent presets', 'agents.presets', presets.sec.line, presets.sec.source, presets.body)]);
   },
-  notifications: () => stGroup('Banners', [
+  notifications: () => stSection('Notifications', [
     stLocalToggle('notifications.banners', 'Notification banners', 'Kept for this channel, not in config.yaml.', 'banners'),
-  ]) + stGroup('Sounds', [
-    stRow('notifications.sound.needs_you', 'An agent needs you', 'It waits on your approval or your answer.', stSound('notifications.sound.needs_you')),
-    stRow('notifications.sound.finished', 'An agent finished', 'A turn ended in a session you are not looking at.', stSound('notifications.sound.finished')),
-    stRow('notifications.sound.shell', 'A terminal program notifies', 'A program in a terminal you can\'t see posted a notification.', stSound('notifications.sound.shell')),
+    stRow('notifications.sound.needs_you', 'An agent needs you', 'A question, an approval or a failure.', stSound('notifications.sound.needs_you')),
+    stRow('notifications.sound.finished', 'An agent finished', 'A turn that ended while you weren\'t looking at it.', stSound('notifications.sound.finished')),
+    stRow('notifications.sound.shell', 'A terminal program notifies', 'A notification from a program in a terminal.', stSound('notifications.sound.shell')),
   ], 'These are the sounds of macOS banners; Linux notifications are silent. Whether banners show at all is macOS\'s own setting, under System Settings › Notifications › chasm. A sound file of your own in ~/Library/Sounds is named in config.yaml.'),
   appearance: () => {
     const themeVal = cfgE('ui.theme').v;
-    return stGroup('Theme', [
+    return stSection('Appearance', [
       stRow('ui.theme', 'Theme', 'The app\'s colour theme, or Follow system to switch with the OS.', stThemeSelect('ui.theme', true, null, true)),
       ...(themeVal === 'system' ? [
         stRow('ui.light_theme', 'Light theme', 'Used when Theme is Follow system and the OS is in light mode.', stThemeSelect('ui.light_theme', false, 'light', false)),
         stRow('ui.dark_theme', 'Dark theme', 'Used when Theme is Follow system and the OS is in dark mode.', stThemeSelect('ui.dark_theme', false, 'dark', false)),
       ] : []),
-    ]) + stGroup('Text and panes', [
-      stRow('ui.text_size', 'Text size', '⌘= and ⌘- change it from here for now; ⌘0 comes back to it. Terminals have their own size.', stStep('ui.text_size', 11, 22, 1, ' px')),
-      stRow('ui.inactive_pane_opacity', 'Unselected pane opacity', 'How opaque a split\'s panes other than the selected one are drawn, from 0 to 1. At 1 they aren\'t faded.', stStep('ui.inactive_pane_opacity', 0, 1, 0.1, '')),
-    ]) + stGroup('Working indicator', [
-      `<div class="strow strow-stack ${cfgLock('ui.spinner') ? 'locked' : ''}"><div class="sl"><div class="sn">Working indicator</div><div class="sd">How working agents and spinners animate.</div><div class="sm"><code>ui.spinner</code>${stSrc(cfgE('ui.spinner'))}${cfgE('ui.spinner').source === 'file' && !cfgLock('ui.spinner') ? `<button class="rst" data-setreset="ui.spinner">Reset</button>` : ''}</div></div><div class="sc sc-full">${stSpinnerPicker(cfgE('ui.spinner'), cfgLock('ui.spinner') ? 'disabled' : '')}</div></div>`,
+      stRow('ui.text_size', 'Text size', 'The size of the app\'s body text in pixels. The rest of the interface scales with it; terminals have their own size.', stStep('ui.text_size', 11, 22, 1, '')),
+      stRow('ui.usage_meters', 'Plan usage meters', 'How the status bar draws each provider\'s plan usage.', stSeg('ui.usage_meters', [['columns', 'Columns'], ['stacked', 'Stacked']])),
+      stRow('ui.spinner', 'Working indicator', 'How working agents and spinners animate.', stSpinnerDropdown),
       stRow('ui.spinner_color', 'Working indicator colour', 'Colour for working agents and their elapsed time. Named colours adapt to the active theme; config.yaml also accepts #rrggbb.', stSpinnerColor),
-    ]) + stGroup('Status bar and sidebar', [
-      stRow('ui.usage_meters', 'Plan usage meters', 'Upright bars side by side, or thin stacked bars with one percentage.', stSeg('ui.usage_meters', [['columns', 'Columns'], ['stacked', 'Stacked']])),
-      stRow('sidebar.sort', 'Sidebar order', 'As you arranged projects and worktrees, or each project\'s most recently active worktrees and rows first.', stSeg('sidebar.sort', [['manual', 'Manual'], ['activity', 'By activity']])),
-      stRow('sidebar.outside_processes', 'List processes chasm didn\'t start', 'A line in a worktree\'s card for each process working there that chasm didn\'t start.', stToggle('sidebar.outside_processes', 'all', 'none')),
+      stRow('ui.inactive_pane_opacity', 'Unselected pane opacity', 'How opaque a split\'s panes other than the selected one are drawn, from 0 to 1. At 1 they aren\'t faded.', stStep('ui.inactive_pane_opacity', 0, 1, 0.1, '')),
+      stRow('sidebar.outside_processes', 'List processes Chasm didn\'t start', 'A process found working in a worktree gets a line in its card.', stToggle('sidebar.outside_processes', 'all', 'none')),
+      stRow('sidebar.sort', 'Sidebar order', 'As you arranged projects and worktrees, or each project\'s most recently active worktrees and rows first, projects keeping your order: an agent moves up when its turn starts or ends, or when it starts waiting on you. The sidebar\'s sort button overrides this until it changes.', stSeg('sidebar.sort', [['manual', 'Manual'], ['activity', 'By activity']])),
     ]);
   },
-  terminal: () => stGroup('Colours and font', [
-    stRow('terminal.theme', 'Colours', 'The app theme\'s terminal colours, or Ghostty\'s config with its theme, font size and cursor.', stSeg('terminal.theme', [['app', 'App theme'], ['ghostty', 'Ghostty']])),
-    stRow('terminal.font_family', 'Font', 'Also the font of code and diffs in chats. A list of families is tried in order.', e => `<span class="ro mono">${esc(e.v)}</span><button class="btn" data-setline="${e.line || ''}" data-setkey="terminal.font_family">${e.line ? 'Edit' : 'Set'} in config.yaml</button>`),
-    stRow('terminal.font_size', 'Size', '', stStep('terminal.font_size', 6, 72, 1, ' pt')),
-    stRow('terminal.line_height', 'Line height', 'A multiple of the size.', stStep('terminal.line_height', 1, 3, .1, '')),
-  ]) + stGroup('Behaviour', [
-    stRow('terminal.copy_on_select', 'Copy on select', 'A finished mouse selection goes to the clipboard.', stToggle('terminal.copy_on_select')),
+  terminal: () => stSection('Terminal', [
+    stRow('terminal.theme', 'Colours', 'The app theme\'s terminal colours, or Ghostty\'s config with its theme, font size and cursor, kept in step as it changes. Keys set here win over Ghostty\'s.', stSeg('terminal.theme', [['app', 'App theme'], ['ghostty', 'Ghostty']])),
+    stRow('terminal.font_family', 'Font', 'A monospaced family, or a list tried in order. Also the font of code, diffs and tool output.', stFixedCtl('terminal.font_family')),
+    stRow('terminal.font_size', 'Font size', 'In points.', stStep('terminal.font_size', 6, 72, 1, ' pt')),
+    stRow('terminal.line_height', 'Line height', 'As a multiple of the font size.', stStep('terminal.line_height', 1, 3, .1, '')),
+    stRow('terminal.copy_on_select', 'Copy on select', 'Selecting text with the mouse copies it.', stToggle('terminal.copy_on_select')),
     stRow('terminal.cursor_blink', 'Blinking cursor', 'A program can still ask for one when this is off.', stToggle('terminal.cursor_blink')),
-    stRow('terminal.option_as_meta', 'Option as Meta', 'Option chords reach the program as Esc-prefixed keys instead of typing characters.', stToggle('terminal.option_as_meta')),
-    stRow('terminal.remain_on_exit', 'Keep a pane when its program exits', 'It shows how the program ended, and ↵ starts a shell there.', stToggle('terminal.remain_on_exit')),
-    stRow('terminal.padding_color', 'Padding colour', 'What colours the space round the grid.', stSelect('terminal.padding_color', [['background', 'Background'], ['extend', 'Extend'], ['extend-always', 'Extend always']])),
-    stRow('terminal.popup_scope', 'Popup shell', 'One for each worktree, or one shared by all of them.', stSeg('terminal.popup_scope', [['worktree', 'Per worktree'], ['global', 'Shared']])),
-  ]) + stGroup('Also in config.yaml', [stCard('Shell, scrollback and popup size', 'terminal', (cfgAt(cfgNow().root, ['terminal']) || {}).line, cfgAt(cfgNow().root, ['terminal']) ? 'file' : 'default', stFixed(['terminal.shell', 'terminal.scrollback', 'terminal.popup_size']), 'They apply to terminals started afterwards.')]),
-  system: () => stGroup('Power', [
-    stRow('power.keep_awake', 'Keep the Mac awake while agents work', 'Only while a turn runs and waits on nothing from you. The display may sleep, and closing the lid still sleeps the machine.', stToggle('power.keep_awake', 'while_working', 'off')),
-  ]) + stGroup('Storage', [
-    stRow('retention.keep', 'Keep old records for', 'Receipts, delivered prompts and other records no session reads any more. Sessions and transcripts are always kept.', stDur('retention.keep', ['1d', '3d', '7d', '14d', '30d', '90d'])),
+    stRow('terminal.option_as_meta', 'Option as Meta', 'Option chords reach the terminal\'s program as Meta instead of typing characters.', stToggle('terminal.option_as_meta')),
+    stRow('terminal.remain_on_exit', 'Keep a pane whose program exits', 'The pane stays, showing how it ended, instead of closing.', stToggle('terminal.remain_on_exit')),
+    stRow('terminal.padding_color', 'Padding colour', 'What colours the space round a terminal\'s grid.', stSelect('terminal.padding_color', [['background', 'Background'], ['extend', 'Extend'], ['extend-always', 'Extend always']])),
+    stRow('terminal.popup_scope', 'Popup shell', 'One popup shell for each worktree, or one shared by all of them.', stSeg('terminal.popup_scope', [['worktree', 'Per worktree'], ['global', 'Shared']])),
+    stRow('terminal.popup_size', 'Popup shell size', 'A preset\'s name, a share of the window, or a width and height.', stFixedCtl('terminal.popup_size')),
+    stRow('terminal.shell', 'Shell', 'The shell terminals run.', stFixedCtl('terminal.shell')),
+    stRow('terminal.scrollback', 'Scrollback', 'Lines of history a terminal keeps.', stFixedCtl('terminal.scrollback')),
+  ]),
+  system: () => stSection('Power and storage', [
+    stRow('power.keep_awake', 'Keep the machine awake while agents work', 'While any agent\'s turn runs. The display may still sleep.', stToggle('power.keep_awake', 'while_working', 'off')),
+    stRow('retention.keep', 'Keep old records for', 'How old receipts and delivered prompts get before they are deleted. Transcripts and sessions are kept.', stDur('retention.keep', ['1d', '3d', '7d', '14d', '30d', '90d'])),
   ], `Records are pruned every <code>${esc(cfgE('retention.prune_every').v)}</code> (<code>retention.prune_every</code>).`),
   profiles: () => {
     const sec = cfgSection(cfgNow(), 'profiles'), colors = ['#7aa2f7', '#5cc8dc', '#e0af68', '#bb9af7', '#9ece6a', '#f7768e'];
-    if (!sec.rows.length) return stGroup('Profiles', [stCard('Profiles', 'profiles', sec.line, sec.source, stNone('One implicit profile, <code>default</code>: agents take chasmd\'s own environment and accounts.'))]);
+    if (!sec.rows.length) return stSection('Profiles', [stCard('Profiles', 'profiles', sec.line, sec.source, stNone('One implicit profile, <code>default</code>: agents take chasmd\'s own environment and accounts.'))]);
     const f = (r, k, alt) => stField(r.node, k, alt), roots = r => (r.node.map.roots ? r.node.map.roots.items || [r.node.map.roots] : []).map(cfgText);
     const def = sec.rows.find(r => f(r, 'default') === 'true') || sec.rows[0];
     // a project belongs to the profile whose root holds it, the longest such root
     const owner = p => { let best = null, len = -1; for (const r of sec.rows) for (const root of roots(r)) if ((p.path + '/').startsWith(root.replace(/\/?$/, '/')) && root.length > len) { best = r.name; len = root.length; } return best; };
-    return stGroup('Profiles', sec.rows.map((r, i) => {
+    return stSection('Profiles', sec.rows.map((r, i) => {
       const mine = PROJECTS.filter(p => !p.temp && owner(p) === r.name), env = r.node.map.env && r.node.map.env.kind === 'map' ? Object.keys(r.node.map.env.map) : [];
       const label = f(r, 'label', esc(r.name[0].toUpperCase() + r.name.slice(1)));
       return stCard(`<span class="pdot" style="background:${f(r, 'color', colors[i % 6])}"></span>${label}${r === def ? '<span class="tagd">default</span>' : ''}`, 'profiles.' + r.name, r.line, sec.source,
@@ -238,24 +246,25 @@ const ST_BODY = {
   },
   keys: () => {
     const tabs = [['keys.prefix', 'After the prefix key', 'Keys pressed after the prefix key.'], ['keys.direct', 'Direct keys', 'Keys that work without the prefix.'], ['keys.composer', 'Composer keys', 'Keys in the chat composer.']];
-    return stGroup('Prefix', [stCard('Prefix key', 'keys.prefix_key', cfgE('keys.prefix_key').line, cfgE('keys.prefix_key').source, stFixed(['keys.prefix_key']))])
-      + stGroup('Your bindings', tabs.map(([key, title, note]) => { const n = stNamed(key, node => node.kind === 'scalar' && node.v === 'none' ? '<span class="dim">unbound</span>' : esc(cfgText(node)), 'None of your own: the built-in keys apply.'); return stCard(title, key, n.sec.line, n.sec.source, n.body, note); }),
-        'Only the bindings the file sets are listed. <button class="lnk" data-setshowkeys="1">Show keys</button> lists every key in force.');
+    return stSection('Keys', [stCard('Prefix key', 'keys.prefix_key', cfgE('keys.prefix_key').line, cfgE('keys.prefix_key').source, stFixed(['keys.prefix_key'])),
+      ...tabs.map(([key, title, note]) => { const n = stNamed(key, node => node.kind === 'scalar' && node.v === 'none' ? '<span class="dim">unbound</span>' : esc(cfgText(node)), 'None of your own: the built-in keys apply.'); return stCard(title, key, n.sec.line, n.sec.source, n.body, note); })],
+      'Only the bindings the file sets are listed. <button class="lnk" data-setshowkeys="1">Show keys</button> lists every key in force.');
   },
   commands: () => {
     const scripts = stNamed('scripts', n => `${stField(n, 'command')}${stField(n, 'title') ? ` <span class="dim">“${stField(n, 'title')}”</span>` : ''}`, 'No scripts. A script is a command of yours in the palette, bindable to a key.');
     const popups = stNamed('popups', n => `${stField(n, 'command')} <span class="dim">${['dir', 'size', 'paste'].map(k => stField(n, k) && `${k} ${stField(n, k)}`).filter(Boolean).join(' · ')}</span>`, 'No popups. A popup runs a command in a terminal over the window.');
     const sizes = stNamed('popup_sizes', n => esc(cfgText(n)), 'None of your own. Built in: small 40%, medium 60%, big 80%, large 92%.');
-    return stGroup('Scripts and popups', [stCard('Personal scripts', 'scripts', scripts.sec.line, scripts.sec.source, scripts.body), stCard('Popups', 'popups', popups.sec.line, popups.sec.source, popups.body), stCard('Popup sizes', 'popup_sizes', sizes.sec.line, sizes.sec.source, sizes.body)]);
+    return stSection('Scripts and popups', [stCard('Personal scripts', 'scripts', scripts.sec.line, scripts.sec.source, scripts.body), stCard('Popups', 'popups', popups.sec.line, popups.sec.source, popups.body), stCard('Popup sizes', 'popup_sizes', sizes.sec.line, sizes.sec.source, sizes.body)]);
   },
   projects: () => {
     const top = k => cfgAt(cfgNow().root, [k]), src = k => top(k) ? 'file' : 'default';
-    return stGroup('Projects', [
+    return stSection('Projects and worktrees', [
       stProjectRootsCard(),
       stCard('Editor', 'editor', cfgE('editor').line, cfgE('editor').source, stFixed(['editor']), 'What opens a worktree or a file at a line, and where it runs.'),
-    ]) + stGroup('Worktrees', [stCard('Hooks, cleanup and removal', 'worktree', (top('worktree') || {}).line, src('worktree'), stFixed(['worktree.hook_timeout', 'worktree.cleanup.idle_after', 'worktree.cleanup.disposable', 'worktree.remove_on_merge']), 'Project defaults live in <code>.chasm.yaml</code>.')]);
+      stCard('Hooks, cleanup and removal', 'worktree', (top('worktree') || {}).line, src('worktree'), stFixed(['worktree.hook_timeout', 'worktree.cleanup.idle_after', 'worktree.cleanup.disposable', 'worktree.remove_on_merge']), 'Project defaults live in <code>.chasm.yaml</code>.'),
+    ]);
   },
-  all: () => stGroup('Every fixed key, as <code>chasm config show</code> lists them', [`<div class="scard"><div class="scb">${stFixed(CFG_SCHEMA.map(s => s[0]))}</div></div>`], 'Sections keyed by your own names (presets, keys, scripts, popups, profiles) are under their own headings.'),
+  all: () => stSection('All settings', [`<div class="scard"><div class="scb">${stFixed(CFG_SCHEMA.map(s => s[0]))}</div></div>`], 'Every fixed key, as <code>chasm config show</code> lists them. Sections keyed by your own names (presets, keys, scripts, popups, profiles) are under their own headings.'),
 };
 
 // ----- the page -----
@@ -273,7 +282,7 @@ function stNote() {
   if (n && n.err) return `<span class="sstat err">${esc(n.err)}</span>`;
   if (n && n.wrote) return `<span class="sstat ok">${n.value === null ? `Took ${esc(n.wrote)} out of the file` : `Wrote ${esc(n.wrote)}: ${esc(n.value)}`}</span>`;
   if (n && n.typed) return `<span class="sstat ok">Read your edit</span>`;
-  return `<span class="sstat">${CFG.text.trim() ? 'Read ' + stClock(CFG.goodAt) : 'No file yet: every setting has its default, and the first change creates it'}</span>`;
+  return '';
 }
 function stFileView() {
   const lines = CFG.text.split('\n'), marks = {};
@@ -307,10 +316,11 @@ function renderSettings(typed) {
   if (!ST.on) return;
   const R = CFG.R, bad = k => R.ok && R.diags.some(d => d.at === k);
   $('setPage').classList.toggle('nofile', !ST.file); $('setPage').classList.toggle('ro', !R.ok);
-  $('setHead').innerHTML = `<h1>Settings</h1><button class="spath mono" data-setline="" title="Open it in your editor">${CFG_PATH}</button><span class="schan" title="Every channel reads the same file; channels.${esc(CFG.channel)} in it applies to this one only">channel <b>${esc(CFG.channel)}</b></span>${stNote()}<span class="sp"></span>`
+  $('setHead').innerHTML = `<h1>Settings</h1><button class="spath mono" data-setline="" title="Open it in your editor">${CFG_PATH}</button>${stNote()}<span class="sp"></span>`
     + `<button class="btn" data-act="openDiagnostics">Diagnostics</button><button class="btn" data-setline="">Open config.yaml</button><button class="btn quiet stesc" data-setact="close" title="Close settings"><kbd>esc</kbd>close</button>`;
   $('setProb').innerHTML = stProblems();
-  $('setNav').innerHTML = ST_SECS.map((s, i) => !s ? '<hr>' + (i === ST_SECS.indexOf(null) ? '<div class="navh">Edited in the file</div>' : '') : `<button class="${ST.sec === s[0] ? 'on' : ''}" data-setsec="${s[0]}">${s[1]}${s[2].some(bad) ? '<i class="dot"></i>' : ''}</button>`).join('');
+  const firstBreak = ST_SECS.indexOf(null);
+  $('setNav').innerHTML = ST_SECS.map((s, i) => !s ? (i === firstBreak ? '<div class="navh">Edited in the file</div>' : '<hr>') : `<button class="${ST.sec === s[0] ? 'on' : ''}" data-setsec="${s[0]}">${s[1]}${s[2].some(bad) ? '<i class="dot"></i>' : ''}</button>`).join('');
   const top = $('setMain').scrollTop;
   $('setMain').innerHTML = `<div class="smax">${ST_BODY[ST.sec]()}</div>`; $('setMain').scrollTop = top;
   $('setProto').innerHTML = '<b>Prototype</b><div class="grp">File<div class="seg">' + Object.entries(CFG_SCENES).map(([k, [l]]) => `<button class="${CFG.scene === k ? 'on' : ''}" data-setscene="${k}">${l}</button>`).join('') + '</div></div>'
@@ -327,7 +337,7 @@ function openSettings(sec) {
   hiHide(); closeMenu(); ST.on = true; if (sec && ST_BODY[sec]) ST.sec = sec; CFG.note = null; CFG.flash = null;
   $('setPage').classList.add('on'); renderSettings(); $('setMain').scrollTop = 0;
 }
-function setHide() { if (!ST.on) return; ST.on = false; ST.rmRoot = null; $('setPage').classList.remove('on'); $('setBtn').classList.remove('on'); }
+function setHide() { if (!ST.on) return; ST.on = false; ST.rmRoot = null; ST.dd = null; $('setPage').classList.remove('on'); $('setBtn').classList.remove('on'); }
 function closeSettings() { setHide(); $('input').focus(); }
 
 // ----- Add project root sheet (#rootdlg / #rootBody) -----
@@ -399,15 +409,18 @@ function cfgFromMode(h, mode) { cfgWrite('agents.default_mode.' + h, mode === 'b
 
 document.addEventListener('click', e => {
   const open = e.target.closest('[data-setact="open"]'); if (open) return ST.on ? closeSettings() : openSettings();
-  if (!ST.on || !e.target.closest('#setPage')) return;
-  const t = e.target.closest('[data-setk],[data-setlocal],[data-setreset],[data-setline],[data-setsec],[data-setscene],[data-setchan],[data-setaway],[data-setact],[data-setplay],[data-setshowkeys],[data-rootask],[data-rootcancel],[data-rootdel]');
+  if (!ST.on) return;
+  if (ST.dd && !e.target.closest('.stdd')) { ST.dd = null; renderSettings(); }
+  if (!e.target.closest('#setPage')) return;
+  const t = e.target.closest('[data-setdd],[data-setk],[data-setlocal],[data-setreset],[data-setline],[data-setsec],[data-setscene],[data-setchan],[data-setaway],[data-setact],[data-setplay],[data-setshowkeys],[data-rootask],[data-rootcancel],[data-rootdel]');
   if (!t || t.tagName === 'SELECT' || t.tagName === 'INPUT') return;
   const d = t.dataset;
+  if (d.setdd) { ST.dd = ST.dd === d.setdd ? null : d.setdd; return renderSettings(); }
   if (d.setlocal) { S[d.setlocal] = !S[d.setlocal]; renderSettings(); return toast(`${d.setlocal === 'banners' ? 'Notification banners' : d.setlocal} ${S[d.setlocal] ? 'on' : 'off'}`, 'Kept for this channel, not in config.yaml.'); }
-  if (d.setk) return cfgWrite(d.setk, d.setv);
+  if (d.setk) { ST.dd = null; return cfgWrite(d.setk, d.setv); }
   if (d.setreset) return cfgWrite(d.setreset, null);
   if ('setline' in d) return stOpenEditor(+d.setline || null, d.setkey);
-  if (d.setsec) { ST.sec = d.setsec; ST.rmRoot = null; CFG.note = null; CFG.flash = null; renderSettings(); $('setMain').scrollTop = 0; return; }
+  if (d.setsec) { ST.sec = d.setsec; ST.rmRoot = null; ST.dd = null; CFG.note = null; CFG.flash = null; renderSettings(); $('setMain').scrollTop = 0; return; }
   if (d.setscene) { CFG.scene = d.setscene; if (d.setscene === 'broken') cfgApply(CFG_SAMPLE); return cfgApply(CFG_SCENES[d.setscene][1]()); }
   if (d.setchan) { CFG.channel = d.setchan; return cfgApply(CFG.text); }
   if (d.setaway) { setConn(d.setaway === '1' ? 'reconnecting' : 'connected'); return renderSettings(); }
@@ -453,7 +466,7 @@ document.addEventListener('keydown', e => {
   if ($('rootdlg').classList.contains('on')) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeRootSheet(); } return; }
   if (!ST.on || $('pal').classList.contains('on') || $('themedlg').classList.contains('on') || S.menu) return;
   const el = document.activeElement, typing = el && el.closest('#setPage') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
-  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return typing ? el.blur() : closeSettings(); }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (ST.dd) { ST.dd = null; return renderSettings(); } return typing ? el.blur() : closeSettings(); }
   if (typing) { e.stopPropagation(); if (e.key === 'Enter' && el.tagName === 'INPUT') el.blur(); }
 }, true);
 // ?settings[=section] opens the page; &scene= and &channel= pick the prototype's file and channel

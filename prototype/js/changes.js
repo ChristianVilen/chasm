@@ -137,7 +137,7 @@ delete savedChg.tree; // tree open state always defaults to true and is not pers
 const CH = Object.assign({
   open: false, max: false, scope: 'uncommitted', turn: 0, file: null, view: 'one',
   ws: false, tests: true, split: false, wrap: null, tree: true, treeShare: 0,
-  tray: false, w: 0, closed: {}, pick: null, draft: null, comments: {}, hold: false,
+  tray: false, closed: {}, pick: null, draft: null, comments: {}, hold: false,
   // File Viewer & navigation stack
   places: [], placeI: -1, viewer: null, mdMode: 'rendered', fileMode: 'file', moreOpen: false, picZoom: false,
   // Floating Find & Go-to-line
@@ -146,7 +146,7 @@ const CH = Object.assign({
   sendStatus: '',
 }, savedChg);
 const chgSave = () => localStorage.setItem('proto-chg', JSON.stringify({
-  view: CH.view, ws: CH.ws, tests: CH.tests, split: CH.split, wrap: CH.wrap, treeShare: CH.treeShare, w: CH.w,
+  view: CH.view, ws: CH.ws, tests: CH.tests, split: CH.split, wrap: CH.wrap, treeShare: CH.treeShare,
 }));
 let chgSendStatusT = null;
 const chgWt = () => curWt();
@@ -458,8 +458,7 @@ function renderChg() {
   el.parentElement.classList.toggle('chmax', CH.open && CH.max);
   if (!CH.open) return;
   const w = chgWt();
-  if (!CH.w) CH.w = 480;
-  el.style.width = CH.max ? '' : Math.max(320, Math.min(CH.w, innerWidth - 700)) + 'px';
+  el.style.width = '';
   el.classList.toggle('narrow', el.clientWidth < 400);
   el.classList.toggle('fcompact', el.clientWidth < 620);
   const wrap = chgWrapOn();
@@ -478,7 +477,7 @@ function renderChg() {
         ? `<span class="chf-seg"><button type="button" class="${CH.fileMode === 'file' ? 'on' : ''}" data-chact="fmFile">File</button><button type="button" class="${CH.fileMode === 'diff' ? 'on' : ''}" data-chact="fmDiff">Diff</button></span>`
         : '');
     const maxIcon = CH.max ? '<path d="M6.5 2v4.5H2M9.5 14V9.5H14M6.5 6.5 2 2M9.5 9.5 14 14"/>' : '<path d="M10 2h4v4M6 14H2v-4M14 2 9.5 6.5M2 14l4.5-4.5"/>';
-    let h = `<div class="chgrip" id="chgrip" title="Drag to resize"></div>
+    let h = `
       <div class="chh chfh">
         <span class="chf-nav">
           <button type="button" class="ib" data-chact="navBack" ${canBack ? '' : 'disabled'} title="Back">${mi('<path d="M10 3.5 5.5 8 10 12.5"/>', 13)}</button>
@@ -541,7 +540,7 @@ function renderChg() {
   const files = chgFiles(), s = chgTo(), ts = chgTurns(s), tests = files.filter(f => isTestFile(f.p)), shown = chgShown();
   if (!shown.some(f => f.p === CH.file)) CH.file = (shown[0] || {}).p || null;
   const tab = (k, t) => `<button class="tab ${CH.scope === k ? 'on' : ''}" data-chs="${k}">${t}</button>`;
-  let h = `<div class="chgrip" id="chgrip" title="Drag to resize"></div><div class="chh"><span class="ttl">Changes</span>${tab('branch', 'Branch')}${tab('uncommitted', 'Uncommitted')}${tab('turn', 'Turn')}<span class="sp"></span>`
+  let h = `<div class="chh"><span class="ttl">Changes</span>${tab('branch', 'Branch')}${tab('uncommitted', 'Uncommitted')}${tab('turn', 'Turn')}<span class="sp"></span>`
     + `<button class="ib" data-chact="max" title="${CH.max ? 'Back beside the chat' : 'Maximise over the chat'}">${mi(CH.max ? '<path d="M6.5 2v4.5H2M9.5 14V9.5H14M6.5 6.5 2 2M9.5 9.5 14 14"/>' : '<path d="M10 2h4v4M6 14H2v-4M14 2 9.5 6.5M2 14l4.5-4.5"/>', 13)}</button>`
     + `<button class="ib" data-chact="refresh" title="Refresh">${mi('<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5"/>', 14)}</button><button class="ib" data-chact="close" title="Close (⌘B)">${mi(MI.x, 13)}</button></div>`;
   if (CH.scope === 'turn') {
@@ -559,7 +558,7 @@ function renderChg() {
     + (tests.length ? `<button class="ctl wide ${CH.tests ? '' : 'on'}" data-chact="tests" title="${CH.tests ? `Hide ${tests.length} test file${pl(tests.length)}` : `Show ${tests.length} hidden test file${pl(tests.length)}`}">${mi('<path d="M6 1.5h4M6.5 1.5v4.2L2.8 12.4A1.4 1.4 0 0 0 4 14.5h8a1.4 1.4 0 0 0 1.2-2.1L9.5 5.7V1.5"/><path d="M4.5 10h7"/>', 14)}${CH.tests ? '' : `<span class="bd">${tests.length}</span>`}</button>` : '')
     + '</div>';
   if (!w) h += '<div class="chdiff-wrap"><div class="chdiff"><div class="msg">No worktree.</div></div></div>';
-  else if (noGit(w)) { el.innerHTML = `<div class="chgrip" id="chgrip" title="Drag to resize"></div><div class="chh"><span class="ttl">Changes</span><span class="sp"></span><button class="ib" data-chact="close" title="Close (⌃F d)">${mi(MI.x, 13)}</button></div>` + npChgEmpty(w); return; }
+  else if (noGit(w)) { el.innerHTML = `<div class="chh"><span class="ttl">Changes</span><span class="sp"></span><button class="ib" data-chact="close" title="Close (⌃F d)">${mi(MI.x, 13)}</button></div>` + npChgEmpty(w); return; }
   else if (!files.length) h += `<div class="chdiff-wrap">${chgFindBarHtml()}<div class="chdiff" id="chdiff"><div class="msg">${CH.scope === 'turn' && ts.length ? 'This turn changed no files.' : 'No changes.'}</div></div></div>`;
   else {
     if (CH.tree) {
@@ -729,12 +728,6 @@ function chgToggle(on) { CH.open = on === undefined ? !CH.open : on; if (!CH.ope
 function chgMax(on) { CH.max = on === undefined ? !CH.max : on; if (CH.max) CH.open = true; renderChg(); syncPanes(); renderMap(); }
 
 $('chg').addEventListener('mousedown', e => {
-  if (e.target.id === 'chgrip') {
-    e.preventDefault(); const x0 = e.clientX, w0 = $('chg').offsetWidth; $('chg').classList.add('drag');
-    const mv = ev => { CH.w = Math.max(320, Math.min(innerWidth - 700, w0 + x0 - ev.clientX)); $('chg').style.width = CH.w + 'px'; syncPanes(); };
-    const up = () => { removeEventListener('mousemove', mv); removeEventListener('mouseup', up); $('chg').classList.remove('drag'); chgSave(); renderChg(); renderMap(); };
-    addEventListener('mousemove', mv); addEventListener('mouseup', up); return;
-  }
   if (e.target.id === 'chTreeLine') {
     e.preventDefault();
     const tree = $('chtree'), panel = $('chg'); if (!tree || !panel) return;

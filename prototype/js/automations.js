@@ -162,7 +162,7 @@ function sessionRow(s, level, ctx, snip) {
 const isUntitled = s => !!(s && (s.draft || (s.title === 'New session' && !(s.msgs || []).some(m => m.user !== undefined))));
 const isChosen = id => Array.isArray(S.chosen) && S.chosen.includes(id);
 const removedLabel = w => w.removedBy === 'unlisted' ? 'unlisted' : w.removedBy === 'missing' ? 'missing' : 'removed';
-const SORT_ICON = '<path d="M3 4.5h10M3 8h7M3 11.5h4.5"/>';
+const SORT_ICON = '<path d="M4.5 2.5v11M2.5 11.5l2 2 2-2M2.5 4.5l2-2 2 2M9 4h4.5M9 8h4.5M9 12h4.5"/>';
 function toggleSidebar() {
   S.sidebarHidden = !S.sidebarHidden;
   const body = document.querySelector('.body');

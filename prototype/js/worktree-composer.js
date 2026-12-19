@@ -29,7 +29,7 @@ const locPrs = p => LOCDATA.prs[p.id] || LOCDATA.anyPrs;
 const locPrWt = (p, n) => WORKTREES.find(w => w.project === p.id && !w.deleted && w.pr && w.pr.n === n);
 const locMain = p => WORKTREES.find(w => w.project === p.id && w.main);
 const locMine = p => WORKTREES.filter(w => w.project === p.id && !w.main && !w.deleted);
-function locOf(s) { return s.loc || (s.loc = { mode: 'at', base: null, branch: '', auto: '', prev: null, edited: false, reuse: false, pr: null, open: false, view: 'main', q: '', i: 0, baseOpen: false }); }
+function locOf(s) { return s.loc || (s.loc = { mode: 'at', base: null, branch: '', auto: '', prev: null, edited: false, reuse: false, pr: null, open: false, view: 'main', q: '', i: 0, baseOpen: false, agentOpen: false }); }
 const locUnsent = s => !!s && unsent(s) && !s.setup && !wtOf(s).deleted;
 const locNew = s => { const l = locOf(s); return l.mode === 'new' || l.mode === 'pr'; };
 
@@ -70,7 +70,7 @@ function locMode(s, mode) {
   if (mode === 'new' && noGit(wtOf(s))) return toast('No worktrees here', npNoWt(wtOf(s)));
   if (mode === 'pr' && locRemote(p)) return toast('No pull requests to pick', locRemote(p));
   if (mode !== 'at' && l.mode === 'at') l.prev = s.wt;
-  Object.assign(l, { mode, open: false, view: 'main', q: '', i: 0, baseOpen: false, reuse: false });
+  Object.assign(l, { mode, open: false, view: 'main', q: '', i: 0, baseOpen: false, agentOpen: false, reuse: false });
   if (mode === 'at') { s.wt = (l.prev && WORKTREES.some(w => w.id === l.prev && !w.deleted) ? l.prev : locMain(p).id); l.prev = null; }
   if (mode === 'pr') { l.pr = null; l.open = true; l.view = 'pr'; }
   renderList(); locRender();
@@ -84,8 +84,8 @@ function newWorktreeDraft() {
   if (l.mode === 'new' || l.mode === 'pr') return locMode(s, 'at'); // ⌘N again goes back
   locMode(s, 'new');
 }
-function locOpen(view) { const s = current(), l = locOf(s); Object.assign(l, { open: true, view: view || 'main', q: '', i: 0, baseOpen: false }); locRender(); const q = $('lpq'); if (q) q.focus(); }
-function locClose(refocus = true) { const s = current(); if (!s || !s.loc || !(s.loc.open || s.loc.baseOpen)) return false; Object.assign(s.loc, { open: false, baseOpen: false, view: 'main', q: '' }); locRender(); if (refocus) $('input').focus(); return true; }
+function locOpen(view) { const s = current(), l = locOf(s); Object.assign(l, { open: true, view: view || 'main', q: '', i: 0, baseOpen: false, agentOpen: false }); locRender(); const q = $('lpq'); if (q) q.focus(); }
+function locClose(refocus = true) { const s = current(); if (!s || !s.loc || !(s.loc.open || s.loc.baseOpen || s.loc.agentOpen)) return false; Object.assign(s.loc, { open: false, baseOpen: false, agentOpen: false, view: 'main', q: '' }); locRender(); if (refocus) $('input').focus(); return true; }
 
 // ---- the popover's rows ----
 function locRows(s) {
@@ -187,6 +187,25 @@ function locHintHtml(s) {
   if (l.mode !== 'at' || l.open || !w.main) return '';
   return `The agent works in the main checkout. <kbd>⌘N</kbd> starts in a new worktree instead.`;
 }
+function hPopHtml(s, list) {
+  const p = locProj(s), def = defHarness(wtOf(s));
+  const rows = list.map(k => {
+    const ready = harnOk(k), on = k === s.harness;
+    const sub = !ready ? harnWhy(k) : k === def ? (p.lastHarness === k ? `last used in ${p.name}` : 'the default') : '';
+    return `<button role="option" aria-selected="${on}" class="hrow ${on ? 'on' : ''} ${ready ? '' : 'off'}" ${ready ? `data-lc="agentPick" data-h="${k}"` : 'disabled'}>`
+      + `<span class="hmk">${hbHtml(k)}</span>`
+      + `<span class="hbd"><span class="hnm">${esc(hname(k))}</span>${sub ? `<span class="hsub">${esc(sub)}</span>` : ''}</span>`
+      + `${on ? `<span class="hck">${mi(MI.check, 12)}</span>` : ''}</button>`;
+  }).join('');
+  return `<div id="agent-menu" class="hpop" role="listbox" aria-label="Choose the agent">${rows}</div>`;
+}
+function hChipHtml(s) {
+  const l = locOf(s), list = availHarnesses(s.harness), off = !harnOk(s.harness);
+  if (list.length <= 1) {
+    return `<div class="hwrap"><span id="blank-harness" class="hchip static${off ? ' off' : ''}">${hbHtml(s.harness)}<span>${esc(hname(s.harness))}</span></span></div>`;
+  }
+  return `<div class="hwrap"><button id="blank-harness" class="hchip${off ? ' off' : ''}${l.agentOpen ? ' on' : ''}" data-lc="agentToggle" aria-haspopup="listbox" aria-expanded="${!!l.agentOpen}" title="Choose the agent. ⇧⇥ steps to the next.">${hbHtml(s.harness)}<span>${esc(hname(s.harness))}</span>${mi(MI.down, 10)}</button>${l.agentOpen ? hPopHtml(s, list) : ''}</div>`;
+}
 let LOCSEEN = null;
 function locRender() {
   const s = current(), h = $('chead'); if (!h) return;
@@ -194,10 +213,9 @@ function locRender() {
   const hint = on ? locHintHtml(s) : ''; $('chint').innerHTML = hint; $('chint').style.display = hint ? '' : 'none';
   h.style.display = $('lstrip').style.display = on ? '' : 'none';
   if (!on) { h.innerHTML = $('lstrip').innerHTML = ''; return; }
-  if (LOCSEEN !== s.id) { LOCSEEN = s.id; if (s.loc) Object.assign(s.loc, { open: false, baseOpen: false, view: 'main', q: '' }); }
+  if (LOCSEEN !== s.id) { LOCSEEN = s.id; if (s.loc) Object.assign(s.loc, { open: false, baseOpen: false, agentOpen: false, view: 'main', q: '' }); }
   const l = locOf(s), keep = document.activeElement && document.activeElement.id === 'lbr' ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
-  const list = availHarnesses(s.harness), ok = list.filter(k => harnOk(k)), tabs = `<div class="htabs" title="⇧⇥ switches the agent">${list.map(k => `<button class="${s.harness === k ? 'on' : ''} ${!harnOk(k) ? 'off' : ''}" data-harness="${k}" ${!harnOk(k) ? `title="${esc(harnTip(k))}"` : ''}>${hbHtml(k)}${hname(k)}</button>`).join('')}${ok.length > 1 ? '<kbd class="cyc">⇧⇥</kbd>' : ''}</div>`;
-  h.innerHTML = `${tabs}<span class="sp"></span><div class="lwrap">${locChipHtml(s)}${l.open ? locPopHtml(s) : ''}</div>`;
+  h.innerHTML = `${hChipHtml(s)}<span class="sp"></span><div class="lwrap">${locChipHtml(s)}${l.open ? locPopHtml(s) : ''}</div>`;
   $('lstrip').innerHTML = locErrHtml(s);
   const q = $('lpq'); if ((l.open || l.baseOpen) && q && document.activeElement !== q) q.focus();
   const b = $('lbr'); if (keep && b) { b.focus(); b.setSelectionRange(...keep); }
@@ -231,16 +249,24 @@ function locStart(s, text) {
 // ---- events ----
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-lc]'), s = current();
-  if (!t) { if (s && s.loc && (s.loc.open || s.loc.baseOpen) && !e.target.closest('.lpop')) locClose(false); return; }
+  if (!t) {
+    if (s && s.loc) {
+      if ((s.loc.open || s.loc.baseOpen) && !e.target.closest('.lpop')) locClose(false);
+      if (s.loc.agentOpen && !e.target.closest('.hwrap')) { s.loc.agentOpen = false; locRender(); }
+    }
+    return;
+  }
   e.stopPropagation();
   const d = t.dataset.lc;
   if (d === 'demo') return locDemo(t.dataset.k);
   const l = locOf(s);
+  if (d === 'agentToggle') { const on = !l.agentOpen; Object.assign(l, { agentOpen: on, open: false, baseOpen: false }); return locRender(); }
+  if (d === 'agentPick') { const h = t.dataset.h; if (!harnOk(h)) return toast(`${hname(h)} is unavailable`, harnTip(h)); l.agentOpen = false; setDraftHarness(s, h); return $('input').focus(); }
   if (d === 'toggle') return l.open ? locClose() : locOpen();
   if (d === 'back') { Object.assign(l, { view: 'main', q: '', i: 0 }); return locRender(), $('lpq').focus(); }
   if (d === 'pick') return locPick(s, LROWS[+t.dataset.r]);
   if (d === 'seg') { const k = t.dataset.k; if (k === 'at') return locMode(s, 'at'); if (k === 'wt') return l.open && l.view === 'main' ? locClose() : locOpen(); return locMode(s, k === l.mode ? 'at' : k); }
-  if (d === 'base') { const on = !l.baseOpen; Object.assign(l, { baseOpen: on, open: false, view: on ? 'base' : 'main', q: '', i: 0 }); return locRender(); }
+  if (d === 'base') { const on = !l.baseOpen; Object.assign(l, { baseOpen: on, open: false, agentOpen: false, view: on ? 'base' : 'main', q: '', i: 0 }); return locRender(); }
   if (d === 'chpr') return locOpen('pr');
   if (d === 'auto') { Object.assign(l, { edited: false, branch: '', auto: '', reuse: false, err: null }); return locRender(); }
   if (d === 'rename') { l.reuse = false; l.edited = true; l.branch = locBranch(s); locRender(); const b = $('lbr'); if (b) { b.focus(); b.select(); } return; }
@@ -284,7 +310,7 @@ document.addEventListener('keydown', e => {
     if (mod && e.key === 'n') return; // falls through to the global ⌘N
     e.stopPropagation(); return;
   }
-  if (e.key === 'Escape' && (l.open || l.baseOpen)) { e.preventDefault(); e.stopPropagation(); return locClose(); }
+  if (e.key === 'Escape' && (l.open || l.baseOpen || l.agentOpen)) { e.preventDefault(); e.stopPropagation(); return locClose(); }
 }, true);
 
 // ---- the Prototype bar: layouts and the situations worth clicking through ----

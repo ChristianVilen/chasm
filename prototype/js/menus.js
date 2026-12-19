@@ -131,6 +131,12 @@ function menuHtml(m) {
     + row('simPlan', 'Plan approval') + row('simMcp', 'MCP tool approval')
     + row('simSecret', 'Secret request', 'mock value only')
     + row('simCommand', 'Failed command popup')
+    + '<hr><div class="mh">App states</div>'
+    + row('simCheckUpdates', 'Check for updates')
+    + row('simSuperseded', 'Daemon superseded (update installed)')
+    + row('simCrashLoop', 'Daemon crash loop')
+    + row('simSkillWarn', 'No chasm skill warning', S.pluginProblem ? 'on' : 'off')
+    + row('simDiagnostics', 'Open Diagnostics')
     + '<hr><div class="mh">Simulate</div>' + (SESSIONS.some(y => y.unatt && !y.unatt.taken && lastMsg(y).until) ? row('simUnatt', 'Run out the unattended wait', 'chasm denies the request') : '') + (SESSIONS.some(y => wakes(y).length) ? row('simWake', 'Bring the next wake-up forward', 'it wakes its agent now') : '') + row('simRestart', 'Restart the UI', 'everything comes back') + row('simGitId', `git identity: ${S.noGitId ? 'missing' : 'set'}`, S.noGitId ? 'set user.name and email' : 'no user.name or email') + row('simOffline', 'Lose the daemon connection', 'read-only for a few seconds') + row('simRecover', 'Daemon recovers after a crash', 'read-only until done') + row('simSetupFail', S.setupFail ? 'The next setup hook fails ✓' : 'Fail the next setup hook', 'a new worktree') + (S.conn === 'failed' ? row('simConnOk', 'Restart the daemon', 'chasm ctl restart') : row('simFailed', 'Daemon fails', 'until it is restarted')) + row('simLocked', 'Another window holds the channel', 'Retry') + row('simUnreach', "Daemon can't be reached", 'Retry') + row('simReboot', 'Reboot the machine', 'processes end, layout stays') + row('simPressure', `Memory pressure: ${S.pressure ? 'on' : 'off'}`, 'turn it ' + (S.pressure ? 'off' : 'on')) + row('simAgyProf', `agy in ${PROFILES[S.profile].label}: ${PROFILES[S.profile].agy ? 'on' : 'off'}`, 'turn it ' + (PROFILES[S.profile].agy ? 'off' : 'on')) + row('simDir', `Pi's directory in ${PROFILES[S.profile].label}: ${PROFILES[S.profile].missing === 'pi' ? 'missing' : 'exists'}`, PROFILES[S.profile].missing === 'pi' ? 'create it' : 'a typo in config.yaml') + row('simAgy', `agy: ${S.agyBin === 'ok' ? 'installed' : S.agyBin === 'old' ? 'too old' : 'not installed'}`, 'switch to ' + (S.agyBin === 'ok' ? 'not installed' : S.agyBin === 'missing' ? 'too old' : 'installed'))
     // the worktree cleanup design's decisions, each switchable to the alternative that was weighed
     + '<hr><div class="mh">Worktree cleanup</div>' + row('clMerge', 'Merge PR #488 (fix/cents-display)', S.rom.billing ? 'remove on merge is on' : 'remove on merge is off')
@@ -380,6 +386,11 @@ function menuAct(act, v) {
   if (act === 'simConnOk') return connRetry();
   if (act === 'simLocked') return setConn('locked');
   if (act === 'simUnreach') return setConn('unavailable');
+  if (act === 'simCheckUpdates') return checkForUpdates();
+  if (act === 'simSuperseded') return simSuperseded();
+  if (act === 'simCrashLoop') return simCrashLoop();
+  if (act === 'simSkillWarn') { S.pluginProblem = S.pluginProblem ? null : 'The chasm skill is missing from this profile.'; return renderChrome(); }
+  if (act === 'simDiagnostics') return openDiagnostics();
   if (act === 'simReboot') return reboot();
   if (act === 'simAgyProf') { const P = PROFILES[S.profile]; P.agy = !P.agy; return render(); }
   if (act === 'simDir') { const P = PROFILES[S.profile]; P.missing = P.missing === 'pi' ? null : 'pi'; return render(); }

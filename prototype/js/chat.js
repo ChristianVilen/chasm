@@ -50,7 +50,7 @@ const MI = {
   agent: '<rect x="2.5" y="5" width="11" height="8.5" rx="2.5"/><path d="M8 5V2M6 8.75v1M10 8.75v1"/>',
   paperclip: '<path d="M13 7.5 7.7 12.8a3.2 3.2 0 0 1-4.5-4.5L9 2.5a2.1 2.1 0 0 1 3 3L6.2 11.3a1 1 0 0 1-1.4-1.4L10 4.7"/>',
   archive: '<rect x="2" y="2.5" width="12" height="3" rx="1"/><path d="M3.2 5.5v7a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1v-7M6.5 9h3"/>',
-  sort: '<path d="M3 4.5h10M3 8h7M3 11.5h4.5"/>',
+  sort: '<path d="M4.5 2.5v11M2.5 11.5l2 2 2-2M2.5 4.5l2-2 2 2M9 4h4.5M9 8h4.5M9 12h4.5"/>',
   sidebar: '<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/>',
   folderPlus: '<path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h2.6l1.4 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7v3.5M6.25 8.75h3.5"/>',
   trash: '<path d="M3 4.5h10M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.5a1 1 0 0 0 1 1h3.8a1 1 0 0 0 1-1l.6-8.5"/>',
@@ -480,7 +480,12 @@ function renderMain(keepScroll) {
   $('composer').style.display = s ? '' : 'none';
   const ew = !s && wtSel(S.sel[S.profile] || '');
   if (ew && !winsOf(ew).list.length) { $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('newpill').hidden = true; $('mmap').classList.remove('on'); c.innerHTML = emptyWorktreeHtml(ew); return; }
-  if (!s) { $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('newpill').hidden = true; $('mmap').classList.remove('on'); c.innerHTML = `<div class="blank"><div class="bic">${mi(MI.spark, 18)}</div><div class="bt">No session selected</div><div class="kline"><kbd>⌘K</kbd>to search<span>·</span><kbd>⌘T</kbd>for a new agent<span>·</span><kbd>⌃F</kbd><kbd>c</kbd>for a terminal</div></div>`; return; }
+  if (!s && !ew) {
+    $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('newpill').hidden = true; $('mmap').classList.remove('on');
+    c.innerHTML = `<div class="blank empty-open">${mi(MI.repo, 22, 'eic')}<div class="bt">Open a project</div><div class="bs">Open a Git repository or any folder to run agents and terminals in it.</div><div class="bbtns"><button class="btn" data-act="openProject">Open project…</button></div></div>`;
+    return;
+  }
+  if (!s) { $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('newpill').hidden = true; $('mmap').classList.remove('on'); return; }
   $('composer').style.display = '';
   const w = wtOf(s), p = projOf(w), keep = S.mainId === s.id && (S.detached || keepScroll) ? c.scrollTop : null, k = waitOf(s);
   const children = nativeAgents(s).filter(nativeLive), waiting = children.find(a => a.state === 'approval');

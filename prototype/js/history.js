@@ -53,13 +53,13 @@ function renderHistory() {
   if (!S.hist) return;
   const hits = hiHits(), f = HI.f, q = HI.q.trim().toLowerCase(), nf = (f.harness ? 1 : 0) + (f.place ? 1 : 0) + (f.when !== 'any' ? 1 : 0) + (f.kind !== 'any' ? 1 : 0) + (S.histTools ? 1 : 0);
   if (!hits.some(h => h.s.id === HI.sel)) HI.sel = hits[0] ? hits[0].s.id : null;
-  const placeLabel = f.place === 'elsewhere' ? 'Elsewhere' : f.place ? projLabel(PROJECTS.find(p => p.id === f.place)) : 'Place';
+  const placeLabel = f.place === 'elsewhere' ? 'Elsewhere' : f.place ? projLabel(PROJECTS.find(p => p.id === f.place)) : 'Every project';
   const agentLabel = (f.harness ? hname(f.harness) : 'Every agent') + (S.histTools ? ' + tools' : '');
   const allProfBtn = multi() ? `<button class="hichip ${S.histAllProfiles ? 'on' : ''}" data-hiallprof="1">All profiles</button>` : '';
   $('hiChips').innerHTML = hiChip('harness', agentLabel, !!f.harness || !!S.histTools)
-    + hiChip('when', f.when === 'any' ? 'When' : HI_WHEN[f.when], f.when !== 'any')
+    + hiChip('when', HI_WHEN[f.when], f.when !== 'any')
     + hiChip('place', placeLabel, !!f.place)
-    + hiChip('kind', f.kind === 'any' ? 'Kind' : HI_KIND[f.kind], f.kind !== 'any')
+    + hiChip('kind', HI_KIND[f.kind], f.kind !== 'any')
     + allProfBtn
     + (nf ? '<button class="hiclear" data-hiclear="1">Clear</button>' : '') + '<span class="sp"></span><span class="higl">Group by</span>'
     + `<div class="seg"><button class="${HI.group === 'day' ? 'on' : ''}" data-higroup="day">Day</button><button class="${HI.group === 'project' ? 'on' : ''}" data-higroup="project">Project</button></div>`;
@@ -108,11 +108,12 @@ function renderHiPreview() {
     const rows = b.items.map(t => `<div class="hitools-r"><span class="tn">${esc(t.tool)}</span>${t.arg ? ' ' + esc(t.arg) : ''}${t.res ? ' · ' + esc(t.res) : ''}</div>`).join('');
     return `<div class="hitools ${open ? 'open' : ''}"><button class="hitools-h" data-hitools="${key}"><span class="chev">${mi(MI.chev || '<path d="M6 4l4 4-4 4"/>', 10)}</span><span>${b.items.length} ${b.items.length === 1 ? 'tool call' : 'tool calls'}</span></button><div class="hitools-b">${rows}</div></div>`;
   }).join('');
+  const foot = toolCount > 0 ? '<div class="hifoot">Tool output isn\'t shown in the preview.</div>' : '';
   el.innerHTML = `<div class="hiph"><div class="hipt">${s.title ? esc(s.title) : 'Untitled session'}</div>`
     + `<div class="hipm">${hbHtml(s.harness)}<span>${hname(s.harness)}</span><span>·</span>${sessionPlaceHtml(s)}<span>·</span><span>${fmtAgo(s.ago)}</span>${live(s) ? `<span>·</span>${liveIndHtml()}` : ''}</div>`
     + `<div class="hipstats">${stats}</div>`
     + actions + `</div>`
-    + `<div class="hipc">${body}</div>`;
+    + `<div class="hipc">${body}</div>` + foot;
 }
 function hiAct(act, s) {
   if (!s) return;

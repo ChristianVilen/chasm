@@ -97,7 +97,7 @@ function syncPanes() {
     if (act && act !== document.body && act.isConnected) act.focus();
   }
   PV = { vis, sig, wt: w ? w.id : '' };
-  syncPage();
+  if (typeof syncPage === 'function') syncPage();
   // Arriving at another worktree with the keyboard in a pane puts it in that worktree's active pane, as switching
   // tmux windows does. Arriving from the sidebar leaves it there.
   if (moved && had && L) { S.kb = L.focus !== 'chat'; if (S.kb) $('input').blur(); else $('input').focus(); }

@@ -8,6 +8,17 @@ const whyWin = () => whyWt() || (curLayout() ? '' : 'This worktree has no window
 const whyWins = () => whyWin() || (winsOf(curWt()).list.length < 2 ? 'This worktree has one window' : '');
 const whyPanes = () => whyWin() || (leavesOf(curLayout().root).length < 2 ? 'This window has one pane' : '');
 const whyTerm = () => whyWin() || (TERMS[curLayout().focus] ? '' : 'The selected pane is the chat, not a terminal');
+const hasVisit = step => {
+  if (typeof visits === 'undefined' || typeof visitIndex === 'undefined') return false;
+  for (let i = visitIndex + step; visits[i]; i += step) {
+    const { profile, w, node } = visits[i];
+    if (!PROFILES[profile] || w.deleted || !WORKTREES.includes(w)) continue;
+    const W = winsOf(w), tab = W.list.findIndex(L => leafNode(L.root, leafId(node)) === node);
+    if (tab < 0 || (node.sid && !SESSIONS.some(s => s.id === node.sid && live(s) && !s.hidden))) continue;
+    return true;
+  }
+  return false;
+};
 const tabStep = d => () => { const W = winsOf(curWt()); winGo((W.cur + d + W.list.length) % W.list.length); };
 const moveProjectStep = dir => () => {
   const projs = PROJECTS.filter(p => p.profile === S.profile);
@@ -38,8 +49,8 @@ const CMDS = [
   { id: 'last-tab', t: 'Last window', g: 'Windows', kw: 'tab recent toggle back', run: () => winGo(winsOf(curWt()).prev), why: () => whyWin() || (winsOf(curWt()).prev === winsOf(curWt()).cur || !winsOf(curWt()).list[winsOf(curWt()).prev] ? 'No window was selected before this' : '') },
   { id: 'rename-tab', t: 'Rename window', g: 'Windows', kw: 'tab title', run: renameWin, why: whyWin },
   { id: 'close-tab', t: 'Close window', g: 'Windows', kw: 'tab kill', run: () => dropWin(curWt(), winsOf(curWt()).cur), why: whyWin },
-  { id: 'navigate-back', t: 'Back', g: 'Windows', run: () => navigate(-1) },
-  { id: 'navigate-forward', t: 'Forward', g: 'Windows', run: () => navigate(1) },
+  { id: 'navigate-back', t: 'Back', g: 'Windows', run: () => navigate(-1), why: () => hasVisit(-1) ? '' : 'No previous chat or terminal.' },
+  { id: 'navigate-forward', t: 'Forward', g: 'Windows', run: () => navigate(1), why: () => hasVisit(1) ? '' : 'No next chat or terminal.' },
   { id: 'split-right', t: 'Split right', g: 'Panes', kw: 'shell vertical beside', run: () => paneSplit('row'), why: whyWin },
   { id: 'split-down', t: 'Split down', g: 'Panes', kw: 'shell horizontal below', run: () => paneSplit('col'), why: whyWin },
   { id: 'split-agent-right', t: 'Split right with an agent', g: 'Panes', kw: 'vertical beside', run: () => newAgent('row'), why: whyWin },
@@ -154,7 +165,7 @@ function palSub(k) { PAL.sub = k; PAL.i = 0; $('palQ').value = ''; renderPal(); 
 // No built-in key needs Shift. A bare key acts on a shell, a first makes it an agent's; r and m stay on for repeated
 // h j k l. Rare commands are in the palette. "a c" is a sequence: a, then c. ⌃F ⌃F sends ⌃F to the pane.
 const KEYS_PREFIX = [['c', 'new-shell-tab'], ['ctrl-i', 'new-shell-in'], ['a c', 'new-agent-tab'], ['a a', 'new-agent-tab'], ['a i', 'new-agent-in'], ['a v', 'split-agent-right'], ['a s', 'split-agent-down'], ['a n', 'new-worktree'], ['v', 'split-right'], ['%', 'split-right'], ['s', 'split-down'], ['"', 'split-down'], ['n', 'next-tab'], ['b', 'prev-tab'], ['tab', 'last-tab'], ['w', 'choose-window'], [',', 'rename-tab'], ['q', 'close-tab'], ['&', 'close-tab'], ['x', 'close-pane'], ['h', 'focus-left'], ['j', 'focus-down'], ['k', 'focus-up'], ['l', 'focus-right'], ['left', 'focus-left'], ['down', 'focus-down'], ['up', 'focus-up'], ['right', 'focus-right'], ['o', 'next-pane'], ['z', 'toggle-zoom'], ['r h', 'resize-left'], ['r l', 'resize-right'], ['r k', 'resize-up'], ['r j', 'resize-down'], ['m h', 'swap-left'], ['m j', 'swap-down'], ['m k', 'swap-up'], ['m l', 'swap-right'], ['m b', 'swap-prev'], ['m n', 'swap-next'], ['m u', 'move-project-up'], ['m d', 'move-project-down'], ['{', 'swap-prev'], ['}', 'swap-next'], ['p', 'toggle-popup'], ['ctrl-p', 'switch-profile'], ['ctrl-o', 'toggle-focus'], ['ctrl-s', 'toggle-sidebar'], ['ctrl-e', 'maximise-changes'], ['ctrl-j', 'switch-project'], ['ctrl-l', 'last-project'], ['ctrl-a', 'archive-session'], ['ctrl-x', 'remove-worktree'], ['ctrl-w', 'clean-up-worktrees'], ['$', 'rename-session'], ['t', 'select-theme'], ['f', 'popup files'], ['space', 'next-attention'], ['e', 'open-in-editor'], ['d', 'toggle-changes'], [':', 'command-palette']];
-const KEYS_DIRECT = [['shift-cmd-m', 'annotate-page'], ['shift-cmd-p', 'command-palette'], ['shift-cmd-b', 'maximise-changes'], ['ctrl-cmd-s', 'toggle-sidebar'], ['cmd-d', 'split-right'], ['shift-cmd-d', 'split-down'], ['ctrl-cmd-h', 'focus-left'], ['ctrl-cmd-j', 'focus-down'], ['ctrl-cmd-k', 'focus-up'], ['ctrl-cmd-l', 'focus-right'], ['cmd-]', 'navigate-forward'], ['cmd-[', 'navigate-back'], ['alt-cmd-]', 'next-pane'], ['alt-cmd-[', 'prev-pane'], ['ctrl-cmd-z', 'toggle-zoom'], ['shift-cmd-enter', 'toggle-zoom'], ['ctrl-cmd-n', 'next-tab'], ['ctrl-cmd-p', 'prev-tab'], ['cmd-t', 'new-agent-tab'], ['cmd-w', 'close-terminal'], ['cmd-\\', 'split-agent-right'], ['shift-cmd-\\', 'split-agent-down'], ['alt-shift-cmd-left', 'swap-left'], ['alt-shift-cmd-down', 'swap-down'], ['alt-shift-cmd-up', 'swap-up'], ['alt-shift-cmd-right', 'swap-right'], ['ctrl-shift-cmd-left', 'resize-left'], ['ctrl-shift-cmd-down', 'resize-down'], ['ctrl-shift-cmd-up', 'resize-up'], ['ctrl-shift-cmd-right', 'resize-right'], ['shift-cmd-]', 'next-tab'], ['shift-cmd-[', 'prev-tab'], ['alt-cmd-t', 'new-shell-tab'], ['shift-cmd-t', 'reopen-side-chat'], ['cmd-i', 'new-agent-in'], ['shift-cmd-i', 'new-shell-in'], ['shift-cmd-w', 'close-tab'], ['shift-cmd-r', 'rename-tab'], ['cmd-p', 'choose-window'], ['cmd-b', 'toggle-changes'], ['shift-cmd-a', 'next-attention'], ['cmd-,', 'open-config'], ['cmd-/', 'show-keys'], ['cmd-g', 'find-next'], ['shift-cmd-g', 'find-prev'], ['cmd-=', 'text-larger'], ['cmd-+', 'text-larger'], ['cmd--', 'text-smaller'], ['cmd-0', 'text-reset'], ['cmd-o', 'open-in-editor'], ['cmd-f', 'find'], ['cmd-n', 'new-worktree'], ['alt-cmd-p', 'switch-profile'], ['alt-cmd-f', 'toggle-focus'], ['alt-cmd-a', 'automations'], ['alt-cmd-j', 'next-line'], ['alt-cmd-k', 'prev-line'], ['alt-down', 'next-line'], ['alt-up', 'prev-line']];
+const KEYS_DIRECT = [['shift-cmd-m', 'annotate-page'], ['shift-cmd-p', 'command-palette'], ['shift-cmd-b', 'maximise-changes'], ['shift-cmd-j', 'switch-project'], ['ctrl-cmd-s', 'toggle-sidebar'], ['cmd-d', 'split-right'], ['shift-cmd-d', 'split-down'], ['ctrl-cmd-h', 'focus-left'], ['ctrl-cmd-j', 'focus-down'], ['ctrl-cmd-k', 'focus-up'], ['ctrl-cmd-l', 'focus-right'], ['cmd-]', 'navigate-forward'], ['cmd-[', 'navigate-back'], ['alt-cmd-]', 'next-pane'], ['alt-cmd-[', 'prev-pane'], ['ctrl-cmd-z', 'toggle-zoom'], ['shift-cmd-enter', 'toggle-zoom'], ['ctrl-cmd-n', 'next-tab'], ['ctrl-cmd-p', 'prev-tab'], ['cmd-t', 'new-agent-tab'], ['cmd-w', 'close-terminal'], ['cmd-\\', 'split-agent-right'], ['shift-cmd-\\', 'split-agent-down'], ['alt-shift-cmd-left', 'swap-left'], ['alt-shift-cmd-down', 'swap-down'], ['alt-shift-cmd-up', 'swap-up'], ['alt-shift-cmd-right', 'swap-right'], ['ctrl-shift-cmd-left', 'resize-left'], ['ctrl-shift-cmd-down', 'resize-down'], ['ctrl-shift-cmd-up', 'resize-up'], ['ctrl-shift-cmd-right', 'resize-right'], ['shift-cmd-]', 'next-tab'], ['shift-cmd-[', 'prev-tab'], ['alt-cmd-t', 'new-shell-tab'], ['shift-cmd-t', 'reopen-side-chat'], ['cmd-i', 'new-agent-in'], ['shift-cmd-i', 'new-shell-in'], ['shift-cmd-w', 'close-tab'], ['shift-cmd-r', 'rename-tab'], ['cmd-p', 'choose-window'], ['cmd-b', 'toggle-changes'], ['shift-cmd-a', 'next-attention'], ['cmd-,', 'open-config'], ['cmd-/', 'show-keys'], ['cmd-g', 'find-next'], ['shift-cmd-g', 'find-prev'], ['cmd-=', 'text-larger'], ['cmd-+', 'text-larger'], ['cmd--', 'text-smaller'], ['cmd-0', 'text-reset'], ['cmd-o', 'open-in-editor'], ['cmd-f', 'find'], ['cmd-n', 'new-worktree'], ['alt-cmd-p', 'switch-profile'], ['alt-cmd-f', 'toggle-focus'], ['alt-cmd-a', 'automations'], ['alt-cmd-j', 'next-line'], ['alt-cmd-k', 'prev-line'], ['alt-down', 'next-line'], ['alt-up', 'prev-line']];
 const PANE_KEYS = ['cmd-v', 'cmd-c', 'cmd-x', 'cmd-a', 'cmd-z', 'shift-cmd-z'];
 
 // chasm-config's key syntax: modifiers joined by '-', then one key. Returns its one spelling, or throws the message.
@@ -279,7 +290,7 @@ function runCmd(name) {
   c.run();
 }
 // a key the file bound (or unbound), or a built-in key with no handler of its own; true when it was taken
-const KEYS_UNHANDLED = ['annotate-page', 'reopen-side-chat', 'new-shell-tab', 'navigate-back', 'navigate-forward', 'next-pane', 'prev-pane', 'toggle-changes', 'command-palette', 'open-in-editor', 'automations', 'clean-up-worktrees', 'remove-worktree', 'switch-profile', 'toggle-focus', 'swap-prev', 'swap-next', 'swap-left', 'swap-down', 'swap-up', 'swap-right'];
+const KEYS_UNHANDLED = ['annotate-page', 'reopen-side-chat', 'new-shell-tab', 'switch-project', 'navigate-back', 'navigate-forward', 'next-pane', 'prev-pane', 'toggle-changes', 'command-palette', 'open-in-editor', 'automations', 'clean-up-worktrees', 'remove-worktree', 'switch-profile', 'toggle-focus', 'swap-prev', 'swap-next', 'swap-left', 'swap-down', 'swap-up', 'swap-right'];
 function keysTake(e, sec) {
   const c = keyOf(e); let b = KEYS[sec][c];
   if (sec === 'direct' && b == null) b = {
@@ -336,7 +347,7 @@ function palRow(c, j, m, grouped) {
   const why = c.why ? c.why() : '', title = palTitle(c);
   let t = esc(title);
   if (m && m.hl.length) { let out = '', at = 0; for (const [i, n] of [...m.hl].sort((a, b) => a[0] - b[0])) { out += esc(title.slice(at, i)) + `<b>${esc(title.slice(i, i + n))}</b>`; at = i + n; } t = out + esc(title.slice(at)); }
-  return `<div class="prow ${j === PAL.i ? 'sel' : ''} ${why ? 'dis' : ''}" data-pal="${j}"><span class="pt">${t}</span>${grouped ? '' : `<span class="pg">${c.g}</span>`}${why ? `<span class="why">${esc(/[.!?]$/.test(why) ? why : why + '.')}</span>` : c.info ? `<span class="pk info">${esc(c.info)}</span>` : `<span class="pk">${palKeys(c)}</span>`}</div>`;
+  return `<div class="prow ${j === PAL.i ? 'sel' : ''} ${why ? 'dis' : ''}" data-pal="${j}"><span class="pt">${t}</span>${grouped ? '' : `<span class="pg">${c.g}</span>`}${why ? `<span class="why">${esc(why)}</span>` : c.info ? `<span class="pk info">${esc(c.info)}</span>` : `<span class="pk">${palKeys(c)}</span>`}</div>`;
 }
 function renderPal() {
   const q = $('palQ').value.trim(), why = c => !!(c.why && c.why());
@@ -347,7 +358,7 @@ function renderPal() {
     h = hits.length ? `<div class="sec">${PAL.sub === 'stop' ? 'Stop which process?' : 'Open which port?'}</div>` + hits.map((x, j) => palRow(x.c, j, x.m, true)).join('') : '';
   } else if (!q) {
     const rec = PAL.recent.map(id => CMDS.find(c => c.id === id)).filter(Boolean);
-    PAL.rows = [...rec, ...PAL_GROUPS.flatMap(g => CMDS.filter(c => c.g === g && !rec.includes(c) && !(c.hide && c.hide())).sort((a, b) => why(a) - why(b)))];
+    PAL.rows = [...rec, ...PAL_GROUPS.flatMap(g => CMDS.filter(c => c.g === g && !rec.includes(c) && !(c.hide && c.hide())).sort((a, b) => Number(why(a)) - Number(why(b))))];
     let j = 0;
     if (rec.length) h += '<div class="sec">Recent</div>' + rec.map(c => palRow(c, j++, null, false)).join('');
     for (const g of PAL_GROUPS) { const cs = PAL.rows.slice(j).filter(c => c.g === g); if (!cs.length) continue; h += `<div class="sec">${g}</div>` + cs.map(c => palRow(c, j++, null, true)).join(''); }
@@ -361,15 +372,9 @@ function renderPal() {
   $('palList').querySelector('.prow.sel')?.scrollIntoView({ block: 'nearest' });
   renderPalDet();
 }
-// under the list: the chosen command's config name and every key it has, the file's marked with their line
+// detail bar is omitted in favor of inline muted reasons on disabled rows
 function renderPalDet() {
-  const c = PAL.rows[PAL.i]; if (!c) return $('palDet').innerHTML = '';
-  if (c.sub) return $('palDet').innerHTML = `<span class="nm">${c.id}</span><span class="src">${esc(c.det)} · esc goes back</span>`;
-  const ks = keysFor(c.id), lost = keysLost(c.id);
-  const parts = ks.map(k => k.line ? `<span class="y">${esc(k.show.join(' '))}</span> set at config.yaml:${k.line}` : esc(k.show.join(' ')));
-  for (const l of lost) parts.push(`<span class="off">${esc(l.show)}</span> ${l.to === 'none' ? 'unbound' : 'runs ' + esc(l.to)} at config.yaml:${l.line}`);
-  const why = c.why && c.why();
-  $('palDet').innerHTML = `<span class="nm">${c.id}</span><span class="src">${why ? esc(why) + '. ' : ''}${parts.length ? parts.join(' · ') : `No key; bind one under keys in config.yaml`}</span>`;
+  const det = $('palDet'); if (det) det.innerHTML = '';
 }
 function palOpen() {
   if (S.prefix) setPrefix(false);
