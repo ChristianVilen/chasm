@@ -2300,6 +2300,7 @@ pub fn process_tip(
         )
     };
     let why = match outcome {
+        RunOutcome::Stopped {} => format!("You stopped the agent's process at {}.", at(*at_ms)),
         _ if *stopped => format!("You stopped the agent's process at {}.", at(*at_ms)),
         RunOutcome::IdleStopped {} => match idle_stop.0 {
             Some(secs) => format!(

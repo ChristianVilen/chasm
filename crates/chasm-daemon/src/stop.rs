@@ -505,13 +505,7 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
         },
         Ok(None) => match row.term_ms {
             None => {
-                if live::signal(
-                    shared,
-                    &row.key,
-                    ShimKind::Agent,
-                    chasm_core::os::Signal::Terminate.raw(),
-                ) {
-                    record_term(shared, &row.key, now);
+                if signal_term(shared, &row.key, now) {
                     schedule
                         .grace
                         .insert(row.key.clone(), Instant::now() + GRACE);
@@ -609,8 +603,26 @@ fn left_after(shared: &Shared, session: &str, run: &str, sig: i32) -> Result<boo
     Ok(!group && left.is_empty())
 }
 
-fn record_term(shared: &Shared, key: &RunKey, now: i64) {
-    let recorded = shared.db().execute(
+fn signal_term(shared: &Shared, key: &RunKey, now: i64) -> bool {
+    let Some(link) = live::signal_link(shared, key, ShimKind::Agent) else {
+        return false;
+    };
+    let writer = link.writer();
+    // Take the locks in dispatch order. Sealing uses the same database
+    // lock, so it cannot race the record of a successfully sent SIGTERM.
+    let db = shared.db();
+    match seal::ended(&db, &key.0, &key.1) {
+        Ok(None) => {}
+        Ok(Some(_)) => return false,
+        Err(e) => {
+            eprintln!("chasmd: cannot read the end of run {}: {e}", key.1);
+            return false;
+        }
+    }
+    if !writer.signal(chasm_core::os::Signal::Terminate.raw()) {
+        return false;
+    }
+    let recorded = db.execute(
         "UPDATE stop_intents SET term_ms = ?3 WHERE session_id = ?1 AND run_id = ?2",
         params![key.0, key.1, now],
     );
@@ -618,6 +630,7 @@ fn record_term(shared: &Shared, key: &RunKey, now: i64) {
     if let Err(e) = recorded {
         eprintln!("chasmd: cannot record the SIGTERM of run {}: {e}", key.1);
     }
+    true
 }
 
 fn complete(shared: &Shared, schedule: &mut Schedule, row: &Pending) {

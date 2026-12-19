@@ -105,6 +105,18 @@ impl Writer<'_> {
             }
         }
     }
+
+    pub(crate) fn signal(&self, sig: i32) -> bool {
+        if self.link.features.contains(Features::SIGNALS)
+            && let Some(signal) = chasm_core::os::Signal::from_raw(sig)
+        {
+            return self.send(&Request::SendSignal {
+                signal,
+                foreground: None,
+            });
+        }
+        self.send(&Request::Signal { sig })
+    }
 }
 
 /// When a row refused as `Unavailable` may be written again.
@@ -675,26 +687,19 @@ impl std::error::Error for Full {}
 /// whether it was sent. A frame not written whole ends the connection, so
 /// the run is attached again.
 pub(crate) fn signal(shared: &Shared, key: &RunKey, kind: ShimKind, sig: i32) -> bool {
-    let link = {
-        let st = shared.state();
-        let attached = matches!(
-            st.runs.get(key).map(|r| &r.state),
-            Some(RunState::Attached { .. })
-        );
-        match st.conns.get(key) {
-            Some(link) if attached && !st.closing && link.kind == kind => link.clone(),
-            _ => return false,
-        }
-    };
-    if link.features.contains(Features::SIGNALS)
-        && let Some(signal) = chasm_core::os::Signal::from_raw(sig)
-    {
-        return link.writer().send(&Request::SendSignal {
-            signal,
-            foreground: None,
-        });
+    signal_link(shared, key, kind).is_some_and(|link| link.writer().signal(sig))
+}
+
+pub(crate) fn signal_link(shared: &Shared, key: &RunKey, kind: ShimKind) -> Option<Arc<Link>> {
+    let st = shared.state();
+    let attached = matches!(
+        st.runs.get(key).map(|r| &r.state),
+        Some(RunState::Attached { .. })
+    );
+    match st.conns.get(key) {
+        Some(link) if attached && !st.closing && link.kind == kind => Some(link.clone()),
+        _ => None,
     }
-    link.writer().send(&Request::Signal { sig })
 }
 
 /// Sends `sig` to terminal run `key`'s foreground process group, which

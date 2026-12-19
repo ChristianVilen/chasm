@@ -744,6 +744,7 @@ pub(in crate::chat::rows) fn run_ended(outcome: &RunOutcome) -> String {
             signal: Some(s), ..
         } => format!("Agent ended by signal {s}"),
         RunOutcome::Exited { .. } => "Agent exited".to_owned(),
+        RunOutcome::Stopped {} => "Agent stopped".to_owned(),
         RunOutcome::Restarted {} => {
             "Agent stopped to restart with the new approvals mode".to_owned()
         }

@@ -5,6 +5,118 @@ use chasm_model::{Harness, Request, RunSeq, TurnState};
 use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, SendMode};
 
 #[test]
+fn archive_stop_survives_restore_and_replay_but_a_later_exit_143_is_unexpected() {
+    use crate::support::live::link_script;
+    use chasm_model::{ItemBody, Notice, RunOutcome};
+    use std::fs;
+
+    let turns = include_str!("../../../chasm-opencode/fixtures/turns.jsonl");
+    let restart = include_str!("../../../chasm-opencode/fixtures/restart.jsonl");
+    let prompt = restart
+        .lines()
+        .skip(4)
+        .take(7)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let initial = turns.lines().take(4).collect::<Vec<_>>().join("\n");
+    let resumed = restart.lines().take(4).collect::<Vec<_>>().join("\n");
+    let resumed = resumed
+        .replace(
+            r#""currentValue": "test/second""#,
+            r#""currentValue": "test/first""#,
+        )
+        .replace(r#""currentValue": "high""#, r#""currentValue": "default""#);
+    let mut live = Live::opencode(&[
+        format!("{initial}\n{prompt}"),
+        format!(
+            "{resumed}\n{prompt}\n{{\"do\":\"wait\",\"file\":\"exit\"}}\n{{\"do\":\"exit\",\"code\":143}}"
+        ),
+    ]);
+    // A shell wrapper models a process that converts SIGTERM to exit 143.
+    let home = live.env.home.path();
+    fs::rename(home.join("opencode"), home.join("peer")).unwrap();
+    fs::rename(home.join("opencode.dir"), home.join("peer.dir")).unwrap();
+    link_script(
+        &home.join("opencode"),
+        "#!/bin/sh\ntrap 'exit 143' TERM\n\"${0%/*}/peer\" \"$@\"\nexit $?\n",
+    );
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    let send = |app: &mut App| {
+        assert!(matches!(
+            app.act(Action::Send {
+                session,
+                text: "After resume".into(),
+                mode: SendMode::Queue,
+                attachments: vec![],
+                consumes_draft_rev: None,
+                from: None,
+                no_report: false,
+            }),
+            ActResult::Done { .. }
+        ));
+    };
+    let finished = |live: &Live, run| {
+        let state = live.live_state(&id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.run == RunSeq(run))
+    };
+    let ends = |live: &Live| {
+        live.timeline(&id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::Notice {
+                    notice: Notice::RunEnded { outcome },
+                } => Some(outcome),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    send(&mut app);
+    wait_until("first turn finished", || finished(&live, 1));
+    assert!(matches!(
+        app.act(Action::Archive {
+            session,
+            force: false
+        }),
+        ActResult::Done { .. }
+    ));
+    wait_until("archive stop completed and restored", || {
+        matches!(app.act(Action::Restore { session }), ActResult::Done { .. })
+    });
+    wait_until("archive exit notice", || !ends(&live).is_empty());
+    assert_eq!(ends(&live), [RunOutcome::Stopped {}]);
+
+    send(&mut app);
+    wait_until("resumed turn finished", || finished(&live, 2));
+    fs::write(live.agy_dir().join("exit"), "").unwrap();
+    wait_until("unexpected exit notice", || ends(&live).len() == 2);
+    let expected = [
+        RunOutcome::Stopped {},
+        RunOutcome::Exited {
+            status: Some(143),
+            signal: None,
+        },
+    ];
+    assert_eq!(ends(&live), expected);
+
+    drop(app);
+    live.kill9();
+    for suffix in ["", "-shm", "-wal"] {
+        let file = live
+            .env
+            .paths
+            .data_dir
+            .join(format!("cache.sqlite{suffix}"));
+        if file.exists() {
+            fs::remove_file(file).unwrap();
+        }
+    }
+    live.start();
+    assert_eq!(ends(&live), expected);
+}
+
+#[test]
 fn retry_refused_model_releases_queued_prompt_once() {
     let turns = include_str!("../../../chasm-opencode/fixtures/turns.jsonl");
     let frame = |n: usize| turns.lines().nth(n - 1).unwrap();

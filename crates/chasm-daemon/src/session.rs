@@ -2033,9 +2033,14 @@ impl Actor {
             .map_err(|e| e.to_string())?;
         let detail =
             seal::detail(self.db()?, &session, &run.to_string()).map_err(|e| e.to_string())?;
+        let harness =
+            crate::harness::session_harness(self.db()?, &session).map_err(|e| e.to_string())?;
         let (outcome, at_ms) = match cut {
             Some(cut) => (cut.outcome, cut.at_ms.max(last_ms)),
-            None => (outcome(end, by_chasm, detail), last_ms.max(ended_ms)),
+            None => (
+                outcome(end, by_chasm, detail, harness),
+                last_ms.max(ended_ms),
+            ),
         };
         self.waiting = false;
         let changes = self.projector.as_mut().expect("loaded").end(outcome, at_ms);
@@ -2415,18 +2420,30 @@ pub(crate) fn outcome(
     end: End,
     by_chasm: Option<seal::ChasmStop>,
     detail: Option<String>,
+    harness: Harness,
 ) -> RunOutcome {
+    let term = chasm_core::os::Signal::Terminate.raw();
     match end {
-        End::Exited { signal, .. }
-            if signal.is_none_or(|s| {
-                s == chasm_core::os::Signal::Terminate.raw()
-                    || s == chasm_core::os::Signal::Kill.raw()
-            }) && let Some(why) = by_chasm =>
+        End::Exited { status, signal }
+            if cfg!(unix)
+                && by_chasm == Some(seal::ChasmStop::Requested)
+                && harness == Harness::OpenCode
+                // OpenCode can report SIGTERM as the shell-style exit code.
+                && (signal == Some(term) || signal.is_none() && status == Some(128 + term)) =>
         {
-            match why {
-                seal::ChasmStop::Restart => RunOutcome::Restarted {},
-                seal::ChasmStop::Idle => RunOutcome::IdleStopped {},
-            }
+            RunOutcome::Stopped {}
+        }
+        End::Exited { signal, .. }
+            if signal.is_none_or(|s| s == term || s == chasm_core::os::Signal::Kill.raw())
+                && by_chasm == Some(seal::ChasmStop::Restart) =>
+        {
+            RunOutcome::Restarted {}
+        }
+        End::Exited { signal, .. }
+            if signal.is_none_or(|s| s == term || s == chasm_core::os::Signal::Kill.raw())
+                && by_chasm == Some(seal::ChasmStop::Idle) =>
+        {
+            RunOutcome::IdleStopped {}
         }
         End::Exited { status, signal } => RunOutcome::Exited { status, signal },
         End::Interrupted(reason) => RunOutcome::Interrupted { reason },
@@ -3139,12 +3156,12 @@ mod tests {
             exited(Some(0), None),
         ] {
             assert_eq!(
-                outcome(end, Some(seal::ChasmStop::Restart), None),
+                outcome(end, Some(seal::ChasmStop::Restart), None, Harness::Claude),
                 RunOutcome::Restarted {},
                 "{end:?}"
             );
             assert_eq!(
-                outcome(end, Some(seal::ChasmStop::Idle), None),
+                outcome(end, Some(seal::ChasmStop::Idle), None, Harness::Claude),
                 RunOutcome::IdleStopped {},
                 "{end:?}"
             );
@@ -3153,7 +3170,8 @@ mod tests {
             outcome(
                 exited(None, Some(libc::SIGSEGV)),
                 Some(seal::ChasmStop::Idle),
-                None
+                None,
+                Harness::Claude,
             ),
             RunOutcome::Exited {
                 status: None,
@@ -3164,12 +3182,31 @@ mod tests {
             outcome(
                 exited(None, Some(chasm_core::os::Signal::Terminate.raw())),
                 None,
-                None
+                None,
+                Harness::Claude,
             ),
             RunOutcome::Exited {
                 status: None,
                 signal: Some(chasm_core::os::Signal::Terminate.raw())
             }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn requested_opencode_stop_preserves_other_failures() {
+        let requested = Some(seal::ChasmStop::Requested);
+        for (status, signal) in [(Some(2), None), (None, Some(libc::SIGSEGV))] {
+            let end = End::Exited { status, signal };
+            assert_eq!(
+                outcome(end, requested, None, Harness::OpenCode),
+                RunOutcome::Exited { status, signal }
+            );
+        }
+        let reason = recovery::InterruptReason::ShimCrash;
+        assert_eq!(
+            outcome(End::Interrupted(reason), requested, None, Harness::OpenCode),
+            RunOutcome::Interrupted { reason }
         );
     }
 }

@@ -580,6 +580,7 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
             }
             RunOutcome::Interrupted { .. }
             | RunOutcome::Exited { .. }
+            | RunOutcome::Stopped {}
             | RunOutcome::Restarted {}
             | RunOutcome::IdleStopped {}
             | RunOutcome::Rewound { .. } => None,

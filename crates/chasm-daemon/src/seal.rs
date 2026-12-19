@@ -66,33 +66,43 @@ pub fn record_end(
     Ok(())
 }
 
-/// Why chasm stopped a run of its own accord.
+/// Why Chasm stopped a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChasmStop {
     /// To restart it in a new run.
     Restart,
     /// It waited too long for a prompt.
     Idle,
+    /// The user asked for a stop and Chasm sent the termination request.
+    Requested,
 }
 
-/// Whether an ended run ended in a stop chasm made of its own accord, and
-/// why, as its stop intent said when its end was recorded: the intent's
-/// own flags are cleared once a restart is taken or the user asks for the
-/// stop too.
+/// The stop evidence of an ended run. Restart and idle flags come from the
+/// sealed run because the stop intent's flags can change. A user stop's
+/// termination request is recorded only while the run is unsealed.
 pub fn stopped_by_chasm(
     conn: &Connection,
     session_id: &str,
     run_id: &str,
 ) -> rusqlite::Result<Option<ChasmStop>> {
     conn.query_row(
-        "SELECT restarted, idle_stopped FROM runs WHERE session_id = ?1 AND run_id = ?2",
+        "SELECT restarted, idle_stopped, EXISTS (SELECT 1 FROM stop_intents
+         WHERE session_id = ?1 AND run_id = ?2 AND cleanup = 0 AND term_ms IS NOT NULL)
+         FROM runs WHERE session_id = ?1 AND run_id = ?2",
         [session_id, run_id],
-        |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
+        |r| {
+            Ok((
+                r.get::<_, bool>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        },
     )
     .optional()
     .map(|r| match r {
-        Some((true, _)) => Some(ChasmStop::Restart),
-        Some((false, true)) => Some(ChasmStop::Idle),
+        Some((true, _, _)) => Some(ChasmStop::Restart),
+        Some((false, true, _)) => Some(ChasmStop::Idle),
+        Some((false, false, true)) => Some(ChasmStop::Requested),
         _ => None,
     })
 }
@@ -196,6 +206,30 @@ pub fn ended(conn: &Connection, session_id: &str, run_id: &str) -> rusqlite::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_intent_without_a_termination_request_does_not_explain_an_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        conn.execute(
+            "INSERT INTO stop_intents (session_id, run_id, requested_ms) VALUES ('s', '1', 1)",
+            [],
+        )
+        .unwrap();
+        record_end(
+            &conn,
+            "s",
+            "1",
+            End::Exited {
+                status: Some(143),
+                signal: None,
+            },
+            None,
+            2,
+        )
+        .unwrap();
+        assert_eq!(stopped_by_chasm(&conn, "s", "1").unwrap(), None);
+    }
 
     #[test]
     fn first_record_stands() {
