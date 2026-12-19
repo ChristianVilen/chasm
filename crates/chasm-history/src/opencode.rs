@@ -87,7 +87,8 @@ pub struct Block {
 }
 
 /// Read newest first to bound the snapshot taken on resume. The index
-/// consumes the same rows without a tail limit.
+/// consumes the same rows without a tail limit. Only tools with an outcome
+/// belong in either snapshot, even if a completed shell left a job running.
 pub fn blocks(
     db: &Connection,
     id: &str,
@@ -127,6 +128,14 @@ pub fn blocks(
         }
         let mut push = |data: Value| {
             if let Some(kind) = data["type"].as_str() {
+                if kind == "tool"
+                    && !matches!(
+                        data["state"]["status"].as_str(),
+                        Some("completed" | "error")
+                    )
+                {
+                    return;
+                }
                 emit(Block {
                     at,
                     kind: kind.into(),

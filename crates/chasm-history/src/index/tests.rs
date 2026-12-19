@@ -81,7 +81,7 @@ fn opencode_tracks_the_root_projection_through_wal_updates_and_deletes() {
             .messages
     };
     let items = messages();
-    assert_eq!(items.len(), 4);
+    assert_eq!(items.len(), 5, "{items:?}");
     assert_eq!(items[0].text, "Show colors");
     let call: crate::ToolCall = serde_json::from_str(&items[1].text).unwrap();
     assert_eq!(call.tool, crate::ToolKind::Bash);
@@ -89,12 +89,14 @@ fn opencode_tracks_the_root_projection_through_wal_updates_and_deletes() {
     assert_eq!(call.input["shellID"], "sh_123");
     assert_eq!(items[2].text, "Started.");
     assert_eq!(items[3].text, "Finished.");
+    let failed: crate::ToolCall = serde_json::from_str(&items[4].text).unwrap();
+    assert_eq!(failed.input["file_path"], "missing");
     for hidden in ["thoughtonly", "outputonly", "wakeonly", "childonly"] {
         assert!(f.search(hidden).is_empty());
     }
     db.execute_batch("UPDATE session_part SET data='{\"type\":\"text\",\"text\":\"Revised\"}' WHERE message_id='b' AND ordinal=1; UPDATE event_sequence SET seq=43;").unwrap();
     assert_eq!(f.sync_changed(&wal).0.replaced, 1);
-    assert_eq!(messages().len(), 4);
+    assert_eq!(messages().len(), 5);
     assert!(f.search("Finished").is_empty());
     assert_eq!(f.search("Revised").len(), 1);
     db.execute_batch("UPDATE session_v2 SET title=NULL")
@@ -104,7 +106,7 @@ fn opencode_tracks_the_root_projection_through_wal_updates_and_deletes() {
     db.execute_batch("ALTER TABLE session_v2 RENAME TO incompatible")
         .unwrap();
     assert_eq!(f.sync().failed, 1);
-    assert_eq!(messages().len(), 4);
+    assert_eq!(messages().len(), 5);
     db.execute_batch("ALTER TABLE incompatible RENAME TO session_v2; DELETE FROM session_v2")
         .unwrap();
     assert_eq!(f.sync_changed(&wal).0.removed, 1);

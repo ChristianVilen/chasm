@@ -53,12 +53,7 @@ pub(super) fn read(path: &Path, id: &str) -> Read {
                     continue;
                 };
                 let state = &data["state"];
-                // An in-flight tool has no outcome to replay.
-                let failed = match state["status"].as_str() {
-                    Some("completed") => false,
-                    Some("error") => true,
-                    _ => continue,
-                };
+                let failed = state["status"] == "error";
                 let (_, input) =
                     chasm_opencode::tool_fields(name, state["input"].clone(), &state["metadata"]);
                 tools.push((name.to_owned(), input));
@@ -101,7 +96,7 @@ pub(super) fn read(path: &Path, id: &str) -> Read {
 
 #[test]
 fn resume_replays_only_the_snapshot_before_the_import_note() {
-    use chasm_model::{ItemBody, Notice, ToolKind};
+    use chasm_model::{ItemBody, Notice, ToolKind, ToolOutcome};
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("opencode.db");
     assert!(read(&path, "ses_main").unwrap().is_none());
@@ -140,31 +135,26 @@ fn resume_replays_only_the_snapshot_before_the_import_note() {
     );
     assert!(matches!(bodies[4],ItemBody::AssistantText{text,..} if text=="Finished."));
     assert!(
+        matches!(bodies[5], ItemBody::ToolCall { input, result: Some(result), .. }
+        if input["file_path"] == "missing" && result.outcome == ToolOutcome::Error
+            && result.preview == "File unavailable"),
+        "{bodies:?}"
+    );
+    assert_eq!(bodies.len(), 7);
+    assert!(
         matches!(bodies[2],ItemBody::ToolCall{input,..} if input["background"]==true && input["shellID"]=="sh_123")
     );
     let text = serde_json::to_string(&items).unwrap();
     for once in ["Started.", "Finished.", "Show colors"] {
         assert_eq!(text.matches(once).count(), 1, "{bodies:?}");
     }
-    for absent in ["later", "wakeonly", "childonly"] {
+    for absent in [
+        "later",
+        "wakeonly",
+        "childonly",
+        "runningonly",
+        "queuedonly",
+    ] {
         assert!(!text.contains(absent));
     }
-}
-
-#[test]
-fn unfinished_tools_do_not_report_an_error_on_resume() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("opencode.db");
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(include_str!("../../../chasm-history/fixtures/opencode.sql"))
-        .unwrap();
-    db.execute_batch(r#"INSERT INTO session_part VALUES
-        ('ses_main','b',3,'{"type":"tool","name":"read","state":{"status":"running","input":{"filePath":"pending"}}}');"#).unwrap();
-    let items = read(&path, "ses_main").unwrap().unwrap();
-    assert!(
-        !items
-            .iter()
-            .any(|i| matches!(&i.body,chasm_model::ItemBody::ToolCall{name,..} if name=="read")),
-        "{items:?}"
-    );
 }

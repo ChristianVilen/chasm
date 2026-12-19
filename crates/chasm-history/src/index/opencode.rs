@@ -4,6 +4,8 @@
 use super::*;
 use crate::opencode::{blocks, open};
 
+const SNAPSHOT_VERSION: u8 = 1;
+
 struct Session {
     id: String,
     cwd: String,
@@ -124,8 +126,9 @@ impl Index {
                 let key = chasm_core::os::path_key(&source.path);
                 let old = stale.remove(key.as_ref());
                 stats.files += 1;
-                let stamp = serde_json::to_string(&(s.seq, s.updated, &s.cwd, &s.title))
-                    .expect("session revision encodes");
+                let stamp =
+                    serde_json::to_string(&(SNAPSHOT_VERSION, s.seq, s.updated, &s.cwd, &s.title))
+                        .expect("session revision encodes");
                 if s.seq.is_some()
                     && self
                         .known_one(&key)?
