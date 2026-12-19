@@ -257,3 +257,23 @@ fn read_the_report_shows_it_whole_and_see_what_it_did_opens_it(cx: &mut TestAppC
     let opened = chat.read_with(cx, |chat, _| chat.subagent_open().cloned());
     assert_eq!(opened, Some(task_id("a")));
 }
+
+#[gpui::test]
+fn a_narrow_handoff_cuts_the_name_before_the_clock_leaves_the_card(cx: &mut TestAppContext) {
+    let (_chat, cx) = shown(cx, &one(State::Working));
+    let mut names = Vec::new();
+    for width in [1200., 520., 380., 300.] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let card = cx.debug_bounds("subagent-handoff").unwrap();
+        let tail = cx.debug_bounds("subagent-handoff-tail").unwrap();
+        assert!(
+            tail.right() <= card.right() - gpui::px(8.),
+            "at {width}: tail {tail:?} leaves card {card:?}"
+        );
+        names.push(cx.debug_bounds("subagent-handoff-name").unwrap().size.width);
+    }
+    assert!(names[0] > gpui::px(0.), "with room, the name shows");
+    assert!(names.is_sorted_by(|a, b| a >= b), "{names:?}");
+}

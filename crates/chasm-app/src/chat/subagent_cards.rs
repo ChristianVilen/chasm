@@ -350,22 +350,30 @@ impl ChatView {
                 style::border()
             })
             .rounded(style::radius::R8)
+            // Too narrow even for the phase and the clock, it cuts them at
+            // its border rather than painting past it.
+            .overflow_hidden()
             .when(selected, |d| d.bg(style::panel()))
             .whitespace_nowrap()
             .ty(style::ty::LABEL)
             .text_color(style::muted())
             .child(icon(Icon::Steer, style::icon::I13).text_color(style::faint()))
+            // Where the line runs short, the title gives way first, then
+            // the name, then the words, so the phase and the clock keep
+            // inside the card.
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
                     .flex()
                     .gap(style::space::S4)
-                    .child("Handed to")
+                    .child(super::rows::ellipsis("Handed to"))
                     .child(
-                        div()
+                        super::rows::ellipsis(facts.name.clone())
+                            .debug_selector(|| "subagent-handoff-name".to_owned())
+                            // All of the name goes before the words do.
+                            .flex_shrink(1000.)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(style::strong())
-                            .child(SharedString::from(facts.name.clone())),
+                            .text_color(style::strong()),
                     ),
             )
             .child(ui::separator())
@@ -457,11 +465,9 @@ impl ChatView {
             .ty(style::ty::LABEL)
             .child(icon(glyph, style::icon::I13).text_color(tone))
             .child(
-                div()
-                    .flex_none()
+                super::rows::ellipsis(facts.head.clone())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(style::strong())
-                    .child(SharedString::from(facts.head.clone())),
+                    .text_color(style::strong()),
             )
             .child(
                 super::rows::ellipsis(facts.title.clone())
@@ -679,6 +685,7 @@ fn handoff_tail(
     // "Open" takes the clock's place in a box wide enough for either, so
     // neither the line nor the words before it move on hover.
     let tail = div()
+        .debug_selector(|| "subagent-handoff-tail".to_owned())
         .flex_none()
         .relative()
         .h_full()

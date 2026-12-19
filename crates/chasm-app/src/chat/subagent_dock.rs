@@ -244,6 +244,10 @@ impl ChatView {
         // is on the row. The slot always paints, so Stop's target is found
         // before Stop shows.
         let elapsed = div()
+            .debug_selector({
+                let key = key.clone();
+                move || format!("agents-dock-elapsed-{key}")
+            })
             .flex_none()
             .relative()
             .min_w(style::r(46.))
@@ -321,7 +325,10 @@ impl ChatView {
                         let key = key.clone();
                         move || format!("agents-dock-name-{key}")
                     })
-                    .flex_none()
+                    // Gives way, with the tape, once what the agent does
+                    // is gone, so the clock keeps its place.
+                    .min_w_0()
+                    .overflow_hidden()
                     .when(titled, |d| {
                         d.ty(style::ty::CAPTION).text_color(style::faint())
                     })
@@ -329,7 +336,7 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(style::space::S6)
-                    .child(SharedString::from(name.clone()))
+                    .child(super::rows::ellipsis(name.clone()))
                     .children(agent.effort.as_deref().map(|effort| {
                         let ty = if titled {
                             style::ty::CAPTION

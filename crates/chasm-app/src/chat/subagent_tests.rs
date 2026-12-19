@@ -3,7 +3,7 @@
 
 use chasm_model::{ScopeId, SubagentPhase, TaskId};
 use chasm_protocol::Action;
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px};
 
 use super::ChatView;
 use super::tests::{live, mount, serve_live, serve_scope, serve_timeline, session};
@@ -273,4 +273,23 @@ fn the_dock_stays_while_another_pane_has_focus(cx: &mut TestAppContext) {
 
     chat.update(cx, |chat, cx| chat.set_mode(super::Mode::Active, cx));
     assert_eq!(frame(cx).0, focused.0);
+}
+
+#[gpui::test]
+fn a_narrow_dock_row_keeps_its_clock_inside(cx: &mut TestAppContext) {
+    let (_chat, cx) = shown(cx, &one(State::Working));
+    let key = task_id("a").0;
+    let row_id: &'static str = format!("agents-dock-row-{key}").leak();
+    let elapsed_id: &'static str = format!("agents-dock-elapsed-{key}").leak();
+    for width in [1200., 420., 300.] {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let row = cx.debug_bounds(row_id).unwrap();
+        let elapsed = cx.debug_bounds(elapsed_id).unwrap();
+        assert!(
+            elapsed.right() <= row.right() - px(8.),
+            "at {width}: clock {elapsed:?} leaves row {row:?}"
+        );
+    }
 }

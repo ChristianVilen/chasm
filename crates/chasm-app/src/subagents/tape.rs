@@ -19,7 +19,8 @@ use crate::style;
 /// How much of a tape shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TapeForm {
-    /// The dock's: the latest [`COMPACT_TICKS`] steps in a fixed width.
+    /// The dock's: the latest [`COMPACT_TICKS`] steps in a fixed width,
+    /// cut at its oldest end where the row is short.
     Compact,
     /// The pane header's: the latest `fit` steps ([`wide_fit`]), across
     /// the width it is given.
@@ -93,6 +94,8 @@ pub fn step_tape(id: impl Into<ElementId>, tape: &Tape, form: TapeForm, cx: &App
         .children(ticks);
     match form {
         TapeForm::Compact => row
+            .flex_shrink(1.)
+            .min_w_0()
             .justify_end()
             .w(style::r(COMPACT_TICKS as f32 * (TICK + GAP) - GAP))
             .into_any_element(),
