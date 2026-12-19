@@ -3205,6 +3205,7 @@ fn a_pane_opens_for_the_preferred_harness_when_none_are_ready() {
             ("CHASM_CODEX_BIN", "/missing/codex"),
             ("CHASM_PI_BIN", "/missing/pi"),
             ("CHASM_AGY_BIN", "/missing/agy"),
+            ("CHASM_OPENCODE_BIN", "/missing/opencode"),
         ],
     );
     fx.live
