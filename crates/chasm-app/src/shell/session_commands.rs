@@ -203,8 +203,9 @@ impl Shell {
                 }
             }
             Cmd::ForkSession => {
-                let at = chat.as_ref().and_then(|c| c.read(cx).fork_point(cx).ok());
-                if let (Ok(session), Some(chat), Some(at)) = (session, chat, at) {
+                if let (Ok(session), Some(chat)) = (session, chat)
+                    && let Ok(at) = chat.read(cx).fork_point(cx)
+                {
                     self.fork(session, at, &chat, cx);
                 }
             }

@@ -1,9 +1,9 @@
 //! What the window's session commands ask of the chat that shows the
-//! session: its latest reply to fork from, its prompts to rewind to,
+//! session: where to fork it, its prompts to rewind to,
 //! stopping its turn, focusing its composer, attaching files to it and
 //! opening the composer's menus. Each says why it can't, in a sentence a palette row shows.
 
-use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
+use chasm_model::{Harness, ItemBody, ItemId, ItemStatus, ScopeId, TurnState};
 use gpui::{App, Context, Focusable as _, Window};
 
 use super::composer::Turn;
@@ -37,14 +37,31 @@ impl ChatView {
         (!self.hub.read(cx).state().can_act()).then_some("chasmd isn't connected.")
     }
 
-    /// The latest reply of the main conversation that a fork can start
-    /// from, as its "Fork from here" offers.
-    pub fn fork_point(&self, cx: &App) -> Result<ItemId, &'static str> {
+    /// Where the session's Fork command starts. OpenCode forks the whole
+    /// session; for other harnesses this looks for the latest forkable reply.
+    pub fn fork_point(&self, cx: &App) -> Result<Option<ItemId>, &'static str> {
         if let Some(why) = self.inactive(cx) {
             return Err(why);
         }
         if self.forking.is_some() {
             return Err("A fork of this session is on its way.");
+        }
+        if self.harness() == Harness::OpenCode {
+            let live = self.live_ref(cx).ok_or("The session is still loading.")?;
+            if matches!(live.state.turn, TurnState::Running { .. })
+                || matches!(
+                    self.status,
+                    Some(model::Status::Working { .. } | model::Status::Waiting)
+                )
+            {
+                return Err("Available when the agent is idle.");
+            }
+            return live
+                .state
+                .provider_session
+                .as_ref()
+                .map(|_| None)
+                .ok_or("The agent hasn't opened a session yet.");
         }
         let view = self.view(self.hub.read(cx), &ScopeId::Main {});
         (view.into_iter().flat_map(|v| v.rows.values().rev()))
@@ -57,7 +74,7 @@ impl ChatView {
                     }
                 ) && !model::is_blank(r)
             })
-            .map(|r| r.item.id.clone())
+            .map(|r| Some(r.item.id.clone()))
             .ok_or("No reply of this session can be forked from.")
     }
 

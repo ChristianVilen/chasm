@@ -2488,13 +2488,12 @@ impl Shell {
         Actions::global(cx).update(cx, |a, cx| a.focus_group(sessions, op, cx));
     }
 
-    /// Starts a session continuing `session`'s conversation from its reply
-    /// `at`, in a new tab beside it, and shows it once chasmd made it.
-    /// `chat` shows the reply's fork as pending until chasmd answers.
+    /// Starts a fork in a new tab and shows it once chasmd made it.
+    /// For a reply fork, `chat` marks the reply pending until chasmd answers.
     pub(super) fn fork(
         &mut self,
         session: SessionId,
-        at: ItemId,
+        at: Option<ItemId>,
         chat: &Entity<ChatView>,
         cx: &mut Context<Self>,
     ) {
@@ -2502,7 +2501,7 @@ impl Shell {
             return;
         }
         self.notice = None;
-        chat.update(cx, |chat, cx| chat.set_forking(Some(at.clone()), cx));
+        chat.update(cx, |chat, cx| chat.set_forking(at.clone(), cx));
         let action = Action::ForkSession { session, at };
         let id = self.act_then(action, cx, Self::forked);
         self.forking = Some((id, chat.downgrade()));

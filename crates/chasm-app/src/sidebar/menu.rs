@@ -407,6 +407,10 @@ pub fn session_menu<Tz: TimeZone>(
     let fork = Pick::Fork(id);
     let fork_why = unavailable
         .or_else(|| place.forking.then_some("on its way"))
+        .or_else(|| {
+            (row.harness == Harness::OpenCode && turn_running(row))
+                .then_some("available when the agent is idle")
+        })
         .or_else(|| nothing_to_carry(row).then_some("nothing to fork yet"));
     items.push(marked(
         match fork_why {

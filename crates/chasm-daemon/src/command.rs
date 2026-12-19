@@ -559,13 +559,15 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             );
         }
         Action::ForkSession { session, at } => {
-            prepared.kind = Prep::ForkSession(match crate::fork::prepare(shared, *session, at) {
-                Ok(fork) => {
-                    prepared.owner = crate::layout::owner_of_new(shared, Path::new(&fork.cwd))?;
-                    allocate(shared, &fork.cwd, &fork.profile).map(|allocated| (allocated, fork))
-                }
-                Err(reason) => Err(reason),
-            });
+            prepared.kind =
+                Prep::ForkSession(match crate::fork::prepare(shared, *session, at.as_ref()) {
+                    Ok(fork) => {
+                        prepared.owner = crate::layout::owner_of_new(shared, Path::new(&fork.cwd))?;
+                        allocate(shared, &fork.cwd, &fork.profile)
+                            .map(|allocated| (allocated, fork))
+                    }
+                    Err(reason) => Err(reason),
+                });
         }
         Action::StartSideChat { session, question } => {
             // Before anything is read, forked or allocated.

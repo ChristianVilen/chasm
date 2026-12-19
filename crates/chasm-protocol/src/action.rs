@@ -887,12 +887,15 @@ pub enum Action {
         confirmed: bool,
     },
     /// Allocates a session in `session`'s directory that continues its
-    /// conversation through `at`, an assistant text of it with a
-    /// `resume_at`; `session` is left as it is. The new session shows the
-    /// conversation up to there, and its first run launches on its first
-    /// `Send`, forking the agent's session at that point. Rejected as
-    /// `Unsupported` where the harness can't fork there.
-    ForkSession { session: SessionId, at: ItemId },
+    /// conversation through `at`, an assistant text with a `resume_at`.
+    /// With no `at`, copies the displayed conversation of an idle session
+    /// and requests a native whole-session fork. The first `Send` forks
+    /// the provider session at the requested point.
+    ForkSession {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<ItemId>,
+    },
     /// Starts a side chat of `session` and asks it `question`: a session of
     /// its own in `session`'s directory, with
     /// [`side_chat_of`](crate::SessionSummary::side_chat_of) set, that

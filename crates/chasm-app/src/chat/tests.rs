@@ -318,6 +318,45 @@ pub(super) fn reply(
     }
 }
 
+#[gpui::test]
+fn opencode_session_fork_does_not_need_a_forkable_reply(cx: &mut TestAppContext) {
+    let (host, cx) = mount(cx);
+    let chat = host.read_with(cx, |host, _| host.left.clone());
+    let mut idle = live(1, "");
+    serve_live(cx, vec![(1, idle.clone()), (2, live(1, ""))], 0);
+    serve_timeline(cx, 2, vec![]);
+    chat.update(cx, |chat, _| {
+        chat.facts = Some(facts(chasm_model::Harness::OpenCode, String::new()));
+    });
+    serve_timeline(
+        cx,
+        1,
+        vec![
+            reply(1, "First reply", chasm_model::ItemStatus::Complete),
+            reply(2, "Second reply", chasm_model::ItemStatus::Complete),
+        ],
+    );
+    let point = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, cx| chat.fork_point(cx));
+    assert_eq!(point(cx), Err("The agent hasn't opened a session yet."));
+
+    idle.state.provider_session = Some("ses_source".into());
+    let mut busy = idle.clone();
+    busy.state.turn = running_live().state.turn;
+    serve_live(cx, vec![(1, busy)], 1);
+    assert_eq!(point(cx), Err("Available when the agent is idle."));
+
+    serve_live(cx, vec![(1, idle)], 2);
+    assert_eq!(point(cx), Ok(None));
+
+    chat.update(cx, |chat, _| {
+        chat.facts = Some(facts(chasm_model::Harness::Claude, String::new()));
+    });
+    assert_eq!(
+        point(cx),
+        Err("No reply of this session can be forked from.")
+    );
+}
+
 fn upsert(row: chasm_protocol::TimelineRow) -> chasm_protocol::Op {
     chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item(row)))
 }

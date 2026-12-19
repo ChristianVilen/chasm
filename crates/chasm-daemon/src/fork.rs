@@ -1,15 +1,15 @@
 //! `ForkSession`: a new session that continues another's conversation
-//! from one of its replies, leaving that session as it is.
+//! from one of its replies or as a whole, leaving that session as it is.
 //!
 //! The fork is a session of the source's harness in its directory. Its
-//! first run resumes the source's agent session forked at the reply
-//! ([`HarnessDriver::fork_check`]), so the agent has the conversation up
-//! to there and nothing after it; later runs resume the fork's own agent
-//! session as any session's do. The source's agent session never becomes
+//! first run forks the source's agent session ([`HarnessDriver::fork_check`]).
+//! At a reply it continues through that reply; a native whole-session fork
+//! continues the provider's conversation as of the first run. Later runs
+//! resume the fork's own agent session. The source's agent session never becomes
 //! the fork's (`provider_sessions`), so search and resumes keep it apart.
 //!
 //! The fork shows the conversation it continues: [`prepare`] copies the
-//! source's timeline items up to the reply, under IDs of their own
+//! source's timeline items through the requested point, under IDs of their own
 //! ([`ItemId::forked`]), and a note naming the source, into
 //! `session_forks`. Its projection starts with them ([`seed`]), so they
 //! come back whenever it is projected afresh.
@@ -32,12 +32,14 @@ use std::sync::LazyLock;
 
 use chasm_model::{
     ActionId, AgentMode, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, ScopeId, SessionId,
+    TurnState,
 };
 use chasm_protocol::Rejection;
 use memchr::memmem;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Shared;
+use crate::harness::ForkAt;
 
 /// What a fork is made of, found before its transaction.
 pub(crate) struct Fork {
@@ -55,9 +57,12 @@ pub(crate) struct Fork {
     pub items: Vec<Item>,
 }
 
-/// The fork of `source` at its item `at`, an assistant text it can
-/// continue from.
-pub(crate) fn prepare(shared: &Shared, source: SessionId, at: &ItemId) -> Result<Fork, Rejection> {
+/// The fork of `source` through a reply, or of its whole conversation.
+pub(crate) fn prepare(
+    shared: &Shared,
+    source: SessionId,
+    at: Option<&ItemId>,
+) -> Result<Fork, Rejection> {
     let session = source.to_string();
     let cannot = |reason: String| Rejection::CannotFork { reason };
     let internal = |message: String| Rejection::Internal { message };
@@ -79,36 +84,39 @@ pub(crate) fn prepare(shared: &Shared, source: SessionId, at: &ItemId) -> Result
     let profile = crate::profile::of_session_now(shared, &session).map_err(cannot)?;
     let driver = crate::harness::startable(harness, &profile).map_err(Rejection::from)?;
     let live = shared.engine().live(&session).map_err(internal)?;
-    let items = timeline(shared, &session)?;
-    let end = items
-        .iter()
-        .position(|item| item.id == *at)
-        .ok_or(Rejection::NotFound {})?;
-    let ItemBody::AssistantText {
-        resume_at: Some(resume_at),
-        ..
-    } = &items[end].body
-    else {
-        return Err(cannot("the agent can't continue from that reply".into()));
-    };
-    if items[end].status != ItemStatus::Complete {
-        return Err(cannot("the reply isn't complete".into()));
+    if at.is_none() && matches!(live.turn, TurnState::Running { .. }) {
+        return Err(cannot("available when the agent is idle".into()));
     }
+    let items = timeline(shared, &session)?;
+    let (point, shown) = match at {
+        Some(at) => {
+            let end = items
+                .iter()
+                .position(|item| item.id == *at)
+                .ok_or(Rejection::NotFound {})?;
+            let ItemBody::AssistantText {
+                resume_at: Some(resume_at),
+                ..
+            } = &items[end].body
+            else {
+                return Err(cannot("the agent can't continue from that reply".into()));
+            };
+            if items[end].status != ItemStatus::Complete {
+                return Err(cannot("the reply isn't complete".into()));
+            }
+            (ForkAt::Reply(resume_at), &items[..=end])
+        }
+        None => (ForkAt::Whole, items.as_slice()),
+    };
     let provider = live
         .provider_session
         .clone()
         .ok_or_else(|| cannot("the agent never named its session".into()))?;
     driver
-        .fork_check(
-            shared,
-            &profile,
-            &session,
-            &provider,
-            crate::harness::ForkAt::Reply(resume_at),
-        )
+        .fork_check(shared, &profile, &session, &provider, point)
         .map_err(cannot)?;
     let title = crate::command::shown_title(&shared.db(), &session, &live);
-    let mut seed = copied(&items[..=end]);
+    let mut seed = copied(shown);
     seed.push(Item {
         id: ItemId::fork_note(),
         scope: ScopeId::Main {},
@@ -129,7 +137,7 @@ pub(crate) fn prepare(shared: &Shared, source: SessionId, at: &ItemId) -> Result
         harness,
         ask_approvals,
         provider,
-        resume_at: resume_at.clone(),
+        resume_at: point.to_stored().to_owned(),
         items: seed,
     })
 }

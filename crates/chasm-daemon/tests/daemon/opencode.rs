@@ -370,3 +370,125 @@ fn external_resume_keeps_one_snapshot_across_restart() {
         ]
     );
 }
+
+#[test]
+fn session_fork_copies_the_timeline_and_prompts_the_native_fork() {
+    use chasm_model::{ItemBody, Notice};
+    use chasm_protocol::Rejection;
+
+    let frames = include_str!("../../../chasm-opencode/fixtures/restart.jsonl")
+        .replace("ses_d70506b0fffevjdb9BuZXC6kq7", "ses_main");
+    let frame = |n: usize| frames.lines().nth(n - 1).unwrap();
+    let source_script = (1..=10)
+        .map(frame)
+        .chain([r#"{"do":"wait","file":"finish-turn"}"#, frame(11)])
+        .collect::<Vec<_>>()
+        .join("\n");
+    // The peer checks the original session ID for session/fork and the
+    // resulting session ID for the first prompt.
+    let fork_script = (1..=2)
+        .chain(12..=19)
+        .map(frame)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let live = Live::opencode(&[source_script, fork_script]);
+    let db = rusqlite::Connection::open(live.env.home.path().join("opencode.db")).unwrap();
+    db.execute_batch(include_str!("../../../chasm-history/fixtures/opencode.sql"))
+        .unwrap();
+    let mut app = App::new(&live);
+    let source = create(&live, &mut app, Some("ses_main".to_owned()));
+    let source_id = source.to_string();
+    let send = |session, text: &str| Action::Send {
+        session,
+        text: text.into(),
+        mode: SendMode::Queue,
+        attachments: vec![],
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    };
+    let fork = |at| Action::ForkSession {
+        session: source,
+        at,
+    };
+    assert!(matches!(
+        app.act(send(source, "After resume")),
+        ActResult::Done { .. }
+    ));
+    wait_until("source turn running", || {
+        let state = live.live_state(&source_id);
+        state.provider_session.as_deref() == Some("ses_main")
+            && matches!(state.turn, TurnState::Running { .. })
+    });
+    assert!(matches!(
+        app.act(fork(None)),
+        ActResult::Rejected {
+            reason: Rejection::CannotFork { .. }
+        }
+    ));
+    std::fs::write(live.agy_dir().join("finish-turn"), "").unwrap();
+    wait_until("source turn finished", || {
+        live.live_state(&source_id).turn == TurnState::Idle {}
+    });
+    let before = live.timeline(&source_id);
+    let reply = before
+        .iter()
+        .find_map(|(_, item)| match &item.body {
+            ItemBody::AssistantText {
+                text,
+                resume_at: None,
+            } if text == "Done." => Some(item.id.clone()),
+            _ => None,
+        })
+        .expect("OpenCode's reply has no fork point");
+    assert!(matches!(
+        app.act(fork(Some(reply))),
+        ActResult::Rejected {
+            reason: Rejection::CannotFork { .. }
+        }
+    ));
+    let result = app.act(fork(None));
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = result
+    else {
+        panic!("{result:?}");
+    };
+
+    let fork_id = session.to_string();
+    let shown = live.timeline(&fork_id);
+    let texts = shown
+        .iter()
+        .filter_map(|(_, item)| match &item.body {
+            ItemBody::UserMessage { text, .. } | ItemBody::AssistantText { text, .. } => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        texts,
+        [
+            "Show colors",
+            "Started.",
+            "Finished.",
+            "After resume",
+            "Done."
+        ]
+    );
+    assert!(shown.iter().any(|(_, item)| matches!(
+        &item.body,
+        ItemBody::Notice { notice: Notice::Forked { from, .. } } if *from == source
+    )));
+    assert!(matches!(
+        app.act(send(session, "On fork")),
+        ActResult::Done { .. }
+    ));
+    wait_until("fork finished on its own provider session", || {
+        let state = live.live_state(&fork_id);
+        state.provider_session.as_deref() == Some("ses_d70506654ffe1mhbnWR5XK4nMN")
+            && state.last_turn_end.is_some()
+    });
+    assert_eq!(live.timeline(&source_id), before);
+}

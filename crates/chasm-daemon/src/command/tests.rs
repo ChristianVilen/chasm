@@ -328,7 +328,11 @@ fn a_fork_prepared_before_its_directory_was_removed_is_refused() {
     let chat = (
         Action::ForkSession {
             session: source,
-            at: chasm_model::ItemId::message_block(chasm_model::RunSeq(1), "m", 0),
+            at: Some(chasm_model::ItemId::message_block(
+                chasm_model::RunSeq(1),
+                "m",
+                0,
+            )),
         },
         Prep::ForkSession(Ok((
             allocated(),

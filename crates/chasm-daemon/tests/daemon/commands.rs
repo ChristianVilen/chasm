@@ -1716,7 +1716,7 @@ fn a_fork_continues_from_a_reply_and_leaves_the_source() {
         ..
     } = app.act(Action::ForkSession {
         session,
-        at: one.id.clone(),
+        at: Some(one.id.clone()),
     })
     else {
         panic!("no fork\n{}", live.log());
@@ -1781,7 +1781,7 @@ fn a_fork_continues_from_a_reply_and_leaves_the_source() {
         .unwrap();
     let refused = app.act(Action::ForkSession {
         session,
-        at: prompt,
+        at: Some(prompt),
     });
     assert!(
         matches!(
@@ -4044,7 +4044,7 @@ fn a_session_putting_files_back_is_neither_archived_nor_forked() {
         },
         Action::ForkSession {
             session: r.session,
-            at: reply,
+            at: Some(reply),
         },
         Action::NewSession {
             parent: None,

@@ -293,7 +293,7 @@ impl Shell {
         })
         .detach();
         cx.subscribe(&chat, move |this, chat, fork: &chat::ForkRequested, cx| {
-            this.fork(session, fork.at.clone(), &chat, cx);
+            this.fork(session, Some(fork.at.clone()), &chat, cx);
         })
         .detach();
         cx.subscribe(

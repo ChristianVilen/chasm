@@ -453,7 +453,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         Command::ForkSession { session, at } => Action::ForkSession {
             session,
             // Item IDs are opaque; this is the one form they take on the wire.
-            at: serde_json::from_value(serde_json::Value::String(at))?,
+            at: Some(serde_json::from_value(serde_json::Value::String(at))?),
         },
         Command::HandOver { session, to } => Action::HandOver { session, to },
         Command::Rewind { session, to, files } => Action::Rewind {

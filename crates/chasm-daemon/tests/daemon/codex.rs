@@ -2825,7 +2825,7 @@ fn a_fork_from_a_reply_forks_codex_s_thread_through_its_turn() {
         ..
     } = app.act(Action::ForkSession {
         session,
-        at: reply.id.clone(),
+        at: Some(reply.id.clone()),
     })
     else {
         panic!("no fork\n{}", live.log());
