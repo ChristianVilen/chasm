@@ -256,7 +256,8 @@ impl<'a> FocusProject<'a> {
             .chain(&self.elsewhere)
     }
 
-    /// It is its heading alone, with nothing under it to fold.
+    /// It is its heading alone, with no live work and no worktree to
+    /// list under it, so nothing to fold.
     pub fn bare(&self) -> bool {
         self.empty && self.cards.is_empty()
     }
@@ -894,16 +895,10 @@ impl<'a> FocusModel<'a> {
                 project.attention = summary(project.lines().filter_map(Line::agent));
                 project
             })
+            // A kept project with no live work lists its worktrees as one
+            // with live work does, so they stay at hand to start work in.
             .map(|mut p| {
                 p.empty = !p.live();
-                // Outside focus mode a project with no live work is its
-                // heading alone: its quiet worktrees would list rows that
-                // say nothing.
-                if p.empty && !shown.folds.is_some_and(|f| f.focused) {
-                    p.cards.clear();
-                    p.quiet_hidden = 0;
-                    p.quiet_open = false;
-                }
                 p
             })
             .filter(|p| !p.empty || shown.order.contains(&p.group.id))
@@ -2084,31 +2079,54 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_project_without_live_work_is_its_heading_alone_unless_focused() {
+    fn a_kept_project_without_live_work_lists_its_worktrees() {
         let rows = project();
         let m = model(&rows);
         let order = [ProjectId("p".into())];
-        let shown = |folds: Option<&Folds>| {
+        let shown = |folds: Option<&Folds>, order: &[ProjectId]| {
             let f = FocusModel::build(
                 &m,
                 None,
                 Presentation {
                     folds,
-                    order: &order,
+                    order,
                     ..Default::default()
                 },
             );
-            let p = &f.projects[0];
-            (p.empty, p.bare(), p.cards.len())
+            (f.projects.first()).map(|p| {
+                let paths: Vec<_> = p.cards.iter().map(|c| c.worktree.path.clone()).collect();
+                (p.empty, p.bare(), p.folded, paths)
+            })
         };
-        assert_eq!(shown(None), (true, true, 0));
+        let listed = |folded| Some((true, false, folded, vec!["/a".to_owned(), "/b".to_owned()]));
+        assert_eq!(shown(None, &order), listed(false));
         let focus = Folds {
             focused: true,
             ..Default::default()
         };
-        // Focused on it, the quiet worktrees list so one can be picked.
-        let (empty, bare, cards) = shown(Some(&focus));
-        assert!(empty && !bare && cards > 0);
+        assert_eq!(shown(Some(&focus), &order), listed(false));
+        // Folded, it keeps them to unfold to.
+        let mut folds = Folds::default();
+        folds.folded.insert(ProjectId("p".into()));
+        assert_eq!(shown(Some(&folds), &order), listed(true));
+        // Not kept, it has nothing to list it by.
+        assert_eq!(shown(None, &[]), None);
+    }
+
+    #[test]
+    fn a_project_with_no_worktree_and_no_live_work_is_its_heading_alone() {
+        let rows = vec![project().remove(0)];
+        let m = model(&rows);
+        let order = [ProjectId("p".into())];
+        let f = FocusModel::build(
+            &m,
+            None,
+            Presentation {
+                order: &order,
+                ..Default::default()
+            },
+        );
+        assert!(f.projects[0].bare());
     }
 
     #[test]
