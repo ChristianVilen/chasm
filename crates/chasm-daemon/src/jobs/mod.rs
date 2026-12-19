@@ -850,6 +850,7 @@ impl Worker {
                     Root {
                         owner: JobOwner::Agent { session: *session },
                         shell: false,
+                        harness: Some(*harness),
                         child,
                         start_us,
                         worktree: self
@@ -874,6 +875,7 @@ impl Worker {
                             terminal: *terminal,
                         },
                         shell: true,
+                        harness: None,
                         child,
                         start_us,
                         worktree: Some(worktree.clone()),

@@ -7,14 +7,17 @@
 //! descendant in another session leads, with everything below it, one
 //! `command`. A CLI that starts its MCP servers in sessions of their own
 //! names them ([`Root::mcp`]): a direct child running one is runtime, with
-//! everything below it. Under a shell, the terminal's foreground group is the
-//! `foreground` job, another group a background `command`, and the rest
-//! the `shell`. A stray is found by its working directory; a process tree
+//! everything below it. OpenCode's stdio server is itself runtime, and
+//! commands below it are classified separately. Under a shell, the
+//! terminal's foreground group is the `foreground` job, another group a
+//! background `command`, and the rest the `shell`. A stray is found by
+//! its working directory; a process tree
 //! working in one worktree is one job, with the trees whose tops share its
 //! process group.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use chasm_model::Harness;
 use chasm_protocol::{JobOwner, JobRole, WorktreeRef};
 use chasm_run::sample::Proc;
 
@@ -83,6 +86,7 @@ impl Table {
 pub(crate) struct Root {
     pub owner: JobOwner,
     pub shell: bool,
+    pub harness: Option<Harness>,
     pub child: i32,
     /// When the child started, if known, so a reused pid isn't taken for
     /// it.
@@ -147,7 +151,20 @@ pub(crate) fn group(
             jobs.extend(shell_jobs(table, child, &tree, job));
         } else {
             let mcp = mcp_servers(table, child.pid, &root.mcp, &sid, &mut args);
-            jobs.extend(agent_jobs(table, child.pid, &tree, &sid, &mcp, job));
+            let stdio_server = if root.harness == Some(Harness::OpenCode) {
+                opencode_stdio_server(table, child.pid, &mut args)
+            } else {
+                None
+            };
+            jobs.extend(agent_jobs(
+                table,
+                child.pid,
+                &tree,
+                &sid,
+                &mcp,
+                stdio_server,
+                job,
+            ));
         }
     }
     for job in &mut jobs {
@@ -190,12 +207,35 @@ fn mcp_servers(
     found
 }
 
+/// The ACP CLI starts one direct child to serve its stdio transport.
+fn opencode_stdio_server(
+    table: &Table,
+    cli: i32,
+    args: &mut impl FnMut(i32) -> Option<Vec<String>>,
+) -> Option<i32> {
+    table
+        .children(cli)
+        .iter()
+        .map(|&i| &table.procs[i])
+        .filter(|p| {
+            !p.zombie
+                && args(p.pid).is_some_and(|argv| {
+                    matches!(argv.as_slice(), [bin, rest @ ..]
+                        if matches!(basename(bin), "opencode" | "opencode2")
+                            && rest == ["serve", "--stdio", "--port", "0"])
+                })
+        })
+        .min_by_key(|p| (p.start_us, p.pid))
+        .map(|p| p.pid)
+}
+
 fn agent_jobs(
     table: &Table,
     cli: i32,
     tree: &[i32],
     sid: &impl Fn(i32) -> Option<i32>,
     mcp: &HashSet<i32>,
+    stdio_server: Option<i32>,
     job: impl Fn(JobRole, i32, Vec<i32>) -> Grouped,
 ) -> Vec<Grouped> {
     let in_tree: HashSet<i32> = tree.iter().copied().collect();
@@ -210,7 +250,7 @@ fn agent_jobs(
             if !in_tree.contains(&c) {
                 continue;
             }
-            if session.is_some() && sid(c) == session {
+            if Some(c) == stdio_server || (session.is_some() && sid(c) == session) {
                 runtime.push(c);
                 stack.push(c);
             } else if mcp.contains(&c) {
@@ -569,6 +609,7 @@ mod tests {
                 session: SessionId(ulid::Ulid::from_parts(1, 1)),
             },
             shell: false,
+            harness: None,
             child,
             start_us: Some(child as u64),
             worktree: Some(wt("/code/web")),
@@ -580,6 +621,57 @@ mod tests {
         jobs.iter()
             .map(|j| (j.role, j.anchor, j.members.clone()))
             .collect()
+    }
+
+    #[test]
+    fn opencode_stdio_server_is_runtime_but_its_commands_still_count() {
+        let run = |procs, harness| {
+            let (jobs, _) = group(
+                &Table::new(procs),
+                &[Root {
+                    harness,
+                    ..agent(11)
+                }],
+                Some,
+                |pid| {
+                    let args: &[&str] = match pid {
+                        12 | 22 => &[
+                            "/home/example/.opencode/bin/opencode",
+                            "serve",
+                            "--stdio",
+                            "--port",
+                            "0",
+                        ],
+                        20 => &["opencode", "serve", "--port", "4096"],
+                        _ => return None,
+                    };
+                    Some(args.iter().map(|arg| (*arg).into()).collect())
+                },
+            );
+            summary(&jobs)
+        };
+        let idle = vec![p(11, 10, 11), p(12, 11, 12)];
+        assert_eq!(
+            run(idle.clone(), Some(Harness::OpenCode)),
+            vec![(JobRole::Runtime {}, 11, vec![11, 12])]
+        );
+        assert_eq!(
+            run(idle.clone(), Some(Harness::Pi)),
+            vec![
+                (JobRole::Runtime {}, 11, vec![11]),
+                (JobRole::Command {}, 12, vec![12]),
+            ]
+        );
+        let mut busy = idle;
+        busy.extend([p(20, 11, 20), p(22, 12, 22)]);
+        assert_eq!(
+            run(busy, Some(Harness::OpenCode)),
+            vec![
+                (JobRole::Runtime {}, 11, vec![11, 12]),
+                (JobRole::Command {}, 20, vec![20]),
+                (JobRole::Command {}, 22, vec![22]),
+            ]
+        );
     }
 
     #[test]
@@ -718,6 +810,7 @@ mod tests {
                 terminal: TerminalId(ulid::Ulid::from_parts(2, 2)),
             },
             shell: true,
+            harness: None,
             child: 40,
             start_us: Some(40),
             worktree: None,
@@ -750,6 +843,7 @@ mod tests {
                 terminal: TerminalId(ulid::Ulid::from_parts(2, 2)),
             },
             shell: true,
+            harness: None,
             child: 40,
             start_us: Some(40),
             worktree: None,
