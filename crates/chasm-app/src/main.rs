@@ -20,6 +20,7 @@ mod image_clipboard;
 mod image_stage;
 mod instance;
 mod keymap;
+mod links;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -155,6 +156,9 @@ fn run_shell() -> Result<()> {
     chasm_core::fds::raise_limit_logged("chasm-app");
     let paths = ChannelPaths::current()?;
     paths.ensure_runtime_dir()?;
+    chasm_model::link::set_scheme(chasm_model::link::scheme_for_channel(
+        paths.channel.as_str(),
+    ));
     // The channel's app is already running: it shows its window instead.
     let Some(show_requests) = instance::launch(&paths)? else {
         return Ok(());

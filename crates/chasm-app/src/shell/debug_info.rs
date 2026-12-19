@@ -9,9 +9,10 @@ use gpui::{ClipboardItem, Context};
 use super::Shell;
 
 impl Shell {
-    /// Copies `session`'s link, to paste into another chat.
+    /// Copies `session`'s link, to paste into another chat or save to open
+    /// it later.
     pub(super) fn copy_session_link(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        let link = chasm_model::session_mention(session);
+        let link = crate::links::whole_session(session);
         cx.write_to_clipboard(ClipboardItem::new_string(link));
         self.toast("Session link copied", None, cx);
     }

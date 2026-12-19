@@ -628,7 +628,7 @@ impl ChatView {
         // The start of a mentioned turn's prompt came, for its tooltip.
         let excerpts = session_mention::Excerpts::global(cx);
         cx.observe(&excerpts, |this, _, cx| {
-            if (this.editor.read(cx).text()).contains(mentions::SESSION_PREFIX) {
+            if chasm_model::may_mention_session(this.editor.read(cx).text()) {
                 this.paint_mentions(cx);
             }
             cx.notify();
@@ -846,7 +846,7 @@ impl ChatView {
             cx.notify();
         }
         // A session the draft mentions may have a new title or place.
-        if (self.editor.read(cx).text()).contains(mentions::SESSION_PREFIX) {
+        if chasm_model::may_mention_session(self.editor.read(cx).text()) {
             self.paint_mentions(cx);
         }
         self.tell_model(cx);

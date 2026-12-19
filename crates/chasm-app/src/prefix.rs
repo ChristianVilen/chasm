@@ -136,7 +136,7 @@ pub enum Cmd {
     /// Edits the shown session's name in its pane's header, as its menu's
     /// "Rename" does.
     RenameSession,
-    /// Copies the shown session's link, `@session:<id>`, as its menu's
+    /// Copies the shown session's link, `chasm://session/<id>`, as its menu's
     /// "Copy session link" does.
     CopySessionLink,
     /// Edits the active project's display name in the sidebar, as its

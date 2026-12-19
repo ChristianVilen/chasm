@@ -1,4 +1,5 @@
-//! Links to a turn of the chat, `@session:<id>#<turn>`: the right-click
+//! Links to a turn of the chat, `chasm://session/<id>#<turn>` in the
+//! channel's scheme ([`crate::links`]): the right-click
 //! menu of a prompt or reply copies one, and a chip of one, clicked in
 //! another chat, shows this one scrolled to the turn. The same menu, opened
 //! on a quote, also copies the quote's markdown.
@@ -201,7 +202,7 @@ impl ChatView {
         {
             Excerpts::tell(link.session, turn, excerpt, cx);
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
+        cx.write_to_clipboard(ClipboardItem::new_string(crate::links::session(link)));
         window.dispatch_action(Box::new(MessageLinkCopied), cx);
         cx.notify();
     }
@@ -373,7 +374,7 @@ mod tests {
         cx.simulate_click(item.center(), none);
         frames(cx);
         let copied = cx.read_from_clipboard().and_then(|c| c.text());
-        assert_eq!(copied, Some(format!("@session:{}#30", session(1))));
+        assert_eq!(copied, Some(format!("chasm://session/{}#30", session(1))));
         assert!(chat.read_with(cx, |c, _| c.link_menu.is_none()));
         // Its chip's tooltip has the start of the turn's prompt.
         let excerpt = cx.update(|_, cx| Excerpts::of(session(1), 30, cx));

@@ -1,12 +1,13 @@
 //! What a prompt names, without GPUI: its command, `/name` as its first
 //! word, and its mentions, `@path`, `@"a path"`, `@agent-name`,
 //! `@session:<id>`, `@session:<id>#<turn>` or `@worktree:{…}` starting a
-//! word. The composer and
-//! transcript draw these as chips or pills.
+//! word, and links to sessions of this installation's channel,
+//! `chasm://session/<id>[#<turn>]` ([`chasm_model::link`]), which another
+//! channel's scheme isn't. The composer and transcript draw these as chips
+//! or pills over the text, which stays as written.
 
 use std::ops::Range;
 
-pub use chasm_model::SESSION_PREFIX;
 use chasm_model::mentioned_session as session_id;
 use chasm_model::{AgentCommand, CommandKind, Harness, SessionMention, WorktreeMention};
 
@@ -37,6 +38,36 @@ const TRAILING: &[char] = chasm_model::MENTION_TRAILING;
 
 /// The command and mentions in `text`, in order.
 pub fn tokens(text: &str) -> Vec<Found> {
+    tokens_in(text, chasm_model::link::scheme())
+}
+
+/// [`tokens`], with session links of `scheme`, if any.
+fn tokens_in(text: &str, scheme: Option<&str>) -> Vec<Found> {
+    let links: Vec<_> = scheme
+        .map(|scheme| chasm_model::link::session_links(text, scheme))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(range, mention)| Found {
+            range,
+            kind: Token::Session(mention),
+        })
+        .collect();
+    if links.is_empty() {
+        return prefixed_tokens(text);
+    }
+    let mut out: Vec<_> = (prefixed_tokens(text).into_iter())
+        .filter(|t| {
+            !links
+                .iter()
+                .any(|l| t.range.start < l.range.end && l.range.start < t.range.end)
+        })
+        .collect();
+    out.extend(links);
+    out.sort_by_key(|t| t.range.start);
+    out
+}
+
+fn prefixed_tokens(text: &str) -> Vec<Found> {
     let mut out = Vec::new();
     let mut words = text.char_indices().peekable();
     let mut at_word = true;
@@ -279,6 +310,34 @@ mod tests {
         assert!(needs_quotes(&format!("session:{ID}")));
         assert!(needs_quotes(&format!("session:{ID}#2")));
         assert!(!needs_quotes("session:notes.md"));
+    }
+
+    #[test]
+    fn a_session_link_of_this_channel_is_a_session() {
+        const ID: &str = "01JQ5N2Z8X6Y7W3V4T5S6R7Q8P";
+        let id: chasm_model::SessionId = ID.parse().unwrap();
+        let link = format!("chasm-dev://session/{ID}");
+        let turn = format!("chasm-dev://session/{ID}#3");
+        let text = format!("see ({link}), then {turn}. @notes chasm://session/{ID} `{link}`");
+        let found: Vec<_> = (tokens_in(&text, Some("chasm-dev")).into_iter())
+            .map(|f| (&text[f.range.clone()], f.kind))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    link.as_str(),
+                    Token::Session(SessionMention {
+                        session: id,
+                        turn: None
+                    })
+                ),
+                (turn.as_str(), Token::Session(SessionMention::turn(id, 3))),
+                ("@notes", Token::Path("notes".into())),
+            ]
+        );
+        // Stable's link, in another channel, is text.
+        assert_eq!(tokens_in(&text, None).len(), 1);
     }
 
     #[test]

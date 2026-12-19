@@ -217,6 +217,28 @@ fn a_pasted_message_link_is_a_chip_and_opens_no_file_menu(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn pasted_session_links_of_this_channel_are_chips_over_unchanged_text(cx: &mut TestAppContext) {
+    chasm_model::link::set_scheme("chasm-test".into());
+    let (chat, cx) = asked(cx, commanding());
+    let other = crate::sidebar::model::tests::id(9);
+    let link = crate::links::session(chasm_model::SessionMention::turn(other, 2));
+    let whole = crate::links::whole_session(other);
+    let elsewhere = format!("chasm://session/{other}");
+    let draft = format!("see ({link}), {whole}. not {elsewhere} or @session:{other}");
+    chat.update_in(cx, |chat, window, cx| {
+        chat.editor
+            .update(cx, |e, cx| e.paste_text(&draft, window, cx));
+    });
+    cx.run_until_parked();
+    // Nothing is rewritten.
+    assert_eq!(text(&chat, cx), draft);
+    let ranges: Vec<_> = (editor_chips(&chat, cx).into_iter())
+        .map(|c| draft[c.range].to_owned())
+        .collect();
+    assert_eq!(ranges, [link, whole, format!("@session:{other}")]);
+}
+
+#[gpui::test]
 fn a_mention_is_a_chip_the_caret_and_backspace_take_whole(cx: &mut TestAppContext) {
     let (chat, cx) = asked(cx, commanding());
     let note = "Mobile Documents/Notes/Some note title.md";

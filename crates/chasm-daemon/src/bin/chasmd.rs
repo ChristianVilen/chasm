@@ -60,6 +60,8 @@ fn main() -> ExitCode {
         }
     };
     let channel = paths.channel.clone();
+    // Titles read this channel's session links as mentions.
+    chasm_model::link::set_scheme(chasm_model::link::scheme_for_channel(channel.as_str()));
     let scratch = if cfg!(target_os = "linux") {
         &paths.runtime_dir
     } else {

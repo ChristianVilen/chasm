@@ -35,7 +35,8 @@ pub enum Pick {
     HandOver(SessionId, Harness),
     /// Edits the session's name in its pane's header.
     Rename(SessionId),
-    /// Copies the session's link, `@session:<id>`, to paste into a chat.
+    /// Copies the session's link, `chasm://session/<id>`, to paste into a
+    /// chat or save.
     CopySessionLink(SessionId),
     /// Edits the project's display name in its sidebar heading.
     RenameProject(ProjectId),
@@ -807,6 +808,10 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         ),
         item("Copy path", None, Pick::Copy(worktree.path.clone())),
     ];
+    // A folder project's link is its project's.
+    if kind != WorktreeKind::Folder {
+        items.push(link_item("Copy worktree link", &worktree.path));
+    }
     let processes = item("Processes…", None, Pick::Processes(Some(worktree.clone())));
     if kind == WorktreeKind::Folder {
         items.push(processes);
@@ -1212,6 +1217,15 @@ pub struct MenuProject<'a> {
     pub root: &'a str,
 }
 
+/// An item copying the link of the folder at `path`, which says why
+/// there is none if no link can name it.
+fn link_item(label: &'static str, path: &str) -> MenuItem<Pick> {
+    match crate::links::folder(std::path::Path::new(path)) {
+        Ok(link) => item(label, None, Pick::Copy(link)),
+        Err(err) => disabled(label, Some(err.to_string()), Pick::Copy(String::new())),
+    }
+}
+
 /// A project's menu: start an agent or a shell in its main worktree,
 /// clean up and list its removed worktrees, focus on it or show every
 /// project, move it to each profile of `moves` (ID and label), and close
@@ -1312,9 +1326,11 @@ pub fn project_menu(
             ),
         },
     ]);
+    // Home is each profile's own, which a link to its folder isn't.
     if project.kind != ProjectKind::Home {
         let offline = (!can_act).then(|| "chasmd isn't available".into());
         items.push(entry("Rename", offline, Pick::RenameProject(id.clone())));
+        items.push(link_item("Copy project link", project.root));
     }
     items.extend([
         separator(),
@@ -1893,6 +1909,7 @@ pub(crate) mod tests {
                 "Set up git… (git init and an empty first commit)",
                 "Focus on this project",
                 "Rename",
+                "Copy project link",
                 "-Close project (nothing to close)",
             ]
         );
@@ -1964,6 +1981,7 @@ pub(crate) mod tests {
                 "Recently removed…",
                 "Focus on this project",
                 "Rename",
+                "Copy project link",
                 "-Close project (nothing to close)",
             ]
         );
@@ -1991,6 +2009,7 @@ pub(crate) mod tests {
                 "Open in editor",
                 crate::open_in::REVEAL,
                 "Copy path",
+                "Copy worktree link",
                 "Copy branch name",
                 "Processes…",
                 "Rebase onto main",
@@ -2001,6 +2020,33 @@ pub(crate) mod tests {
                 "Remove worktree…"
             ]
         );
+        // The link names the exact checkout, the project's its main root.
+        let link = |items: Vec<MenuItem<Pick>>, label: &str| {
+            (items.into_iter())
+                .find(|i| i.label.as_ref() == label)
+                .and_then(|i| i.action)
+        };
+        if cfg!(unix) {
+            assert_eq!(
+                link(
+                    worktree_menu(
+                        &WorktreeRef {
+                            project: id.clone(),
+                            path: "/src/acme__worktrees/fix".into()
+                        },
+                        linked(WorktreeKind::Linked, Some("fix/x"), Some("main")),
+                    ),
+                    "Copy worktree link"
+                ),
+                Some(Pick::Copy(
+                    "chasm://open?path=%2Fsrc%2Facme__worktrees%2Ffix".into()
+                ))
+            );
+            assert_eq!(
+                link(project(true), "Copy project link"),
+                Some(Pick::Copy("chasm://open?path=%2Fsrc%2Facme".into()))
+            );
+        }
         // A detached HEAD has no branch to copy: the item says so.
         let fix = WorktreeRef {
             project: id.clone(),
