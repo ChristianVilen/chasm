@@ -13,6 +13,15 @@
 //! ([`HarnessDriver::command_sources`]). A session asking while one is read
 //! gets the list it had, marked pending, and its actor is told once the new
 //! one is in. At most [`WORKERS`] probes run at once.
+//!
+//! A directory not yet read starts with a list to show before its probe
+//! answers ([`seed`]), from the lists read of its harness in its profile,
+//! here and kept across restarts ([`kept`]): the latest models, and the
+//! commands and starting settings of the directory, else of another of
+//! its project. The probe then reads it as usual, and the sessions that
+//! asked are told what it read; their start settings are read again only
+//! if its models or starting settings changed. Only what the agent
+//! answered here is checked against ([`Slash::models`]).
 
 use crate::profile::Profile;
 use std::collections::hash_map::DefaultHasher;
@@ -38,6 +47,7 @@ use crate::harness::HarnessDriver;
 use crate::session::Engine;
 
 pub(crate) mod disk;
+pub(crate) mod kept;
 
 /// How long a list holds.
 pub(crate) const TTL: Duration = Duration::from_secs(5 * 60);
@@ -98,7 +108,7 @@ impl From<Vec<AgentCommand>> for Listing {
 
 /// A model a session can start on, and the effort it runs at there, as
 /// the agent answered: `None` where it sends none.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Started {
     pub model: String,
     pub effort: Option<String>,
@@ -128,6 +138,15 @@ struct Entry {
     /// The sources' [`stamp`] when the list was read.
     stamp: Option<u64>,
     checked: Option<Instant>,
+    /// When the agent last answered a probe of it, in milliseconds since
+    /// the Unix epoch; `None` for one only taken from others ([`seed`]).
+    read_at: Option<u64>,
+    /// The common git directory of the project holding its directory.
+    project: Option<PathBuf>,
+    /// Its last probe failed: what it holds isn't the agent's answer.
+    last_failed: bool,
+    /// Seeded once the kept lists were read, or read since.
+    seeded_loaded: bool,
     probing: bool,
     /// Sessions that asked for the list since it was last read, to tell
     /// once the next one is in.
@@ -138,6 +157,7 @@ struct Entry {
 pub(crate) struct Slash {
     entries: Mutex<HashMap<Key, Entry>>,
     jobs: Mutex<Option<Sender<Job>>>,
+    kept: kept::Kept,
 }
 
 struct Job {
@@ -148,6 +168,80 @@ struct Job {
 }
 
 impl Slash {
+    /// Lists kept in `path` across restarts, read on a thread of their
+    /// own so nothing waits on them. Once they are in, the sessions of
+    /// `engine` that asked for a list before are told of what they give.
+    pub(crate) fn new(path: PathBuf, engine: Weak<Engine>) -> Arc<Self> {
+        let slash = Arc::new(Self {
+            kept: kept::Kept::new(path),
+            ..Self::default()
+        });
+        let weak = Arc::downgrade(&slash);
+        let spawned = thread::Builder::new()
+            .name("slash-load".into())
+            .spawn(move || {
+                if let Some(slash) = weak.upgrade() {
+                    slash.kept.load();
+                    let sessions = slash.reseed();
+                    if let Some(engine) = engine.upgrade() {
+                        for session in sessions {
+                            engine.catalog_changed(&session, true);
+                        }
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("chasmd: cannot read kept command lists: {e}");
+        }
+        slash
+    }
+
+    /// Gives `key` a list to show until its probe answers, if it has none
+    /// ([`seed`]).
+    fn warm(&self, key: &Key) {
+        if self.entries.lock().unwrap().contains_key(key) {
+            return;
+        }
+        // Off the lock: it reads the disk.
+        let project = crate::profile::common_git_dir(&key.1);
+        let fingerprint = kept::fingerprint(&key.2);
+        let mut entries = self.entries.lock().unwrap();
+        if entries.contains_key(key) {
+            return;
+        }
+        let loaded = self.kept.loaded();
+        let records = self.kept.of(key.0, &key.2.id, fingerprint);
+        let mut entry = seed(&entries, key, project, records);
+        entry.seeded_loaded = loaded;
+        entries.insert(key.clone(), entry);
+    }
+
+    /// Seeds again the lists seeded before the kept ones were read and
+    /// not read since: the sessions that asked for those.
+    fn reseed(&self) -> HashSet<String> {
+        let mut told = HashSet::new();
+        let mut entries = self.entries.lock().unwrap();
+        let early: Vec<Key> = (entries.iter())
+            .filter(|(_, e)| !e.seeded_loaded && e.fresh_until.is_none())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in early {
+            let records = (self.kept).of(key.0, &key.2.id, kept::fingerprint(&key.2));
+            let project = entries[&key].project.clone();
+            let seeded = seed(&entries, &key, project, records);
+            let entry = entries.get_mut(&key).expect("listed");
+            entry.seeded_loaded = true;
+            if seeded.commands.is_empty() && seeded.models.is_empty() {
+                continue;
+            }
+            entry.commands = seeded.commands;
+            entry.models = seeded.models;
+            entry.started = seeded.started;
+            told.extend(entry.sessions.iter().cloned());
+        }
+        told
+    }
+
     /// The commands `harness` lists in `cwd` for `session`, as last read,
     /// reading them again if they are stale; `None` for a harness chasmd
     /// can't list commands of without a run. `session`'s actor is told
@@ -168,6 +262,7 @@ impl Slash {
             return None;
         }
         let key = (harness, cwd.to_owned(), profile);
+        self.warm(&key);
         let now = Instant::now();
         let due = {
             let mut entries = self.entries.lock().unwrap();
@@ -272,6 +367,7 @@ impl Slash {
                 stamp,
             )
         });
+        let project = crate::profile::common_git_dir(cwd);
         let ((mut listing, ttl), stamp) = match listed {
             Ok(listed) => listed,
             Err(e) => {
@@ -284,29 +380,72 @@ impl Slash {
         };
         bound(&mut listing.commands);
         listing.models.truncate(MAX_MODELS);
-        let sessions = {
+        let (sessions, models_changed) = self.read(&job.key, listing, ttl, stamp, project);
+        if let Some(engine) = job.engine.upgrade() {
+            for session in sessions {
+                engine.catalog_changed(&session, models_changed);
+            }
+        }
+    }
+
+    /// Takes what a probe of `key` read, keeping it on disk if the agent
+    /// answered and it changed: the sessions to tell, and whether its
+    /// models or start settings changed.
+    fn read(
+        &self,
+        key: &Key,
+        listing: Listing,
+        ttl: Duration,
+        stamp: u64,
+        project: Option<PathBuf>,
+    ) -> (HashSet<String>, bool) {
+        let (harness, cwd, profile) = key;
+        let answered = ttl != RETRY;
+        let read_at = kept::now_ms();
+        let fingerprint = kept::fingerprint(profile);
+        let (sessions, models_changed, record) = {
             let mut entries = self.entries.lock().unwrap();
-            let entry = entries.entry(job.key.clone()).or_default();
+            let entry = entries.entry(key.clone()).or_default();
             let now = Instant::now();
-            entry.commands = listing.commands;
             // A probe that failed lists none: the models it last read stand.
-            if !listing.models.is_empty() || ttl != RETRY {
+            let models = answered || !listing.models.is_empty();
+            let started = answered || !listing.started.is_empty();
+            let models_changed = (models && entry.models != listing.models)
+                || (started && entry.started != listing.started);
+            entry.commands = listing.commands;
+            if models {
                 entry.models = listing.models;
             }
-            if !listing.started.is_empty() || ttl != RETRY {
+            if started {
                 entry.started = listing.started;
             }
             entry.fresh_until = Some(now + ttl);
             entry.stamp = Some(stamp);
             entry.checked = Some(now);
             entry.probing = false;
-            std::mem::take(&mut entry.sessions)
-        };
-        if let Some(engine) = job.engine.upgrade() {
-            for session in sessions {
-                engine.catalog_changed(&session);
+            entry.project = project;
+            entry.last_failed = !answered;
+            entry.seeded_loaded = true;
+            if answered {
+                entry.read_at = Some(read_at);
             }
+            let record = answered.then(|| kept::Record {
+                harness: *harness,
+                cwd: cwd.clone(),
+                profile: profile.id.clone(),
+                fingerprint,
+                project: entry.project.clone(),
+                read_at,
+                commands: entry.commands.clone(),
+                models: entry.models.clone(),
+                started: entry.started.clone(),
+            });
+            (std::mem::take(&mut entry.sessions), models_changed, record)
+        };
+        if let Some(record) = record {
+            self.kept.store(record);
         }
+        (sessions, models_changed)
     }
 
     /// The models `harness` lists in `cwd` in `profile`: those last read,
@@ -325,7 +464,7 @@ impl Slash {
             return Vec::new();
         }
         let key = (harness, cwd.to_owned(), profile);
-        let cached = self.cached_models(&key);
+        let cached = self.read_models(&key);
         if !cached.is_empty() {
             return cached;
         }
@@ -335,24 +474,25 @@ impl Slash {
             plugins: plugins.clone(),
             engine: engine.clone(),
         });
-        self.cached_models(&key)
+        self.read_models(&key)
     }
 
-    /// The models last read for `harness` in `cwd` in `profile`; none if
-    /// none were.
+    /// The models the agent listed for `harness` in `cwd` in `profile`
+    /// since chasmd started; none if it didn't. A list only taken from
+    /// others ([`seed`]) is shown, never checked against.
     pub(crate) fn models(
         &self,
         harness: Harness,
         cwd: &Path,
         profile: &Profile,
     ) -> Vec<ModelOption> {
-        self.cached_models(&(harness, cwd.to_owned(), profile.clone()))
+        self.read_models(&(harness, cwd.to_owned(), profile.clone()))
     }
 
-    fn cached_models(&self, key: &Key) -> Vec<ModelOption> {
+    fn read_models(&self, key: &Key) -> Vec<ModelOption> {
         let entries = self.entries.lock().unwrap();
-        entries
-            .get(key)
+        (entries.get(key))
+            .filter(|e| e.read_at.is_some())
             .map(|e| e.models.clone())
             .unwrap_or_default()
     }
@@ -366,8 +506,10 @@ impl Slash {
         profile: &Profile,
         model: Option<&str>,
     ) -> (Option<Box<ModelOption>>, Option<String>) {
+        let key = (harness, cwd.to_owned(), profile.clone());
+        self.warm(&key);
         let entries = self.entries.lock().unwrap();
-        let Some(entry) = entries.get(&(harness, cwd.to_owned(), profile.clone())) else {
+        let Some(entry) = entries.get(&key) else {
             return (None, None);
         };
         let listed = match model {
@@ -394,6 +536,63 @@ impl Slash {
             entry.fresh_until = Some(Instant::now() + RETRY);
         }
     }
+}
+
+/// A list for `key`, which has none, to show until its probe answers,
+/// from what was read of its harness in its profile, here and kept
+/// (`records`): its models as most recently read anywhere, as they are the
+/// account's; its commands and starting settings as read in its own
+/// directory, else most recently in another of `project`, as another
+/// project's are its own. The list is stale, so the first ask probes.
+fn seed(
+    entries: &HashMap<Key, Entry>,
+    key: &Key,
+    project: Option<PathBuf>,
+    records: Vec<kept::Record>,
+) -> Entry {
+    struct Seen<'a> {
+        read_at: u64,
+        cwd: &'a Path,
+        project: &'a Option<PathBuf>,
+        commands: &'a Vec<AgentCommand>,
+        models: &'a Vec<ModelOption>,
+        started: &'a Vec<Started>,
+    }
+    let (harness, cwd, profile) = key;
+    let live = (entries.iter())
+        .filter(|((h, _, p), e)| h == harness && p == profile && !e.last_failed)
+        .filter_map(|((_, cwd, _), e)| {
+            Some(Seen {
+                read_at: e.read_at?,
+                cwd,
+                project: &e.project,
+                commands: &e.commands,
+                models: &e.models,
+                started: &e.started,
+            })
+        });
+    let kept = records.iter().map(|r| Seen {
+        read_at: r.read_at,
+        cwd: &r.cwd,
+        project: &r.project,
+        commands: &r.commands,
+        models: &r.models,
+        started: &r.started,
+    });
+    let seen: Vec<Seen> = live.chain(kept).collect();
+    let mut entry = Entry::default();
+    if let Some(latest) = seen.iter().max_by_key(|s| s.read_at) {
+        entry.models = latest.models.clone();
+    }
+    let local = (seen.iter())
+        .filter(|s| *s.project == project && (s.cwd == cwd.as_path() || project.is_some()))
+        .max_by_key(|s| (s.cwd == cwd.as_path(), s.read_at));
+    if let Some(local) = local {
+        entry.commands = local.commands.clone();
+        entry.started = local.started.clone();
+    }
+    entry.project = project;
+    entry
 }
 
 /// Whether models `a` and `b` are one: by ID, or an alias such as `opus`
@@ -917,4 +1116,238 @@ fn probe_deadline_includes_blocked_input() {
     );
     assert!(result.is_err());
     assert!(start.elapsed() < Duration::from_secs(3));
+}
+
+#[cfg(test)]
+mod warm_tests {
+    use super::*;
+
+    fn model(id: &str, name: &str) -> ModelOption {
+        ModelOption {
+            id: id.into(),
+            name: name.into(),
+            provider: None,
+            efforts: Vec::new(),
+            default: true,
+            default_effort: Some("medium".into()),
+            speeds: Vec::new(),
+        }
+    }
+
+    fn listing(command: &str, model_name: &str) -> Listing {
+        Listing {
+            commands: vec![AgentCommand {
+                kind: chasm_model::CommandKind::Command,
+                name: command.into(),
+                description: None,
+                argument_hint: None,
+                source: None,
+            }],
+            models: vec![model("openai/gpt", model_name)],
+            // As its settings there say.
+            started: vec![Started {
+                model: "openai/gpt".into(),
+                effort: Some("high".into()),
+            }],
+        }
+    }
+
+    /// Two folders of one repository, and a folder of another.
+    fn folders(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let (one, other) = (root.join("one"), root.join("other"));
+        for repo in [&one, &other] {
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+        }
+        let sub = one.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        (one, sub, other)
+    }
+
+    impl Slash {
+        /// Keeps lists in `file`, read at once.
+        fn kept_in(file: PathBuf) -> Self {
+            let slash = Self {
+                kept: kept::Kept::new(file),
+                ..Self::default()
+            };
+            slash.kept.load();
+            slash
+        }
+    }
+
+    fn probed(slash: &Slash, key: &Key, listing: Listing) -> bool {
+        let project = crate::profile::common_git_dir(&key.1);
+        slash.read(key, listing, TTL, 0, project).1
+    }
+
+    fn commands(slash: &Slash, key: &Key) -> Vec<String> {
+        let entries = slash.entries.lock().unwrap();
+        (entries.get(key).unwrap().commands.iter())
+            .map(|c| c.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_never_read_starts_with_its_harness_s_latest_list() {
+        let root = tempfile::tempdir().unwrap();
+        let (one, sub, other) = folders(root.path());
+        let slash = Slash::default();
+        let profile = Profile::implicit();
+        let read = (Harness::Pi, one, profile.clone());
+        probed(&slash, &read, listing("release", "GPT Astra"));
+
+        let (listed, effort) = slash.start_model(Harness::Pi, &sub, &profile, None);
+        assert_eq!(listed.unwrap().name, "GPT Astra");
+        assert_eq!(effort.as_deref(), Some("high"));
+        let cold = (Harness::Pi, sub.clone(), profile.clone());
+        assert_eq!(commands(&slash, &cold), ["release"]);
+        // Seeded, not read: it is probed on its first ask, and nothing
+        // is checked against it.
+        assert!(slash.entries.lock().unwrap()[&cold].fresh_until.is_none());
+        assert!(slash.models(Harness::Pi, &sub, &profile).is_empty());
+
+        // Another project gets the models, but neither the commands nor
+        // the effort its settings may choose otherwise.
+        let (listed, effort) = slash.start_model(Harness::Pi, &other, &profile, None);
+        assert_eq!(listed.unwrap().name, "GPT Astra");
+        assert_eq!(effort.as_deref(), Some("medium"));
+        assert!(commands(&slash, &(Harness::Pi, other, profile.clone())).is_empty());
+        // Another harness gets nothing.
+        let (listed, _) = slash.start_model(Harness::Codex, &sub, &profile, None);
+        assert!(listed.is_none());
+    }
+
+    #[test]
+    fn lists_asked_for_before_the_kept_ones_are_read_get_them_after() {
+        let root = tempfile::tempdir().unwrap();
+        let (one, sub, _) = folders(root.path());
+        let file = root.path().join(kept::FILE);
+        let profile = Profile::implicit();
+        {
+            let slash = Slash::kept_in(file.clone());
+            probed(
+                &slash,
+                &(Harness::Pi, one.clone(), profile.clone()),
+                listing("release", "GPT Astra"),
+            );
+        }
+        let slash = Slash {
+            kept: kept::Kept::new(file.clone()),
+            ..Slash::default()
+        };
+        // Asked before the file is read: nothing to show yet.
+        let (listed, _) = slash.start_model(Harness::Pi, &sub, &profile, None);
+        assert!(listed.is_none());
+        // A probe elsewhere finishes before it is read too.
+        let two = root.path().join("two");
+        std::fs::create_dir_all(two.join(".git")).unwrap();
+        probed(
+            &slash,
+            &(Harness::Codex, two, profile.clone()),
+            listing("lint", "GPT Nova"),
+        );
+
+        slash.kept.load();
+        slash.reseed();
+        let (listed, _) = slash.start_model(Harness::Pi, &sub, &profile, None);
+        assert_eq!(listed.unwrap().name, "GPT Astra");
+        assert_eq!(
+            commands(&slash, &(Harness::Pi, sub, profile.clone())),
+            ["release"]
+        );
+        // Both lists are in the file.
+        let after = Slash::kept_in(file);
+        assert_eq!(
+            after
+                .kept
+                .of(Harness::Codex, &profile.id, kept::fingerprint(&profile))
+                .len(),
+            1
+        );
+        assert_eq!(
+            after
+                .kept
+                .of(Harness::Pi, &profile.id, kept::fingerprint(&profile))
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_failed_probe_lends_nothing_to_another_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let (one, sub, _) = folders(root.path());
+        let slash = Slash::default();
+        let profile = Profile::implicit();
+        let read = (Harness::Pi, one, profile.clone());
+        probed(&slash, &read, listing("release", "GPT Astra"));
+        // Its next probe fails: what its files define is listed there.
+        let project = crate::profile::common_git_dir(&read.1);
+        slash.read(&read, listing("on-disk", "unused"), RETRY, 0, project);
+        assert_eq!(commands(&slash, &read), ["on-disk"]);
+        slash.start_model(Harness::Pi, &sub, &profile, None);
+        // The kept list, which the agent answered, is lent instead.
+        assert_eq!(
+            commands(&slash, &(Harness::Pi, sub, profile.clone())),
+            ["release"]
+        );
+    }
+
+    #[test]
+    fn a_list_read_before_a_restart_is_known_after_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (one, sub, _) = folders(root.path());
+        let file = root.path().join(kept::FILE);
+        let profile = Profile::implicit();
+        {
+            let slash = Slash::kept_in(file.clone());
+            probed(
+                &slash,
+                &(Harness::Pi, one.clone(), profile.clone()),
+                listing("release", "GPT Astra"),
+            );
+        }
+        assert!(file.exists());
+
+        let slash = Slash::kept_in(file);
+        let (listed, _) = slash.start_model(Harness::Pi, &one, &profile, None);
+        assert_eq!(listed.unwrap().name, "GPT Astra");
+        assert_eq!(
+            commands(&slash, &(Harness::Pi, one, profile.clone())),
+            ["release"]
+        );
+        // And stands in for another folder of the project.
+        let (listed, _) = slash.start_model(Harness::Pi, &sub, &profile, None);
+        assert_eq!(listed.unwrap().name, "GPT Astra");
+    }
+
+    #[test]
+    fn a_probe_that_reads_what_was_shown_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let (one, sub, _) = folders(root.path());
+        let file = root.path().join(kept::FILE);
+        let slash = Slash::kept_in(file.clone());
+        let profile = Profile::implicit();
+        assert!(probed(
+            &slash,
+            &(Harness::Pi, one.clone(), profile.clone()),
+            listing("release", "GPT Astra")
+        ));
+        let written = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+
+        // Read again, the same: neither start settings nor the file change.
+        let again = (Harness::Pi, one, profile.clone());
+        assert!(!probed(&slash, &again, listing("release", "GPT Astra")));
+        assert!(!file.exists());
+
+        // A folder seeded from it whose probe reads the same models.
+        slash.start_model(Harness::Pi, &sub, &profile, None);
+        let seeded = (Harness::Pi, sub, profile.clone());
+        assert!(!probed(&slash, &seeded, listing("release", "GPT Astra")));
+
+        // A change is told and kept.
+        assert!(probed(&slash, &again, listing("release", "GPT Nova")));
+        assert_ne!(std::fs::read(&file).unwrap(), written);
+    }
 }

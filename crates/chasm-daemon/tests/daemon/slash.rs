@@ -510,3 +510,40 @@ fn an_agy_session_lists_its_models_before_its_agent_runs() {
     assert_eq!(probes[0]["args"], serde_json::json!(["models"]));
     assert!(!live.agy_dir().join("claimed-0").exists());
 }
+
+/// A list read before chasmd restarts is shown at once after it, in
+/// another folder of the project too, while that folder's probe runs.
+#[test]
+fn a_list_read_before_a_restart_is_shown_at_once_in_another_folder() {
+    let mut live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    fs::create_dir(cwd.join(".git")).unwrap();
+    let first = new_session(&live, &mut app, Harness::Claude, &cwd);
+    let read = listed(&mut app, first);
+    assert!(!read.commands().is_empty());
+    drop(app);
+    live.kill9();
+    live.start();
+
+    fs::write(
+        live.fake.path().join("probe-script"),
+        "await $FAKE_CLAUDE_DIR/go\n",
+    )
+    .unwrap();
+    let mut app = App::new(&live);
+    let folder = cwd.join("sub");
+    fs::create_dir(&folder).unwrap();
+    let session = new_session(&live, &mut app, Harness::Claude, &folder);
+    let handle = app.subscribe(Topic::Live { session });
+    app.wait("the catalog", |app| {
+        app.live(handle).is_some_and(|l| l.catalog.is_some())
+    });
+    let shown = app.live(handle).unwrap();
+    assert!(shown.commands_pending());
+    assert_eq!(shown.commands(), read.commands());
+    assert_eq!(shown.models(), read.models());
+    fs::write(live.fake.path().join("go"), "").unwrap();
+    let after = listed(&mut app, session);
+    assert_eq!(after.commands(), read.commands());
+}

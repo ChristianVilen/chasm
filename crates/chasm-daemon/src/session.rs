@@ -335,6 +335,7 @@ impl Engine {
         let reader = cache::open_reader(&cache_path).map_err(|e| e.to_string())?;
         let db_path = paths.data_dir.join(crate::db::DB_FILE);
         let db = open_db(&db_path).map_err(|e| e.to_string())?;
+        let kept_catalogs = paths.data_dir.join(crate::slash::kept::FILE);
         Ok(Arc::new_cyclic(|this| Self {
             this: this.clone(),
             secrets: crate::secrets::Registry::new(paths.clone()),
@@ -349,7 +350,7 @@ impl Engine {
             close_evidence: Mutex::default(),
             projection_epoch,
             out,
-            slash: Arc::default(),
+            slash: crate::slash::Slash::new(kept_catalogs, this.clone()),
             settings,
             held: Mutex::default(),
         }))
@@ -565,10 +566,10 @@ impl Engine {
     }
 
     /// A list of commands `session` got as pending is in, with what its
-    /// agent says it starts with.
-    pub(crate) fn catalog_changed(&self, session: &str) {
+    /// agent says it starts with, which is read again if `models` changed.
+    pub(crate) fn catalog_changed(&self, session: &str, models: bool) {
         self.tell(session, Msg::CatalogChanged);
-        if let Ok(id) = session.parse::<SessionId>() {
+        if models && let Ok(id) = session.parse::<SessionId>() {
             let _ = self.out.global.send(GlobalMsg::StartDefaults(id));
         }
     }
