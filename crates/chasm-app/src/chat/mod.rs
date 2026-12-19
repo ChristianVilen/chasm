@@ -75,6 +75,7 @@ mod subagent_dock;
 mod subagent_pane;
 #[cfg(test)]
 mod subagent_tests;
+mod subagent_type;
 mod tasks;
 mod to_composer;
 pub mod ui;

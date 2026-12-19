@@ -220,6 +220,8 @@ pub(in crate::chat) enum Well {
     File(u64),
     /// The instructions a skill gave.
     Instructions,
+    /// The system prompt of a subagent type the agent defined.
+    SystemPrompt,
     /// A note's details.
     Detail,
     /// The thoughts of a row.

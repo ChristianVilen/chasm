@@ -106,6 +106,9 @@ impl Dialect for Agy {
                 agent: AgentInfo {
                     // `inherit` is what the agent chose, not a model.
                     model: text(&["Model"]).filter(|m| m != INHERIT),
+                    // A built-in type (`research`) or one `define_subagent`
+                    // named.
+                    agent_type: text(&["TypeName"]),
                     call: call["toolCallId"].as_str().map(str::to_owned),
                     detached,
                     ..AgentInfo::default()
@@ -416,6 +419,7 @@ mod tests {
             running,
             AgentInfo {
                 call: Some("call_8".into()),
+                agent_type: Some("self".into()),
                 ..AgentInfo::default()
             }
         );

@@ -382,6 +382,19 @@ impl ChatView {
                 }
                 None => div().into_any_element(),
             },
+            ItemBody::ToolCall { .. } if super::subagent_type::defines_subagent(&item.body) => {
+                match super::subagent_type::SubagentType::of_call(row) {
+                    Some(mut agent) => {
+                        if self.calls_cut() && agent.state == super::subagent_type::State::Defining
+                        {
+                            agent.state = super::subagent_type::State::Interrupted;
+                        }
+                        let select = self.select_at(ix, 0);
+                        self.subagent_type_line(&agent, key, select, cx)
+                    }
+                    None => div().into_any_element(),
+                }
+            }
             ItemBody::ToolCall { .. } => {
                 match super::heartbeats::wake_up_set(&item.body)
                     .and_then(|id| self.wake_up_row(id, cx))
