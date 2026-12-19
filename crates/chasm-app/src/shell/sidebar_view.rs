@@ -242,11 +242,20 @@ struct Revealing {
     line: sidebar::Reveal,
     /// The list row that holds it.
     item: usize,
+    /// The list row that holds the heading shown with it.
+    heading_item: Option<usize>,
     /// How many times the list scrolled to the row as the line wasn't
     /// drawn: rows not yet measured are where their height is guessed,
     /// so the row can be elsewhere once they are.
     tries: u8,
+    /// Until when it waits for the list to show its target, as the
+    /// selection that lists it may still be on its way; without, a
+    /// target not listed ends it.
+    waits: Option<std::time::Instant>,
 }
+
+/// How long a reveal waits for its target to be listed.
+const REVEAL_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How many times a reveal scrolls to a row before giving up on it.
 const REVEAL_TRIES: u8 = 4;
@@ -310,7 +319,9 @@ impl SidebarView {
         self.reveal = Some(Revealing {
             line: sidebar::Reveal::new(selection),
             item: 0,
+            heading_item: None,
             tries: 0,
+            waits: None,
         });
         cx.notify();
     }
@@ -320,7 +331,23 @@ impl SidebarView {
         self.reveal = Some(Revealing {
             line: sidebar::Reveal::project(project),
             item: 0,
+            heading_item: None,
             tries: 0,
+            waits: None,
+        });
+        cx.notify();
+    }
+
+    /// Scrolls, once drawn again, just far enough to show `line`, with its
+    /// project's heading when both fit; waits a moment for the list to
+    /// show it, as when what was just selected is yet to be listed.
+    pub fn reveal_awaited(&mut self, line: sidebar::Reveal, cx: &mut Context<Self>) {
+        self.reveal = Some(Revealing {
+            line,
+            item: 0,
+            heading_item: None,
+            tries: 0,
+            waits: Some(std::time::Instant::now() + REVEAL_WAIT),
         });
         cx.notify();
     }
@@ -346,14 +373,30 @@ impl SidebarView {
         };
         let target_project = match &reveal.line.target {
             sidebar::RevealTarget::Project(id) => Some(id.clone()),
-            sidebar::RevealTarget::Selection(_) => None,
+            _ => None,
         };
-        match reveal.line.placed.get() {
+        // Scrolled to, it is drawn again to show the heading too, which
+        // may only now be drawn.
+        let settles = target_project.is_some() || reveal.line.heading.is_some();
+        let view = self.list.viewport_bounds();
+        let heading_drawn = (reveal.line.heading.as_ref()).is_none_or(|(_, p)| p.get().is_some());
+        match reveal.line.span(view.size.height) {
+            // Its heading, above it, isn't drawn to measure: to it first.
+            Some(_) if !heading_drawn && reveal.tries < REVEAL_TRIES => {
+                if let Some(item) = reveal.heading_item {
+                    self.list.scroll_to_reveal_item(item);
+                }
+                self.reveal = Some(Revealing {
+                    tries: reveal.tries + 1,
+                    ..reveal
+                });
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
             Some(line) => {
-                let distance = sidebar::reveal_distance(line, self.list.viewport_bounds());
+                let distance = sidebar::reveal_distance(line, view);
                 if distance != px(0.) {
                     self.list.scroll_by(distance);
-                    if target_project.is_some() && reveal.tries < REVEAL_TRIES {
+                    if settles && reveal.tries < REVEAL_TRIES {
                         self.reveal = Some(Revealing {
                             tries: reveal.tries + 1,
                             ..reveal
@@ -379,7 +422,7 @@ impl SidebarView {
             }
             None if reveal.tries < REVEAL_TRIES => {
                 self.list.scroll_to_reveal_item(reveal.item);
-                let defer = target_project.is_some();
+                let defer = settles;
                 self.reveal = Some(Revealing {
                     tries: reveal.tries + 1,
                     ..reveal
@@ -505,6 +548,17 @@ impl Shell {
     pub(super) fn reveal_project(&self, project: ProjectId, cx: &mut Context<Self>) {
         if let Some((sidebar, _)) = &self.sidebar {
             sidebar.update(cx, |sidebar, cx| sidebar.reveal_project(project, cx));
+        }
+    }
+
+    /// Scrolls the sidebar just far enough to show `line` with its
+    /// project's heading, once listed. A hidden sidebar isn't scrolled: it
+    /// shows wherever it was.
+    pub(super) fn reveal_in_project(&self, line: sidebar::Reveal, cx: &mut Context<Self>) {
+        if let Some((sidebar, _)) = &self.sidebar
+            && !self.sidebar_hidden
+        {
+            sidebar.update(cx, |sidebar, cx| sidebar.reveal_awaited(line, cx));
         }
     }
 
@@ -752,7 +806,9 @@ impl Render for SidebarView {
                 self.reveal = Some(Revealing {
                     line: sidebar::Reveal::new(Selection::Agent(id)),
                     item: 0,
+                    heading_item: None,
                     tries: 0,
+                    waits: None,
                 });
             }
             self.relist(key, shell, cx);
@@ -767,11 +823,36 @@ impl Render for SidebarView {
         }
         let focus = listed.listing.borrow_dependent();
         let mut reveal_failed = None;
+        let mut awaiting = false;
         if let Some(reveal) = &mut self.reveal {
             reveal.line.placed.set(None);
-            match sidebar::item_showing(focus, &listed.items, &reveal.line.target) {
-                Some(item) => reveal.item = item,
-                None => {
+            if let Some((_, heading)) = &reveal.line.heading {
+                heading.set(None);
+            }
+            let heading = (reveal.line.heading.as_ref()).and_then(|(p, _)| {
+                let target = sidebar::RevealTarget::Project(p.clone());
+                Some((
+                    sidebar::item_showing(focus, &listed.items, &target)?,
+                    p.clone(),
+                ))
+            });
+            let item = sidebar::item_showing(focus, &listed.items, &reveal.line.target);
+            match (item, heading) {
+                (Some(item), heading) => {
+                    reveal.item = item;
+                    reveal.heading_item = heading.map(|(item, _)| item);
+                }
+                // A project listed without the target, as one folded,
+                // shows its heading instead.
+                (None, Some((item, project))) => {
+                    reveal.line = sidebar::Reveal::project(project);
+                    reveal.item = item;
+                    reveal.heading_item = None;
+                }
+                (None, None) if reveal.waits.is_some_and(|w| w > std::time::Instant::now()) => {
+                    awaiting = true;
+                }
+                (None, None) => {
                     if let sidebar::RevealTarget::Project(project) = &reveal.line.target {
                         reveal_failed = Some(project.clone());
                     }
@@ -917,7 +998,7 @@ impl Render for SidebarView {
             &self.list,
         ));
         // After the list, so its rows are laid out where they are drawn.
-        let sidebar = sidebar.when(self.reveal.is_some(), |sidebar| {
+        let sidebar = sidebar.when(self.reveal.is_some() && !awaiting, |sidebar| {
             let this = cx.entity().downgrade();
             let scroll = move |_, window: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |this, cx| this.scroll_to_revealed(window, cx));
@@ -1927,7 +2008,9 @@ pub(super) mod tests {
             sidebar.reveal = Some(Revealing {
                 line: probe.clone(),
                 item: 0,
+                heading_item: None,
                 tries: REVEAL_TRIES,
+                waits: None,
             });
             cx.notify();
         });
@@ -2016,6 +2099,202 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         assert_eq!(top(&shell, cx), before, "the top row moved");
+    }
+
+    /// `n` projects of `worktrees` worktrees with two agents each, the
+    /// project ids `p0`, `p1`... in order.
+    fn projects(n: u8, worktrees: u16) -> Vec<chasm_protocol::Row> {
+        use chasm_protocol::Row;
+        let mut all = Vec::new();
+        for i in 0..n {
+            let id = ProjectId(format!("p{i}"));
+            let path = |p: &str| p.replacen("/w/", &format!("/w{i}/"), 1);
+            for mut row in rows(worktrees, 0) {
+                match &mut row {
+                    Row::Project(p) => {
+                        p.id = id.clone();
+                        p.name = format!("project {i:02}");
+                        p.root = path(&p.root);
+                        p.common_git_dir = Some(format!("/w{i}/0/.git"));
+                    }
+                    Row::Worktree(w) => {
+                        w.project = id.clone();
+                        w.path = path(&w.path);
+                    }
+                    Row::Session(s) => {
+                        let n = &s.id.to_string()[23..];
+                        s.id = format!("01JEB6Q8Z3M4N5P6Q7R8S{i:02}{n}").parse().unwrap();
+                        s.project = Some(id.clone());
+                        s.cwd = path(&s.cwd);
+                    }
+                    _ => {}
+                }
+                all.push(row);
+            }
+        }
+        all
+    }
+
+    /// Agent `n` of [`projects`]' project `p`.
+    fn agent_of(p: u8, n: u16) -> Selection {
+        Selection::Agent(
+            format!("01JEB6Q8Z3M4N5P6Q7R8S{p:02}{n:03}")
+                .parse()
+                .unwrap(),
+        )
+    }
+
+    fn draw_frames(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+            cx.run_until_parked();
+        }
+    }
+
+    fn sidebar_of(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SidebarView> {
+        cx.update(|_, cx| shell.read(cx).sidebar.as_ref().unwrap().0.clone())
+    }
+
+    /// Where `target` and `project`'s heading are drawn, and where the
+    /// list shows, without moving it.
+    fn drawn(
+        shell: &Entity<Shell>,
+        cx: &mut VisualTestContext,
+        target: sidebar::RevealTarget,
+        project: &ProjectId,
+    ) -> (
+        Option<gpui::Bounds<gpui::Pixels>>,
+        Option<gpui::Bounds<gpui::Pixels>>,
+        gpui::Bounds<gpui::Pixels>,
+    ) {
+        let sidebar = sidebar_of(shell, cx);
+        let probe = sidebar::Reveal::of(target).under(project.clone());
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.reveal = Some(Revealing {
+                line: probe.clone(),
+                item: 0,
+                heading_item: None,
+                tries: REVEAL_TRIES,
+                waits: None,
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let heading = probe.heading.as_ref().unwrap().1.get();
+        let view = sidebar.read_with(cx, |sidebar, _| sidebar.list.viewport_bounds());
+        (probe.placed.get(), heading, view)
+    }
+
+    fn inside(row: gpui::Bounds<gpui::Pixels>, view: gpui::Bounds<gpui::Pixels>) -> bool {
+        sidebar::reveal_distance(row, view) == px(0.)
+    }
+
+    #[gpui::test]
+    fn switching_project_scrolls_just_far_enough_to_show_its_heading_and_line(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx, _) = mount_listing(cx, projects(12, 3));
+        let last = ProjectId("p8".into());
+        let before = top(&shell, cx);
+        shell.update(cx, |shell, cx| shell.switch_project(last.clone(), cx));
+        // With no visit, a switch goes to the project's latest agent.
+        let target = sidebar::RevealTarget::Selection(agent_of(8, 5));
+        draw_frames(cx);
+        assert_ne!(top(&shell, cx), before, "the sidebar didn't scroll");
+        let (line, heading, view) = drawn(&shell, cx, target.clone(), &last);
+        let (line, heading) = (line.unwrap(), heading.unwrap());
+        assert!(inside(heading, view), "{heading:?} {view:?}");
+        assert!(inside(line, view), "{line:?} {view:?}");
+        // From above, it stops as the project shows, at the bottom.
+        assert!(heading.top() > view.center().y, "{heading:?} {view:?}");
+
+        // Back at the first project, its heading shows again.
+        let first = ProjectId("p0".into());
+        shell.update(cx, |shell, cx| shell.switch_project(first.clone(), cx));
+        let target = sidebar::RevealTarget::Selection(agent_of(0, 5));
+        draw_frames(cx);
+        let (line, heading, view) = drawn(&shell, cx, target, &first);
+        let (line, heading) = (line.unwrap(), heading.unwrap());
+        assert!(inside(line, view), "{line:?} {view:?}");
+        assert!(inside(heading, view), "{heading:?} {view:?}");
+        assert_eq!(top(&shell, cx).1, px(0.), "the list is scrolled into a row");
+
+        // Switching to a project in view leaves the list where it is.
+        let before = top(&shell, cx);
+        shell.update(cx, |shell, cx| shell.switch_project(first.clone(), cx));
+        draw_frames(cx);
+        assert_eq!(top(&shell, cx), before);
+    }
+
+    #[gpui::test]
+    fn switching_to_a_folded_project_shows_its_heading(cx: &mut TestAppContext) {
+        let (shell, cx, _) = mount_listing(cx, projects(12, 3));
+        let last = ProjectId("p11".into());
+        shell.update(cx, |shell, cx| {
+            shell.folds.toggle_fold(&last);
+            shell.sidebar_rev += 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // Offline, the switch can't select a tab, which would unfold it.
+        shell.update(cx, |shell, cx| shell.switch_project(last.clone(), cx));
+        draw_frames(cx);
+        let probe = sidebar::RevealTarget::Project(last.clone());
+        let (heading, _, view) = drawn(&shell, cx, probe, &last);
+        let heading = heading.expect("the heading is drawn");
+        assert!(inside(heading, view), "{heading:?} {view:?}");
+    }
+
+    #[gpui::test]
+    fn a_switch_reveal_waits_for_its_project_to_be_listed(cx: &mut TestAppContext) {
+        let listed = projects(12, 3);
+        let (shell, cx, _) = mount_listing(cx, listed[..listed.len() / 12 * 11].to_vec());
+        let last = ProjectId("p11".into());
+        let target = sidebar::RevealTarget::Selection(agent_of(11, 5));
+        let before = top(&shell, cx);
+        shell.update(cx, |shell, cx| {
+            shell.reveal_in_project(sidebar::Reveal::of(target.clone()).under(last.clone()), cx)
+        });
+        draw_frames(cx);
+        assert_eq!(top(&shell, cx), before, "the sidebar scrolled to nothing");
+
+        // Listed now, it scrolls to it.
+        shell.update(cx, |shell, cx| {
+            shell.model = Rc::new(SidebarModel::build_placed(listed.iter()));
+            shell.sidebar_rev += 1;
+            cx.notify();
+        });
+        draw_frames(cx);
+        let (line, heading, view) = drawn(&shell, cx, target, &last);
+        assert!(inside(line.unwrap(), view), "{line:?} {view:?}");
+        assert!(inside(heading.unwrap(), view), "{heading:?} {view:?}");
+    }
+
+    #[gpui::test]
+    fn a_switch_to_a_worktree_shows_its_card_under_the_heading(cx: &mut TestAppContext) {
+        let (shell, cx, _) = mount_listing(cx, projects(12, 3));
+        let project = ProjectId("p8".into());
+        let target = sidebar::RevealTarget::Worktree(WorktreeRef {
+            project: project.clone(),
+            path: "/w8/2".into(),
+        });
+        let reveal = sidebar::Reveal::of(target.clone()).under(project.clone());
+        shell.update(cx, |shell, cx| shell.reveal_in_project(reveal, cx));
+        draw_frames(cx);
+        let (card, heading, view) = drawn(&shell, cx, target, &project);
+        assert!(inside(card.unwrap(), view), "{card:?} {view:?}");
+        assert!(inside(heading.unwrap(), view), "{heading:?} {view:?}");
+    }
+
+    #[gpui::test]
+    fn a_hidden_sidebar_isnt_scrolled_by_a_switch(cx: &mut TestAppContext) {
+        let (shell, cx, _) = mount_listing(cx, projects(12, 3));
+        shell.update(cx, |shell, cx| {
+            shell.sidebar_hidden = true;
+            shell.switch_project(ProjectId("p11".into()), cx);
+        });
+        let reveal = sidebar_of(&shell, cx).read_with(cx, |sidebar, _| sidebar.reveal.is_some());
+        assert!(!reveal, "a hidden sidebar would scroll once shown");
     }
 
     /// The Index's events, as chasmd sends them, for the view under

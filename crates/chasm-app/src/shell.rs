@@ -1990,10 +1990,21 @@ impl Shell {
             _ => None,
         };
         let resume = visits::resume(&project, self.visits.get(&project), &self.model, view);
-        match resume {
-            Some(Resume::Show(selection)) => self.show(selection, cx),
-            Some(Resume::Worktree(worktree)) => self.select_worktree(worktree, cx),
-            None => self.hint("That project has nothing to show.", cx),
+        // The heading clicked is in view already.
+        let reveal = !self.heading_clicked(&project);
+        let line = match resume {
+            Some(Resume::Show(selection)) => {
+                self.show(selection, cx);
+                sidebar::RevealTarget::Selection(selection)
+            }
+            Some(Resume::Worktree(worktree)) => {
+                self.select_worktree(worktree.clone(), cx);
+                sidebar::RevealTarget::Worktree(worktree)
+            }
+            None => return self.hint("That project has nothing to show.", cx),
+        };
+        if reveal {
+            self.reveal_in_project(sidebar::Reveal::of(line).under(project), cx);
         }
     }
 

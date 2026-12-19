@@ -327,6 +327,8 @@ pub struct Props<'a> {
 pub enum RevealTarget {
     Selection(Selection),
     Project(ProjectId),
+    /// A worktree's card, by its header.
+    Worktree(WorktreeRef),
 }
 
 /// A line or project heading to bring into view: what shows `target` marks
@@ -334,22 +336,51 @@ pub enum RevealTarget {
 #[derive(Clone, Debug)]
 pub struct Reveal {
     pub target: RevealTarget,
-    pub placed: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    pub placed: Placed,
+    /// The heading of the project `target` is in, to show with it when
+    /// both fit, and to show instead when the project lists no `target`.
+    pub heading: Option<(ProjectId, Placed)>,
 }
+
+/// Where a revealed row was last drawn, in window coordinates.
+pub type Placed = Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>;
 
 impl Reveal {
     pub fn new(selection: Selection) -> Self {
-        Self {
-            target: RevealTarget::Selection(selection),
-            placed: Default::default(),
-        }
+        Self::of(RevealTarget::Selection(selection))
     }
 
     pub fn project(project: ProjectId) -> Self {
+        Self::of(RevealTarget::Project(project))
+    }
+
+    pub fn of(target: RevealTarget) -> Self {
         Self {
-            target: RevealTarget::Project(project),
+            target,
             placed: Default::default(),
+            heading: None,
         }
+    }
+
+    /// The same, with `project`'s heading shown above it when both fit.
+    pub fn under(self, project: ProjectId) -> Self {
+        Self {
+            heading: Some((project, Default::default())),
+            ..self
+        }
+    }
+
+    /// What to scroll into view, as drawn: the target with its heading
+    /// when the two fit in `height`, else the target alone.
+    pub fn span(&self, height: Pixels) -> Option<gpui::Bounds<Pixels>> {
+        let line = self.placed.get()?;
+        let heading = self.heading.as_ref().and_then(|(_, placed)| placed.get());
+        Some(match heading {
+            Some(heading) if line.bottom() - heading.top() <= height => {
+                gpui::Bounds::from_corners(heading.origin, line.bottom_right())
+            }
+            _ => line,
+        })
     }
 }
 
@@ -370,6 +401,14 @@ pub fn item_showing(focus: &FocusModel, items: &[Item], target: &RevealTarget) -
     match target {
         RevealTarget::Project(id) => items.iter().position(|item| match *item {
             Item::Heading(p) => focus.projects[p].group.id == *id,
+            _ => false,
+        }),
+        RevealTarget::Worktree(worktree) => items.iter().position(|item| match *item {
+            Item::Body {
+                project,
+                part: Part::Card(k),
+                ..
+            } => focus.projects[project].cards[k].worktree == *worktree,
             _ => false,
         }),
         RevealTarget::Selection(selected) => {
@@ -1692,6 +1731,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .debug_selector(move || header_id.to_string())
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
+        .children(reveal_worktree_mark(worktree, cx))
         .relative()
         .flex()
         .items_center()

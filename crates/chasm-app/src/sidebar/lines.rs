@@ -87,28 +87,40 @@ pub(super) fn reveal_mark(
     shows: impl FnOnce(Selection) -> bool,
     cx: &Ctx,
 ) -> Option<gpui::Canvas<()>> {
-    let placed = (cx.props.reveal)
-        .filter(|r| matches!(r.target, RevealTarget::Selection(s) if shows(s)))?
-        .placed
-        .clone();
-    let mark = gpui::canvas(
-        move |bounds, _, _| placed.set(Some(bounds)),
-        |_, _, _, _| {},
-    );
-    Some(mark.absolute().top_0().left_0().size_full())
+    let reveal =
+        (cx.props.reveal).filter(|r| matches!(r.target, RevealTarget::Selection(s) if shows(s)))?;
+    Some(mark(reveal.placed.clone()))
 }
 
-/// What marks where the project heading being revealed is drawn.
+/// What marks where the project heading being revealed is drawn, as the
+/// target or as the heading shown with it.
 pub(super) fn reveal_project_mark(id: &ProjectId, cx: &Ctx) -> Option<gpui::Canvas<()>> {
-    let placed = (cx.props.reveal)
-        .filter(|r| matches!(&r.target, RevealTarget::Project(p) if p == id))?
-        .placed
-        .clone();
-    let mark = gpui::canvas(
+    let reveal = cx.props.reveal?;
+    let placed = match (&reveal.target, &reveal.heading) {
+        (RevealTarget::Project(p), _) if p == id => &reveal.placed,
+        (_, Some((p, placed))) if p == id => placed,
+        _ => return None,
+    };
+    Some(mark(placed.clone()))
+}
+
+/// What marks where the header of the worktree card being revealed is drawn.
+pub(super) fn reveal_worktree_mark(worktree: &WorktreeRef, cx: &Ctx) -> Option<gpui::Canvas<()>> {
+    let reveal = (cx.props.reveal)
+        .filter(|r| matches!(&r.target, RevealTarget::Worktree(w) if w == worktree))?;
+    Some(mark(reveal.placed.clone()))
+}
+
+/// Fills its row, drawing nothing, and keeps where it is drawn in `placed`.
+fn mark(placed: super::Placed) -> gpui::Canvas<()> {
+    gpui::canvas(
         move |bounds, _, _| placed.set(Some(bounds)),
         |_, _, _, _| {},
-    );
-    Some(mark.absolute().top_0().left_0().size_full())
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 pub(super) fn line(line: &Line, cx: &Ctx) -> AnyElement {
