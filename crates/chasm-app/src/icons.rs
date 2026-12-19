@@ -357,6 +357,25 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn streaming_frames_keep_the_spinner_turning_without_extra_draws(cx: &mut TestAppContext) {
+        let (root, cx) = mount(cx);
+        cx.run_until_parked();
+        let before = layer_paints();
+        // A chat delta every 20 ms already paints the layer more often
+        // than the spinner needs.
+        for _ in 0..50 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        assert_eq!(layer_paints() - before, 50);
+        tick(cx, 3);
+        assert_eq!(layer_paints() - before, 53);
+    }
+
+    #[gpui::test]
     fn ticks_shimmer_text_and_blink_carets_without_drawing_their_view(cx: &mut TestAppContext) {
         let (root, cx) = mount_with(cx, true, false);
         cx.run_until_parked();

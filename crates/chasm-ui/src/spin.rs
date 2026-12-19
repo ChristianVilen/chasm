@@ -88,7 +88,7 @@ struct Spinner {
 struct SpinClock {
     epoch: Instant,
     /// The views booked to redraw, and when.
-    pending: HashMap<EntityId, Instant>,
+    pending: HashMap<EntityId, Booking>,
     /// The scope being painted.
     painting: Option<EntityId>,
     /// The [`ink_frame`] around what is being painted.
@@ -96,6 +96,13 @@ struct SpinClock {
     /// The visible spinners each scope last painted, kept while its view
     /// reuses that paint.
     slots: HashMap<EntityId, Vec<Slot>>,
+}
+
+struct Booking {
+    /// When the outstanding timer will check whether to draw.
+    wake: Instant,
+    /// The latest paint may have moved the redraw past that timer.
+    due: Instant,
 }
 
 /// A spinner, shimmer or caret a [`Spinners`] draws for its scope.
@@ -448,37 +455,67 @@ impl SpinClock {
         (elapsed % period) as f32 / period as f32
     }
 
-    /// Books the drawing view's redraw `delay` from now, unless it has one
-    /// as soon or the window isn't on screen: once it is again, the window
-    /// draws and the spinners book again. The timer runs on the app, so a
-    /// closed window can't strand the booking.
-    fn book(delay: Duration, window: &mut Window, cx: &mut App) {
-        if !window_shown(window, cx) {
+    /// A layer paints all its ink together. A frame drawn for any reason
+    /// restarts its interval, so streaming text can keep the spinner moving
+    /// without extra frames between deltas.
+    fn layer_painted(next: Option<Duration>, window: &mut Window, cx: &mut App) {
+        let view = window.current_view();
+        let Some(delay) = next.filter(|_| window_shown(window, cx)) else {
+            cx.default_global::<SpinClock>().pending.remove(&view);
+            return;
+        };
+        let due = cx.background_executor().now() + delay;
+        if let Some(booking) = cx.default_global::<SpinClock>().pending.get_mut(&view)
+            && booking.wake <= due
+        {
+            booking.due = due;
             return;
         }
+        Self::book(due, window, cx);
+    }
+
+    /// Keep the earliest request from inks drawn individually in a view.
+    /// The timer runs on the app, so a closed window can't strand it.
+    fn book(due: Instant, window: &mut Window, cx: &mut App) {
         let view = window.current_view();
         let handle = window.window_handle();
-        let due = Instant::now() + delay;
         let pending = &mut cx.default_global::<SpinClock>().pending;
-        if pending.get(&view).is_some_and(|booked| *booked <= due) {
+        if pending
+            .get(&view)
+            .is_some_and(|booking| booking.wake <= due)
+        {
             return;
         }
-        pending.insert(view, due);
+        pending.insert(view, Booking { wake: due, due });
         cx.spawn(async move |cx| {
-            cx.background_executor().timer(delay).await;
-            cx.update(|cx| {
-                // A sooner booking replaced this one.
-                let pending = &mut cx.global_mut::<SpinClock>().pending;
-                if pending.get(&view) != Some(&due) {
-                    return;
-                }
-                pending.remove(&view);
-                let _ = handle.update(cx, |_, window, cx| {
-                    if window_shown(window, cx) {
-                        cx.notify(view);
+            let mut wake = due;
+            loop {
+                let executor = cx.background_executor();
+                executor
+                    .timer(wake.saturating_duration_since(executor.now()))
+                    .await;
+                let next = cx.update(|cx| {
+                    let now = cx.background_executor().now();
+                    let pending = &mut cx.global_mut::<SpinClock>().pending;
+                    let booking = pending.get_mut(&view)?;
+                    if booking.wake != wake {
+                        return None;
                     }
+                    if booking.due > now {
+                        booking.wake = booking.due;
+                        return Some(booking.due);
+                    }
+                    pending.remove(&view);
+                    let _ = handle.update(cx, |_, window, cx| {
+                        if window_shown(window, cx) {
+                            cx.notify(view);
+                        }
+                    });
+                    None
                 });
-            });
+                let Some(next) = next else { break };
+                wake = next;
+            }
         })
         .detach();
     }
@@ -778,6 +815,7 @@ impl Element for SpinLayer {
         };
         if slots.iter().all(|(_, slots)| slots.is_empty()) {
             cx.default_global::<SpinClock>().slots.extend(slots);
+            SpinClock::layer_painted(None, window, cx);
             return;
         }
         LAYER_PAINTS.with(|n| n.set(n.get() + 1));
@@ -802,11 +840,7 @@ impl Element for SpinLayer {
             next = Some(next.map_or(frame, |next| next.min(frame)));
         }
         cx.default_global::<SpinClock>().slots.extend(slots);
-        if let Some(next) = next
-            && !still
-        {
-            SpinClock::book(next, window, cx);
-        }
+        SpinClock::layer_painted(next.filter(|_| !still), window, cx);
     }
 }
 
@@ -897,8 +931,8 @@ fn hand_over(ink: Ink, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App
         }
         return true;
     }
-    if !cx.reduce_motion() && visible {
-        SpinClock::book(ink.frame(), window, cx);
+    if !cx.reduce_motion() && visible && window_shown(window, cx) {
+        SpinClock::book(cx.background_executor().now() + ink.frame(), window, cx);
     }
     false
 }
