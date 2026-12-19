@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor"]
+exclude = ["vendor", "crates/chasm-opencode"]
 # GPUI crates stay out of default-members so plain cargo commands and `just
 # check` never build gpui. Every other crate must be a default member.
 # scripts/check-no-gpui enforces both using scripts/lib/gpui-packages.
