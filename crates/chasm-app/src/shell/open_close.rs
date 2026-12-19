@@ -204,8 +204,7 @@ impl Shell {
         });
     }
 
-    /// Opens a shell in the main worktree of the repository holding
-    /// `path`, once chasmd has it as a project.
+    /// Run the picker action once chasmd has registered the project at `path`.
     pub(super) fn open_repo(&mut self, path: String, opens: Opens, cx: &mut Context<Self>) {
         if !self.hub.read(cx).state().can_act() {
             return;
@@ -256,12 +255,27 @@ impl Shell {
         cx.notify();
     }
 
-    /// Opens a shell, or an agent as ⌃T does, in a new tab of `worktree`,
-    /// and shows it.
+    /// Open a project, or explicitly request a new shell or agent tab.
     pub(super) fn open_in(&mut self, worktree: WorktreeRef, opens: Opens, cx: &mut Context<Self>) {
+        if opens == Opens::Project {
+            let view = match self.hub.read(cx).view(&self.workspace) {
+                Some((View::Workspace(view), _)) => Some(view),
+                _ => None,
+            };
+            match visits::open(
+                &worktree,
+                self.visits.get(&worktree.project),
+                &self.model,
+                view,
+            ) {
+                Some(Resume::Show(selection)) => return self.show(selection, cx),
+                Some(Resume::Worktree(w)) => return self.select_worktree(w, cx),
+                None => {}
+            }
+        }
         match opens {
             Opens::Shell => self.new_shell(worktree, cx),
-            Opens::Agent => {
+            Opens::Agent | Opens::Project => {
                 self.commit_rename(cx);
                 self.place_agent(worktree, cx);
             }

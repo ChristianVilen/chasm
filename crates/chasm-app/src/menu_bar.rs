@@ -225,6 +225,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             cmd("New Shell In…", "new-shell-in"),
             cmd("New Worktree…", "new-worktree"),
             SEP,
+            cmd("Open Project…", "open-project"),
             cmd("Switch Project…", "switch-project"),
             cmd("Add Project Root…", "add-project-root"),
             cmd("Open in Editor", "open-in-editor"),

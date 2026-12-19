@@ -679,7 +679,7 @@ impl Shell {
             strays: self.strays.clone(),
             peek_memory,
             profile: self.profile_button(),
-            open_key: self.keymap.shortcut(crate::prefix::Cmd::NewShellIn),
+            open_key: self.keymap.shortcut(crate::prefix::Cmd::OpenProject),
             drop: self.project_drop.clone(),
             worktree_drop: self.worktree_drop.clone(),
             tab_drop: self.tab_drop.clone(),

@@ -93,7 +93,7 @@ The installer puts Chasm in `~/.local/lib/chasm`, links the CLI as `~/.local/bin
 
 ## Open your first project
 
-Click **Open project…** in the sidebar, or press `⇧⌘I` (on Linux, the prefix key then `Ctrl+I`). The picker lists Home and the Git repositories directly inside your project roots. There are no project roots until you add one, so at first it lists only Home and explains how to add more:
+Click the folder-plus button at the top of the sidebar or choose **File → Open Project…**. The picker lists Home and the Git repositories directly inside your project roots. There are no project roots until you add one, so at first it lists only Home and explains how to add more:
 
 - **Open folder…** opens any repository or folder you choose. You can also type a path such as `~/src/app`; `⇥` completes it.
 - **Add project root…** makes Chasm list every repository directly inside a folder. It shows what the folder holds before you add it, and writes it to `project_roots` in `config.yaml`.

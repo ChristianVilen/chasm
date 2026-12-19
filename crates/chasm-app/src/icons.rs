@@ -60,6 +60,7 @@ icons! {
     FilesAll => "files-all.svg",
     Flask => "flask.svg",
     Folder => "folder.svg",
+    FolderPlus => "folder-plus.svg",
     Fork => "fork.svg",
     Gauge => "gauge.svg",
     Globe => "globe.svg",

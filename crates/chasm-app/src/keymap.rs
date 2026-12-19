@@ -544,6 +544,7 @@ impl Cmd {
         Some(match name {
             "new-shell-tab" => NewShellTab,
             "new-shell-in" => NewShellIn,
+            "open-project" => OpenProject,
             "new-agent-tab" => NewAgentTab,
             "new-agent-in" => NewAgentIn,
             "split-right" => split(false, Axis::LeftRight),

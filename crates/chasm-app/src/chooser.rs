@@ -2,8 +2,8 @@
 //! (every worktree and its tabs, as tmux's choose-tree, of the profile
 //! shown or, once its key is pressed again, of every profile), the project
 //! switcher, which goes back to where the user was in a project, and the
-//! project picker, which opens a shell in a project, registering a
-//! repository that isn't one yet.
+//! project picker, which opens or resumes a project and can start a
+//! new shell or agent there.
 //!
 //! The picker lists the registered projects and the repositories chasmd
 //! finds under its project roots, the recently used first: by Chasm's own
@@ -856,7 +856,7 @@ fn suggested_rows(suggestions: &Suggestions, profile: Option<&str>, now_ms: i64)
     repos.chain(roots).collect()
 }
 
-/// The picker's actions, after everything else.
+/// The picker's folder and project root actions.
 fn action_rows(only_home: bool) -> Vec<Row> {
     let row = |target, glyph, title: &str, path: &str| Row {
         target,
@@ -1219,8 +1219,7 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
 }
 
 /// What ended the chooser, with the key that did, if one did: it is
-/// still down when the chooser goes. A project picked is opened in a
-/// shell or an agent; the window chooser's choices say [`Opens::Shell`].
+/// still down when the chooser goes. Only the project picker uses [`Opens`].
 #[derive(Debug)]
 pub enum ChooserEvent {
     Chose(Target, Opens, Option<&'static str>),
@@ -1242,13 +1241,15 @@ pub enum Mode {
     Windows,
     /// The project switcher.
     Switch,
-    /// The project picker: ↵ opens the project in this, ⌘↵ in the other.
+    /// The project picker's default action on ↵.
     Projects(Opens),
 }
 
 /// What the project picker starts in the project it opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opens {
+    /// Resume an existing project, or open a composer if empty.
+    Project,
     Shell,
     Agent,
 }
@@ -1257,12 +1258,13 @@ impl Opens {
     fn other(self) -> Self {
         match self {
             Self::Shell => Self::Agent,
-            Self::Agent => Self::Shell,
+            Self::Agent | Self::Project => Self::Shell,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
+            Self::Project => "open project",
             Self::Shell => "open shell",
             Self::Agent => "open agent",
         }
@@ -1273,9 +1275,9 @@ impl Opens {
 fn makes_then(init: bool, opens: Opens) -> &'static str {
     match (init, opens) {
         (false, Opens::Shell) => "create, then shell",
-        (false, Opens::Agent) => "create, then agent",
+        (false, Opens::Agent | Opens::Project) => "create, then agent",
         (true, Opens::Shell) => "set up git, then shell",
-        (true, Opens::Agent) => "set up git, then agent",
+        (true, Opens::Agent | Opens::Project) => "set up git, then agent",
     }
 }
 
@@ -1769,7 +1771,12 @@ impl Chooser {
                     false => Vec::new(),
                 };
                 rows.extend(listed);
-                rows.extend(action_rows(home_only));
+                // Keep folder browsing visible above even a long project list.
+                if self.mode == Mode::Projects(Opens::Project) && query.trim().is_empty() {
+                    rows.splice(..0, action_rows(home_only));
+                } else {
+                    rows.extend(action_rows(home_only));
+                }
                 self.rows = rows;
                 self.shown = rank(&self.rows, &query);
                 self.ranked = !query.trim().is_empty();
@@ -1899,9 +1906,7 @@ impl Chooser {
         cx.notify();
     }
 
-    /// Chooses the row shown `at`, to open as ↵ does, or with `other` as
-    /// ⌘↵ does: in the project picker, in the other of a shell and an
-    /// agent.
+    /// Chooses the row shown `at` with the default or alternate action.
     fn choose(
         &mut self,
         at: usize,
@@ -2329,7 +2334,8 @@ impl Render for Chooser {
             ),
             Mode::Projects(opens) => (
                 match opens {
-                    Opens::Shell => "Open project…  name, branch or ~/path",
+                    Opens::Project => "Open project…  name, branch or ~/path",
+                    Opens::Shell => "New shell in…  name, branch or ~/path",
                     Opens::Agent => "Open agent in project…  name, branch or ~/path",
                 },
                 opens.label(),
@@ -3595,14 +3601,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_picker_opens_in_a_shell_or_an_agent_by_the_key(cx: &mut gpui::TestAppContext) {
+    fn the_picker_uses_the_requested_action_or_its_alternate(cx: &mut gpui::TestAppContext) {
         setup(cx);
         for (opens, enter, cmd_enter) in [
+            (Opens::Project, Opens::Project, Opens::Shell),
             (Opens::Shell, Opens::Shell, Opens::Agent),
             (Opens::Agent, Opens::Agent, Opens::Shell),
         ] {
             let (chooser, vcx) = open_picker_for(opens, cx);
             answer(vec![repo("/code/alpha", None, None)], vcx);
+            if opens == Opens::Project {
+                vcx.update(|_, cx| {
+                    let picker = chooser.read(cx);
+                    assert_eq!(picker.rows[picker.shown[0]].target, Target::OpenFolder);
+                });
+                vcx.simulate_keystrokes("a l p h a");
+            }
             let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
             let seen = chosen.clone();
             vcx.update(|_, cx| {

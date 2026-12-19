@@ -211,7 +211,7 @@ pub enum SidebarEvent {
     ShowAllProjects,
     /// A new agent in a new tab, as ⌃F a c.
     NewAgent,
-    /// The picker of a project to open a shell in, as ⌃F ⌃I.
+    /// Open or resume a project.
     OpenProject,
     /// The search of past sessions, as ⌘K.
     Search,
@@ -1188,7 +1188,8 @@ fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
                 })),
         )
         .child(focus_button(focused, on_event))
-        .child(new_agent_button(top.can_act, on_event))
+        .child(top_button(top.can_act, on_event, Cmd::OpenProject))
+        .child(top_button(top.can_act, on_event, Cmd::NewAgentTab))
         .children(top.controls.render(crate::actions::Actions::close_window))
 }
 
@@ -1234,32 +1235,39 @@ fn focus_button(focused: bool, on_event: &OnEvent) -> Stateful<Div> {
         )
 }
 
-/// The top row's `+`, a new agent in a tab of the worktree in view.
-fn new_agent_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
+fn top_button(can_act: bool, on_event: &OnEvent, cmd: Cmd) -> Stateful<Div> {
     let on_new = on_event.clone();
+    let (id, label, glyph, event) = match cmd {
+        Cmd::OpenProject => (
+            "sidebar-open-project",
+            "Open project…",
+            Icon::FolderPlus,
+            SidebarEvent::OpenProject,
+        ),
+        Cmd::NewAgentTab => ("new-agent", "New agent", Icon::Plus, SidebarEvent::NewAgent),
+        _ => unreachable!(),
+    };
     div()
-        .id("new-agent")
-        .group("new-agent")
+        .id(id)
+        .group(id)
         .flex_none()
         .size(style::r(26.))
         .flex()
         .items_center()
         .justify_center()
         .rounded(style::radius::R6)
-        .tooltip_beside(|_, cx| crate::tooltip::command("New agent", Cmd::NewAgentTab, cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::command(label, cmd, cx))
         .when(can_act, |d| {
             d.cursor_pointer()
                 .hover(|s| s.bg(style::hover()))
                 .active(|s| s.bg(style::press()))
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    on_new(SidebarEvent::NewAgent, window, cx)
-                })
+                .on_click(move |_: &ClickEvent, window, cx| on_new(event.clone(), window, cx))
         })
         .child(
-            icon(Icon::Plus, style::icon::I14)
+            icon(glyph, style::icon::I14)
                 .text_color(style::muted())
                 .when(can_act, |i| {
-                    i.group_hover("new-agent", |s| s.text_color(style::text()))
+                    i.group_hover(id, |s| s.text_color(style::text()))
                 }),
         )
 }

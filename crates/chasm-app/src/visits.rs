@@ -154,6 +154,32 @@ pub enum Resume {
     Worktree(WorktreeRef),
 }
 
+/// A project row resumes the last live selection across its worktrees.
+/// A branch row stays in that branch. No destination means a fresh composer.
+pub fn open(
+    worktree: &WorktreeRef,
+    visit: Option<&Visit>,
+    model: &SidebarModel,
+    view: Option<&WorkspaceView>,
+) -> Option<Resume> {
+    let (_, group) = model.worktree(worktree)?;
+    if group.main
+        && let Some(Resume::Show(selection)) = resume(
+            &worktree.project,
+            visit.filter(|v| v.shows.is_some()),
+            model,
+            view,
+        )
+    {
+        return Some(Resume::Show(selection));
+    }
+    view?
+        .layouts
+        .get(worktree)
+        .filter(|layout| !layout.windows.is_empty())
+        .map(|_| Resume::Worktree(worktree.clone()))
+}
+
 /// Where switching to `project` goes: where the user was, if it is still
 /// there; else the project's most recent agent or shell; else its main
 /// worktree. Nothing new is started.
@@ -452,6 +478,24 @@ mod tests {
                 worktree: worktree.map(Into::into),
                 shows,
             }
+        }
+
+        #[test]
+        fn opening_a_project_resumes_a_tab_but_a_branch_stays_put() {
+            let at = visit(Some("/b"), Some(Selection::Terminal(tid(1))));
+            let active = model(vec![session(1, "/a", 50, None), terminal(1, "/b", 10)]);
+            let view = view();
+            assert_eq!(
+                open(&wt("/a"), Some(&at), &active, Some(&view)),
+                Some(Resume::Show(Selection::Terminal(tid(1))))
+            );
+            assert_eq!(
+                open(&wt("/b"), None, &active, Some(&view)),
+                Some(Resume::Worktree(wt("/b")))
+            );
+            assert_eq!(open(&wt("/b"), None, &active, None), None);
+            assert_eq!(open(&wt("/a"), None, &model(vec![]), None), None);
+            assert_eq!(open(&wt("/new"), None, &model(vec![]), None), None);
         }
 
         #[test]

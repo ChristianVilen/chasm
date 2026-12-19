@@ -700,7 +700,9 @@ mod tests {
         }
         match expected {
             Opens::Shell => assert!(matches!(resource, PlaceResource::Shell { cwd: None })),
-            Opens::Agent => assert!(matches!(resource, PlaceResource::Agent { cwd: None, .. })),
+            Opens::Agent | Opens::Project => {
+                assert!(matches!(resource, PlaceResource::Agent { cwd: None, .. }))
+            }
         }
     }
 

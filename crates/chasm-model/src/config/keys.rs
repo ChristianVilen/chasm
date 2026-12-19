@@ -218,6 +218,7 @@ fn overlay(
 pub const COMMAND_NAMES: &[&str] = &[
     "new-shell-tab",
     "new-shell-in",
+    "open-project",
     "new-agent-tab",
     "new-agent-in",
     "split-right",

@@ -46,6 +46,8 @@ pub enum Cmd {
     NewShellTab,
     /// A new shell tab in a worktree picked from a list.
     NewShellIn,
+    /// Resume a project or start its first agent tab.
+    OpenProject,
     /// A new agent tab in this worktree.
     NewAgentTab,
     /// A new agent tab in a worktree picked from a list.

@@ -3961,7 +3961,7 @@ impl Shell {
                     .child(
                         button(
                             "empty-open-project",
-                            match self.keymap.shortcut(prefix::Cmd::NewShellIn) {
+                            match self.keymap.shortcut(prefix::Cmd::OpenProject) {
                                 Some(key) => format!("Open project… {key}"),
                                 None => "Open project…".to_owned(),
                             },

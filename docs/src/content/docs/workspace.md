@@ -9,7 +9,9 @@ Chasm arranges your work into projects in the left sidebar and per-worktree tabs
 
 ### Discovering and adding projects
 
-Open project… (`new-shell-in`) lists Home, the projects you have opened, and the git repositories directly inside your project roots. Until you add a project root it lists only Home, and offers:
+Click the folder-plus button at the top of the sidebar or choose **File → Open Project…** (`open-project`). Chasm returns to your last active tab in the project. If the project has no tabs, it opens a fresh agent composer. Choosing a specific branch keeps you on that branch. The adjacent **+** starts a new agent in the current worktree.
+
+The picker lists Home, the projects you have opened, and the git repositories directly inside your project roots. Until you add a project root it lists only Home, and offers:
 
 - **Open folder…** to pick any repository or folder in the system's folder dialog.
 - **Add project root…** to have Chasm list every repository directly inside a folder. It previews the repositories it finds before writing the folder to `project_roots`.

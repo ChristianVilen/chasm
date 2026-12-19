@@ -197,6 +197,12 @@ const SPECS: &[Spec] = &[
         "session tab create",
     ),
     spec(
+        "open-project",
+        "Open project…",
+        Group::Windows,
+        "add folder directory repository browse create",
+    ),
+    spec(
         "new-shell-in",
         "New shell window in…",
         Group::Windows,
@@ -2330,6 +2336,8 @@ mod tests {
             let list = lines(&items, q, &[]);
             names(&items, &list)
         };
+        assert_eq!(found("project")[0], "open-project");
+        assert_eq!(found("open project")[0], "open-project");
         assert_eq!(found("doctor")[0], "show-diagnostics");
         assert_eq!(found("spl ri")[0], "split-right");
         assert!(found("spl ri").contains(&"split-agent-right".to_owned()));

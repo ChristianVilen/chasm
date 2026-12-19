@@ -105,6 +105,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::MergeWorktree
         | Cmd::MergeAndRemoveWorktree
         | Cmd::CopyBranchName
+        | Cmd::OpenProject
         | Cmd::NewShellIn
         | Cmd::NewAgentIn
         | Cmd::ChooseWindow
@@ -444,6 +445,7 @@ impl Shell {
                     cx.notify();
                 }
             }
+            Cmd::OpenProject => self.open_project(window, cx),
             Cmd::NewShellIn => self.open_chooser(chooser::Mode::Projects(Opens::Shell), window, cx),
             Cmd::NewAgentIn => self.open_chooser(chooser::Mode::Projects(Opens::Agent), window, cx),
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),
@@ -740,12 +742,12 @@ impl Shell {
         self.traversal = cursor;
     }
 
-    /// Opens the picker of a project to open a shell in, as ⌃F ⌃I does.
+    /// Opens the project picker without forcing a new tab.
     pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chooser.is_some() {
             return;
         }
-        self.open_chooser(chooser::Mode::Projects(Opens::Shell), window, cx);
+        self.open_chooser(chooser::Mode::Projects(Opens::Project), window, cx);
     }
 
     fn open_chooser(&mut self, mode: chooser::Mode, window: &mut Window, cx: &mut Context<Self>) {
