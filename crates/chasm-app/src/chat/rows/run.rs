@@ -605,6 +605,106 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn open_code_patch_keeps_its_path_through_completion() {
+        use chasm_model::{
+            Harness, RunEvidence, RunMapper, RunSeq, SpoolFile, SpoolPos, ToolOutcome,
+            reducer::{Evidence, ItemChange, State},
+        };
+        use serde_json::json;
+
+        let run = RunSeq(1);
+        let mut mapper = chasm_acp::AcpMapper::new(run, chasm_opencode::OpenCode::default());
+        let mut state = State::default();
+        let patch = "*** Begin Patch\n*** Add File: smoke.txt\n+elm-825\n*** End Patch\n";
+        let path = "/tmp/work/smoke.txt";
+        let dirs = ["/tmp/work".to_owned()];
+        let updates = [
+            json!({"sessionUpdate": "tool_call", "toolCallId": "patch-1",
+                "name": "patch", "title": "patch", "kind": "edit", "status": "pending",
+                "locations": [], "rawInput": {}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "patch-1",
+                "status": "in_progress", "kind": "edit", "title": "patch",
+                "locations": [{"path": path}], "rawInput": {"patchText": patch}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "patch-1",
+                "status": "completed", "locations": [{"path": path}],
+                "content": [
+                    {"type": "content", "content": {"type": "text", "text": "Success"}},
+                    {"type": "diff", "path": path, "oldText": null, "newText": "elm-825\n"}
+                ],
+                "rawOutput": {"metadata": {"files": [{"file": "smoke.txt", "patch": patch}]}}}),
+        ];
+        let mut offset = 0;
+        for (i, update) in updates.into_iter().enumerate() {
+            let line = serde_json::to_vec(&json!({"jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": "ses_patch", "update": update}}))
+            .unwrap();
+            let at_ms = i as i64 + 1;
+            let pos = SpoolPos {
+                run,
+                file: SpoolFile::Out,
+                offset,
+                len: line.len() as u64,
+            };
+            let changes: Vec<_> = mapper
+                .evidence(RunEvidence::Out {
+                    offset,
+                    line: &line,
+                    at_ms,
+                })
+                .into_iter()
+                .flat_map(|event| {
+                    state.apply(
+                        &Evidence {
+                            pos: pos.clone(),
+                            at_ms,
+                        },
+                        event,
+                    )
+                })
+                .collect();
+            offset += pos.len;
+            let (seq, item) = changes
+                .into_iter()
+                .rev()
+                .find_map(|change| match change {
+                    ItemChange::Upsert { seq, item } if item.id == ItemId::tool(run, "patch-1") => {
+                        Some((seq, item))
+                    }
+                    _ => None,
+                })
+                .expect("tool card");
+            let ItemBody::ToolCall {
+                tool,
+                name,
+                input,
+                result,
+                ..
+            } = &item.body
+            else {
+                panic!("{item:?}");
+            };
+            let expected = if i == 0 { "" } else { "smoke.txt" };
+            assert_eq!(tool_arg(*tool, input, &dirs), expected);
+            assert_eq!(call_arg(*tool, name, input, &dirs), expected);
+            if i == 2 {
+                assert_eq!(result.as_ref().unwrap().outcome, ToolOutcome::Success);
+                let row = TimelineRow {
+                    pos: TimelinePos(seq.0),
+                    rev: ItemRev { epoch: 1, n: 1 },
+                    item,
+                    text_total: None,
+                };
+                assert_eq!(
+                    run_sentence(&[&row], Harness::OpenCode, false),
+                    "Edited 1 file"
+                );
+            } else {
+                assert!(result.is_none());
+            }
+        }
+    }
+
     fn call(tool: ToolKind, name: &str, arg: &str) -> TimelineRow {
         let key = match tool {
             ToolKind::Bash => "command",

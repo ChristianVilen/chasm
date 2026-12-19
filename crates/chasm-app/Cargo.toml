@@ -81,6 +81,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["
 raw-window-handle.workspace = true
 
 [dev-dependencies]
+chasm-acp = { path = "../chasm-acp" }
 chasm-codex = { path = "../chasm-codex" }
 chasm-ui = { path = "../chasm-ui", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

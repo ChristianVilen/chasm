@@ -175,7 +175,7 @@ fn resume_preserves_native_tool_details_and_exit_status() {
     db.execute_batch(r#"
         INSERT INTO session_part VALUES
         ('ses_main','b',5,'{"type":"tool","name":"read","state":{"status":"completed","input":{"path":"smoke.txt"}}}'),
-        ('ses_main','b',6,'{"type":"tool","name":"apply_patch","state":{"status":"completed","input":{"patchText":"*** Begin Patch\n*** Add File: smoke.txt\n+sample\n*** End Patch"}}}'),
+        ('ses_main','b',6,'{"type":"tool","name":"patch","state":{"status":"completed","input":{"patchText":"*** Begin Patch\n*** Add File: smoke.txt\n+sample\n*** End Patch\n"}}}'),
         ('ses_main','b',7,'{"type":"tool","name":"shell","state":{"status":"error","input":{"command":"touch denied-marker.txt"},"error":{"type":"aborted","message":"The user declined this tool call"}}}'),
         ('ses_main','b',8,'{"type":"tool","name":"shell","state":{"status":"completed","input":{"command":"exit 7"},"metadata":{"status":"completed","exit":7},"content":[{"type":"text","text":"Exit code: 7"}]}}');
     "#).unwrap();
@@ -196,10 +196,15 @@ fn resume_preserves_native_tool_details_and_exit_status() {
     assert_eq!(call("path", "smoke.txt").0["file_path"], "smoke.txt");
     let patch = call(
         "patchText",
-        "*** Begin Patch\n*** Add File: smoke.txt\n+sample\n*** End Patch",
+        "*** Begin Patch\n*** Add File: smoke.txt\n+sample\n*** End Patch\n",
     )
     .0;
     assert_eq!(patch["file_path"], "smoke.txt");
+    assert!(items.iter().any(|i| matches!(
+        &i.body,
+        ItemBody::ToolCall { tool: chasm_model::ToolKind::Edit, name, result: Some(result), .. }
+            if name == "patch" && result.outcome == ToolOutcome::Success
+    )));
     let denied = call("command", "touch denied-marker.txt").1;
     assert!(chasm_opencode::permission_denied(denied));
     let failed = call("command", "exit 7").1;

@@ -984,6 +984,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "cc",
+ "chasm-acp",
  "chasm-build",
  "chasm-client",
  "chasm-codex",

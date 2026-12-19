@@ -66,7 +66,7 @@ pub fn tool_fields(name: &str, mut input: Value, meta: &Value) -> (ToolKind, Val
         "shell" | "bash" => ToolKind::Bash,
         "read" => ToolKind::Read,
         "write" => ToolKind::Write,
-        "edit" | "apply_patch" => ToolKind::Edit,
+        "edit" | "patch" | "apply_patch" => ToolKind::Edit,
         "glob" => ToolKind::Glob,
         "grep" => ToolKind::Grep,
         "websearch" => ToolKind::WebSearch,
