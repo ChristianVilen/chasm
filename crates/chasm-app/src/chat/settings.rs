@@ -51,6 +51,14 @@ struct SpeedView<'a> {
 }
 
 impl SpeedView<'_> {
+    /// Whether it says only "Standard": nothing chosen, nothing changing.
+    fn standard(&self) -> bool {
+        self.selected == chasm_model::STANDARD
+            && self
+                .report
+                .is_none_or(|r| r.tier == self.selected && !r.cooldown)
+    }
+
     fn label(&self) -> String {
         let name = |id: &str| {
             self.model
@@ -958,8 +966,10 @@ impl ChatView {
         })
     }
 
-    pub(super) fn speed_label(&self, cx: &gpui::App) -> Option<String> {
-        Some(self.speed_view(cx)?.label())
+    /// What the speed pill says, and whether that is only "Standard".
+    pub(super) fn speed_label(&self, cx: &gpui::App) -> Option<(String, bool)> {
+        let view = self.speed_view(cx)?;
+        Some((view.label(), view.standard()))
     }
 
     pub(super) fn speed_pill(
@@ -968,10 +978,10 @@ impl ChatView {
         squeeze: Squeeze,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if squeeze >= Squeeze::NoEffort {
+        let view = self.speed_view(cx)?;
+        if squeeze >= Squeeze::NoEffort || (squeeze >= Squeeze::Standard && view.standard()) {
             return None;
         }
-        let view = self.speed_view(cx)?;
         let label = view.label();
         let SpeedView {
             model,
@@ -1633,7 +1643,10 @@ mod tests {
             assert!(chat.speed_label(cx).is_none());
             session.model = Some("custom".into());
             chat.facts = Some(session);
-            assert_eq!(chat.speed_label(cx).as_deref(), Some("Fast → Standard"));
+            assert_eq!(
+                chat.speed_label(cx),
+                Some(("Fast → Standard".into(), false))
+            );
             chat.choose_speed(SpeedAction::Select("priority".into()), cx);
             assert_eq!(chat.setting_menu, Some(Setting::ConfirmSpeed));
             chat.choose_speed(SpeedAction::Cancel, cx);
@@ -1943,7 +1956,7 @@ mod tests {
             Vec::new(),
         );
         chat.read_with(cx, |chat, cx| {
-            assert_eq!(chat.speed_label(cx).as_deref(), Some("Standard"));
+            assert_eq!(chat.speed_label(cx), Some(("Standard".into(), true)));
             assert!(chat.prompt_commands(cx).any(|c| c.name == "release"));
         });
         // The model pill, the effort, the speed pill and the commands a
@@ -1956,7 +1969,7 @@ mod tests {
                     view.now,
                     chat.model_listing(cx),
                     chat.effort_text(cx).map(|t| t.label),
-                    chat.speed_label(cx),
+                    chat.speed_label(cx).map(|(label, _)| label),
                     chat.mode_text(cx).map(|t| t.label),
                     chat.prompt_commands(cx).any(|c| c.name == "release"),
                 )

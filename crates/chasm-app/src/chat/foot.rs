@@ -1,9 +1,10 @@
 //! How the composer's foot fits a narrow pane. Its pills give up text in
 //! a set order, each step with those before it, until the row holds
-//! them: first the notes on what the next turn takes, then the effort's,
-//! the mode's labels, each for a short one, then the effort pill and the
-//! mode pill (⇧⇥ still steps through the modes), unless it bypasses
-//! permissions, which always shows. Past the last step the model's name
+//! them: first the notes on what the next turn takes, then a speed pill
+//! that says only "Standard", then the effort's and the mode's labels,
+//! each for a short one, then the effort pill with any other speed pill,
+//! and the mode pill (⇧⇥ still steps through the modes), unless it
+//! bypasses permissions, which always shows. Past the last step the model's name
 //! is cut short; its mark and chevron stay.
 
 use std::cell::Cell;
@@ -22,18 +23,21 @@ pub(super) enum Squeeze {
     None,
     /// The "→ … from the next turn" notes go.
     Notes,
+    /// A speed pill that says only "Standard" goes.
+    Standard,
     /// The effort pill says "High", not "High effort".
     Effort,
     /// The mode pill says "Plan", not "Plan mode".
     Mode,
-    /// The effort pill goes.
+    /// The effort pill goes, and any speed pill.
     NoEffort,
     /// The mode pill goes.
     NoMode,
 }
 
-const STEPS: [Squeeze; 5] = [
+const STEPS: [Squeeze; 6] = [
     Squeeze::Notes,
+    Squeeze::Standard,
     Squeeze::Effort,
     Squeeze::Mode,
     Squeeze::NoEffort,
@@ -70,7 +74,7 @@ const PILL_GAP: f32 = 4.;
 /// The least squeeze that fits pills `need` design px wide in `room`,
 /// `savings` being what each step gives back, in order. The last step
 /// when none fits: what is left, the model's name gives up.
-pub(super) fn squeeze(room: f32, need: f32, savings: [f32; 5]) -> Squeeze {
+pub(super) fn squeeze(room: f32, need: f32, savings: [f32; 6]) -> Squeeze {
     if need <= room {
         return Squeeze::None;
     }
@@ -136,7 +140,7 @@ impl ChatView {
         };
         let mut need = 0.;
         let mut pills: usize = 0;
-        let mut savings = [0.; 5];
+        let mut savings = [0.; 6];
         let mut note = |note: Option<&str>, need: &mut f32| {
             if let Some(note) = note {
                 let w = NOTE_GAP + width(note, style::ty::CAPTION);
@@ -163,15 +167,15 @@ impl ChatView {
         };
         // Each with the step that shortens it and the one that hides it.
         let settings = [
-            (1, Some(3), self.effort_text(cx), effort_chrome),
+            (2, Some(4), self.effort_text(cx), effort_chrome),
             (
-                2,
-                (!self.bypasses(cx)).then_some(4),
+                3,
+                (!self.bypasses(cx)).then_some(5),
                 self.mode_text(cx),
                 SETTING_CHROME,
             ),
         ];
-        let mut shorter = [0.; 5];
+        let mut shorter = [0.; 6];
         for (step, hide, text, chrome) in settings {
             let Some(text) = text else { continue };
             pills += 1;
@@ -184,11 +188,11 @@ impl ChatView {
             }
             note(text.note.as_deref(), &mut need);
         }
-        if let Some(label) = self.speed_label(cx) {
+        if let Some((label, standard)) = self.speed_label(cx) {
             pills += 1;
             let speed = SETTING_CHROME + width(&label, style::ty::LABEL);
             need += speed;
-            savings[3] += speed + PILL_GAP;
+            savings[if standard { 1 } else { 4 }] += speed + PILL_GAP;
         }
         for (saving, more) in savings.iter_mut().zip(shorter) {
             *saving += more;
@@ -226,15 +230,80 @@ mod tests {
         assert_eq!(room.0.get(), Some(width));
     }
 
+    /// The widest room, narrowing, at which a blank Codex session that
+    /// bypasses permissions drops its speed pill, at `tier`, and its
+    /// effort pill.
+    fn speed_and_effort_gone(cx: &mut gpui::TestAppContext, tier: Option<&str>) -> (u32, u32) {
+        use super::super::tests::{asked, facts, live};
+        use chasm_model::{ApprovalMode, Harness, ModelOption, SpeedTier};
+
+        let mut snapshot = live(1, "");
+        snapshot.speed.tier = tier.map(Into::into);
+        snapshot.state.models.push(ModelOption {
+            id: "astra".into(),
+            name: "GPT-6.3-Astra".into(),
+            provider: None,
+            default: true,
+            efforts: ["low", "medium", "high"].map(String::from).into(),
+            default_effort: Some("medium".into()),
+            speeds: vec![SpeedTier {
+                id: "priority".into(),
+                name: "Fast".into(),
+                description: "2x speed".into(),
+            }],
+        });
+        let (chat, cx) = asked(cx, snapshot);
+        chat.update(cx, |chat, _| {
+            let mut session = facts(Harness::Codex, "/".into());
+            session.approvals = ApprovalMode::Skip;
+            session.blank = true;
+            chat.facts = Some(session);
+        });
+        cx.update(|window, cx| {
+            let chat = chat.read(cx);
+            assert!(chat.bypasses(cx));
+            let (_, standard) = chat.speed_label(cx).unwrap();
+            let (mut speed, mut effort) = (None, None);
+            for room in (0..800).rev() {
+                chat.foot_room.0.set(Some(room as f32));
+                let squeeze = chat.foot_squeeze(window, cx);
+                if squeeze >= Squeeze::NoEffort || (squeeze >= Squeeze::Standard && standard) {
+                    speed.get_or_insert(room);
+                }
+                if squeeze >= Squeeze::NoEffort {
+                    effort.get_or_insert(room);
+                }
+            }
+            (speed.unwrap(), effort.unwrap())
+        })
+    }
+
+    #[gpui::test]
+    fn a_standard_speed_gives_way_before_the_effort(cx: &mut gpui::TestAppContext) {
+        // "Standard" says nothing a turn doesn't take anyway: it goes
+        // first, and the effort shows on in the room it leaves.
+        let (speed, effort) = speed_and_effort_gone(cx, None);
+        assert!(speed > effort, "speed gone at {speed}, effort at {effort}");
+    }
+
+    #[gpui::test]
+    fn a_faster_speed_shows_as_long_as_the_effort(cx: &mut gpui::TestAppContext) {
+        // It costs more, so it doesn't go unseen while the effort shows.
+        let (speed, effort) = speed_and_effort_gone(cx, Some("priority"));
+        assert_eq!(speed, effort);
+    }
+
     #[test]
     fn pills_give_up_text_in_order_until_they_fit() {
-        // Notes 40, effort 30, mode 20; hiding the effort pill 60 more,
-        // the mode pill 50.
-        let savings = [40., 30., 20., 60., 50.];
-        let need = 300.;
-        assert_eq!(squeeze(300., need, savings), Squeeze::None);
-        assert_eq!(squeeze(299., need, savings), Squeeze::Notes);
-        assert_eq!(squeeze(260., need, savings), Squeeze::Notes);
+        // Notes 40, a standard speed pill 25, effort 30, mode 20; hiding
+        // the effort pill 60 more, the mode pill 50.
+        let savings = [40., 25., 30., 20., 60., 50.];
+        let need = 325.;
+        assert_eq!(squeeze(325., need, savings), Squeeze::None);
+        assert_eq!(squeeze(324., need, savings), Squeeze::Notes);
+        assert_eq!(squeeze(285., need, savings), Squeeze::Notes);
+        assert_eq!(squeeze(284., need, savings), Squeeze::Standard);
+        assert_eq!(squeeze(260., need, savings), Squeeze::Standard);
         assert_eq!(squeeze(259., need, savings), Squeeze::Effort);
         assert_eq!(squeeze(230., need, savings), Squeeze::Effort);
         assert_eq!(squeeze(210., need, savings), Squeeze::Mode);
@@ -244,7 +313,7 @@ mod tests {
         // Short of room even then, the model's name gives up the rest.
         assert_eq!(squeeze(20., need, savings), Squeeze::NoMode);
         // A step that gives nothing back, as with no note, is passed over.
-        let savings = [0., 30., 20., 60., 50.];
-        assert_eq!(squeeze(270., need, savings), Squeeze::Effort);
+        let savings = [0., 0., 30., 20., 60., 50.];
+        assert_eq!(squeeze(295., need, savings), Squeeze::Effort);
     }
 }
