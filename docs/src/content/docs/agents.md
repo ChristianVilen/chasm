@@ -35,6 +35,21 @@ OpenCode applies its own permission rules. Set permissions in OpenCode’s confi
 
 OpenCode resumes sessions from its own store and forks whole sessions. Rewinding starts a fresh session with carried context. Chasm does not import OpenCode history into search.
 
+When OpenCode advertises child updates, expand a subagent to see its own
+reasoning, messages and tool calls. Children can finish after the parent
+replies. Without that extension, Chasm shows the launch tool alone.
+Background shell results acknowledge the launch. OpenCode can send more
+assistant text when a command finishes, but ACP gives Chasm no separate
+exit event or stop control for that shell. The session stays idle while
+that text streams. Without a final frame, the last message remains open
+until the next message, prompt or process exit.
+
+Chasm shows compaction progress and failures, provider retries, and terminal
+quota rejections. Context size comes from the last model call and turn usage
+from the prompt response. OpenCode reports cost for the entire session,
+including children, so Chasm leaves per-turn cost blank. The tested versions
+did not send remaining quota counters over ACP.
+
 ### Default modes and harness
 
 Set starting modes per harness under `agents.default_mode.<harness>` in `config.yaml`:

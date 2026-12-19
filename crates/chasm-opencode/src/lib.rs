@@ -1,12 +1,19 @@
 //! OpenCode 2.x over ACP. Model IDs and effort variants belong to a session.
-use chasm_acp::{Dialect, acp_tool_kind, wire::RpcError};
-use chasm_model::{ItemBody, ModelOption, Question, QuestionOption, ToolKind};
+use chasm_acp::{Dialect, Route, acp_tool_kind, wire::RpcError};
+use chasm_model::{
+    AgentInfo, CanonicalEvent as Event, ItemBody, ItemId, ModelOption, Question, QuestionOption,
+    RunTracker, TaskId, ToolKind,
+};
 use serde_json::{Map, Value, json};
 
 #[cfg(test)]
 mod tests;
 
-pub struct OpenCode;
+mod live;
+pub use live::capabilities;
+
+#[derive(Default)]
+pub struct OpenCode(live::Live);
 
 fn supported(version: &str) -> bool {
     let Some(core) = version.split(['-', '+']).next() else {
@@ -20,6 +27,50 @@ fn supported(version: &str) -> bool {
 }
 
 impl Dialect for OpenCode {
+    fn negotiated(&mut self, client: &Value, result: &Value) {
+        self.0.children_enabled = client["_meta"][live::CHILDREN] == true
+            && result["agentCapabilities"]["_meta"][live::CHILDREN] == true;
+    }
+
+    fn unbounded_wakes(&self) -> bool {
+        true
+    }
+
+    fn notification(
+        &mut self,
+        run: &RunTracker,
+        method: &str,
+        params: &Value,
+        at_ms: i64,
+        out: &mut Vec<Event>,
+    ) -> Route {
+        self.0.notification(run, method, params, at_ms, out)
+    }
+
+    fn request_scope(&self, run: &RunTracker, params: &Value) -> Option<chasm_model::ScopeId> {
+        self.0.request_scope(run, params)
+    }
+
+    fn background_launch(
+        &mut self,
+        run: chasm_model::RunSeq,
+        call: &Value,
+        id: &ItemId,
+        parent: Option<&TaskId>,
+        out: &mut Vec<Event>,
+    ) -> Option<TaskId> {
+        self.0.launch(run, call, id, parent, out)
+    }
+
+    fn prompt_finished(
+        &mut self,
+        result: Result<&Value, &RpcError>,
+        at_ms: i64,
+        out: &mut Vec<Event>,
+    ) {
+        self.0.prompt_finished(result, at_ms, out);
+    }
+
     fn check_initialize(&self, result: &Value) -> Result<(), String> {
         let version = result["agentInfo"]["version"].as_str().unwrap_or("unknown");
         if result["protocolVersion"] != chasm_acp::wire::PROTOCOL_VERSION
@@ -62,6 +113,17 @@ impl Dialect for OpenCode {
                 error.message
             );
         }
+        if let Some(data) = &error.data
+            && let Some(kind) = data["errorName"]
+                .as_str()
+                .filter(|s| s.starts_with("provider."))
+        {
+            let message = error
+                .message
+                .strip_prefix("Internal error: ")
+                .unwrap_or(&error.message);
+            return format!("OpenCode {kind}: {message}");
+        }
         format!("OpenCode {method}: {}", error.message)
     }
 
@@ -82,6 +144,23 @@ impl Dialect for OpenCode {
             .as_str()
             .or_else(|| call["title"].as_str())
             .unwrap_or("tool");
+        if self.0.children_enabled && name == "subagent" {
+            let input = &call["rawInput"];
+            return ItemBody::Subagent {
+                task: None,
+                description: input["description"]
+                    .as_str()
+                    .unwrap_or("Subagent")
+                    .to_owned(),
+                prompt: input["prompt"].as_str().unwrap_or_default().to_owned(),
+                result: None,
+                ended_ms: None,
+                agent: AgentInfo {
+                    agent_type: input["agent"].as_str().map(str::to_owned),
+                    ..AgentInfo::default()
+                },
+            };
+        }
         let tool = match name {
             "shell" | "bash" => ToolKind::Bash,
             "read" => ToolKind::Read,
@@ -98,6 +177,16 @@ impl Dialect for OpenCode {
         };
         let mut input = call["rawInput"].clone();
         if let Some(obj) = input.as_object_mut() {
+            // Foreground commands can time out into the background. The
+            // receipt, not the requested timeout, tells what happened.
+            let meta = &call["rawOutput"]["metadata"];
+            if tool == ToolKind::Bash
+                && meta["status"] == "running"
+                && let Some(shell) = meta["shellID"].as_str()
+            {
+                obj.insert("background".into(), json!(true));
+                obj.insert("shellID".into(), json!(shell));
+            }
             for (from, to) in [
                 ("filePath", "file_path"),
                 ("oldString", "old_string"),

@@ -1,13 +1,69 @@
 //! What one agent does differently over ACP.
 
-use chasm_model::{ItemBody, ModelOption, Question, ToolKind};
+use chasm_model::{
+    CanonicalEvent, ItemBody, ItemId, ModelOption, Question, RunTracker, TaskId, TaskState,
+    ToolKind,
+};
 use serde_json::Value;
 
 use crate::wire::RpcError;
 
+/// Where a session notification belongs. Child content never controls the
+/// root's turn, context or settings.
+pub enum Route {
+    Standard,
+    Consumed,
+    Child(TaskId),
+    Finish(Box<TaskState>),
+}
+
 /// An agent's quirks, as hooks the [`AcpMapper`](crate::AcpMapper) asks.
 /// Every hook has the protocol's plain reading as its default.
 pub trait Dialect: Send {
+    fn negotiated(&mut self, _client: &Value, _result: &Value) {}
+
+    fn notification(
+        &mut self,
+        _run: &RunTracker,
+        _method: &str,
+        _params: &Value,
+        _at_ms: i64,
+        _out: &mut Vec<CanonicalEvent>,
+    ) -> Route {
+        Route::Standard
+    }
+
+    /// An agent can continue after a prompt response without ever sending
+    /// another turn boundary.
+    fn unbounded_wakes(&self) -> bool {
+        false
+    }
+
+    /// An unroutable request is unsupported, never a root approval.
+    fn request_scope(&self, _run: &RunTracker, _params: &Value) -> Option<chasm_model::ScopeId> {
+        Some(chasm_model::ScopeId::Main {})
+    }
+
+    /// A background launch acknowledgement replaces the tool result.
+    fn background_launch(
+        &mut self,
+        _run: chasm_model::RunSeq,
+        _call: &Value,
+        _id: &ItemId,
+        _parent: Option<&TaskId>,
+        _out: &mut Vec<CanonicalEvent>,
+    ) -> Option<TaskId> {
+        None
+    }
+
+    fn prompt_finished(
+        &mut self,
+        _result: Result<&Value, &RpcError>,
+        _at_ms: i64,
+        _out: &mut Vec<CanonicalEvent>,
+    ) {
+    }
+
     /// Checks the agent's `initialize` result: `Err` says why chasm can't
     /// run this agent, which ends the handshake's turn with that error.
     fn check_initialize(&self, _result: &Value) -> Result<(), String> {

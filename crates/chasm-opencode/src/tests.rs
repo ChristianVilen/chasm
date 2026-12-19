@@ -5,10 +5,172 @@ use chasm_model::{
 use serde_json::json;
 
 const TURNS: &str = include_str!("../fixtures/turns.jsonl");
+const EVENTS: &str = include_str!("../fixtures/events.jsonl");
+
+fn reduce(events: &[Event]) -> chasm_model::reducer::State {
+    use chasm_model::{
+        SpoolFile, SpoolPos,
+        reducer::{Evidence, State},
+    };
+    let mut state = State::default();
+    for (i, event) in events.iter().enumerate() {
+        let pos = SpoolPos {
+            run: RunSeq(1),
+            file: SpoolFile::Out,
+            offset: i as u64,
+            len: 1,
+        };
+        state.apply(
+            &Evidence {
+                pos,
+                at_ms: i as i64 + 1,
+            },
+            event.clone(),
+        );
+    }
+    state
+}
+
+#[test]
+fn retry_quota_compaction_and_shell_wake() {
+    let events = replay(EVENTS);
+    assert_eq!(events, replay(EVENTS));
+    let count = |f: fn(&Event) -> bool| events.iter().filter(|e| f(e)).count();
+    assert_eq!(
+        count(
+            |e| matches!(e,Event::ProviderRetry{retry:Some(r)} if r.attempt==Some(2) && r.reason.as_deref()==Some("Fixture rate limit"))
+        ),
+        1
+    );
+    assert_eq!(
+        count(|e| matches!(e, Event::ProviderRetry { retry: None })),
+        1
+    );
+    assert_eq!(
+        count(
+            |e| matches!(e,Event::RateLimit{limit} if limit.status=="rejected" && limit.windows.is_empty())
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            |e| matches!(e,Event::TurnEnded{outcome:TurnOutcome::Error{message},..} if message.contains("Fixture invalid input"))
+        ),
+        1
+    );
+    assert_eq!(count(|e| matches!(e, Event::Compacting {})), 2);
+    assert_eq!(
+        count(|e| matches!(e,Event::CompactFailed{message:Some(m)} if m.contains("template"))),
+        1
+    );
+    assert_eq!(count(|e| matches!(e, Event::Compacted { .. })), 1);
+    assert_eq!(count(|e| matches!(e, Event::Usage { .. })), 2);
+    assert_eq!(
+        count(
+            |e| matches!(e,Event::Usage{usage} if usage.input_tokens==40 && usage.output_tokens==6 && usage.context_window==Some(100000))
+        ),
+        1
+    );
+    assert_eq!(count(|e| matches!(e, Event::TurnStarted { .. })), 6);
+    assert_eq!(
+        count(
+            |e| matches!(e,Event::ItemResult{result,..} if result.preview.contains("moved to the background") && result.exit_code.is_none())
+        ),
+        1
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::TaskUpdated { .. }))
+    );
+    assert_eq!(replies(&events, "Done.").len(), 3);
+    let state = reduce(&events[..events.len() - 1]);
+    assert!(matches!(state.live().turn, chasm_model::TurnState::Idle {}));
+    assert!(state.live().provider_retry.is_none());
+    assert_eq!(
+        state.live().context.as_ref().and_then(|c| c.tokens),
+        Some(23)
+    );
+}
+
+#[test]
+fn child_shell_approval_after_parent_turn_is_one_scoped_step() {
+    let events = replay(include_str!("../fixtures/child.jsonl"));
+    let state = reduce(&events[..events.len() - 1]);
+    let [task] = state.live().tasks.as_slice() else {
+        panic!("expected a single child")
+    };
+    assert_eq!(task.step_count(), Some(1));
+    assert_eq!(task.status, chasm_model::TaskStatus::Completed);
+    assert!(matches!(state.live().turn, chasm_model::TurnState::Idle {}));
+    assert!(state.live().open_requests.is_empty());
+    let mut approvals = 0;
+    let mut results = 0;
+    for event in events {
+        match event {
+            Event::RequestOpened {
+                req: chasm_model::Request::Approval { subagent, .. },
+                ..
+            } => {
+                assert_eq!(subagent.as_ref(), Some(&task.id));
+                approvals += 1;
+            }
+            Event::ItemResult { result, .. } => {
+                assert_eq!(result.preview, "allowed\n");
+                results += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!((approvals, results), (1, 1));
+}
+
+#[test]
+fn child_outlives_prompt_and_keeps_its_own_text() {
+    use chasm_model::{ScopeId, TaskKind, TaskStatus};
+    let events = replay(TURNS);
+    let state = reduce(&events);
+    let [task] = state.live().tasks.as_slice() else {
+        panic!("{:?}", state.live().tasks)
+    };
+    assert_eq!(task.kind, TaskKind::Subagent);
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.description, "Check color");
+    assert_eq!(
+        task.item,
+        Some(chasm_model::ItemId::tool(RunSeq(1), "call_delegate"))
+    );
+    let blue = replies(&events, "Blue.");
+    assert_eq!(blue.len(), 1);
+    assert_eq!(
+        blue[0].scope,
+        ScopeId::Agent {
+            task: task.id.clone()
+        }
+    );
+    assert_eq!(blue[0].parent, task.item);
+    assert!(state.live().provider_retry.is_none());
+    assert!(state.live().rate_limit_rejection.is_none());
+}
+
+fn replies<'a>(events: &'a [Event], expected: &str) -> Vec<&'a chasm_model::Item> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let Event::ItemCompleted { item } = event else {
+                return None;
+            };
+            let ItemBody::AssistantText { text, .. } = &item.body else {
+                return None;
+            };
+            (text == expected).then_some(item)
+        })
+        .collect()
+}
 
 fn replay(record: &str) -> Vec<Event> {
-    let mut mapper = chasm_acp::AcpMapper::new(RunSeq(1), OpenCode);
-    record
+    let mut mapper = chasm_acp::AcpMapper::new(RunSeq(1), OpenCode::default());
+    let mut events: Vec<_> = record
         .lines()
         .enumerate()
         .flat_map(|(i, line)| {
@@ -29,7 +191,12 @@ fn replay(record: &str) -> Vec<Event> {
                 }
             })
         })
-        .collect()
+        .collect();
+    events.extend(mapper.end(chasm_model::RunOutcome::Exited {
+        status: Some(0),
+        signal: None,
+    }));
+    events
 }
 
 #[test]
@@ -80,6 +247,157 @@ fn live_choices_permissions_forms_and_steering() {
     );
 }
 
+fn play(frames: &[Value]) -> Vec<Event> {
+    replay(
+        &frames
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+fn child_frames() -> Vec<Value> {
+    include_str!("../fixtures/child.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn launch_receipt_before_creation_or_after_completion() {
+    for index in [10, 29] {
+        let mut frames = child_frames();
+        let launch = frames.remove(12);
+        frames.insert(index, launch);
+        let events = play(&frames);
+        let state = reduce(&events);
+        assert!(state.live().tasks[0].item.is_some(), "receipt at {index}");
+        assert_eq!(
+            state.live().tasks[0].status,
+            chasm_model::TaskStatus::Completed
+        );
+    }
+}
+
+#[test]
+fn foreign_child_request_is_unsupported() {
+    let mut frames = child_frames();
+    frames[22]["msg"]["params"]["sessionId"] = json!("foreign");
+    assert!(play(&frames).iter().any(|e| matches!(
+        e,
+        Event::RequestOpened {
+            req: chasm_model::Request::Unsupported { .. },
+            ..
+        }
+    )));
+}
+
+#[test]
+fn another_sessions_load_keeps_live_child_completion() {
+    let mut frames = child_frames();
+    let load = json!({
+        "jsonrpc": "2.0", "method": "session/load", "id": 999,
+        "params": {"sessionId": "foreign"}
+    });
+    frames.insert(30, json!({"dir": "in", "t_ms": 2000, "msg": load}));
+    let state = reduce(&play(&frames));
+    assert_eq!(
+        state.live().tasks[0].status,
+        chasm_model::TaskStatus::Completed
+    );
+}
+
+#[test]
+fn consecutive_wake_messages_have_distinct_items() {
+    let mut frames = child_frames();
+    let mut wake = frames[32].clone();
+    wake["msg"]["params"]["update"]["messageId"] = json!("next");
+    frames.push(wake);
+    let events = play(&frames);
+    assert!(replies(&events, "Done.Done.").is_empty());
+    assert_eq!(replies(&events, "Done.").len(), 4);
+    let live = reduce(&events[..events.len() - 2]);
+    assert!(matches!(live.live().turn, chasm_model::TurnState::Idle {}));
+}
+
+#[test]
+fn repeated_status_and_telemetry_do_not_duplicate_events() {
+    let repeat = |record: &str| {
+        let mut frames = Vec::new();
+        for line in record.lines() {
+            let frame: Value = serde_json::from_str(line).unwrap();
+            let params = &frame["msg"]["params"];
+            let update = &params["update"];
+            if params["type"] == "status"
+                || update["sessionUpdate"] == "compaction_update"
+                || update["_meta"].get("opencode/retry").is_some()
+                || update["sessionUpdate"] == "usage_update"
+            {
+                frames.push(line);
+            }
+            frames.push(line);
+        }
+        let counts = |events: Vec<Event>| {
+            events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Event::TaskUpdated { .. }
+                            | Event::ProviderRetry { .. }
+                            | Event::Context { .. }
+                            | Event::Compacting {}
+                            | Event::Compacted { .. }
+                            | Event::CompactFailed { .. }
+                    )
+                })
+                .count()
+        };
+        assert_eq!(counts(replay(record)), counts(replay(&frames.join("\n"))));
+    };
+    repeat(EVENTS);
+    repeat(TURNS);
+}
+
+#[test]
+fn scoped_replay_and_optional_capabilities() {
+    let mut client = json!({"elicitation":{"form":{}}});
+    capabilities(&mut client);
+    assert_eq!(client["session"]["compaction"], json!({}));
+    assert_eq!(client["elicitation"]["form"], json!({}));
+    assert_eq!(client["_meta"][live::CHILDREN], true);
+    let mut frames: Vec<Value> = TURNS
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+
+    let original = play(&frames);
+    let child = frames
+        .iter()
+        .position(|f| f["msg"]["params"]["update"]["content"]["text"] == "Blue.")
+        .unwrap();
+    let mut foreign = frames[child].clone();
+    foreign["msg"]["params"]["rootSessionId"] = json!("foreign");
+    let mut repeated = frames[child].clone();
+    repeated["msg"]["params"]["_meta"] = json!({"isReplay":true});
+    let mut projected = frames[child].clone();
+    projected["msg"]["method"] = json!("session/update");
+    projected["msg"]["params"]["sessionId"] = frames[3]["msg"]["result"]["sessionId"].clone();
+    frames.splice(child..child, [foreign, repeated, projected]);
+    let count = |events: &[Event]| replies(events, "Blue.").len();
+    assert_eq!(count(&original), 1);
+    assert_eq!(count(&play(&frames)), 1);
+    frames[1]["msg"]["result"]["agentCapabilities"]["_meta"] = json!({});
+    let unsupported = play(&frames);
+    assert_eq!(count(&unsupported), 0);
+    assert!(
+        !unsupported
+            .iter()
+            .any(|e| matches!(e, Event::TaskUpdated { .. }))
+    );
+}
+
 #[test]
 fn resume_and_fork_have_their_own_ready_sessions() {
     let events = replay(include_str!("../fixtures/restart.jsonl"));
@@ -94,6 +412,18 @@ fn resume_and_fork_have_their_own_ready_sessions() {
         .collect();
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::TurnStarted { .. }))
+            .count(),
+        2
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::TaskUpdated { .. }))
+    );
 }
 
 #[test]
@@ -105,7 +435,7 @@ fn authentication_errors_explain_how_to_sign_in() {
             message: "Unauthorized".into(),
         };
         assert!(
-            OpenCode
+            OpenCode::default()
                 .error_message("session/prompt", &error)
                 .contains("opencode auth login")
         );
@@ -121,7 +451,7 @@ fn tool_names_and_input_keys() {
         ("apply_patch", ToolKind::Edit),
         ("execute", ToolKind::Other),
     ] {
-        let ItemBody::ToolCall { tool, input, .. } = OpenCode.tool(
+        let ItemBody::ToolCall { tool, input, .. } = OpenCode::default().tool(
             &json!({"name":name,"rawInput":{"filePath":"a","oldString":"x","newString":"y"}}),
         ) else {
             panic!()
@@ -139,14 +469,14 @@ fn checks_agent_version_and_capabilities() {
     let mut result =
         serde_json::from_str::<Value>(TURNS.lines().nth(1).unwrap()).unwrap()["msg"]["result"]
             .take();
-    assert!(OpenCode.check_initialize(&result).is_ok());
+    assert!(OpenCode::default().check_initialize(&result).is_ok());
     result["agentInfo"]["version"] = json!("1.9.9");
-    assert!(OpenCode.check_initialize(&result).is_err());
+    assert!(OpenCode::default().check_initialize(&result).is_err());
     result["agentInfo"]["version"] = json!("2.invalid");
-    assert!(OpenCode.check_initialize(&result).is_err());
+    assert!(OpenCode::default().check_initialize(&result).is_err());
     result["agentInfo"]["version"] = json!("2.6.4");
     result["_meta"]["steering"]["supported"] = json!(false);
-    assert!(OpenCode.check_initialize(&result).is_err());
+    assert!(OpenCode::default().check_initialize(&result).is_err());
 }
 
 #[test]
@@ -155,7 +485,7 @@ fn repeated_questions_are_distinct_and_keep_their_field_ids() {
         "q0":{"type":"string","description":"Name"},
         "q1":{"type":"string","description":"Name"}
     }}});
-    let questions = OpenCode.questions(&params).unwrap();
+    let questions = OpenCode::default().questions(&params).unwrap();
     assert_ne!(questions[0].question, questions[1].question);
     assert_eq!(questions[1].id.as_deref(), Some("q1"));
 }
@@ -167,7 +497,7 @@ fn multi_select_and_custom_answers_round_trip() {
         "q0_custom":{"type":"string"},
         "q1":{"type":"string","description":"Name"}
     }}});
-    let questions = OpenCode.questions(&params).unwrap();
+    let questions = OpenCode::default().questions(&params).unwrap();
     let mut content = Map::new();
     answer(&mut content, &questions[0], &["Red".into()], Some("Azure")).unwrap();
     answer(&mut content, &questions[1], &[], Some("Sky")).unwrap();
@@ -176,14 +506,14 @@ fn multi_select_and_custom_answers_round_trip() {
         json!({"q0":["Red"],"q0_custom":"Azure","q1":"Sky"})
     );
     assert_eq!(
-        OpenCode.answers(&questions, &Value::Object(content)),
+        OpenCode::default().answers(&questions, &Value::Object(content)),
         ["Red, Azure", "Sky"]
     );
 }
 
 #[test]
 fn missed_steer_returns_to_the_queue_until_dispatched() {
-    let mut mapper = chasm_acp::AcpMapper::new(RunSeq(1), OpenCode);
+    let mut mapper = chasm_acp::AcpMapper::new(RunSeq(1), OpenCode::default());
     let send = |mapper: &mut chasm_acp::AcpMapper<OpenCode>, bytes: &[u8]| {
         mapper.evidence(RunEvidence::In {
             req_id: 1,

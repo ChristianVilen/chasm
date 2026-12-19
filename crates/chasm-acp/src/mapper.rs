@@ -6,12 +6,13 @@ use std::collections::HashMap;
 use chasm_model::{
     AgentCommand, AlwaysOffer, ApprovalOptions, AtKind, CanonicalEvent, CommandKind, Delta,
     Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus, Question, Request, RequestId,
-    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine, Todo,
-    TodoOp, TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine,
+    StepKind, StepState, TaskId, TaskStatus, Todo, TodoOp, TodoStatus, ToolKind, ToolOutcome,
+    ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
-use crate::dialect::{Dialect, permission_kind};
+use crate::dialect::{Dialect, Route, permission_kind};
 use crate::wire::{self, Id, Message, RpcError};
 
 /// Decodes one run of an ACP agent: what chasm wrote to it and what it
@@ -24,8 +25,8 @@ use crate::wire::{self, Id, Message, RpcError};
 /// - a prompt is `user:<uuid>` of the chasm action its `_meta` names, or
 ///   `user:<run>-<JSON-RPC id>` for one chasm didn't attribute;
 /// - a tool call is `tool:<toolCallId>`;
-/// - ACP text and reasoning chunks carry no message ID, so an item of them
-///   is keyed by its first chunk's position in `out.bin`;
+/// - text and reasoning are keyed by the first chunk's position in
+///   `out.bin`, even when the agent supplies a message ID;
 /// - an agent's request is `req:` its run and JSON-RPC ID.
 pub struct AcpMapper<D> {
     run: RunTracker,
@@ -64,7 +65,9 @@ pub struct AcpMapper<D> {
     /// The failure the turn's latest assistant text reports, if it ends on
     /// it.
     failure: Option<String>,
-    text: Option<Text>,
+    /// A child can be speaking while the parent streams its next turn.
+    text: HashMap<ScopeId, Text>,
+    launches: HashMap<TaskId, ItemId>,
     /// Tool calls by `toolCallId`.
     tools: HashMap<String, Tool>,
     /// The agent's requests awaiting chasm's answer.
@@ -72,7 +75,8 @@ pub struct AcpMapper<D> {
 }
 
 enum Call {
-    Initialize,
+    Initialize(Value),
+    Load(String),
     New,
     Resume {
         session: String,
@@ -96,12 +100,14 @@ enum Call {
 struct Text {
     id: ItemId,
     reasoning: bool,
+    message: Option<String>,
     text: String,
     at_ms: i64,
     turn: Option<TurnId>,
 }
 
 struct Tool {
+    scope: ScopeId,
     /// The call as the agent last described it, updates merged in, until
     /// it ends.
     call: Value,
@@ -116,6 +122,7 @@ struct Tool {
 enum Ask {
     /// A permission request and the options it offered.
     Permission {
+        child: Option<TaskId>,
         options: Value,
     },
     /// A question request and the questions it asked.
@@ -158,6 +165,9 @@ impl<D: Dialect> RunMapper for AcpMapper<D> {
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
         self.run.ensure(None, &mut out);
+        if self.dialect.unbounded_wakes() && !self.turns.is_active() {
+            self.flush_text(ItemStatus::Complete, &mut out);
+        }
         out.push(CanonicalEvent::RunEnded { outcome });
         out
     }
@@ -183,7 +193,8 @@ impl<D: Dialect> AcpMapper<D> {
             missed_steers: Vec::new(),
             usage: UsageSnapshot::default(),
             failure: None,
-            text: None,
+            text: HashMap::new(),
+            launches: HashMap::new(),
             tools: HashMap::new(),
             asks: HashMap::new(),
         }
@@ -199,7 +210,7 @@ impl<D: Dialect> AcpMapper<D> {
         let known = match Message::parse(text) {
             Some(Message::Response { id, result }) => match self.calls.remove(&id) {
                 Some(call) => {
-                    self.reply(call, result, out);
+                    self.reply(call, result, at.at_ms(), out);
                     true
                 }
                 None => false,
@@ -212,14 +223,66 @@ impl<D: Dialect> AcpMapper<D> {
             }
             Some(Message::Request { .. }) => false,
             Some(Message::Notification { method, params }) => match method.as_str() {
-                "session/update" => self.update(&params["update"], at, out),
                 "$/cancel_request" => {
                     if let Some(id) = Id::from_value(&params["requestId"]) {
                         self.resolve(&id, Resolution::Cancelled {}, out);
                     }
                     true
                 }
-                _ => false,
+                // A load replays session history before its reply.
+                _ if self.calls.values().any(|call| {
+                    let Call::Load(session) = call else {
+                        return false;
+                    };
+                    params["sessionId"] == *session || params["rootSessionId"] == *session
+                }) =>
+                {
+                    true
+                }
+                _ => match self
+                    .dialect
+                    .notification(&self.run, &method, &params, at.at_ms(), out)
+                {
+                    Route::Standard if method == "session/update" => {
+                        self.update(&params["update"], None, at, out)
+                    }
+                    Route::Standard => false,
+                    Route::Consumed => {
+                        // Compaction invalidates the last context measurement,
+                        // even if the next model call reports the same size.
+                        if let Some(CanonicalEvent::Compacted { post_tokens, .. }) = out.last() {
+                            self.tokens = *post_tokens;
+                        }
+                        true
+                    }
+                    Route::Child(task) => self.update(&params["update"], Some(task), at, out),
+                    Route::Finish(task) => {
+                        let scope = ScopeId::Agent {
+                            task: task.id.clone(),
+                        };
+                        if task.status == TaskStatus::Completed
+                            && let Some(text) = self.text.get(&scope).filter(|t| !t.reasoning)
+                        {
+                            out.push(CanonicalEvent::SubagentReported {
+                                task: task.id.clone(),
+                                text: Some(text.text.clone()),
+                                stats: Default::default(),
+                            });
+                        }
+                        let status = if task.status == TaskStatus::Stopped {
+                            ItemStatus::Interrupted
+                        } else {
+                            ItemStatus::Complete
+                        };
+                        self.finish_text(&scope, status, out);
+                        self.launches.remove(&task.id);
+                        self.asks.retain(|_, ask| {
+                            !matches!(ask, Ask::Permission { child: Some(t), .. } if t == &task.id)
+                        });
+                        out.push(CanonicalEvent::TaskUpdated { task: *task });
+                        true
+                    }
+                },
             },
             None => false,
         };
@@ -237,7 +300,10 @@ impl<D: Dialect> AcpMapper<D> {
         match msg {
             Message::Request { id, method, params } => {
                 let call = match method.as_str() {
-                    "initialize" => Call::Initialize,
+                    "initialize" => Call::Initialize(params["clientCapabilities"].clone()),
+                    "session/load" if let Some(session) = params["sessionId"].as_str() => {
+                        Call::Load(session.to_owned())
+                    }
                     "session/new" => Call::New,
                     "session/fork" => Call::Fork,
                     "session/resume" => Call::Resume {
@@ -264,7 +330,11 @@ impl<D: Dialect> AcpMapper<D> {
             }
             Message::Notification { method, .. } => {
                 if method == "session/cancel" {
-                    for tool in self.tools.values_mut().filter(|t| !t.done) {
+                    for tool in self
+                        .tools
+                        .values_mut()
+                        .filter(|t| !t.done && matches!(t.scope, ScopeId::Main {}))
+                    {
                         tool.cancelled = true;
                     }
                 }
@@ -279,7 +349,7 @@ impl<D: Dialect> AcpMapper<D> {
                         action: None,
                         message: Some(e.message),
                     },
-                    (Ask::Permission { options }, Ok(r)) => {
+                    (Ask::Permission { options, .. }, Ok(r)) => {
                         let outcome = &r["outcome"];
                         match outcome["outcome"].as_str() {
                             Some("selected") => {
@@ -397,18 +467,25 @@ impl<D: Dialect> AcpMapper<D> {
         &mut self,
         call: Call,
         result: Result<Value, RpcError>,
+        at_ms: i64,
         out: &mut Vec<CanonicalEvent>,
     ) {
+        if matches!(call, Call::Prompt { .. }) {
+            self.dialect.prompt_finished(result.as_ref(), at_ms, out);
+        }
         match (call, result) {
-            (Call::Initialize, Ok(r)) => match self.dialect.check_initialize(&r) {
-                Ok(()) => out.push(CanonicalEvent::Handshake {
-                    stage: Handshake::Initialized {
-                        appends_system_prompt: self.dialect.appends_system_prompt(&r),
-                    },
-                }),
+            (Call::Initialize(client), Ok(r)) => match self.dialect.check_initialize(&r) {
+                Ok(()) => {
+                    self.dialect.negotiated(&client, &r);
+                    out.push(CanonicalEvent::Handshake {
+                        stage: Handshake::Initialized {
+                            appends_system_prompt: self.dialect.appends_system_prompt(&r),
+                        },
+                    })
+                }
                 Err(message) => self.fail(TurnOutcome::Error { message }, out),
             },
-            (Call::Initialize, Err(e)) => {
+            (Call::Initialize(_), Err(e)) => {
                 let outcome = self.failure("initialize", &e);
                 self.fail(outcome, out);
             }
@@ -493,7 +570,7 @@ impl<D: Dialect> AcpMapper<D> {
                     });
                 }
             }
-            (Call::Other, _) => {}
+            (Call::Load(_) | Call::Other, _) => {}
         }
     }
 
@@ -614,14 +691,23 @@ impl<D: Dialect> AcpMapper<D> {
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
-        self.flush_text(ItemStatus::Complete, out);
-        self.ensure_turn(out);
+        let scope = self.dialect.request_scope(&self.run, params);
+        if let Some(scope) = &scope {
+            self.finish_text(scope, ItemStatus::Complete, out);
+            if matches!(scope, ScopeId::Main {}) {
+                self.ensure_turn(out);
+            }
+        }
         let (ask, req) = match method {
-            "session/request_permission" => {
+            "session/request_permission" if let Some(scope) = scope => {
+                let child = match &scope {
+                    ScopeId::Main {} => None,
+                    ScopeId::Agent { task } => Some(task.clone()),
+                };
                 let call = &params["toolCall"];
-                let item = self.tool(call, at, false, out);
+                let item = self.tool(call, &scope, at, false, out);
                 let body = self
-                    .tool_body(call)
+                    .tool_body(call, &scope)
                     .unwrap_or_else(|| self.dialect.tool(call));
                 let (tool, input) = match body {
                     ItemBody::ToolCall { name, input, .. } => (name, input),
@@ -665,23 +751,31 @@ impl<D: Dialect> AcpMapper<D> {
                     reject: once("reject_once"),
                 };
                 (
-                    Ask::Permission { options },
+                    Ask::Permission {
+                        options,
+                        child: child.clone(),
+                    },
                     Request::Approval {
                         tool,
                         input,
                         item,
                         always,
                         options: Some(choices),
-                        subagent: None,
+                        subagent: child,
                     },
                 )
             }
-            "elicitation/create" if let Some(questions) = self.dialect.questions(params) => (
-                Ask::Question {
-                    questions: questions.clone(),
-                },
-                Request::Question { questions },
-            ),
+            "elicitation/create"
+                if scope.is_some()
+                    && let Some(questions) = self.dialect.questions(params) =>
+            {
+                (
+                    Ask::Question {
+                        questions: questions.clone(),
+                    },
+                    Request::Question { questions },
+                )
+            }
             _ => (
                 Ask::Unsupported,
                 Request::Unsupported {
@@ -708,7 +802,14 @@ impl<D: Dialect> AcpMapper<D> {
 
     /// A `session/update`. Returns `false` for one it doesn't know, which
     /// the caller keeps raw.
-    fn update(&mut self, u: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) -> bool {
+    fn update(
+        &mut self,
+        u: &Value,
+        child: Option<TaskId>,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> bool {
+        let scope = scope_of(child.as_ref());
         match u["sessionUpdate"].as_str().unwrap_or_default() {
             kind @ ("agent_message_chunk" | "agent_thought_chunk") => {
                 let content = &u["content"];
@@ -718,7 +819,14 @@ impl<D: Dialect> AcpMapper<D> {
                 else {
                     return false;
                 };
-                self.chunk(kind == "agent_thought_chunk", text, at, out);
+                self.chunk(
+                    &scope,
+                    kind == "agent_thought_chunk",
+                    u["messageId"].as_str(),
+                    text,
+                    at,
+                    out,
+                );
             }
             "tool_call" | "tool_call_update" => {
                 if u["toolCallId"].as_str().is_none() {
@@ -728,11 +836,14 @@ impl<D: Dialect> AcpMapper<D> {
                 // turn; a new call is new work.
                 let id = u["toolCallId"].as_str().unwrap_or_default();
                 if !self.tools.contains_key(id) {
-                    self.flush_text(ItemStatus::Complete, out);
-                    self.ensure_turn(out);
+                    self.finish_text(&scope, ItemStatus::Complete, out);
+                    if child.is_none() {
+                        self.ensure_turn(out);
+                    }
                 }
-                self.tool(u, at, true, out);
+                self.tool(u, &scope, at, true, out);
             }
+            _ if child.is_some() => {}
             "plan" => {
                 let Some(entries) = u["entries"].as_array() else {
                     return false;
@@ -793,7 +904,9 @@ impl<D: Dialect> AcpMapper<D> {
 
     fn chunk(
         &mut self,
+        scope: &ScopeId,
         reasoning: bool,
+        message: Option<&str>,
         text: &str,
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
@@ -801,11 +914,17 @@ impl<D: Dialect> AcpMapper<D> {
         if text.is_empty() {
             return;
         }
-        if self.text.as_ref().is_some_and(|t| t.reasoning != reasoning) {
-            self.flush_text(ItemStatus::Complete, out);
+        if self
+            .text
+            .get(scope)
+            .is_some_and(|t| t.reasoning != reasoning || t.message.as_deref() != message)
+        {
+            self.finish_text(scope, ItemStatus::Complete, out);
         }
-        self.ensure_turn(out);
-        if self.text.is_none() {
+        if matches!(scope, ScopeId::Main {}) {
+            self.ensure_turn(out);
+        }
+        if !self.text.contains_key(scope) {
             let (kind, at_kind) = if reasoning {
                 (ItemKind::Reasoning {}, AtKind::Reasoning)
             } else {
@@ -815,18 +934,22 @@ impl<D: Dialect> AcpMapper<D> {
             out.push(CanonicalEvent::ItemStarted {
                 id: id.clone(),
                 kind,
-                scope: ScopeId::Main {},
-                parent: None,
+                scope: scope.clone(),
+                parent: self.parent(scope),
             });
-            self.text = Some(Text {
-                id,
-                reasoning,
-                text: String::new(),
-                at_ms: at.at_ms(),
-                turn: self.turns.current(),
-            });
+            self.text.insert(
+                scope.clone(),
+                Text {
+                    id,
+                    reasoning,
+                    message: message.map(str::to_owned),
+                    text: String::new(),
+                    at_ms: at.at_ms(),
+                    turn: self.turns.current(),
+                },
+            );
         }
-        let open = self.text.as_mut().expect("opened above");
+        let open = self.text.get_mut(scope).expect("opened above");
         open.text.push_str(text);
         out.push(CanonicalEvent::ItemDelta {
             id: open.id.clone(),
@@ -839,13 +962,26 @@ impl<D: Dialect> AcpMapper<D> {
     /// Completes the text being streamed, which the next item or the
     /// turn's end ends. Assistant text says whether the turn failed.
     fn flush_text(&mut self, status: ItemStatus, out: &mut Vec<CanonicalEvent>) {
-        let Some(t) = self.text.take() else {
+        self.finish_text(&ScopeId::Main {}, status, out);
+    }
+
+    fn parent(&self, scope: &ScopeId) -> Option<ItemId> {
+        match scope {
+            ScopeId::Agent { task } => self.launches.get(task).cloned(),
+            ScopeId::Main {} => None,
+        }
+    }
+
+    fn finish_text(&mut self, scope: &ScopeId, status: ItemStatus, out: &mut Vec<CanonicalEvent>) {
+        let Some(t) = self.text.remove(scope) else {
             return;
         };
         let body = if t.reasoning {
             ItemBody::Reasoning { text: t.text }
         } else {
-            self.failure = self.dialect.turn_failure(&t.text);
+            if matches!(scope, ScopeId::Main {}) {
+                self.failure = self.dialect.turn_failure(&t.text);
+            }
             ItemBody::AssistantText {
                 text: t.text,
                 resume_at: None,
@@ -854,8 +990,8 @@ impl<D: Dialect> AcpMapper<D> {
         out.push(CanonicalEvent::ItemCompleted {
             item: Item {
                 id: t.id,
-                scope: ScopeId::Main {},
-                parent: None,
+                scope: scope.clone(),
+                parent: self.parent(scope),
                 turn: t.turn,
                 status,
                 at_ms: t.at_ms,
@@ -869,27 +1005,57 @@ impl<D: Dialect> AcpMapper<D> {
     fn tool(
         &mut self,
         update: &Value,
+        scope: &ScopeId,
         at: &StdoutLine<'_>,
         report_progress: bool,
         out: &mut Vec<CanonicalEvent>,
     ) -> Option<ItemId> {
         let call_id = update["toolCallId"].as_str()?;
         let id = ItemId::tool(self.run.seq, call_id);
+        let parent = self.parent(scope);
+        let child = match scope {
+            ScopeId::Agent { task } => Some(task),
+            _ => None,
+        };
+        let item = |body, turn| tool_item(&id, body, turn, at, scope, parent.clone());
         match self.tools.get_mut(call_id) {
             None => {
                 // A new tool call means the turn went on past any failure.
-                self.failure = None;
+                if child.is_none() {
+                    self.failure = None;
+                }
                 let body = self.dialect.tool(update);
                 out.push(CanonicalEvent::ItemStarted {
                     id: id.clone(),
                     kind: body.kind(),
-                    scope: ScopeId::Main {},
-                    parent: None,
+                    scope: scope.clone(),
+                    parent: self.parent(scope),
                 });
-                out.push(tool_item(&id, body.clone(), self.turns.current(), at));
+                out.push(item(body.clone(), self.turns.current()));
+                if let Some(task) = child {
+                    let kind = match &body {
+                        ItemBody::ToolCall { tool, .. } => match tool {
+                            ToolKind::Bash => StepKind::Command,
+                            ToolKind::Read | ToolKind::WebFetch => StepKind::Read,
+                            ToolKind::Edit | ToolKind::Write => StepKind::Edit,
+                            ToolKind::Glob | ToolKind::Grep | ToolKind::WebSearch => {
+                                StepKind::Search
+                            }
+                            _ => StepKind::Other,
+                        },
+                        _ => StepKind::Other,
+                    };
+                    out.push(CanonicalEvent::TaskStep {
+                        task: task.clone(),
+                        step: id.clone(),
+                        kind: Some(kind),
+                        state: StepState::Running,
+                    });
+                }
                 self.tools.insert(
                     call_id.to_owned(),
                     Tool {
+                        scope: scope.clone(),
                         call: update.clone(),
                         body,
                         turn: self.turns.current(),
@@ -898,6 +1064,7 @@ impl<D: Dialect> AcpMapper<D> {
                     },
                 );
             }
+            Some(tool) if tool.scope != *scope => return None,
             // An ended call's item is final.
             Some(tool) if tool.done => return Some(id),
             Some(tool) => {
@@ -917,8 +1084,8 @@ impl<D: Dialect> AcpMapper<D> {
                 let body = self.dialect.tool(&tool.call);
                 if tool.body != body {
                     tool.body = body.clone();
-                    out.push(tool_item(&id, body, tool.turn, at));
-                } else if progress {
+                    out.push(item(body, tool.turn));
+                } else if progress && child.is_none() {
                     out.push(CanonicalEvent::WorkObserved {});
                 }
             }
@@ -933,6 +1100,25 @@ impl<D: Dialect> AcpMapper<D> {
         tool.done = true;
         // The final update's output, else what an earlier one reported.
         let call = std::mem::take(&mut tool.call);
+        if let Some(task) = child {
+            out.push(CanonicalEvent::TaskStep {
+                task: task.clone(),
+                step: id.clone(),
+                kind: None,
+                state: if outcome == ToolOutcome::Success {
+                    StepState::Done
+                } else {
+                    StepState::Failed
+                },
+            });
+        }
+        if let Some(task) = self
+            .dialect
+            .background_launch(self.run.seq, &call, &id, child, out)
+        {
+            self.launches.insert(task, id.clone());
+            return Some(id);
+        }
         let own = tool_output(update);
         // Only the final update's own output can be read back from its line.
         let readable = !own.is_empty();
@@ -953,9 +1139,10 @@ impl<D: Dialect> AcpMapper<D> {
 
     /// The item of a tool call the agent hasn't announced, as its
     /// permission request describes it.
-    fn tool_body(&self, call: &Value) -> Option<ItemBody> {
+    fn tool_body(&self, call: &Value, scope: &ScopeId) -> Option<ItemBody> {
         let id = call["toolCallId"].as_str()?;
-        Some(self.tools.get(id)?.body.clone())
+        let tool = self.tools.get(id)?;
+        (tool.scope == *scope).then(|| tool.body.clone())
     }
 
     /// Adds a prompt's share to the usage of its turn and the prompts it
@@ -1033,7 +1220,7 @@ impl<D: Dialect> AcpMapper<D> {
     /// Starts a turn for output that arrives with none running: the agent
     /// went on by itself.
     fn ensure_turn(&mut self, out: &mut Vec<CanonicalEvent>) {
-        if !self.turns.is_active() {
+        if !self.turns.is_active() && !self.dialect.unbounded_wakes() {
             self.start_turn(TurnCause::Resume {}, out);
         }
     }
@@ -1070,8 +1257,14 @@ impl<D: Dialect> AcpMapper<D> {
         self.failure = None;
         out.push(CanonicalEvent::TurnEnded { turn, outcome });
         if self.prompts.is_empty() {
-            // With no prompt left, nothing the agent asked is still wanted.
-            let mut open: Vec<Id> = self.asks.keys().cloned().collect();
+            // A child can keep working and waiting for approval after
+            // its parent's prompt returns.
+            let mut open: Vec<Id> = self
+                .asks
+                .iter()
+                .filter(|(_, ask)| !matches!(ask, Ask::Permission { child: Some(_), .. }))
+                .map(|(id, _)| id.clone())
+                .collect();
             open.sort_by_key(Id::text);
             for id in open {
                 self.resolve(&id, Resolution::Cancelled {}, out);
@@ -1089,17 +1282,25 @@ impl<D: Dialect> AcpMapper<D> {
     }
 }
 
+fn scope_of(child: Option<&TaskId>) -> ScopeId {
+    child.map_or(ScopeId::Main {}, |task| ScopeId::Agent {
+        task: task.clone(),
+    })
+}
+
 fn tool_item(
     id: &ItemId,
     body: ItemBody,
     turn: Option<TurnId>,
     at: &StdoutLine<'_>,
+    scope: &ScopeId,
+    parent: Option<ItemId>,
 ) -> CanonicalEvent {
     CanonicalEvent::ItemCompleted {
         item: Item {
             id: id.clone(),
-            scope: ScopeId::Main {},
-            parent: None,
+            scope: scope.clone(),
+            parent,
             turn,
             status: ItemStatus::Complete,
             at_ms: at.at_ms(),

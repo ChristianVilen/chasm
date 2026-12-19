@@ -32,21 +32,7 @@ fn choices_denial_question_and_steering_survive_replay() {
     );
     let mut live = Live::opencode(&[script]);
     let mut app = App::new(&live);
-    let result = app.act(Action::NewSession {
-        parent: None,
-        harness: Harness::OpenCode,
-        cwd: live.env.home.path().to_str().unwrap().into(),
-        resume: None,
-        fork: false,
-        ask_approvals: false,
-    });
-    let ActResult::Done {
-        created: Some(Created::Session { session }),
-        ..
-    } = result
-    else {
-        panic!("{result:?}")
-    };
+    let session = new_session(&live, &mut app);
     let id = session.to_string();
     let send = |text: &str, mode| Action::Send {
         session,
@@ -151,4 +137,85 @@ fn choices_denial_question_and_steering_survive_replay() {
     act(&mut app, send("Late message", SendMode::Steer));
     wait(6);
     assert!(live.live_state(&id).open_requests.is_empty());
+}
+
+fn new_session(live: &Live, app: &mut App) -> chasm_model::SessionId {
+    let result = app.act(Action::NewSession {
+        parent: None,
+        harness: Harness::OpenCode,
+        cwd: live.env.home.path().to_str().unwrap().into(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    });
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = result
+    else {
+        panic!("{result:?}")
+    };
+    session
+}
+
+#[test]
+fn child_permission_and_report_survive_daemon_restart() {
+    // Omit mode requests used to drain stdout by the recorder.
+    let script = include_str!("../../../chasm-opencode/fixtures/child.jsonl")
+        .lines()
+        .enumerate()
+        .filter(|(i, _)| matches!(i + 1, 1..=18 | 20..=24 | 27..=33))
+        .map(|(i, line)| {
+            let mut frame: serde_json::Value = serde_json::from_str(line).unwrap();
+            if i == 0 {
+                let caps = &frame["msg"]["params"]["clientCapabilities"];
+                frame["match"] = serde_json::json!({"params":{"clientCapabilities":caps}});
+            }
+            format!("{frame}\n")
+        })
+        .collect::<String>();
+    let mut live = Live::opencode(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    let result = app.act(Action::Send {
+        session,
+        text: "Probe delegate".into(),
+        mode: SendMode::Queue,
+        attachments: vec![],
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    });
+    assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+    wait_until("child approval", || {
+        !live.live_state(&id).open_requests.is_empty()
+    });
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let state = live.live_state(&id);
+    assert_eq!(state.turn, TurnState::Idle {});
+    let open = &state.open_requests[0];
+    assert_eq!(open.req.subagent(), Some(&state.tasks[0].id));
+    let result = app.act(Action::Approve {
+        session,
+        request: open.id.clone(),
+        mode: None,
+        from: None,
+    });
+    assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+    wait_until("child report", || {
+        live.live_state(&id).tasks[0].status == chasm_model::TaskStatus::Completed
+    });
+    let state = live.live_state(&id);
+    assert_eq!(state.tasks.len(), 1);
+    assert_eq!(state.tasks[0].step_count(), Some(1));
+    assert_eq!(state.turn, TurnState::Idle {});
+    assert!(state.open_requests.is_empty());
+    let reports = live.timeline(&id).iter().filter(|(_,item)| {
+        matches!(&item.body, chasm_model::ItemBody::SubagentReport { text: Some(text), .. } if text == "Done.")
+    }).count();
+    assert_eq!(reports, 1);
 }

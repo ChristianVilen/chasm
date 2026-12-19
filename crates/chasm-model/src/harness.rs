@@ -121,11 +121,9 @@ impl Harness {
         matches!(self, Self::Claude)
     }
 
-    /// Whether chasm learns a subagent's steps one by one, for its tape:
-    /// from Claude's stream, and from each of agy's subagents' own
-    /// transcript.
+    /// Whether chasm learns a subagent's steps one by one for its tape.
     pub fn tells_steps(self) -> bool {
-        matches!(self, Self::Claude | Self::Agy)
+        matches!(self, Self::Claude | Self::Agy | Self::OpenCode)
     }
 
     /// What chasm can do with a session of this harness, for the controls a
@@ -157,7 +155,7 @@ impl Harness {
             Self::Pi | Self::OpenCode => HarnessCaps {
                 interrupt_turn_scoped: false,
                 stop_task: false,
-                subagent_items: false,
+                subagent_items: self == Self::OpenCode,
                 context_split: false,
                 reported_models: true,
                 approvals_mode: false,
@@ -202,7 +200,9 @@ impl Harness {
             (Self::Claude, "/clear" | "/reset" | "/new") | (Self::Codex, "/clear" | "/new") => {
                 Some(ContextCommand::Clear)
             }
-            (Self::Claude | Self::Codex, "/compact") => Some(ContextCommand::Compact),
+            (Self::Claude | Self::Codex | Self::OpenCode, "/compact") => {
+                Some(ContextCommand::Compact)
+            }
             _ => None,
         }
     }
@@ -486,6 +486,7 @@ mod tests {
             (Harness::Codex, "/new", Some(Clear)),
             (Harness::Codex, "/reset", None),
             (Harness::Codex, "/compact", Some(Compact)),
+            (Harness::OpenCode, "/compact", Some(Compact)),
             (Harness::Codex, "/clear now", None),
             (Harness::Pi, "/clear", None),
         ] {

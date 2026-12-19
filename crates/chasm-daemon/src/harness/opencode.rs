@@ -105,11 +105,19 @@ impl HarnessDriver for OpenCode {
     }
 
     fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper> {
-        Box::new(chasm_acp::AcpMapper::new(run, chasm_opencode::OpenCode))
+        Box::new(chasm_acp::AcpMapper::new(
+            run,
+            chasm_opencode::OpenCode::default(),
+        ))
     }
 
     fn tool_output(&self, line: &[u8], id: &str) -> Option<String> {
-        chasm_acp::tool_output(line, id)
+        chasm_acp::tool_output(line, id).or_else(|| {
+            let msg: Value = serde_json::from_slice(line).ok()?;
+            let update = &msg["params"]["update"];
+            (msg["method"] == "opencode/session/child_update" && update["toolCallId"] == id)
+                .then(|| chasm_acp::update_output(update))
+        })
     }
 
     fn valid_native_id(&self, id: &str) -> bool {
@@ -117,7 +125,11 @@ impl HarnessDriver for OpenCode {
     }
 
     fn handshake(&self, run: &RunCtx<'_>, live: &LiveState) -> Next {
-        acp::handshake(run, live, valid_id, |_, _| {})
+        acp::handshake(run, live, valid_id, |stage, params| {
+            if stage.is_none() {
+                chasm_opencode::capabilities(&mut params["clientCapabilities"]);
+            }
+        })
     }
 
     fn refuses_unsupported(&self) -> bool {
@@ -295,7 +307,7 @@ fn probe(cwd: String) -> Probe {
             let r = &msg["result"];
             match step {
                 1 => {
-                    if let Err(e) = chasm_opencode::OpenCode.check_initialize(r) {
+                    if let Err(e) = chasm_opencode::OpenCode::default().check_initialize(r) {
                         return Read::Failed(e);
                     }
                     if !r["agentCapabilities"]["sessionCapabilities"]["delete"].is_object() {
