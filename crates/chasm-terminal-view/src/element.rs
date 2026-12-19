@@ -18,12 +18,12 @@ use gpui::{
 use std::time::Instant;
 
 use crate::geometry::{CellGeometry, FontMetrics};
-use crate::grid::{Span, UnderlineKind, cell_colors};
+use crate::grid::{Glyph, Span, UnderlineKind, cell_colors};
 use crate::padding::{self, PaddingFill};
 use crate::pointer;
 use crate::theme::hsla;
 use crate::trace;
-use crate::view::{TerminalFont, TerminalView};
+use crate::view::{Shaped, TerminalFont, TerminalView};
 
 type OnLayout = Box<dyn Fn(CellGeometry, &mut Window, &mut App)>;
 
@@ -211,17 +211,18 @@ impl Element for TerminalElement {
             }
             for (r, row) in prepared.clone() {
                 let baseline = g.baseline_y(r);
-                for glyph in row.glyphs.iter().filter(|glyph| glyph.col < cols) {
-                    glyphs += 1;
-                    let color = match cursor {
-                        Some(c)
-                            if c.shape == CursorShape::Block
-                                && (c.row, c.col) == (r, glyph.col) =>
-                        {
-                            c.text
-                        }
-                        _ => glyph.color,
-                    };
+                let visible = &row.glyphs[..row.glyphs.partition_point(|g| g.col < cols)];
+                glyphs += visible.len();
+                let color = |glyph: &Glyph<Shaped>| match cursor {
+                    Some(c)
+                        if c.shape == CursorShape::Block && (c.row, c.col) == (r, glyph.col) =>
+                    {
+                        c.text
+                    }
+                    _ => glyph.color,
+                };
+                let draw = |window: &mut Window, glyph: &Glyph<Shaped>| {
+                    let color = color(glyph);
                     let layout = &glyph.shape.layout;
                     let mut x = g.col_x(glyph.col);
                     // Centre a narrow wide-cell glyph (CJK at a Latin
@@ -259,6 +260,22 @@ impl Element for TerminalElement {
                         window.with_content_mask(Some(ContentMask { bounds: cells }), paint);
                     } else {
                         paint(window);
+                    }
+                };
+                // Same-color glyphs can share a draw order, saving GPUI an
+                // overlap check per glyph. The terminal bounds cover overhangs.
+                // Keep fallback glyphs and emoji in their own draw order.
+                for run in visible
+                    .chunk_by(|a, b| !a.shape.foreign && !b.shape.foreign && color(a) == color(b))
+                {
+                    if let [glyph] = run {
+                        draw(window, glyph);
+                    } else {
+                        window.paint_layer(bounds, |window| {
+                            for glyph in run {
+                                draw(window, glyph);
+                            }
+                        });
                     }
                 }
             }
