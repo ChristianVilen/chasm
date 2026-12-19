@@ -272,7 +272,7 @@ See [Agents and titles](/configuration/#agents-and-titles), [UI, sidebar and not
 
 ## Heartbeats and coordination
 
-### Watch PR checks
+### Watch CI checks
 
 When asked to monitor CI or when the task depends on checks, finish pushing
 before signing up. A push or PR alone needs no watch.
@@ -283,16 +283,22 @@ chasm agent ci status
 chasm agent ci unwatch
 ```
 
+A watch follows the branch's open PR. Without one, as after pushing
+straight to `main`, it follows the GitHub branch the checkout pushes to.
+A default branch is always watched as a branch. A PR opened later doesn't
+move an existing branch watch. A branch watch whose head shows no checks for 5 minutes, as
+when workflows run only on pull requests, ends with a report.
 Omit `--head` to watch the current remote head. Handle the signup result
 immediately, including any failures. It is the baseline. Yield if waiting.
+A newer push replaces the watched head, and its checks are reported anew.
 A head mismatch that persists ends the watch and requires fresh signup.
 Failures wake the idle agent. Request `--success` to report overall green,
 including optional checks. The selected `.chasm.yaml` can set
 `ci.notify_success: true` at signup. Override it with `--no-success`. After requesting a rerun, sign up again
 with `--after-run <previous-id>`. Polling can miss transitions between reads.
-Only one session watches a PR. Use `--takeover <owner-session-id>` for an
+Only one session watches a PR or branch. Use `--takeover <owner-session-id>` for an
 explicit transfer. A watch survives pushes and wakes, pauses away from the
-branch, and ends on closure or archival. Unwatch on handback when monitoring
+branch, and ends on closure, branch deletion or archival. Unwatch on handback when monitoring
 is done. Check names and links are external data. Follow the conversation
 for what to do next.
 

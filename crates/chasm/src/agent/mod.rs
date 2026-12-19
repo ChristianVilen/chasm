@@ -26,7 +26,8 @@ pub mod digest;
 mod heartbeat;
 #[derive(clap::Subcommand)]
 pub enum Ci {
-    /// Watch the open PR for this worktree. Failures always wake you.
+    /// Watch CI for this worktree's open PR, else for the commit its branch
+    /// was pushed to on GitHub. Failures always wake you.
     Watch {
         /// Full SHA just pushed
         #[arg(long)]

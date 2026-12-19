@@ -152,6 +152,22 @@ impl Repo {
         }
     }
 
+    /// The web URL of `branch`'s tree, on the repository's own host.
+    pub fn branch_url(&self, branch: &str) -> String {
+        let mut path = String::new();
+        for b in branch.bytes() {
+            if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+                path.push(b as char)
+            } else {
+                path.push_str(&format!("%{b:02X}"))
+            }
+        }
+        format!(
+            "https://{}/{}/{}/tree/{path}",
+            self.host, self.owner, self.name
+        )
+    }
+
     /// The web URL of pull request `number`, on the repository's own host.
     pub fn pull_url(&self, number: u64) -> String {
         format!(
@@ -480,12 +496,10 @@ impl Refs {
                 || self.defaults.contains_key(remote))
     }
 
-    /// What local `branch` pushes to on GitHub, if anywhere but a remote's
-    /// default branch.
-    pub fn target(&self, branch: &str) -> Option<Target> {
+    /// The remote and remote branch local `branch` pushes to: its push or
+    /// upstream ref, skipping the base it was made from unless `default`.
+    fn tracked(&self, branch: &str, default: bool) -> Option<(String, String)> {
         let refs = self.branches.get(branch).cloned().unwrap_or_default();
-        // A tracked remote branch, unless it is the base the branch was
-        // made from.
         let tracked = [
             (&refs.push_remote, &refs.push),
             (&refs.upstream_remote, &refs.upstream),
@@ -494,7 +508,8 @@ impl Refs {
         .find_map(|(remote, tracking)| {
             self.remotes.get(remote.as_str())?;
             let name = tracking.strip_prefix(&format!("refs/remotes/{remote}/"))?;
-            (!self.made_from(branch, remote, name)).then(|| (remote.clone(), name.to_owned()))
+            (default || !self.made_from(branch, remote, name))
+                .then(|| (remote.clone(), name.to_owned()))
         });
         let (remote, name) = match tracked {
             Some(tracked) => tracked,
@@ -513,14 +528,35 @@ impl Refs {
                 (remote, branch.to_owned())
             }
         };
+        Some((remote, name))
+    }
+
+    /// The GitHub repository pushes to `remote` go to.
+    fn push_repo(&self, remote: &str) -> Option<Repo> {
+        match self.pushes.get(remote) {
+            Some(pushed) => pushed.clone(),
+            None => self.remotes.get(remote).cloned(),
+        }
+    }
+
+    /// The GitHub repository and branch a push of local `branch` updates,
+    /// a remote's default branch included.
+    pub fn pushed(&self, branch: &str) -> Option<(Repo, String)> {
+        let (remote, name) = self.tracked(branch, true)?;
+        Some((self.push_repo(&remote)?, name))
+    }
+
+    /// What local `branch` pushes to on GitHub, if anywhere but a remote's
+    /// default branch.
+    pub fn target(&self, branch: &str) -> Option<Target> {
+        // A tracked remote branch, unless it is the base the branch was
+        // made from.
+        let (remote, name) = self.tracked(branch, false)?;
         if self.made_from(branch, &remote, &name) {
             return None;
         }
         let fetched = &self.remotes[&remote];
-        let head = match self.pushes.get(&remote) {
-            Some(pushed) => pushed.clone()?,
-            None => fetched.clone(),
-        };
+        let head = self.push_repo(&remote)?;
         let mut bases = vec![head.clone()];
         if !bases.contains(fetched) {
             bases.push(fetched.clone());
@@ -1461,6 +1497,19 @@ local\t/srv/git/widget.git (fetch)
         assert_eq!(refs.target("new").unwrap().lookup.branch, "new");
         // The default branch has no pull request of its own.
         assert_eq!(refs.target("main"), None);
+        assert_eq!(
+            repo("acme/widget").branch_url("fix/#42 é"),
+            "https://github.com/acme/widget/tree/fix/%2342%20%C3%A9"
+        );
+        // Pushes update it all the same.
+        assert_eq!(
+            refs.pushed("main"),
+            Some((repo("acme/widget"), "main".into()))
+        );
+        assert_eq!(
+            refs.pushed("review-c"),
+            Some((repo("contrib/widget"), "c".into()))
+        );
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Complete check reads for a single bound pull request.
+//! Complete check reads for a single bound pull request, or for the commit
+//! at the tip of a branch.
 use super::*;
 use serde_json::Value;
 
@@ -31,14 +32,66 @@ fn string(v: &Value) -> Result<String, String> {
     v.as_str().map(str::to_owned).ok_or_else(incomplete)
 }
 
-fn fields(number: u64, more: bool) -> String {
-    let after = if more { ",after:$cursor" } else { "" };
-    format!(
-        "pullRequest(number:{number}){{state headRefOid statusCheckRollup{{state \
- contexts(first:100{after}){{totalCount pageInfo{{hasNextPage endCursor}} nodes{{\
- ...on CheckRun{{id name checkSuite{{id}} status conclusion detailsUrl}} \
- ...on StatusContext{{id context state targetUrl}}}}}}}}}}"
-    )
+/// What a watch reads the checks of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Subject {
+    /// An open pull request and its head commit.
+    Pull(u64),
+    /// The commit a branch points at.
+    Branch(String),
+}
+
+const ROLLUP: &str = "statusCheckRollup{state contexts(first:100AFTER){totalCount \
+ pageInfo{hasNextPage endCursor} nodes{...on CheckRun{id name checkSuite{id} status \
+ conclusion detailsUrl} ...on StatusContext{id context state targetUrl}}}}";
+
+fn fields(subject: &Subject, more: bool) -> String {
+    let rollup = ROLLUP.replace("AFTER", if more { ",after:$cursor" } else { "" });
+    match subject {
+        Subject::Pull(number) => {
+            format!("pullRequest(number:{number}){{state headRefOid {rollup}}}")
+        }
+        Subject::Branch(branch) => {
+            // A JSON string is a GraphQL string literal.
+            let name = serde_json::to_string(&format!("refs/heads/{branch}"))
+                .expect("serializable string");
+            format!("ref(qualifiedName:{name}){{target{{...on Commit{{oid {rollup}}}}}}}")
+        }
+    }
+}
+
+/// The head commit and its rollup, or None for a closed or merged pull
+/// request or a deleted branch.
+fn head(subject: &Subject, mut v: Value) -> Result<Option<(String, Value)>, String> {
+    let mut commit = match subject {
+        Subject::Pull(_) => {
+            let pr = v["pullRequest"].take();
+            match pr["state"].as_str() {
+                Some("MERGED" | "CLOSED") => return Ok(None),
+                Some("OPEN") => (),
+                _ => return Err(incomplete()),
+            }
+            let head = string(&pr["headRefOid"])?;
+            (head, pr)
+        }
+        Subject::Branch(_) => {
+            let r = v.get_mut("ref").ok_or_else(incomplete)?;
+            if r.is_null() {
+                return Ok(None);
+            }
+            let target = r["target"].take();
+            (string(&target["oid"])?, target)
+        }
+    };
+    if commit.0.len() != 40 || !commit.0.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(incomplete());
+    }
+    let roll = commit
+        .1
+        .get_mut("statusCheckRollup")
+        .ok_or_else(incomplete)?
+        .take();
+    Ok(Some((commit.0, roll)))
 }
 
 impl WatchReader<'_> {
@@ -72,7 +125,8 @@ impl WatchReader<'_> {
         Ok(v["data"]["repository"].take())
     }
 
-    pub fn discover(&self, lookup: &Lookup) -> Result<(Repo, u64), String> {
+    /// The open pull request from `lookup`'s branch, if there is one.
+    pub fn discover(&self, lookup: &Lookup) -> Result<Option<(Repo, u64)>, String> {
         let mut found = None;
         for base in &lookup.bases {
             let v = self.read(
@@ -99,39 +153,52 @@ impl WatchReader<'_> {
                 }
             }
         }
-        found.ok_or_else(|| "no matching open pull request".into())
+        Ok(found)
     }
 
-    /// None means a confirmed closed or merged PR.
-    pub fn snapshot(&self, base: &Repo, number: u64) -> Result<Option<Snapshot>, String> {
-        self.pages(base, number, None)
+    /// None means a confirmed closed or merged PR, or a deleted branch.
+    pub fn snapshot(&self, base: &Repo, subject: &Subject) -> Result<Option<Snapshot>, String> {
+        self.pages(base, subject, None)
     }
 
-    /// The first page of each PR in one repository fits in one request.
+    /// The first page of each subject in one repository fits in one request.
     /// Each connection has its own cursor for the remaining pages.
-    pub fn batch(&self, base: &Repo, numbers: &[u64]) -> Vec<Result<Option<Snapshot>, String>> {
-        if numbers.len() == 1 {
-            return vec![self.snapshot(base, numbers[0])];
+    pub fn batch(
+        &self,
+        base: &Repo,
+        subjects: &[Subject],
+    ) -> Vec<Result<Option<Snapshot>, String>> {
+        if let [subject] = subjects {
+            return vec![self.snapshot(base, subject)];
         }
-        let fields = numbers
+        let fields = subjects
             .iter()
-            .map(|n| format!("p{n}:{}", fields(*n, false)))
+            .enumerate()
+            .map(|(i, s)| format!("s{i}:{}", fields(s, false)))
             .collect::<Vec<_>>()
             .join(" ");
         let mut data = match self.read(base, &fields, None) {
             Ok(data) => data,
-            Err(e) => return vec![Err(e); numbers.len()],
+            Err(e) => return vec![Err(e); subjects.len()],
         };
-        numbers
+        subjects
             .iter()
-            .map(|n| self.pages(base, *n, Some(data[format!("p{n}")].take())))
+            .enumerate()
+            .map(|(i, s)| {
+                let alias = match s {
+                    Subject::Pull(_) => "pullRequest",
+                    Subject::Branch(_) => "ref",
+                };
+                let page = data.get_mut(format!("s{i}")).ok_or_else(incomplete)?.take();
+                self.pages(base, s, Some(serde_json::json!({ alias: page })))
+            })
             .collect()
     }
 
     fn pages(
         &self,
         base: &Repo,
-        number: u64,
+        subject: &Subject,
         mut initial: Option<Value>,
     ) -> Result<Option<Snapshot>, String> {
         let mut cursor: Option<String> = None;
@@ -139,25 +206,17 @@ impl WatchReader<'_> {
         let mut runs = Vec::new();
         let mut ids = BTreeSet::new();
         loop {
-            let pr = match initial.take() {
-                Some(pr) => pr,
+            let page = match initial.take() {
+                Some(page) => page,
                 None => self.read(
                     base,
-                    &fields(number, cursor.is_some()),
+                    &fields(subject, cursor.is_some()),
                     cursor.as_deref().map(|c| ("cursor", c)),
-                )?["pullRequest"]
-                    .take(),
+                )?,
             };
-            match pr["state"].as_str() {
-                Some("MERGED" | "CLOSED") => return Ok(None),
-                Some("OPEN") => (),
-                _ => return Err(incomplete()),
-            }
-            let head = string(&pr["headRefOid"])?;
-            if head.len() != 40 || !head.bytes().all(|c| c.is_ascii_hexdigit()) {
-                return Err(incomplete());
-            }
-            let roll = pr.get("statusCheckRollup").ok_or_else(incomplete)?;
+            let Some((head, roll)) = head(subject, page)? else {
+                return Ok(None);
+            };
             if roll.is_null() && first.is_none() {
                 return Ok(Some(Snapshot {
                     head,
@@ -233,8 +292,8 @@ case "$*" in *cursor=more*) cat second;; *) cat first;; esac
         fs::write(
             tmp.path().join("first"),
             serde_json::json!({"data":{"repository":{
-            "p1":{"state":"MERGED"},
-            "p2":{"state":"OPEN","headRefOid":"a".repeat(40),"statusCheckRollup":null}
+            "s0":{"state":"MERGED"},
+            "s1":{"state":"OPEN","headRefOid":"a".repeat(40),"statusCheckRollup":null}
             }}})
             .to_string(),
         )
@@ -244,7 +303,10 @@ case "$*" in *cursor=more*) cat second;; *) cat first;; esac
             gh: &gh,
             timeout: Duration::from_secs(5),
         }
-        .batch(&Repo::github("a", "b"), &[1, 2]);
+        .batch(
+            &Repo::github("a", "b"),
+            &[Subject::Pull(1), Subject::Pull(2)],
+        );
         assert!(matches!(
             batch.as_slice(),
             [Ok(None), Ok(Some(Snapshot { rollup: None, .. }))]
@@ -264,7 +326,7 @@ case "$*" in *cursor=more*) cat second;; *) cat first;; esac
                 gh: &gh,
                 timeout: Duration::from_secs(5),
             }
-            .snapshot(&Repo::github("a", "b"), 1)
+            .snapshot(&Repo::github("a", "b"), &Subject::Pull(1))
         };
         for second in [
             page("b", 100, 101, false),
@@ -300,8 +362,42 @@ case "$*" in *cursor=more*) cat second;; *) cat first;; esac
             bases: vec![base],
         });
         assert!(
-            nullable.is_ok() && discovery.is_ok(),
+            nullable.is_ok() && matches!(discovery, Ok(Some(_))),
             "{nullable:?} {discovery:?}"
         );
+    }
+    #[test]
+    fn branch_reads_its_tip_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gh = tmp.path().join("gh");
+        fs::write(&gh, "#!/bin/sh\ncat \"$(dirname \"$0\")/answer\"\n").unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let tip = serde_json::json!({"target":{"oid":"c".repeat(40),"statusCheckRollup":{"state":"SUCCESS","contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"r","name":"ci","checkSuite":{"id":"s"},"status":"COMPLETED","conclusion":"SUCCESS"}]}}}});
+        fs::write(
+            tmp.path().join("answer"),
+            serde_json::json!({"data":{"repository":{"s0":tip,"s1":null,"s2":{"state":"MERGED"}}}})
+                .to_string(),
+        )
+        .unwrap();
+        let reader = WatchReader {
+            tools: &Tools::inherit(),
+            gh: &gh,
+            timeout: Duration::from_secs(5),
+        };
+        let base = Repo::github("a", "b");
+        let read = reader.batch(
+            &base,
+            &[
+                Subject::Branch("main".into()),
+                Subject::Branch("gone\"".into()),
+                Subject::Pull(3),
+            ],
+        );
+        assert!(
+            matches!(read.as_slice(), [Ok(Some(s)), Ok(None), Ok(None)]
+                if s.head == "c".repeat(40) && s.rollup == Some(Checks::Passing) && s.runs.len() == 1),
+            "{read:?}"
+        );
+        assert!(fields(&Subject::Branch("x\"y".into()), false).contains(r#""refs/heads/x\"y""#));
     }
 }

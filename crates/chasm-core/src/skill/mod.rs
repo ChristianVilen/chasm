@@ -18,7 +18,7 @@ pub const HINT: &str =
     "You run inside chasm. The `chasm` command reaches the other agents and the \
 user's terminal tabs; the chasm skill has details, and the chasm-coordinator skill \
 covers running work across several agents.\n\
-- When asked to monitor PR CI or waiting on it, finish pushing, run \
+- When asked to monitor CI (a PR's, or a branch pushed without one) or waiting on it, finish pushing, run \
 `chasm agent ci watch --success` (add `--head <full-sha>` after pushing), handle the result, \
 then yield if waiting. Unwatch when done with `chasm agent ci unwatch`.
 - To come back to something later (a deploy, a job), don't sleep in your turn: \

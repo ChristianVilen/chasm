@@ -192,7 +192,7 @@ agents:
 
 ## CI
 
-Only `.chasm.yaml` accepts `ci.notify_success`. It defaults to `false`. A [CI watch](/agents/#watch-pr-checks) always reports failures. Set this boolean to wake the agent on overall green too. `--success` and `--no-success` override it at signup. Editing the file never starts or changes an active watch.
+Only `.chasm.yaml` accepts `ci.notify_success`. It defaults to `false`. A [CI watch](/agents/#watch-ci-checks) always reports failures. Set this boolean to wake the agent on overall green too. `--success` and `--no-success` override it at signup. Editing the file never starts or changes an active watch.
 
 ```yaml
 ci:

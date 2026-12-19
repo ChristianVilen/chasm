@@ -1,4 +1,8 @@
-//! A watch belongs to one session and one immutable pull request URL.
+//! A watch belongs to one session and one immutable target URL: the open
+//! pull request of the checkout's branch, else the GitHub branch it pushes
+//! to. Either follows its head commit as it moves. A branch watch ends with
+//! a report once its head shows no checks for [`NO_CHECKS`], as when every
+//! workflow runs only on pull requests.
 //! The last complete snapshot minus acknowledged attempts is the pending set.
 mod model;
 use crate::{
@@ -7,7 +11,7 @@ use crate::{
 };
 use chasm_catalog::{
     Catalog, Tools,
-    github::{Checks, Refs, Repo, WatchReader},
+    github::{Checks, Refs, Repo, Subject, WatchReader},
 };
 use chasm_model::{ActionId, ChasmSource, PromptSource, SessionId};
 use chasm_protocol::{CiCommand, CiWatcher, ProjectId};
@@ -31,13 +35,53 @@ struct Watch {
     revision: u64,
     path: String,
     branch: String,
+    /// The pull request's repository, or the branch's.
     base: Repo,
-    number: u64,
+    /// The pull request, or None for a watch of branch `remote_branch`.
+    number: Option<u64>,
     success: bool,
     history: History,
 }
 
+/// How long a branch head may show no checks before its watch ends.
+const NO_CHECKS: Duration = Duration::from_secs(5 * 60);
+
+fn url(base: &Repo, number: Option<u64>, branch: &str) -> String {
+    match number {
+        Some(n) => base.pull_url(n),
+        None => base.branch_url(branch),
+    }
+}
+fn subject(number: Option<u64>, branch: &str) -> Subject {
+    match number {
+        Some(n) => Subject::Pull(n),
+        None => Subject::Branch(branch.into()),
+    }
+}
+
 impl Watch {
+    fn url(&self) -> String {
+        url(&self.base, self.number, &self.remote_branch)
+    }
+    fn subject(&self) -> Subject {
+        subject(self.number, &self.remote_branch)
+    }
+    /// The report that ends a branch watch whose head has shown no checks
+    /// for long enough.
+    fn silenced(&mut self) -> Option<String> {
+        if self.number.is_some() {
+            return None;
+        }
+        let quiet = self.history.silent(now_ms() as u64)?;
+        let head = &self.history.snapshot.as_ref()?.head;
+        (quiet >= pr::scaled(NO_CHECKS)).then(|| {
+            format!(
+                "{} · {head} · no checks after {} minutes, CI watch ended",
+                self.url(),
+                NO_CHECKS.as_secs() / 60
+            )
+        })
+    }
     fn current(&self) -> bool {
         crate::publish::catalog::checks_out(Path::new(&self.path), &self.git_dir)
             && branch(&self.path).as_ref() == Some(&self.branch)
@@ -52,7 +96,16 @@ impl Watch {
         let running = self.history.snapshot.as_ref().is_some_and(|s| {
             s.rollup == Some(Checks::Pending) || s.runs.iter().any(|r| r.state == Checks::Pending)
         });
-        pr::scaled(Duration::from_secs(if running { 30 } else { 120 }))
+        let every = pr::scaled(Duration::from_secs(if running { 30 } else { 120 }));
+        // A silent branch head is read again when its silence runs out.
+        match self.history.quiet_for(now_ms() as u64) {
+            Some(quiet) if self.number.is_none() => every.min(
+                pr::scaled(NO_CHECKS)
+                    .saturating_sub(quiet)
+                    .max(pr::scaled(pr::PUSH_DELAY)),
+            ),
+            _ => every,
+        }
     }
 }
 fn sql(e: rusqlite::Error) -> String {
@@ -127,7 +180,7 @@ fn save(tx: &Connection, w: &Watch) -> rusqlite::Result<()> {
  ON CONFLICT(url) DO UPDATE SET session=excluded.session,
  generation=excluded.generation,state=excluded.state",
         params![
-            w.base.pull_url(w.number),
+            w.url(),
             w.session.to_string(),
             w.generation,
             serde_json::to_string(w).expect("serializable watch")
@@ -183,7 +236,7 @@ fn status(w: &Watch) -> String {
             ""
         },
         w.history
-            .describe(&w.base.pull_url(w.number), w.success, true)
+            .describe(&w.url(), w.success, true)
             .unwrap_or_default()
     )
 }
@@ -298,15 +351,27 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
         Path::new(&path),
         pr::REFS_TIMEOUT,
     )?;
-    let target = refs.target(&local).ok_or("no GitHub branch target")?;
     let gh = pr::gh_bin();
     let reader = WatchReader {
         tools: &tools,
         gh: &gh,
         timeout: pr::GH_TIMEOUT,
     };
-    let (base, number) = reader.discover(&target.lookup)?;
-    let url = base.pull_url(number);
+    // An open pull request wins; without one, the branch it would come
+    // from. A default branch has no pull request lookup: the branch it
+    // pushes to is watched.
+    let (base, number, remote_branch) = match refs.target(&local) {
+        Some(t) => match reader.discover(&t.lookup)? {
+            Some((base, n)) => (base, Some(n), t.lookup.branch),
+            None => (t.lookup.head, None, t.lookup.branch),
+        },
+        None => {
+            let (repo, name) = refs.pushed(&local).ok_or("no GitHub branch target")?;
+            (repo, None, name)
+        }
+    };
+    let subject = subject(number, &remote_branch);
+    let url = url(&base, number, &remote_branch);
     let before = watcher(&shared.db(), &url);
     let owner = before.as_ref().map(|w| w.session);
     if let Some(other) = owner.filter(|o| *o != session) {
@@ -316,9 +381,10 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
     } else if takeover.is_some() {
         return Err("watch owner changed".into());
     }
-    let snapshot = reader
-        .snapshot(&base, number)?
-        .ok_or("pull request closed")?;
+    let snapshot = reader.snapshot(&base, &subject)?.ok_or(match subject {
+        Subject::Pull(_) => "pull request closed",
+        Subject::Branch(_) => "branch not on GitHub",
+    })?;
     let mut db = shared.db();
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -338,7 +404,7 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
         return Err("watch changed during signup".into());
     }
     if existing.is_some() && owner != Some(session) {
-        return Err("already watching another PR, unwatch first".into());
+        return Err("already watching another target, unwatch first".into());
     }
     if existing
         .as_ref()
@@ -350,7 +416,7 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
         session,
         project,
         git_dir: catalog.project.git_dir,
-        remote_branch: target.lookup.branch,
+        remote_branch,
         revision: 0,
         path,
         branch: local,
@@ -374,6 +440,8 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
         w.history.expired = false
     }
     w.history.observe(snapshot, true, after)?;
+    // Starts the silence timer of a head without checks.
+    w.history.silent(now_ms() as u64);
     let other = owner.filter(|o| *o != session);
     if let Some(old) = other {
         cancel_queued(&tx, &old.to_string()).map_err(sql)?;
@@ -463,10 +531,8 @@ impl Polls {
             }
             if w.history.expired {
                 d.read = now + retry;
-                let text = w
-                    .history
-                    .describe(&w.base.pull_url(w.number), w.success, false);
-                commit(shared, &mut w, false, text.as_deref()).map_err(sql)?;
+                let text = w.history.describe(&w.url(), w.success, false);
+                commit(shared, &mut w, false, false, text.as_deref()).map_err(sql)?;
                 continue;
             }
             if d.read > now {
@@ -492,27 +558,32 @@ impl Polls {
         for ((project, base), mut watches) in batches {
             let tools = tools(shared, &project);
             for batch in watches.chunks_mut(pr::BATCH) {
-                let numbers = batch.iter().map(|w| w.number).collect::<Vec<_>>();
+                let subjects = batch.iter().map(Watch::subject).collect::<Vec<_>>();
                 let results = match &tools {
                     Ok(tools) => WatchReader {
                         tools,
                         gh: &pr::gh_bin(),
                         timeout: pr::GH_TIMEOUT,
                     }
-                    .batch(&base, &numbers),
-                    Err(e) => vec![Err(e.clone()); numbers.len()],
+                    .batch(&base, &subjects),
+                    Err(e) => vec![Err(e.clone()); subjects.len()],
                 };
                 for (w, result) in batch.iter_mut().zip(results) {
                     let closed = matches!(result, Ok(None));
+                    let mut silenced = None;
                     match result {
-                        Ok(Some(s)) => w.history.observe(s, false, None)?,
+                        Ok(Some(s)) => {
+                            w.history.observe(s, false, None)?;
+                            silenced = w.silenced();
+                        }
                         Err(_) => w.history.failures = w.history.failures.saturating_add(1),
                         Ok(None) => (),
                     }
-                    let pending = w
-                        .history
-                        .describe(&w.base.pull_url(w.number), w.success, false);
-                    let delivered = commit(shared, w, closed, pending.as_deref()).map_err(sql)?;
+                    let finish = silenced.is_some();
+                    let pending =
+                        silenced.or_else(|| w.history.describe(&w.url(), w.success, false));
+                    let delivered =
+                        commit(shared, w, closed, finish, pending.as_deref()).map_err(sql)?;
                     let d = self.due.get_mut(&w.generation).expect("scheduled watch");
                     let now = Instant::now();
                     d.read = now + w.interval();
@@ -536,10 +607,13 @@ fn queued(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     )
 }
 
+/// Delivers `prompt` and saves `w`. The watch ends when `closed`, or once
+/// the prompt is delivered after a head mismatch or when `finish`.
 fn commit(
     shared: &Arc<Shared>,
     w: &mut Watch,
     closed: bool,
+    finish: bool,
     prompt: Option<&str>,
 ) -> rusqlite::Result<bool> {
     let id = w.session.to_string();
@@ -587,11 +661,12 @@ fn commit(
             delivered = true;
         }
     }
-    let ended = closed || delivered && w.history.expired;
+    let ended = closed || delivered && (w.history.expired || finish);
     if ended {
-        if w.history.expired && delivered {
+        if delivered {
             tx.execute("DELETE FROM ci_watches WHERE session=?", [&id])?;
-            notice(&tx, &id, "CI watch ended after head mismatch".into())?;
+            let why = if finish { "no checks" } else { "head mismatch" };
+            notice(&tx, &id, format!("CI watch ended after {why}"))?;
         } else {
             stop(&tx, &id, None)?;
         }
@@ -682,6 +757,19 @@ mod tests {
         assert_eq!(polls.next(), Some(later));
         polls.pushed(&project, "review", now);
         assert_eq!(polls.next(), Some(now + pr::scaled(pr::PUSH_DELAY)));
+    }
+    #[test]
+    fn previous_release_watches_decode_as_pull_requests() {
+        let mut w = serde_json::json!({
+            "generation":"g","session":"01MA7X53FMW4S64GQQ6MWF0YP9","project":"p",
+            "git_dir":"/r/.git","remote_branch":"topic","revision":1,"path":"/r",
+            "branch":"topic","base":{"host":"github.com","owner":"a","name":"b"},
+            "number":7,"success":false,"history":History::default()
+        });
+        w["history"].as_object_mut().unwrap().remove("quiet");
+        let w = decode(w.to_string()).unwrap();
+        assert_eq!(w.url(), "https://github.com/a/b/pull/7");
+        assert_eq!(w.subject(), Subject::Pull(7));
     }
     #[test]
     fn replacement_checkout_is_not_the_original() {

@@ -7897,6 +7897,176 @@ esac
     assert_eq!(status(&mut app), "Not watching CI");
 }
 
+/// A branch with no pull request, a default branch included, is watched at
+/// the commit its GitHub branch points at, following later pushes, and the
+/// watch ends with a report when a head shows no checks.
+#[test]
+fn ci_watch_follows_a_branch_without_a_pull_request() {
+    use chasm_client::ctl::{Request as Ctl, Response};
+    use chasm_protocol::{CiCommand, FetchBody};
+    let stub = tempfile::tempdir().unwrap();
+    let gh = stub.path().join("gh");
+    link_script(
+        &gh,
+        r#"#!/bin/sh
+cd "$(dirname "$0")"
+case "$*" in
+ *'pullRequests(headRefName:$branch'*) echo pulls >> reads
+ echo '{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}';;
+ *'refs/heads/main'*|*'refs/heads/feature'*) cat answer;;
+ *'refs/heads/gone'*|*'refs/heads/fresh'*) echo '{"data":{"repository":{"ref":null}}}';;
+ *) echo '{}';;
+esac
+"#,
+    );
+    let answer = |head: &str, state: Option<&str>| {
+        let roll = state.map(|state| {
+            let (status, conclusion) = match state {
+                "PENDING" => ("IN_PROGRESS", ""),
+                s => ("COMPLETED", s),
+            };
+            serde_json::json!({"state":state,"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"linux","checkSuite":{"id":format!("suite-{head}")},"id":format!("run-{head}"),"status":status,"conclusion":conclusion}]}})
+        });
+        let data = serde_json::json!({"data":{"repository":{"ref":{"target":{"oid":head.repeat(40),"statusCheckRollup":roll}}}}});
+        fs::write(stub.path().join("answer"), data.to_string()).unwrap();
+    };
+    answer("a", Some("PENDING"));
+    let live = Live::with_config(
+        &["### respond"],
+        &[
+            (
+                chasm_daemon::publish::pr::GH_BIN_ENV,
+                Box::leak(gh.to_str().unwrap().to_string().into_boxed_str()),
+            ),
+            ("CHASM_TEST_PR_UNIT_MS", "10"),
+        ],
+        "",
+    );
+    let cwd = live.env.home.path().canonicalize().unwrap().join("widget");
+    fs::create_dir(&cwd).unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&cwd)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+    ]);
+    git(&["remote", "add", "origin", "git@github.com:acme/widget.git"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&["branch", "-q", "-u", "origin/main"]);
+    assert!(matches!(
+        live.ctl(Ctl::ProjectAdd {
+            path: cwd.clone(),
+            name: None,
+        }),
+        Response::ProjectAdded { .. }
+    ));
+    let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {
+        cwd: cwd.clone(),
+        harness: chasm_model::Harness::Claude,
+        ask_approvals: false,
+    }) else {
+        panic!()
+    };
+    let session = session_id.parse().unwrap();
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, "done", SendMode::Queue)), done(None));
+    wait_until("first turn", || {
+        live.live_state(&session_id).last_turn_end.is_some()
+    });
+    let watch = |success| FetchReq::Ci {
+        session,
+        command: CiCommand::Watch {
+            head: None,
+            success: Some(success),
+            after_run: None,
+            takeover: None,
+        },
+    };
+    let status = |app: &mut App| match app
+        .fetch(FetchReq::Ci {
+            session,
+            command: CiCommand::Status,
+        })
+        .unwrap()
+    {
+        FetchBody::Ci { text } => text,
+        _ => panic!(),
+    };
+    let result = app.fetch(watch(true));
+    assert!(
+        matches!(&result, Ok(FetchBody::Ci{text})
+            if text.contains("https://github.com/acme/widget/tree/main") && text.contains("1 running")),
+        "{result:?} {}",
+        live.log()
+    );
+    // A default branch has no pull request to look up.
+    assert!(!stub.path().join("reads").exists());
+    let prompts = || chasm_prompts(&live.timeline(&session_id)).len();
+    answer("a", Some("FAILURE"));
+    wait_until("failure report", || prompts() == 1);
+    // A push supersedes the reported head: its checks are reported anew.
+    answer("b", Some("SUCCESS"));
+    wait_until("success report for the new head", || prompts() == 2);
+    assert!(status(&mut app).contains(&"b".repeat(40)));
+    answer("c", None);
+    wait_until("no checks ends the watch", || {
+        status(&mut app) == "Not watching CI"
+    });
+    wait_until("no checks report", || prompts() == 3);
+    assert_eq!(
+        live.env
+            .db()
+            .query_row(
+                "SELECT count(*) FROM ci_notices WHERE text = 'CI watch ended after no checks'",
+                [],
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+        1
+    );
+    // A pushed branch with no pull request is watched as a branch.
+    git(&["checkout", "-qb", "feature"]);
+    git(&["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+    git(&["branch", "-q", "-u", "origin/feature"]);
+    let result = app.fetch(watch(false));
+    assert!(
+        matches!(&result, Ok(FetchBody::Ci{text}) if text.contains("/tree/feature")),
+        "{result:?}"
+    );
+    assert!(stub.path().join("reads").exists());
+    app.fetch(FetchReq::Ci {
+        session,
+        command: CiCommand::Stop { generation: None },
+    })
+    .unwrap();
+    // Unpushed branches, one tracking the default branch it was made
+    // from, are not watched as that branch.
+    for (name, from) in [("gone", "HEAD"), ("fresh", "origin/main")] {
+        git(&["checkout", "-qb", name, from]);
+        let result = app.fetch(watch(false));
+        assert!(
+            matches!(&result, Err(chasm_protocol::FetchError::Internal{message}) if message == "branch not on GitHub"),
+            "{name}: {result:?}"
+        );
+    }
+}
+
 fn chasm_prompts(items: &[(u64, Item)]) -> Vec<chasm_model::ChasmSource> {
     items
         .iter()

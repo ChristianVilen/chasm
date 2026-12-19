@@ -1,6 +1,6 @@
 use chasm_catalog::github::{Checks, Snapshot};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct History {
@@ -14,6 +14,10 @@ pub(super) struct History {
     green: bool,
     pub failures: u32,
     warned: bool,
+    /// The head shown without checks and when it was first seen so, in
+    /// milliseconds since the epoch.
+    #[serde(default)]
+    quiet: Option<(String, u64)>,
 }
 
 fn clean(s: &str) -> String {
@@ -90,6 +94,33 @@ impl History {
             self.ack()
         }
         Ok(())
+    }
+
+    /// How long the current head has shown no checks at all, as of `now`.
+    pub fn silent(&mut self, now: u64) -> Option<Duration> {
+        let head = self
+            .snapshot
+            .as_ref()
+            .filter(|s| self.expected.is_none() && s.rollup.is_none() && s.runs.is_empty())
+            .map(|s| s.head.clone());
+        let Some(head) = head else {
+            self.quiet = None;
+            return None;
+        };
+        let since = match &self.quiet {
+            Some((quiet, since)) if *quiet == head => *since,
+            _ => {
+                self.quiet = Some((head, now));
+                now
+            }
+        };
+        Some(Duration::from_millis(now.saturating_sub(since)))
+    }
+
+    /// How long the head recorded silent by [`Self::silent`] has been so.
+    pub fn quiet_for(&self, now: u64) -> Option<Duration> {
+        let (_, since) = self.quiet.as_ref()?;
+        Some(Duration::from_millis(now.saturating_sub(*since)))
     }
 
     pub fn ack(&mut self) {
@@ -314,6 +345,22 @@ mod tests {
         h.observe(snap("a", &[Passing, Passing]), false, None)
             .unwrap();
         assert!(wake(&h).is_some());
+    }
+    #[test]
+    fn silence_is_timed_per_head() {
+        let mut h = History::default();
+        assert_eq!(h.silent(5), None);
+        h.observe(snap("a", &[]), true, None).unwrap();
+        assert_eq!(h.silent(10), Some(Duration::ZERO));
+        assert_eq!(h.silent(70), Some(Duration::from_millis(60)));
+        h.observe(snap("b", &[]), false, None).unwrap();
+        assert_eq!(h.silent(80), Some(Duration::ZERO));
+        h.observe(snap("b", &[Pending]), false, None).unwrap();
+        assert_eq!(h.silent(90), None);
+        h.observe(snap("b", &[]), false, None).unwrap();
+        assert_eq!(h.silent(100), Some(Duration::ZERO));
+        h.expect("c".into());
+        assert_eq!(h.silent(200), None);
     }
     #[test]
     fn delayed_rerun_is_explicit() {
