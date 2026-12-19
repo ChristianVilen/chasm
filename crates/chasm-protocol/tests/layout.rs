@@ -383,8 +383,11 @@ fn apply(
         }
         Edit::SelectPane { wt, win, pane } => {
             let (w, p) = pick(&layouts[wt], win, pane)?;
+            let before = layouts[wt].window(w).unwrap().clone();
             let r = expect(layouts[wt].select_pane(w, p), None);
-            assert_eq!(layouts[wt].window(w).unwrap().selected, p);
+            let after = layouts[wt].window(w).unwrap();
+            assert_eq!(after.selected, p);
+            assert_eq!(after.zoomed, before.zoomed && before.selected == p);
             assert_eq!(layouts[wt].active, Some(w));
             r
         }
@@ -957,6 +960,21 @@ fn resizing_moves_the_nearest_matching_divider() {
 }
 
 /// A layout of one window with `root`, `selected` selected.
+#[test]
+fn selecting_another_pane_of_a_zoomed_window_unzooms_it() {
+    let (mut l, w) = window_of(split(1, Axis::LeftRight, 500, leaf(A), leaf(B)), A);
+    l.set_zoom(w, true).unwrap();
+    l.select_pane(w, pane(A)).unwrap();
+    assert!(l.window(w).unwrap().zoomed, "the shown pane stays zoomed");
+    l.select_pane(w, pane(B)).unwrap();
+    let win = l.window(w).unwrap();
+    assert_eq!(win.selected, pane(B));
+    assert!(
+        !win.zoomed,
+        "the newly selected pane shows among the others"
+    );
+}
+
 fn window_of(root: Node, selected: u128) -> (WorktreeLayout, WindowId) {
     let mut l = WorktreeLayout::new(worktree(0), LayoutRev(1));
     let w = WindowId(id(200));

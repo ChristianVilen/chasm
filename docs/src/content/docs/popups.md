@@ -315,7 +315,7 @@ Shared flags for `new` and `split`:
 |---|---|
 | `chasm pane move <PANE_ID> --beside <TARGET_ID> --side <left|right|up|down> [--size <10%..90%>] [--focus]` | Moves an existing pane beside another (default `--size` `50%`). |
 | `chasm pane move <PANE_ID> --new-tab [--focus]` | Moves an existing pane into its own tab. |
-| `chasm pane focus <PANE_ID>` | Focuses the pane and activates its tab and worktree. |
+| `chasm pane focus <PANE_ID>` | Focuses the pane and activates its tab and worktree. A tab zoomed on another pane unzooms. |
 | `chasm pane zoom <PANE_ID>` | Zooms and focuses the pane. |
 | `chasm pane unzoom <PANE_ID>` | Unzooms the tab containing the pane. |
 | `chasm pane rename <PANE_ID> <NAME>` / `--clear` | Sets or clears the pane's independent header label. A pane keeps its name when moved or reopened. |

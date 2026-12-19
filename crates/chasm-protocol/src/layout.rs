@@ -997,12 +997,16 @@ impl WorktreeLayout {
         Ok(())
     }
 
-    /// Selects leaf `pane` and makes its window the active one. A zoomed
-    /// window stays zoomed, now on `pane`.
+    /// Selects leaf `pane` and makes its window the active one. Selecting
+    /// another pane of a zoomed window unzooms it, as tmux's `select-pane`
+    /// does, so the newly selected pane shows among the others.
     pub fn select_pane(&mut self, window: WindowId, pane: PaneId) -> Result<()> {
         let w = self.window_mut(window)?;
         if w.root.binding(pane).is_none() {
             return Err(LayoutError::NotFound);
+        }
+        if w.selected != pane {
+            w.zoomed = false;
         }
         w.selected = pane;
         self.activate(window);
