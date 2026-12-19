@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.5 (2026-12-19)
+
 - New: Open sessions, messages, projects and worktrees from other apps with `chasm://` links. Older `@session:` mentions still work.
 - New: Drop folders on Chasm’s Dock icon on macOS to open them as projects.
 - New: Open projects from the sidebar, File menu or command palette and return to your last active tab.
