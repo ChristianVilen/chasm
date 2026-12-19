@@ -2016,8 +2016,9 @@ impl Shell {
                 self.start_rename(worktree, id, window, cx)
             }
             TabEvent::Rename(_) => {}
-            TabEvent::NewAgent => self.new_agent(cx),
-            TabEvent::NewShell => self.new_shell(worktree, cx),
+            TabEvent::NewTab(at) => {
+                self.sidebar_event(SidebarEvent::OpenMenu(MenuTarget::NewTab(worktree), at), cx)
+            }
             TabEvent::TogglePopup => self.toggle_popup(window, cx),
             TabEvent::DragOver(at) => {
                 if self.tab_drop.as_ref() != Some(&at) {

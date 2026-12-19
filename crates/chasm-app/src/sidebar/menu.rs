@@ -140,6 +140,7 @@ pub enum OpenIn {
 /// Where a menu opens.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MenuTarget {
+    NewTab(WorktreeRef),
     /// An agent's line or snoozed row.
     Session(SessionId),
     /// The lines of sessions chosen together, in the sidebar's order.
@@ -162,7 +163,10 @@ pub enum MenuTarget {
     Elsewhere(ProjectId),
     /// A job, by the process that names it: a runaway's chip, or a
     /// line's ports of one job.
-    Process { pid: i32, start_us: u64 },
+    Process {
+        pid: i32,
+        start_us: u64,
+    },
     /// The jobs listening on a line's ports, by the processes that name
     /// them.
     Jobs(Vec<(i32, u64)>),
@@ -750,6 +754,23 @@ pub struct WorktreeMenu<'a> {
     pub busy: Option<&'a str>,
     /// The URL of its branch's pull request, if it has one.
     pub pr: Option<&'a str>,
+}
+
+pub fn new_tab_menu(
+    worktree: &WorktreeRef,
+    agent: Option<String>,
+    terminal: Option<String>,
+) -> Vec<MenuItem<Pick>> {
+    vec![
+        marked(
+            item("New agent", agent, Pick::NewAgentIn(worktree.clone())),
+            Icon::Agent,
+        ),
+        marked(
+            item("New terminal", terminal, Pick::NewShellIn(worktree.clone())),
+            Icon::Terminal,
+        ),
+    ]
 }
 
 /// A worktree's menu. A folder has no branch to copy, rebase, merge or

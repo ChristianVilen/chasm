@@ -132,7 +132,7 @@ Each worktree keeps its own tabs and split panes, persisted by `chasmd`. Every p
 
 Use direct shortcuts, prefix keys or the command palette to arrange panes (see [Keys](/keys/) for full macOS and Linux bindings, and [Using Chasm pane](/popups/#using-chasm-pane) for scripting layouts):
 
-- **Create tabs** with the bot (`new-agent-tab`) or terminal (`new-shell-tab`) button after the last tab in the current worktree. To pick a project first, use `new-agent-in` or `new-shell-in`.
+- **Create tabs** by clicking **+** after the last tab and choosing **New agent** (`new-agent-tab`) or **New terminal** (`new-shell-tab`). Both open in the current worktree. To pick a project first, use `new-agent-in` or `new-shell-in`.
 - **Split panes**: `split-right` and `split-down` open a shell split; `split-agent-right` and `split-agent-down` open an agent split.
 - **Move, resize and close**: `focus-left`/`down`/`up`/`right`, `next-pane`/`prev-pane`, `swap-left`/`down`/`up`/`right`, `resize-left`/`down`/`up`/`right`, `rotate-panes`, `close-pane`, `close-tab` and `rename-tab`.
 - **Zoom**: `toggle-zoom` (`⇧⌘↩` or `⌃⌘Z` on macOS, `Ctrl+Shift+↩` on Linux, or prefix `z`) maximizes the focused pane over the rest of the tab and toggles back.

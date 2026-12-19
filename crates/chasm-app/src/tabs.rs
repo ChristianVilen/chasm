@@ -1,6 +1,5 @@
 //! The tab strip over the main area: the selected worktree's tabs in
-//! order, numbered as ⌃F 1–9 will pick them, with agent and terminal
-//! buttons and a chip for the worktree's popup shell.
+//! order, numbered as ⌃F 1–9 will pick them, with a new tab menu and a chip for the worktree's popup shell.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -47,8 +46,7 @@ pub enum TabEvent {
     Rename(WindowId),
     /// Opens the menu of the session the tab shows, at that point.
     Menu(WindowId, gpui::Point<gpui::Pixels>),
-    NewAgent,
-    NewShell,
+    NewTab(gpui::Point<gpui::Pixels>),
     TogglePopup,
     /// A tab dragged over where it would land, or over nowhere it can.
     DragOver(Option<TabDropAt>),
@@ -123,51 +121,44 @@ pub fn render(
         tabs = tabs.child(drop_target(element, tab.id, &props, &on_event));
     }
     strip = strip.child(chasm_ui::scroll_edges::shaded(tabs));
-    let launch = |id: &'static str, glyph: Icon, label: &'static str, cmd: Cmd, event: TabEvent| {
-        let on_event = on_event.clone();
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .children(crate::dev_control::maybe_target(|| {
-                format!(
-                    "{}-{}",
-                    id.trim_start_matches("tab-"),
-                    crate::paths::basename(&props.worktree.path)
-                )
-            }))
-            .group(id)
-            .flex_none()
-            .flex()
-            .items_center()
-            .px(style::r(10.))
-            .tooltip_beside(move |_, cx| crate::tooltip::command(label, cmd, cx))
-            .when(props.can_act, |d| {
-                d.cursor_pointer()
-                    .on_click(move |_: &ClickEvent, window, cx| on_event(event.clone(), window, cx))
-            })
-            .child(
-                icon(glyph, style::icon::I13)
-                    .text_color(style::faint())
-                    .when(props.can_act, |i| {
-                        i.group_hover(id, |s| s.text_color(style::text()))
-                    }),
+    let anchor = Rc::new(std::cell::Cell::new(gpui::Point::default()));
+    let position = anchor.clone();
+    let launch = on_event.clone();
+    let button = div()
+        .id("tab-new")
+        .debug_selector(|| "tab-new".into())
+        .children(crate::dev_control::maybe_target(|| {
+            format!("new-tab-{}", crate::paths::basename(&props.worktree.path))
+        }))
+        .group("tab-new")
+        .flex()
+        .items_center()
+        .px(style::r(10.))
+        .tooltip_beside(|_, cx| crate::tooltip::text("New tab", cx))
+        .when(props.can_act, |d| {
+            use chasm_ui::menu::MenuTrigger as _;
+            d.cursor_pointer().on_menu_click(
+                sidebar::menu::MenuTarget::NewTab(props.worktree.clone()),
+                move |_, window, cx| launch(TabEvent::NewTab(anchor.get()), window, cx),
             )
-    };
+        })
+        .child(
+            icon(Icon::Plus, style::icon::I13)
+                .text_color(style::faint())
+                .when(props.can_act, |i| {
+                    i.group_hover("tab-new", |s| s.text_color(style::text()))
+                }),
+        );
     strip = strip
-        .child(launch(
-            "tab-new-agent",
-            Icon::Agent,
-            "New agent",
-            Cmd::NewAgentTab,
-            TabEvent::NewAgent,
-        ))
-        .child(launch(
-            "tab-new-shell",
-            Icon::Terminal,
-            "New terminal",
-            Cmd::NewShellTab,
-            TabEvent::NewShell,
-        ))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .child(button)
+                .on_children_prepainted(move |children, _, _| {
+                    position.set(children[0].bottom_left());
+                }),
+        )
         // Room to drag the window by however many tabs there are.
         .child(
             props
@@ -610,15 +601,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn launch_buttons_open_distinct_tabs(cx: &mut TestAppContext) {
+    fn plus_opens_the_menu_below_the_button(cx: &mut TestAppContext) {
         let (events, cx) = strip(cx);
-        for id in ["tab-new-agent", "tab-new-shell"] {
-            let at = cx.debug_bounds(id).unwrap().center();
-            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-            cx.run_until_parked();
-        }
-        assert_eq!(*events.borrow(), [TabEvent::NewAgent, TabEvent::NewShell]);
+        let button = cx.debug_bounds("tab-new").unwrap();
+        cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), [TabEvent::NewTab(button.bottom_left())]);
     }
 
     #[gpui::test]

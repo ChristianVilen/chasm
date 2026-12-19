@@ -17,6 +17,14 @@ impl Shell {
         // Only the lists need the sidebar's lines, which take finding.
         let focus = || self.focus_model(cx);
         match &menu.target {
+            MenuTarget::NewTab(worktree) => (can_act && self.shown_worktree() == Some(worktree))
+                .then(|| {
+                    menu::new_tab_menu(
+                        worktree,
+                        self.keymap.shortcut(Cmd::NewAgentTab),
+                        self.keymap.shortcut(Cmd::NewShellTab),
+                    )
+                }),
             MenuTarget::Session(id) => {
                 let row = self.model.agent(*id).filter(|r| !r.archived())?;
                 let process = self.agent_process(row, cx);

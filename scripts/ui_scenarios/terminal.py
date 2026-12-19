@@ -2,7 +2,8 @@ def run(ui):
     with ui.step("open an interactive shell"):
         # The overview worktree runs a simulated server in every new tab.
         ui.demo("scene", "approval")
-        ui.demo("click-id", "new-shell-invoice-rounding")
+        ui.demo("click-id", "new-tab-invoice-rounding")
+        ui.demo("keys", "down", "down", "enter")
         ui.demo("move", 4, 4)
         ui.wait_id("terminal-ready")
 
