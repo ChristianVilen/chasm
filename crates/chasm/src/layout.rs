@@ -46,7 +46,7 @@ struct Resource {
     /// root by default
     #[arg(long, conflicts_with_all = ["terminal", "agent"])]
     cwd: Option<std::path::PathBuf>,
-    /// The agent a new session runs: claude, agy, pi or codex
+    /// The agent a new session runs: claude, agy, pi, codex or opencode
     #[arg(long, default_value = "claude", requires = "new_agent")]
     harness: chasm_model::Harness,
 }

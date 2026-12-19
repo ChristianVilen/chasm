@@ -109,6 +109,7 @@ pub(crate) fn info(shared: &Shared, session: SessionId) -> Result<SessionInfo, F
         Harness::Pi => {
             crate::harness::pi::session_file(&env, sid).or_else(|| stored.transcript.clone())
         }
+        Harness::OpenCode => None,
         Harness::Agy => {
             crate::import::agy::transcript(&env, sid).or_else(|| stored.transcript.clone())
         }
@@ -119,11 +120,11 @@ pub(crate) fn info(shared: &Shared, session: SessionId) -> Result<SessionInfo, F
             .flatten(),
         // agy keeps its settings beside its conversations.
         Harness::Agy => crate::import::agy::store(&env),
-        Harness::Codex | Harness::Pi => None,
+        Harness::Codex | Harness::Pi | Harness::OpenCode => None,
     };
     let harness_version = latest.and_then(|run| match harness {
         Harness::Claude => claude_version(source.as_ref(), &id, run),
-        Harness::Agy => acp_version(source.as_ref(), &id, run),
+        Harness::Agy | Harness::OpenCode => acp_version(source.as_ref(), &id, run),
         Harness::Codex | Harness::Pi => None,
     });
     let intent = latest.and_then(|run| source.intent(&id, run).ok().flatten());

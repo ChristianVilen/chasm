@@ -71,6 +71,7 @@ pub(crate) fn of(
             .and_then(|path| read(path, claude)),
         Harness::Codex => read(crate::harness::codex::rollout(&env, native), codex::read),
         Harness::Pi => read(crate::harness::pi::session_file(&env, native), pi::read),
+        Harness::OpenCode => return None,
         Harness::Agy => read(agy::transcript(&env, native), agy::read),
     };
     found.unwrap_or_else(|e| {

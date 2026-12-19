@@ -230,7 +230,7 @@ fn main() -> Result<()> {
     for (id, name) in rows {
         id.parse::<SessionId>()?;
         let harness = name.parse::<Harness>()?;
-        if harness == Harness::Agy {
+        if matches!(harness, Harness::Agy | Harness::OpenCode) {
             continue;
         }
         let mut times = HashMap::new();
@@ -261,7 +261,7 @@ fn main() -> Result<()> {
                 Harness::Claude => Box::new(chasm_claude::Mapper::new(run)),
                 Harness::Codex => Box::new(chasm_codex::mapper(run)),
                 Harness::Pi => Box::new(chasm_pi::mapper(run)),
-                Harness::Agy => unreachable!(),
+                Harness::Agy | Harness::OpenCode => unreachable!(),
             };
             let replay = Replay {
                 harness,

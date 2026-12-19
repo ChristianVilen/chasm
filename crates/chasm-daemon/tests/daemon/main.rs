@@ -16,6 +16,7 @@ mod fds;
 mod git_calls;
 mod jobs;
 mod live;
+mod opencode;
 mod pi;
 mod profiles;
 mod projects;

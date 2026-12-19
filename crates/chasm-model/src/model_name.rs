@@ -47,7 +47,7 @@ impl Harness {
     pub fn models(self) -> &'static [ModelChoice] {
         match self {
             Self::Claude => CLAUDE,
-            Self::Pi | Self::Agy | Self::Codex => &[],
+            Self::Pi | Self::Agy | Self::Codex | Self::OpenCode => &[],
         }
     }
 
@@ -59,7 +59,7 @@ impl Harness {
         if self.caps().reported_models {
             let named = match self {
                 // `<provider>/<model ID>`, as Pi's `set_model` takes it.
-                Self::Pi => model.split_once('/').is_some_and(|(provider, id)| {
+                Self::Pi | Self::OpenCode => model.split_once('/').is_some_and(|(provider, id)| {
                     !provider.trim().is_empty() && !id.trim().is_empty()
                 }),
                 _ => !model.trim().is_empty(),
@@ -68,7 +68,7 @@ impl Harness {
                 true => Ok(()),
                 false => Err(format!(
                     "{model:?} isn't a model name {self} takes{}",
-                    if self == Self::Pi {
+                    if matches!(self, Self::Pi | Self::OpenCode) {
                         "; use <provider>/<model>"
                     } else {
                         ""

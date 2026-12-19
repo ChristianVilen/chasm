@@ -134,6 +134,7 @@ pub(crate) fn sections(config: &Config, parsed: &Parsed, rows: &mut Vec<Shown>) 
             ("env", format!("[{}]", env.join(", "))),
             ("codex", p.codex.to_string()),
             ("agy", p.agy.to_string()),
+            ("opencode", p.opencode.to_string()),
             ("default", p.default.to_string()),
         ] {
             row(key(field), value, source);

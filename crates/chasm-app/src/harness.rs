@@ -11,7 +11,7 @@ use crate::style;
 
 /// The harnesses a new session can run, in the order the chooser shows
 /// them without `agents.order`.
-pub const CHOICES: [Harness; 4] = [Harness::Claude, Harness::Pi, Harness::Agy, Harness::Codex];
+pub const CHOICES: [Harness; 5] = Harness::ALL;
 
 /// The harnesses the choosers offer, in their order: `order`, which is
 /// `agents.order`, else [`CHOICES`].
@@ -53,6 +53,9 @@ fn draw_mark(harness: Harness, slot: gpui::Rems, tone: Rgba, opacity: f32) -> An
                     .size(slot * (13. / 14.))
                     .opacity(opacity),
             )
+            .into_any_element(),
+        Harness::OpenCode => icon(Icon::OpenCode, slot)
+            .text_color(tone)
             .into_any_element(),
         Harness::Pi => inner()
             .child(icon(Icon::Pi, slot * 12. / 14.).text_color(tone))
@@ -136,6 +139,7 @@ pub fn next_choice(
 pub fn unavailable(harness: Harness, availability: &Availability) -> Option<(String, String)> {
     let name = harness.as_str();
     let install = match harness {
+        Harness::OpenCode => "Install OpenCode 2.x",
         Harness::Agy => "Install the Antigravity CLI",
         _ => "Install it",
     };
@@ -202,6 +206,10 @@ mod tests {
         assert_eq!(next_choice(Harness::Agy, None, all), Some(Harness::Codex));
         assert_eq!(
             next_choice(Harness::Codex, None, all),
+            Some(Harness::OpenCode)
+        );
+        assert_eq!(
+            next_choice(Harness::OpenCode, None, all),
             Some(Harness::Claude)
         );
         // One that can't run is skipped.

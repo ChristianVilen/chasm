@@ -135,6 +135,7 @@ type CaughtUp = Result<(), String>;
 
 pub(crate) struct Snapshot {
     pub live: LiveState,
+    pub missed_steers: Vec<ActionId>,
     pub control: Option<(String, Vec<u8>)>,
     /// The last reply of its latest turn an agent's prompt could start,
     /// as its report would carry it.
@@ -896,6 +897,7 @@ type Sched = (
     Option<chasm_model::RunHandshake>,
     Vec<chasm_model::RequestId>,
     u32,
+    Vec<ActionId>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -1209,6 +1211,7 @@ impl Actor {
             live.handshake.clone(),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
             live.choices_answered,
+            self.projector().missed_steers().to_vec(),
             live.mode_answer.as_ref().map(|a| a.id.clone()),
             self.projector().pending_control().map(|(key, _)| key),
             live.speed.as_ref().map(|r| r.tier.clone()),
@@ -1331,6 +1334,7 @@ impl Actor {
                     self.record_close_evidence(&live);
                     Snapshot {
                         live,
+                        missed_steers: self.projector().missed_steers().to_vec(),
                         control: self.projector().pending_control(),
                         reply: self.projector().report().reply().map(str::to_owned),
                         turn: self.projector().report().first(),

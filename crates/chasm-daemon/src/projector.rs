@@ -146,6 +146,10 @@ impl Projector {
         self.saved.reducer.live()
     }
 
+    pub(crate) fn missed_steers(&self) -> &[chasm_model::ActionId] {
+        self.mapper.as_ref().map_or(&[], |m| m.missed_steers())
+    }
+
     pub(crate) fn pending_control(&self) -> Option<(String, Vec<u8>)> {
         self.mapper.as_ref()?.pending_control()
     }

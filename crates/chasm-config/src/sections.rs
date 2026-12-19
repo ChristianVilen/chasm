@@ -442,11 +442,13 @@ impl Merge<'_> {
                 continue;
             }
             let result = match field.key.as_str() {
-                "harness" => scalar(value, "claude, agy, pi or codex").and_then(|text| {
+                "harness" => scalar(value, "claude, agy, pi, codex or opencode").and_then(|text| {
                     text.trim()
                         .parse::<Harness>()
                         .map(|h| preset.harness = Some(h))
-                        .map_err(|_| format!("expected claude, agy, pi or codex, not {text:?}"))
+                        .map_err(|_| {
+                            format!("expected claude, agy, pi, codex or opencode, not {text:?}")
+                        })
                 }),
                 "model" => {
                     scalar(value, "a model").map(|t| preset.model = Some(t.trim().to_owned()))

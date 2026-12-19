@@ -188,7 +188,10 @@ impl Profile {
             Harness::Agy if !p.agy => {
                 return Some(format!("agy is off in the {} profile", p.label));
             }
-            Harness::Agy => return None,
+            Harness::OpenCode if !p.opencode => {
+                return Some(format!("OpenCode is off in the {} profile", p.label));
+            }
+            Harness::Agy | Harness::OpenCode => return None,
             Harness::Codex if !p.codex => {
                 return Some(format!("Codex is off in the {} profile", p.label));
             }

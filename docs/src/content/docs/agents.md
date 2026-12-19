@@ -3,26 +3,37 @@ title: Agents
 description: Configure harnesses, modes, presets, rewind, side chats, handoffs, heartbeats and history.
 ---
 
-Chasm runs coding agents across four harnesses inside isolated shims, giving every harness the same chat view, worktree tools, coordination CLI and searchable history.
+Chasm runs coding agents inside isolated shims, giving every harness the same chat view, worktree tools and coordination CLI.
 
 ## Harnesses and modes
 
-Chasm supports four harnesses, named as you pass them on the command line and in `config.yaml`:
+Chasm supports five harnesses, named as you pass them on the command line and in `config.yaml`:
 
 | Harness | Agent | Permission modes | Side chats | Subagent views | Models |
 | --- | --- | --- | --- | --- | --- |
 | `claude` | Claude Code | `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions` | Yes | Yes (can stop subagents and background commands) | Built-in catalog |
 | `codex` | Codex | `default`, `acceptEdits`, `auto`, `bypassPermissions` | Yes | Yes (can stop background commands) | Reported by agent |
 | `agy` | Antigravity | `default`, `acceptEdits`, `plan`, `bypassPermissions` | No | No | Reported by agent |
+| `opencode` | OpenCode 2.x | `default` (Build), `plan` | Yes | No | Reported by session |
 | `pi` | Pi | None (never asks for approvals) | Yes | No | Reported by agent |
 
 Capability notes:
 
 - **Permission modes**: On `claude`, switching modes takes effect during a running turn. On `codex` and `agy`, a mode change applies starting with the next turn; on `agy`, toggling between asking for approvals and `bypassPermissions` restarts the agent process. On `codex`, `default` runs each turn in a read-only sandbox and asks before anything beyond it, `acceptEdits` lets it write the workspace and asks before anything beyond it, and `auto` lets it write the workspace and has Codex's own reviewer decide on anything beyond it.
-- **Reasoning effort**: `claude` offers `low`, `medium`, `high`, `xhigh` and `max`; `agy` offers `low`, `medium`, `high` and `xhigh`; `pi` offers `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` (clamping to the nearest level the model supports); `codex` reports each model's own effort levels.
+- **Reasoning effort**: `claude` offers `low`, `medium`, `high`, `xhigh` and `max`; `agy` offers `low`, `medium`, `high` and `xhigh`; `pi` offers `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` (clamping to the nearest level the model supports); `codex` reports each model's own effort levels. `opencode` lists variants for the selected model.
 - **Context commands**: On `claude` and `codex`, sending `/clear` or `/new` alone (or `/reset` on `claude`) clears the conversation context, and `/compact` compacts it.
 - **Codex goals** — Type `/goal <objective>` and press Enter or click **Set goal**. This can be your first action in a new chat. Chasm starts Codex or resumes the stopped session, and Codex works toward the goal across turns. While Codex is running, use `/goal pause`, `/goal resume` or `/goal clear` to manage it.
-- **Interrupts**: `claude` and `codex` scope interrupts to the active turn; `agy` and `pi` interrupt whichever turn is running when the signal arrives.
+- **Interrupts**: `claude` and `codex` scope interrupts to the active turn; `agy`, `opencode` and `pi` interrupt whichever turn is running when the signal arrives.
+
+### OpenCode
+
+Install OpenCode 2.x and sign in with `opencode auth login`. Start a session with `chasm agent new --harness opencode "Describe this project"`. Chasm looks for `opencode2` first, then `opencode` on the daemon’s PATH. Set `CHASM_OPENCODE_BIN` to select an executable. The ACP handshake checks for image prompts, steering, resume and fork support.
+
+The model picker opens a temporary session and deletes it after reading its options. Models use `provider/model` IDs. OpenCode reports effort variants for the active model only. Select the model first to see its variants. Choose **Default** for Build or **Plan** for planning. Mode changes apply on the next turn.
+
+OpenCode applies its own permission rules. Set permissions in OpenCode’s configuration. Chasm rejects `--ask-approvals` for this harness because a blanket ask rule can override explicit denials. Chasm presents permission requests and questions inline. Chasm adds its instructions and skills to the process’s `OPENCODE_CONFIG_CONTENT` JSON without editing project or user files.
+
+OpenCode resumes sessions from its own store and forks whole sessions. Rewinding starts a fresh session with carried context. Chasm does not import OpenCode history into search.
 
 ### Default modes and harness
 
@@ -37,9 +48,9 @@ agents:
     agy: default
 ```
 
-- `agents.default_mode.<harness>` accepts the harness's own modes: `default`, `acceptEdits`, `plan` (`claude` and `agy`), `auto` (`claude` and `codex`), or `bypassPermissions`. By default, `claude` uses `permissions.defaultMode` from your Claude Code settings, while `codex` and `agy` default to `bypassPermissions`.
+- `agents.default_mode.<harness>` accepts the harness's own modes: `default`, `acceptEdits`, `plan` (`claude`, `agy` and `opencode`), `auto` (`claude` and `codex`), or `bypassPermissions`. By default, `claude` uses `permissions.defaultMode` from your Claude Code settings, while `codex` and `agy` default to `bypassPermissions`.
 - You can also save a default mode from the composer's Mode menu (**Use … for new … sessions**). This is the only setting Chasm writes back to `config.yaml`.
-- `agents.default_harness` chooses the harness `chasm agent new` starts when nothing else specifies one (`claude`, `codex`, `agy` or `pi`; default `claude`).
+- `agents.default_harness` chooses the harness `chasm agent new` starts when nothing else specifies one (`claude`, `codex`, `agy`, `opencode` or `pi`; default `claude`).
 
 ### Agent order
 
@@ -50,7 +61,7 @@ agents:
   order: [codex, claude, pi]
 ```
 
-- Without `agents.order`, every agent is offered in the order `claude`, `pi`, `agy`, `codex`.
+- Without `agents.order`, every agent is offered in the order `claude`, `pi`, `agy`, `codex`, `opencode`.
 - A new session starts the project's last agent if it's in the list and can run, otherwise the first listed agent that can. A hidden agent is chosen only when no listed agent can run.
 - A session already running a hidden agent keeps running it. `chasm agent new`, `--harness` and `agents.default_harness` can still start any agent.
 - An unknown name, a repeated name or an empty list is a config error, and every agent is offered in the default order until you fix it.
@@ -221,7 +232,7 @@ chasm agent handoff feature-x --to pi --archive "Pick up the failing parser test
 
 Ask a quick question about a session's work without interrupting its running turn by typing `/side <question>` or `/btw <question>` in the composer. Chasm opens a side chat pane beside the main session (unavailable inside another side chat or with attachments).
 
-- On `claude` and `codex`, the side chat forks the parent session at its latest completed reply. On `agy`, it forks the whole parent session while that session is idle; `agy` can't fork a running session without its unfinished turn. On `pi`, on a running `agy` session, or when no forkable reply exists, it starts fresh with the conversation carried in its first prompt.
+- On `claude` and `codex`, the side chat forks the parent session at its latest completed reply. On `agy` and `opencode`, it forks the whole parent session while that session is idle; `agy` can't fork a running session without its unfinished turn. On `pi`, on a running `agy` or `opencode` session, or when no forkable reply exists, it starts fresh with the conversation carried in its first prompt.
 - The side chat also receives a digest of any main-session activity after that reply—including an in-progress turn—and is framed to answer questions without editing files unless you ask it to.
 - Closing a side chat pane keeps the session. Reopen the most recently closed side chat (preferring the selected chat's own side chats, skipping deleted or archived ones) with `reopen-side-chat` (**Shift+Cmd+T** on macOS, or via the command palette and parent chat header).
 

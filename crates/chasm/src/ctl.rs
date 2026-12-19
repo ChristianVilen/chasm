@@ -215,7 +215,7 @@ pub(crate) enum Session {
         /// The run's working directory
         #[arg(long, default_value = ".")]
         cwd: PathBuf,
-        /// The agent it runs: claude, agy, pi or codex
+        /// The agent it runs: claude, agy, pi, codex or opencode
         #[arg(long, default_value = "claude")]
         harness: chasm_model::Harness,
         /// Have the agent ask before it runs a tool (agy runs them without

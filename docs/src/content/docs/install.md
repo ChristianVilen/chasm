@@ -5,7 +5,7 @@ description: Install a Chasm release on macOS, Linux or Windows and keep it up t
 
 Chasm releases are published on [GitHub](https://github.com/raine/chasm/releases) for Apple silicon Macs, x86-64 Linux and [x64 Windows](#windows). Each release has an archive per platform, its SHA-256 checksum and the release notes.
 
-Install the CLI of each agent you use (`claude`, `codex`, `agy`, `pi`) as well; Chasm runs them but doesn't ship them.
+Install the CLI of each agent you use (`claude`, `codex`, `agy`, `pi`, `opencode` 2.x) as well; Chasm runs them but doesn't ship them.
 
 ## Windows
 

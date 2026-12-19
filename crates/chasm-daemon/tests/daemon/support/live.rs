@@ -96,6 +96,22 @@ impl Live {
         }
     }
 
+    /// Replay recorded OpenCode traffic through the scripted ACP peer.
+    pub fn opencode(scripts: &[String]) -> Self {
+        let mut live = Self::unstarted(&[], &[]);
+        let bin = live.fake_harness(
+            "opencode",
+            &live.agy_dir(),
+            "FAKE_AGY_DIR",
+            fake_agy(),
+            scripts,
+        );
+        live.os_vars
+            .push(("CHASM_OPENCODE_BIN", bin.into_os_string()));
+        live.start();
+        live
+    }
+
     /// A chasmd whose agy runs are fake-agy playing `scripts`, one per
     /// process started, in order (see `chasm_fake::agy`).
     pub fn agy(scripts: &[String]) -> Self {

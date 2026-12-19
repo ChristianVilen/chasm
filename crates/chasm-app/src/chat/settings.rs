@@ -158,6 +158,12 @@ fn mode_label(mode: AgentMode) -> &'static str {
 fn mode_subtitle(harness: chasm_model::Harness, mode: AgentMode) -> &'static str {
     let codex = harness == chasm_model::Harness::Codex;
     match mode {
+        AgentMode::Default if harness == chasm_model::Harness::OpenCode => {
+            "Build uses OpenCode’s configured permissions"
+        }
+        AgentMode::Plan if harness == chasm_model::Harness::OpenCode => {
+            "Explore the project with OpenCode’s Plan agent"
+        }
         AgentMode::Default if codex => "Reads in a sandbox and asks before anything else",
         AgentMode::Default => "Works as its approvals say",
         AgentMode::AcceptEdits if codex => "Edits the workspace without asking",

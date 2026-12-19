@@ -90,6 +90,7 @@ pub(crate) fn resolve(harness: Harness, src: &Sources<'_>, model: Option<&str>) 
         Harness::Codex => codex(src),
         Harness::Pi => pi(src),
         Harness::Agy => agy(src),
+        Harness::OpenCode => StartDefaults::default(),
     }
 }
 

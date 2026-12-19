@@ -46,37 +46,9 @@ pub(crate) struct Pi;
 /// subscriptions through its own auth file otherwise. A session's own file
 /// and ID are chasm's to give.
 pub(crate) fn inherits(key: &str) -> bool {
-    const PROVIDERS: &[&str] = &[
-        "ANTHROPIC_",
-        "OPENAI_",
-        "AZURE_",
-        "AWS_",
-        "GOOGLE_",
-        "GEMINI_",
-        "VERTEX_",
-        "DEEPSEEK_",
-        "OPENROUTER_",
-        "XAI_",
-        "GROQ_",
-        "MISTRAL_",
-        "CEREBRAS_",
-        "FIREWORKS_",
-        "TOGETHER_",
-        "MINIMAX_",
-        "MOONSHOT_",
-        "ZAI_",
-        "OLLAMA_",
-        "COPILOT_",
-        "GITHUB_TOKEN",
-        "HF_TOKEN",
-    ];
-    // What a Pi running chasmd tells its own child processes.
-    if matches!(key, "PI_SESSION_FILE" | "PI_SESSION_ID" | "PI_CODING_AGENT") {
-        return false;
-    }
     key.starts_with("PI_")
-        || key.ends_with("_API_KEY")
-        || PROVIDERS.iter().any(|p| key.starts_with(p))
+        && !matches!(key, "PI_SESSION_FILE" | "PI_SESSION_ID" | "PI_CODING_AGENT")
+        || super::provider_env(key)
 }
 
 /// Lines that end a turn: Pi settling after an agent run, and a prompt

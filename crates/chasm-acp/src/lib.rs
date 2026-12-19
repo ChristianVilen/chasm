@@ -18,4 +18,6 @@ mod mapper;
 pub mod wire;
 
 pub use dialect::{Dialect, PlainAcp, acp_tool_kind, permission_kind};
-pub use mapper::{AcpMapper, line_tool_output as tool_output, tool_output as update_output};
+pub use mapper::{
+    AcpMapper, commands, line_tool_output as tool_output, tool_output as update_output,
+};

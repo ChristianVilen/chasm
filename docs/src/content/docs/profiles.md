@@ -105,6 +105,7 @@ profiles:
 | `gh_config_dir` | path | unset | Optional `GH_CONFIG_DIR` for `gh`. Omit to share `gh`'s default config across profiles (`gh` chooses logins by host; `chasmd` also learns GitHub Enterprise hosts from `gh_config_dir` and `env.GH_HOST`). |
 | `env` | mapping | `{}` | Extra environment variables set on every child of this profile. |
 | `codex` | boolean | `true` | Set `false` for a profile with no Codex account. |
+| `opencode` | boolean | `true` | Set `false` to disable OpenCode in this profile. |
 | `agy` | boolean | `true` | Set `false` to disable Antigravity in this profile (`agy` shares one login across profiles). |
 | `default` | boolean | `false` | Marks the initial profile and the first suggestion for unplaced directories. |
 

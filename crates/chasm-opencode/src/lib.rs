@@ -1,0 +1,260 @@
+//! OpenCode 2.x over ACP. Model IDs and effort variants belong to a session.
+use chasm_acp::{Dialect, acp_tool_kind, wire::RpcError};
+use chasm_model::{ItemBody, ModelOption, Question, QuestionOption, ToolKind};
+use serde_json::{Map, Value, json};
+
+#[cfg(test)]
+mod tests;
+
+pub struct OpenCode;
+
+fn supported(version: &str) -> bool {
+    let Some(core) = version.split(['-', '+']).next() else {
+        return false;
+    };
+    let mut parts = core.split('.');
+    parts.next() == Some("2")
+        && parts.next().is_some_and(|s| s.parse::<u32>().is_ok())
+        && parts.next().is_some_and(|s| s.parse::<u32>().is_ok())
+        && parts.next().is_none()
+}
+
+impl Dialect for OpenCode {
+    fn check_initialize(&self, result: &Value) -> Result<(), String> {
+        let version = result["agentInfo"]["version"].as_str().unwrap_or("unknown");
+        if result["protocolVersion"] != chasm_acp::wire::PROTOCOL_VERSION
+            || result["agentInfo"]["name"] != "OpenCode"
+            || !supported(version)
+        {
+            return Err(format!(
+                "Expected OpenCode 2.x with ACP v1, got {} {version} with ACP {}. Install OpenCode 2.x or set CHASM_OPENCODE_BIN.",
+                result["agentInfo"]["name"], result["protocolVersion"]
+            ));
+        }
+        let caps = &result["agentCapabilities"];
+        for key in ["resume", "fork"] {
+            if !caps["sessionCapabilities"][key].is_object() {
+                return Err(format!(
+                    "OpenCode {version} lacks session/{key}. Update OpenCode."
+                ));
+            }
+        }
+        if caps["promptCapabilities"]["image"] != true
+            || result["_meta"]["steering"]["supported"] != true
+        {
+            return Err(format!(
+                "OpenCode {version} needs image and steering support. Update OpenCode."
+            ));
+        }
+        Ok(())
+    }
+
+    fn error_message(&self, method: &str, error: &RpcError) -> String {
+        if error.code == -32000 || error.data.as_ref().is_some_and(|d| d["status"] == 401) {
+            return format!(
+                "{} — run `opencode auth login` in a terminal",
+                error.message
+            );
+        }
+        if method == "session/set_config_option" {
+            return format!(
+                "OpenCode rejected a setting: {}. Check the selected model, mode and effort before continuing.",
+                error.message
+            );
+        }
+        format!("OpenCode {method}: {}", error.message)
+    }
+
+    fn config_models(&self, options: &Value) -> Vec<ModelOption> {
+        models(options)
+    }
+
+    fn effort_id(&self) -> &'static str {
+        "effort"
+    }
+
+    fn mode<'a>(&self, mode: &'a str) -> &'a str {
+        if mode == "build" { "default" } else { mode }
+    }
+
+    fn tool(&self, call: &Value) -> ItemBody {
+        let name = call["name"]
+            .as_str()
+            .or_else(|| call["title"].as_str())
+            .unwrap_or("tool");
+        let tool = match name {
+            "shell" | "bash" => ToolKind::Bash,
+            "read" => ToolKind::Read,
+            "write" => ToolKind::Write,
+            "edit" | "apply_patch" => ToolKind::Edit,
+            "glob" => ToolKind::Glob,
+            "grep" => ToolKind::Grep,
+            "websearch" => ToolKind::WebSearch,
+            "webfetch" => ToolKind::WebFetch,
+            "skill" => ToolKind::Skill,
+            // Code mode can invoke multiple tools. Keep its actual input visible.
+            "execute" => ToolKind::Other,
+            _ => call["kind"].as_str().map_or(ToolKind::Other, acp_tool_kind),
+        };
+        let mut input = call["rawInput"].clone();
+        if let Some(obj) = input.as_object_mut() {
+            for (from, to) in [
+                ("filePath", "file_path"),
+                ("oldString", "old_string"),
+                ("newString", "new_string"),
+            ] {
+                if let Some(v) = obj.remove(from) {
+                    obj.insert(to.into(), v);
+                }
+            }
+        }
+        ItemBody::ToolCall {
+            tool,
+            name: name.into(),
+            input,
+            result: None,
+            ended_ms: None,
+            live_tail: None,
+        }
+    }
+
+    fn questions(&self, params: &Value) -> Option<Vec<Question>> {
+        if params["mode"] != "form" {
+            return None;
+        }
+        let props = params["requestedSchema"]["properties"].as_object()?;
+        let mut questions = Vec::new();
+        let mut fields = 0;
+        while let Some(field) = props.get(&format!("q{}", questions.len())) {
+            let key = format!("q{}", questions.len());
+            let multi_select = field["type"] == "array";
+            let choices = match field["type"].as_str()? {
+                "array" => field["items"]["anyOf"].as_array()?.as_slice(),
+                "string" if field.get("oneOf").is_none() => &[],
+                "string" => field["oneOf"].as_array()?.as_slice(),
+                _ => return None,
+            };
+            let options = choices
+                .iter()
+                .map(|o| {
+                    Some(QuestionOption {
+                        label: o["const"].as_str()?.into(),
+                        description: o["description"].as_str().map(str::to_owned),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let custom = format!("{key}_custom");
+            let has_custom = props.get(&custom).is_some_and(|f| f["type"] == "string");
+            fields += 1 + usize::from(has_custom);
+            questions.push(Question {
+                id: Some(if has_custom { custom } else { key }),
+                question: field["description"]
+                    .as_str()
+                    .or_else(|| field["title"].as_str())?
+                    .into(),
+                header: field["title"].as_str().map(str::to_owned),
+                options,
+                multi_select,
+            });
+        }
+        // Chasm answers by question text. Distinguish repeated prompts
+        // without changing their native field names.
+        let mut seen = std::collections::HashSet::new();
+        if questions.iter().any(|q| !seen.insert(&q.question)) {
+            for (i, q) in questions.iter_mut().enumerate() {
+                q.question = format!("{}. {}", i + 1, q.question);
+            }
+        }
+        (!questions.is_empty() && fields == props.len()).then_some(questions)
+    }
+
+    fn answers(&self, questions: &[Question], content: &Value) -> Vec<String> {
+        questions
+            .iter()
+            .map(|q| {
+                let id = q.id.as_deref().unwrap_or_default();
+                let key = id.trim_end_matches("_custom");
+                let value = &content[key];
+                let mut labels: Vec<_> = value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                if let Some(label) = value.as_str() {
+                    labels.push(label);
+                }
+                if key != id
+                    && let Some(text) = content[id].as_str()
+                {
+                    labels.push(text);
+                }
+                labels.join(", ")
+            })
+            .collect()
+    }
+}
+
+/// A selected option is its literal label. Free text goes to a separate
+/// field when offered, alongside the selected values for a multiselect.
+pub fn answer(
+    content: &mut Map<String, Value>,
+    q: &Question,
+    labels: &[String],
+    text: Option<&str>,
+) -> Option<()> {
+    let id = q.id.as_deref()?;
+    let key = id.trim_end_matches("_custom");
+    if q.multi_select {
+        content.insert(key.into(), json!(labels));
+    } else if let Some(label) = labels.first() {
+        content.insert(key.into(), json!(label));
+    }
+    if let Some(text) = text.filter(|s| !s.is_empty()) {
+        if !q.options.is_empty() && key == id {
+            return None;
+        }
+        content.insert(id.into(), json!(text));
+    }
+    Some(())
+}
+
+pub fn selected_effort(options: &Value) -> Option<String> {
+    options.as_array()?.iter().find(|o| o["id"] == "effort")?["currentValue"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// OpenCode advertises effort only for the selected model. Switching
+/// models returns a new configOptions list, including its variants.
+pub fn models(options: &Value) -> Vec<ModelOption> {
+    let option = |id: &str| options.as_array()?.iter().find(|o| o["id"] == id);
+    let Some(model) = option("model") else {
+        return vec![];
+    };
+    let effort = option("effort");
+    model["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = m["value"].as_str()?;
+            let selected = model["currentValue"] == id;
+            let variants = effort.filter(|_| selected);
+            Some(ModelOption {
+                id: id.into(),
+                name: m["name"].as_str().unwrap_or(id).into(),
+                provider: id.split_once('/').map(|(p, _)| p.into()),
+                default: selected,
+                efforts: variants
+                    .and_then(|v| v["options"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| Some(o["value"].as_str()?.into()))
+                    .collect(),
+                default_effort: variants.map(|_| "default".into()),
+                speeds: vec![],
+            })
+        })
+        .collect()
+}

@@ -6916,7 +6916,10 @@ fn an_unstarted_session_shows_what_its_agent_starts_with() {
     assert_eq!(defaults.mode, None);
     // And what each other harness would start with in its place.
     let others: Vec<_> = defaults.others.iter().map(|(h, _)| *h).collect();
-    assert_eq!(others, [Harness::Pi, Harness::Agy, Harness::Codex]);
+    assert_eq!(
+        others,
+        [Harness::Pi, Harness::Agy, Harness::Codex, Harness::OpenCode]
+    );
     let pi = &defaults.others[0].1;
     assert_eq!(
         pi.effort,

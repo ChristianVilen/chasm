@@ -1966,6 +1966,14 @@ fn composer_keys_are_read_and_checked() {
 }
 
 #[test]
+fn opencode_can_start_in_plan_mode() {
+    let agents =
+        config("agents: { default_harness: opencode, default_mode: { opencode: plan } }").agents;
+    assert_eq!(agents.default_harness, Some(Harness::OpenCode));
+    assert_eq!(agents.default_mode[&Harness::OpenCode], AgentMode::Plan);
+}
+
+#[test]
 fn default_harness_names_a_harness_or_is_left_unset() {
     assert_eq!(config("").agents.default_harness, None);
     assert_eq!(
@@ -1979,7 +1987,8 @@ fn default_harness_names_a_harness_or_is_left_unset() {
     assert!(
         rendered(&parse("agents: { default_harness: gpt }\n"))
             .iter()
-            .any(|d| d.contains("agents.default_harness") && d.contains("claude, agy, pi or codex")),
+            .any(|d| d.contains("agents.default_harness")
+                && d.contains("claude, agy, pi, codex or opencode")),
         "{:?}",
         rendered(&parse("agents: { default_harness: gpt }\n"))
     );
@@ -1996,7 +2005,10 @@ fn agent_order_lists_each_harness_once_or_is_left_unset() {
         ("[codex, gpt]", "not \"gpt\""),
         ("[pi, pi]", "pi is listed twice"),
         ("[]", "expected at least one agent"),
-        ("codex", "expected a list of claude, agy, pi or codex"),
+        (
+            "codex",
+            "expected a list of claude, agy, pi, codex or opencode",
+        ),
     ] {
         let yaml = format!("agents: {{ order: {text} }}\n");
         let parsed = parse(&yaml);

@@ -725,6 +725,9 @@ pub(crate) fn prepare(
         } else {
             harness
         };
+        if harness == chasm_model::Harness::OpenCode && ask {
+            return Ok(Some(Err(Rejection::Unsupported {})));
+        }
         // With no harness able to run, the pane is still created: its blank
         // chat says how to set one up, and sending its first prompt is what
         // chasmd refuses. A harness that can't run while another can is

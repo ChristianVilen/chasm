@@ -68,6 +68,21 @@ pub const AGY: Bundle = Bundle {
     ],
 };
 
+/// OpenCode loads ambient instructions and discovers skills by path.
+pub const OPENCODE: Bundle = Bundle {
+    dir: "opencode-guide",
+    what: "OpenCode's chasm skills",
+    skills: "skills",
+    files: &[
+        ("hint.md", crate::skill::HINT),
+        ("skills/chasm/SKILL.md", crate::skill::SKILL_MD),
+        (
+            "skills/chasm-coordinator/SKILL.md",
+            crate::skill::COORDINATOR_SKILL_MD,
+        ),
+    ],
+};
+
 /// Pi's directory of skills.
 pub const PI: Bundle = Bundle {
     dir: "pi-guide",

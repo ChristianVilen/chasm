@@ -320,7 +320,7 @@ fn layout(harness: Harness) -> &'static [(&'static str, usize)] {
         Harness::Pi => &[("sessions", 2)],
         // `sessions/<year>/<month>/<day>/<rollout>`.
         Harness::Codex => &[("sessions", 4), ("archived_sessions", 1)],
-        Harness::Agy => &[],
+        Harness::Agy | Harness::OpenCode => &[],
     }
 }
 

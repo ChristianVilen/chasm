@@ -1138,6 +1138,7 @@ dependencies = [
  "chasm-fake",
  "chasm-history",
  "chasm-model",
+ "chasm-opencode",
  "chasm-pi",
  "chasm-protocol",
  "chasm-run",
@@ -1255,6 +1256,15 @@ dependencies = [
  "serde_json",
  "shlex",
  "ulid",
+]
+
+[[package]]
+name = "chasm-opencode"
+version = "0.1.4"
+dependencies = [
+ "chasm-acp",
+ "chasm-model",
+ "serde_json",
 ]
 
 [[package]]

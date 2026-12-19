@@ -16,10 +16,17 @@ pub enum Harness {
     Pi,
     Agy,
     Codex,
+    OpenCode,
 }
 
 impl Harness {
-    pub const ALL: [Harness; 4] = [Self::Claude, Self::Pi, Self::Agy, Self::Codex];
+    pub const ALL: [Harness; 5] = [
+        Self::Claude,
+        Self::Pi,
+        Self::Agy,
+        Self::Codex,
+        Self::OpenCode,
+    ];
 
     /// Environment variable overriding Claude's configuration directory.
     pub const CLAUDE_CONFIG_ENV: &'static str = "CLAUDE_CONFIG_DIR";
@@ -39,6 +46,7 @@ impl Harness {
             Self::Claude => Some(Self::CLAUDE_CONFIG_ENV),
             Self::Pi => Some(Self::PI_CONFIG_ENV),
             Self::Codex => Some(Self::CODEX_CONFIG_ENV),
+            Self::OpenCode => Some("OPENCODE_CONFIG_DIR"),
             Self::Agy => None,
         }
     }
@@ -49,6 +57,7 @@ impl Harness {
             Self::Claude => ".claude",
             Self::Pi => ".pi/agent",
             Self::Codex => ".codex",
+            Self::OpenCode => ".config/opencode",
             Self::Agy => ".gemini/antigravity-cli",
         }
     }
@@ -84,6 +93,7 @@ impl Harness {
         match self {
             Self::Claude => "claude",
             Self::Pi => "pi",
+            Self::OpenCode => "opencode",
             Self::Agy => "agy",
             Self::Codex => "codex",
         }
@@ -98,6 +108,7 @@ impl Harness {
         match self {
             Self::Claude => "Claude Code",
             Self::Pi => "Pi",
+            Self::OpenCode => "OpenCode",
             Self::Agy => "Antigravity",
             Self::Codex => "Codex",
         }
@@ -143,7 +154,7 @@ impl Harness {
                 goals: false,
                 side_chats: true,
             },
-            Self::Pi => HarnessCaps {
+            Self::Pi | Self::OpenCode => HarnessCaps {
                 interrupt_turn_scoped: false,
                 stop_task: false,
                 subagent_items: false,
@@ -169,14 +180,19 @@ impl Harness {
     /// Whether question `q` takes an answer in the user's own words. Pi's
     /// selection and confirmation dialogs take only one of their options.
     pub fn takes_own_answer(self, q: &crate::Question) -> bool {
-        self != Self::Pi || q.options.is_empty()
+        q.options.is_empty()
+            || match self {
+                Self::Pi => false,
+                Self::OpenCode => q.id.as_deref().is_some_and(|id| id.ends_with("_custom")),
+                _ => true,
+            }
     }
 
     /// Whether the agent takes a prompt while one of its requests is
     /// open. Antigravity refuses a prompt while its running prompt waits
     /// for a permission or an answer.
     pub fn prompts_while_asking(self) -> bool {
-        self != Self::Agy
+        !matches!(self, Self::Agy | Self::OpenCode)
     }
 
     /// The context command a prompt is, when it is one alone with no
@@ -359,6 +375,7 @@ impl Harness {
         match self {
             Self::Claude => CLAUDE_MODES,
             Self::Agy => AGY_MODES,
+            Self::OpenCode => &[AgentMode::Default, AgentMode::Plan],
             Self::Codex => CODEX_MODES,
             Self::Pi => &[],
         }
@@ -379,7 +396,7 @@ impl Harness {
     /// Whether the agent itself switches between its modes between turns,
     /// as Claude Code and agy do; Codex takes its mode with each turn.
     pub fn agent_modes(self) -> bool {
-        matches!(self, Self::Claude | Self::Agy)
+        matches!(self, Self::Claude | Self::Agy | Self::OpenCode)
     }
 
     /// The reasoning efforts a session of this harness can be given,
@@ -392,7 +409,7 @@ impl Harness {
             Self::Claude => CLAUDE_EFFORTS,
             Self::Agy => AGY_EFFORTS,
             Self::Pi => PI_EFFORTS,
-            Self::Codex => &[],
+            Self::Codex | Self::OpenCode => &[],
         }
     }
 }
@@ -437,6 +454,11 @@ pub enum RunEvidence<'a> {
 /// restored projection rebuilds one.
 pub trait RunMapper: Send {
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent>;
+
+    /// Steers the agent explicitly refused because their turn was over.
+    fn missed_steers(&self) -> &[crate::ActionId] {
+        &[]
+    }
 
     /// A follow-up request prompted by the evidence, keyed once per run.
     /// The write itself comes back through ordinary input evidence.

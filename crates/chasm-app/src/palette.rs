@@ -472,7 +472,7 @@ const SPECS: &[Spec] = &[
         "hand-over",
         "Continue in another agent…",
         Group::Agents,
-        "hand over handover switch harness claude codex pi agy session",
+        "hand over handover switch harness claude codex pi agy opencode session",
     ),
     spec(
         "choose-model",
@@ -490,7 +490,7 @@ const SPECS: &[Spec] = &[
         "choose-agent",
         "Choose agent…",
         Group::Agents,
-        "switch change harness provider claude codex pi agy antigravity",
+        "switch change harness provider claude codex pi agy opencode antigravity",
     ),
     spec(
         "choose-effort",

@@ -112,6 +112,7 @@ const AGENTS: &[Row] = &[
             ("claude", "Claude Code"),
             ("codex", "Codex"),
             ("agy", "Antigravity"),
+            ("opencode", "OpenCode"),
             ("pi", "Pi"),
         ]),
     ),
@@ -132,6 +133,12 @@ const AGENTS: &[Row] = &[
         "Codex starts in",
         "The mode a new Codex session starts in.",
         Control::Mode(Harness::Codex),
+    ),
+    row(
+        "agents.default_mode.opencode",
+        "OpenCode starts in",
+        "Default selects Build. Plan selects the planning agent.",
+        Control::Mode(Harness::OpenCode),
     ),
     row(
         "agents.default_mode.agy",
@@ -2168,6 +2175,7 @@ fn source_tone(source: Source) -> gpui::Rgba {
 fn own_mode(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => "Claude Code's own",
+        Harness::OpenCode => "OpenCode's own",
         _ => "Bypass permissions",
     }
 }

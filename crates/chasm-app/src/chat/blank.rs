@@ -619,6 +619,7 @@ fn glyph(harness: Harness) -> Icon {
     match harness {
         Harness::Claude => Icon::Claude,
         Harness::Agy => Icon::Agy,
+        Harness::OpenCode => Icon::OpenCode,
         Harness::Pi => Icon::Pi,
         Harness::Codex => Icon::Codex,
     }

@@ -59,6 +59,8 @@ pub struct Profile {
     /// `agy`: whether agy can run. It has one login for every profile.
     /// Default true.
     pub agy: bool,
+    /// Whether this profile can start OpenCode. Defaults to true.
+    pub opencode: bool,
     /// `default: true`: the profile a directory outside every profile's
     /// roots is offered in first, and the one shown at first.
     pub default: bool,
@@ -79,6 +81,7 @@ impl fmt::Debug for Profile {
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("codex", &self.codex)
             .field("agy", &self.agy)
+            .field("opencode", &self.opencode)
             .field("default", &self.default)
             .finish()
     }
@@ -103,6 +106,7 @@ impl Profile {
             env: BTreeMap::new(),
             codex: true,
             agy: true,
+            opencode: true,
             default: false,
         }
     }
@@ -332,6 +336,7 @@ impl Merge<'_> {
                     }
                 },
                 "codex" => boolean(value).map(|on| profile.codex = on),
+                "opencode" => boolean(value).map(|on| profile.opencode = on),
                 "agy" => boolean(value).map(|on| profile.agy = on),
                 "default" => boolean(value).map(|on| profile.default = on),
                 // A misspelt directory would quietly be the default one,

@@ -25,6 +25,11 @@ pub(super) fn decide(
     Ok(match action {
         Action::NewSession {
             harness,
+            ask_approvals,
+            ..
+        } if *harness == Harness::OpenCode && *ask_approvals => rejected(Rejection::Unsupported {}),
+        Action::NewSession {
+            harness,
             resume,
             ask_approvals,
             parent,
@@ -193,7 +198,7 @@ pub(super) fn decide(
                     &profile,
                     &cwd,
                     *to,
-                    handover.ask_approvals,
+                    *to != Harness::OpenCode && handover.ask_approvals,
                     now,
                 )?;
                 crate::handover::record(tx, session, *source, &handover, action_id)?;
@@ -385,6 +390,14 @@ pub(super) fn decide(
                  WHERE session_id = ?3 AND model IS NOT ?1",
                 params![model, action_id.to_string(), id],
             )?;
+            if changed > 0 && harness == Harness::OpenCode && live.model.as_deref() != Some(model) {
+                // A different model has its own variants. Do not replay a
+                // previous model's effort when this session resumes.
+                tx.execute(
+                    "UPDATE sessions SET effort=NULL, effort_action=NULL WHERE session_id=?1",
+                    [&id],
+                )?;
+            }
             if changed > 0 && matches!(harness, Harness::Claude | Harness::Codex) {
                 let choice = speed_selection(tx, &id)?;
                 if let Some(tier) = choice.tier

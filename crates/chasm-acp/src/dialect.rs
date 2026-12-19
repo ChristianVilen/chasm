@@ -68,6 +68,23 @@ pub trait Dialect: Send {
         None
     }
 
+    /// Models and variants described by session config options, refreshed
+    /// after a model switch.
+    fn config_models(&self, _options: &Value) -> Vec<ModelOption> {
+        Vec::new()
+    }
+
+    fn effort_id(&self) -> &'static str {
+        "thought_level"
+    }
+
+    fn mode<'a>(&self, mode: &'a str) -> &'a str {
+        match mode {
+            "accept-edits" => chasm_model::AgentMode::AcceptEdits.as_str(),
+            other => other,
+        }
+    }
+
     /// The models a session can switch to, from the `models` an opened
     /// session lists: what its `model` config option takes, each with the
     /// `thought_level`s it offers. None if the agent's list can't say

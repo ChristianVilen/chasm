@@ -586,6 +586,17 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
         } => return Ok(None),
         TurnState::Running { .. } => (true, None),
         TurnState::Idle {} => {
+            // OpenCode can refuse a setting while keeping its previous
+            // model or Build agent. In particular a rejected Plan choice
+            // must never let a queued prompt run in Build.
+            if live.ready_session(current).is_some() && shared.db().query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND harness='opencode' \
+                 AND ((model IS NOT NULL AND model IS NOT ?2) OR (mode IS NOT NULL AND mode IS NOT ?3)))",
+                params![session, live.model, live.mode],
+                |row| row.get::<_, bool>(0),
+            ).map_err(|e| e.to_string())? {
+                return Ok(None);
+            }
             if in_flight(&shared.db(), session, run, live.last_turn).map_err(|e| e.to_string())? {
                 return Ok(None);
             }
@@ -1283,9 +1294,37 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         )
     };
     let seq = crate::source::parse_run(&run).ok_or_else(|| format!("bad run {run}"))?;
-    let crate::session::Snapshot { live, control, .. } = shared.engine().snapshot(session)?;
+    let crate::session::Snapshot {
+        live,
+        control,
+        missed_steers,
+        ..
+    } = shared.engine().snapshot(session)?;
     if matches!(live.run, RunState::Ended { run: ended, .. } if ended >= seq) {
         return Ok(());
+    }
+    // Only the original steer intent can be returned to the queue. A
+    // restart may replay the refusal after the prompt has gone out again.
+    if !missed_steers.is_empty() {
+        let mut db = shared.db();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        for action in missed_steers {
+            let action = action.to_string();
+            let intent = format!("{}:steer", IntentId::dispatch(session, &run, &action));
+            let changed = tx.execute(
+                "UPDATE prompts SET status='queued', mode='queue', run=NULL, intent_id=NULL, notes=0 \
+                 WHERE session_id=?1 AND action_id=?2 AND intent_id=?3 AND status='dispatched'",
+                params![session, action, intent],
+            ).map_err(|e| e.to_string())?;
+            if changed > 0 {
+                tx.execute(
+                    "UPDATE stopped_jobs SET carried_by=NULL WHERE session_id=?1 AND carried_by=?2",
+                    params![session, action],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
     }
     let mut writes = Vec::new();
     if let Some((key, payload)) = control
@@ -1677,7 +1716,10 @@ fn prepare(
             crate::checkpoints::before_turn(shared, session, &action, Path::new(&cwd));
         }
     }
-    let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
+    let mut intent = IntentId::dispatch(session, run, &prompt.action.to_string());
+    if turn.steer_only && harness == chasm_model::Harness::OpenCode {
+        intent.push_str(":steer");
+    }
     // Codex starts the turn itself. Leave conversation and command notes
     // for the next text prompt.
     if prompt.goal {

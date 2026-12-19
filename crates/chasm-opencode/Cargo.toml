@@ -1,0 +1,11 @@
+[package]
+name = "chasm-opencode"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+chasm-acp = { path = "../chasm-acp" }
+chasm-model = { path = "../chasm-model" }
+serde_json.workspace = true

@@ -157,6 +157,7 @@ const MAX_RETRY: Duration = Duration::from_millis(500);
 pub(crate) fn shell_inherits(key: &str) -> bool {
     crate::harness::claude::inherits(key)
         || crate::harness::agy::inherits(key)
+        || crate::harness::opencode::inherits(key)
         || crate::harness::pi::inherits(key)
         || crate::harness::codex::inherits(key)
 }
@@ -454,6 +455,12 @@ pub(crate) fn shim_bin() -> Result<PathBuf, String> {
 /// authorization.
 pub(crate) fn is_secret(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
+    if matches!(
+        key.as_str(),
+        "OPENCODE_CONFIG_CONTENT" | "OPENCODE_AUTH_CONTENT"
+    ) {
+        return true;
+    }
     [
         "KEY",
         "TOKEN",
@@ -491,6 +498,9 @@ pub(crate) fn new_session(
     harness: Harness,
     ask_approvals: bool,
 ) -> Result<(String, String, RunState), String> {
+    if harness == Harness::OpenCode && ask_approvals {
+        return Err("Use OpenCode’s own permission rules instead of --ask-approvals".into());
+    }
     if !cwd.is_absolute() {
         return Err(format!("{} is not an absolute path", cwd.display()));
     }
@@ -663,6 +673,7 @@ pub(crate) fn launch_run(
             ask_approvals,
             allow_rules: &allow_rules,
         };
+        driver.configure(&mut env, shared.engine().plugins())?;
         let argv = driver.argv(&env, shared.engine().plugins(), launch)?;
         // Building the arguments may have found chasm's plugin unwritable, or
         // writable again.

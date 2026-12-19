@@ -1,0 +1,154 @@
+//! Drive the daemon and shim against a scripted ACP peer. The selected
+//! segments are real OpenCode frames, with client IDs rebound by the peer.
+use crate::support::{app::App, live::Live, wait_until};
+use chasm_model::{Harness, Request, RunSeq, TurnState};
+use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, SendMode};
+
+#[test]
+fn choices_denial_question_and_steering_survive_replay() {
+    let turns = include_str!("../../../chasm-opencode/fixtures/turns.jsonl");
+    // Open, choose model and effort, deny shell, answer question, steer, cancel.
+    let script = turns
+        .lines()
+        .enumerate()
+        .filter(|(i, _)| matches!(i+1,1..=9|33..=52|65|69..=79|84..=88))
+        .map(|(_, line)| format!("{line}\n"))
+        .collect::<String>();
+    // Race a second steer against end_turn. The server requires the
+    // missed message as a new prompt before it will answer.
+    let frame = |n: usize| turns.lines().nth(n - 1).unwrap();
+    let script = format!(
+        "{script}{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        frame(10),
+        r#"{"dir":"out","msg":{"jsonrpc":"2.0","id":10,"error":{"code":-32602,"message":"Plan unavailable"}}}"#,
+        frame(12),
+        frame(13),
+        frame(65),
+        frame(73),
+        r#"{"dir":"out","msg":{"jsonrpc":"2.0","id":73,"result":{"outcome":"promptRequired","reason":"noRunningTurn"}}}"#,
+        frame(79),
+        frame(65),
+        frame(79),
+    );
+    let mut live = Live::opencode(&[script]);
+    let mut app = App::new(&live);
+    let result = app.act(Action::NewSession {
+        parent: None,
+        harness: Harness::OpenCode,
+        cwd: live.env.home.path().to_str().unwrap().into(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    });
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = result
+    else {
+        panic!("{result:?}")
+    };
+    let id = session.to_string();
+    let send = |text: &str, mode| Action::Send {
+        session,
+        text: text.into(),
+        mode,
+        attachments: vec![],
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    };
+    let act = |app: &mut App, action| {
+        let result = app.act(action);
+        assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+    };
+    act(
+        &mut app,
+        Action::SetModel {
+            session,
+            model: "test/second".into(),
+        },
+    );
+    act(
+        &mut app,
+        Action::SetEffort {
+            session,
+            effort: "high".into(),
+        },
+    );
+    act(&mut app, send("Probe deny", SendMode::Queue));
+    wait_until("permission", || {
+        !live.live_state(&id).open_requests.is_empty()
+    });
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let state = live.live_state(&id);
+    assert_eq!(state.model.as_deref(), Some("test/second"));
+    assert_eq!(state.effort.as_deref(), Some("high"));
+    let open = &state.open_requests[0];
+    assert!(matches!(open.req, Request::Approval { .. }));
+    act(
+        &mut app,
+        Action::Deny {
+            session,
+            request: open.id.clone(),
+            message: None,
+            from: None,
+        },
+    );
+    let wait = |n| {
+        wait_until("turn to finish", || {
+            let state = live.live_state(&id);
+            state.turn == TurnState::Idle {}
+                && state
+                    .last_turn
+                    .is_some_and(|t| t.run == RunSeq(1) && t.n == n)
+        })
+    };
+    wait(1);
+    act(&mut app, send("Probe ask", SendMode::Queue));
+    wait_until("question", || {
+        !live.live_state(&id).open_requests.is_empty()
+    });
+    let open = live.live_state(&id).open_requests.remove(0);
+    act(
+        &mut app,
+        Action::Answer {
+            session,
+            request: open.id,
+            answers: vec![QuestionAnswer {
+                question: "Which color?".into(),
+                labels: vec!["Blue".into()],
+                text: None,
+            }],
+            from: None,
+        },
+    );
+    wait(2);
+    act(&mut app, send("Probe steer", SendMode::Queue));
+    let running = || matches!(live.live_state(&id).turn, TurnState::Running { .. });
+    wait_until("steerable turn", running);
+    act(&mut app, send("Change to blue", SendMode::Steer));
+    wait(3);
+    act(&mut app, send("Probe cancel", SendMode::Queue));
+    wait_until("cancellable turn", running);
+    let TurnState::Running { turn, .. } = live.live_state(&id).turn else {
+        unreachable!()
+    };
+    act(&mut app, Action::Interrupt { session, turn });
+    wait(4);
+    // A refused Plan selection must hold the prompt in Build. The peer
+    // expects a replacement choice before accepting another prompt.
+    let set_mode = |mode| Action::SetMode { session, mode };
+    act(&mut app, set_mode(chasm_model::AgentMode::Plan));
+    act(&mut app, send("Another turn", SendMode::Queue));
+    wait_until("Plan refused", || {
+        live.live_state(&id).choices_answered == 3
+    });
+    act(&mut app, set_mode(chasm_model::AgentMode::Default));
+    wait_until("another steerable turn", running);
+    act(&mut app, send("Late message", SendMode::Steer));
+    wait(6);
+    assert!(live.live_state(&id).open_requests.is_empty());
+}

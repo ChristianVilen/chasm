@@ -314,11 +314,9 @@ pub struct Sidebar {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agents {
     /// `agents.default_mode.<harness>`: the mode a new session of
-    /// `claude`, `agy` or `codex` starts in, one of its harness's modes by
-    /// its `chasm ctl` name: `default`, `acceptEdits`, `plan` (Claude Code
-    /// and agy), `auto` (Claude Code and Codex) or `bypassPermissions`.
-    /// Default: Claude Code's own
-    /// (`permissions.defaultMode` of its settings), and for agy and Codex
+    /// Claude Code, agy, OpenCode or Codex starts in. OpenCode takes
+    /// `default` (Build) or `plan`. Claude Code and OpenCode keep their
+    /// own defaults unless configured. agy and Codex start in
     /// `bypassPermissions`. The composer's Mode menu writes it for the
     /// session's harness ("Use … for new … sessions").
     pub default_mode: BTreeMap<Harness, AgentMode>,
@@ -370,7 +368,7 @@ pub struct Agents {
     /// latest run. Default `true`.
     pub direnv: bool,
     /// `agents.default_harness`: the agent `chasm agent new` starts when
-    /// nothing else chooses one: `claude`, `agy`, `pi` or `codex`. A new
+    /// nothing else chooses one: `claude`, `agy`, `pi`, `codex` or `opencode`. A new
     /// agent's harness comes from `--harness`, else its `--agent` preset,
     /// else the agent session running the command, else this. Its model
     /// and effort come from `--model` and `--effort`, else the preset,
@@ -385,10 +383,10 @@ pub struct Agents {
     /// listed that can, and only when none can, an unlisted one that can.
     /// A session already running a hidden agent keeps it, and `chasm agent
     /// new`, `--harness` and `agents.default_harness` still start any
-    /// agent. Each entry is `claude`, `agy`, `pi` or `codex`, at most once;
+    /// agent. Each entry is `claude`, `agy`, `pi`, `codex` or `opencode`, at most once;
     /// a list naming no agent, another name or one twice is an error and
     /// the default applies. Default: every agent, in the order `claude`,
-    /// `pi`, `agy`, `codex`.
+    /// `pi`, `agy`, `codex`, `opencode`.
     ///
     /// ```yaml
     /// agents:
@@ -397,7 +395,7 @@ pub struct Agents {
     pub order: Option<Vec<Harness>>,
     /// `agents.presets.<name>`: a named way to start an agent, which
     /// `chasm agent new --agent <name>` applies. Each has the optional keys
-    /// `harness` (`claude`, `agy`, `pi` or `codex`; without it the harness
+    /// `harness` (`claude`, `agy`, `pi`, `codex` or `opencode`; without it the harness
     /// `new` would take anyway, see `agents.default_harness`), `model` and
     /// `effort`, the last two ones its harness lists, Claude's where it
     /// names none. A flag
@@ -1315,6 +1313,12 @@ const KEYS: &[Key] = &[
         default: "Claude Code's own",
     },
     Key {
+        path: "agents.default_mode.opencode",
+        set: |c, n, _| set_mode(c, Harness::OpenCode, n),
+        get: |c| get_mode(c, Harness::OpenCode),
+        default: "OpenCode's own",
+    },
+    Key {
         path: "agents.default_mode.agy",
         set: |c, n, _| set_mode(c, Harness::Agy, n),
         get: |c| get_mode(c, Harness::Agy),
@@ -1374,9 +1378,10 @@ const KEYS: &[Key] = &[
     Key {
         path: "agents.default_harness",
         set: |c, n, _| {
-            let text = scalar(n, "claude, agy, pi or codex")?;
-            let harness = (text.trim().parse::<Harness>())
-                .map_err(|_| format!("expected claude, agy, pi or codex, not {text:?}"))?;
+            let text = scalar(n, "claude, agy, pi, codex or opencode")?;
+            let harness = (text.trim().parse::<Harness>()).map_err(|_| {
+                format!("expected claude, agy, pi, codex or opencode, not {text:?}")
+            })?;
             c.agents.default_harness = Some(harness);
             Ok(())
         },
@@ -1394,7 +1399,7 @@ const KEYS: &[Key] = &[
             let names: Vec<_> = order.iter().map(|h| h.as_str()).collect();
             Some(format!("[{}]", names.join(", ")))
         },
-        default: "[claude, pi, agy, codex]",
+        default: "[claude, pi, agy, codex, opencode]",
     },
     Key {
         path: "titles.generate",
@@ -1801,7 +1806,7 @@ fn names(node: &Node) -> Result<Vec<String>, String> {
 
 /// A list of harnesses, each named once, with at least one.
 fn harnesses(node: &Node) -> Result<Vec<Harness>, String> {
-    const EXPECTED: &str = "a list of claude, agy, pi or codex";
+    const EXPECTED: &str = "a list of claude, agy, pi, codex or opencode";
     let Kind::Seq(items) = &node.kind else {
         return Err(format!("expected {EXPECTED}"));
     };
@@ -1809,7 +1814,7 @@ fn harnesses(node: &Node) -> Result<Vec<Harness>, String> {
     for item in items {
         let text = scalar(item, EXPECTED)?;
         let harness = (text.trim().parse::<Harness>())
-            .map_err(|_| format!("expected claude, agy, pi or codex, not {text:?}"))?;
+            .map_err(|_| format!("expected claude, agy, pi, codex or opencode, not {text:?}"))?;
         if out.contains(&harness) {
             return Err(format!("{} is listed twice", harness.as_str()));
         }

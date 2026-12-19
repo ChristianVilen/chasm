@@ -74,7 +74,15 @@ pub(super) fn prompt(
     content: &[PromptContent],
     session: Option<&str>,
 ) -> Option<Vec<u8>> {
-    let session = session?;
+    Some(prompt_message(intent, action, content, session?).to_line())
+}
+
+pub(super) fn prompt_message(
+    intent: &str,
+    action: ActionId,
+    content: &[PromptContent],
+    session: &str,
+) -> wire::Message {
     let id = Id::Str(rpc_id(intent));
     let blocks = content
         .iter()
@@ -83,7 +91,7 @@ pub(super) fn prompt(
             PromptContent::Image { media_type, data } => wire::image_block(media_type, data),
         })
         .collect();
-    Some(wire::prompt_blocks(id, session, blocks, Some(action)).to_line())
+    wire::prompt_blocks(id, session, blocks, Some(action))
 }
 
 pub(super) fn cancel(session: Option<&str>) -> Option<Vec<u8>> {

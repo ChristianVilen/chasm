@@ -128,8 +128,10 @@ pub(crate) fn point(
         Harness::Claude | Harness::Codex if provider => {
             anchored().unwrap_or(Point::Afresh { reply })
         }
-        Harness::Agy if provider && running.is_none() => Point::Whole { reply },
-        Harness::Claude | Harness::Codex | Harness::Pi | Harness::Agy => Point::Afresh { reply },
+        Harness::Agy | Harness::OpenCode if provider && running.is_none() => Point::Whole { reply },
+        Harness::Claude | Harness::Codex | Harness::Pi | Harness::Agy | Harness::OpenCode => {
+            Point::Afresh { reply }
+        }
     }
 }
 

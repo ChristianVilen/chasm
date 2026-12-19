@@ -157,14 +157,15 @@ See [Harnesses and modes](/agents/#harnesses-and-modes), [Presets](/agents/#pres
 | Key | Type / values | Default | Effect |
 | --- | --- | --- | --- |
 | `agents.default_mode.claude` | `default` \| `acceptEdits` \| `plan` \| `auto` \| `bypassPermissions` | Claude Code's own `permissions.defaultMode` | Permission mode for new Claude Code sessions. |
+| `agents.default_mode.opencode` | `default` \| `plan` | OpenCode’s own | Select Build or Plan for new OpenCode sessions. |
 | `agents.default_mode.agy` | `default` \| `acceptEdits` \| `plan` \| `bypassPermissions` | `bypassPermissions` | Permission mode for new Antigravity (`agy`) sessions. |
 | `agents.default_mode.codex` | `default` \| `acceptEdits` \| `auto` \| `bypassPermissions` | `bypassPermissions` | Permission mode for new Codex sessions. |
 | `agents.hide_older_models.codex` | Boolean | `false` | Show only the newest version per GPT suffix family in the Codex model picker (keeping the checked model visible; presets, sessions, effort choices, and the CLI still use the full catalog). |
 | `agents.idle_stop` | Duration or `off` | `1h` | Stop an idle agent process after this long waiting for a prompt to free memory; the session stays open and resumes on the next prompt. Agents with background tasks, open requests, or queued prompts are left running. |
 | `agents.auto_continue` | Boolean | `true` | After a rate limit with a reported reset time ends the latest turn, automatically send a short continuation prompt once the limit resets (unless you messaged, archived, or snoozed the session). |
 | `agents.direnv` | Boolean | `true` | Load `direnv export json` (3-second timeout) in the run's directory when `direnv` is on `PATH` for agents, `chasm terminal create --command`, popups, and personal scripts. Respects `direnv allow`; missing, blocked, failing, or slow direnv is skipped. Profile settings, harness variables, `CHASM_*`, and Chasm's `PATH` prefix always override direnv. |
-| `agents.default_harness` | `claude` \| `agy` \| `pi` \| `codex` | `claude` | Fallback harness for `chasm agent new` when `--harness`, `--agent`, and the calling session do not specify one. |
-| `agents.order` | List of `claude` \| `agy` \| `pi` \| `codex`, each at most once | `[claude, pi, agy, codex]` | Agents the app offers for new sessions, in order: the agent picker, ⇧⇥ in a new session's composer, and **Continue in…**. Agents left out are hidden there. See [Agent order](/agents/#agent-order). |
+| `agents.default_harness` | `claude` \| `agy` \| `pi` \| `codex` \| `opencode` | `claude` | Fallback harness for `chasm agent new` when `--harness`, `--agent`, and the calling session do not specify one. |
+| `agents.order` | List of `claude` \| `agy` \| `pi` \| `codex` \| `opencode`, each at most once | `[claude, pi, agy, codex, opencode]` | Agents the app offers for new sessions, in order: the agent picker, ⇧⇥ in a new session's composer, and **Continue in…**. Agents left out are hidden there. See [Agent order](/agents/#agent-order). |
 | `titles.generate` | Boolean | `true` | Generate short session titles using `titles.harness` (in the session's profile, with no tools or session persistence, kept out of history). Runs as soon as the first prompt starts a turn. |
 | `titles.harness` | `claude` \| `codex` \| `pi` | The first of `claude`, `codex` and `pi` installed | Agent that generates session titles and branch names for worktrees created from a prompt: `claude -p`, a read-only `codex exec` that reads only your Codex login, or `pi -p` with no tools, extensions or saved session. |
 | `titles.model` | Model name (no whitespace, cannot start with `-`) | `haiku` for `claude`; the agent's default for `codex` and `pi` | Model alias or full name passed to the `titles.harness` agent's `--model` for titles and branch names. |
@@ -177,9 +178,9 @@ Pi (`pi`) has no permission modes, so there is no `agents.default_mode.pi` key.
 
 | Field | Type / values | Default | Effect |
 | --- | --- | --- | --- |
-| `harness` | `claude` \| `agy` \| `pi` \| `codex` | Resolved by `chasm agent new` | Harness to launch. When omitted, `model` and `effort` are validated against `claude`. |
-| `model` | Model string | Harness default | Initial model. For `claude`: `fable`, `opus`, `sonnet`, or `haiku`. For `pi`: `<provider>/<model>`. For `agy` and `codex`: any non-empty model ID (verified against the harness's reported models at runtime). |
-| `effort` | Effort string | Harness default | Initial reasoning effort. For `claude`: `low`, `medium`, `high`, `xhigh`, `max`. For `agy`: `low`, `medium`, `high`, `xhigh`. For `pi`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. For `codex`: any non-empty effort supported by the model. |
+| `harness` | `claude` \| `agy` \| `pi` \| `codex` \| `opencode` | Resolved by `chasm agent new` | Harness to launch. When omitted, `model` and `effort` are validated against `claude`. |
+| `model` | Model string | Harness default | Initial model. For `claude`: `fable`, `opus`, `sonnet`, or `haiku`. For `pi` and `opencode`: `<provider>/<model>`. For `agy` and `codex`: any non-empty model ID (verified against the harness's reported models at runtime). |
+| `effort` | Effort string | Harness default | Initial reasoning effort. For `claude`: `low`, `medium`, `high`, `xhigh`, `max`. For `agy`: `low`, `medium`, `high`, `xhigh`. For `pi`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. For `codex` and `opencode`: any non-empty effort supported by the model. |
 
 ```yaml
 agents:
@@ -450,6 +451,7 @@ Each `profiles.<id>` key uses letters, digits, `-`, and `_`, and is recorded on 
 | `gh_config_dir` | Absolute directory path (`~/` allowed) | Unset (`gh`'s own config) | Sets `GH_CONFIG_DIR` for children. |
 | `env` | Mapping of `VAR: value` strings (`~`/`null` becomes `""`; no NUL bytes) | `{}` | Extra environment variables (such as API keys) set on every child of the profile, overriding other sources. Cannot set `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `CODEX_HOME`, `GH_CONFIG_DIR`, or any `CHASM_*` variable. |
 | `codex` | Boolean | `true` | Whether Codex can run in this profile. |
+| `opencode` | Boolean | `true` | Whether OpenCode can run in this profile. |
 | `agy` | Boolean | `true` | Whether Antigravity (`agy`) can run in this profile. |
 | `default` | Boolean | `false` (first profile becomes default if none sets `true`, with a warning when multiple exist) | Marks the default profile shown on startup and offered first for directories outside every profile's `roots`. At most one profile may set `default: true`. |
 

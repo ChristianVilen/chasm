@@ -45,6 +45,7 @@ impl<'a> AgentTitles<'a> {
         provider: &str,
     ) -> Option<String> {
         let names = match harness {
+            Harness::OpenCode => return None,
             Harness::Claude | Harness::Pi => {
                 let index = &self.index;
                 self.indexed.entry(harness).or_insert_with(|| {
@@ -81,6 +82,6 @@ fn profiled(harness: Harness, profile: &Profile) -> Names {
             .into_iter()
             .filter_map(|m| Some((m.native_id, m.title?)))
             .collect(),
-        Harness::Claude | Harness::Pi => Names::new(),
+        Harness::Claude | Harness::Pi | Harness::OpenCode => Names::new(),
     }
 }

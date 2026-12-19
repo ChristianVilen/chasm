@@ -57,6 +57,7 @@ pub struct AcpMapper<D> {
     chain: Option<TurnId>,
     /// chasm's requests awaiting the agent's reply.
     calls: HashMap<Id, Call>,
+    missed_steers: Vec<chasm_model::ActionId>,
     /// Usage of the prompts since [`Self::chain`]: the agent reports each
     /// prompt's share.
     usage: UsageSnapshot,
@@ -82,6 +83,12 @@ enum Call {
     },
     /// `session/set_config_option`: a choice chasm gave the session.
     Choose,
+    Steering {
+        id: Id,
+        params: Value,
+        at_ms: i64,
+        turn: Option<TurnId>,
+    },
     Other,
 }
 
@@ -144,6 +151,10 @@ impl<D: Dialect> RunMapper for AcpMapper<D> {
         out
     }
 
+    fn missed_steers(&self) -> &[chasm_model::ActionId] {
+        &self.missed_steers
+    }
+
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
         self.run.ensure(None, &mut out);
@@ -169,6 +180,7 @@ impl<D: Dialect> AcpMapper<D> {
             prompts: Vec::new(),
             chain: None,
             calls: HashMap::new(),
+            missed_steers: Vec::new(),
             usage: UsageSnapshot::default(),
             failure: None,
             text: None,
@@ -231,8 +243,19 @@ impl<D: Dialect> AcpMapper<D> {
                     "session/resume" => Call::Resume {
                         session: params["sessionId"].as_str().unwrap_or_default().to_owned(),
                     },
-                    "session/prompt" => Call::Prompt {
-                        turn: self.prompt(&id, &params, at_ms, out),
+                    "session/prompt" => {
+                        if let Some(action) = wire::prompt_action(&params) {
+                            self.missed_steers.retain(|a| *a != action);
+                        }
+                        Call::Prompt {
+                            turn: self.prompt(&id, &params, at_ms, out),
+                        }
+                    }
+                    "_session/steering" => Call::Steering {
+                        id: id.clone(),
+                        params,
+                        at_ms,
+                        turn: self.turns.current(),
                     },
                     "session/set_config_option" => Call::Choose,
                     _ => Call::Other,
@@ -332,6 +355,20 @@ impl<D: Dialect> AcpMapper<D> {
             self.usage = UsageSnapshot::default();
         }
         self.prompts.push(turn);
+        self.user_message(id, params, at_ms, Some(turn), None, out);
+        turn
+    }
+
+    fn user_message(
+        &self,
+        id: &Id,
+        params: &Value,
+        at_ms: i64,
+        turn: Option<TurnId>,
+        steers: Option<TurnId>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let action = wire::prompt_action(params);
         let item_id = match action {
             Some(action) => ItemId::for_action(action),
             None => ItemId::user(&format!("{}-{}", self.run.seq, id.text())),
@@ -341,7 +378,7 @@ impl<D: Dialect> AcpMapper<D> {
                 id: item_id,
                 scope: ScopeId::Main {},
                 parent: None,
-                turn: Some(turn),
+                turn,
                 status: ItemStatus::Complete,
                 at_ms,
                 body: ItemBody::UserMessage {
@@ -349,11 +386,10 @@ impl<D: Dialect> AcpMapper<D> {
                     text: wire::prompt_text(params),
                     action,
                     source: None,
-                    steers: None,
+                    steers,
                 },
             },
         });
-        turn
     }
 
     /// The agent's reply to one of chasm's requests.
@@ -429,6 +465,34 @@ impl<D: Dialect> AcpMapper<D> {
                 out.push(CanonicalEvent::AgentError { message });
                 out.push(CanonicalEvent::ChoiceAnswered {});
             }
+            (Call::Steering { params, .. }, Ok(r))
+                if r["outcome"] == "promptRequired" && r["reason"] == "noRunningTurn" =>
+            {
+                if let Some(action) = wire::prompt_action(&params) {
+                    self.missed_steers.push(action);
+                }
+            }
+            (
+                Call::Steering {
+                    id,
+                    params,
+                    at_ms,
+                    turn,
+                },
+                result,
+            ) => {
+                if matches!(&result, Ok(r) if r["outcome"] == "injected") {
+                    self.flush_text(ItemStatus::Complete, out);
+                    self.user_message(&id, &params, at_ms, turn, turn, out);
+                } else {
+                    let reason = result
+                        .err()
+                        .map_or_else(|| "unexpected response".to_owned(), |e| e.message);
+                    out.push(CanonicalEvent::AgentError {
+                        message: format!("Steering failed: {reason}. Send the message again."),
+                    });
+                }
+            }
             (Call::Other, _) => {}
         }
     }
@@ -454,7 +518,10 @@ impl<D: Dialect> AcpMapper<D> {
             },
         });
         self.learn_model_names(&r["configOptions"], &r["models"]["availableModels"]);
-        let models = self.dialect.models(&r["models"]);
+        let mut models = self.dialect.models(&r["models"]);
+        if models.is_empty() {
+            models = self.dialect.config_models(&r["configOptions"]);
+        }
         self.lists_models = !models.is_empty();
         if self.lists_models {
             out.push(CanonicalEvent::Models { models });
@@ -467,43 +534,45 @@ impl<D: Dialect> AcpMapper<D> {
         if let Some(model) = model {
             self.set_model(model, false, out);
         }
-        self.mode_and_effort(&r["configOptions"], out);
+        self.mode_and_effort(&r["configOptions"], false, out);
     }
 
     /// Reports the model, mode and thinking level `options` set, where
     /// they changed.
     fn config_options(&mut self, options: &Value, out: &mut Vec<CanonicalEvent>) {
         self.learn_model_names(options, &Value::Null);
+        let models = self.dialect.config_models(options);
+        let full_list = !models.is_empty();
+        if full_list {
+            self.lists_models = true;
+            out.push(CanonicalEvent::Models { models });
+        }
         let option = model_option(options);
         if let Some(model) = option.filter(|o| self.model_option.as_deref() != Some(*o)) {
             self.model_option = Some(model.to_owned());
             self.set_model(model, true, out);
         }
-        self.mode_and_effort(options, out);
+        self.mode_and_effort(options, full_list, out);
     }
 
     /// Reports the `mode` and `thought_level` config options' values
     /// where they changed, the mode in chasm's words
     /// ([`chasm_model::AgentMode`]).
-    fn mode_and_effort(&mut self, options: &Value, out: &mut Vec<CanonicalEvent>) {
+    fn mode_and_effort(&mut self, options: &Value, full_list: bool, out: &mut Vec<CanonicalEvent>) {
         if let Some(mode) = option_value(options, "mode") {
             self.set_mode(mode, out);
         }
-        if let Some(effort) = option_value(options, "thought_level")
-            && self.effort.as_deref() != Some(effort)
-        {
-            self.effort = Some(effort.to_owned());
+        let effort = option_value(options, self.dialect.effort_id());
+        if (effort.is_some() || full_list) && self.effort.as_deref() != effort {
+            self.effort = effort.map(str::to_owned);
             out.push(CanonicalEvent::Effort {
-                effort: Some(effort.to_owned()),
+                effort: self.effort.clone(),
             });
         }
     }
 
     fn set_mode(&mut self, mode: &str, out: &mut Vec<CanonicalEvent>) {
-        let mode = match mode {
-            "accept-edits" => chasm_model::AgentMode::AcceptEdits.as_str(),
-            other => other,
-        };
+        let mode = self.dialect.mode(mode);
         if self.mode.as_deref() != Some(mode) {
             self.mode = Some(mode.to_owned());
             out.push(CanonicalEvent::Mode {
@@ -709,22 +778,9 @@ impl<D: Dialect> AcpMapper<D> {
                 }
             }
             "available_commands_update" => {
-                let Some(list) = u["availableCommands"].as_array() else {
+                let Some(commands) = commands(u) else {
                     return false;
                 };
-                let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-                let commands = list
-                    .iter()
-                    .filter_map(|c| {
-                        Some(AgentCommand {
-                            kind: CommandKind::Command,
-                            name: text(&c["name"])?,
-                            description: text(&c["description"]),
-                            argument_hint: text(&c["input"]["hint"]),
-                            source: None,
-                        })
-                    })
-                    .collect();
                 out.push(CanonicalEvent::Commands { commands });
             }
             // chasm runs agents with its own prompts and title; the user's
@@ -1061,6 +1117,29 @@ fn error(message: &str) -> TurnOutcome {
 /// The current value of the config option `id`.
 fn option_value<'a>(options: &'a Value, id: &str) -> Option<&'a str> {
     options.as_array()?.iter().find(|o| o["id"] == id)?["currentValue"].as_str()
+}
+
+/// Commands sent during live sessions and short-lived discovery probes.
+pub fn commands(update: &Value) -> Option<Vec<AgentCommand>> {
+    if update["sessionUpdate"] != "available_commands_update" {
+        return None;
+    }
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(
+        update["availableCommands"]
+            .as_array()?
+            .iter()
+            .filter_map(|c| {
+                Some(AgentCommand {
+                    kind: CommandKind::Command,
+                    name: text(&c["name"])?,
+                    description: text(&c["description"]),
+                    argument_hint: text(&c["input"]["hint"]),
+                    source: None,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// The current model among ACP config options: the `model` option's value.

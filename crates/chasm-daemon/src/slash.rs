@@ -120,6 +120,9 @@ pub(crate) enum Read {
     More,
     /// Write this to the agent.
     Write(Vec<u8>),
+    /// Give an asynchronous notification time to arrive. An earlier Write
+    /// replaces this one, and the original probe deadline still applies.
+    WriteAfter(Duration, Vec<u8>),
     Done(Listing),
     Failed(String),
 }
@@ -673,7 +676,10 @@ fn list(
         ask_approvals: false,
         allow_rules: &[],
     };
-    let argv = match driver.argv(&env, plugins, launch) {
+    let argv = match driver
+        .configure(&mut env, plugins)
+        .and_then(|()| driver.argv(&env, plugins, launch))
+    {
         Ok(argv) => argv,
         Err(e) => {
             eprintln!("chasmd: cannot list commands in {}: {e}", cwd.display());
@@ -816,13 +822,25 @@ pub(crate) fn run(
         (Ok(_), Ok(_)) => {
             write(&mut stdin, input);
             let deadline = Instant::now() + timeout;
+            let mut deferred: Option<(Instant, Vec<u8>)> = None;
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
                 let timed_out = Err(format!("no answer in {}s", timeout.as_secs()));
                 if left.is_zero() {
                     break timed_out;
                 }
-                match lines.recv_timeout(left) {
+                let wait = if let Some((at, _)) = &deferred {
+                    let wait = at.saturating_duration_since(Instant::now());
+                    if wait.is_zero() {
+                        let (_, bytes) = deferred.take().unwrap();
+                        write(&mut stdin, &bytes);
+                        continue;
+                    }
+                    wait.min(left)
+                } else {
+                    left
+                };
+                match lines.recv_timeout(wait) {
                     Ok(Ok(line)) => {
                         let value = serde_json::from_slice::<Value>(&line).unwrap_or_else(|_| {
                             let text = String::from_utf8_lossy(&line);
@@ -830,17 +848,23 @@ pub(crate) fn run(
                         });
                         match read(&value) {
                             Read::More => {}
-                            Read::Write(bytes) => write(&mut stdin, &bytes),
+                            Read::Write(bytes) => {
+                                deferred = None;
+                                write(&mut stdin, &bytes);
+                            }
+                            Read::WriteAfter(delay, bytes) => {
+                                deferred = Some((Instant::now() + delay.min(left / 2), bytes));
+                            }
                             Read::Done(listing) => break Ok(listing),
                             Read::Failed(e) => break Err(e),
                         }
                     }
                     Ok(Err(e)) => break Err(e),
-                    Err(RecvTimeoutError::Timeout) => break timed_out,
+                    Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => match read(&Value::Null) {
                         Read::Done(listing) => break Ok(listing),
                         Read::Failed(e) => break Err(e),
-                        Read::More | Read::Write(_) => {
+                        Read::More | Read::Write(_) | Read::WriteAfter(..) => {
                             break Err("it exited without answering".into());
                         }
                     },

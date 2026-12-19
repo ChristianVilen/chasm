@@ -13,6 +13,7 @@ pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod defaults;
+pub(crate) mod opencode;
 pub(crate) mod pi;
 
 use std::collections::BTreeMap;
@@ -68,6 +69,15 @@ pub(crate) trait HarnessDriver: Sync {
         plugins: &crate::plugin::Plugins,
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String>;
+
+    /// Per-run environment overlays applied after profile and directory settings.
+    fn configure(
+        &self,
+        _env: &mut BTreeMap<String, String>,
+        _plugins: &crate::plugin::Plugins,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Variables every run of the agent gets, over chasmd's own.
     fn env(&self) -> &'static [(&'static str, &'static str)] {
@@ -542,6 +552,7 @@ impl From<Unavailable> for Rejection {
 pub(crate) fn driver(harness: Harness) -> &'static dyn HarnessDriver {
     match harness {
         Harness::Claude => &claude::Claude,
+        Harness::OpenCode => &opencode::OpenCode,
         Harness::Agy => &agy::Agy,
         Harness::Pi => &pi::Pi,
         Harness::Codex => &codex::Codex,
@@ -615,6 +626,7 @@ fn searched_path(harness: Harness, profile: &Profile) -> String {
         Harness::Claude => claude::CLAUDE_BIN_ENV,
         Harness::Codex => chasm_codex::launch::BIN_ENV,
         Harness::Pi => chasm_pi::launch::BIN_ENV,
+        Harness::OpenCode => opencode::BIN_ENV,
         Harness::Agy => chasm_agy::launch::BIN_ENV,
     };
     if std::env::var_os(bin_env).is_some() {
@@ -712,6 +724,35 @@ pub(crate) fn prompt_fits(
 /// intent's `req_id`, so writing the intent again is the same request.
 pub(crate) fn rpc_id(intent: &str) -> String {
     format!("chasm-{:032x}", crate::outbox::req_id(intent))
+}
+
+/// Provider credentials and settings shared by multi-provider harnesses.
+fn provider_env(key: &str) -> bool {
+    const PROVIDERS: &[&str] = &[
+        "ANTHROPIC_",
+        "OPENAI_",
+        "AZURE_",
+        "AWS_",
+        "GOOGLE_",
+        "GEMINI_",
+        "VERTEX_",
+        "DEEPSEEK_",
+        "OPENROUTER_",
+        "XAI_",
+        "GROQ_",
+        "MISTRAL_",
+        "CEREBRAS_",
+        "FIREWORKS_",
+        "TOGETHER_",
+        "MINIMAX_",
+        "MOONSHOT_",
+        "ZAI_",
+        "OLLAMA_",
+        "COPILOT_",
+        "GITHUB_TOKEN",
+        "HF_TOKEN",
+    ];
+    key.ends_with("_API_KEY") || PROVIDERS.iter().any(|p| key.starts_with(p))
 }
 
 /// The first absolute-path `name` on `env`'s `PATH`, or `override_bin`

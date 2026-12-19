@@ -40,7 +40,7 @@ enum Command {
     NewSession {
         #[arg(long)]
         cwd: std::path::PathBuf,
-        /// The agent it runs: claude, agy, pi or codex
+        /// The agent it runs: claude, agy, pi, codex or opencode
         #[arg(long, default_value = "claude")]
         harness: chasm_model::Harness,
         /// A session ID of the harness its agent continues
@@ -55,7 +55,7 @@ enum Command {
     /// conversation from its reply AT, an item ID
     ForkSession { session: SessionId, at: String },
     /// Start a session of harness TO in the same directory that carries on
-    /// SESSION's conversation: claude, agy, pi or codex
+    /// SESSION's conversation: claude, agy, pi, codex or opencode
     HandOver {
         session: SessionId,
         to: chasm_model::Harness,
@@ -243,7 +243,7 @@ enum Command {
         /// Queue this as the new session's first prompt; implies --agent
         #[arg(long)]
         prompt: Option<String>,
-        /// The agent the session runs: claude, agy, pi or codex
+        /// The agent the session runs: claude, agy, pi, codex or opencode
         #[arg(long, default_value = "claude")]
         harness: chasm_model::Harness,
     },
@@ -356,8 +356,8 @@ enum Command {
     },
     /// Restore an archived session, in no pane, once its run has stopped
     Restore { session: SessionId },
-    /// Make a session that never ran run another agent: claude, agy, pi or
-    /// codex
+    /// Make a session that never ran run another agent: claude, agy, pi, codex
+    /// or opencode
     SetHarness {
         session: SessionId,
         harness: chasm_model::Harness,
