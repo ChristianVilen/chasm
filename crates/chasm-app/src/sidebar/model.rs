@@ -292,9 +292,6 @@ pub struct AgentRow {
     pub stop: Option<RunStop>,
     /// It holds an unsent draft.
     pub draft: bool,
-    /// The first line of the unsent draft, which names a session that has
-    /// no title yet.
-    pub draft_preview: Option<String>,
     pub queued: u32,
     /// The setup of its new worktree, while that holds its prompts.
     pub setup: Option<Setup>,
@@ -376,7 +373,6 @@ impl AgentRow {
                 .draft_preview
                 .as_deref()
                 .is_some_and(|d| !d.trim().is_empty()),
-            draft_preview: s.draft_preview.clone().filter(|d| !d.trim().is_empty()),
             queued: s.queued,
             setup: None,
             background: s.background.clone(),

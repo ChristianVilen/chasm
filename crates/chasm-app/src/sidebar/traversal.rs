@@ -155,7 +155,6 @@ mod tests {
             disposition: None,
             stop: None,
             draft: false,
-            draft_preview: None,
             queued: 0,
             setup: None,
             background: None,
