@@ -62,7 +62,10 @@ impl Shell {
                 let ctx = self.menu_ctx(row.id, cx);
                 menu::archive_why(row, ctx).map(|w| format!("The session can't be archived: {w}."))
             }
-            Cmd::RestoreSession => (self.focus_model(cx).archived.is_empty())
+            Cmd::RestoreSession => self
+                .model
+                .archived
+                .is_empty()
                 .then(|| "No session is archived.".to_owned()),
             Cmd::SnoozeSession => why(self.live_agent().map(drop)),
             Cmd::WakeSession => match self.live_agent() {

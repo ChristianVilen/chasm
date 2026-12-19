@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use chasm_client::{Applied, ConnState, Desync, Event, Incompatible, Store, TopicHandle, View};
 use chasm_model::{ActionId, ItemId, SessionId, TerminalId};
 use chasm_protocol::{
-    ActResult, DaemonPhase, FetchBody, FetchError, FetchId, Op, Refusal, ServerMsg, Topic,
+    ActResult, DaemonPhase, Disposition, FetchBody, FetchError, FetchId, Key, Op, Refusal, Row,
+    ServerMsg, Topic, TopicSnapshot,
 };
 
 #[derive(Debug)]
@@ -24,6 +25,7 @@ pub struct SyncState {
     dirty: BTreeMap<TopicHandle, Option<ItemId>>,
     /// How many snapshots each topic's view took.
     snapshots: HashMap<TopicHandle, u64>,
+    archive_revision: u64,
     status_changed: bool,
     acks: Vec<(ActionId, ActResult)>,
     fetches: Vec<Fetch>,
@@ -118,6 +120,7 @@ impl Default for SyncState {
             error: None,
             dirty: BTreeMap::new(),
             snapshots: HashMap::new(),
+            archive_revision: 0,
             status_changed: false,
             acks: Vec::new(),
             fetches: Vec::new(),
@@ -208,6 +211,50 @@ impl SyncState {
     /// view starts again from chasmd's word, with no history behind it.
     pub fn snapshots(&self, handle: TopicHandle) -> u64 {
         self.snapshots.get(&handle).copied().unwrap_or(0)
+    }
+
+    /// Changes when archived sessions, their placement or setup may have
+    /// changed. A revision survives several deltas in one UI update.
+    pub fn archive_revision(&self) -> u64 {
+        self.archive_revision
+    }
+
+    fn touches_archive(&self, event: &Event) -> bool {
+        let Event::Topic { handle, msg } = event else {
+            return false;
+        };
+        match msg {
+            ServerMsg::Snapshot {
+                body: TopicSnapshot::Index { .. },
+                ..
+            } => true,
+            ServerMsg::Delta { ops, .. } => {
+                let Some((View::Index(rows), _)) = self.view(*handle) else {
+                    return false;
+                };
+                let archived = |s: &chasm_protocol::SessionSummary| {
+                    matches!(s.disposition, Some(Disposition::Archived { .. }))
+                };
+                ops.iter().any(|op| match op {
+                    Op::Upsert(row) => match row.as_ref() {
+                        // Check both sides of a restore before replacing the old row.
+                        Row::Session(s) => {
+                            archived(s)
+                                || matches!(
+                                    rows.get(&Key::Session { id: s.id }),
+                                    Some(Row::Session(old)) if archived(old)
+                                )
+                        }
+                        Row::Daemon(_) | Row::Terminal(_) | Row::WorktreeMerge(_) => false,
+                        // A diff or PR update cannot change a session's placement.
+                        Row::Worktree(_) => !rows.contains_key(&row.key()),
+                        _ => true,
+                    },
+                    _ => true,
+                })
+            }
+            _ => false,
+        }
     }
 
     /// Applies one event. A [`Desync`] asks for the handle to be
@@ -331,9 +378,13 @@ impl SyncState {
             _ => None,
         };
         let snapshot = is_snapshot(&event);
+        let touches_archive = self.touches_archive(&event);
         match self.store.apply(event) {
             Ok(Applied::Ignored) => None,
             Ok(Applied::Changed(handle)) => {
+                if touches_archive {
+                    self.archive_revision += 1;
+                }
                 self.dirty
                     .entry(handle)
                     .and_modify(|previous| {

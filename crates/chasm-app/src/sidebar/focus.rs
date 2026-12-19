@@ -177,8 +177,8 @@ pub struct FocusModel<'a> {
     /// The snoozed session in view, by its place in `snoozed`: its row
     /// shows while the group is closed.
     pub snoozed_showing: Option<usize>,
-    /// Archived sessions, the latest archived first.
-    pub archived: Vec<&'a AgentRow>,
+    /// Sessions available to restore.
+    pub archived: super::model::Archived,
     /// Focus mode is on and lists only the project in view.
     pub focused: bool,
     /// While focused, the agents waiting on the user in the other
@@ -631,6 +631,7 @@ impl<'a> Join<'a> {
         if !agents.is_empty() {
             let awake = agents
                 .into_iter()
+                .filter(|id| self.model.archived.get(*id).is_none())
                 .filter(|id| !self.agents.get(id).is_some_and(|a| a.disposition.is_some()));
             out.extend(awake.map(|id| {
                 line(LineKind::Agent(AgentLine {
@@ -701,11 +702,7 @@ impl<'a> FocusModel<'a> {
         shown: Presentation,
     ) -> Self {
         let join = Join {
-            agents: model
-                .agents()
-                .chain(&model.archived)
-                .map(|a| (a.id, a))
-                .collect(),
+            agents: model.agents().map(|a| (a.id, a)).collect(),
             shells: model.shells().map(|s| (s.id, s)).collect(),
             model,
         };
@@ -956,19 +953,6 @@ impl<'a> FocusModel<'a> {
             };
             (since, a.id)
         });
-        let mut archived: Vec<&AgentRow> = join
-            .agents
-            .values()
-            .copied()
-            .filter(|a| a.archived())
-            .collect();
-        archived.sort_by_key(|a| {
-            let since = match a.disposition {
-                Some(Disposition::Archived { since_ms }) => since_ms,
-                _ => 0,
-            };
-            (std::cmp::Reverse(since), a.id)
-        });
         let snoozed_showing = snoozed
             .iter()
             .position(|a| shown.showing == Some(Selection::Agent(a.id)));
@@ -978,7 +962,7 @@ impl<'a> FocusModel<'a> {
             snoozed,
             snoozed_showing,
             snoozed_open: shown.folds.is_some_and(|f| f.snoozed_open),
-            archived,
+            archived: model.archived.clone(),
             focused: focused.is_some(),
             waiting_elsewhere,
         };
@@ -2283,7 +2267,7 @@ mod tests {
         )]);
         let f = FocusModel::build(&m, Some(&v), Presentation::default());
         assert_eq!(ls(&card(&f, "/a").lines), [L::A(1)]);
-        let archived: Vec<_> = f.archived.iter().map(|a| a.id).collect();
+        let archived: Vec<_> = f.archived.restore_order().iter().map(|a| a.id).collect();
         assert_eq!(archived, [sid(3), sid(2)]);
         assert!(f.snoozed.is_empty());
 

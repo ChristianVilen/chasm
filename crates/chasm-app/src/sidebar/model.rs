@@ -4,9 +4,10 @@
 
 #[cfg(test)]
 use std::collections::HashSet;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(test)]
 use std::path::Path;
+use std::rc::Rc;
 
 use chasm_model::{ActionId, ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
@@ -39,7 +40,7 @@ pub struct SidebarModel {
     pub command_popups: Vec<ShellRow>,
     /// Archived sessions, oldest first: not grouped, as the sidebar lists
     /// none of them.
-    pub archived: Vec<AgentRow>,
+    pub archived: Archived,
     /// Side chats, archived or not, oldest first: the sidebar lists none,
     /// as they show only beside their parents.
     pub side_chats: Vec<AgentRow>,
@@ -54,6 +55,98 @@ pub struct SidebarModel {
     /// The other profiles' projects and sessions it leaves out, which the
     /// `Workspace`'s tabs may still show.
     pub hidden: Hidden,
+}
+
+/// A live session update shares the archived rows and their indexes
+/// with the previous model.
+#[derive(Clone, Debug, Default)]
+pub struct Archived(Rc<Archive>);
+
+#[derive(Debug, Default)]
+struct Archive {
+    rows: Vec<AgentRow>,
+    by_id: HashMap<SessionId, usize>,
+    latest: HashMap<ProjectId, HashMap<String, i64>>,
+    /// The stop to report in the footer, preferring a failed one.
+    stop: Option<usize>,
+}
+
+impl PartialEq for Archived {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || self.0.rows == other.0.rows
+    }
+}
+
+impl Archived {
+    fn new(rows: Vec<AgentRow>) -> Self {
+        let mut latest = HashMap::<_, HashMap<_, _>>::new();
+        let mut by_id = HashMap::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            by_id.insert(row.id, i);
+            if let Some(w) = &row.worktree {
+                let at = row.last_activity_ms.max(row.created_ms);
+                let seen = latest
+                    .entry(w.project.clone())
+                    .or_default()
+                    .entry(w.path.clone())
+                    .or_insert(at);
+                *seen = (*seen).max(at);
+            }
+        }
+        let stop = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| Some((i, &a.stop.as_ref()?.state)))
+            .max_by_key(|(_, state)| matches!(state, chasm_protocol::StopState::Failed { .. }))
+            .map(|(i, _)| i);
+        Self(Rc::new(Archive {
+            rows,
+            by_id,
+            latest,
+            stop,
+        }))
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, AgentRow> {
+        self.0.rows.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.rows.is_empty()
+    }
+
+    pub(super) fn stop(&self) -> Option<&RunStop> {
+        self.0.rows[self.0.stop?].stop.as_ref()
+    }
+
+    /// Only the open restore menu needs the rows in archive order.
+    pub fn restore_order(&self) -> Vec<&AgentRow> {
+        let mut rows: Vec<_> = self.iter().collect();
+        rows.sort_unstable_by_key(|a| {
+            let Some(Disposition::Archived { since_ms }) = a.disposition else {
+                unreachable!("only archived sessions are restorable")
+            };
+            (std::cmp::Reverse(since_ms), a.id)
+        });
+        rows
+    }
+
+    pub(super) fn get(&self, id: SessionId) -> Option<&AgentRow> {
+        self.0.by_id.get(&id).map(|&i| &self.0.rows[i])
+    }
+}
+
+impl<'a> IntoIterator for &'a Archived {
+    type Item = &'a AgentRow;
+    type IntoIter = std::slice::Iter<'a, AgentRow>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 
 /// What a scoped model leaves out.
@@ -433,7 +526,13 @@ pub fn agent_name(row: Option<&AgentRow>) -> String {
 
 impl SidebarModel {
     /// Builds the model from `Index` rows.
+    #[cfg(test)]
     pub fn build<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Self {
+        Self::rebuild(rows, None)
+    }
+
+    /// Reuse archived rows only within the same archive revision.
+    pub fn rebuild<'a>(rows: impl IntoIterator<Item = &'a Row>, reuse: Option<&Archived>) -> Self {
         let mut projects = BTreeMap::new();
         let mut merges = BTreeMap::new();
         let mut worktrees: Vec<&WorktreeRow> = Vec::new();
@@ -474,6 +573,7 @@ impl SidebarModel {
                 Row::WorktreeMerge(m) => {
                     merges.insert(m.id, m.clone());
                 }
+                Row::Session(s) if reuse.is_some() && s.side_chat_of.is_none() && !is_live(s) => {}
                 Row::Session(s) => sessions.push(s),
                 Row::Terminal(t) if t.kind == TerminalKind::Shell => terminals.push(t),
                 Row::Terminal(t) if t.kind == TerminalKind::Popup => popups.push(t),
@@ -508,7 +608,9 @@ impl SidebarModel {
                     commits: w.commits,
                     pr: w.pr.clone(),
                     committed_ms: w.committed_ms,
-                    sessions_ms: None,
+                    sessions_ms: reuse.and_then(|archive| {
+                        archive.0.latest.get(&w.project)?.get(&w.path).copied()
+                    }),
                     agents: Vec::new(),
                     shells: Vec::new(),
                 });
@@ -630,7 +732,7 @@ impl SidebarModel {
             popups,
             global_popups,
             command_popups,
-            archived,
+            archived: reuse.cloned().unwrap_or_else(|| Archived::new(archived)),
             side_chats,
             daemon,
             harnesses,
@@ -686,12 +788,18 @@ impl SidebarModel {
         self.profiles.len() > 1
     }
 
+    #[cfg(test)]
+    pub fn scoped(&self, active: &str) -> Self {
+        self.scoped_with(active, None)
+    }
+
     /// The rows of profile `active` alone, as the sidebar lists them: the
     /// projects that are its or have no profile yet, with their worktrees
     /// and shells, and its sessions. One of its sessions in another
     /// profile's project is listed outside every project, saying whose
     /// project it is. Its harnesses are those `active` can start.
-    pub fn scoped(&self, active: &str) -> Self {
+    /// A previous model from the same archive revision can lend its filtered rows.
+    pub fn scoped_with(&self, active: &str, previous: Option<&Self>) -> Self {
         let mine = |a: &&AgentRow| a.profile.is_empty() || a.profile == active;
         let ours = |p: &ProjectGroup| p.profile.as_deref().is_none_or(|id| id == active);
         let mut other: Vec<AgentRow> = self.other.iter().filter(mine).cloned().collect();
@@ -753,7 +861,13 @@ impl SidebarModel {
             global_popups: self.global_popups.clone(),
             command_popups: shells(&self.command_popups),
             other_shells: self.other_shells.clone(),
-            archived: self.archived.iter().filter(mine).cloned().collect(),
+            archived: if let Some(old) = previous.filter(|m| m.scope.as_deref() == Some(active)) {
+                old.archived.clone()
+            } else if self.archived.iter().all(|a| mine(&a)) {
+                self.archived.clone()
+            } else {
+                Archived::new(self.archived.iter().filter(mine).cloned().collect())
+            },
             side_chats: self.side_chats.iter().filter(mine).cloned().collect(),
             daemon: self.daemon.clone(),
             harnesses: self
@@ -831,7 +945,10 @@ impl SidebarModel {
 
     /// A session's row, listed, archived or a side chat.
     pub fn agent(&self, id: SessionId) -> Option<&AgentRow> {
-        (self.agents().chain(&self.archived).chain(&self.side_chats)).find(|a| a.id == id)
+        self.agents()
+            .find(|a| a.id == id)
+            .or_else(|| self.archived.get(id))
+            .or_else(|| self.side_chats.iter().find(|a| a.id == id))
     }
 
     /// The side chats of `parent` not archived, oldest first.
@@ -1157,6 +1274,31 @@ pub(crate) mod tests {
             setups,
             [Some(Setup::Running), Some(Setup::Interrupted), None]
         );
+    }
+
+    #[test]
+    fn only_the_same_profile_can_reuse_a_filtered_archive() {
+        let archived = |n, profile: &str| {
+            let mut row = of(profile, session(n, "/a", None, ended_status()));
+            let Row::Session(s) = &mut row else {
+                unreachable!()
+            };
+            s.disposition = Some(Disposition::Archived { since_ms: 10 });
+            row
+        };
+        let rows = [archived(1, "home"), archived(2, "work")];
+        let all = SidebarModel::build(&rows);
+        let home = all.scoped("home");
+        let again = all.scoped_with("home", Some(&home));
+        assert!(std::ptr::eq(
+            home.agent(id(1)).unwrap(),
+            again.agent(id(1)).unwrap()
+        ));
+        let work = all.scoped_with("work", Some(&home));
+        assert_eq!(work.archived.len(), 1);
+        assert!(work.agent(id(1)).is_none());
+        assert!(work.agent(id(2)).is_some());
+        assert!(work.hidden.sessions.contains(&id(1)));
     }
 
     #[test]

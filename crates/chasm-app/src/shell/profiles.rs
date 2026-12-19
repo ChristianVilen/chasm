@@ -85,9 +85,9 @@ enum Jump {
 impl Shell {
     /// The rows the sidebar lists: the profile shown's alone, once there
     /// are profiles to tell apart.
-    pub(super) fn scoped(&self) -> Rc<SidebarModel> {
+    pub(super) fn scoped(&self, previous: Option<&SidebarModel>) -> Rc<SidebarModel> {
         match &self.profile {
-            Some(profile) if self.all.multi() => Rc::new(self.all.scoped(profile)),
+            Some(profile) if self.all.multi() => Rc::new(self.all.scoped_with(profile, previous)),
             _ => Rc::clone(&self.all),
         }
     }

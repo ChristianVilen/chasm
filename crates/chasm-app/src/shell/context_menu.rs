@@ -142,9 +142,10 @@ impl Shell {
                 Some(menu::elsewhere_menu(&focus.waiting_elsewhere, now))
             }
             MenuTarget::Archived => {
-                let focus = focus();
                 let now = sidebar::now_ms();
-                (!focus.archived.is_empty()).then(|| menu::archived_menu(&focus.archived, ctx, now))
+                let archive = &self.model.archived;
+                (!archive.is_empty())
+                    .then(|| menu::archived_menu(&archive.restore_order(), ctx, now))
             }
             MenuTarget::SideChats(parent) => {
                 let rows = self.closed_side_chats(*parent, cx);

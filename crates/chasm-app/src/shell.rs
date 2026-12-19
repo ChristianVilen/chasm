@@ -643,6 +643,8 @@ pub struct Shell {
     /// Whether the `Index` view last taken in was current, and its
     /// snapshot count.
     index_seen: (bool, u64),
+    /// The archive revision used to build `all`.
+    archive_revision: u64,
     /// What it showed of `Actions` when last notified by them.
     actions_shown: ActionsShown,
     _intercept: Subscription,
@@ -1026,6 +1028,7 @@ impl Shell {
             status_bar,
             status_reset: None,
             index_seen: (false, 0),
+            archive_revision: 0,
             actions_shown: ActionsShown::of(Actions::global(cx).read(cx)),
             _intercept: intercept,
         };
@@ -1072,7 +1075,10 @@ impl Shell {
             return;
         };
         let snapshot = hub.snapshots(&self.index);
-        let model = SidebarModel::build(rows.values());
+        let revision = hub.state().archive_revision();
+        let reuse = self.loaded && self.archive_revision == revision;
+        let model = SidebarModel::rebuild(rows.values(), reuse.then_some(&self.all.archived));
+        self.archive_revision = revision;
         // The model keeps only what the app shows or acts on: a change to
         // nothing else, as a terminal's last output time, draws nothing.
         let seen = (current, snapshot);
@@ -1117,7 +1123,7 @@ impl Shell {
             crate::status_fade::note_changes(&self.all, &model);
         }
         self.all = Rc::new(model);
-        self.model = self.scoped();
+        self.model = self.scoped(reuse.then_some(&self.model));
         self.jobs_model_changed(cx);
         self.refresh_switcher(cx);
         self.loaded = true;
@@ -1369,7 +1375,7 @@ impl Shell {
         let rescoped = view.profile != self.profile;
         if rescoped {
             self.previous_profile = std::mem::replace(&mut self.profile, view.profile.clone());
-            self.model = self.scoped();
+            self.model = self.scoped(None);
         }
         let mut worktree = workspace::selected_worktree(view).cloned();
         let mut recorded = workspace::selected_place(view);

@@ -2056,6 +2056,68 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn live_updates_share_archived_rows_until_the_archive_or_placement_changes(
+        cx: &mut TestAppContext,
+    ) {
+        use chasm_protocol::{Disposition, Row, Topic};
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let apply = |cx: &mut VisualTestContext, seq, rows| {
+            hub.update(cx, |hub, cx| {
+                hub.apply_events(index_events(handle, seq == 0, seq, rows), cx)
+            });
+            cx.run_until_parked();
+            let model = shell.read_with(cx, |shell, _| shell.all.clone());
+            // Compare every placement and activity time against a cold build.
+            hub.read_with(cx, |hub, _| {
+                assert_eq!(*model, SidebarModel::build(hub.index().unwrap().values()));
+            });
+            model
+        };
+        let mut listed = rows(1, 0);
+        let Row::Session(live) = &mut listed[2] else {
+            unreachable!()
+        };
+        live.worktree = Some(WorktreeRef {
+            project: live.project.clone().unwrap(),
+            path: live.cwd.clone(),
+        });
+        let mut live = live.clone();
+        let Row::Session(old) = &mut listed[3] else {
+            unreachable!()
+        };
+        old.worktree = live.worktree.clone();
+        old.disposition = Some(Disposition::Archived { since_ms: 5000 });
+        old.last_activity_ms = 4500;
+        let mut old = old.clone();
+        let mut tree = listed.remove(1);
+        let first = apply(cx, 0, listed);
+        assert!(first.agent(old.id).unwrap().worktree.is_none());
+        let placed = apply(cx, 1, vec![tree.clone()]);
+        assert_eq!(placed.agent(old.id).unwrap().worktree, old.worktree);
+
+        live.last_activity_ms += 1;
+        let Row::Worktree(w) = &mut tree else {
+            unreachable!()
+        };
+        w.commits += 1;
+        let updated = apply(cx, 2, vec![Row::Session(live.clone()), tree]);
+        assert!(std::ptr::eq(
+            placed.agent(old.id).unwrap(),
+            updated.agent(old.id).unwrap()
+        ));
+        assert_eq!(updated.projects[0].worktrees[0].sessions_ms, Some(4500));
+
+        old.title = Some("renamed".into());
+        apply(cx, 3, vec![Row::Session(old.clone())]);
+        old.disposition = None;
+        let restored = apply(cx, 4, vec![Row::Session(old), Row::Session(live)]);
+        assert_eq!(restored.agents().count(), 2);
+        assert!(restored.archived.is_empty());
+    }
+
+    #[gpui::test]
     fn a_terminals_output_time_alone_draws_nothing(cx: &mut TestAppContext) {
         use chasm_protocol::{Row, TerminalKind, TerminalLifecycle, TerminalRow, Topic};
         let (shell, cx) = mount(cx);

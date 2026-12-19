@@ -941,7 +941,7 @@ fn search_field(on_event: &OnEvent, cx: &gpui::App) -> Stateful<Div> {
 /// The sidebar's foot: History, which browses past sessions,
 /// beside it the archived sessions to restore, while there are any, and
 /// the settings page's button.
-fn footer(archived: &[&AgentRow], sort: SidebarSort, on_event: &OnEvent) -> Div {
+fn footer(archived: &model::Archived, sort: SidebarSort, on_event: &OnEvent) -> Div {
     let on_history = on_event.clone();
     let history = div()
         .id("history")
@@ -1351,13 +1351,8 @@ fn empty_state(can_act: bool, open_key: Option<&str>, on_event: &OnEvent) -> Div
 
 /// The footer's button that opens the archived sessions, to restore one;
 /// it tells of their stops chasmd hasn't seen through.
-fn archived_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
-    let stop = rows
-        .iter()
-        .filter_map(|r| r.stop.as_ref())
-        .map(menu::stop_tag)
-        // A failed stop before one that is going on.
-        .max_by_key(|(label, _)| *label == "stop failed");
+fn archived_button(rows: &model::Archived, on_event: &OnEvent) -> Stateful<Div> {
+    let stop = rows.stop().map(menu::stop_tag);
     let on_open = on_event.clone();
     div()
         .id("archived")
