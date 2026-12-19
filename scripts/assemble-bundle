@@ -27,7 +27,8 @@ bundle keep their files. Nothing is registered or opened.
   --id ID            CFBundleIdentifier
   --name NAME        CFBundleName and CFBundleDisplayName
   --channel CHANNEL  stored as ChasmChannel, which every chasm binary in the
-                     bundle runs on unless CHASM_CHANNEL overrides it
+                     bundle runs on unless CHASM_CHANNEL overrides it; the
+                     bundle opens the channel's links (scripts/url-scheme)
   --version X.Y.Z    CFBundleShortVersionString (default 0.1.0)
   --build N          CFBundleVersion (default 1)
   --no-symbols       leave out the FILE.dSYM debug symbols
@@ -116,8 +117,22 @@ done
 
 channel_entry=""
 if [[ -n "$channel" ]]; then
+  scheme="$("$(dirname "${BASH_SOURCE[0]}")/url-scheme" "$channel")"
+  # The channel's links, and nothing else's: a bundle without a channel
+  # claims no scheme.
   channel_entry="  <key>ChasmChannel</key>
   <string>$channel</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>$id</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>$scheme</string>
+      </array>
+    </dict>
+  </array>
 "
 fi
 cat >"$contents/Info.plist" <<PLIST
@@ -145,7 +160,22 @@ cat >"$contents/Info.plist" <<PLIST
   <string>$version</string>
   <key>CFBundleVersion</key>
   <string>$build</string>
-${channel_entry}  <key>NSHighResolutionCapable</key>
+${channel_entry}  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Folder</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.folder</string>
+      </array>
+    </dict>
+  </array>
+  <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
 </plist>

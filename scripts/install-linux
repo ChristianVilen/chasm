@@ -30,6 +30,12 @@ NOTICES = ("LICENSE", "THIRD_PARTY_LICENSES")
 ICONS = {"chasm-128.png": "128x128", "chasm-256.png": "256x256"}
 
 
+def url_scheme(channel):
+    """The scheme of the links the channel's app opens, as
+    scripts/url-scheme and the app map it."""
+    return "chasm" if channel == "stable" else "chasm-" + channel.replace("_", ".")
+
+
 def desktop(app, channel, identity):
     name = "Chasm" if channel == "stable" else f"Chasm ({channel})"
     exe = str(app / "chasm-app")
@@ -43,12 +49,13 @@ def desktop(app, channel, identity):
 Type=Application
 Name={name}
 Comment=Manage coding agents and terminals
-Exec={prefix}"{quoted}"
+Exec={prefix}"{quoted}" %U
 TryExec={plain}
 Icon={identity}
 Terminal=false
 Categories=Development;
 StartupWMClass={APP_ID}
+MimeType=x-scheme-handler/{url_scheme(channel)};
 """
 
 

@@ -21,6 +21,12 @@ names = subprocess.check_output([root / "scripts/bundle-files", "--names"], text
 assert set(names.splitlines()) | {installer["HELPER"]} == set(installer["PROGRAMS"])
 notices = subprocess.check_output([root / "scripts/bundle-files", "--notices"], text=True)
 assert notices.splitlines() == list(installer["NOTICES"])
+# One mapping from channel to link scheme, here and in scripts/url-scheme.
+for channel, scheme in [("stable", "chasm"), ("preview", "chasm-preview"),
+                        ("dev-a_b", "chasm-dev-a.b"), ("a-b", "chasm-a-b")]:
+    assert installer["url_scheme"](channel) == scheme
+    mapped = subprocess.check_output([root / "scripts/url-scheme", channel], text=True)
+    assert mapped == scheme + "\n", (channel, mapped)
 if sys.platform != "linux":
     sys.exit(0)
 
@@ -101,7 +107,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert png.resolve() == app / name
     for name in installer["NOTICES"]:
         assert (app / name).read_bytes() == (tree / name).read_bytes()
-    assert f'Exec="{app}/chasm-app"' in entry.read_text()
+    assert f'Exec="{app}/chasm-app" %U\n' in entry.read_text()
+    assert "MimeType=x-scheme-handler/chasm-canary;\n" in entry.read_text()
     run(channel="other")
     run()
     before = app.stat().st_ino

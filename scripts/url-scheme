@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Prints the URL scheme of a channel's installation; see usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/url-scheme CHANNEL
+
+Prints the scheme of the chasm:// links CHANNEL's installation opens:
+chasm for stable, chasm-CHANNEL for any other, each underscore a dot.
+Schemes allow letters, digits, +, - and dots, and a channel can't hold a
+dot, so no two channels share a scheme. The app formats and reads its
+links with the same mapping (chasm_model::link::scheme_for_channel).
+USAGE
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+esac
+(($# == 1)) || { usage >&2; exit 2; }
+channel=$1
+[[ "$channel" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] || {
+  echo "url-scheme: invalid channel: $channel" >&2
+  exit 1
+}
+if [[ "$channel" == stable ]]; then
+  echo chasm
+else
+  echo "chasm-${channel//_/.}"
+fi
