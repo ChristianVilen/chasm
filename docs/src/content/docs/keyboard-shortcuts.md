@@ -95,6 +95,7 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Open worktree in editor | `e` | `⌘O` | - |
 | Rename session | `$` | `⌃⌘R` | - |
 | Archive session | `⌃A` | `⌃⌘A` | - |
+| Merge and remove worktree | `⌃M` | - | - |
 | Remove / clean up worktrees | `⌃X` / `⌃W` | - | - |
 
 ## Popups
@@ -118,10 +119,15 @@ A few fast patterns for bouncing between chats and shells:
 | Send prompt (or steer a running turn) | `Enter` (or `⌘↩` on macOS, `Ctrl+Enter` on Linux/Windows) |
 | Queue follow-up while agent is running | `⌥Enter` (`Alt+Enter`) |
 | Stop running turn (when composer is empty) | `Esc` |
+| Rewind conversation & files (when idle) | `Esc Esc` |
+| Answer multiple-choice agent question | `1`–`9` (`Enter` to advance / submit) |
 | Cycle agent (before first message) / mode (after) | `⇧Tab` |
 | Increase / decrease reasoning effort | `⌥↑` / `⌥↓` (`Alt+Up` / `Alt+Down`) |
 | Stash draft | `⌘S` (macOS) / `Ctrl+S` (Linux/Windows) |
+| Paste long text as plain text (not a chip) | `⇧⌘V` (macOS) / `Ctrl+Shift+V` (Linux/Windows) |
 | Recall previous / next prompt | `↑` / `↓` at the first / last line |
+| Scroll transcript from composer | `PageUp` / `PageDown` |
+| Select attachment chip (from start of draft) | `Backspace` (`←`/`→` move · `Enter` mark up · `Backspace` remove) |
 | Slash commands / file mentions | `/` at start of prompt · `@` anywhere |
 
 On macOS, you can also open the composer pickers directly: `⌥⌘A` (agent), `⌥⌘O` (model), `⌥⌘U` (mode), and `⌥⌘E` (reasoning effort).

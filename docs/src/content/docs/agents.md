@@ -21,14 +21,14 @@ If you want to switch to a different harness mid-conversation, use **Hand over t
 
 The composer supports a few shortcuts that work consistently across harnesses:
 
-- **Attachments & mentions:** drag and drop files, paste screenshots, or use the file picker to attach images and videos. Type `@` to reference files in the current worktree.
+- **Attachments & mentions:** drag and drop files, paste screenshots, or use the file picker to attach images and videos. Long pasted text collapses into a chip automatically; press `⇧⌘V` (macOS) or `Ctrl+Shift+V` (Linux/Windows) to paste it inline as plain text. Type `@` to reference files in the current worktree.
 - **Quoting replies:** highlight any text in an agent's reply and press `>` (or click the floating quote button) to drop it into your draft as a blockquote.
 - **Slash commands:** type `/` at the start of a prompt to access harness commands, skills, and Chasm's built-in commands like `/clear`, `/new`, `/compact`, `/merge`, `/rebase`, `/pr`, `/worktree`, and `/coordinator`.
 - **Notifications:** Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input.
 
 ## Approvals
 
-When an agent wants to run a shell command or edit files outside its current permission mode, Chasm pauses the turn and shows an inline approval card right above the composer. You can approve or deny the action directly from the card (or adjust the session's permission mode in the composer footer to grant more autonomy).
+When an agent wants to run a shell command or edit files outside its current permission mode, Chasm pauses the turn and shows an inline approval card right above the composer. You can approve or deny the action directly from the card (or adjust the session's permission mode in the composer footer to grant more autonomy). When an agent asks a multiple-choice question, press `1`–`9` to pick an option directly (`Esc` leaves the composer if you're typing so digits pick again).
 
 ![Agent chat showing an inline command approval prompt and composer controls](../../assets/screenshots/approval.png)
 
@@ -38,9 +38,13 @@ When an agent wants to run a shell command or edit files outside its current per
 
 ### Rewind (including files)
 
-Made a wrong turn or want to try a different approach? Open **Rewind…** from the Session menu or command palette to bring up a timeline of your earlier prompts above the composer.
+Made a wrong turn or want to try a different approach? Press `Esc Esc` while the agent is idle (or open **Rewind…** from the Session menu or command palette) to bring up a timeline of your earlier prompts above the composer.
 
-As you step through prompts, Chasm dims the later turns in the transcript and previews what rewinding to that point will affect: the conversation, running background tasks, and any files modified since. You can rewind just the conversation, or press `Tab` (or `Shift+Enter`) to restore the modified files back to how they were before that prompt.
+As you step through prompts, Chasm dims the later turns in the transcript and previews what rewinding to that point will affect: the conversation, running background tasks, and any files modified since. You can rewind just the conversation, or press `Tab` (or `Shift+Enter`) to restore the modified files back to how they were before that prompt. After rewinding, an **Undo** button appears in the notice so you can revert the rewind until you send another prompt.
+
+![Rewind panel showing the prompt timeline, dimmed later turn, and chat, agent, and file impact preview](../../assets/screenshots/rewind.png)
+
+<p class="media-caption">Press Esc Esc while idle to step back through earlier prompts, previewing dimmed turns and affected files before confirming.</p>
 
 ### Fork
 
@@ -59,7 +63,7 @@ Click any pasted or dropped image in your draft to open Chasm's markup overlay b
 - **Arrows, boxes, and highlights** to point at specific UI elements
 - **Numbered callouts** with text notes that are sent alongside the image so the agent knows what each mark refers to
 
-Marks stay editable until you send the prompt, so you can reopen an attached image and tweak your annotations at any time.
+Marks stay editable until you send the prompt, so you can reopen an attached image and tweak your annotations at any time. Inside the markup overlay, single-key shortcuts switch tools (`V` move, `A` arrow, `R` box, `H` highlight, `T` callout, `C` color) and `⌘↩` (`Ctrl+Enter` on Linux/Windows) saves your edits.
 
 ## Diff panel and inline comments
 
