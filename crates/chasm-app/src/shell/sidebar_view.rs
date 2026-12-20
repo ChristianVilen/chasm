@@ -990,9 +990,6 @@ impl Render for SidebarView {
             .child(list);
         let top = sidebar::TopRow {
             controls: inputs.controls,
-            // A demo's (scripts/demo-app) stays out of its screenshots.
-            channel: (cfg!(debug_assertions) && !shell.paths.channel.as_str().starts_with("demo-"))
-                .then_some(shell.paths.channel.as_str()),
             drag: &shell.drag,
             can_act: inputs.can_act,
             profile: inputs.profile.as_ref(),

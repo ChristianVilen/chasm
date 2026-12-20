@@ -10,7 +10,7 @@ use chasm_protocol::{DaemonPhase, HarnessUsage, PullRequest, WorktreeRef};
 use chasm_ui::tip::Beside as _;
 use gpui::{
     App, AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px, relative,
 };
 
@@ -362,12 +362,7 @@ impl Render for StatusBar {
                     .child(state),
             )
             .children(note)
-            .children(s.channel.as_ref().map(|c| {
-                div()
-                    .text_color(style::faint())
-                    .ty(style::ty::MICRO.mono())
-                    .child(SharedString::from(c.clone()))
-            }));
+            .children(s.channel.as_deref().map(channel_tag));
         let mut bar = div()
             .size_full()
             .flex()
@@ -548,6 +543,23 @@ fn update_item(item: &crate::updates::Item, cx: &mut Context<StatusBar>) -> impl
         .child(glyph)
         .child(item.label.clone())
         .children(crate::dev_control::maybe_target(|| "update-item"))
+}
+
+/// The channel the app runs on, a quiet tag beside the connection state,
+/// whole however long its name: windows of channels side by side tell
+/// apart by it.
+fn channel_tag(channel: &str) -> Stateful<Div> {
+    let tip = SharedString::from(format!("Running on the {channel} channel"));
+    div()
+        .id("status-channel")
+        .flex_none()
+        .px(style::r(5.))
+        .rounded(style::radius::R4)
+        .bg(style::wash())
+        .text_color(style::muted())
+        .ty(style::ty::MICRO.mono())
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .child(SharedString::from(channel.to_owned()))
 }
 
 fn sep() -> Div {

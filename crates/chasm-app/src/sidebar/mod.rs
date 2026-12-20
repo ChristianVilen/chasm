@@ -757,8 +757,6 @@ fn tab_target(
 /// The window's top left, which the sidebar's first row holds.
 pub struct TopRow<'a> {
     pub controls: titlebar::Controls,
-    /// Said faintly in the row, in debug builds.
-    pub channel: Option<&'a str>,
     pub drag: &'a titlebar::Drag,
     /// Agents can be started.
     pub can_act: bool,
@@ -1366,14 +1364,6 @@ fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
                     crate::switcher::button(state, move |window, cx| {
                         on_event(SidebarEvent::ToggleProfileSwitcher, window, cx)
                     })
-                }))
-                .children(top.channel.map(|channel| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .ty(style::ty::LABEL)
-                        .text_color(style::faint())
-                        .child(SharedString::from(channel.to_owned()))
                 })),
         )
         .child(focus_button(focused, on_event))
