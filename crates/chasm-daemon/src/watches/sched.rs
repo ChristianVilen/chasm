@@ -156,11 +156,12 @@ pub(crate) fn pass(shared: &Arc<Shared>) -> Result<Duration, String> {
 
 /// Looks at the watches as of `now`, with checks committing at `now`, and
 /// waits for the checks running; again until nothing due is left waiting
-/// for a slot.
+/// for a slot. A check running already, as the clock's, is waited for and
+/// its watch looked at again: it may be due once more.
 pub(crate) fn run_due<H: Host>(host: &Arc<H>, now: i64) -> Result<(), String> {
     loop {
         let look = look(host, Now::At(now))?;
-        if look.started == 0 && !look.full {
+        if look.started == 0 && !look.full && host.running().lock().by_run.is_empty() {
             return Ok(());
         }
         host.running().wait_idle();
@@ -620,6 +621,25 @@ mod tests {
         // A check committed late in its slot keeps the anchor.
         run_due(&fake, T0 + MIN + 7_000).unwrap();
         assert_eq!(fake.started().len(), 2);
+        assert_eq!(next_ms(&fake, "w"), Some(T0 + 2 * MIN));
+    }
+
+    #[test]
+    fn running_the_due_checks_waits_for_one_running_already_then_runs_it_again() {
+        let (_dir, fake) = setup();
+        start(&fake, "w", T0);
+        fake.hold(true);
+        assert_eq!(fake.look(T0).1, 1);
+        fake.wait_started(1);
+        let due = thread::spawn({
+            let fake = fake.clone();
+            move || run_due(&fake, T0 + MIN).unwrap()
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert!(!due.is_finished());
+        fake.hold(false);
+        due.join().unwrap();
+        assert_eq!(fake.started(), ["w", "w"]);
         assert_eq!(next_ms(&fake, "w"), Some(T0 + 2 * MIN));
     }
 

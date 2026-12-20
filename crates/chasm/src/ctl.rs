@@ -15,6 +15,9 @@ use crate::daemon::{
 };
 use crate::{act, agent, launch_agent, layout, peek, search, watch, worktree};
 
+/// How long `chasm ctl watches` waits for the checks it runs.
+const WATCHES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 #[derive(Subcommand)]
 pub(crate) enum Ctl {
     /// Print the resolved channel and its directories
@@ -59,6 +62,12 @@ pub(crate) enum Ctl {
     },
     /// Look at the heartbeats now: wake the agents whose time has come
     Heartbeats {
+        /// Act as of this time, in ms since the epoch, rather than now
+        #[arg(long)]
+        now_ms: Option<i64>,
+    },
+    /// Run the watch checks that are due now, and wait for them to end
+    Watches {
         /// Act as of this time, in ms since the epoch, rather than now
         #[arg(long)]
         now_ms: Option<i64>,
@@ -275,6 +284,12 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
         }
         Ctl::Heartbeats { now_ms } => match request(paths, ctl::Request::Heartbeats { now_ms })? {
             Response::HeartbeatsRan => {}
+            other => bail!(crate::unexpected("response", other)),
+        },
+        Ctl::Watches { now_ms } => match ctl::Session::connect(paths)?
+            .request_with_timeout(&ctl::Request::Watches { now_ms }, WATCHES_TIMEOUT)?
+        {
+            Response::WatchesRan => {}
             other => bail!(crate::unexpected("response", other)),
         },
         Ctl::Jobs { fresh, json } => match request(paths, ctl::Request::Jobs { fresh })? {

@@ -2218,13 +2218,21 @@ chmod +x "$CHASM_NAMING_BIN"
 # Stands for the model that checks watches: every check's first record
 # matches. `$fixture/flea` is a lookup program to propose watches with,
 # by its full path; it always lists the same one record, so a watch shows
-# a match only with the FirstQualifying trigger.
+# a match only with the FirstQualifying trigger. To show other checks,
+# write `$fake/watch-feed` (the lookup's output) and `$fake/watch-judge`
+# (the model's reply, one item per record by index; with the default
+# reply a feed of other than one record fails its checks), or create
+# `$fake/watch-signed-out` to have the lookup ask for a sign-in; drive
+# checks with `chasm ctl watches --now-ms`.
 export CHASM_WATCH_BIN="$fixture/watch-judge"
 printf '%s\n' '#!/usr/bin/env bash' 'cat >/dev/null' \
+  "if [[ -e $(printf %q "$fake/watch-judge") ]]; then cat $(printf %q "$fake/watch-judge"); exit; fi" \
   "echo '{\"outcome\":\"ok\",\"items\":[{\"index\":0,\"verdict\":\"yes\",\"summary\":\"Pikler triangle, birch, 45 €\",\"reason\":\"Pickup in Vantaa\"}]}'" \
   >"$CHASM_WATCH_BIN"
 chmod +x "$CHASM_WATCH_BIN"
 printf '%s\n' '#!/usr/bin/env bash' \
+  "if [[ -e $(printf %q "$fake/watch-signed-out") ]]; then echo 'Error: not logged in; run flea login' >&2; exit 1; fi" \
+  "if [[ -e $(printf %q "$fake/watch-feed") ]]; then cat $(printf %q "$fake/watch-feed"); exit; fi" \
   "echo '{\"results\":[{\"id\":\"a1\",\"title\":\"Pikler triangle, birch\",\"price\":\"45 €\",\"url\":\"https://example.com/a1\"}]}'" \
   >"$fixture/flea"
 chmod +x "$fixture/flea"

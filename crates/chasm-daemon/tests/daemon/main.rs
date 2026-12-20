@@ -32,5 +32,6 @@ mod sync;
 mod terminals;
 mod watch_carry;
 mod watch_checks;
+mod watches;
 mod worktree_prs;
 mod worktrees;
