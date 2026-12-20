@@ -24,21 +24,19 @@ It's built to replace tmux without breaking muscle memory. There are prefix-base
 
 ## Install
 
-On an Apple silicon Mac or x86-64 Linux:
+**macOS (Apple silicon) and Linux (x86-64)**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 ```
 
-This installs the latest release, `Chasm.app` in `~/Applications` on macOS or `~/.local/lib/chasm` on Linux, and links the `chasm` CLI into `~/.local/bin`. Chasm updates itself from then on. See [Install](docs/src/content/docs/install.md) for the packages Linux needs and the manual steps.
-
-On x64 Windows, run this in PowerShell:
+**Windows (x64, preview)**
 
 ```powershell
 irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
 ```
 
-Open Chasm from the Start menu, or run `chasm open` in a new terminal to open the app with the current folder as a project. The Windows preview supports agents, terminals and signed updates. The executables lack an Authenticode signature, so Windows may warn or block them. See [Windows installation](docs/src/content/docs/install.md#windows).
+Chasm updates itself after that. See [Install](docs/src/content/docs/install.md) for where files go, the packages Linux needs, manual steps, and why Windows may warn about the executables.
 
 ## Docs
 
