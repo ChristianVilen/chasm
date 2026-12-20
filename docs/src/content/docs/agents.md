@@ -1,9 +1,9 @@
 ---
 title: Agents
-description: Run Claude Code, Codex, Antigravity, and Pi in one native chat UI with rewind, forks, side chats, inline diff comments, and browser annotations.
+description: Run Claude Code, Codex, Antigravity, Pi, and OpenCode in one native chat UI with rewind, forks, side chats, inline diff comments, and browser annotations.
 ---
 
-Chasm puts Claude Code, Codex, Antigravity, and Pi behind a single native chat interface. Every harness shares the same composer, shortcuts, diff panel, and session tools, so switching between agents feels like switching models rather than switching apps.
+Chasm puts Claude Code, Codex, Antigravity, Pi, and OpenCode behind a single native chat interface. Every harness shares the same composer, shortcuts, diff panel, and session tools, so switching between agents feels like switching models rather than switching apps.
 
 Session transcripts are stored locally and stay visible and searchable at all times, while the underlying agent process only runs when you actively send a prompt. You can keep dozens of sessions open across [worktrees](/worktrees/) without idle agents eating memory.
 

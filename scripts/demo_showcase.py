@@ -21,6 +21,7 @@ from fixed content, so two fixtures differ only in their paths.
 import calendar
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -614,16 +615,8 @@ def hunk(old_start, lines):
 
 def words(text, size=3):
     """`text` in chunks of a few words, as a model streams it."""
-    parts = text.replace("\n", " \n ").split(" ")
-    chunks, cur = [], []
-    for p in parts:
-        cur.append(p)
-        if len(cur) >= size or p == "\n":
-            chunks.append(" ".join(cur).replace(" \n ", "\n").replace(" \n", "\n").replace("\n ", "\n") + " ")
-            cur = []
-    if cur:
-        chunks.append(" ".join(cur))
-    return [c.replace(" \n", "\n") for c in chunks]
+    tokens = re.findall(r"[ \t]*\S+[ \t]*|\n+", text)
+    return ["".join(tokens[i:i + size]) for i in range(0, len(tokens), size)]
 
 
 def lumen_main(cwd):

@@ -8,19 +8,23 @@ Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux).
 
 It's built to replace tmux without breaking muscle memory. There are prefix-based shortcuts, splits, popups (YES!), and sessions that stay alive when you close the window. I killed my tmux server on December 11, 2026 and have been using Chasm as a daily driver since.
 
-![Chasm screenshot](assets/screenshot-2026-12-20.webp)
+<p align="center">
+  <img src="assets/screenshot-2026-12-20.webp" alt="Chasm screenshot" />
+  <br /><sub><a href="#screenshots">More screenshots below ↓</a></sub>
+</p>
 
 ## What it does
 
-- Runs Claude Code, Codex, Antigravity, and Pi in the same native chat UI.
+- Runs Claude Code, Codex, Antigravity, Pi, and OpenCode in the same native chat UI, with session rewind (including files), fork, `/side` chats, cross-harness handoff, and image markup.
 - Ships a GPU-accelerated terminal (`alacritty_terminal`) alongside agent chats in tabs, splits, and popups, with each worktree keeping its own layout.
 - Keyboard-first! tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and a command palette. No mouse required.
-- Stores session transcripts in SQLite and starts each harness CLI on demand, so chats stay visible and searchable without keeping idle agent processes running in memory.
+- Stores session transcripts in SQLite (including sessions from external CLIs) and starts each harness on demand, so chats stay visible and searchable without keeping idle agent processes running in memory.
 - Keeps every agent and terminal running inside per-process shims under `chasmd`, so closing the window or restarting the daemon never interrupts active work.
-- Reads `.chasm.yaml` project settings (or imports `.workmux.yaml`) and handles PR checkouts, serialized rebases, merges, and cleanup.
-- Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel.
-- Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, and sidebar.
-- Gives agents a `chasm` CLI to start workers in new worktrees, message each other, hand off across harnesses, and open terminals or browser previews.
+- Reads `.chasm.yaml` project settings and handles PR checkouts, serialized rebases, merges, cleanup, and 30-day worktree snapshots.
+- Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel (uncommitted, branch, and turn diffs) with inline review comments.
+- Opens localhost browser previews in a split beside your chat, where you can annotate regions directly for the agent or let the agent inspect and drive the page.
+- Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, sidebar, and live usage meters.
+- Gives agents a `chasm` CLI to start workers in new worktrees, message each other, watch CI, and open terminals or browser previews.
 
 ## Install
 
@@ -36,11 +40,19 @@ curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
 ```
 
-Chasm updates itself after that. See [Linux requirements](dev/linux-install.md#requirements) for the packages Linux needs.
+Chasm updates itself after that. See [Install](https://chasm.raine.dev/getting-started/#install-chasm) for where files go, the packages Linux needs, and why Windows may warn about the executables.
 
 ## Docs
 
-The [documentation site](docs/) uses the same Markdown files as `chasm docs`. To preview it locally, install [Bun](https://bun.sh/) and Node.js 22.12 or later, then run `just docs`.
+Read the full documentation at **[chasm.raine.dev](https://chasm.raine.dev)**, or point your agent to `chasm docs`:
+
+- [Getting started](https://chasm.raine.dev/getting-started/): install, open your first project, and start a chat and terminal split
+- [Keyboard shortcuts](https://chasm.raine.dev/keyboard-shortcuts/): tmux-style prefix keys, direct shortcuts, and command palette
+- [Agents](https://chasm.raine.dev/agents/): harnesses, approvals, rewind, fork, side chats, diff comments, and browser annotations
+- [Worktrees](https://chasm.raine.dev/worktrees/): parallel branches, PR checkouts, serialized rebase/merge, cleanup, and 30-day snapshots
+- [Terminals](https://chasm.raine.dev/terminals/): GPU terminals, nested splits, overlay popups, and persistent sessions
+- [Profiles & history](https://chasm.raine.dev/profiles-and-history/): isolated work/personal accounts, usage meters, and session search
+- [Configuration](https://chasm.raine.dev/configuration/): `config.yaml` and `.chasm.yaml` reference
 
 ## Performance
 
@@ -114,7 +126,7 @@ Despite the early `0.1` version number, Chasm already covers most of the day-to-
 | --- | --- | --- | --- |
 | **Runtime** | Native Rust (GPUI) | Electron + web | Electron + web |
 | **Platforms** | macOS (arm64), Linux and Windows (x64) | macOS, Linux, Windows, web, iOS/Android | macOS, Linux, Windows, web, iOS/Android |
-| **Chat UI agents** | Claude Code, Codex, Antigravity, Pi | 20+ structured chat + any terminal CLI | 9 built-in + any ACP agent |
+| **Chat UI agents** | Claude Code, Codex, Antigravity, Pi, OpenCode | 20+ structured chat + any terminal CLI | 9 built-in + any ACP agent |
 | **Persistence** | Per-process shims (agents & terminals survive app close and daemon upgrades) | Daemon + Rust PTY host (terminals survive upgrades; chats auto-resume) | Background server (survives client close; threads auto-continue on restart) |
 | **Layout** | Free tabs & nested splits (agents + terminals) | Free tabs & nested splits (any pane type) | Main thread + tabbed right panel (+ terminal splits, pop-outs) |
 | **Keyboard / tmux** | Tmux prefix keys, direct shortcuts, command palette, overlay popups, scripted layouts | Direct shortcuts, command palette | Direct shortcuts, command palette |
@@ -133,6 +145,56 @@ Despite the early `0.1` version number, Chasm already covers most of the day-to-
 - **Sessions get lost, and keeping them open eats RAM.** In tmux, an agent session is just a process sitting in a pane somewhere. You have to choose between leaving idle agents eating memory so you don't lose them, or closing panes and having to dig them back up later with each CLI's resume command or [claude-history](https://github.com/raine/claude-history). In Chasm, sessions are first-class. Transcripts live in SQLite, stay searchable and easy to reopen, and the harness CLI only runs when you actually use it.
 - **Every harness has its own TUI.** Switching between Claude Code, Codex, etc. in tmux means having to deal with different terminal interfaces, shortcuts, and tooling. Chasm has them behind a consistent chat UI with shared commands, shortcuts, and skills, so switching harnesses feels like switching models rather than switching apps. Pi was partially a solution to this, but who wants to run a harness within a harness.
 - **Everything beyond panes is a hack.** Tmux only gives you terminal panes, so even a [project sidebar](https://workmux.dev/guide/sidebar/) means running a separate TUI process in a split inside every single window. In a native GUI, a sidebar, diff panel, search, and notifications are just part of the app.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/readme/subagents.webp" alt="Lead agent chat split beside a live background subagent pane showing progress, tokens, and tool calls" />
+      <br /><sub><strong>Native subagents.</strong> Hand work to background subagents, inspect their live progress and tool calls in a side pane, and keep chatting with the lead.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/readme/browser.webp" alt="Live agent chat split beside a localhost browser preview with a spotlighted region annotation and note card" />
+      <br /><sub><strong>Browser preview &amp; annotations.</strong> Open a local dev server beside your chat, mark any region on the page, and send a note straight to the agent.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/readme/rewind.webp" alt="Rewind panel stepping back through earlier prompts with dimmed turns and rollback preview" />
+      <br /><sub><strong>Rewind (<code>Esc Esc</code>).</strong> Step back to any earlier prompt, preview dimmed turns and file rollbacks, and undo until you send the next message.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/readme/window-switcher.webp" alt="Window switcher overlay listing projects, worktrees, PR badges, and live tabs" />
+      <br /><sub><strong>Window switcher (<code>⌘P</code> / <code>Ctrl+Shift+O</code>).</strong> Jump to any project, worktree, branch, or tab across profiles without touching the mouse.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/readme/processes.webp" alt="Processes popover showing Chasm memory breakdown, idle agent cleanup, and per-worktree usage" />
+      <br /><sub><strong>Processes &amp; memory breakdown.</strong> Memory and CPU per agent and terminal, grouped by worktree, with one-click stop for idle agents.</sub>
+    </td>
+    <td width="50%" valign="middle">
+      <img src="assets/readme/usage.webp" alt="Status bar usage meter and hover popover showing 5-hour and weekly pace" />
+      <br /><sub><strong>Usage limits &amp; pace.</strong> 5-hour and weekly limits with a marker for elapsed time so you can see your pace.</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="assets/readme/quick-search.webp" width="680" alt="Quick search overlay filtering past sessions across harnesses with highlighted snippets" />
+  <br /><sub><strong>Quick search (<code>⌘K</code> / <code>Ctrl+K</code>).</strong> Full-text search across every session from any harness or profile.</sub>
+</p>
+
+<p align="center">
+  <img src="assets/readme/session-ref.webp" width="680" alt="Composer with a Cmd-clicked session reference chip inserted inline" />
+  <br /><sub><strong>Cross-session references.</strong> <code>⌘</code>-click (<code>Ctrl</code>-click) any session in the sidebar to drop a live reference chip into your prompt.</sub>
+</p>
+
+<p align="center">
+  <img src="assets/readme/themes.webp" alt="Chasm workspace sliced across five dark and light themes: Catppuccin Mocha, Tokyo Night Day, Gruvbox Dark, Rosé Pine Dawn, and Dracula" />
+  <br /><sub><strong>20+ built-in themes.</strong> Catppuccin, Tokyo Night, Gruvbox, Rosé Pine, Dracula, Kanagawa, Nord, Solarized, and more — dark, light, or automatic with your OS.</sub>
+</p>
 
 ## Credits
 
