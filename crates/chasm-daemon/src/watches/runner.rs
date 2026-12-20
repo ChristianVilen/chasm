@@ -9,11 +9,9 @@
 //! check that doesn't complete changes no item.
 //!
 //! The checking model runs through the tool-less `claude -p` or `pi -p`
-//! launch of generated titles ([`crate::titles::ask`]). A harness runs
-//! checks only once it is in [`VERIFIED`], after an isolated run showed it
-//! uses no tools, keeps no session and runs the chosen model;
-//! In a debug build, [`WATCH_BIN_ENV`] names a program to run in its place
-//! ([`watch_bin`]).
+//! launch of generated titles ([`crate::titles::ask`]): no tools, no
+//! session kept, and the chosen model. In a debug build, [`WATCH_BIN_ENV`]
+//! names a program to run in its place ([`watch_bin`]).
 #![cfg_attr(not(test), allow(dead_code, reason = "used by the watch scheduler"))]
 
 use std::collections::BTreeMap;
@@ -40,8 +38,7 @@ use crate::titles::AskError;
 pub const WATCH_BIN_ENV: &str = "CHASM_WATCH_BIN";
 
 /// The program [`WATCH_BIN_ENV`] names, honoured only in a debug build: it
-/// skips the [`VERIFIED`] gate and pins nothing, so a release build always
-/// runs the chosen harness.
+/// pins nothing, so a release build always runs the chosen harness.
 pub(crate) fn watch_bin() -> Option<std::ffi::OsString> {
     honoured(cfg!(debug_assertions), std::env::var_os(WATCH_BIN_ENV))
 }
@@ -58,10 +55,6 @@ pub const DIR: &str = "watches";
 pub(crate) const DEADLINE: Duration = Duration::from_secs(90);
 /// The most output a check's lookups may have together, in bytes.
 pub(crate) const OUTPUT_BYTES: usize = 256 << 10;
-
-/// The harnesses whose tool-less launch has been shown to use no tools,
-/// keep no session and run the chosen model.
-const VERIFIED: &[Harness] = &[];
 
 /// A check's limits: chasmd's, or the spec's where they are lower.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,7 +231,7 @@ pub(crate) fn lookup_env(profile: &Profile) -> Result<BTreeMap<String, String>, 
 }
 
 /// The checking model `model` in `profile`: `bin` if set, else its
-/// harness's program, for a harness in [`VERIFIED`]. It runs with its
+/// harness's program. It runs with its
 /// harness's login and no `CHASM_*` variable.
 pub(crate) fn judge(
     profile: &Profile,
@@ -259,12 +252,6 @@ pub(crate) fn judge(
         return Err(reason);
     }
     let bin = bin.filter(|b| !b.is_empty());
-    if bin.is_none() && !VERIFIED.contains(&harness) {
-        return Err(format!(
-            "{} isn't verified to check watches without tools yet",
-            harness.display_name()
-        ));
-    }
     let mut env = crate::launch::agent_env(profile, crate::harness::driver(harness), None)?;
     env.retain(|k, _| !k.starts_with("CHASM_"));
     let program = crate::harness::find_bin(harness.as_str(), bin.as_deref(), &env)?;
@@ -1256,15 +1243,20 @@ mod tests {
     }
 
     #[test]
-    fn unverified_and_toolful_harnesses_are_refused() {
+    fn only_tool_less_harnesses_check() {
         let profile = Profile::implicit();
         let model = |harness| WatchModel {
             harness,
             model: "m".into(),
             effort: None,
         };
-        let err = judge(&profile, &model(Harness::Claude), None).unwrap_err();
-        assert!(err.contains("isn't verified"), "{err}");
+        let claude = judge(&profile, &model(Harness::Claude), Some("/bin/echo".into())).unwrap();
+        let args = judge_args(&claude, "msg");
+        for flag in ["--no-session-persistence", "--strict-mcp-config"] {
+            assert!(args.iter().any(|a| a == flag), "{flag}");
+        }
+        let tools = args.iter().position(|a| a == "--tools").unwrap();
+        assert_eq!(args[tools + 1], "");
         let err = judge(&profile, &model(Harness::Codex), Some("/bin/echo".into())).unwrap_err();
         assert!(err.contains("Claude or Pi"), "{err}");
         let mut high = model(Harness::Pi);

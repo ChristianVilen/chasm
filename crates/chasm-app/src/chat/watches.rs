@@ -1743,7 +1743,7 @@ pub(crate) mod tests {
     fn start_is_blocked_by_a_problem() {
         let s = summary("w1", WatchState::Draft {});
         assert_eq!(start_blocked(&detail(&s, vec![]).spec), None);
-        let problem = "claude isn't verified for watches".to_owned();
+        let problem = "checks run without an effort setting".to_owned();
         assert_eq!(
             start_blocked(&detail(&s, vec![problem.clone()]).spec),
             Some(problem)

@@ -119,7 +119,7 @@ fn a_draft_starts_only_the_revision_shown_and_only_without_problems(cx: &mut Tes
     // Unloaded, there is nothing to start.
     assert!(drawn(cx, "watch-start-w1").is_none());
     // A problem leaves Start disabled: pressed, it sends nothing.
-    let problem = "claude isn't verified for watches".to_owned();
+    let problem = "checks run without an effort setting".to_owned();
     answer(
         cx,
         asked[0].0,
@@ -291,7 +291,7 @@ fn a_model_with_a_problem_can_be_changed_but_not_started(cx: &mut TestAppContext
     serve_live(cx, vec![(1, l)], 1);
     find::tests::frames(cx);
     let asked = watch_fetches(cx);
-    let problem = "Claude isn't verified to check watches without tools yet".to_owned();
+    let problem = "checks run without an effort setting".to_owned();
     answer(
         cx,
         asked[0].0,
