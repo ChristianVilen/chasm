@@ -1707,6 +1707,459 @@ fn a_background_merge_is_reported_to_the_agent_that_asked() {
     wait_until_gone(&chasm);
 }
 
+/// Quotes `s` as one POSIX shell word.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Gives `chasmd` a wrapper named `chasm` in its own directory, so `chasmd`
+/// puts only that directory on its children's `PATH`. Each call records the
+/// inherited `CHASM_*` environment variables (tab-separated) to `record`
+/// before execing the matching `chasm` binary.
+fn fixture_cli(chasm: &mut Chasm) -> std::path::PathBuf {
+    let dir = chasm.home.path().join("cli");
+    std::fs::create_dir(&dir).unwrap();
+    let cli = dir.join("chasm");
+    let record = chasm.fake.path().join("cli-env");
+    let real = support::chasm_bin();
+    let script = format!(
+        "#!/bin/sh\n\
+         printf '%s\\t%s\\t%s\\t%s\\t%s\\n' \
+           \"$CHASM_SESSION\" \
+           \"$CHASM_WORKTREE\" \
+           \"$CHASM_CHANNEL\" \
+           \"$CHASM_CHANNEL_DATA_DIR\" \
+           \"$CHASM_CHANNEL_RUNTIME_DIR\" \
+           >> {}\n\
+         exec {} \"$@\"\n",
+        sh_quote(&record.to_string_lossy()),
+        sh_quote(&real.to_string_lossy()),
+    );
+    std::fs::write(&cli, script).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    chasm.vars.push(("CHASM_CLI_BIN", cli.into()));
+    record
+}
+
+/// Writes `home/.config/chasm/config.yaml` and pins `CHASM_CONFIG` to it
+/// before `chasmd` starts, so the invoking environment cannot affect either
+/// the daemon or nested CLIs (which discover the same path via `HOME`).
+fn write_config(chasm: &mut Chasm, yaml: &str) {
+    let path = chasm.home.path().join(".config/chasm/config.yaml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, yaml).unwrap();
+    chasm.vars.push(("CHASM_CONFIG", path.into()));
+}
+
+/// Removes `path` on drop so a detached worker gate exits if a test unwinds.
+struct RemoveOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Polls `check` until it returns `true`, or panics after 60 seconds with
+/// `what`.
+fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+    let began = std::time::Instant::now();
+    while !check() {
+        assert!(
+            began.elapsed().as_secs() < 60,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Returns the JSON lines of `chasm agent list --json` (plus any extra flags).
+fn list_json(chasm: &Chasm, extra: &[&str]) -> Vec<serde_json::Value> {
+    let mut args = vec!["agent", "list", "--json"];
+    args.extend_from_slice(extra);
+    chasm
+        .ok(&args)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// Reads `agent`'s JSON view including up to 20 turns.
+fn read_agent(chasm: &Chasm, address: &str) -> serde_json::Value {
+    serde_json::from_str(&chasm.ok(&["agent", "read", address, "--turns", "20", "--json"])).unwrap()
+}
+
+/// Waits for `agent` and asserts the expected exit code, returning stdout.
+fn wait_agent(chasm: &Chasm, address: &str, expected_exit: i32) -> String {
+    let out = chasm.run(&["agent", "wait", address, "--timeout", "60s"]);
+    assert_eq!(out.status.code(), Some(expected_exit), "{}", text(&out));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Counts occurrences of `needle` across every turn prompt in `read`'s JSON.
+fn prompt_count(read: &serde_json::Value, needle: &str) -> usize {
+    read["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| {
+            t["prompt"]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains(needle))
+        })
+        .count()
+}
+
+/// A coordinator spawned without any `CHASM_SESSION` from the test runs
+/// `chasm agent new` inside its own shell, inheriting the matching CLI,
+/// channel roots, `CHASM_WORKTREE` and `CHASM_SESSION` from `chasmd`. The
+/// worker lands in a different checkout with the expected parent, inherited
+/// harness (overriding `agents.default_harness`), and marker file.
+#[test]
+fn a_coordinator_spawns_a_worker_through_its_inherited_cli_env() {
+    let mut chasm = Chasm::prepare("coord-env", 2);
+    let cli_env = fixture_cli(&mut chasm);
+    write_config(&mut chasm, "agents:\n  default_harness: pi\n");
+    chasm
+        .vars
+        .push(("CHASM_PI_BIN", chasm.home.path().join("missing-pi").into()));
+    chasm.up();
+
+    // No CHASM_SESSION is injected by the test; Chasm::command strips it.
+    let out = chasm.ok(&[
+        "agent",
+        "new",
+        "--harness",
+        "claude",
+        "--wait",
+        "--timeout",
+        "60s",
+        r#"run chasm agent new --branch worker 'run printf "done\n" > worker-marker'"#,
+    ]);
+    assert_eq!(started(&out), "proj", "{out}");
+
+    wait_for("worker to appear", || {
+        list_json(&chasm, &[])
+            .iter()
+            .any(|a| a["address"] == "worker")
+    });
+    wait_agent(&chasm, "worker", 0);
+
+    let agents = list_json(&chasm, &[]);
+    assert_eq!(agents.len(), 2, "{agents:?}");
+    assert_eq!(chasm.sessions().lines().count(), 2, "{}", chasm.sessions());
+    let boss = agents.iter().find(|a| a["address"] == "proj").unwrap();
+    let worker = agents.iter().find(|a| a["address"] == "worker").unwrap();
+    let boss_id = boss["session"].as_str().unwrap();
+    let boss_wt = boss["worktree"].as_str().unwrap();
+    let worker_wt = worker["worktree"].as_str().unwrap();
+    assert!(!worker_wt.is_empty(), "{worker}");
+    assert_ne!(worker_wt, boss_wt, "{agents:?}");
+
+    // Verify the coordinator's shell invoked our matching CLI wrapper with
+    // the exact CHASM_* environment injected by chasmd.
+    let recorded = std::fs::read_to_string(&cli_env).expect("matching CLI wrapper was not run");
+    let first = recorded.lines().next().expect("empty cli-env record");
+    let fields: Vec<&str> = first.split('\t').collect();
+    assert_eq!(fields.len(), 5, "{first:?}");
+    assert_eq!(fields[0], boss_id, "CHASM_SESSION: {first:?}");
+    assert_eq!(fields[1], boss_wt, "CHASM_WORKTREE: {first:?}");
+    assert_eq!(fields[2], chasm.channel, "CHASM_CHANNEL: {first:?}");
+    #[cfg(target_os = "linux")]
+    {
+        let uid = std::os::unix::fs::MetadataExt::uid(&chasm.home.path().metadata().unwrap());
+        let expected = chasm_core::channel::ChannelPaths::new(
+            chasm_core::channel::Channel::parse(&chasm.channel).unwrap(),
+            chasm.home.path(),
+            uid,
+        );
+        let [(_, data_dir), (_, runtime_dir)] = expected.channel_env();
+        assert_eq!(fields[3], data_dir, "CHASM_CHANNEL_DATA_DIR: {first:?}");
+        assert_eq!(
+            fields[4], runtime_dir,
+            "CHASM_CHANNEL_RUNTIME_DIR: {first:?}"
+        );
+    }
+
+    let worker_read = read_agent(&chasm, "worker");
+    assert_eq!(worker_read["agent"]["parent"], boss_id, "{worker_read}");
+    assert_eq!(worker_read["agent"]["harness"], "Claude", "{worker_read}");
+
+    let worker_marker = Path::new(worker_wt).join("worker-marker");
+    assert_eq!(
+        std::fs::read_to_string(&worker_marker).unwrap(),
+        "done\n",
+        "{worker_marker:?}"
+    );
+    assert!(!Path::new(boss_wt).join("worker-marker").exists());
+}
+
+/// A worker gated on disk until the coordinator has been idle-stopped
+/// stages and commits `worker-marker`, then runs `chasm worktree merge`.
+/// The report of the worker's turn, and no other, wakes the stopped
+/// coordinator and runs its next turn.
+#[test]
+fn a_worker_merge_wakes_an_idle_stopped_coordinator() {
+    let mut chasm = Chasm::prepare("coord-wake", 3);
+    fixture_cli(&mut chasm);
+    write_config(&mut chasm, "agents:\n  idle_stop: 1h\n");
+    // fake-claude writes transcripts (needed for resume) only when
+    // CLAUDE_CONFIG_DIR is set.
+    let claude_dir = chasm.home.path().join(".claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    chasm.vars.push(("CLAUDE_CONFIG_DIR", claude_dir.into()));
+    chasm.up();
+
+    let ready = chasm.fake.path().join("worker-ready");
+    let _ready_guard = RemoveOnDrop(ready.clone());
+    let go = chasm.fake.path().join("worker-go");
+    let ready_q = sh_quote(&ready.to_string_lossy());
+    let go_q = sh_quote(&go.to_string_lossy());
+    // Self-terminating gate: exits if the test removes `ready` or after 60s.
+    let worker_prompt = format!(
+        "run printf \"done\\n\" > worker-marker && touch {ready_q} && \
+         i=0; while [ ! -f {go_q} ]; do \
+           [ -f {ready_q} ] || exit 1; \
+           [ \"$i\" -lt 1200 ] || exit 1; \
+           i=$((i + 1)); sleep 0.05; \
+         done && \
+         git add worker-marker && \
+         git -c user.name=t -c user.email=t@t commit -q -m worker && \
+         chasm worktree merge worker",
+    );
+    let coord_prompt = format!(
+        "run chasm agent new --branch worker {}",
+        sh_quote(&worker_prompt)
+    );
+    let out = chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", &coord_prompt]);
+    assert_eq!(started(&out), "proj", "{out}");
+
+    wait_for("worker gate ready file", || ready.exists());
+    let agents = list_json(&chasm, &[]);
+    let boss_id = agents.iter().find(|a| a["address"] == "proj").unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let worker = agents.iter().find(|a| a["address"] == "worker").unwrap();
+    let worker_id = worker["session"].as_str().unwrap().to_owned();
+    let worker_wt = std::path::PathBuf::from(worker["worktree"].as_str().unwrap());
+    wait_agent(&chasm, "proj", 0);
+    assert_eq!(chasm.sessions().lines().count(), 2, "{}", chasm.sessions());
+
+    // Capture the coordinator's live run before idle-stop.
+    let before_info: serde_json::Value =
+        serde_json::from_str(&chasm.ok(&["ctl", "session", "info", &boss_id, "--json"])).unwrap();
+    let initial_run = before_info["runs"]
+        .as_array()
+        .and_then(|runs| runs.iter().find(|r| r["current"] == true))
+        .expect("missing current run")["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Stop the idle coordinator's shim/run before releasing the worker.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let future_ms = (now_ms + 2 * 60 * 60 * 1000).to_string();
+    let stopped = chasm.ok(&["ctl", "idle-stop", "--now-ms", &future_ms]);
+    assert!(
+        stopped.lines().any(|l| l.trim() == boss_id),
+        "idle-stop did not stop coordinator {boss_id}: {stopped:?}"
+    );
+    wait_for("coordinator run to idle-stop", || {
+        let info: serde_json::Value =
+            serde_json::from_str(&chasm.ok(&["ctl", "session", "info", &boss_id, "--json"]))
+                .unwrap();
+        let terminated = info["runs"].as_array().is_some_and(|runs| {
+            runs.iter().any(|r| {
+                r["run"] == initial_run.as_str()
+                    && r["current"] == true
+                    && r["pid"].is_null()
+                    && r["state"]
+                        .as_str()
+                        .is_some_and(|s| s == "killed by signal 15" || s.starts_with("exited "))
+            })
+        });
+        terminated && read_agent(&chasm, "proj")["agent"]["state"] == "idle"
+    });
+
+    // Release the worker to commit and merge.
+    std::fs::write(&go, "").unwrap();
+
+    let began = std::time::Instant::now();
+    loop {
+        let last_boss = read_agent(&chasm, "proj");
+        let turn_ready = last_boss["agent"]["state"] == "idle"
+            && last_boss["queued"] == 0
+            && last_boss["turns"].as_array().is_some_and(|t| t.len() == 2)
+            && last_boss["turns"][1]["prompt"]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("finished its turn, sent through chasm.]"))
+            && last_boss["turns"][1]["reply"] == "Done. Everything is in place.";
+        let worker_removed = !worker_wt.exists()
+            && list_json(&chasm, &["--archived"])
+                .iter()
+                .any(|a| a["session"] == worker_id.as_str() && a["state"] == "archived");
+        if turn_ready && worker_removed {
+            break;
+        }
+        if began.elapsed().as_secs() >= 30 {
+            let worker_read = chasm.run(&["agent", "read", "worker", "--tools", "--turns", "5"]);
+            let list = chasm.ok(&["agent", "list", "--archived"]);
+            let info = chasm.ok(&["ctl", "session", "info", &boss_id, "--json"]);
+            panic!(
+                "timed out waiting for the worker's report and resumed turn\n\
+                 sessions:\n{}\n\
+                 list:\n{list}\n\
+                 boss info:\n{info}\n\
+                 boss:\n{last_boss}\n\
+                 worker:\n{}",
+                chasm.sessions(),
+                text(&worker_read)
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    // Wait for any queued/in-flight coordinator work to settle before counting.
+    wait_agent(&chasm, "proj", 0);
+    let final_boss = read_agent(&chasm, "proj");
+    assert_eq!(
+        final_boss["turns"].as_array().map(Vec::len),
+        Some(2),
+        "{final_boss}"
+    );
+    assert_eq!(
+        prompt_count(&final_boss, "finished its turn, sent through chasm.]"),
+        1,
+        "expected exactly one report:\n{final_boss}"
+    );
+    assert_eq!(
+        prompt_count(&final_boss, "merged its worktree"),
+        0,
+        "expected no report of the merge itself:\n{final_boss}"
+    );
+    assert_eq!(
+        final_boss["turns"][1]["reply"], "Done. Everything is in place.",
+        "{final_boss}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(chasm.repo.join("worker-marker")).unwrap(),
+        "done\n"
+    );
+    // Coordinator resumed in a new process/run.
+    let boss_runs = chasm
+        .sessions()
+        .lines()
+        .filter(|l| l.trim() == boss_id)
+        .count();
+    assert_eq!(boss_runs, 2, "{}", chasm.sessions());
+}
+
+/// A worker whose prompt triggers `question` waits for one explicit
+/// response without auto-answering, and resumes cleanly only after that
+/// explicit response.
+#[test]
+fn a_worker_question_waits_for_one_explicit_response() {
+    let mut chasm = Chasm::prepare("coord-question", 2);
+    fixture_cli(&mut chasm);
+    write_config(&mut chasm, "");
+    chasm.up();
+
+    let out = chasm.ok(&[
+        "agent",
+        "new",
+        "--wait",
+        "--timeout",
+        "60s",
+        "run chasm agent new --branch asker question",
+    ]);
+    assert_eq!(started(&out), "proj", "{out}");
+
+    wait_for("asker to appear", || {
+        list_json(&chasm, &[])
+            .iter()
+            .any(|a| a["address"] == "asker")
+    });
+    let asker_id = list_json(&chasm, &[])
+        .into_iter()
+        .find(|a| a["address"] == "asker")
+        .unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let shown = wait_agent(&chasm, "asker", 3);
+    assert!(
+        shown.contains("Which database should the cache use?"),
+        "{shown}"
+    );
+    let before = read_agent(&chasm, "asker");
+    assert_eq!(
+        before["requests"].as_array().map(Vec::len),
+        Some(1),
+        "{before}"
+    );
+
+    // Wait for the coordinator to receive and finish processing the needs-you
+    // report, then confirm the exact same request is still open.
+    wait_for("coordinator needs-you report", || {
+        prompt_count(
+            &read_agent(&chasm, "proj"),
+            "needs you, sent through chasm.",
+        ) == 1
+    });
+    wait_agent(&chasm, "proj", 0);
+    let after_wait = read_agent(&chasm, "asker");
+    assert_eq!(
+        after_wait["requests"], before["requests"],
+        "worker request should remain open until explicitly answered: {after_wait}"
+    );
+
+    chasm.ok(&["agent", "answer", "asker", "SQLite"]);
+    wait_agent(&chasm, "asker", 0);
+    let final_asker = read_agent(&chasm, "asker");
+    assert_eq!(
+        final_asker["requests"].as_array().map(Vec::len),
+        Some(0),
+        "{final_asker}"
+    );
+    assert_eq!(
+        final_asker["turns"].as_array().map(Vec::len),
+        Some(1),
+        "{final_asker}"
+    );
+    assert_eq!(
+        final_asker["turns"][0]["reply"], "That worked. All set.",
+        "{final_asker}"
+    );
+    let timeline = chasm.ok(&["ctl", "timeline", &asker_id]);
+    assert!(
+        timeline.contains("The user answered:") && timeline.contains("SQLite"),
+        "{timeline}"
+    );
+
+    wait_for("coordinator completion report", || {
+        prompt_count(
+            &read_agent(&chasm, "proj"),
+            "finished its turn, sent through chasm.",
+        ) == 1
+    });
+    wait_agent(&chasm, "proj", 0);
+    let boss_read = read_agent(&chasm, "proj");
+    assert_eq!(
+        prompt_count(&boss_read, "needs you, sent through chasm."),
+        1,
+        "{boss_read}"
+    );
+    assert_eq!(
+        prompt_count(&boss_read, "finished its turn, sent through chasm."),
+        1,
+        "{boss_read}"
+    );
+}
+
 /// Records the command's first connection, stopping chasmd if requested.
 /// A reconnect goes straight to chasmd.
 fn trace_command(
