@@ -379,7 +379,7 @@ impl Cleanup {
 
     pub fn new_for_hub(
         hub: Entity<SyncHub>,
-        scope: Option<ProjectId>,
+        scope: Scope,
         names: HashMap<ProjectId, String>,
         window: &mut Window,
         cx: &mut Context<Self>,

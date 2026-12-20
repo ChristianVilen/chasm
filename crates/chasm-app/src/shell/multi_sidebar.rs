@@ -27,8 +27,8 @@ use crate::hosts::{HostId, HostRegistry, Hosted, ServerId};
 use crate::icons::forget_spin_scope;
 use crate::sidebar::focus::{FocusModel, Summary};
 use crate::sidebar::hosts::{
-    HostAction, HostHeaderState, HostHealth, OnHostAction, WhileAwaySummary, host_header,
-    while_away_banner,
+    HostAction, HostHeaderState, HostHealth, OnHostAction, WhileAwaySummary, card_action,
+    host_card, host_header, while_away_banner,
 };
 use crate::sidebar::peek;
 use crate::sidebar::{self, Item, ItemKey, Mark};
@@ -488,8 +488,6 @@ impl Render for MultiSidebar {
             let inputs = shell.sidebar_inputs(cx);
             let top_info = (
                 inputs.controls,
-                (cfg!(debug_assertions) && !shell.paths.channel.as_str().starts_with("demo-"))
-                    .then_some(shell.paths.channel.as_str().to_owned()),
                 shell.drag.clone(),
                 inputs.can_act,
                 inputs.profile,
@@ -521,7 +519,7 @@ impl Render for MultiSidebar {
             )
         };
         self.sync_host_subs(sub_targets, cx);
-        let undo_el = Shell::undo_toast(&active_shell.downgrade(), top_info.5.as_ref(), cx);
+        let undo_el = Shell::undo_toast(&active_shell.downgrade(), top_info.4.as_ref(), cx);
         self.sync_list(new_keys, cx);
         let contexts = Rc::new(contexts);
         let rows = Rc::new(rows);
@@ -564,6 +562,7 @@ impl Render for MultiSidebar {
                         .or(launch.branch.as_deref())
                         .map(str::to_owned);
                     let color = launch.phase.tone();
+                    let request_id = launch.request_id;
                     let mut actions = Vec::new();
                     if matches!(
                         launch.phase,
@@ -571,144 +570,118 @@ impl Render for MultiSidebar {
                     ) {
                         let on_act = on_host_action.clone();
                         let server_id = launch.server_id.clone();
-                        let request_id = launch.request_id;
                         actions.push(
-                            div()
-                                .id(gpui::SharedString::from(format!(
-                                    "launch-check-{}",
-                                    request_id.0
-                                )))
-                                .children(crate::dev_control::maybe_target(
-                                    || "remote-launch-reconnect-check",
-                                ))
-                                .cursor_pointer()
-                                .px(style::space::S6)
-                                .py(style::space::S2)
-                                .rounded(style::radius::R4)
-                                .border_1()
-                                .border_color(style::edge())
-                                .bg(style::panel2())
-                                .ty(style::ty::CAPTION)
-                                .text_color(style::text())
-                                .hover(|s| s.bg(style::hover()))
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    on_act(
-                                        HostAction::ReconnectAndCheckLaunch {
-                                            server_id: server_id.clone(),
-                                            request_id,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .child("Reconnect and check")
-                                .into_any_element(),
-                        );
-                    }
-                    if launch.phase.is_in_flight() {
-                        let on_act = on_host_action.clone();
-                        let server_id = launch.server_id.clone();
-                        let request_id = launch.request_id;
-                        actions.push(
-                            div()
-                                .id(gpui::SharedString::from(format!(
-                                    "launch-cancel-{}",
-                                    request_id.0
-                                )))
-                                .children(crate::dev_control::maybe_target(
-                                    || "remote-launch-cancel",
-                                ))
-                                .cursor_pointer()
-                                .ty(style::ty::CAPTION)
-                                .text_color(style::muted())
-                                .hover(|s| s.text_color(style::text()))
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    on_act(
-                                        HostAction::CancelLaunch {
-                                            server_id: server_id.clone(),
-                                            request_id,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .child("Cancel")
-                                .into_any_element(),
+                            card_action(
+                                format!("launch-check-{}", request_id.0).into(),
+                                "Reconnect and check",
+                                true,
+                            )
+                            .children(crate::dev_control::maybe_target(
+                                || "remote-launch-reconnect-check",
+                            ))
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                on_act(
+                                    HostAction::ReconnectAndCheckLaunch {
+                                        server_id: server_id.clone(),
+                                        request_id,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .into_any_element(),
                         );
                     }
                     if let Some(session) = launch.phase.session() {
                         let on_act = on_host_action.clone();
                         let host = HostId::Remote(launch.server_id.clone());
                         actions.push(
-                            div()
-                                .id(gpui::SharedString::from(format!(
-                                    "launch-open-{}",
-                                    launch.request_id.0
-                                )))
-                                .cursor_pointer()
-                                .ty(style::ty::CAPTION)
-                                .text_color(style::accent())
-                                .hover(|s| s.underline())
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    on_act(
-                                        HostAction::OpenWhileAwayTarget {
-                                            host: host.clone(),
-                                            target: Selection::Agent(session),
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .child("Open")
-                                .into_any_element(),
+                            card_action(
+                                format!("launch-open-{}", request_id.0).into(),
+                                "Open",
+                                true,
+                            )
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                on_act(
+                                    HostAction::OpenWhileAwayTarget {
+                                        host: host.clone(),
+                                        target: Selection::Agent(session),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .into_any_element(),
+                        );
+                    }
+                    if launch.phase.is_in_flight() {
+                        let on_act = on_host_action.clone();
+                        let server_id = launch.server_id.clone();
+                        actions.push(
+                            card_action(
+                                format!("launch-cancel-{}", request_id.0).into(),
+                                "Cancel",
+                                false,
+                            )
+                            .children(crate::dev_control::maybe_target(|| "remote-launch-cancel"))
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                on_act(
+                                    HostAction::CancelLaunch {
+                                        server_id: server_id.clone(),
+                                        request_id,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .into_any_element(),
                         );
                     }
                     if launch.phase.is_terminal() {
                         let on_act = on_host_action.clone();
-                        let request_id = launch.request_id;
                         actions.push(
-                            div()
-                                .id(gpui::SharedString::from(format!(
-                                    "launch-dismiss-{}",
-                                    request_id.0
-                                )))
-                                .cursor_pointer()
-                                .ty(style::ty::CAPTION)
-                                .text_color(style::faint())
-                                .hover(|s| s.text_color(style::text()))
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    on_act(HostAction::DismissLaunch(request_id), window, cx);
-                                })
-                                .child("Dismiss")
-                                .into_any_element(),
+                            card_action(
+                                format!("launch-dismiss-{}", request_id.0).into(),
+                                "Dismiss",
+                                false,
+                            )
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                on_act(HostAction::DismissLaunch(request_id), window, cx);
+                            })
+                            .into_any_element(),
                         );
                     }
-                    div()
-                        .mx(style::space::S8)
-                        .my(style::space::S2)
-                        .px(style::space::S8)
-                        .py(style::space::S6)
-                        .rounded(style::radius::R5)
-                        .border_1()
-                        .border_color(style::border())
-                        .bg(style::panel2())
-                        .flex()
-                        .flex_col()
-                        .gap(style::space::S4)
+                    host_card()
                         .children(crate::dev_control::maybe_target(|| "remote-launch-status"))
                         .child(
                             div()
-                                .ty(style::ty::CAPTION)
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(color)
-                                .child(gpui::SharedString::from(status)),
+                                .flex()
+                                .items_center()
+                                .gap(style::r(7.))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .size(style::r(6.))
+                                        .rounded_full()
+                                        .bg(color),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .ty(style::ty::LABEL)
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(style::text())
+                                        .child(gpui::SharedString::from(status)),
+                                ),
                         )
                         .children(detail.map(|d| {
                             div()
+                                .pl(style::r(13.))
                                 .ty(style::ty::CAPTION)
                                 .text_color(style::muted())
                                 .child(gpui::SharedString::from(d))
@@ -716,10 +689,12 @@ impl Render for MultiSidebar {
                         .when(!actions.is_empty(), |d| {
                             d.child(
                                 div()
+                                    .pl(style::r(9.))
+                                    .pt(style::r(2.))
                                     .flex()
                                     .flex_wrap()
                                     .items_center()
-                                    .gap(style::space::S8)
+                                    .gap(style::r(4.))
                                     .children(actions),
                             )
                         })
@@ -746,9 +721,15 @@ impl Render for MultiSidebar {
                         offline,
                         frozen_ms: offline.then_some(ctx.last_synced_ms).flatten(),
                         cold_empty_message: cold_msg.as_deref(),
+                        in_host_section: true,
                         loaded: inputs.loaded,
                         selected: ctx.is_active.then_some(inputs.selected).flatten(),
                         chosen: if ctx.is_active { &inputs.chosen } else { &[] },
+                        chosen_worktrees: if ctx.is_active {
+                            &inputs.chosen_worktrees
+                        } else {
+                            &[]
+                        },
                         worktree: ctx.is_active.then_some(inputs.worktree.as_ref()).flatten(),
                         can_act: inputs.can_act && !offline,
                         mark: &mark,
@@ -833,10 +814,9 @@ impl Render for MultiSidebar {
             .child(list_el);
         let top = sidebar::TopRow {
             controls: top_info.0,
-            channel: top_info.1.as_deref(),
-            drag: &top_info.2,
-            can_act: top_info.3,
-            profile: top_info.4.as_ref(),
+            drag: &top_info.1,
+            can_act: top_info.2,
+            profile: top_info.3.as_ref(),
         };
         let sidebar = sidebar::render_multi(
             &attention,

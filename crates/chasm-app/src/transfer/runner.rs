@@ -92,6 +92,7 @@ pub(crate) enum UiEffect {
     LaunchSubmitted(chasm_protocol::LaunchRequestId),
     OpenRemoteProject {
         server_id: ServerId,
+        worktree: chasm_protocol::WorktreeRef,
     },
     SeedFinishedForLaunch {
         context: Box<crate::transfer::machine::UseCurrentFilesContext>,
@@ -421,8 +422,14 @@ pub(crate) fn run_effects<V: 'static>(
                 }
             }
             Effect::Toast(text) => immediate.push(UiEffect::Toast(text)),
-            Effect::OpenRemoteProject { server_id, .. } => {
-                immediate.push(UiEffect::OpenRemoteProject { server_id });
+            Effect::OpenRemoteProject {
+                server_id,
+                worktree,
+            } => {
+                immediate.push(UiEffect::OpenRemoteProject {
+                    server_id,
+                    worktree,
+                });
             }
             Effect::SeedFinishedForLaunch { context } => {
                 immediate.push(UiEffect::SeedFinishedForLaunch { context });

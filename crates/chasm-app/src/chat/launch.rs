@@ -217,6 +217,23 @@ pub(super) enum CrossHostTarget {
 }
 
 impl CrossHostDestination {
+    /// Where on the host the agent starts, without the host's name.
+    pub(super) fn place(&self) -> String {
+        match &self.target {
+            CrossHostTarget::Existing {
+                branch: Some(b), ..
+            } => format!("{} › {b}", self.project_name),
+            CrossHostTarget::Existing { path, .. } => {
+                let leaf = std::path::Path::new(path)
+                    .file_name()
+                    .map_or(path.as_str(), |n| n.to_str().unwrap_or(path.as_str()));
+                format!("{} › {leaf}", self.project_name)
+            }
+            CrossHostTarget::NewWorktree { base: Some(b), .. } => format!("From {b}"),
+            CrossHostTarget::NewWorktree { .. } => "From main".to_owned(),
+        }
+    }
+
     pub(super) fn summary(&self) -> String {
         match &self.target {
             CrossHostTarget::Existing {
@@ -2250,9 +2267,11 @@ impl ChatView {
         });
         let can_act = self.hub.read(cx).state().can_act();
         let busy = new.op.is_some();
+        // A narrow composer shortens the host name before the branch fields.
         let prefix = div()
             .id("launch-location")
-            .flex_none()
+            .min_w_0()
+            .overflow_hidden()
             .h(style::r(22.))
             .px(style::space::S6)
             .flex()
@@ -2292,11 +2311,10 @@ impl ChatView {
                 .text_color(style::accent()),
             )
             .when_some(host_prefix, |d, host| {
-                d.child(host)
-                    .child(div().text_color(style::faint()).child("›"))
+                d.child(host_segment(self.is_remote(cx), host))
             })
-            .child(project)
-            .child(div().text_color(style::faint()).child("›"));
+            .child(div().flex_none().child(project))
+            .child(div().flex_none().text_color(style::faint()).child("›"));
         let row = new
             .op
             .and_then(|op| worktree::operation(self.hub.read(cx), &self.index.lease, op));
@@ -2438,6 +2456,7 @@ impl ChatView {
                     .flex_1()
                     .min_w(style::r(48.))
                     .max_w(style::r(width))
+                    .overflow_hidden()
                     .h(style::r(24.))
                     .px(style::space::S8)
                     .flex()
@@ -2472,9 +2491,11 @@ impl ChatView {
                     "The new branch's name. Left empty, a model names it from your prompt when you send.",
                 ),
             };
+            // Room for both fields at their narrowest, the "from" and the
+            // chevron; the location before them gives up the rest.
             let row = div()
                 .flex_1()
-                .min_w_0()
+                .min_w(style::r(176.))
                 .flex()
                 .items_center()
                 .gap(style::space::S6)
@@ -2551,7 +2572,10 @@ impl ChatView {
             div()
                 .relative()
                 .flex_1()
-                .min_w(style::r(400.))
+                // Too narrow for 400 beside the agent, the row wraps to its
+                // own line and shrinks to that line's width.
+                .flex_basis(style::r(400.))
+                .min_w_0()
                 .flex()
                 .items_center()
                 .justify_end()
@@ -2688,7 +2712,6 @@ impl ChatView {
             .and_then(|n| n.picker.as_ref().map(|p| (n, p)))
             .map(|(n, p)| self.picker_panel(n, p, cx));
         let busy = self.remote_launch_in_flight(cx);
-        let summary = dest.summary();
         let is_remote = !dest.host.is_local();
         Some(
             div()
@@ -2730,20 +2753,21 @@ impl ChatView {
                                     }),
                                 )
                         })
-                        .child(icon(Icon::Branch, style::icon::I12).flex_none().text_color(
-                            if is_remote {
-                                style::accent()
-                            } else {
-                                style::muted()
-                            },
-                        ))
+                        .child(host_segment(is_remote, dest.host_name.clone()))
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(SharedString::from(summary)),
-                        ),
+                                .text_color(style::text())
+                                .child(SharedString::from(dest.place())),
+                        )
+                        .when(!busy, |d| {
+                            d.child(
+                                icon(Icon::ChevronDown, style::icon::I10)
+                                    .flex_none()
+                                    .text_color(style::faint()),
+                            )
+                        }),
                 )
                 .children(menu.map(|m| div().absolute().top_0().right_0().child(m)))
                 .into_any_element(),
@@ -2969,7 +2993,15 @@ fn cross_host_location_rows(
             }
         }
         if !host_rows.is_empty() {
-            rows.push(PickRow::note(host_name));
+            let glyph = if host_id.is_local() {
+                Icon::Laptop
+            } else {
+                Icon::Server
+            };
+            rows.push(PickRow {
+                icon: Some(glyph),
+                ..PickRow::note(host_name)
+            });
             rows.extend(host_rows);
         }
     }
@@ -2977,6 +3009,33 @@ fn cross_host_location_rows(
         rows.push(PickRow::note("No matching destination"));
     }
     rows
+}
+
+/// A host's icon and name, then the separator before what follows on it,
+/// at the start of a composer's location.
+pub(super) fn host_segment(remote: bool, name: String) -> gpui::Div {
+    div()
+        .min_w(style::r(48.))
+        .flex()
+        .items_center()
+        .gap(style::space::S6)
+        .child(
+            icon(
+                if remote { Icon::Server } else { Icon::Laptop },
+                style::icon::I12,
+            )
+            .flex_none()
+            .text_color(style::muted()),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .max_w(style::r(160.))
+                .truncate()
+                .text_color(style::text())
+                .child(SharedString::from(name)),
+        )
+        .child(div().flex_none().text_color(style::faint()).child("›"))
 }
 
 /// Validates harness, model, effort, permissions, host status, and attachments

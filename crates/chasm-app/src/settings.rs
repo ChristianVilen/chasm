@@ -51,12 +51,31 @@ actions!(settings, [FocusNext, FocusPrevious]);
 
 pub const KEY_CONTEXT: &str = "Settings";
 
+actions!(settings_servers, [RenameSave, RenameCancel]);
+
+/// The key context of a server's name while it is being renamed.
+const RENAME_CONTEXT: &str = "ServerRename";
+
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", FocusPrevious, Some(KEY_CONTEXT)),
     ]);
+    let field = format!("{RENAME_CONTEXT} > Editor");
+    cx.bind_keys([
+        KeyBinding::new("enter", RenameSave, Some(field.as_str())),
+        KeyBinding::new("escape", RenameCancel, Some(field.as_str())),
+    ]);
+}
+
+/// A server name's field: one line in the name's own size.
+fn rename_style() -> chasm_editor::EditorStyle {
+    chasm_editor::EditorStyle {
+        font_size: style::ty::UI.design_size(),
+        line_height: style::ty::UI.design_line(),
+        ..chasm_ui::find_bar::query_style()
+    }
 }
 
 pub enum SettingsEvent {
@@ -2684,6 +2703,40 @@ impl SettingsPage {
         self.servers.modal.as_ref().map(|(m, _)| m)
     }
 
+    fn start_server_rename(
+        &mut self,
+        server_id: ServerId,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ed = cx.new(|cx| chasm_ui::theme::editor(&name, |_| rename_style(), cx));
+        ed.update(cx, |e, cx| e.select_range(0..name.len(), cx));
+        window.focus(&ed.read(cx).focus_handle(cx), cx);
+        self.servers.editing_name = Some((server_id, ed));
+        self.servers.confirm_forget = None;
+        cx.notify();
+    }
+
+    fn save_server_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((server_id, ed)) = self.servers.editing_name.take() else {
+            return;
+        };
+        let new_name = ed.read(cx).text().trim().to_owned();
+        self.servers.error = HostRegistry::try_global(cx).and_then(|reg| {
+            reg.update(cx, |r, cx| r.rename_remote(&server_id, new_name, cx))
+                .err()
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn cancel_server_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.servers.editing_name = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn servers_section(&self, cx: &Context<Self>) -> Div {
         let remotes: Vec<_> = HostRegistry::try_global(cx)
             .map(|reg| {
@@ -2698,421 +2751,349 @@ impl SettingsPage {
             })
             .unwrap_or_default();
 
-        let add_btn = button("settings-add-server", "Add server…").on_click(cx.listener(
-            |this, _: &ClickEvent, window, cx| {
-                this.open_add_server(window, cx);
-            },
-        ));
-
-        let mut list = div().flex().flex_col().gap(style::r(10.));
-        if remotes.is_empty() {
-            list = list.child(
+        let rows: Vec<Stateful<Div>> = remotes
+            .into_iter()
+            .enumerate()
+            .map(|(at, (server_id, rec, status))| self.server_row(at, server_id, rec, status, cx))
+            .collect();
+        let card = div()
+            .flex()
+            .flex_col()
+            .rounded(style::radius::R8)
+            .border_1()
+            .border_color(style::border())
+            .bg(style::panel_low())
+            .overflow_hidden()
+            .when(rows.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px(style::r(12.))
+                        .py(style::r(10.))
+                        .ty(style::ty::LABEL)
+                        .text_color(style::faint())
+                        .child("No servers yet."),
+                )
+            })
+            .children(rows);
+        div()
+            .pb(style::r(16.))
+            .flex()
+            .flex_col()
+            .child(card)
+            .children(self.servers.error.clone().map(|err| {
                 div()
-                    .p(style::r(14.))
-                    .rounded(style::radius::R8)
-                    .border_1()
-                    .border_color(style::border())
-                    .bg(style::panel2())
+                    .pt(style::r(8.))
+                    .child(crate::sheet::inline_error(&err))
+            }))
+            .child(
+                div()
+                    .pt(style::r(10.))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(style::r(12.))
+                    .gap(style::r(8.))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(style::r(2.))
-                            .child(
-                                div()
-                                    .ty(style::ty::UI)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(style::text())
-                                    .child("Remote servers"),
-                            )
-                            .child(
-                                div()
-                                    .ty(style::ty::CAPTION)
-                                    .text_color(style::muted())
-                                    .child("Connect over SSH to run agents on another machine."),
-                            ),
-                    )
-                    .child(add_btn),
-            );
-            return list;
-        }
+                        button("settings-add-server", "Add server…").on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| this.open_add_server(window, cx),
+                        )),
+                    ),
+            )
+    }
 
-        list = list.child(div().flex().justify_end().child(add_btn));
-        if let Some(err) = &self.servers.error {
-            list = list.child(
-                div()
-                    .px(style::r(10.))
-                    .py(style::r(8.))
+    fn server_row(
+        &self,
+        at: usize,
+        server_id: ServerId,
+        rec: crate::hosts::ServerRecord,
+        status: HostStatus,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let focused = self.servers.focused.as_ref() == Some(&server_id);
+        let pending_count = rec.pending_launches.len();
+        let (status_text, status_color) =
+            crate::servers::server_status_label(&status, pending_count);
+        let is_connected = matches!(
+            status,
+            HostStatus::Ready | HostStatus::Connecting | HostStatus::Synchronizing
+        );
+        let is_mismatch = matches!(status, HostStatus::IdentityMismatch(_));
+        let is_incompatible = matches!(status, HostStatus::Incompatible(_));
+        let confirming_forget = self.servers.confirm_forget.as_ref() == Some(&server_id);
+        let editing = self
+            .servers
+            .editing_name
+            .as_ref()
+            .filter(|(id, _)| id == &server_id)
+            .map(|(_, ed)| ed.clone());
+        let noun = if pending_count == 1 {
+            "launch"
+        } else {
+            "launches"
+        };
+
+        let name: AnyElement =
+            match editing {
+                Some(ed) => div()
+                    .key_context(RENAME_CONTEXT)
+                    .on_action(cx.listener(|this, _: &RenameSave, window, cx| {
+                        this.save_server_name(window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &RenameCancel, window, cx| {
+                        this.cancel_server_rename(window, cx)
+                    }))
+                    .children(target(|| format!("settings-server-name-{server_id}")))
+                    .w(style::r(220.))
+                    .h(style::r(26.))
+                    .px(style::r(8.))
+                    .flex()
+                    .items_center()
                     .rounded(style::radius::R6)
                     .border_1()
-                    .border_color(style::fail())
-                    .bg(style::alpha(style::fail(), 0.08))
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::fail())
-                    .child(err.clone()),
-            );
-        }
+                    .border_color(style::accent())
+                    .bg(style::bg())
+                    .child(div().flex_1().min_w_0().child(ed))
+                    .into_any_element(),
+                None => div()
+                    .min_w_0()
+                    .truncate()
+                    .ty(style::ty::UI)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::strong())
+                    .child(rec.display_name.clone())
+                    .into_any_element(),
+            };
+        let renaming = self
+            .servers
+            .editing_name
+            .as_ref()
+            .is_some_and(|(id, _)| id == &server_id);
 
-        for (server_id, rec, status) in remotes {
-            let focused = self.servers.focused.as_ref() == Some(&server_id);
-            let (status_text, status_color) =
-                crate::servers::server_status_label(&status, rec.pending_launches.len());
-            let is_connected = matches!(
-                status,
-                HostStatus::Ready | HostStatus::Connecting | HostStatus::Synchronizing
-            );
-            let is_mismatch = matches!(status, HostStatus::IdentityMismatch(_));
-            let is_incompatible = matches!(status, HostStatus::Incompatible(_));
-            let confirming_forget = self.servers.confirm_forget.as_ref() == Some(&server_id);
-            let editing_this = self
-                .servers
-                .editing_name
-                .as_ref()
-                .filter(|(id, _)| id == &server_id)
-                .map(|(_, ed)| ed.clone());
+        let srv = server_id.clone();
+        let name_for_edit = rec.display_name.clone();
+        let actions = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::r(6.))
+            .when(renaming, |d| {
+                d.child(
+                    button(format!("settings-server-cancel-name-{server_id}"), "Cancel").on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.cancel_server_rename(window, cx)
+                        }),
+                    ),
+                )
+                .child(
+                    button(format!("settings-server-save-name-{server_id}"), "Save").on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.save_server_name(window, cx)
+                        }),
+                    ),
+                )
+            })
+            .when(!renaming && !confirming_forget, |d| {
+                let srv_rename = srv.clone();
+                let srv_conn = srv.clone();
+                let srv_update = srv.clone();
+                let srv_forget = srv.clone();
+                d.child(
+                    button(format!("settings-server-rename-{server_id}"), "Rename").on_click(
+                        cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.start_server_rename(
+                                srv_rename.clone(),
+                                name_for_edit.clone(),
+                                window,
+                                cx,
+                            )
+                        }),
+                    ),
+                )
+                .when(is_incompatible || is_mismatch, |d| {
+                    d.child(
+                        button(
+                            if is_mismatch {
+                                format!("settings-server-repair-{server_id}")
+                            } else {
+                                format!("settings-server-update-{server_id}")
+                            },
+                            if is_mismatch {
+                                "Re-pair…"
+                            } else {
+                                "Update…"
+                            },
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.open_update_server(srv_update.clone(), window, cx)
+                            },
+                        )),
+                    )
+                })
+                .child(
+                    button(
+                        format!("settings-server-conn-{server_id}"),
+                        if is_connected {
+                            "Disconnect"
+                        } else {
+                            "Reconnect"
+                        },
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            if let Some(reg) = HostRegistry::try_global(cx) {
+                                let res = reg.update(cx, |r, cx| {
+                                    if is_connected {
+                                        r.disconnect_remote(&srv_conn, cx)
+                                    } else {
+                                        r.reconnect_remote(&srv_conn, cx)
+                                    }
+                                });
+                                this.servers.error = res.err();
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    button(format!("settings-server-forget-{server_id}"), "Forget…").on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.servers.confirm_forget = Some(srv_forget.clone());
+                            this.servers.editing_name = None;
+                            cx.notify();
+                        }),
+                    ),
+                )
+            });
 
-            let srv_conn = server_id.clone();
-            let srv_rename = server_id.clone();
-            let srv_save = server_id.clone();
-            let srv_update = server_id.clone();
-            let srv_repair = server_id.clone();
-            let srv_forget = server_id.clone();
-            let srv_forget_confirm = server_id.clone();
-            let display_for_edit = rec.display_name.clone();
-            let display_for_update = rec.display_name.clone();
-            let pending_count = rec.pending_launches.len();
-
-            list = list.child(
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(style::r(10.))
+            .child(
+                icon(Icon::Server, style::icon::I14)
+                    .flex_none()
+                    .text_color(style::muted()),
+            )
+            .child(
                 div()
-                    .id(SharedString::from(format!("settings-server-{server_id}")))
-                    .children(target(|| format!("settings-server-{server_id}")))
-                    .p(style::r(14.))
-                    .rounded(style::radius::R8)
-                    .border_1()
-                    .border_color(if focused {
-                        style::accent()
-                    } else {
-                        style::border()
-                    })
-                    .bg(style::panel2())
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(style::r(10.))
+                    .gap(style::r(1.))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(style::r(10.))
+                            .gap(style::r(8.))
+                            .min_w_0()
+                            .child(name)
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(style::r(3.))
-                                    .child(match editing_this {
-                                        Some(ed) => div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(style::r(6.))
-                                            .child(
-                                                div()
-                                                    .w(style::r(200.))
-                                                    .h(style::r(26.))
-                                                    .px(style::r(6.))
-                                                    .flex()
-                                                    .items_center()
-                                                    .rounded(style::radius::R5)
-                                                    .border_1()
-                                                    .border_color(style::border())
-                                                    .bg(style::well())
-                                                    .child(ed.clone()),
-                                            )
-                                            .child(
-                                                button(
-                                                    format!("settings-server-save-name-{server_id}"),
-                                                    "Save",
-                                                )
-                                                    .on_click(cx.listener(
-                                                        move |this, _: &ClickEvent, _, cx| {
-                                                            let new_name = this
-                                                                .servers
-                                                                .editing_name
-                                                                .take()
-                                                                .map(|(_, e)| {
-                                                                    e.read(cx).text().to_owned()
-                                                                })
-                                                                .unwrap_or_default();
-                                                            if let Some(reg) =
-                                                                HostRegistry::try_global(cx)
-                                                                && let Err(e) = reg.update(
-                                                                    cx,
-                                                                    |r, cx| {
-                                                                        r.rename_remote(
-                                                                            &srv_save,
-                                                                            new_name,
-                                                                            cx,
-                                                                        )
-                                                                    },
-                                                                )
-                                                            {
-                                                                this.servers.error = Some(e);
-                                                            } else {
-                                                                this.servers.error = None;
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                button(
-                                                    format!("settings-server-cancel-name-{server_id}"),
-                                                    "Cancel",
-                                                )
-                                                    .on_click(cx.listener(
-                                                        |this, _: &ClickEvent, _, cx| {
-                                                            this.servers.editing_name = None;
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                            ),
-                                        None => div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(style::r(8.))
-                                            .child(
-                                                div()
-                                                    .ty(style::ty::UI)
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(style::strong())
-                                                    .child(rec.display_name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .ty(style::ty::CAPTION)
-                                                    .text_color(status_color)
-                                                    .child(status_text),
-                                            ),
-                                    })
-                                    .child(
-                                        div()
-                                            .ty(style::ty::CAPTION.mono())
-                                            .text_color(style::muted())
-                                            .child(format!(
-                                                "{} · channel {}",
-                                                rec.destination, rec.channel
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                div()
+                                    .flex_none()
                                     .flex()
                                     .items_center()
-                                    .gap(style::r(6.))
-                                    .child(
-                                        button(
-                                            format!("settings-server-rename-{server_id}"),
-                                            "Rename",
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                                let initial = display_for_edit.clone();
-                                                let ed = cx.new(|cx| {
-                                                    chasm_ui::theme::editor(
-                                                        &initial,
-                                                        |_| crate::chooser::query_style(),
-                                                        cx,
-                                                    )
-                                                });
-                                                window.focus(&ed.read(cx).focus_handle(cx), cx);
-                                                this.servers.editing_name =
-                                                    Some((srv_rename.clone(), ed));
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        button(
-                                            format!("settings-server-conn-{server_id}"),
-                                            if is_connected {
-                                                "Disconnect"
-                                            } else {
-                                                "Reconnect"
-                                            },
-                                        )
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                            if let Some(reg) = HostRegistry::try_global(cx) {
-                                                let res = reg.update(cx, |r, cx| {
-                                                    if is_connected {
-                                                        r.disconnect_remote(&srv_conn, cx)
-                                                    } else {
-                                                        r.reconnect_remote(&srv_conn, cx)
-                                                    }
-                                                });
-                                                this.servers.error = res.err();
-                                            }
-                                            cx.notify();
-                                        })),
-                                    )
-                                    .when(is_incompatible, |d| {
-                                        d.child(
-                                            button(
-                                                format!("settings-server-update-{server_id}"),
-                                                format!("Update {display_for_update}…"),
-                                            )
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, window, cx| {
-                                                    this.open_update_server(
-                                                        srv_update.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                },
-                                            )),
-                                        )
-                                    })
-                                    .when(is_mismatch, |d| {
-                                        d.child(
-                                            button(
-                                                format!("settings-server-repair-{server_id}"),
-                                                "Re-pair…",
-                                            )
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, window, cx| {
-                                                    this.open_update_server(
-                                                        srv_repair.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                },
-                                            )),
-                                        )
-                                    })
-                                    .child(
-                                        button(
-                                            format!("settings-server-forget-{server_id}"),
-                                            "Forget server…",
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                                this.servers.confirm_forget =
-                                                    Some(srv_forget.clone());
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    ),
+                                    .gap(style::r(5.))
+                                    .ty(style::ty::CAPTION)
+                                    .text_color(status_color)
+                                    .child(div().size(style::r(6.)).rounded_full().bg(status_color))
+                                    .child(status_text),
                             ),
                     )
-                    .when(pending_count > 0, |d| {
-                        let noun = if pending_count == 1 {
-                            "launch"
-                        } else {
-                            "launches"
-                        };
-                        d.child(
-                            div()
-                                .ty(style::ty::CAPTION)
-                                .text_color(style::wait())
-                                .child(format!(
-                                    "{pending_count} unresolved {noun}. Resolve before forgetting, or abandon if the old server is gone."
-                                )),
-                        )
-                    })
-                    .when(confirming_forget, |d| {
-                        let noun = if pending_count == 1 {
-                            "launch"
-                        } else {
-                            "launches"
-                        };
-                        let body = if pending_count > 0 {
-                            format!(
-                                "{pending_count} unresolved {noun} cannot be checked if the old server is gone or wiped. Abandoning removes this saved connection locally only; running agents and server data stay untouched."
-                            )
-                        } else {
-                            "Removes this saved connection locally only. Running agents and server data stay untouched.".to_owned()
-                        };
-                        let confirm_label = if pending_count > 0 {
+                    .child(
+                        div()
+                            .truncate()
+                            .ty(style::ty::CAPTION.mono())
+                            .text_color(style::muted())
+                            .child(rec.destination.clone()),
+                    ),
+            )
+            .child(actions);
+
+        let pending = (pending_count > 0 && !confirming_forget).then(|| {
+            div()
+                .pt(style::r(6.))
+                .pl(style::r(24.))
+                .ty(style::ty::LABEL)
+                .text_color(style::wait())
+                .child(format!(
+                    "{pending_count} unresolved {noun}. Resolve before forgetting, or abandon if the old server is gone."
+                ))
+        });
+
+        let srv_forget_confirm = server_id.clone();
+        let confirm = confirming_forget.then(|| {
+            let text = if pending_count > 0 {
+                format!(
+                    "Forget {}? {pending_count} unresolved {noun} can't be checked once it's gone. Only this Mac's saved connection is removed; the server and its agents keep running.",
+                    rec.display_name
+                )
+            } else {
+                format!(
+                    "Forget {}? Only this Mac's saved connection is removed; the server and its agents keep running.",
+                    rec.display_name
+                )
+            };
+            div()
+                .pt(style::r(8.))
+                .pl(style::r(24.))
+                .flex()
+                .items_center()
+                .gap(style::r(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .ty(style::ty::LABEL)
+                        .text_color(style::muted())
+                        .child(SharedString::from(text)),
+                )
+                .child(
+                    button(format!("settings-server-forget-cancel-{server_id}"), "Cancel")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.servers.confirm_forget = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    button(
+                        format!("settings-server-forget-confirm-{server_id}"),
+                        if pending_count > 0 {
                             "Abandon & Forget"
                         } else {
                             "Forget"
-                        };
-                        d.child(
-                            div()
-                                .p(style::r(10.))
-                                .rounded(style::radius::R6)
-                                .bg(style::well())
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(style::r(10.))
-                                .child(
-                                    div()
-                                        .ty(style::ty::CAPTION)
-                                        .text_color(style::text2())
-                                        .child(body),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(style::r(6.))
-                                        .child(
-                                            button(
-                                                format!("settings-server-forget-cancel-{server_id}"),
-                                                "Cancel",
-                                            )
-                                                .on_click(cx.listener(
-                                                    |this, _: &ClickEvent, _, cx| {
-                                                        this.servers.confirm_forget = None;
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                        )
-                                        .child(
-                                            button(
-                                                format!("settings-server-forget-confirm-{server_id}"),
-                                                confirm_label,
-                                            )
-                                                .on_click(cx.listener(
-                                                    move |this, _: &ClickEvent, _, cx| {
-                                                        this.servers.confirm_forget = None;
-                                                        if let Some(reg) =
-                                                            HostRegistry::try_global(cx)
-                                                        {
-                                                            match reg.update(cx, |r, cx| {
-                                                                if pending_count > 0 {
-                                                                    r.remove_remote_force(
-                                                                        &srv_forget_confirm,
-                                                                        cx,
-                                                                    )
-                                                                } else {
-                                                                    r.remove_remote(
-                                                                        &srv_forget_confirm,
-                                                                        cx,
-                                                                    )
-                                                                }
-                                                            }) {
-                                                                Ok(_) => this.servers.error = None,
-                                                                Err(e) => {
-                                                                    this.servers.error = Some(e)
-                                                                }
-                                                            }
-                                                        }
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                        ),
-                                ),
-                        )
-                    }),
-            );
-        }
+                        },
+                    )
+                    .text_color(style::fail())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.servers.confirm_forget = None;
+                        if let Some(reg) = HostRegistry::try_global(cx) {
+                            this.servers.error = reg
+                                .update(cx, |r, cx| {
+                                    if pending_count > 0 {
+                                        r.remove_remote_force(&srv_forget_confirm, cx)
+                                    } else {
+                                        r.remove_remote(&srv_forget_confirm, cx)
+                                    }
+                                })
+                                .err();
+                        }
+                        cx.notify();
+                    })),
+                )
+        });
 
-        list
+        div()
+            .id(SharedString::from(format!("settings-server-{server_id}")))
+            .children(target(|| format!("settings-server-{server_id}")))
+            .px(style::r(12.))
+            .py(style::r(10.))
+            .when(at > 0, |d| d.border_t_1().border_color(style::border()))
+            .when(focused, |d| {
+                d.bg(style::mix(style::accent(), 0.06, style::panel_low()))
+            })
+            .child(line)
+            .children(pending)
+            .children(confirm)
     }
 }
 

@@ -4968,8 +4968,14 @@ impl Shell {
                 self.focus_selected = true;
                 cx.notify();
             }
-            TransferSheetEvent::OpenRemoteProject { server_id, .. } => {
-                cx.emit(WindowEvent::SwitchHost(server_id.clone()));
+            TransferSheetEvent::OpenRemoteProject {
+                server_id,
+                worktree,
+            } => {
+                cx.emit(WindowEvent::OpenRemoteWorktree(
+                    server_id.clone(),
+                    worktree.clone(),
+                ));
             }
             TransferSheetEvent::OpenLocalWorktree(worktree) => {
                 cx.emit(WindowEvent::OpenLocalWorktree(worktree.clone()));
@@ -5730,12 +5736,19 @@ pub(crate) enum SettingsRequest {
 /// multi-host actions.
 #[derive(Clone, Debug)]
 pub(crate) enum WindowEvent {
-    StepLine { forward: bool },
+    StepLine {
+        forward: bool,
+    },
     NextAttention(Option<chasm_protocol::AttentionRank>),
     SelectNumberedLine(u8),
-    OpenSearchHit { host: HostId, hit: Box<HistoryHit> },
+    OpenSearchHit {
+        host: HostId,
+        hit: Box<HistoryHit>,
+    },
     SwitchHost(crate::hosts::ServerId),
     OpenRemoteProject(crate::hosts::ServerId),
+    /// Switches to the server and opens a worktree of one of its projects.
+    OpenRemoteWorktree(crate::hosts::ServerId, WorktreeRef),
     CopyFromLocal(crate::hosts::ServerId),
     OpenLocalSession(SessionId),
     OpenLocalWorktree(WorktreeRef),
@@ -6011,6 +6024,17 @@ impl Root {
                 self.request_scroll_to_host(host.clone(), cx);
                 if let Some(shell) = self.shells.get(&host).cloned() {
                     shell.update(cx, |s, cx| s.open_project(window, cx));
+                }
+                cx.notify();
+            }
+            WindowEvent::OpenRemoteWorktree(server_id, worktree) => {
+                let host = HostId::Remote(server_id.clone());
+                self.collapsed_hosts.remove(&host);
+                self.activate_host(host.clone(), window, cx);
+                self.request_scroll_to_host(host.clone(), cx);
+                if let Some(shell) = self.shells.get(&host).cloned() {
+                    let worktree = worktree.clone();
+                    shell.update(cx, |s, cx| s.open_in(worktree, Opens::Project, cx));
                 }
                 cx.notify();
             }
@@ -6303,21 +6327,6 @@ impl Root {
                 if let Some(shell) = self.shells.get(&host).cloned() {
                     shell.update(cx, |s, cx| s.new_agent(cx));
                 }
-            }
-            HostAction::Disconnect(server_id) => {
-                if let Some(reg) = HostRegistry::try_global(cx) {
-                    match reg.update(cx, |r, cx| r.disconnect_remote(&server_id, cx)) {
-                        Ok(()) => self.recovery.cancel(&server_id),
-                        Err(err) => {
-                            let active = self.active_shell().clone();
-                            active.update(cx, |s, cx| {
-                                s.notice = Some(Notice::Failed(err));
-                                cx.notify();
-                            });
-                        }
-                    }
-                }
-                cx.notify();
             }
             HostAction::Reconnect(server_id) => {
                 if let Some(reg) = HostRegistry::try_global(cx)

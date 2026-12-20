@@ -1324,6 +1324,7 @@ impl Rows {
             offline: false,
             frozen_ms: None,
             cold_empty_message: None,
+            in_host_section: false,
             loaded: inputs.loaded,
             selected: inputs.selected,
             chosen: &inputs.chosen,

@@ -13,7 +13,7 @@ use chasm_ui::tip::Beside as _;
 use chrono::TimeZone as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, MouseButton, Point, SharedString, Stateful,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*,
 };
 
 use crate::hosts::{HostId, HostStatus, ServerId};
@@ -67,16 +67,20 @@ impl HostHealth {
     }
 
     pub fn status_text(&self) -> Option<String> {
+        let synced = |ms: &Option<i64>| {
+            ms.map(|ms| format!(" · Last synced {}", format_local_hhmm(ms)))
+                .unwrap_or_default()
+        };
         match self {
             Self::Connected => None,
             Self::Offline {
-                last_synced_ms: Some(ms),
-                ..
-            } => Some(format!("Offline · Last synced {}", format_local_hhmm(*ms))),
+                last_synced_ms,
+                explicit: true,
+            } => Some(format!("Disconnected{}", synced(last_synced_ms))),
             Self::Offline {
-                last_synced_ms: None,
-                ..
-            } => Some("Offline".to_owned()),
+                last_synced_ms,
+                explicit: false,
+            } => Some(format!("Offline{}", synced(last_synced_ms))),
             Self::Connecting => Some("Connecting…".to_owned()),
             Self::IdentityMismatch(_) => Some("Identity changed".to_owned()),
             Self::Incompatible(_) => Some("Update needed".to_owned()),
@@ -123,10 +127,9 @@ impl HostHealth {
     pub fn cold_empty_message(&self, name: &str) -> String {
         match self {
             Self::Connected => format!("No active sessions on {name}."),
-            Self::Offline {
-                explicit: true,
-                last_synced_ms: None,
-            } => format!("{name} is disconnected. Reconnect to view sessions."),
+            Self::Offline { explicit: true, .. } => {
+                format!("{name} is disconnected. Reconnect to view sessions.")
+            }
             Self::Offline { .. } => {
                 format!("{name} is offline. Sessions will appear when reachable.")
             }
@@ -192,7 +195,6 @@ pub enum HostAction {
     ToggleCollapse(HostId),
     NewAgent(HostId),
     ServerMenu(ServerId, Point<gpui::Pixels>),
-    Disconnect(ServerId),
     Reconnect(ServerId),
     Settings(ServerId),
     OpenWhileAwayTarget {
@@ -292,16 +294,29 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
         HostHealth::Connected if is_remote => Some(
             div()
                 .flex_none()
-                .size(style::r(7.))
+                .size(style::r(6.))
                 .rounded_full()
                 .bg(style::run())
                 .into_any_element(),
         ),
         HostHealth::Connected => None,
-        HostHealth::Offline { .. } | HostHealth::Connecting => Some(
+        HostHealth::Offline { explicit, .. } => Some(
             div()
                 .flex_none()
-                .size(style::r(7.))
+                .size(style::r(6.))
+                .rounded_full()
+                .border_1()
+                .border_color(if *explicit {
+                    style::faint()
+                } else {
+                    style::wait()
+                })
+                .into_any_element(),
+        ),
+        HostHealth::Connecting => Some(
+            div()
+                .flex_none()
+                .size(style::r(6.))
                 .rounded_full()
                 .border_1()
                 .border_color(style::wait())
@@ -312,7 +327,7 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
         | HostHealth::CrashLoop(_) => Some(
             div()
                 .flex_none()
-                .size(style::r(7.))
+                .size(style::r(6.))
                 .rounded_full()
                 .bg(style::fail())
                 .into_any_element(),
@@ -325,6 +340,7 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
                 HostHealth::IdentityMismatch(_)
                 | HostHealth::Incompatible(_)
                 | HostHealth::CrashLoop(_) => style::fail(),
+                HostHealth::Offline { explicit: true, .. } => style::muted(),
                 _ => style::wait(),
             };
             div()
@@ -361,33 +377,47 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
     });
 
     let mut actions_row = div().flex_none().flex().items_center().gap(style::r(2.));
+    let mut reconnect = None;
 
     if let HostId::Remote(server_id) = &state.host {
-        let srv = server_id.clone();
-        let on_conn = on_action.clone();
-        let (conn_icon, conn_tip, is_reconnect) = match &state.health {
-            HostHealth::Connected | HostHealth::Connecting => (Icon::X, "Disconnect", false),
+        // A lost or refused connection offers Reconnect in plain sight;
+        // disconnecting takes Settings or the host's menu, never one
+        // stray click on the heading.
+        if matches!(
+            state.health,
             HostHealth::Offline { .. }
-            | HostHealth::IdentityMismatch(_)
-            | HostHealth::Incompatible(_)
-            | HostHealth::CrashLoop(_) => (Icon::Refresh, "Reconnect", true),
-        };
-        actions_row = actions_row.child(
-            header_action_btn(
-                SharedString::from(format!("host-conn-{server_id}")),
-                conn_icon,
-                conn_tip,
-            )
-            .on_click(move |_: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                let act = if is_reconnect {
-                    HostAction::Reconnect(srv.clone())
-                } else {
-                    HostAction::Disconnect(srv.clone())
-                };
-                on_conn(act, window, cx);
-            }),
-        );
+                | HostHealth::IdentityMismatch(_)
+                | HostHealth::Incompatible(_)
+                | HostHealth::CrashLoop(_)
+        ) {
+            let srv = server_id.clone();
+            let on_conn = on_action.clone();
+            reconnect = Some(
+                div()
+                    .id(SharedString::from(format!("host-conn-{server_id}")))
+                    .children(crate::dev_control::maybe_target(|| {
+                        format!("host-reconnect-{server_id}")
+                    }))
+                    .flex_none()
+                    .h(style::r(20.))
+                    .px(style::r(7.))
+                    .flex()
+                    .items_center()
+                    .rounded(style::radius::R5)
+                    .border_1()
+                    .border_color(style::edge())
+                    .ty(style::ty::CAPTION)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::text2())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::hover()).text_color(style::strong()))
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        on_conn(HostAction::Reconnect(srv.clone()), window, cx);
+                    })
+                    .child("Reconnect"),
+            );
+        }
 
         let srv_settings = server_id.clone();
         let on_settings = on_action.clone();
@@ -428,7 +458,7 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
     let name_color = if state.health.is_offline() && is_remote {
         style::muted()
     } else {
-        style::text2()
+        style::strong()
     };
 
     let inner = div()
@@ -439,11 +469,13 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
         .group(group_name.clone())
         .relative()
         .flex_none()
-        .h(style::r(30.))
-        .px(style::r(6.))
+        .w_full()
+        .h(style::r(32.))
+        .pl(style::r(6.))
+        .pr(style::r(6.))
         .flex()
         .items_center()
-        .gap(style::r(6.))
+        .gap_2()
         .rounded(style::radius::R6)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
@@ -471,59 +503,143 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
             },
         )
         .child(Hover::probe(group_name))
-        .child(icon(chevron, style::icon::I10).text_color(style::faint()))
+        .child(super::headings::tic(
+            icon(chevron, style::icon::I10).text_color(style::faint()),
+        ))
         .child(
             div()
-                .flex_initial()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::r(7.))
                 .min_w_0()
-                .truncate()
-                .ty(style::ty::LABEL)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(name_color)
-                .child(SharedString::from(state.name.clone())),
+                .child(
+                    icon(
+                        if is_remote {
+                            Icon::Server
+                        } else {
+                            Icon::Laptop
+                        },
+                        style::icon::I14,
+                    )
+                    .flex_none()
+                    .text_color(if name_color == style::muted() {
+                        style::faint()
+                    } else {
+                        style::muted()
+                    }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .ty(style::ty::UI)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(name_color)
+                        .child(SharedString::from(state.name.clone())),
+                ),
         )
         .children(status_dot)
         .children(status_text)
         .child(div().flex_1().min_w_0())
         .children(collapsed_needs)
+        .children(reconnect)
         .child(revealed_actions);
 
     if state.is_first {
         inner
     } else {
-        // Subtle separator between host sections, matching the prototype.
+        // A rule between host sections, inset like the list's rows.
         div()
             .id(SharedString::from(format!("host-section-{}", state.host)))
             .flex_none()
+            .w_full()
             .flex()
             .flex_col()
-            .mt(style::r(8.))
-            .pt(style::r(6.))
-            .border_t_1()
-            .border_color(style::border())
+            .child(
+                div()
+                    .mx(style::r(8.))
+                    .mt(style::r(10.))
+                    .mb(style::r(6.))
+                    .h(gpui::px(1.))
+                    .bg(style::border()),
+            )
             .child(inner)
     }
 }
 
 fn header_action_btn(id: SharedString, glyph: Icon, tip: &str) -> Stateful<Div> {
     let tip = SharedString::from(tip.to_owned());
+    let group = SharedString::from(format!("{id}-button"));
+    let target = id.clone();
     div()
         .id(id)
+        .children(crate::dev_control::maybe_target(|| target.to_string()))
+        .group(group.clone())
         .flex_none()
-        .size(style::r(20.))
+        .w(style::r(20.))
+        .h(style::r(18.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(style::radius::R5)
-        .text_color(style::muted())
+        .rounded(style::radius::R4)
+        .border_1()
+        .border_color(gpui::transparent_black())
         .cursor_pointer()
-        .hover(|s| s.bg(style::sel()).text_color(style::strong()))
+        .hover(|s| s.bg(style::sel()).border_color(style::edge()))
+        .active(|s| s.bg(style::press()).border_color(style::edge()))
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-        .child(icon(glyph, style::icon::I12))
+        // An SVG takes no colour from its parent's text.
+        .child(
+            icon(glyph, style::icon::I12)
+                .text_color(style::muted())
+                .group_hover(group, |s| s.text_color(style::text())),
+        )
 }
 
-/// Renders the compact dismissible "While away" summary banner beneath a
-/// remote host header after reconnect.
+/// A card under a host's heading: launch progress or what happened while
+/// the host was away. It is inset like the rows beneath it.
+pub fn host_card() -> Div {
+    div()
+        .ml(style::r(6.))
+        .mr(style::r(6.))
+        .my(style::r(4.))
+        .px(style::r(10.))
+        .py(style::r(8.))
+        .flex()
+        .flex_col()
+        .gap(style::r(3.))
+        .rounded(style::radius::R6)
+        .border_1()
+        .border_color(style::border())
+        .bg(style::panel_low())
+}
+
+/// A small text button in a [`host_card`]; `primary` gives it an outline.
+pub fn card_action(id: SharedString, label: &'static str, primary: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(style::r(20.))
+        .px(style::r(6.))
+        .flex()
+        .items_center()
+        .rounded(style::radius::R5)
+        .ty(style::ty::CAPTION)
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .when(primary, |d| {
+            d.border_1()
+                .border_color(style::edge())
+                .text_color(style::text())
+        })
+        .when(!primary, |d| d.text_color(style::muted()))
+        .hover(|s| s.bg(style::hover()).text_color(style::strong()))
+        .child(label)
+}
+
+/// Renders the compact dismissible "While away" summary beneath a remote
+/// host header after reconnect.
 pub fn while_away_banner(
     host: &HostId,
     summary: &WhileAwaySummary,
@@ -537,41 +653,33 @@ pub fn while_away_banner(
         .enumerate()
         .map(|(ix, link)| {
             let color = if link.expired {
-                style::muted()
+                style::faint()
             } else {
                 match link.kind {
                     WhileAwayKind::Request => style::wait(),
                     WhileAwayKind::Merged => style::merged(),
                     WhileAwayKind::Completed => style::done(),
                     WhileAwayKind::Coordinator => style::accent(),
-                    WhileAwayKind::Started => style::text2(),
+                    WhileAwayKind::Started => style::muted(),
                 }
             };
             let target = link.target;
             let link_host = host.clone();
             let on_open = on_action.clone();
             let time_tag = link.at_ms.map(format_local_hhmm);
-            let label = match (link.expired, time_tag) {
-                (true, Some(t)) => format!("{} · {t} (expired)", link.label),
-                (true, None) => format!("{} (expired)", link.label),
-                (false, Some(t)) => format!("{} · {t}", link.label),
-                (false, None) => link.label.clone(),
-            };
             let tip = link.at_ms.map(format_local_with_server_tip);
             div()
                 .id(SharedString::from(format!(
                     "while-away-link-{}-{ix}",
                     summary.server_id
                 )))
-                .flex_none()
-                .max_w_full()
-                .px(style::r(6.))
-                .py(px(1.))
-                .rounded(style::radius::R4)
-                .bg(style::well())
-                .ty(style::ty::CAPTION)
-                .text_color(color)
-                .truncate()
+                .h(style::r(22.))
+                .px(style::r(4.))
+                .mx(style::r(-4.))
+                .flex()
+                .items_center()
+                .gap(style::r(7.))
+                .rounded(style::radius::R5)
                 .cursor_pointer()
                 .hover(|s| s.bg(style::hover()))
                 .when_some(tip, |d, tip| {
@@ -589,23 +697,45 @@ pub fn while_away_banner(
                         cx,
                     );
                 })
-                .child(SharedString::from(label))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(style::r(6.))
+                        .rounded_full()
+                        .bg(color),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .ty(style::ty::LABEL)
+                        .text_color(if link.expired {
+                            style::muted()
+                        } else {
+                            style::text()
+                        })
+                        .child(SharedString::from(link.label.clone())),
+                )
+                .children(link.expired.then(|| {
+                    div()
+                        .flex_none()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child("expired")
+                }))
+                .children(time_tag.map(|t| {
+                    div()
+                        .flex_none()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child(SharedString::from(t))
+                }))
                 .into_any_element()
         })
         .collect();
 
-    div()
-        .mx(style::r(4.))
-        .my(style::r(4.))
-        .px(style::r(8.))
-        .py(style::r(6.))
-        .flex()
-        .flex_col()
-        .gap(style::r(4.))
-        .rounded(style::radius::R6)
-        .border_1()
-        .border_color(style::border())
-        .bg(style::panel2())
+    host_card()
         .child(
             div()
                 .flex()
@@ -615,14 +745,11 @@ pub fn while_away_banner(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .ty(style::ty::CAPTION)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(style::text2())
                         .truncate()
-                        .child(SharedString::from(format!(
-                            "While away · {}",
-                            summary.headline
-                        ))),
+                        .ty(style::ty::LABEL)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(style::text())
+                        .child("While away"),
                 )
                 .child(
                     div()
@@ -631,7 +758,7 @@ pub fn while_away_banner(
                             summary.server_id
                         )))
                         .flex_none()
-                        .size(style::r(16.))
+                        .size(style::r(18.))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -639,7 +766,7 @@ pub fn while_away_banner(
                         .text_color(style::faint())
                         .cursor_pointer()
                         .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                        .tooltip_beside(|_, cx| crate::tooltip::text("Dismiss summary", cx))
+                        .tooltip_beside(|_, cx| crate::tooltip::text("Dismiss", cx))
                         .on_click(move |_: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             on_dismiss(
@@ -651,16 +778,24 @@ pub fn while_away_banner(
                         .child(icon(Icon::X, style::icon::I10)),
                 ),
         )
+        .child(
+            div()
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(SharedString::from(crate::sheet::sentence_case(
+                    &summary.headline,
+                ))),
+        )
         .when(summary.partial_history, |d| {
             d.child(
                 div()
                     .ty(style::ty::CAPTION)
-                    .text_color(style::wait())
-                    .child("Partial history: older events were pruned on the server."),
+                    .text_color(style::faint())
+                    .child("Older events were pruned on the server."),
             )
         })
         .when(!links.is_empty(), |d| {
-            d.child(div().flex().flex_wrap().gap(style::r(4.)).children(links))
+            d.child(div().pt(style::r(2.)).flex().flex_col().children(links))
         })
 }
 
@@ -743,7 +878,11 @@ mod tests {
             synced
                 .status_text()
                 .unwrap()
-                .starts_with("Offline · Last synced ")
+                .starts_with("Disconnected · Last synced ")
+        );
+        assert_eq!(
+            synced.cold_empty_message("build"),
+            "build is disconnected. Reconnect to view sessions."
         );
         assert!(synced.is_explicit_disconnect());
 

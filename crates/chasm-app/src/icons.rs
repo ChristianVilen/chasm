@@ -90,6 +90,7 @@ icons! {
     Image => "image.svg",
     Info => "info.svg",
     Issue => "issue.svg",
+    Laptop => "laptop.svg",
     Lock => "lock.svg",
     Loop => "loop.svg",
     Maximise => "maximise.svg",

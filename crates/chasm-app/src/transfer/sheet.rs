@@ -47,8 +47,10 @@ pub(crate) enum TransferSheetEvent {
     Toast(String),
     Banner(String),
     LaunchSubmitted(LaunchRequestId),
+    /// Opens the copied project on the server.
     OpenRemoteProject {
         server_id: ServerId,
+        worktree: WorktreeRef,
     },
     OpenLocalWorktree(WorktreeRef),
     /// User chose **Create a copy on `<host>`…** from `Use current files`.
@@ -96,20 +98,92 @@ enum PrimaryInputKind {
     ReturnBranch,
 }
 
+impl PrimaryInputKind {
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::SeedFilter | Self::ReturnFilter => "Filter projects",
+            Self::SeedDest => "/absolute/path/on/server",
+            Self::LaunchBranch | Self::ReturnBranch => "branch-name",
+            Self::None => "",
+        }
+    }
+}
+
 fn input_style() -> EditorStyle {
     EditorStyle {
-        font_size: style::ty::CODE.design_size(),
-        line_height: style::ty::CODE.design_line(),
-        ..EditorStyle::default()
+        font: gpui::font(chasm_ui::tokens::font::mono()),
+        ..chasm_ui::theme::Palette::current().inline_editor_style(style::ty::CODE)
     }
 }
 
 fn prompt_style() -> EditorStyle {
     EditorStyle {
-        font_size: style::ty::UI.design_size(),
-        line_height: style::ty::UI.design_line(),
-        ..EditorStyle::default()
+        grow_rows: None,
+        ..chasm_ui::theme::Palette::current().inline_editor_style(style::ty::UI)
     }
+}
+
+/// A single-line text field in the sheet.
+fn text_field(input: Entity<Editor>) -> gpui::Div {
+    div()
+        .h(style::r(30.))
+        .px(style::r(9.))
+        .flex()
+        .items_center()
+        .rounded(style::radius::R6)
+        .border_1()
+        .border_color(style::edge())
+        .bg(style::bg())
+        .child(div().flex_1().min_w_0().child(input))
+}
+
+/// A fact about what a transfer moves: its name, then its value, in mono
+/// when it is a path, commit or branch.
+fn fact(label: &str, value: String, mono: bool, color: gpui::Rgba) -> gpui::Div {
+    div()
+        .h(style::r(28.))
+        .flex()
+        .items_center()
+        .gap(style::r(12.))
+        .px(style::r(11.))
+        .border_t_1()
+        .border_color(style::border())
+        .ty(style::ty::LABEL)
+        .child(
+            div()
+                .flex_none()
+                .text_color(style::muted())
+                .child(SharedString::from(label.to_owned())),
+        )
+        .child(
+            div().flex_1().min_w_0().flex().justify_end().child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(mono, |d| d.ty(style::ty::CODE))
+                    .text_color(color)
+                    .child(SharedString::from(value)),
+            ),
+        )
+}
+
+/// The local repositories a flow can pick from, one row each.
+fn repo_list(rows: Vec<gpui::Div>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(style::radius::R8)
+        .border_1()
+        .border_color(style::border())
+        .overflow_hidden()
+        .children(rows)
+        .into_any_element()
+}
+
+/// The button that dismisses the sheet, which esc also does.
+fn cancel_button(label: &'static str) -> gpui::Stateful<gpui::Div> {
+    sheet::button("transfer-cancel", label, sheet::Look::Quiet)
+        .child(sheet::kbd("esc", sheet::Look::Quiet))
 }
 
 impl TransferSheet {
@@ -128,7 +202,8 @@ impl TransferSheet {
             window,
             cx,
         );
-        window.focus(&this.focus, cx);
+        // Typing filters the list straight away.
+        window.focus(&this.primary_input.read(cx).focus_handle(cx), cx);
         this.sync_inputs(cx);
         this
     }
@@ -196,8 +271,11 @@ impl TransferSheet {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let primary_input =
-            cx.new(|cx| chasm_ui::theme::editor(initial_primary, |_| input_style(), cx));
+        let primary_input = cx.new(|cx| {
+            let mut editor = chasm_ui::theme::editor(initial_primary, |_| input_style(), cx);
+            editor.set_placeholder(initial_kind.placeholder(), cx);
+            editor
+        });
         let prompt_input =
             cx.new(|cx| chasm_ui::theme::editor(initial_prompt, |_| prompt_style(), cx));
         let sub_primary = cx.subscribe_in(
@@ -286,8 +364,11 @@ impl TransferSheet {
         if kind != self.last_primary_mode {
             self.last_primary_mode = kind;
             if kind != PrimaryInputKind::None {
-                self.primary_input
-                    .update(cx, |e, cx| e.set_text(&want_text, cx));
+                let placeholder = kind.placeholder();
+                self.primary_input.update(cx, |e, cx| {
+                    e.set_text(&want_text, cx);
+                    e.set_placeholder(placeholder, cx);
+                });
             }
         } else if matches!(
             kind,
@@ -467,9 +548,13 @@ impl TransferSheet {
             UiEffect::Toast(text) => cx.emit(TransferSheetEvent::Toast(text)),
             UiEffect::Banner(text) => cx.emit(TransferSheetEvent::Banner(text)),
             UiEffect::LaunchSubmitted(id) => cx.emit(TransferSheetEvent::LaunchSubmitted(id)),
-            UiEffect::OpenRemoteProject { server_id, .. } => {
-                cx.emit(TransferSheetEvent::OpenRemoteProject { server_id })
-            }
+            UiEffect::OpenRemoteProject {
+                server_id,
+                worktree,
+            } => cx.emit(TransferSheetEvent::OpenRemoteProject {
+                server_id,
+                worktree,
+            }),
             UiEffect::SeedFinishedForLaunch { context } => {
                 cx.emit(TransferSheetEvent::SeedFinishedForLaunch { context })
             }
@@ -502,12 +587,12 @@ impl TransferSheet {
                         div().child(
                             div()
                                 .id(("transfer-seed-repo", i))
+                                .h(style::r(32.))
                                 .flex()
-                                .flex_col()
-                                .gap(style::space::S2)
+                                .items_center()
+                                .gap(style::r(8.))
                                 .px(style::r(11.))
-                                .py(style::r(8.))
-                                .border_t_1()
+                                .when(i > 0, |d| d.border_t_1())
                                 .border_color(style::border())
                                 .cursor_pointer()
                                 .hover(|s| s.bg(style::hover()))
@@ -522,25 +607,22 @@ impl TransferSheet {
                                     }
                                 }))
                                 .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(style::r(8.))
-                                        .child(
-                                            icon(Icon::Repo, style::icon::I13)
-                                                .text_color(style::muted()),
-                                        )
-                                        .child(
-                                            div()
-                                                .ty(style::ty::LABEL)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(style::strong())
-                                                .child(SharedString::from(name)),
-                                        ),
+                                    icon(Icon::Repo, style::icon::I13)
+                                        .flex_none()
+                                        .text_color(style::muted()),
                                 )
                                 .child(
                                     div()
-                                        .pl(style::r(21.))
+                                        .flex_none()
+                                        .ty(style::ty::LABEL)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(style::strong())
+                                        .child(SharedString::from(name)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
                                         .ty(style::ty::CAPTION.mono())
                                         .text_color(style::faint())
                                         .child(SharedString::from(root)),
@@ -555,12 +637,7 @@ impl TransferSheet {
                     )
                     .into_any_element()
                 } else {
-                    sheet::block(
-                        Icon::Repo,
-                        format!("Choose a local Git project to copy to {host}"),
-                        style::text(),
-                        rows,
-                    )
+                    repo_list(rows)
                 };
                 div()
                     .flex()
@@ -572,18 +649,11 @@ impl TransferSheet {
                         cx,
                     ))
                     .child(sheet::note(
-                        "Choose a repository explicitly. Local edits and chat history stay on This Mac.",
+                        &format!("Choose a local Git project to copy to {host}. Local edits and chat history stay on This Mac."),
                         style::muted(),
                     ))
                     .child(
-                        div()
-                            .px(style::r(10.))
-                            .py(style::r(6.))
-                            .rounded(style::radius::R6)
-                            .border_1()
-                            .border_color(style::edge())
-                            .bg(style::bg())
-                            .child(self.primary_input.clone()),
+                        text_field(self.primary_input.clone()),
                     )
                     .child(body)
                     .child(
@@ -592,7 +662,7 @@ impl TransferSheet {
                             .justify_end()
                             .gap(style::r(8.))
                             .child(
-                                sheet::button("transfer-cancel", "Cancel", sheet::Look::Quiet)
+                                cancel_button("Cancel")
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                             ),
                     )
@@ -622,25 +692,20 @@ impl TransferSheet {
                             "Main branch history (measuring size…)".to_owned()
                         };
                         let rows = vec![
-                            sheet::line(
-                                "R",
-                                style::accent(),
-                                "Source path".into(),
-                                repo.main_root.clone(),
-                            ),
-                            sheet::line(
-                                "H",
-                                style::muted(),
-                                "HEAD commit".into(),
+                            fact("Source path", repo.main_root.clone(), true, style::text2()),
+                            fact(
+                                "HEAD commit",
                                 short_oid(&p.token.head).to_owned(),
+                                true,
+                                style::text2(),
                             ),
-                            sheet::line(
-                                "B",
-                                style::muted(),
-                                "Copied history".into(),
+                            fact(
+                                "Copied history",
                                 repo.main_branch
                                     .clone()
                                     .unwrap_or_else(|| "main".to_owned()),
+                                true,
+                                style::text2(),
                             ),
                         ];
                         sheet::block(
@@ -678,14 +743,7 @@ impl TransferSheet {
                                     .child(format!("Destination folder on {host}")),
                             )
                             .child(
-                                div()
-                                    .px(style::r(10.))
-                                    .py(style::r(6.))
-                                    .rounded(style::radius::R6)
-                                    .border_1()
-                                    .border_color(style::edge())
-                                    .bg(style::bg())
-                                    .child(self.primary_input.clone()),
+                                text_field(self.primary_input.clone()),
                             )
                             .children(dest_error.as_deref().map(sheet::inline_error)),
                     )
@@ -713,11 +771,7 @@ impl TransferSheet {
                                     .flex()
                                     .gap(style::r(8.))
                                     .child(
-                                        sheet::button(
-                                            "transfer-cancel",
-                                            "Cancel",
-                                            sheet::Look::Quiet,
-                                        )
+                                        cancel_button("Cancel")
                                         .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                                     )
                                     .child(if can_copy {
@@ -772,7 +826,7 @@ impl TransferSheet {
                     .child(sheet::checking(&label, cx))
                     .child(
                         div().flex().justify_end().child(
-                            sheet::button("transfer-cancel", "Cancel", sheet::Look::Quiet)
+                            cancel_button("Cancel")
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                         ),
                     )
@@ -808,7 +862,7 @@ impl TransferSheet {
                             )
                         })
                         .child(
-                            sheet::button("transfer-cancel", "Close", sheet::Look::Quiet)
+                            cancel_button("Close")
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                         ),
                 )
@@ -830,45 +884,45 @@ impl TransferSheet {
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let summary_rows = vec![
-            sheet::line(
-                "H",
-                style::accent(),
-                "Revision".into(),
+            fact(
+                "Revision",
                 short_oid(&preview.token.head).to_owned(),
+                true,
+                style::text2(),
             ),
-            sheet::line(
-                "M",
-                style::muted(),
-                "Tracked edits / deletions".into(),
+            fact(
+                "Tracked edits",
                 format!(
                     "{} edits · {} deletions",
                     preview.tracked_changes, preview.deletions
                 ),
+                false,
+                style::text2(),
             ),
-            sheet::line(
-                "U",
-                style::muted(),
-                "Untracked / ignored".into(),
+            fact(
+                "Untracked and ignored",
                 format!(
-                    "{} untracked · {} ignored (stay home)",
+                    "{} untracked · {} ignored, which stay here",
                     preview.untracked_count, preview.ignored_count
                 ),
+                false,
+                style::text2(),
             ),
-            sheet::line(
-                "S",
+            fact(
+                "Size",
+                format!(
+                    "{} of {} allowed",
+                    format_bytes(preview.total_bytes),
+                    format_bytes(MAX_TRANSFER_BUNDLE_BYTES)
+                ),
+                false,
                 if preview.total_bytes > MAX_TRANSFER_BUNDLE_BYTES {
                     style::fail()
                 } else if is_large_transfer(preview.total_bytes) {
                     style::wait()
                 } else {
-                    style::muted()
+                    style::text2()
                 },
-                "Size / limit".into(),
-                format!(
-                    "{} / {}",
-                    format_bytes(preview.total_bytes),
-                    format_bytes(MAX_TRANSFER_BUNDLE_BYTES)
-                ),
             ),
         ];
         out.push(sheet::block(
@@ -1092,7 +1146,7 @@ impl TransferSheet {
                     .children(error.as_deref().map(sheet::inline_error))
                     .child(
                         div().flex().justify_end().child(
-                            sheet::button("transfer-cancel", "Cancel", sheet::Look::Quiet)
+                            cancel_button("Cancel")
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                         ),
                     )
@@ -1182,14 +1236,7 @@ impl TransferSheet {
                                     .child(format!("New destination branch on {host}")),
                             )
                             .child(
-                                div()
-                                    .px(style::r(10.))
-                                    .py(style::r(6.))
-                                    .rounded(style::radius::R6)
-                                    .border_1()
-                                    .border_color(style::edge())
-                                    .bg(style::bg())
-                                    .child(self.primary_input.clone()),
+                                text_field(self.primary_input.clone()),
                             )
                             .children(branch_error.as_deref().map(sheet::inline_error)),
                     )
@@ -1251,11 +1298,7 @@ impl TransferSheet {
                                     .flex()
                                     .gap(style::r(8.))
                                     .child(
-                                        sheet::button(
-                                            "transfer-cancel",
-                                            "Cancel",
-                                            sheet::Look::Quiet,
-                                        )
+                                        cancel_button("Cancel")
                                         .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                                     )
                                     .child(if can_send {
@@ -1317,7 +1360,7 @@ impl TransferSheet {
                     ))
                     .child(
                         div().flex().justify_end().child(
-                            sheet::button("transfer-cancel", "Cancel", sheet::Look::Quiet)
+                            cancel_button("Cancel")
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                         ),
                     )
@@ -1360,12 +1403,12 @@ impl TransferSheet {
                             div().child(
                                 div()
                                     .id(("transfer-bring-back-repo", i))
+                                    .h(style::r(32.))
                                     .flex()
-                                    .flex_col()
-                                    .gap(style::space::S2)
+                                    .items_center()
+                                    .gap(style::r(8.))
                                     .px(style::r(11.))
-                                    .py(style::r(8.))
-                                    .border_t_1()
+                                    .when(i > 0, |d| d.border_t_1())
                                     .border_color(style::border())
                                     .cursor_pointer()
                                     .hover(|s| s.bg(style::hover()))
@@ -1382,25 +1425,22 @@ impl TransferSheet {
                                         }
                                     }))
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(style::r(8.))
-                                            .child(
-                                                icon(Icon::Repo, style::icon::I13)
-                                                    .text_color(style::muted()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .ty(style::ty::LABEL)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(style::strong())
-                                                    .child(SharedString::from(name)),
-                                            ),
+                                        icon(Icon::Repo, style::icon::I13)
+                                            .flex_none()
+                                            .text_color(style::muted()),
                                     )
                                     .child(
                                         div()
-                                            .pl(style::r(21.))
+                                            .flex_none()
+                                            .ty(style::ty::LABEL)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(style::strong())
+                                            .child(SharedString::from(name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
                                             .ty(style::ty::CAPTION.mono())
                                             .text_color(style::faint())
                                             .child(SharedString::from(root)),
@@ -1408,12 +1448,7 @@ impl TransferSheet {
                             )
                         })
                         .collect();
-                    sheet::block(
-                        Icon::Repo,
-                        "Choose the local Git repository for this review worktree".to_owned(),
-                        style::text(),
-                        rows,
-                    )
+                    repo_list(rows)
                 };
                 div()
                     .flex()
@@ -1422,27 +1457,20 @@ impl TransferSheet {
                     .child(sheet::title("Bring changes back", "", cx))
                     .child(sheet::note(
                         &format!(
-                            "This worktree on {host} has no confirmed local repository pairing. Choose the local repository explicitly by path."
+                            "This worktree on {host} isn't paired with a local repository yet. Choose the one to bring its changes into."
                         ),
                         style::muted(),
                     ))
                     .when(!*pairings_loading, |d| {
                         d.child(
-                            div()
-                                .px(style::r(10.))
-                                .py(style::r(6.))
-                                .rounded(style::radius::R6)
-                                .border_1()
-                                .border_color(style::edge())
-                                .bg(style::bg())
-                                .child(self.primary_input.clone()),
+                            text_field(self.primary_input.clone()),
                         )
                     })
                     .child(body)
                     .children(error.as_deref().map(sheet::inline_error))
                     .child(
                         div().flex().justify_end().gap(style::r(8.)).child(
-                            sheet::button("transfer-cancel", "Cancel", sheet::Look::Quiet)
+                            cancel_button("Cancel")
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                         ),
                     )
@@ -1520,14 +1548,7 @@ impl TransferSheet {
                                     .child("New local review worktree branch (This Mac)"),
                             )
                             .child(
-                                div()
-                                    .px(style::r(10.))
-                                    .py(style::r(6.))
-                                    .rounded(style::radius::R6)
-                                    .border_1()
-                                    .border_color(style::edge())
-                                    .bg(style::bg())
-                                    .child(self.primary_input.clone()),
+                                text_field(self.primary_input.clone()),
                             )
                             .children(branch_error.as_deref().map(sheet::inline_error)),
                     )
@@ -1538,7 +1559,7 @@ impl TransferSheet {
                             .justify_end()
                             .gap(style::r(8.))
                             .child(
-                                sheet::button("transfer-cancel", "Cancel", sheet::Look::Quiet)
+                                cancel_button("Cancel")
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                             )
                             .child(if can_confirm {
@@ -1592,7 +1613,7 @@ impl TransferSheet {
                     .child(sheet::checking(&label, cx))
                     .child(
                         div().flex().justify_end().child(
-                            sheet::button("transfer-cancel", "Cancel", sheet::Look::Quiet)
+                            cancel_button("Cancel")
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                         ),
                     )

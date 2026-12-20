@@ -253,6 +253,9 @@ impl SyncState {
         self.explicitly_disconnected = disconnected;
         if disconnected {
             self.conn = ConnState::Disconnected;
+            // The subscriptions end with the connection, so no view stays
+            // current and cached rows read as last synced, not live.
+            let _ = self.store.apply(Event::State(ConnState::Disconnected));
             self.daemon_ready = false;
             self.edges.clear();
             self.browsers.clear();

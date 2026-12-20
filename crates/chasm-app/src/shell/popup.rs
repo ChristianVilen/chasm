@@ -326,16 +326,31 @@ impl Shell {
                 return None;
             }
             let name = reg.host_display_name(self.host.id()).to_owned();
+            let color = if is_remote {
+                style::accent()
+            } else {
+                style::muted()
+            };
             Some(
                 div()
                     .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S4)
                     .ty(style::ty::LABEL)
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(if is_remote {
-                        style::accent()
-                    } else {
-                        style::muted()
-                    })
+                    .text_color(color)
+                    .child(
+                        crate::icons::icon(
+                            if is_remote {
+                                crate::icons::Icon::Server
+                            } else {
+                                crate::icons::Icon::Laptop
+                            },
+                            style::icon::I12,
+                        )
+                        .text_color(color),
+                    )
                     .child(SharedString::from(name)),
             )
         });

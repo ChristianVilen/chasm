@@ -970,7 +970,7 @@ pub(crate) fn action_rows_split(
             more.push(row(
                 "More",
                 Target::OpenRemoteProject(server_id.clone()),
-                Icon::Repo,
+                Icon::Server,
                 format!("Open project on {name}…"),
                 format!("Browse folders on {name}"),
             ));
@@ -997,7 +997,7 @@ pub(crate) fn remote_copy_action(server_id: crate::hosts::ServerId, host_name: &
     Row {
         target: Target::CopyFromLocal(server_id),
         project: "More".to_owned(),
-        glyph: Some((Icon::Repo, style::GlyphTone::Faint)),
+        glyph: Some((Icon::Laptop, style::GlyphTone::Faint)),
         title: "Copy from This Mac…".into(),
         path: format!("Choose a local Git repository to copy to {host_name}"),
         ..Row::default()
@@ -2971,25 +2971,54 @@ impl Render for Chooser {
             });
         self.query
             .update(cx, |e, _| e.sync_placeholder(placeholder));
+        // A remote host's picker names the host it browses.
+        let remote_host = (self.picker.as_ref())
+            .and_then(|p| p.remote.as_ref())
+            .map(|r| SharedString::from(r.host_name.clone()));
         let glyph = if self.mode == Mode::Windows {
             Icon::Search
+        } else if remote_host.is_some() {
+            Icon::Server
         } else {
             Icon::Repo
         };
-        let trailing = self.scopes.as_ref().map(|scopes| {
-            let this = cx.entity().downgrade();
-            crate::switcher::all_profiles_toggle(
-                "chooser-all-profiles",
-                scopes.everywhere,
-                move |window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        let query = this.query.read(cx).focus_handle(cx);
-                        window.focus(&query, cx);
-                        this.toggle_profiles(cx);
-                    });
-                },
-            )
-            .into_any_element()
+        let host_chip = remote_host.map(|name| {
+            div()
+                .flex_none()
+                .max_w(style::r(220.))
+                .h(style::r(22.))
+                .px(style::r(8.))
+                .flex()
+                .items_center()
+                .gap(style::r(6.))
+                .rounded(style::radius::R6)
+                .bg(style::panel_low())
+                .border_1()
+                .border_color(style::border())
+                .ty(style::ty::LABEL)
+                .text_color(style::text2())
+                .child(
+                    crate::icons::icon(Icon::Server, style::icon::I12).text_color(style::muted()),
+                )
+                .child(div().min_w_0().truncate().child(name))
+                .into_any_element()
+        });
+        let trailing = host_chip.or_else(|| {
+            self.scopes.as_ref().map(|scopes| {
+                let this = cx.entity().downgrade();
+                crate::switcher::all_profiles_toggle(
+                    "chooser-all-profiles",
+                    scopes.everywhere,
+                    move |window, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            let query = this.query.read(cx).focus_handle(cx);
+                            window.focus(&query, cx);
+                            this.toggle_profiles(cx);
+                        });
+                    },
+                )
+                .into_any_element()
+            })
         });
         crate::sheet::modal_shell(
             crate::sheet::ModalShell {

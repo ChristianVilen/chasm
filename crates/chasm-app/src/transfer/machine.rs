@@ -211,7 +211,7 @@ pub(crate) enum Effect {
     Toast(String),
     OpenRemoteProject {
         server_id: ServerId,
-        project: ProjectId,
+        worktree: WorktreeRef,
     },
     SeedFinishedForLaunch {
         context: Box<UseCurrentFilesContext>,
@@ -1021,7 +1021,7 @@ impl SeedMachine {
                 }
                 self.state = SeedState::Done {
                     remote_project: remote_project.clone(),
-                    dest_path,
+                    dest_path: dest_path.clone(),
                 };
                 let mut effects = vec![Effect::Toast(format!(
                     "Copied {} to {}.",
@@ -1032,7 +1032,10 @@ impl SeedMachine {
                 } else {
                     effects.push(Effect::OpenRemoteProject {
                         server_id: self.ctx.server_id.clone(),
-                        project: remote_project,
+                        worktree: WorktreeRef {
+                            project: remote_project,
+                            path: dest_path,
+                        },
                     });
                     effects.push(Effect::Close);
                 }

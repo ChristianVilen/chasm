@@ -342,6 +342,10 @@ pub struct Props<'a> {
     pub frozen_ms: Option<i64>,
     /// Message shown when an offline host has no cached rows (cold launch).
     pub cold_empty_message: Option<&'a str>,
+    /// True when the list is one host's section of a sidebar that shows
+    /// several hosts, where an empty list is one short row under the
+    /// host's heading rather than the whole sidebar's placeholder.
+    pub in_host_section: bool,
     pub loaded: bool,
     pub selected: Option<Selection>,
     /// The sessions whose lines are chosen together.
@@ -1641,12 +1645,16 @@ pub fn item(
         Item::Empty => match props.cold_empty_message {
             Some(msg) => row.child(
                 div()
-                    .px(style::r(14.))
-                    .py(style::r(14.))
-                    .ty(style::ty::CAPTION)
+                    .pl(style::r(if props.in_host_section { 28. } else { 14. }))
+                    .pr(style::r(14.))
+                    .py(style::r(if props.in_host_section { 6. } else { 14. }))
+                    .ty(style::ty::LABEL)
                     .text_color(style::faint())
                     .child(SharedString::from(msg.to_owned())),
             ),
+            None if props.in_host_section => {
+                row.child(section_empty_row(props.can_act, &props.host, &cx.on_event))
+            }
             None => row.child(empty_state(props.can_act, props.open_key, &cx.on_event)),
         },
     };
@@ -1776,6 +1784,45 @@ fn open_project_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
 }
 
 /// What the list shows with no project open: a way to open one.
+/// An empty host section's one row: open a project on that host. Its
+/// folder sits under the host's icon.
+fn section_empty_row(
+    can_act: bool,
+    host: &crate::hosts::HostId,
+    on_event: &OnEvent,
+) -> Stateful<Div> {
+    let on_open = on_event.clone();
+    div()
+        .id(SharedString::from(format!("open-project-{host}")))
+        .children(crate::dev_control::maybe_target(|| {
+            format!("open-project-{host}")
+        }))
+        .h(style::r(28.))
+        .ml(style::r(6.))
+        .mr(style::r(6.))
+        .pl(style::r(22.))
+        .flex()
+        .items_center()
+        .gap(style::r(7.))
+        .rounded(style::radius::R6)
+        .ty(style::ty::UI)
+        .text_color(if can_act {
+            style::muted()
+        } else {
+            style::faint()
+        })
+        .when(can_act, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                .active(|s| s.bg(style::press()))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    on_open(SidebarEvent::OpenProject, window, cx)
+                })
+        })
+        .child(icon(Icon::Folder, style::icon::I14).text_color(style::faint()))
+        .child("Open project…")
+}
+
 fn empty_state(can_act: bool, open_key: Option<&str>, on_event: &OnEvent) -> Div {
     let on_open = on_event.clone();
     let key = |label: String| {

@@ -319,20 +319,21 @@ impl ChatView {
                 .map(|r| r.read(cx).host_display_name(&host).to_owned())
                 .unwrap_or_else(|| "remote".to_owned())
         });
-        let shown_name = match &host_prefix {
-            Some(host) => format!("{host} › {name}"),
-            None => name,
-        };
+        let host_is_remote = self.is_remote(cx);
         let new_location = self
             .cross_host_location_chip(cx)
             .or_else(|| self.new_worktree_location(cx));
         let location = new_location.unwrap_or_else(|| {
-            let openable = self.can_choose_destination(cx) && multi_host;
-            div()
+            // The picker lives in the new-worktree fields, which only a Git
+            // checkout has.
+            let git = facts.project.is_some()
+                && matches!(facts.place, Some(Place::Main | Place::Worktree));
+            let openable = self.can_choose_destination(cx) && multi_host && git;
+            let chip = div()
                 .id("blank-location")
                 .children(crate::dev_control::maybe_target(|| "launch-location"))
-                .flex_1()
                 .min_w_0()
+                .h(style::r(22.))
                 .overflow_hidden()
                 .flex()
                 .items_center()
@@ -347,20 +348,19 @@ impl ChatView {
                             this.open_location_menu(&super::launch::OpenLocationMenu, window, cx);
                         }))
                 })
-                .child(icon(icon_kind, style::icon::I12).flex_none().text_color(
-                    if self.is_remote(cx) {
-                        style::accent()
-                    } else {
-                        style::muted()
-                    },
-                ))
+                .children(host_prefix.map(|host| super::launch::host_segment(host_is_remote, host)))
+                .child(
+                    icon(icon_kind, style::icon::I12)
+                        .flex_none()
+                        .text_color(style::muted()),
+                )
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .ty(style::ty::CODE)
                         .text_color(style::text2())
-                        .child(shown_name),
+                        .child(name),
                 )
                 .when_some(kind, |d, kind| {
                     // It gives way before the name does.
@@ -377,6 +377,13 @@ impl ChatView {
                             .beside(style::ty::CAPTION, style::ty::CODE),
                     )
                 })
+                .when(openable, |d| d.child(location_chevron()));
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .justify_end()
+                .child(chip)
                 .into_any_element()
         });
         Some(
@@ -676,4 +683,11 @@ fn glyph(harness: Harness) -> Icon {
         Harness::Pi => Icon::Pi,
         Harness::Codex => Icon::Codex,
     }
+}
+
+/// The mark after a location that opens the location picker.
+fn location_chevron() -> gpui::Svg {
+    icon(Icon::ChevronDown, style::icon::I10)
+        .flex_none()
+        .text_color(style::faint())
 }

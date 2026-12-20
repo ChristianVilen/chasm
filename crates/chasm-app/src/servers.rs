@@ -25,15 +25,39 @@ use chasm_client::ssh::{
 use chasm_editor::{Editor, EditorEvent};
 use chasm_model::Harness;
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    SharedString, Subscription, Task, Window, div, prelude::*,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
+    SharedString, Subscription, Task, Window, actions, div, prelude::*,
 };
 
-use crate::chooser::Dismiss;
 use crate::dev_control::maybe_target;
 use crate::hosts::{HostChange, HostRegistry, ServerId, ServerRecord};
 use crate::icons::{Icon, icon};
+use crate::sheet::{
+    Look, button, button_off, checking, inline_error, kbd, note, sentence_case, sheet,
+};
 use crate::style::{self, Typed as _};
+
+actions!(server_setup, [Dismiss, Confirm]);
+
+const KEY_CONTEXT: &str = "ServerSetup";
+
+pub fn init(cx: &mut App) {
+    let field = format!("{KEY_CONTEXT} > Editor");
+    for ctx in [Some(KEY_CONTEXT), Some(field.as_str())] {
+        cx.bind_keys([
+            KeyBinding::new("escape", Dismiss, ctx),
+            KeyBinding::new("enter", Confirm, ctx),
+        ]);
+    }
+}
+
+fn field_style() -> chasm_editor::EditorStyle {
+    chasm_editor::EditorStyle {
+        font_size: style::ty::CODE.design_size(),
+        line_height: style::ty::CODE.design_line(),
+        ..chasm_ui::find_bar::query_style()
+    }
+}
 
 /// Default SSH preflight command timeout.
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -246,17 +270,14 @@ impl InstallationDetails {
         }
     }
 
-    pub fn manual_instructions(destination: &str, channel: &str) -> String {
-        let flag = if channel == "stable" {
-            String::new()
+    pub fn manual_command(channel: &str) -> String {
+        let env = if channel == "stable" {
+            "CHASM_HEADLESS=1".to_owned()
         } else {
-            format!(" --channel {channel}")
+            format!("CHASM_HEADLESS=1 CHASM_CHANNEL={channel}")
         };
         format!(
-            "1. Copy the matching Linux headless archive to {destination}.\n\
-             2. Extract it and run `./install --headless{flag}` as the target account.\n\
-             3. Enable lingering so agents outlive logout: `sudo loginctl enable-linger $USER`.\n\
-             4. Return here and click Connect."
+            "curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | {env} bash && sudo loginctl enable-linger \"$USER\""
         )
     }
 }
@@ -1532,6 +1553,11 @@ pub struct ServerSetupModal {
     input: Entity<Editor>,
     focus: FocusHandle,
     generation: u64,
+    manual_copied: bool,
+    /// Whether the manual instructions are open under a failed install.
+    failed_manual_open: bool,
+    /// Whether focus was last put in the destination field.
+    field_focused: bool,
     task: Option<Task<()>>,
     #[cfg(test)]
     offline_registration: bool,
@@ -1585,7 +1611,8 @@ impl ServerSetupModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| chasm_ui::theme::editor("", |_| crate::chooser::query_style(), cx));
+        let input = cx.new(|cx| chasm_ui::theme::editor("", |_| field_style(), cx));
+        input.update(cx, |e, _| e.sync_placeholder("build or dev@example.com"));
         let sub = cx.subscribe(&input, |this, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Edited)
                 && let SetupPhase::Destination { destination, error } = &mut this.machine.phase
@@ -1596,7 +1623,8 @@ impl ServerSetupModal {
             }
         });
         let focus = cx.focus_handle();
-        let initial_focus = if matches!(machine.phase, SetupPhase::Destination { .. }) {
+        let field_focused = matches!(machine.phase, SetupPhase::Destination { .. });
+        let initial_focus = if field_focused {
             input.read(cx).focus_handle(cx)
         } else {
             focus.clone()
@@ -1609,6 +1637,9 @@ impl ServerSetupModal {
             input,
             focus,
             generation: 0,
+            manual_copied: false,
+            failed_manual_open: false,
+            field_focused,
             task: None,
             #[cfg(test)]
             offline_registration: false,
@@ -1819,272 +1850,451 @@ impl ServerSetupModal {
         }
     }
 
-    fn button(
-        id: &'static str,
-        label: impl Into<SharedString>,
-        primary: bool,
-        enabled: bool,
-    ) -> gpui::Stateful<gpui::Div> {
-        let label = label.into();
-        div()
-            .id(id)
-            .children(maybe_target(|| id.to_owned()))
-            .h(style::r(28.))
-            .px(style::r(12.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(style::radius::R6)
-            .ty(style::ty::UI)
-            .font_weight(FontWeight::MEDIUM)
-            .when(primary && enabled, |d| {
-                d.bg(style::accent())
-                    .text_color(style::on_accent())
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
-            })
-            .when(primary && !enabled, |d| {
-                d.bg(style::well()).text_color(style::faint())
-            })
-            .when(!primary && enabled, |d| {
-                d.border_1()
-                    .border_color(style::border())
-                    .bg(style::panel2())
-                    .text_color(style::text())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(style::hover()))
-            })
-            .when(!primary && !enabled, |d| {
-                d.border_1()
-                    .border_color(style::border())
-                    .text_color(style::faint())
-            })
-            .child(label)
+    fn on_confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
+        let event = match &self.machine.phase {
+            SetupPhase::Destination { .. } => SetupEvent::Connect {
+                destination: self.input.read(cx).text().to_owned(),
+            },
+            SetupPhase::PreflightBlocked {
+                retryable: true, ..
+            } => SetupEvent::Retry,
+            SetupPhase::ProtocolSkew {
+                kind: SkewKind::ServerOlder,
+                ..
+            } => SetupEvent::StartUpdate,
+            SetupPhase::ConfirmInstall { .. } => SetupEvent::StartInstall,
+            SetupPhase::Installing {
+                registered_id: Some(_),
+                ..
+            } => SetupEvent::Done,
+            // Re-pairing replaces a pinned identity, so it takes a click.
+            _ => return,
+        };
+        self.dispatch(event, cx);
     }
 
-    fn render_steps(steps: &[InstallStep; 3]) -> gpui::Div {
+    /// Keeps keyboard focus where the phase takes input: in the field while
+    /// it asks for a destination, and on the sheet otherwise, so that ↵ and
+    /// esc reach it.
+    fn sync_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wants_field = matches!(self.machine.phase, SetupPhase::Destination { .. });
+        if wants_field == self.field_focused {
+            return;
+        }
+        self.field_focused = wants_field;
+        if wants_field {
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn cancel_button(label: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        button("server-setup-cancel", label, Look::Quiet)
+            .children(maybe_target(|| "server-setup-cancel".to_owned()))
+            .child(kbd("esc", Look::Quiet))
+            .on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.dispatch(SetupEvent::Cancel, cx)),
+            )
+    }
+
+    /// The sheet's main button, which ↵ also presses.
+    fn primary_button(
+        id: &'static str,
+        label: impl Into<SharedString>,
+        event: SetupEvent,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        button(id, label, Look::Plain)
+            .children(maybe_target(|| id.to_owned()))
+            .child(kbd("↵", Look::Plain))
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.dispatch(event.clone(), cx)),
+            )
+    }
+
+    fn buttons(children: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
+        div()
+            .pt(style::r(4.))
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(style::r(8.))
+            .children(children)
+    }
+
+    /// A bordered section whose heading row opens and closes it.
+    fn disclosure(
+        id: &'static str,
+        label: &'static str,
+        open: bool,
+        on_toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        body: Option<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .rounded(style::radius::R8)
+            .border_1()
+            .border_color(style::border())
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(id)
+                    .children(maybe_target(|| id.to_owned()))
+                    .h(style::r(32.))
+                    .px(style::r(10.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(6.))
+                    .cursor_pointer()
+                    .ty(style::ty::LABEL)
+                    .text_color(style::text2())
+                    .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_toggle(this, cx)))
+                    .child(
+                        div()
+                            .w(style::r(14.))
+                            .flex_none()
+                            .flex()
+                            .justify_center()
+                            .child(
+                                icon(
+                                    if open {
+                                        Icon::ChevronDown
+                                    } else {
+                                        Icon::ChevronRight
+                                    },
+                                    style::icon::I10,
+                                )
+                                .text_color(style::faint()),
+                            ),
+                    )
+                    .child(label),
+            )
+            .when_some(body.filter(|_| open), |d, body| {
+                d.child(
+                    div()
+                        .border_t_1()
+                        .border_color(style::border())
+                        .bg(style::panel_low())
+                        .px(style::r(12.))
+                        .py(style::r(10.))
+                        .child(body),
+                )
+            })
+    }
+
+    /// The command that installs Chasm by hand, with a button that copies it.
+    fn manual_body(
+        host_label: &str,
+        channel: &str,
+        copied: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let cmd = InstallationDetails::manual_command(channel);
+        let cmd_for_copy = cmd.clone();
         div()
             .flex()
             .flex_col()
             .gap(style::r(8.))
-            .children(steps.iter().enumerate().map(|(ix, step)| {
-                let (glyph, color, note) = match &step.state {
-                    StepState::Pending => (Icon::Circle, style::faint(), None),
-                    StepState::Running => {
-                        (Icon::Refresh, style::accent(), Some("Running…".to_owned()))
-                    }
-                    StepState::Passed { detail } => (Icon::Check, style::run(), detail.clone()),
-                    StepState::Failed { message } => {
-                        (Icon::X, style::fail(), Some(message.clone()))
-                    }
-                };
+            .child(note(
+                &format!("Run this on {host_label} as the account Chasm should use, then come back and connect again."),
+                style::muted(),
+            ))
+            .child(
                 div()
-                    .id(SharedString::from(format!("server-setup-step-{ix}")))
-                    .children(maybe_target(|| format!("server-setup-step-{ix}")))
                     .flex()
                     .items_start()
                     .gap(style::r(8.))
-                    .px(style::r(10.))
-                    .py(style::r(8.))
+                    .pl(style::r(10.))
+                    .pr(style::r(4.))
+                    .py(style::r(4.))
                     .rounded(style::radius::R6)
-                    .bg(style::well())
-                    .child(icon(glyph, style::icon::I13).text_color(color))
+                    .border_1()
+                    .border_color(style::edge())
+                    .bg(style::bg())
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .py(style::r(3.))
+                            .ty(style::ty::CAPTION.mono())
+                            .text_color(style::text())
+                            .child(cmd),
+                    )
+                    .child(
+                        div()
+                            .id("server-setup-copy-manual")
+                            .children(maybe_target(|| "server-setup-copy-manual".to_owned()))
+                            .flex_none()
+                            .h(style::r(22.))
+                            .px(style::r(6.))
                             .flex()
-                            .flex_col()
-                            .gap(style::r(2.))
+                            .items_center()
+                            .gap(style::r(5.))
+                            .rounded(style::radius::R5)
+                            .cursor_pointer()
+                            .ty(style::ty::CAPTION)
+                            .text_color(if copied { style::run() } else { style::muted() })
+                            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                            .child(
+                                icon(if copied { Icon::Check } else { Icon::Copy }, style::icon::I12)
+                                    .text_color(if copied { style::run() } else { style::faint() }),
+                            )
+                            .child(if copied { "Copied" } else { "Copy" })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    cmd_for_copy.clone(),
+                                ));
+                                this.manual_copied = true;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn manual_disclosure(
+        open: bool,
+        host_label: &str,
+        channel: &str,
+        copied: bool,
+        on_toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let body = open.then(|| Self::manual_body(host_label, channel, copied, cx));
+        Self::disclosure(
+            "server-setup-manual-toggle",
+            "Install it yourself",
+            open,
+            move |this, cx| {
+                this.manual_copied = false;
+                on_toggle(this, cx);
+            },
+            body,
+            cx,
+        )
+    }
+
+    fn details_body(details: &InstallationDetails) -> gpui::AnyElement {
+        let row = |key: &'static str, value: String, mono: bool| {
+            div()
+                .flex()
+                .items_start()
+                .gap(style::r(10.))
+                .child(
+                    div()
+                        .w(style::r(64.))
+                        .flex_none()
+                        .ty(style::ty::LABEL)
+                        .text_color(style::faint())
+                        .child(key),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .ty(if mono {
+                            style::ty::LABEL.mono()
+                        } else {
+                            style::ty::LABEL
+                        })
+                        .text_color(style::text2())
+                        .child(value),
+                )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(style::r(6.))
+            .child(row(
+                "Account",
+                format!("{}, with that account's permissions", details.account),
+                false,
+            ))
+            .child(row("Programs", details.install_dir.clone(), true))
+            .child(row("Command", details.bin_link.clone(), true))
+            .child(row("Service", details.unit_path.clone(), true))
+            .child(
+                div()
+                    .mt(style::r(2.))
+                    .p(style::r(8.))
+                    .rounded(style::radius::R6)
+                    .border_1()
+                    .border_color(style::border())
+                    .bg(style::bg())
+                    .ty(style::ty::CAPTION.mono())
+                    .text_color(style::muted())
+                    .child(details.service_unit.clone()),
+            )
+            .into_any_element()
+    }
+
+    fn render_steps(steps: &[InstallStep; 3]) -> gpui::Div {
+        let ty = style::ty::LABEL;
+        div()
+            .flex()
+            .flex_col()
+            .rounded(style::radius::R8)
+            .border_1()
+            .border_color(style::border())
+            .overflow_hidden()
+            .children(steps.iter().enumerate().map(|(ix, step)| {
+                let (glyph, color, note, text) = match &step.state {
+                    StepState::Pending => (Icon::StepPending, style::faint(), None, style::muted()),
+                    StepState::Running => (Icon::StatusRunning, style::run(), None, style::text()),
+                    StepState::Passed { detail } => (
+                        Icon::Check,
+                        style::run(),
+                        detail.as_deref().map(sentence_case),
+                        style::text(),
+                    ),
+                    StepState::Failed { message } => (
+                        Icon::X,
+                        style::fail(),
+                        Some(sentence_case(message)),
+                        style::text(),
+                    ),
+                };
+                let failed = matches!(step.state, StepState::Failed { .. });
+                div()
+                    .id(SharedString::from(format!("server-setup-step-{ix}")))
+                    .children(maybe_target(|| format!("server-setup-step-{ix}")))
+                    .flex()
+                    .flex_col()
+                    .gap(style::r(1.))
+                    .px(style::r(11.))
+                    .py(style::r(7.))
+                    .when(ix > 0, |d| d.border_t_1().border_color(style::border()))
+                    .when(failed, |d| {
+                        d.bg(style::mix(style::fail(), 0.06, style::panel()))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(style::r(9.))
                             .child(
                                 div()
-                                    .ty(style::ty::UI)
-                                    .text_color(style::text())
-                                    .child(format!("{}. {}", ix + 1, step.title)),
+                                    .flex_none()
+                                    .size(style::r(14.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(crate::icons::status_icon(
+                                        glyph,
+                                        style::icon::I12,
+                                        color,
+                                    )),
                             )
-                            .when_some(note, |d, note| {
-                                d.child(
-                                    div()
-                                        .ty(style::ty::CAPTION)
-                                        .text_color(
-                                            if matches!(step.state, StepState::Failed { .. }) {
-                                                style::fail()
-                                            } else {
-                                                style::muted()
-                                            },
-                                        )
-                                        .child(note),
-                                )
-                            }),
+                            .child(div().ty(ty).text_color(text).child(step.title)),
                     )
+                    .when_some(note, |d, note| {
+                        d.child(
+                            div()
+                                .pl(style::r(23.))
+                                .ty(style::ty::CAPTION)
+                                .text_color(if failed {
+                                    style::mix(style::fail(), 0.55, style::muted())
+                                } else {
+                                    style::muted()
+                                })
+                                .child(note),
+                        )
+                    })
             }))
     }
 }
 
 impl Render for ServerSetupModal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_focus(window, cx);
         let heading = self.machine.phase.heading();
-        let body = match &self.machine.phase {
-            SetupPhase::Destination { error, .. } => div()
-                .flex()
-                .flex_col()
-                .gap(style::r(12.))
-                .child(
+        let copied = self.manual_copied;
+        let body: Vec<gpui::AnyElement> = match &self.machine.phase {
+            SetupPhase::Destination { error, .. } => {
+                let has_error = error.is_some();
+                vec![
+                    note(
+                        "Enter a host from your SSH config, or user@host.",
+                        style::muted(),
+                    )
+                    .into_any_element(),
                     div()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::muted())
-                        .child("Enter an SSH destination from your SSH config, such as build, dev@example.com, or dev@192.168.1.50."),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(style::r(6.))
-                        .child(
-                            div()
-                                .ty(style::ty::LABEL)
-                                .text_color(style::text2())
-                                .child("SSH destination"),
-                        )
-                        .child(
-                            div()
-                                .id("server-setup-destination")
-                                .children(maybe_target(|| "server-setup-destination".to_owned()))
-                                .h(style::r(32.))
-                                .px(style::r(10.))
-                                .flex()
-                                .items_center()
-                                .rounded(style::radius::R6)
-                                .border_1()
-                                .border_color(if error.is_some() {
-                                    style::fail()
-                                } else {
-                                    style::border()
-                                })
-                                .bg(style::well())
-                                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                                    if event.keystroke.key == "enter"
-                                        && matches!(
-                                            this.machine.phase,
-                                            SetupPhase::Destination { .. }
-                                        )
-                                    {
-                                        cx.stop_propagation();
-                                        let destination = this.input.read(cx).text().to_owned();
-                                        this.dispatch(SetupEvent::Connect { destination }, cx);
-                                    }
-                                }))
-                                .child(self.input.clone()),
-                        ),
-                )
-                .when_some(error.clone(), |d, err| {
-                    d.child(div().ty(style::ty::CAPTION).text_color(style::fail()).child(err))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(style::r(8.))
-                        .child(
-                            Self::button("server-setup-cancel", "Cancel", false, true).on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.dispatch(SetupEvent::Cancel, cx)
-                                }),
-                            ),
-                        )
-                        .child(
-                            Self::button("server-setup-connect", "Connect", true, true).on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    let destination = this.input.read(cx).text().to_owned();
-                                    this.dispatch(SetupEvent::Connect { destination }, cx);
-                                }),
-                            ),
-                        ),
-                ),
-            SetupPhase::Checking { target } => div()
-                .flex()
-                .flex_col()
-                .gap(style::r(12.))
-                .child(
-                    div()
+                        .id("server-setup-destination")
+                        .children(maybe_target(|| "server-setup-destination".to_owned()))
+                        .h(style::r(30.))
+                        .px(style::r(9.))
                         .flex()
                         .items_center()
-                        .gap(style::r(8.))
-                        .ty(style::ty::UI)
-                        .text_color(style::text2())
-                        .child(icon(Icon::Refresh, style::icon::I13).text_color(style::accent()))
-                        .child(format!("Checking {} over SSH…", target.host_label())),
-                )
-                .child(
-                    div().flex().justify_end().child(
-                        Self::button("server-setup-cancel", "Cancel", false, true).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.dispatch(SetupEvent::Cancel, cx)
-                            }),
-                        ),
-                    ),
-                ),
+                        .rounded(style::radius::R6)
+                        .border_1()
+                        .border_color(if has_error {
+                            style::mix(style::fail(), 0.6, style::edge())
+                        } else {
+                            style::edge()
+                        })
+                        .bg(style::bg())
+                        .child(div().flex_1().min_w_0().child(self.input.clone()))
+                        .into_any_element(),
+                ]
+                .into_iter()
+                .chain(error.as_deref().map(|e| inline_error(e).into_any_element()))
+                .chain([Self::buttons([
+                    Self::cancel_button("Cancel", cx).into_any_element(),
+                    button("server-setup-connect", "Connect", Look::Plain)
+                        .children(maybe_target(|| "server-setup-connect".to_owned()))
+                        .child(kbd("↵", Look::Plain))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            let destination = this.input.read(cx).text().to_owned();
+                            this.dispatch(SetupEvent::Connect { destination }, cx);
+                        }))
+                        .into_any_element(),
+                ])
+                .into_any_element()])
+                .collect()
+            }
+            SetupPhase::Checking { target } => vec![
+                checking(&format!("Checking {} over SSH…", target.host_label()), cx),
+                Self::buttons([Self::cancel_button("Cancel", cx).into_any_element()])
+                    .into_any_element(),
+            ],
             SetupPhase::PreflightBlocked {
                 target,
                 issue,
                 retryable,
                 manual_open,
             } => {
-                let manual = InstallationDetails::manual_instructions(
-                    &target.destination,
-                    &target.channel,
-                );
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(div().ty(style::ty::UI).text_color(style::fail()).child(issue.clone()))
-                    .child(
-                        div()
-                            .id("server-setup-manual-toggle")
-                            .cursor_pointer()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::accent())
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.dispatch(SetupEvent::ToggleManual, cx)
-                            }))
-                            .child(if *manual_open {
-                                "Hide manual setup instructions"
-                            } else {
-                                "Manual setup instructions"
-                            }),
+                let host_label = target.host_label().to_owned();
+                let channel = target.channel.clone();
+                vec![
+                    inline_error(issue).into_any_element(),
+                    Self::manual_disclosure(
+                        *manual_open,
+                        &host_label,
+                        &channel,
+                        copied,
+                        |this, cx| this.dispatch(SetupEvent::ToggleManual, cx),
+                        cx,
                     )
-                    .when(*manual_open, |d| {
-                        d.child(
-                            div()
-                                .p(style::r(10.))
-                                .rounded(style::radius::R6)
-                                .bg(style::well())
-                                .ty(style::ty::CAPTION.mono())
-                                .text_color(style::text2())
-                                .child(manual),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(style::r(8.))
-                            .child(
-                                Self::button("server-setup-cancel", "Cancel", false, true)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.dispatch(SetupEvent::Cancel, cx)
-                                    })),
-                            )
-                            .when(*retryable, |d| {
-                                d.child(
-                                    Self::button("server-setup-retry", "Retry", true, true)
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.dispatch(SetupEvent::Retry, cx)
-                                        })),
+                    .into_any_element(),
+                    Self::buttons(
+                        [Self::cancel_button("Cancel", cx).into_any_element()]
+                            .into_iter()
+                            .chain(retryable.then(|| {
+                                Self::primary_button(
+                                    "server-setup-retry",
+                                    "Retry",
+                                    SetupEvent::Retry,
+                                    cx,
                                 )
-                            }),
+                                .into_any_element()
+                            })),
                     )
+                    .into_any_element(),
+                ]
             }
             SetupPhase::ProtocolSkew {
                 target,
@@ -2093,52 +2303,39 @@ impl Render for ServerSetupModal {
                 ..
             } => {
                 let host = target.host_label().to_owned();
+                let theirs = status.daemon_protocol.map_or_else(
+                    || "an unknown protocol".to_owned(),
+                    |p| format!("protocol {p}"),
+                );
+                let ours = chasm_protocol::PROTOCOL;
                 let detail = match kind {
                     SkewKind::ServerOlder => format!(
-                        "{host} runs daemon protocol {:?}; this desktop app speaks {}. Update {host} explicitly to continue. Reconnecting never replaces a server daemon automatically.",
-                        status.daemon_protocol,
-                        chasm_protocol::PROTOCOL
+                        "{host} runs an older Chasm ({theirs}; this app needs protocol {ours}). Updating replaces the server's Chasm; Chasm never does that on its own."
                     ),
                     SkewKind::DesktopOlder => format!(
-                        "{host} runs a newer daemon protocol ({:?}) than this desktop app ({}). Update Chasm on this machine to connect.",
-                        status.daemon_protocol,
-                        chasm_protocol::PROTOCOL
+                        "{host} runs a newer Chasm ({theirs}) than this app (protocol {ours}). Update Chasm on this machine to connect."
                     ),
                     SkewKind::Incompatible => format!(
-                        "{host}'s daemon protocol is incompatible with this desktop app ({}).",
-                        chasm_protocol::PROTOCOL
+                        "{host} runs {theirs}, which this app (protocol {ours}) can't talk to."
                     ),
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(div().ty(style::ty::UI).text_color(style::text2()).child(detail))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(style::r(8.))
-                            .child(
-                                Self::button("server-setup-cancel", "Cancel", false, true)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.dispatch(SetupEvent::Cancel, cx)
-                                    })),
-                            )
-                            .when(*kind == SkewKind::ServerOlder, |d| {
-                                d.child(
-                                    Self::button(
-                                        "server-setup-update",
-                                        format!("Update {host}…"),
-                                        true,
-                                        true,
-                                    )
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.dispatch(SetupEvent::StartUpdate, cx)
-                                    })),
+                vec![
+                    note(&detail, style::muted()).into_any_element(),
+                    Self::buttons(
+                        [Self::cancel_button("Cancel", cx).into_any_element()]
+                            .into_iter()
+                            .chain((*kind == SkewKind::ServerOlder).then(|| {
+                                Self::primary_button(
+                                    "server-setup-update",
+                                    format!("Update {host}"),
+                                    SetupEvent::StartUpdate,
+                                    cx,
                                 )
-                            }),
+                                .into_any_element()
+                            })),
                     )
+                    .into_any_element(),
+                ]
             }
             SetupPhase::IdentityMismatch {
                 display_name,
@@ -2147,66 +2344,54 @@ impl Render for ServerSetupModal {
                 pending_launches,
                 ..
             } => {
-                let has_pending = *pending_launches > 0;
-                let noun = if *pending_launches == 1 {
-                    "launch"
+                let pending = *pending_launches;
+                let noun = if pending == 1 { "launch" } else { "launches" };
+                let repair = if pending > 0 {
+                    button("server-setup-repair", "Abandon & Re-pair", Look::Danger)
+                        .children(maybe_target(|| "server-setup-repair".to_owned()))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.dispatch(SetupEvent::ConfirmAbandonAndRePair, cx)
+                        }))
                 } else {
-                    "launches"
+                    button("server-setup-repair", "Re-pair server", Look::Danger)
+                        .children(maybe_target(|| "server-setup-repair".to_owned()))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.dispatch(SetupEvent::ConfirmRePair, cx)
+                        }))
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(
-                        div()
-                            .ty(style::ty::UI)
-                            .text_color(style::fail())
-                            .child(format!(
-                                "The server at {display_name} reported store {actual_store_id}, but this app pinned {expected_store_id}. Pending actions are paused. Only re-pair if you intentionally rebuilt or replaced the server."
-                            )),
+                vec![
+                    note(
+                        &format!("The server at {display_name} isn't the one this app paired with. Pending actions are paused. Re-pair only if you rebuilt or replaced it."),
+                        style::muted(),
                     )
-                    .when(has_pending, |d| {
-                        d.child(
-                            div()
-                                .p(style::r(10.))
-                                .rounded(style::radius::R6)
-                                .bg(style::well())
-                                .ty(style::ty::CAPTION)
-                                .text_color(style::wait())
-                                .child(format!(
-                                    "{pending_launches} unresolved {noun} belong to the old store identity and cannot be checked on it. Abandoning clears them locally before re-pairing."
-                                )),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(style::r(8.))
-                            .child(
-                                Self::button("server-setup-cancel", "Cancel", false, true).on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.dispatch(SetupEvent::Cancel, cx)
-                                    }),
-                                ),
-                            )
-                            .child(if has_pending {
-                                Self::button(
-                                    "server-setup-repair",
-                                    "Abandon & Re-pair",
-                                    true,
-                                    true,
-                                )
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.dispatch(SetupEvent::ConfirmAbandonAndRePair, cx)
-                                }))
-                            } else {
-                                Self::button("server-setup-repair", "Re-pair server", true, true)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.dispatch(SetupEvent::ConfirmRePair, cx)
-                                    }))
-                            }),
+                    .into_any_element(),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(style::r(4.))
+                        .px(style::r(11.))
+                        .py(style::r(8.))
+                        .rounded(style::radius::R8)
+                        .border_1()
+                        .border_color(style::border())
+                        .child(id_row("Paired", expected_store_id))
+                        .child(id_row("Found", actual_store_id))
+                        .into_any_element(),
+                ]
+                .into_iter()
+                .chain((pending > 0).then(|| {
+                    note(
+                        &format!("{pending} unresolved {noun} belong to the old server and can't be checked on it. Re-pairing abandons them."),
+                        style::wait(),
                     )
+                    .into_any_element()
+                }))
+                .chain([Self::buttons([
+                    Self::cancel_button("Cancel", cx).into_any_element(),
+                    repair.into_any_element(),
+                ])
+                .into_any_element()])
+                .collect()
             }
             SetupPhase::ConfirmInstall {
                 target,
@@ -2214,141 +2399,52 @@ impl Render for ServerSetupModal {
                 details_open,
                 manual_open,
             } => {
-                let manual = InstallationDetails::manual_instructions(
-                    &target.destination,
-                    &target.channel,
-                );
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(
-                        div()
-                            .ty(style::ty::UI)
-                            .text_color(style::text2())
-                            .child("Chasm needs a background service on this server so agents can keep working when you disconnect."),
+                let host_label = target.host_label().to_owned();
+                let channel = target.channel.clone();
+                let details_body = details_open.then(|| Self::details_body(details));
+                vec![
+                    note(
+                        "Chasm runs a background service on the server so agents keep working after you disconnect. Your projects, sign-ins and conversations stay on this machine.",
+                        style::muted(),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(style::r(6.))
-                            .child(
-                                div()
-                                    .id("server-setup-details-toggle")
-                                    .children(maybe_target(|| {
-                                        "server-setup-details-toggle".to_owned()
-                                    }))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap(style::r(4.))
-                                    .ty(style::ty::LABEL)
-                                    .text_color(style::text())
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.dispatch(SetupEvent::ToggleDetails, cx)
-                                    }))
-                                    .child(
-                                        icon(
-                                            if *details_open {
-                                                Icon::ChevronDown
-                                            } else {
-                                                Icon::ChevronRight
-                                            },
-                                            style::icon::I10,
-                                        )
-                                        .text_color(style::muted()),
-                                    )
-                                    .child("Installation details"),
-                            )
-                            .when(*details_open, |d| {
-                                d.child(
-                                    div()
-                                        .p(style::r(10.))
-                                        .rounded(style::radius::R6)
-                                        .bg(style::well())
-                                        .flex()
-                                        .flex_col()
-                                        .gap(style::r(4.))
-                                        .ty(style::ty::CAPTION)
-                                        .text_color(style::text2())
-                                        .child(format!(
-                                            "Runs as {} with that account's file permissions.",
-                                            details.account
-                                        ))
-                                        .child(format!(
-                                            "Installs chasm, chasmd, and chasm-shim in {} and links {}.",
-                                            details.install_dir, details.bin_link
-                                        ))
-                                        .child(format!(
-                                            "Enables {} and checks that it stays running after logout.",
-                                            details.unit_path
-                                        ))
-                                        .child(
-                                            div()
-                                                .mt(style::r(4.))
-                                                .p(style::r(8.))
-                                                .rounded(style::radius::R5)
-                                                .bg(style::bg())
-                                                .ty(style::ty::CAPTION.mono())
-                                                .text_color(style::muted())
-                                                .child(details.service_unit.clone()),
-                                        ),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("server-setup-manual-toggle")
-                            .cursor_pointer()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::accent())
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.dispatch(SetupEvent::ToggleManual, cx)
-                            }))
-                            .child(if *manual_open {
-                                "Hide manual installation"
-                            } else {
-                                "Manual installation instructions"
-                            }),
-                    )
-                    .when(*manual_open, |d| {
-                        d.child(
-                            div()
-                                .p(style::r(10.))
-                                .rounded(style::radius::R6)
-                                .bg(style::well())
-                                .ty(style::ty::CAPTION.mono())
-                                .text_color(style::text2())
-                                .child(manual),
+                    .into_any_element(),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(style::r(8.))
+                        .child(Self::disclosure(
+                            "server-setup-details-toggle",
+                            "Installation details",
+                            *details_open,
+                            |this, cx| this.dispatch(SetupEvent::ToggleDetails, cx),
+                            details_body,
+                            cx,
+                        ))
+                        .child(Self::manual_disclosure(
+                            *manual_open,
+                            &host_label,
+                            &channel,
+                            copied,
+                            |this, cx| this.dispatch(SetupEvent::ToggleManual, cx),
+                            cx,
+                        ))
+                        .into_any_element(),
+                    Self::buttons([
+                        Self::cancel_button("Cancel", cx).into_any_element(),
+                        Self::primary_button(
+                            "server-setup-install",
+                            "Install",
+                            SetupEvent::StartInstall,
+                            cx,
                         )
-                    })
-                    .child(
-                        div()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::muted())
-                            .child("Your projects, sign-ins, and conversations stay on this machine."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(style::r(8.))
-                            .child(
-                                Self::button("server-setup-cancel", "Cancel", false, true)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.dispatch(SetupEvent::Cancel, cx)
-                                    })),
-                            )
-                            .child(
-                                Self::button("server-setup-install", "Install", true, true)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.dispatch(SetupEvent::StartInstall, cx)
-                                    })),
-                            ),
-                    )
+                        .into_any_element(),
+                    ])
+                    .into_any_element(),
+                ]
             }
             SetupPhase::Installing {
+                target,
+                mode,
                 steps,
                 registered_id,
                 error,
@@ -2358,105 +2454,119 @@ impl Render for ServerSetupModal {
                 ..
             } => {
                 let done_ready = registered_id.is_some();
-                let can_close_or_retry = error.is_some() && !*rolling_back;
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(Self::render_steps(steps))
-                    .when_some(error.clone(), |d, err| {
-                        let text = if *rolling_back {
-                            format!("{err} Rolling back setup changes…")
-                        } else if let Some(rb_err) = rollback_error {
-                            format!("{err} Rollback failed: {rb_err}")
-                        } else if *rolled_back {
-                            format!("{err} Setup changes were rolled back.")
-                        } else {
-                            err
-                        };
-                        d.child(
-                            div()
-                                .ty(style::ty::CAPTION)
-                                .text_color(style::fail())
-                                .child(text),
-                        )
+                let failed = error.is_some() && !*rolling_back;
+                let rollback: Option<gpui::AnyElement> = if error.is_none() {
+                    None
+                } else if *rolling_back {
+                    Some(checking("Rolling back setup changes…", cx))
+                } else if let Some(rb_err) = rollback_error {
+                    Some(inline_error(&format!("Rollback failed: {rb_err}")).into_any_element())
+                } else if *rolled_back {
+                    Some(note("Setup changes were rolled back.", style::muted()).into_any_element())
+                } else {
+                    None
+                };
+                // The step shows the failure; the error is repeated only
+                // when no step holds it.
+                let unplaced = error
+                    .as_deref()
+                    .filter(|_| {
+                        !steps
+                            .iter()
+                            .any(|s| matches!(s.state, StepState::Failed { .. }))
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(style::r(8.))
-                            .when(can_close_or_retry, |d| {
-                                d.child(
-                                    Self::button("server-setup-cancel", "Close", false, true)
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.dispatch(SetupEvent::Cancel, cx)
-                                        })),
-                                )
-                                .child(
-                                    Self::button("server-setup-retry", "Retry", false, true)
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.dispatch(SetupEvent::Retry, cx)
-                                        })),
-                                )
-                            })
-                            .child(
-                                Self::button("server-setup-done", "Done", true, done_ready).when(
-                                    done_ready,
-                                    |d| {
-                                        d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.dispatch(SetupEvent::Done, cx)
-                                        }))
-                                    },
-                                ),
-                            ),
+                    .map(|e| inline_error(e).into_any_element());
+                let manual = (failed && *mode == InstallMode::FreshInstall).then(|| {
+                    Self::manual_disclosure(
+                        self.failed_manual_open,
+                        target.host_label(),
+                        &target.channel,
+                        copied,
+                        |this, cx| {
+                            this.failed_manual_open = !this.failed_manual_open;
+                            cx.notify();
+                        },
+                        cx,
                     )
+                    .into_any_element()
+                });
+                let buttons: Vec<gpui::AnyElement> = if failed {
+                    vec![
+                        Self::cancel_button("Close", cx).into_any_element(),
+                        Self::primary_button("server-setup-retry", "Retry", SetupEvent::Retry, cx)
+                            .into_any_element(),
+                    ]
+                } else if done_ready {
+                    vec![
+                        Self::primary_button("server-setup-done", "Done", SetupEvent::Done, cx)
+                            .into_any_element(),
+                    ]
+                } else {
+                    vec![
+                        button_off("server-setup-done", "Done", Look::Plain)
+                            .children(maybe_target(|| "server-setup-done".to_owned()))
+                            .into_any_element(),
+                    ]
+                };
+                [Self::render_steps(steps).into_any_element()]
+                    .into_iter()
+                    .chain(unplaced)
+                    .chain(rollback)
+                    .chain(manual)
+                    .chain([Self::buttons(buttons).into_any_element()])
+                    .collect()
             }
         };
 
-        div()
-            .id("server-setup-modal")
-            .children(maybe_target(|| "server-setup-modal".to_owned()))
-            .key_context(crate::settings::KEY_CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(Self::on_dismiss))
-            .absolute()
-            .inset_0()
-            .bg(style::alpha(style::bg(), 0.72))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                // Only dismiss on backdrop when allowed; never bypass Done.
-                if this.machine.phase.can_dismiss_with_escape() {
-                    this.dispatch(SetupEvent::Cancel, cx);
-                }
-            }))
-            .child(
-                div()
-                    .id("server-setup-dialog")
-                    .w(style::r(480.))
-                    .max_w_full()
-                    .p(style::r(20.))
-                    .rounded(style::radius::R10)
-                    .border_1()
-                    .border_color(style::border())
-                    .bg(style::panel())
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(14.))
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .ty(style::ty::TITLE)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(style::strong())
-                            .child(heading),
-                    )
-                    .child(body),
-            )
+        sheet(
+            KEY_CONTEXT,
+            &self.focus,
+            window,
+            div()
+                .id("server-setup-modal")
+                .children(maybe_target(|| "server-setup-modal".to_owned()))
+                .flex()
+                .flex_col()
+                .gap(style::r(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(style::r(8.))
+                        .child(icon(Icon::Server, style::icon::I14).text_color(style::muted()))
+                        .child(crate::sheet::title(&heading, "", cx)),
+                )
+                .children(body),
+        )
+        .on_action(cx.listener(Self::on_dismiss))
+        .on_action(cx.listener(Self::on_confirm))
     }
+}
+
+/// A store identity, labelled, for the identity-changed sheet.
+fn id_row(key: &'static str, id: &str) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(style::r(10.))
+        .child(
+            div()
+                .w(style::r(52.))
+                .flex_none()
+                .ty(style::ty::LABEL)
+                .text_color(style::faint())
+                .child(key),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .ty(style::ty::CAPTION.mono())
+                .text_color(style::text2())
+                .child(SharedString::from(id.to_owned())),
+        )
 }
 
 /// Checks if a registered host's status implies an explicit update or re-pair action.

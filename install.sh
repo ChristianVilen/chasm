@@ -43,6 +43,9 @@ updates chasm instead.
 
 Environment variables:
   CHASM_VERSION       Install this version (0.1.0) rather than the latest
+  CHASM_HEADLESS      Set to 1 on Linux to install only the headless server
+                      binaries and systemd user service (no desktop app)
+  CHASM_CHANNEL       Channel name on Linux (default stable)
   CHASM_INSTALL_DIR   The directory holding Chasm.app on macOS (default
                      ~/Applications), the parent of chasm/ on Linux (default
                      ~/.local/lib)
@@ -165,23 +168,37 @@ install_macos() {
 
 install_linux() {
   local dest="${CHASM_INSTALL_DIR:-$HOME/.local/lib}" archive=chasm-linux-x86_64.tar.gz
+  local headless="${CHASM_HEADLESS:-0}"
+  local channel="${CHASM_CHANNEL:-stable}"
+  if [[ "$channel" != "stable" && ! "$channel" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+    die "CHASM_CHANNEL isn't a valid channel name: $channel"
+  fi
   fetch "$archive"
   tar -xzf "$archive"
   (cd chasm-linux && sha256sum -c --quiet SHA256SUMS) ||
     die "the archive's files don't match its SHA256SUMS"
-  local cli="$dest/chasm/chasm"
+  local dir_name="chasm"
+  [[ "$channel" != "stable" ]] && dir_name="chasm-$channel"
+  local cli="$dest/$dir_name/chasm"
   local upgrade=false
   [[ -x "$cli" ]] && upgrade=true
+  local install_args=(--dest "$dest" --bin-dir "$bin_dir")
+  [[ "$headless" == "1" ]] && install_args=(--headless "${install_args[@]}")
+  [[ "$channel" != "stable" ]] && install_args+=(--channel "$channel")
   # The archive's installer replaces an existing installation in one step.
-  chasm-linux/install --dest "$dest" --bin-dir "$bin_dir" </dev/null >/dev/null
+  chasm-linux/install "${install_args[@]}" </dev/null >/dev/null
   # As chasm update does: a running chasmd moves to the new build, and its
   # agents and terminals keep running.
   if $upgrade; then
     "$cli" ctl upgrade </dev/null >/dev/null || log_warning "chasmd still runs the previous build; run chasm ctl restart"
   fi
   echo
-  log_success "chasm $("$cli" --version | awk '{ print $2 }') is installed in $dest/chasm. Open chasm from your applications menu, or run:"
-  echo "  $dest/chasm/chasm-app"
+  if [[ "$headless" == "1" ]]; then
+    log_success "chasm $("$cli" --version | awk '{ print $2 }') (headless) is installed in $dest/$dir_name."
+  else
+    log_success "chasm $("$cli" --version | awk '{ print $2 }') is installed in $dest/$dir_name. Open chasm from your applications menu, or run:"
+    echo "  $dest/$dir_name/chasm-app"
+  fi
   path_hint
 }
 

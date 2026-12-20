@@ -62,16 +62,27 @@ EOF
   else
     mkdir -p "$tree/chasm-linux"
     fake_cli "$version" >"$tree/chasm-linux/chasm"
-    # The fake installer copies the CLI into --dest/chasm and links it.
+    # The fake installer copies the CLI into --dest/chasm[-<channel>] and links it.
     cat >"$tree/chasm-linux/install" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "install $*" >>"$CHASM_TEST_LOG"
-dest=$2 bin=$4
-mkdir -p "$dest/chasm" "$bin"
-cp "$(dirname "$0")/chasm" "$dest/chasm/chasm"
-ln -sfn "$dest/chasm/chasm" "$bin/chasm"
-echo "Installed $dest/chasm."
+dest="" bin="" channel="stable"
+while (($#)); do
+  case "$1" in
+    --headless) shift ;;
+    --dest) dest=$2; shift 2 ;;
+    --bin-dir) bin=$2; shift 2 ;;
+    --channel) channel=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+dir_name="chasm"
+[[ "$channel" != "stable" ]] && dir_name="chasm-$channel"
+mkdir -p "$dest/$dir_name" "$bin"
+cp "$(dirname "$0")/chasm" "$dest/$dir_name/chasm"
+ln -sfn "$dest/$dir_name/chasm" "$bin/$dir_name"
+echo "Installed $dest/$dir_name."
 EOF
     chmod +x "$tree/chasm-linux/chasm" "$tree/chasm-linux/install"
     (cd "$tree/chasm-linux" && sha256sum chasm install >SHA256SUMS)
@@ -182,6 +193,22 @@ unsupported Linux aarch64 "for x86-64 only; this machine is aarch64"
 if [[ $platform != macos-aarch64 ]]; then
   # sysctl tells Rosetta apart from an Intel Mac; only check where it's absent.
   unsupported Darwin x86_64 "Apple silicon Macs only; this Mac is x86_64"
+fi
+
+if [[ $platform == linux-x86_64 ]]; then
+  # Headless Linux install forwards --headless and optional --channel.
+  home="$work/headless"
+  run "$home" CHASM_HEADLESS=1
+  [[ $status == 0 ]] || fail "headless install failed: $out"
+  grep -q "^install --headless --dest $home/.local/lib --bin-dir $home/.local/bin$" "$home/log" ||
+    fail "headless install didn't pass --headless: $(cat "$home/log" 2>/dev/null)"
+  home="$work/headless-chan"
+  run "$home" CHASM_HEADLESS=1 CHASM_CHANNEL=dev-chasm
+  [[ $status == 0 ]] || fail "headless channel install failed: $out"
+  grep -q "^install --headless --dest $home/.local/lib --bin-dir $home/.local/bin --channel dev-chasm$" "$home/log" ||
+    fail "headless channel install didn't pass --channel: $(cat "$home/log" 2>/dev/null)"
+  run "$work/bad-channel" CHASM_HEADLESS=1 CHASM_CHANNEL="bad/channel"
+  refused "valid channel name" || fail "bad CHASM_CHANNEL accepted: $out"
 fi
 
 out="$(bash "$installer" --help)"

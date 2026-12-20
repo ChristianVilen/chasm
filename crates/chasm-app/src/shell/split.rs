@@ -1236,14 +1236,32 @@ impl Shell {
                 div()
                     .id(SharedString::from(format!("terminal-host-{id}")))
                     .children(crate::dev_control::maybe_target(|| "terminal-header-host"))
-                    .flex_none()
+                    // A narrow pane shortens the host before the shell's title.
+                    .min_w(style::r(48.))
+                    .max_w(style::r(180.))
+                    .map(|mut d| {
+                        d.style().flex_shrink = Some(4.);
+                        d
+                    })
                     .flex()
                     .items_center()
                     .gap(style::space::S4)
                     .ty(style::ty::LABEL)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(color)
-                    .child(SharedString::from(name)),
+                    .child(
+                        icon(
+                            if is_remote {
+                                Icon::Server
+                            } else {
+                                Icon::Laptop
+                            },
+                            style::icon::I12,
+                        )
+                        .flex_none()
+                        .text_color(color),
+                    )
+                    .child(div().min_w_0().truncate().child(SharedString::from(name))),
             )
         });
         // One that waits says so in its place.
@@ -1460,7 +1478,18 @@ impl Shell {
                 let host_name = crate::hosts::HostRegistry::try_global(cx)
                     .map(|reg| reg.read(cx).host_display_name(self.host.id()).to_owned())
                     .unwrap_or_else(|| "remote server".to_owned());
+                let explicit = crate::hosts::HostRegistry::try_global(cx).is_some_and(|reg| {
+                    reg.read(cx).entry(self.host.id()).is_some_and(|e| {
+                        matches!(
+                            e.status(cx),
+                            crate::hosts::HostStatus::ExplicitlyDisconnected
+                        )
+                    })
+                });
                 let text = match row.map(|r| &r.lifecycle) {
+                    _ if disconnected_remote && explicit => {
+                        format!("{host_name} is disconnected. Reconnect to use this shell.")
+                    }
                     _ if disconnected_remote => {
                         format!("{host_name} is offline. Input is blocked until you reconnect.")
                     }
@@ -1893,6 +1922,17 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(style::space::S6)
+                    .child(
+                        icon(
+                            if self.host.id().is_local() {
+                                Icon::Laptop
+                            } else {
+                                Icon::Server
+                            },
+                            style::icon::I14,
+                        )
+                        .text_color(color),
+                    )
                     .child(
                         div()
                             .flex_none()
