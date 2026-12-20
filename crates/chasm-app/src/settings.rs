@@ -996,7 +996,7 @@ impl SettingsPage {
             .p(style::r(8.))
             .flex()
             .flex_col()
-            .gap(style::r(1.))
+            .gap(style::r(2.))
             .border_r_1()
             .border_color(style::border())
             .children(Section::FORMS.map(item))
