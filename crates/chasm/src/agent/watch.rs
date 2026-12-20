@@ -475,8 +475,7 @@ mod tests {
 
     #[test]
     fn the_skill_s_example_is_a_proposal() {
-        let body = chasm_core::skill::BODY;
-        let section = &body[body.find("## Watch for something").unwrap()..];
+        let section = chasm_core::skill::WATCH;
         let start = section.find("```json\n").unwrap() + "```json\n".len();
         let json = &section[start..start + section[start..].find("```").unwrap()];
         let p: WatchProposal = serde_json::from_str(json).unwrap();

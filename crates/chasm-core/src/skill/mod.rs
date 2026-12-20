@@ -3,9 +3,11 @@
 //! chasmd's plugin. [`COORDINATOR`] teaches running work across agents,
 //! also a skill, [`COORDINATOR_SKILL_MD`]; [`MERGE`] is the steps a worker
 //! follows to merge its own branch, which a coordinator tells it to read
-//! with `chasm skill merge`. [`MERGE`], [`REBASE`], [`PR`], [`WORKTREE`]
-//! and [`COORDINATOR_ROLE`] are also what chasmd puts ahead of a typed
-//! `/merge`, `/rebase`, `/pr`, `/worktree` or `/coordinator`.
+//! with `chasm skill merge`; [`WATCH`] is how to propose a background
+//! watch, which the guide points to as `chasm skill watch`. [`MERGE`],
+//! [`REBASE`], [`PR`], [`WORKTREE`] and [`COORDINATOR_ROLE`] are also what
+//! chasmd puts ahead of a typed `/merge`, `/rebase`, `/pr`, `/worktree` or
+//! `/coordinator`.
 
 /// The guide.
 pub const BODY: &str = include_str!("skill.md");
@@ -51,6 +53,9 @@ pub const SKILL_MD: &str = concat!(
 
 /// The coordinator guide.
 pub const COORDINATOR: &str = include_str!("skill_coordinator.md");
+
+/// How to propose and manage a background watch.
+pub const WATCH: &str = include_str!("skill_watch.md");
 
 /// The steps a worker follows to merge its own branch.
 pub const MERGE: &str = include_str!("skill_merge.md");

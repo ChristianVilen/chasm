@@ -67,6 +67,7 @@ enum Commands {
     Doctor(doctor::Args),
     /// Print a guide for agents using chasm: by default the one on agents,
     /// history and terminals; `coordinator` for running work across agents,
+    /// `watch` for proposing a background watch,
     /// `merge`, `rebase` or `pr` for working on the current branch,
     /// `worktree` for starting tasks in new worktrees
     Skill {
@@ -112,6 +113,7 @@ impl From<Split> for chasm_protocol::layout::Direction {
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum SkillTopic {
     Coordinator,
+    Watch,
     Merge,
     Rebase,
     Pr,
@@ -187,6 +189,7 @@ fn run() -> Result<ExitCode> {
             match topic {
                 None => chasm_core::skill::BODY,
                 Some(SkillTopic::Coordinator) => chasm_core::skill::COORDINATOR,
+                Some(SkillTopic::Watch) => chasm_core::skill::WATCH,
                 Some(SkillTopic::Merge) => chasm_core::skill::MERGE,
                 Some(SkillTopic::Rebase) => chasm_core::skill::REBASE,
                 Some(SkillTopic::Pr) => chasm_core::skill::PR,
@@ -253,6 +256,7 @@ mod tests {
         let guides = [
             chasm_core::skill::BODY,
             chasm_core::skill::COORDINATOR,
+            chasm_core::skill::WATCH,
             chasm_core::skill::MERGE,
             chasm_core::skill::REBASE,
             chasm_core::skill::PR,
