@@ -47,9 +47,45 @@ fn watch_actions(cx: &mut VisualTestContext) -> Vec<String> {
                 Some(format!("confirm {} {}", watch.0, rev.0))
             }
             Action::StopWatch { watch, .. } => Some(format!("stop {}", watch.0)),
+            Action::ReviseWatch {
+                watch,
+                base,
+                proposal,
+                ..
+            } => Some(format!(
+                "revise {} {} {}",
+                watch.0,
+                base.0,
+                (proposal.model.as_ref())
+                    .map_or("none".into(), |m| format!("{}/{}", m.harness, m.model))
+            )),
             _ => None,
         })
         .collect()
+}
+
+/// chasmd's reply to the latest action: done.
+fn ack_last(cx: &mut VisualTestContext) {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let (action_id, _) = *hub.acted().last().expect("an action");
+        let result = chasm_protocol::ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx);
+    });
+    find::tests::frames(cx);
+}
+
+/// The menu row of Claude's `model`, below its heading.
+fn claude_item(model: &str) -> String {
+    let models = chasm_model::Harness::Claude.models();
+    let at = models
+        .iter()
+        .position(|m| m.id == model)
+        .expect("a Claude model");
+    format!("menu-item-{}", at + 1)
 }
 
 fn mounted(cx: &mut TestAppContext) -> (Vec<Entity<ChatView>>, &mut VisualTestContext) {
@@ -186,4 +222,109 @@ fn a_draft_whose_sources_fail_to_load_can_still_be_cancelled(cx: &mut TestAppCon
     assert!(drawn(cx, "watch-start-w1").is_none());
     click(cx, "watch-cancel-w1");
     assert_eq!(watch_actions(cx), ["stop w1"]);
+}
+
+#[gpui::test]
+fn a_draft_without_a_model_asks_for_one_and_revises_with_it(cx: &mut TestAppContext) {
+    let (_, cx) = mounted(cx);
+    let mut draft = summary("w1", WatchState::Draft {});
+    draft.model = None;
+    let mut l = live(2, "");
+    l.watches = vec![draft.clone()];
+    serve_live(cx, vec![(1, l.clone())], 1);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    let problem = "choose the model its checks run with".to_owned();
+    answer(
+        cx,
+        asked[0].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&draft, vec![problem])),
+        },
+    );
+    // The card offers a choice, and Start stays disabled meanwhile.
+    assert!(drawn(cx, "watch-model-w1").is_some());
+    click(cx, "watch-start-w1");
+    assert_eq!(watch_actions(cx), Vec::<String>::new());
+    // Nothing is picked until the user picks: the menu opens on Claude's
+    // heading, then its models in order.
+    click(cx, "watch-model-w1");
+    assert!(drawn(cx, "menu-panel").is_some());
+    click(cx, &claude_item("haiku"));
+    assert_eq!(watch_actions(cx), ["revise w1 1 claude/haiku"]);
+    assert!(drawn(cx, "menu-panel").is_none());
+    ack_last(cx);
+    // Its revision, once in, shows the model and can start.
+    let mut revised = draft.clone();
+    revised.rev = WatchRev(2);
+    revised.model = Some(chasm_protocol::WatchModel {
+        harness: chasm_model::Harness::Claude,
+        model: "haiku".into(),
+        effort: None,
+    });
+    l.watches = vec![revised.clone()];
+    serve_live(cx, vec![(1, l)], 2);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    assert_eq!(asked.len(), 2);
+    answer(
+        cx,
+        asked[1].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&revised, vec![])),
+        },
+    );
+    assert!(drawn(cx, "watch-model-w1").is_none());
+    click(cx, "watch-start-w1");
+    assert_eq!(
+        watch_actions(cx),
+        ["revise w1 1 claude/haiku", "confirm w1 2"]
+    );
+}
+
+#[gpui::test]
+fn a_model_with_a_problem_can_be_changed_but_not_started(cx: &mut TestAppContext) {
+    let (_, cx) = mounted(cx);
+    let draft = summary("w1", WatchState::Draft {});
+    let mut l = live(2, "");
+    l.watches = vec![draft.clone()];
+    serve_live(cx, vec![(1, l)], 1);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    let problem = "Claude isn't verified to check watches without tools yet".to_owned();
+    answer(
+        cx,
+        asked[0].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&draft, vec![problem])),
+        },
+    );
+    click(cx, "watch-start-w1");
+    assert_eq!(watch_actions(cx), Vec::<String>::new());
+    click(cx, "watch-model-w1");
+    click(cx, &claude_item("sonnet"));
+    assert_eq!(watch_actions(cx), ["revise w1 1 claude/sonnet"]);
+}
+
+#[gpui::test]
+fn the_model_button_closes_its_open_menu(cx: &mut TestAppContext) {
+    let (_, cx) = mounted(cx);
+    let mut draft = summary("w1", WatchState::Draft {});
+    draft.model = None;
+    let mut l = live(2, "");
+    l.watches = vec![draft.clone()];
+    serve_live(cx, vec![(1, l)], 1);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    answer(
+        cx,
+        asked[0].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&draft, vec!["choose the model".into()])),
+        },
+    );
+    click(cx, "watch-model-w1");
+    assert!(drawn(cx, "menu-panel").is_some());
+    click(cx, "watch-model-w1");
+    assert!(drawn(cx, "menu-panel").is_none());
 }

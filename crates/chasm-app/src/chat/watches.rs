@@ -10,12 +10,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use chasm_model::Harness;
 use chasm_protocol::{
-    Action, FetchBody, FetchReq, WatchDetail, WatchEnd, WatchId, WatchKeyRule, WatchLifetime,
-    WatchModel, WatchPause, WatchRev, WatchRun, WatchRunOutcome, WatchSpec, WatchStage, WatchState,
-    WatchSummary,
+    Action, FetchBody, FetchReq, LiveSnapshot, WatchDetail, WatchEnd, WatchId, WatchKeyRule,
+    WatchLifetime, WatchModel, WatchPause, WatchRev, WatchRun, WatchRunOutcome, WatchSpec,
+    WatchStage, WatchState, WatchSummary,
 };
-use chasm_ui::menu::anchored_menu;
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, SharedString, WeakEntity, div,
@@ -53,13 +54,15 @@ pub(super) struct Watches {
     pub(super) mark_hovered: bool,
     /// The watch the popover opens for once the chat lists it running.
     menu_wanted: Option<WatchId>,
+    /// The draft whose card's model menu is open.
+    model_menu: Option<WatchId>,
 }
 
 impl Watches {
     /// What a draft's setup card shows, which its row's version follows:
     /// its revision's spec (1), its loading (0) or a failure (2), and
-    /// whether its sources show.
-    pub(super) fn card_state(&self, watch: &WatchSummary) -> (u8, bool) {
+    /// whether its sources and its model menu show.
+    pub(super) fn card_state(&self, watch: &WatchSummary) -> (u8, bool, bool) {
         let shown = if self.spec_of(watch).is_some() {
             1
         } else if self.failed.contains(&watch.id) {
@@ -67,7 +70,11 @@ impl Watches {
         } else {
             0
         };
-        (shown, self.reviewing.contains(&watch.id))
+        (
+            shown,
+            self.reviewing.contains(&watch.id),
+            self.model_menu.as_ref() == Some(&watch.id),
+        )
     }
 
     /// The spec of `watch`'s latest revision, once fetched.
@@ -95,6 +102,19 @@ pub(super) fn running(watches: &[WatchSummary]) -> Vec<&WatchSummary> {
 /// problem. chasmd lists a missing program or model among them.
 pub(super) fn start_blocked(spec: &WatchSpec) -> Option<String> {
     spec.problems.first().cloned()
+}
+
+/// Whether the card of `spec` offers a choice of model: it has none, or
+/// a problem not about one of its sources, which may be its model's.
+pub(super) fn wants_model(spec: &WatchSpec) -> bool {
+    let of_source = |problem: &str| {
+        (spec.proposal.sources.iter()).any(|s| {
+            problem
+                .strip_prefix(s.source.as_str())
+                .is_some_and(|r| r.starts_with(": "))
+        })
+    };
+    spec.proposal.model.is_none() || spec.problems.iter().any(|p| !of_source(p))
 }
 
 /// "1 day", "15 minutes", "90 seconds", "1.5 seconds".
@@ -383,6 +403,11 @@ impl ChatView {
         let listed: Vec<WatchSummary> = self.watch_list(cx).to_vec();
         (self.watches.details).retain(|id, _| listed.iter().any(|w| &w.id == id));
         (self.watches.reviewing).retain(|id| drafts(&listed).any(|w| &w.id == id));
+        if (self.watches.model_menu.as_ref())
+            .is_some_and(|id| !drafts(&listed).any(|w| &w.id == id))
+        {
+            self.watches.model_menu = None;
+        }
         for draft in drafts(&listed) {
             self.want_watch(draft, false, cx);
         }
@@ -597,6 +622,9 @@ impl ChatView {
         for problem in &spec.problems {
             body = body.child(warning(problem.clone(), style::fail()));
         }
+        if wants_model(spec) {
+            body = body.child(self.watch_model_picker(id, spec, can, cx));
+        }
         if spec.replaces.is_some() {
             body = body.child(line("Starting it ends the watch it replaces."));
         }
@@ -673,6 +701,146 @@ impl ChatView {
             .child(body)
             .child(foot);
         centered(column().child(card)).into_any_element()
+    }
+
+    /// The models a check of this chat's watches can run with: Claude's,
+    /// and Pi's as this chat's Pi agent lists them. `current` is checked.
+    fn watch_model_choices(
+        &self,
+        current: Option<&WatchModel>,
+        cx: &App,
+    ) -> Vec<MenuItem<WatchModel>> {
+        let choice = |harness: Harness, id: &str, name: &str, subtitle: Option<&str>| {
+            let model = WatchModel {
+                harness,
+                model: id.to_owned(),
+                effort: None,
+            };
+            MenuItem::action(name.to_owned(), model.clone())
+                .checked(current == Some(&model))
+                .when_some(subtitle.map(str::to_owned), MenuItem::subtitle)
+        };
+        let mut items = vec![
+            MenuItem::heading(Harness::Claude.display_name())
+                .icon(Icon::Claude.path(), 13.)
+                .icon_color(style::claude()),
+        ];
+        items.extend(
+            Harness::Claude
+                .models()
+                .iter()
+                .map(|m| choice(Harness::Claude, m.id, m.name, Some(m.description))),
+        );
+        // Not another harness's, while a change of harness is on its way.
+        let pi = (self.live_ref(cx))
+            .filter(|_| self.harness() == Harness::Pi && !self.harness_pending())
+            .map_or(&[][..], LiveSnapshot::models);
+        if !pi.is_empty() {
+            items.push(MenuItem::heading(Harness::Pi.display_name()));
+            items.extend(
+                pi.iter()
+                    .map(|m| choice(Harness::Pi, &m.id, &m.name, m.provider.as_deref())),
+            );
+        }
+        items
+    }
+
+    /// The draft `id`'s choice of model, which sends its revision `spec`
+    /// again with the model picked. Nothing is picked for the user.
+    fn watch_model_picker(
+        &self,
+        id: &WatchId,
+        spec: &WatchSpec,
+        can: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = id.0.clone();
+        let open = can && self.watches.model_menu.as_ref() == Some(id);
+        let label = match spec.proposal.model {
+            Some(_) => "Change model",
+            None => "Choose model",
+        };
+        // The button and its menu share it, so the button closes the menu.
+        let owner = (cx.entity_id(), "watch-model-menu", key.clone());
+        let toggle = {
+            let watch = id.clone();
+            let owner = owner.clone();
+            ui::button(format!("watch-model-{key}"), label, Tone::Secondary, can)
+                .relative()
+                .children(crate::dev_control::maybe_target({
+                    let key = key.clone();
+                    move || format!("watch-model-{key}")
+                }))
+                .debug_selector({
+                    let key = key.clone();
+                    move || format!("watch-model-{key}")
+                })
+                .when(can, |b| {
+                    b.on_menu_click(
+                        owner,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.watches.model_menu = Some(watch.clone());
+                            this.invalidate(cx);
+                        }),
+                    )
+                })
+        };
+        let menu = open.then(|| {
+            let items = self.watch_model_choices(spec.proposal.model.as_ref(), cx);
+            let this = cx.entity().downgrade();
+            let dismiss = this.clone();
+            let (session, watch, base) = (self.session, id.clone(), spec.rev);
+            let proposal = spec.proposal.clone();
+            anchored_menu(
+                menu_panel(
+                    &items,
+                    move |model: WatchModel, _, cx| {
+                        let mut proposal = proposal.clone();
+                        proposal.model = Some(model);
+                        let action = Action::ReviseWatch {
+                            session,
+                            watch: watch.clone(),
+                            base,
+                            proposal: Box::new(proposal),
+                            from: None,
+                        };
+                        this.update(cx, |this, cx| {
+                            this.watches.model_menu = None;
+                            this.act_on_watch(&watch, action, cx);
+                            this.invalidate(cx);
+                        })
+                        .ok();
+                    },
+                    move |_, cx| {
+                        dismiss
+                            .update(cx, |this, cx| {
+                                this.watches.model_menu = None;
+                                this.invalidate(cx);
+                            })
+                            .ok();
+                    },
+                )
+                .filterable("Filter models")
+                .owner(owner)
+                .described(96.),
+            )
+            .id("watch-model-menu")
+            .anchor(gpui::Anchor::TopLeft)
+            .offset_y(style::r(4.))
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .pt(style::space::S4)
+            .child(
+                div()
+                    .relative()
+                    .child(toggle)
+                    .children(menu.map(|m| div().absolute().bottom_0().left_0().child(m))),
+            )
+            .child(line("Checks run with the model you choose"))
+            .into_any_element()
     }
 
     /// The header's mark: how many watches run for this chat, which
@@ -1008,7 +1176,6 @@ impl ChatView {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use chasm_model::Harness;
     use chasm_protocol::{
         WatchExecutable, WatchKeyRule, WatchLimits, WatchProposal, WatchSource, WatchTrigger,
     };
@@ -1141,6 +1308,20 @@ pub(crate) mod tests {
             start_blocked(&detail(&s, vec![problem.clone()]).spec),
             Some(problem)
         );
+    }
+
+    #[test]
+    fn a_missing_model_or_a_problem_not_a_source_s_wants_a_model() {
+        let s = summary("w1", WatchState::Draft {});
+        assert!(!wants_model(&detail(&s, vec![]).spec));
+        // A source's own problem is no reason to change the model.
+        let missing = "tori: flea not found".to_owned();
+        assert!(!wants_model(&detail(&s, vec![missing]).spec));
+        let judge = "Codex can't check watches; choose a Claude or Pi model".to_owned();
+        assert!(wants_model(&detail(&s, vec![judge]).spec));
+        let mut none = s.clone();
+        none.model = None;
+        assert!(wants_model(&detail(&none, vec![]).spec));
     }
 
     #[test]

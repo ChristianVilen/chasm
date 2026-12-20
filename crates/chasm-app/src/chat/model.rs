@@ -1034,10 +1034,15 @@ pub(super) fn finding_card(card: &chasm_protocol::WatchFinding, stop: bool) -> R
 }
 
 /// The row of a draft watch's setup card, drawn again for each revision,
-/// once its spec is in (`loaded`) and as its sources show or hide
-/// (`reviewing`).
-pub(super) fn watch_setup(watch: &chasm_protocol::WatchSummary, shown: u8, reviewing: bool) -> Row {
-    let ver = rehash(0, (watch.rev, shown, reviewing));
+/// once its spec is in (`loaded`), as its sources show or hide
+/// (`reviewing`) and as its model menu opens or closes (`menu`).
+pub(super) fn watch_setup(
+    watch: &chasm_protocol::WatchSummary,
+    shown: u8,
+    reviewing: bool,
+    menu: bool,
+) -> Row {
+    let ver = rehash(0, (watch.rev, shown, reviewing, menu));
     let mut row = row(RowKey::WatchSetup(watch.id.clone()), 0, ver);
     row.gap = Gap::Normal;
     row
