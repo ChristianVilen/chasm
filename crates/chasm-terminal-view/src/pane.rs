@@ -24,18 +24,19 @@
 
 use std::time::Duration;
 
-use chasm_client::terminal::{SendError, Status, Viewer};
+use chasm_client::ssh::{RemoteTerminalConnector, SshConfig};
+use chasm_client::terminal::{SendError, ShimSocket, Status, Target as TerminalTarget, Viewer};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
 use chasm_shim_protocol::{
     Effect, InputEvent, Key, KeyKind, MAX_CELLS, MAX_COLS, MAX_ROWS, Mods, Screen,
 };
 use chasm_ui::tokens::ty::{self, Typed};
-use chasm_ui::tokens::{border, color};
+use chasm_ui::tokens::{border, color, radius, space};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, KeyUpEvent, ParentElement, Pixels, Point, Render, SharedString,
-    Styled, Task, Window, div,
+    StatefulInteractiveElement, Styled, Task, Window, div,
 };
 
 use crate::element::TerminalElement;
@@ -132,9 +133,99 @@ impl TerminalSettings {
 
 impl gpui::Global for TerminalSettings {}
 
+/// Validated remote SSH endpoint config guaranteed to carry a non-empty pinned
+/// `store_id` and valid channel.
+#[derive(Clone)]
+pub struct PinnedSshConfig(SshConfig);
+
+/// Where a [`TerminalPane`] attaches for one terminal run.
+#[derive(Clone)]
+pub enum TerminalEndpoint {
+    /// Local PTY shim socket in `paths`.
+    Local { paths: ChannelPaths },
+    /// Remote PTY shim attached over a dedicated SSH bridge stream.
+    Remote(PinnedSshConfig),
+}
+
+impl TerminalEndpoint {
+    pub fn local(paths: ChannelPaths) -> Self {
+        Self::Local { paths }
+    }
+
+    pub fn remote(config: SshConfig) -> Result<Self, String> {
+        if config.pinned_store_id.as_deref().is_none_or(str::is_empty) {
+            return Err("remote terminal requires a pinned store_id".to_owned());
+        }
+        // Validate transport and channel early before mounting any pane.
+        let _ = RemoteTerminalConnector::new(config.clone())?;
+        Ok(Self::Remote(PinnedSshConfig(config)))
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self, Self::Remote(_))
+    }
+
+    pub(crate) fn local_paths(&self) -> Option<&ChannelPaths> {
+        match self {
+            Self::Local { paths } => Some(paths),
+            Self::Remote(_) => None,
+        }
+    }
+
+    fn target(&self, terminal: TerminalId, run: RunSeq) -> TerminalTarget {
+        match self {
+            Self::Local { paths } => TerminalTarget::new(paths, terminal, run),
+            Self::Remote(PinnedSshConfig(config)) => {
+                TerminalTarget::for_channel(&config.channel, terminal, run)
+            }
+        }
+    }
+
+    fn attach(
+        &self,
+        terminal: TerminalId,
+        run: RunSeq,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Viewer, String> {
+        let target = self.target(terminal, run);
+        match self {
+            Self::Local { paths } => Ok(Viewer::attach(target, ShimSocket(paths.clone()), wake)),
+            Self::Remote(PinnedSshConfig(config)) => {
+                let connector = RemoteTerminalConnector::new(config.clone())?;
+                Ok(Viewer::attach(target, connector, wake))
+            }
+        }
+    }
+
+    fn reattach(
+        &self,
+        viewer: &Viewer,
+        terminal: TerminalId,
+        run: RunSeq,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Viewer, String> {
+        let target = self.target(terminal, run);
+        match self {
+            Self::Local { paths } => Ok(viewer.reattach(target, ShimSocket(paths.clone()), wake)),
+            Self::Remote(PinnedSshConfig(config)) => {
+                let connector = RemoteTerminalConnector::new(config.clone())?;
+                Ok(viewer.reattach(target, connector, wake))
+            }
+        }
+    }
+}
+
+/// Callback invoked when the user clicks `Reconnect` or presses Enter on a
+/// suspended or failed remote terminal. Must NOT re-enter this pane's entity;
+/// returning `Ok(Some(endpoint))` triggers reattachment inside the pane itself,
+/// while `Ok(None)` signals that host reconnection has been initiated and the
+/// pane should wait for the host to become `Ready`.
+type ReconnectFn =
+    std::rc::Rc<dyn Fn(&mut Window, &mut App) -> Result<Option<TerminalEndpoint>, String>>;
+
 /// A live view of one terminal run.
 pub struct TerminalPane {
-    paths: ChannelPaths,
+    endpoint: TerminalEndpoint,
     terminal: TerminalId,
     run: RunSeq,
     pub(crate) viewer: Viewer,
@@ -143,6 +234,20 @@ pub struct TerminalPane {
     /// The find bar, while open.
     pub(crate) find: Option<FindBar>,
     status: Status,
+    /// The last verified connection number observed in `Ready(Attached)`.
+    last_conn: Option<u64>,
+    /// True once the owning daemon's Index reports the run ended/failed.
+    host_ended: bool,
+    /// True while the host is explicitly disconnected or revoked.
+    suspended: bool,
+    /// True once `set_suspended(true)` closed the active viewer stream so the
+    /// next host `Ready` transition reattaches a fresh viewer.
+    needs_reattach: bool,
+    /// True while the user asked to reconnect and the owning host is still
+    /// connecting back to `Ready`.
+    waiting_for_host: bool,
+    /// Optional reconnect action handler owned by the host shell.
+    on_reconnect: Option<ReconnectFn>,
     size: Option<Size>,
     /// Whether the pane has focus in an active window, as last told to
     /// the viewer.
@@ -188,11 +293,46 @@ impl TerminalPane {
     ) -> Self {
         let (wake, pump) = pump(cx);
         let viewer = Viewer::open(paths.clone(), terminal, run, wake);
-        Self::with_viewer(paths, terminal, run, viewer, pump, window, cx)
+        Self::with_viewer(
+            TerminalEndpoint::local(paths),
+            terminal,
+            run,
+            viewer,
+            pump,
+            window,
+            cx,
+        )
+    }
+
+    /// Attaches to run `run` of `terminal` on a verified remote server.
+    pub fn open_remote(
+        config: SshConfig,
+        terminal: TerminalId,
+        run: RunSeq,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Self, String> {
+        let endpoint = TerminalEndpoint::remote(config)?;
+        Self::open_with_endpoint(endpoint, terminal, run, window, cx)
+    }
+
+    /// Attaches to run `run` of `terminal` through `endpoint`.
+    pub fn open_with_endpoint(
+        endpoint: TerminalEndpoint,
+        terminal: TerminalId,
+        run: RunSeq,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Self, String> {
+        let (wake, pump) = pump(cx);
+        let viewer = endpoint.attach(terminal, run, wake)?;
+        Ok(Self::with_viewer(
+            endpoint, terminal, run, viewer, pump, window, cx,
+        ))
     }
 
     fn with_viewer(
-        paths: ChannelPaths,
+        endpoint: TerminalEndpoint,
         terminal: TerminalId,
         run: RunSeq,
         viewer: Viewer,
@@ -200,6 +340,7 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let is_remote = endpoint.is_remote();
         let last_color_revision = cx
             .try_global::<chasm_ui::theme::Theme>()
             .map(|t| t.color_revision);
@@ -208,6 +349,8 @@ impl TerminalPane {
             let mut view = TerminalView::empty(cx);
             view.set_font(TerminalFont::from_theme(cx), cx);
             view.set_theme(initial_theme, cx);
+            view.set_remote_mode(is_remote, cx);
+            view.set_takes_input(!is_remote, cx);
             view
         });
         // The config's font, terminal size, and terminal colours are the theme's.
@@ -269,7 +412,7 @@ impl TerminalPane {
         let mut keyboard = Keyboard::default();
         keyboard.option_as_meta = TerminalSettings::get(cx).option_as_meta;
         let pane = Self {
-            paths,
+            endpoint,
             terminal,
             run,
             viewer,
@@ -277,6 +420,12 @@ impl TerminalPane {
             focus_handle,
             find: None,
             status: Status::Connecting,
+            last_conn: None,
+            host_ended: false,
+            suspended: false,
+            needs_reattach: false,
+            waiting_for_host: false,
+            on_reconnect: None,
             size: None,
             focused: false,
             blink_off: false,
@@ -334,17 +483,141 @@ impl TerminalPane {
         self.send_theme(cx);
     }
 
+    pub fn endpoint(&self) -> &TerminalEndpoint {
+        &self.endpoint
+    }
+
+    /// Sets whether the host's Index reports that this run has exited or failed.
+    pub fn set_host_ended(&mut self, ended: bool, cx: &mut Context<Self>) {
+        if self.host_ended != ended {
+            self.host_ended = ended;
+            if ended {
+                self.needs_reattach = false;
+                self.waiting_for_host = false;
+            }
+            let accepts = self.takes_input();
+            self.view
+                .update(cx, |view, cx| view.set_takes_input(accepts, cx));
+            if !accepts {
+                self.keyboard.reset();
+                self.preedit = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Returns true when the pane's viewer stream must be reattached once its
+    /// remote host is `Ready` again.
+    pub fn needs_reattach(&self) -> bool {
+        self.needs_reattach || matches!(self.status, Status::Failed(_))
+    }
+
+    /// Updates whether the pane is waiting on a host-level reconnect to reach
+    /// `Ready` before reattaching its terminal stream.
+    pub fn set_waiting_for_host(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        if self.waiting_for_host != waiting {
+            self.waiting_for_host = waiting;
+            cx.notify();
+        }
+    }
+
+    /// Suspends or resumes a remote terminal pane when the host connection is
+    /// disconnected, identity-mismatched, or revoked. Suspending closes the
+    /// underlying SSH viewer stream while keeping the last rendered screen.
+    /// Never falls back to local.
+    pub fn set_suspended(&mut self, suspended: bool, cx: &mut Context<Self>) {
+        if self.suspended != suspended {
+            self.suspended = suspended;
+            if suspended {
+                self.viewer.disconnect();
+                self.needs_reattach = true;
+                self.keyboard.reset();
+                self.preedit = None;
+                self.pending_image = None;
+                self._blink = None;
+                self.blink_off = false;
+            }
+            let accepts = self.takes_input();
+            self.view
+                .update(cx, |view, cx| view.set_takes_input(accepts, cx));
+            cx.notify();
+        }
+    }
+
+    /// Installs an optional host-level reconnect callback invoked when the user
+    /// clicks `Reconnect` or presses Enter on a suspended/failed remote
+    /// terminal.
+    pub fn set_on_reconnect(
+        &mut self,
+        cb: impl Fn(&mut Window, &mut App) -> Result<Option<TerminalEndpoint>, String> + 'static,
+    ) {
+        self.on_reconnect = Some(std::rc::Rc::new(cb));
+    }
+
+    /// Reattaches using a freshly resolved `endpoint` (for example after host
+    /// re-pair or config edit), keeping the verified child identity and screen.
+    pub fn reconnect_with_endpoint(&mut self, endpoint: TerminalEndpoint, cx: &mut Context<Self>) {
+        if self.host_ended || matches!(self.status, Status::Exited { .. }) {
+            return;
+        }
+        self.endpoint = endpoint;
+        self.reconnect(cx);
+    }
+
+    fn trigger_reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host_ended || matches!(self.status, Status::Exited { .. }) {
+            return;
+        }
+        if let Some(cb) = self.on_reconnect.clone() {
+            match cb(window, cx) {
+                Ok(Some(endpoint)) => self.reconnect_with_endpoint(endpoint, cx),
+                Ok(None) => {
+                    self.needs_reattach = true;
+                    self.waiting_for_host = true;
+                    let accepts = self.takes_input();
+                    self.view
+                        .update(cx, |view, cx| view.set_takes_input(accepts, cx));
+                    cx.notify();
+                }
+                Err(err) => self.show_notice(err, cx),
+            }
+        } else {
+            self.reconnect(cx);
+        }
+    }
+
     /// Attaches again to the same run with a new viewer, keeping the last
     /// screen until the new one arrives: after the viewer gave up. The new
     /// viewer keeps the size, theme and focus, and accepts only the child
     /// the old one reached.
     pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        if self.host_ended || matches!(self.status, Status::Exited { .. }) {
+            return;
+        }
         let (wake, pump) = pump(cx);
-        let viewer = (self.viewer).reopen(self.paths.clone(), self.terminal, self.run, wake);
+        let viewer = match self
+            .endpoint
+            .reattach(&self.viewer, self.terminal, self.run, wake)
+        {
+            Ok(viewer) => viewer,
+            Err(err) => {
+                self.show_notice(format!("couldn't reconnect: {err}"), cx);
+                return;
+            }
+        };
         // Dropping the old viewer closes its connection.
         self.viewer = viewer;
         self._pump = pump;
         self.status = Status::Connecting;
+        self.suspended = false;
+        self.needs_reattach = false;
+        self.waiting_for_host = false;
+        self.keyboard.reset();
+        self.preedit = None;
+        self.pending_image = None;
+        let accepts = self.takes_input();
+        self.view
+            .update(cx, |view, cx| view.set_takes_input(accepts, cx));
         cx.notify();
     }
 
@@ -526,11 +799,26 @@ impl TerminalPane {
         }
         // The view notifies for the screen; the pane repaints with it.
         let mut reattached = false;
+        let next_conn = match &updates.status {
+            Status::Ready(attached) => Some(attached.conn),
+            _ => None,
+        };
+        if next_conn != self.last_conn {
+            // Never carry key-release or IME composition state across drops
+            // or reconnects to a different connection generation.
+            self.keyboard.reset();
+            self.preedit = None;
+            self.last_conn = next_conn;
+        }
         if updates.status != self.status {
             reattached = matches!(updates.status, Status::Ready(_));
             self.status = updates.status;
             cx.notify();
         }
+        // Pane is the single source of truth for effective input eligibility.
+        let accepts = self.takes_input();
+        self.view
+            .update(cx, |view, cx| view.set_takes_input(accepts, cx));
         self.find_updates(updates.found.take(), reattached, cx);
         for effect in updates.effects {
             cx.emit(match effect {
@@ -646,10 +934,18 @@ impl TerminalPane {
         }
     }
 
-    /// Whether the program can take input: it hasn't exited and the
-    /// connection hasn't failed.
+    /// Whether the program can take input. Remote terminals require a live
+    /// verified `Ready` stream so offline keystrokes are discarded instead of
+    /// buffered or sent later.
     fn takes_input(&self) -> bool {
-        !matches!(self.status, Status::Exited { .. } | Status::Failed(_))
+        if self.host_ended || self.suspended || self.needs_reattach {
+            return false;
+        }
+        if self.endpoint.is_remote() {
+            matches!(self.viewer.status(), Status::Ready(_))
+        } else {
+            !matches!(self.status, Status::Exited { .. } | Status::Failed(_))
+        }
     }
 
     /// Prints a trace line with the screen's revision.
@@ -668,12 +964,19 @@ impl TerminalPane {
         match self.status {
             Status::Failed(_) => {
                 if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
-                    self.reconnect(cx);
+                    self.trigger_reconnect(window, cx);
                     cx.stop_propagation();
                 }
                 return;
             }
             Status::Exited { .. } => return,
+            _ if !self.takes_input() => {
+                // Discard offline input cleanly on disconnected/suspended remotes.
+                if self.endpoint.is_remote() {
+                    cx.stop_propagation();
+                }
+                return;
+            }
             _ => {}
         }
         let capslock = window.capslock().on;
@@ -795,6 +1098,9 @@ impl TerminalPane {
     /// Drops the scrollback and the rows above the cursor, whose row
     /// becomes the top one. A program on the alternate screen keeps it.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if !self.takes_input() {
+            return;
+        }
         match self.viewer.clear() {
             Ok(()) => self.view.update(cx, |view, cx| {
                 view.clear_selection();
@@ -856,42 +1162,97 @@ impl TerminalPane {
     }
 
     /// What to draw over the screen, if anything.
-    fn overlay(&self, cx: &App) -> Option<gpui::Div> {
+    fn overlay(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if self.host_ended && !self.exit_notice {
+            return None;
+        }
         let has_screen = self.view.read(cx).screen().is_some();
-        let text: SharedString = match &self.status {
-            Status::Connecting if !has_screen => {
-                if !self.connecting_label(cx) {
-                    return None;
-                }
-                return Some(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(color::muted())
-                        .child("Connecting…"),
-                );
+        let is_remote = self.endpoint.is_remote();
+        let show_reconnect = !self.host_ended
+            && (self.suspended
+                || self.needs_reattach
+                || matches!(self.status, Status::Failed(_))
+                || (is_remote && has_screen && matches!(self.status, Status::Connecting)));
+        let text: SharedString = if self.suspended {
+            if self.waiting_for_host {
+                "Disconnected · reconnecting… (input blocked)".into()
+            } else {
+                "Disconnected · input blocked".into()
             }
-            Status::Connecting => "Reconnecting…".into(),
-            Status::Ready(_) => self.notice.clone()?,
-            Status::Exited { .. } if !self.exit_notice => return None,
-            Status::Exited { status, signal } => match (status, signal) {
-                (_, Some(signal)) => format!("Exited: killed by signal {signal}").into(),
-                (Some(status), None) => format!("Exited with status {status}").into(),
-                (None, None) => "Exited".into(),
-            },
-            Status::Failed(failure) => format!("{failure}. Press Enter to reconnect.").into(),
+        } else if self.needs_reattach {
+            "Disconnected · reconnecting… (input blocked)".into()
+        } else {
+            match &self.status {
+                Status::Connecting if !has_screen => {
+                    if !self.connecting_label(cx) {
+                        return None;
+                    }
+                    return Some(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(color::muted())
+                            .child("Connecting…"),
+                    );
+                }
+                Status::Connecting if is_remote => {
+                    "Disconnected · reconnecting… (input blocked)".into()
+                }
+                Status::Connecting => "Reconnecting…".into(),
+                Status::Ready(_) => self.notice.clone()?,
+                Status::Exited { .. } if !self.exit_notice => return None,
+                Status::Exited { status, signal } => match (status, signal) {
+                    (_, Some(signal)) => format!("Exited: killed by signal {signal}").into(),
+                    (Some(status), None) => format!("Exited with status {status}").into(),
+                    (None, None) => "Exited".into(),
+                },
+                Status::Failed(failure) => format!("{failure}. Input is blocked.").into(),
+            }
         };
-        let color = match &self.status {
-            Status::Failed(_) => color::fail(),
-            Status::Exited {
-                status: Some(0), ..
-            } => color::muted(),
-            Status::Exited { .. } => color::wait(),
-            _ => color::text(),
+        let fg = if (self.suspended && !self.waiting_for_host)
+            || matches!(self.status, Status::Failed(_))
+        {
+            color::fail()
+        } else if self.waiting_for_host
+            || self.needs_reattach
+            || (is_remote && has_screen && matches!(self.status, Status::Connecting))
+        {
+            color::wait()
+        } else {
+            match &self.status {
+                Status::Exited {
+                    status: Some(0), ..
+                } => color::muted(),
+                Status::Exited { .. } => color::wait(),
+                _ => color::text(),
+            }
         };
+        let reconnect_btn = show_reconnect.then(|| {
+            div()
+                .id("terminal-reconnect")
+                .flex_none()
+                .px(space::S8)
+                .py(space::S2)
+                .rounded(radius::R5)
+                .border_1()
+                .border_color(color::edge())
+                .bg(color::panel2())
+                .cursor_pointer()
+                .ty(ty::LABEL)
+                .text_color(color::text())
+                .hover(|s| s.bg(color::hover()))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.trigger_reconnect(window, cx);
+                }))
+                .child("Reconnect")
+        });
         Some(
             div()
                 .absolute()
@@ -900,12 +1261,16 @@ impl TerminalPane {
                 .right_0()
                 .px_2()
                 .py_1()
+                .flex()
+                .items_center()
+                .gap(space::S8)
                 .bg(color::alpha(color::panel(), 0.94))
                 .border_t(border::HAIRLINE)
                 .border_color(color::edge())
                 .ty(ty::LABEL)
-                .text_color(color)
-                .child(text),
+                .text_color(fg)
+                .child(div().flex_1().min_w_0().truncate().child(text))
+                .children(reconnect_btn),
         )
     }
 }

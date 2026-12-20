@@ -400,6 +400,9 @@ pub struct Props<'a> {
     /// What came and went as the live rows took over the afterimage's.
     pub swap: Option<&'a Swap<'a>>,
     pub tone: Tone,
+    /// Number of visible shortcut lines preceding this host section in
+    /// multi-host mode (`0` in single-host mode).
+    pub shortcut_offset: usize,
 }
 
 /// The live rows taking over the ones the launch drew: lines only they
@@ -1041,6 +1044,16 @@ struct Ctx<'a> {
     props: &'a Props<'a>,
     on_event: OnEvent,
     now_ms: i64,
+}
+
+impl Ctx<'_> {
+    /// Shifts a host-local line shortcut (`1..=9`) by this section's offset in
+    /// the flattened multi-host list.
+    fn shortcut(&self, local: Option<usize>) -> Option<usize> {
+        local?
+            .checked_add(self.props.shortcut_offset)
+            .filter(|&n| n <= focus::SHORTCUTS)
+    }
 }
 
 /// A row of the sidebar's scrolling list, which draws only the rows in

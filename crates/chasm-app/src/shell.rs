@@ -877,6 +877,7 @@ impl Shell {
             this.refresh_status(cx);
             this.take_waiting_clicks(cx);
             this.leave_stale(cx);
+            this.sync_remote_terminals(cx);
             cx.notify()
         })
         .detach();
@@ -1542,7 +1543,70 @@ impl Shell {
         self.refresh_status(cx);
         cx.notify();
     }
+}
 
+/// Host-level status fields supplied from `HostId::Local` so the bottom-left
+/// status bar stays scoped to this Mac while viewing a remote host.
+#[derive(Clone, Debug, PartialEq)]
+struct LocalStatusOverride {
+    conn: status_bar::Conn,
+    channel: Option<String>,
+    live: Option<usize>,
+    resources: Option<crate::resources::StatusItem>,
+    plugin_problem: Option<String>,
+}
+
+/// Pure description of a connection banner for unit testing and rendering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ConnBannerSpec {
+    pub message: String,
+    pub show_diagnose: bool,
+    pub reconnect: bool,
+    pub detail: Option<String>,
+    pub connecting: bool,
+}
+
+/// Builds the connection banner copy and actions for a remote host when not
+/// `Ready` / `Synchronizing` / `Incompatible` / `CrashLoop`.
+pub(super) fn remote_connection_banner(
+    host_name: &str,
+    explicit: bool,
+    state: &crate::sync::state::SyncState,
+) -> ConnBannerSpec {
+    if explicit {
+        return ConnBannerSpec {
+            message: format!(
+                "Disconnected from {host_name}. Remote agents keep working on the server; cached \
+                 chats and terminals are read-only until you reconnect."
+            ),
+            show_diagnose: false,
+            reconnect: true,
+            detail: None,
+            connecting: false,
+        };
+    }
+    if !state.welcomed() && state.error().is_none() {
+        return ConnBannerSpec {
+            message: format!("Connecting to {host_name}…"),
+            show_diagnose: false,
+            reconnect: false,
+            detail: None,
+            connecting: true,
+        };
+    }
+    ConnBannerSpec {
+        message: format!(
+            "Lost connection to {host_name}. Reconnecting; remote agents keep working on the \
+             server."
+        ),
+        show_diagnose: false,
+        reconnect: true,
+        detail: state.error().map(str::to_owned),
+        connecting: false,
+    }
+}
+
+impl Shell {
     /// Brings the bottom bar up to date with the connection, the index and
     /// the worktree shown, and has it draw again if that changed what it
     /// shows. A plan usage window's reset changes it too: it is refreshed
@@ -1552,13 +1616,17 @@ impl Shell {
     }
 
     /// Refreshes the status bar. In multi-host mode, `local_override` supplies
-    /// `This Mac`'s live agent count and memory readout so the bar stays
-    /// scoped to the local machine even while viewing a remote host.
+    /// `This Mac`'s daemon connection, live agent count, and memory readout so
+    /// the bar stays scoped to the local machine even while viewing a remote
+    /// host.
     fn refresh_status_with_local(
         &mut self,
-        local_override: Option<(Option<usize>, Option<crate::resources::StatusItem>)>,
+        local_override: Option<LocalStatusOverride>,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() && local_override.is_none() {
+            return;
+        }
         let now_ms = sidebar::now_ms();
         let hub = self.hub.read(cx);
         let daemon = match hub.view(&self.index) {
@@ -1571,10 +1639,6 @@ impl Shell {
         let usage = daemon.map_or(&[][..], |d| d.usage.as_slice());
         let worktree = self.selected_worktree();
         let jobs = crate::resources::Latest::get_for(self.host.id(), cx);
-        let (override_live, override_resources) = match local_override {
-            Some((live, res)) => (Some(live), Some(res)),
-            None => (None, None),
-        };
         let mut state = status_bar::derive(&status_bar::Inputs {
             sync: hub.state(),
             launching: self.unloaded(),
@@ -1592,11 +1656,15 @@ impl Shell {
             layout: &self.bar_layout,
             now_ms,
         });
-        if let Some(live) = override_live {
-            state.live = live;
-        }
-        if let Some(res) = override_resources {
-            state.resources = res;
+        if let Some(ov) = local_override {
+            state.conn = ov.conn;
+            state.channel = ov.channel;
+            state.live = ov.live;
+            state.resources = ov.resources;
+            state.plugin_problem = ov.plugin_problem;
+            state.update = crate::updates::Updates::try_global(cx)
+                .and_then(|u| u.read(cx).item())
+                .filter(|_| state.conn != status_bar::Conn::Superseded);
         }
         let reset = status_bar::next_reset(usage, now_ms);
         let model = self.loaded.then(|| self.model.clone());
@@ -1610,7 +1678,11 @@ impl Shell {
                     cx.background_executor().timer(wait).await;
                     let _ = this.update(cx, |this, cx| {
                         this.status_reset = None;
-                        this.refresh_status(cx);
+                        if this.host.id().is_local() {
+                            this.refresh_status(cx);
+                        } else {
+                            cx.emit(WindowEvent::RefreshStatus);
+                        }
                     });
                 });
                 (at, task)
@@ -3946,6 +4018,128 @@ impl Shell {
         cx.notify();
     }
 
+    /// Synchronizes mounted remote terminal panes with host connection health,
+    /// identity mismatch, and daemon-reported exit state. When the host returns
+    /// to `Ready`, failed/suspended non-ended panes reattach with a fresh
+    /// endpoint.
+    fn sync_remote_terminals(&mut self, cx: &mut Context<Self>) {
+        let HostId::Remote(server_id) = self.host.id().clone() else {
+            return;
+        };
+        let explicit = self.remote_explicitly_disconnected(cx);
+        let suspended = self.remote_terminals_suspended(cx);
+        let reconnecting = !explicit
+            && !self.host.is_revoked()
+            && self.hub.read(cx).state().identity_mismatch().is_none();
+        let fresh_endpoint = (!suspended)
+            .then(|| {
+                HostRegistry::try_global(cx)
+                    .and_then(|reg| reg.read(cx).remote_terminal_config(&server_id, cx))
+                    .and_then(|cfg| chasm_terminal_view::TerminalEndpoint::remote(cfg).ok())
+            })
+            .flatten();
+        let ids: Vec<TerminalId> = self.terminals.keys().copied().collect();
+        for id in ids {
+            let ended = self.ended(id).is_some();
+            if let Some(mounted) = self.terminals.get(&id) {
+                Self::apply_remote_terminal_state(
+                    &mounted.pane,
+                    ended,
+                    suspended,
+                    reconnecting,
+                    fresh_endpoint.as_ref(),
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn sync_remote_terminal(&self, id: TerminalId, cx: &mut Context<Self>) {
+        let HostId::Remote(server_id) = self.host.id().clone() else {
+            return;
+        };
+        let Some(mounted) = self.terminals.get(&id) else {
+            return;
+        };
+        let ended = self.ended(id).is_some();
+        let explicit = self.remote_explicitly_disconnected(cx);
+        let suspended = self.remote_terminals_suspended(cx);
+        let reconnecting = !explicit
+            && !self.host.is_revoked()
+            && self.hub.read(cx).state().identity_mismatch().is_none();
+        let fresh_endpoint = (!suspended)
+            .then(|| {
+                HostRegistry::try_global(cx)
+                    .and_then(|reg| reg.read(cx).remote_terminal_config(&server_id, cx))
+                    .and_then(|cfg| chasm_terminal_view::TerminalEndpoint::remote(cfg).ok())
+            })
+            .flatten();
+        Self::apply_remote_terminal_state(
+            &mounted.pane,
+            ended,
+            suspended,
+            reconnecting,
+            fresh_endpoint.as_ref(),
+            cx,
+        );
+    }
+
+    fn apply_remote_terminal_state(
+        pane: &Entity<TerminalPane>,
+        ended: bool,
+        suspended: bool,
+        reconnecting: bool,
+        fresh_endpoint: Option<&chasm_terminal_view::TerminalEndpoint>,
+        cx: &mut App,
+    ) {
+        pane.update(cx, |pane, cx| {
+            let should_reattach = pane.needs_reattach();
+            pane.set_host_ended(ended, cx);
+            if ended {
+                return;
+            }
+            if suspended {
+                pane.set_suspended(true, cx);
+                pane.set_waiting_for_host(reconnecting, cx);
+            } else if should_reattach {
+                if let Some(ep) = fresh_endpoint.cloned() {
+                    pane.reconnect_with_endpoint(ep, cx);
+                }
+            } else {
+                pane.set_waiting_for_host(false, cx);
+                pane.set_suspended(false, cx);
+            }
+        });
+    }
+
+    fn remote_explicitly_disconnected(&self, cx: &App) -> bool {
+        let HostId::Remote(server_id) = self.host.id() else {
+            return false;
+        };
+        if self.hub.read(cx).state().explicitly_disconnected() {
+            return true;
+        }
+        HostRegistry::try_global(cx).is_some_and(|reg| {
+            reg.read(cx)
+                .entry(&HostId::Remote(server_id.clone()))
+                .and_then(|e| e.record())
+                .is_some_and(|r| r.explicitly_disconnected)
+        })
+    }
+
+    fn remote_terminals_suspended(&self, cx: &App) -> bool {
+        if !matches!(self.host.id(), HostId::Remote(_)) {
+            return false;
+        }
+        if self.host.is_revoked() || self.remote_explicitly_disconnected(cx) {
+            return true;
+        }
+        let hub = self.hub.read(cx);
+        hub.state().identity_mismatch().is_some()
+            || !hub.state().connected()
+            || !hub.state().daemon_ready()
+    }
+
     /// Opens a view of terminal `id`'s run `run`. A popup's view is
     /// followed so the popup ends when its shell does.
     fn mount(
@@ -3956,23 +4150,88 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.host.id().is_local() {
-            // Remote PTY shim attachment lands in a later phase; never open
-            // a local shim socket for a remote terminal ID.
-            return;
-        }
-        let paths = self.paths.clone();
-        let router = Self::link_router(id, cx);
-        let pane = cx.new(|cx| {
-            let mut pane = TerminalPane::open(paths, id, run, window, cx);
-            pane.set_padding(terminal_padding(), cx);
-            pane.set_link_router(router, cx);
-            // A split pane's own line says it ended, and how to go on.
-            if !popup {
-                pane.hide_exit_notice();
+        let host_id = self.host.id().clone();
+        let pane = match &host_id {
+            HostId::Local => {
+                let paths = self.paths.clone();
+                let router = Self::link_router(id, cx);
+                cx.new(|cx| {
+                    let mut pane = TerminalPane::open(paths, id, run, window, cx);
+                    pane.set_padding(terminal_padding(), cx);
+                    pane.set_link_router(router, cx);
+                    // A split pane's own line says it ended, and how to go on.
+                    if !popup {
+                        pane.hide_exit_notice();
+                    }
+                    pane
+                })
             }
-            pane
-        });
+            HostId::Remote(server_id) => {
+                // Never fall back to a local shim socket for a remote terminal.
+                let Some(config) = HostRegistry::try_global(cx)
+                    .and_then(|reg| reg.read(cx).remote_terminal_config(server_id, cx))
+                else {
+                    return;
+                };
+                let server_id = server_id.clone();
+                let endpoint = match chasm_terminal_view::TerminalEndpoint::remote(config) {
+                    Ok(endpoint) => endpoint,
+                    Err(err) => {
+                        self.notice = Some(Notice::Failed(format!(
+                            "Couldn't attach to remote terminal: {err}"
+                        )));
+                        return;
+                    }
+                };
+                let ended = self.ended(id).is_some();
+                let suspended = self.remote_terminals_suspended(cx);
+                let router = Self::link_router(id, cx);
+                cx.new(|cx| {
+                    let mut pane = TerminalPane::open_with_endpoint(endpoint, id, run, window, cx)
+                        .expect("validated remote terminal endpoint");
+                    pane.set_padding(terminal_padding(), cx);
+                    pane.set_link_router(router, cx);
+                    pane.set_host_ended(ended, cx);
+                    pane.set_suspended(suspended, cx);
+                    if !popup {
+                        pane.hide_exit_notice();
+                    }
+                    let server_id = server_id.clone();
+                    // Returns the fresh endpoint instead of re-entering this
+                    // pane entity mutably.
+                    pane.set_on_reconnect(move |_window, cx| {
+                        let Some(reg) = HostRegistry::try_global(cx) else {
+                            return Err("Host registry unavailable.".to_owned());
+                        };
+                        let ready = reg
+                            .read(cx)
+                            .entry(&HostId::Remote(server_id.clone()))
+                            .is_some_and(|entry| {
+                                let s = entry.hub().read(cx).state();
+                                !s.explicitly_disconnected()
+                                    && s.connected()
+                                    && s.daemon_ready()
+                                    && s.identity_mismatch().is_none()
+                            });
+                        if !ready {
+                            reg.update(cx, |r, cx| r.reconnect_remote(&server_id, cx))?;
+                            let Some(_) = reg.read(cx).remote_terminal_config(&server_id, cx)
+                            else {
+                                return Err("Remote host is not ready to reattach.".to_owned());
+                            };
+                            // Host reconnect has been initiated; sync_remote_terminals
+                            // will reattach this pane as soon as the host reaches Ready.
+                            return Ok(None);
+                        }
+                        let Some(cfg) = reg.read(cx).remote_terminal_config(&server_id, cx) else {
+                            return Err("Remote host is not ready to reattach.".to_owned());
+                        };
+                        chasm_terminal_view::TerminalEndpoint::remote(cfg).map(Some)
+                    });
+                    pane
+                })
+            }
+        };
         let events = cx.subscribe_in(
             &pane,
             window,
@@ -4537,6 +4796,60 @@ impl Shell {
         if self.restart_phase(cx).is_some() {
             return Some(self.restart_banner(cx));
         }
+        if self.server_unreachable(cx)
+            && let HostId::Remote(server_id) = self.host.id().clone()
+        {
+            let state = self.hub.read(cx).state();
+            let host_name = HostRegistry::try_global(cx)
+                .map(|r| r.read(cx).host_display_name(self.host.id()).to_owned())
+                .unwrap_or_else(|| server_id.to_string());
+            let explicit = self.remote_explicitly_disconnected(cx);
+            let spec = remote_connection_banner(&host_name, explicit, state);
+            let tone = if spec.connecting {
+                style::muted()
+            } else {
+                style::wait()
+            };
+            let (tone, message) = match held {
+                Some(held) => (style::wait(), held),
+                None => (tone, spec.message),
+            };
+            let srv_for_btn = server_id.clone();
+            return Some(
+                strip(
+                    tone,
+                    message,
+                    spec.detail.map(|d| {
+                        chasm_ui::selectable::SelectableText::new(
+                            "banner-detail-text",
+                            SharedString::from(d),
+                        )
+                        .into_any_element()
+                    }),
+                    cx,
+                )
+                .when(spec.show_diagnose, |d| {
+                    d.children(self.diagnose_button("diagnose", cx))
+                })
+                .children(spec.reconnect.then(|| {
+                    button("reconnect-host", "Reconnect").on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            if let Some(reg) = HostRegistry::try_global(cx) {
+                                if let Err(err) =
+                                    reg.update(cx, |r, cx| r.reconnect_remote(&srv_for_btn, cx))
+                                {
+                                    this.notice = Some(Notice::Failed(err));
+                                    cx.notify();
+                                }
+                            } else {
+                                this.hub.update(cx, |hub, cx| hub.retry(cx));
+                            }
+                        },
+                    ))
+                }))
+                .into_any_element(),
+            );
+        }
         let Some(note) = self.connection_note(cx) else {
             return match held {
                 Some(held) => Some(strip(style::wait(), held, None, cx).into_any_element()),
@@ -4786,7 +5099,15 @@ impl Shell {
                             .ty(style::ty::BODY)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(style::text2())
-                            .child("Open a project"),
+                            .child(match self.host.id() {
+                                HostId::Local => SharedString::from("Open a project"),
+                                remote => {
+                                    let name = HostRegistry::try_global(cx)
+                                        .map(|r| r.read(cx).host_display_name(remote).to_owned())
+                                        .unwrap_or_else(|| remote.to_string());
+                                    SharedString::from(format!("Open a project on {name}"))
+                                }
+                            }),
                     )
                     .child(
                         div()
@@ -5051,15 +5372,28 @@ pub(crate) fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::
         .child(label.into())
 }
 
+/// Which Settings view a host asks [`Root`] to open on `HostId::Local`.
+#[derive(Clone, Debug)]
+pub(crate) enum SettingsRequest {
+    General,
+    ProjectRoots,
+    AddProjectRoot,
+    Server(crate::hosts::ServerId),
+    AddServer,
+}
+
 /// Events bubbled from a per-host [`Shell`] up to [`Root`] for window-wide
 /// multi-host actions.
 #[derive(Clone, Debug)]
 pub(crate) enum WindowEvent {
     StepLine { forward: bool },
     NextAttention(Option<chasm_protocol::AttentionRank>),
+    SelectNumberedLine(u8),
     OpenSearchHit { host: HostId, hit: Box<HistoryHit> },
     SwitchHost(crate::hosts::ServerId),
     OpenRemoteProject(crate::hosts::ServerId),
+    OpenSettings(SettingsRequest),
+    RefreshStatus,
 }
 
 impl gpui::EventEmitter<WindowEvent> for Shell {}
@@ -5073,13 +5407,16 @@ pub struct Root {
     active_host: HostId,
     collapsed_hosts: std::collections::BTreeSet<HostId>,
     multi_sidebar: Option<(Entity<multi_sidebar::MultiSidebar>, Entity<Spinners>)>,
+    pending_scroll_to_host: Option<HostId>,
     while_away:
         std::collections::BTreeMap<crate::hosts::ServerId, crate::sidebar::hosts::WhileAwaySummary>,
     recovery: crate::reconnect::RecoveryTracker,
     traversal: Option<(traversal::Key, HostId)>,
     shell_subs: std::collections::BTreeMap<HostId, Subscription>,
+    _local_shell_sub: Option<Subscription>,
     paths: ChannelPaths,
     _registry_sub: Subscription,
+    _launch_sub: Option<Subscription>,
     _window_subs: Vec<Subscription>,
 }
 
@@ -5102,36 +5439,20 @@ impl Root {
             let sub = cx.subscribe_in(
                 &shell,
                 window,
-                |this, _, event: &WindowEvent, window, cx| match event {
-                    WindowEvent::StepLine { forward } => {
-                        this.step_line_across_hosts(*forward, window, cx)
-                    }
-                    WindowEvent::NextAttention(rank) => {
-                        this.next_attention_across_hosts(*rank, window, cx)
-                    }
-                    WindowEvent::OpenSearchHit { host, hit } => {
-                        this.open_search_hit(host.clone(), hit.clone(), window, cx)
-                    }
-                    WindowEvent::SwitchHost(server_id) => {
-                        let host = HostId::Remote(server_id.clone());
-                        this.collapsed_hosts.remove(&host);
-                        this.activate_host(host, window, cx);
-                        cx.notify();
-                    }
-                    WindowEvent::OpenRemoteProject(server_id) => {
-                        let host = HostId::Remote(server_id.clone());
-                        this.collapsed_hosts.remove(&host);
-                        this.activate_host(host.clone(), window, cx);
-                        if let Some(shell) = this.shells.get(&host).cloned() {
-                            shell.update(cx, |s, cx| s.open_project(window, cx));
-                        }
-                        cx.notify();
-                    }
+                |this, _, event: &WindowEvent, window, cx| {
+                    this.handle_window_event(event, window, cx)
                 },
             );
             shell_subs.insert(id.clone(), sub);
             shells.insert(id, shell);
         }
+        let local_shell_sub = shells.get(&HostId::Local).map(|local| {
+            cx.observe(local, |this: &mut Self, _, cx| {
+                if this.shells.len() > 1 && !this.active_host.is_local() {
+                    cx.notify();
+                }
+            })
+        });
         let registry_sub = cx.subscribe_in(
             &registry,
             window,
@@ -5146,31 +5467,8 @@ impl Root {
                         let sub = cx.subscribe_in(
                             &shell,
                             window,
-                            |this, _, event: &WindowEvent, window, cx| match event {
-                                WindowEvent::StepLine { forward } => {
-                                    this.step_line_across_hosts(*forward, window, cx)
-                                }
-                                WindowEvent::NextAttention(rank) => {
-                                    this.next_attention_across_hosts(*rank, window, cx)
-                                }
-                                WindowEvent::OpenSearchHit { host, hit } => {
-                                    this.open_search_hit(host.clone(), hit.clone(), window, cx)
-                                }
-                                WindowEvent::SwitchHost(server_id) => {
-                                    let host = HostId::Remote(server_id.clone());
-                                    this.collapsed_hosts.remove(&host);
-                                    this.activate_host(host, window, cx);
-                                    cx.notify();
-                                }
-                                WindowEvent::OpenRemoteProject(server_id) => {
-                                    let host = HostId::Remote(server_id.clone());
-                                    this.collapsed_hosts.remove(&host);
-                                    this.activate_host(host.clone(), window, cx);
-                                    if let Some(shell) = this.shells.get(&host).cloned() {
-                                        shell.update(cx, |s, cx| s.open_project(window, cx));
-                                    }
-                                    cx.notify();
-                                }
+                            |this, _, event: &WindowEvent, window, cx| {
+                                this.handle_window_event(event, window, cx)
                             },
                         );
                         this.shell_subs.insert(host_id.clone(), sub);
@@ -5210,31 +5508,8 @@ impl Root {
                         let sub = cx.subscribe_in(
                             &shell,
                             window,
-                            |this, _, event: &WindowEvent, window, cx| match event {
-                                WindowEvent::StepLine { forward } => {
-                                    this.step_line_across_hosts(*forward, window, cx)
-                                }
-                                WindowEvent::NextAttention(rank) => {
-                                    this.next_attention_across_hosts(*rank, window, cx)
-                                }
-                                WindowEvent::OpenSearchHit { host, hit } => {
-                                    this.open_search_hit(host.clone(), hit.clone(), window, cx)
-                                }
-                                WindowEvent::SwitchHost(server_id) => {
-                                    let host = HostId::Remote(server_id.clone());
-                                    this.collapsed_hosts.remove(&host);
-                                    this.activate_host(host, window, cx);
-                                    cx.notify();
-                                }
-                                WindowEvent::OpenRemoteProject(server_id) => {
-                                    let host = HostId::Remote(server_id.clone());
-                                    this.collapsed_hosts.remove(&host);
-                                    this.activate_host(host.clone(), window, cx);
-                                    if let Some(shell) = this.shells.get(&host).cloned() {
-                                        shell.update(cx, |s, cx| s.open_project(window, cx));
-                                    }
-                                    cx.notify();
-                                }
+                            |this, _, event: &WindowEvent, window, cx| {
+                                this.handle_window_event(event, window, cx)
                             },
                         );
                         this.shell_subs.insert(host_id.clone(), sub);
@@ -5279,19 +5554,129 @@ impl Root {
                 }
             }),
         ];
+        let launch_sub =
+            crate::remote_launch::RemoteLaunchCoordinator::try_global(cx).map(|coord| {
+                cx.subscribe_in(
+                    &coord,
+                    window,
+                    |this, _, event: &crate::remote_launch::LaunchEvent, window, cx| match event {
+                        crate::remote_launch::LaunchEvent::Updated(_) => cx.notify(),
+                        crate::remote_launch::LaunchEvent::Settled {
+                            server_id,
+                            session,
+                            origin_host,
+                            origin_session,
+                            ..
+                        } => {
+                            let stay_put = match (origin_host, origin_session) {
+                                (Some(oh), Some(os)) => {
+                                    let still_here = this.active_host == *oh
+                                        && this.shells.get(oh).is_some_and(|s| {
+                                            s.read(cx).selected() == Some(Selection::Agent(*os))
+                                        });
+                                    !still_here
+                                }
+                                // Cold-start recovered launch with no active draft in view:
+                                // never steal focus from what the user is working on.
+                                _ => true,
+                            };
+                            if !stay_put {
+                                let target_host = HostId::Remote(server_id.clone());
+                                this.collapsed_hosts.remove(&target_host);
+                                this.open_selection(
+                                    Hosted::new(target_host, Selection::Agent(*session)),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            cx.notify();
+                        }
+                    },
+                )
+            });
         Self {
             shells,
             active_host: HostId::Local,
             collapsed_hosts: std::collections::BTreeSet::new(),
             multi_sidebar: None,
+            pending_scroll_to_host: None,
             while_away: std::collections::BTreeMap::new(),
             recovery: crate::reconnect::RecoveryTracker::default(),
             traversal: None,
             shell_subs,
+            _local_shell_sub: local_shell_sub,
             paths,
             _registry_sub: registry_sub,
+            _launch_sub: launch_sub,
             _window_subs: window_subs,
         }
+    }
+
+    fn handle_window_event(
+        &mut self,
+        event: &WindowEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            WindowEvent::StepLine { forward } => self.step_line_across_hosts(*forward, window, cx),
+            WindowEvent::NextAttention(rank) => self.next_attention_across_hosts(*rank, window, cx),
+            WindowEvent::SelectNumberedLine(number) => {
+                self.select_numbered_line_across_hosts(*number, window, cx)
+            }
+            WindowEvent::OpenSearchHit { host, hit } => {
+                self.open_search_hit(host.clone(), hit.clone(), window, cx)
+            }
+            WindowEvent::SwitchHost(server_id) => {
+                let host = HostId::Remote(server_id.clone());
+                self.collapsed_hosts.remove(&host);
+                self.activate_host(host.clone(), window, cx);
+                self.request_scroll_to_host(host, cx);
+                cx.notify();
+            }
+            WindowEvent::OpenRemoteProject(server_id) => {
+                let host = HostId::Remote(server_id.clone());
+                self.collapsed_hosts.remove(&host);
+                self.activate_host(host.clone(), window, cx);
+                self.request_scroll_to_host(host.clone(), cx);
+                if let Some(shell) = self.shells.get(&host).cloned() {
+                    shell.update(cx, |s, cx| s.open_project(window, cx));
+                }
+                cx.notify();
+            }
+            WindowEvent::OpenSettings(req) => {
+                self.open_settings_on_local(req.clone(), window, cx);
+            }
+            WindowEvent::RefreshStatus => {
+                cx.notify();
+            }
+        }
+    }
+
+    fn request_scroll_to_host(&mut self, host: HostId, cx: &mut Context<Self>) {
+        if let Some((ms, _)) = &self.multi_sidebar {
+            ms.update(cx, |ms, cx| ms.scroll_to_host(host, cx));
+        } else {
+            self.pending_scroll_to_host = Some(host);
+        }
+    }
+
+    pub(crate) fn open_settings_on_local(
+        &mut self,
+        req: SettingsRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate_host(HostId::Local, window, cx);
+        let local = self.shell().clone();
+        local.update(cx, |s, cx| match req {
+            SettingsRequest::General => s.open_settings(window, cx),
+            SettingsRequest::ProjectRoots => s.open_project_roots(window, cx),
+            SettingsRequest::AddProjectRoot => s.add_project_root(window, cx),
+            SettingsRequest::Server(server_id) => s.open_server_settings(server_id, window, cx),
+            SettingsRequest::AddServer => s.add_server(window, cx),
+        });
+        cx.notify();
     }
 
     fn open_search_hit(
@@ -5531,10 +5916,7 @@ impl Root {
                 cx.notify();
             }
             HostAction::Settings(server_id) => {
-                let active = self.active_shell().clone();
-                active.update(cx, |s, cx| {
-                    s.open_server_settings(server_id, window, cx);
-                });
+                self.open_settings_on_local(SettingsRequest::Server(server_id), window, cx);
             }
             HostAction::ServerMenu(server_id, _at) => {
                 let name = HostRegistry::try_global(cx).map_or_else(
@@ -5553,6 +5935,36 @@ impl Root {
             HostAction::OpenWhileAwayTarget { host, target } => {
                 self.collapsed_hosts.remove(&host);
                 self.open_selection(Hosted::new(host, target), window, cx);
+            }
+            HostAction::ReconnectAndCheckLaunch {
+                server_id,
+                request_id,
+            } => {
+                if let Some(coord) = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx) {
+                    coord.update(cx, |c, cx| {
+                        c.reconnect_and_check(&server_id, request_id, cx);
+                    });
+                }
+                cx.notify();
+            }
+            HostAction::CancelLaunch {
+                server_id,
+                request_id,
+            } => {
+                if let Some(coord) = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx) {
+                    coord.update(cx, |c, cx| {
+                        c.cancel(&server_id, request_id, cx);
+                    });
+                }
+                cx.notify();
+            }
+            HostAction::DismissLaunch(request_id) => {
+                if let Some(coord) = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx) {
+                    coord.update(cx, |c, cx| {
+                        c.dismiss(request_id, cx);
+                    });
+                }
+                cx.notify();
             }
             HostAction::DismissWhileAway(server_id) => {
                 self.while_away.remove(&server_id);
@@ -5610,6 +6022,10 @@ impl Root {
                 shell.update(cx, |s, cx| s.allow_mark_seen_for(*id, cx));
             }
         }
+        if matches!(event, SidebarEvent::Settings) {
+            self.open_settings_on_local(SettingsRequest::General, window, cx);
+            return;
+        }
         let Some(shell) = self.shells.get(&host).cloned() else {
             return;
         };
@@ -5619,7 +6035,6 @@ impl Root {
             SidebarEvent::FlipProject(project) => this.project_flipped(project, cx),
             SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
             SidebarEvent::History => this.open_history(window, cx),
-            SidebarEvent::Settings => this.open_settings(window, cx),
             SidebarEvent::OpenChanges(worktree, scope) => {
                 this.open_changes_at(worktree, scope, window, cx)
             }
@@ -5653,6 +6068,44 @@ impl Root {
                 self.next_attention_across_hosts(Some(rank), window, cx);
             }
             other => self.handle_hosted_sidebar_event(self.active_host.clone(), other, window, cx),
+        }
+    }
+
+    pub(crate) fn select_numbered_line_across_hosts(
+        &mut self,
+        number: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = usize::from(number);
+        if target == 0 || target > crate::sidebar::focus::SHORTCUTS {
+            return;
+        }
+        let host_ids = HostRegistry::try_global(cx)
+            .map(|r| r.read(cx).host_ids())
+            .unwrap_or_else(|| vec![HostId::Local]);
+        let per_host: Vec<(HostId, bool, Vec<Selection>)> = host_ids
+            .into_iter()
+            .filter_map(|id| {
+                let shell = self.shells.get(&id)?;
+                let collapsed = self.collapsed_hosts.contains(&id);
+                let shown = shell
+                    .read(cx)
+                    .focus_model(cx)
+                    .shown()
+                    .map(|l| l.selection())
+                    .collect();
+                Some((id, collapsed, shown))
+            })
+            .collect();
+        if let Some(hosted) = multi_sidebar::numbered_visible_line(&per_host, target) {
+            self.traversal = None;
+            let host = hosted.host.clone();
+            let sel = hosted.value;
+            self.handle_hosted_sidebar_event(host.clone(), SidebarEvent::Select(sel), window, cx);
+            if let Some(shell) = self.shells.get(&host).cloned() {
+                shell.update(cx, |s, cx| s.reveal_line(sel, cx));
+            }
         }
     }
 
@@ -5881,11 +6334,42 @@ impl Render for Root {
         // Read-only pre-pass across sibling shells before mutably borrowing
         // `active_shell`, avoiding any re-entrant GPUI entity borrows.
         let local_status_override = multi_host.then(|| {
-            let local_live = self.shell().read(cx).let_local_live();
+            let local_shell = self.shell().read(cx);
+            let local_hub = local_shell.hub.read(cx);
+            let local_live = local_shell.let_local_live();
             let local_res = crate::resources::Latest::get_for(&HostId::Local, cx).map(|s| {
                 crate::resources::Latest::memory_for(&HostId::Local, cx).status(s.host.pressure)
             });
-            (local_live, local_res)
+            let local_daemon = match local_hub.view(&local_shell.index) {
+                Some((View::Index(rows), _)) => match rows.get(&Key::Daemon {}) {
+                    Some(Row::Daemon(daemon)) => Some(daemon),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let local_conn = match (
+                status_bar::Conn::of(local_hub.state()),
+                local_shell
+                    .loaded
+                    .then_some(local_shell.model.daemon.as_ref())
+                    .flatten(),
+            ) {
+                (
+                    status_bar::Conn::Connected | status_bar::Conn::Recovering,
+                    Some(DaemonPhase::Failed { .. }),
+                ) => status_bar::Conn::Failed,
+                (conn, _) => conn,
+            };
+            let ch = local_hub.channel();
+            let local_channel = (ch != "stable" && !ch.starts_with("demo-")).then(|| ch.to_owned());
+            LocalStatusOverride {
+                conn: local_conn,
+                channel: local_channel,
+                live: local_live,
+                resources: local_res,
+                plugin_problem: local_daemon
+                    .and_then(|d| d.plugin_problem.as_deref().map(str::to_owned)),
+            }
         });
         let sidebar_override = if multi_host {
             let root_entity = cx.entity();
@@ -5900,6 +6384,9 @@ impl Render for Root {
                     (ms, spinners)
                 }
             };
+            if let Some(host) = self.pending_scroll_to_host.take() {
+                ms.update(cx, |ms, cx| ms.scroll_to_host(host, cx));
+            }
             let stamp = multi_sidebar::build_stamp(self, cx);
             let width = stamp.width;
             let active_id = self.active_shell().entity_id();
@@ -6010,7 +6497,7 @@ impl Shell {
         &mut self,
         window: &mut Window,
         sidebar_override: Option<(AnyElement, AnyElement)>,
-        local_status_override: Option<(Option<usize>, Option<crate::resources::StatusItem>)>,
+        local_status_override: Option<LocalStatusOverride>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         self.restart_covered = self.restart_covers(cx);
@@ -7402,5 +7889,143 @@ pub(crate) mod tests {
             assert_eq!(spin::spinner_style(), SpinnerStyle::LogTail);
             assert_eq!(style::working(), gpui::rgb(0x336699));
         });
+    }
+
+    #[test]
+    fn remote_connection_banner_copy_and_actions() {
+        use crate::sync::state::SyncState;
+        use chasm_client::ConnState;
+
+        let mut state = SyncState::default();
+        state.apply(Event::State(ConnState::Connecting));
+        let connecting = super::remote_connection_banner("chasm-remote-test", false, &state);
+        assert!(connecting.connecting);
+        assert!(!connecting.show_diagnose);
+        assert!(!connecting.reconnect);
+        assert!(connecting.message.contains("chasm-remote-test"));
+
+        state.set_explicitly_disconnected(true);
+        state.apply(Event::State(ConnState::Disconnected));
+        state.apply(Event::ConnectFailed("ssh closed".into()));
+        let explicit = super::remote_connection_banner("chasm-remote-test", true, &state);
+        assert_eq!(
+            explicit.message,
+            "Disconnected from chasm-remote-test. Remote agents keep working on the server; \
+             cached chats and terminals are read-only until you reconnect."
+        );
+        assert!(!explicit.message.contains("Reconnecting"));
+        assert!(!explicit.message.contains("open shells keep working"));
+        assert!(!explicit.show_diagnose);
+        assert!(explicit.reconnect);
+        assert_eq!(explicit.detail, None);
+
+        state.set_explicitly_disconnected(false);
+        state.apply(Event::ConnectFailed("connection reset".into()));
+        let offline = super::remote_connection_banner("chasm-remote-test", false, &state);
+        assert_eq!(
+            offline.message,
+            "Lost connection to chasm-remote-test. Reconnecting; remote agents keep working on \
+             the server."
+        );
+        assert!(!offline.show_diagnose);
+        assert!(offline.reconnect);
+        assert_eq!(offline.detail.as_deref(), Some("connection reset"));
+    }
+
+    #[gpui::test]
+    fn status_bar_stays_local_and_settings_open_local_when_remote_disconnected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
+        use chasm_client::ConnState;
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_protocol::DaemonPhase;
+        use chasm_ui::theme;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test-multi-local").unwrap(), dir.path(), 0);
+        let reg = cx.update(|cx| {
+            theme::init(cx);
+            crate::init_window_appearance(cx);
+            chasm_editor::init(cx);
+            chasm_ui::menu::init(cx);
+            chasm_markup_view::init(cx);
+            super::init(cx);
+            let reg = HostRegistry::init_offline(cx);
+            crate::actions::Actions::init(cx);
+            reg
+        });
+        let sid = ServerId::parse("srv-remote").unwrap();
+        let mut rec = ServerRecord::new(
+            sid.clone(),
+            "chasm-remote-test",
+            "remote",
+            "store-r",
+            "stable",
+        );
+        rec.explicitly_disconnected = true;
+        reg.update(cx, |r, cx| {
+            r.attach_remote_offline(rec, cx).unwrap();
+        });
+        let win = cx.add_window(|window, cx| super::Root::new(paths, window, cx));
+        cx.run_until_parked();
+
+        // Mark local daemon Ready.
+        let local_hub = reg.read_with(cx, |r, _| r.local().hub().clone());
+        local_hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![
+                    Event::State(ConnState::Connecting),
+                    Event::State(ConnState::Negotiating),
+                    Event::Welcome {
+                        instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                        build_id: "b".into(),
+                        build_seq: 1,
+                        projection_epoch: 1,
+                        phase: DaemonPhase::Ready {},
+                        store_id: String::new(),
+                    },
+                    Event::State(ConnState::Ready),
+                ],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        // Mark remote host explicitly disconnected and activate it.
+        let remote_id = HostId::Remote(sid.clone());
+        let remote_hub = reg.read_with(cx, |r, _| r.get(&remote_id).unwrap().hub().clone());
+        remote_hub.update(cx, |hub, cx| {
+            hub.set_explicitly_disconnected(true, cx);
+            hub.apply_events(vec![Event::State(ConnState::Disconnected)], cx);
+        });
+        win.update(cx, |root, window, cx| {
+            assert!(root.activate_host(remote_id.clone(), window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        // Remote shell's status bar MUST show local daemon's Connected state.
+        let remote_shell = win
+            .read_with(cx, |root, _| root.shell_for(&remote_id).unwrap().clone())
+            .unwrap();
+        let local_shell = win.read_with(cx, |root, _| root.shell().clone()).unwrap();
+        remote_shell.update(cx, |s, cx| s.refresh_status(cx));
+        cx.run_until_parked();
+        let shown_conn = remote_shell.read_with(cx, |s, cx| s.status_bar.read(cx).state().conn);
+        assert_eq!(shown_conn, crate::status_bar::Conn::Connected);
+
+        // Opening Settings while disconnected remote host is active opens on HostId::Local.
+        win.update(cx, |_, window, cx| {
+            remote_shell.update(cx, |s, cx| s.open_settings(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        win.read_with(cx, |root, cx| {
+            assert_eq!(root.active_host(), &HostId::Local);
+            assert!(local_shell.read(cx).settings.is_some());
+            assert!(remote_shell.read(cx).settings.is_none());
+        })
+        .unwrap();
     }
 }

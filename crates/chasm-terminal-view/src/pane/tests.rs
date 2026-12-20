@@ -250,7 +250,7 @@ fn terminal_pane_syncs_theme_live_without_resending_on_zoom_or_font(cx: &mut Tes
 
     let (pane, cx) = cx.add_window_view(|window, cx| {
         TerminalPane::with_viewer(
-            paths.clone(),
+            TerminalEndpoint::local(paths.clone()),
             id,
             run,
             viewer.take().unwrap(),
@@ -400,7 +400,7 @@ fn terminal_pane_opens_with_preconfigured_theme_and_without_theme_global(cx: &mu
     let pane2 = cx.update(|window, cx| {
         cx.new(|cx| {
             TerminalPane::with_viewer(
-                paths.clone(),
+                TerminalEndpoint::local(paths.clone()),
                 id2,
                 RunSeq(1),
                 viewer.take().unwrap(),
@@ -441,7 +441,7 @@ fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
 
     let (pane, cx) = cx.add_window_view(|window, cx| {
         TerminalPane::with_viewer(
-            paths.clone(),
+            TerminalEndpoint::local(paths.clone()),
             id,
             run,
             viewer.take().unwrap(),
@@ -555,4 +555,228 @@ fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
         .set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();
     assert!(read_msg::<Request>(&mut socket).is_err());
+}
+
+#[test]
+fn remote_endpoint_rejects_missing_store_id() {
+    let cfg = chasm_client::ssh::SshConfig::new(
+        chasm_client::ssh::SshTransport::Command {
+            program: std::path::PathBuf::from("/bin/true"),
+            args: Vec::new(),
+            env: Vec::new(),
+        },
+        "stable",
+    );
+    let err = match TerminalEndpoint::remote(cfg) {
+        Ok(_) => panic!("expected missing store_id to fail"),
+        Err(err) => err,
+    };
+    assert!(err.contains("store_id"), "unexpected error: {err}");
+}
+
+#[gpui::test]
+fn remote_terminal_blocks_offline_input_keeps_screen_and_reattaches_same_run(
+    cx: &mut TestAppContext,
+) {
+    cx.update(chasm_ui::theme::init);
+    cx.update(crate::bind_keys);
+    let id: TerminalId = format!("{:026}", 99).parse().unwrap();
+    let run = RunSeq(1);
+    let cfg = chasm_client::ssh::SshConfig::new(
+        chasm_client::ssh::SshTransport::Command {
+            program: std::path::PathBuf::from("/bin/false"),
+            args: Vec::new(),
+            env: Vec::new(),
+        },
+        "stable",
+    )
+    .with_pinned_store_id("store-remote-1");
+    let endpoint = TerminalEndpoint::remote(cfg).unwrap();
+    let (viewer, mut socket) = attach(Target::for_channel("stable", id, run));
+    let mut viewer = Some(viewer);
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        TerminalPane::with_viewer(
+            endpoint,
+            id,
+            run,
+            viewer.take().unwrap(),
+            gpui::Task::ready(()),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    // First verified connection: screen arrives and typing works.
+    let mut core = Core::new(20, 4);
+    core.feed(b"cmd-started\r\n", &mut Vec::new());
+    let frame = ClientFrames::new(Features::EMPTY)
+        .frame(&Snapshot::of(&mut core), || 1)
+        .unwrap();
+    write_msg(&mut socket, &Event::Frame(Box::new(frame))).unwrap();
+    pane.update(cx, |pane, cx| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while pane.view.read(cx).screen().is_none() && std::time::Instant::now() < deadline {
+            pane.pump(cx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(pane.view.read(cx).screen().is_some());
+        assert!(matches!(pane.status(), Status::Ready(_)));
+        assert!(pane.takes_input());
+    });
+
+    // Simulate SSH drop / suspension mid-command: last screen stays visible,
+    // input is blocked and discarded, and local image/file paste are refused.
+    pane.update(cx, |pane, cx| {
+        pane.set_suspended(true, cx);
+        assert!(!pane.takes_input());
+        assert!(!pane.view.read(cx).takes_input);
+        pane.type_text("should-not-send\n", cx);
+        pane.paste_text("also-discarded".into(), cx);
+        pane.paste_image(|| Ok(vec![1, 2, 3]), cx);
+        assert!(
+            pane.view.read(cx).screen().is_some(),
+            "last rendered screen must remain visible while disconnected"
+        );
+    });
+    socket
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    while let Ok(Some(req)) = read_msg::<Request>(&mut socket) {
+        if let Request::Input(ev @ (InputEvent::Key { .. } | InputEvent::Paste(_))) = req {
+            panic!("offline typed input must never reach the remote shim: {ev:?}");
+        }
+    }
+
+    // Command completes remotely while disconnected; reattach restores output
+    // and only re-enables typing once Ready on the same run.
+    let (viewer2, mut socket2) = attach(Target::for_channel("stable", id, run));
+    core.feed(b"cmd-done\r\n", &mut Vec::new());
+    let frame2 = ClientFrames::new(Features::EMPTY)
+        .frame(&Snapshot::of(&mut core), || 2)
+        .unwrap();
+    write_msg(&mut socket2, &Event::Frame(Box::new(frame2))).unwrap();
+    pane.update(cx, |pane, cx| {
+        pane.viewer = viewer2;
+        pane.suspended = false;
+        pane.needs_reattach = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            pane.pump(cx);
+            if let Some(screen) = pane.view.read(cx).screen()
+                && screen.row_text(1).contains("cmd-done")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let text = pane.view.read(cx).screen().unwrap().row_text(1);
+        assert!(text.contains("cmd-done"), "got row: {text:?}");
+        assert!(pane.takes_input());
+    });
+    // Drain non-input requests and verify discarded offline input never arrived.
+    socket2
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    while let Ok(Some(req)) = read_msg::<Request>(&mut socket2) {
+        if let Request::Input(ev) = req {
+            panic!("offline input leaked after reconnect: {ev:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn remote_reconnect_while_host_disconnected_waits_and_reattaches_on_ready(cx: &mut TestAppContext) {
+    cx.update(chasm_ui::theme::init);
+    cx.update(crate::bind_keys);
+    let id: TerminalId = format!("{:026}", 100).parse().unwrap();
+    let run = RunSeq(1);
+    let cfg = chasm_client::ssh::SshConfig::new(
+        chasm_client::ssh::SshTransport::Command {
+            program: std::path::PathBuf::from("/bin/false"),
+            args: Vec::new(),
+            env: Vec::new(),
+        },
+        "stable",
+    )
+    .with_pinned_store_id("store-remote-2");
+    let endpoint = TerminalEndpoint::remote(cfg.clone()).unwrap();
+    let (viewer, mut socket) = attach(Target::for_channel("stable", id, run));
+    let mut viewer = Some(viewer);
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        let mut p = TerminalPane::with_viewer(
+            endpoint,
+            id,
+            run,
+            viewer.take().unwrap(),
+            gpui::Task::ready(()),
+            window,
+            cx,
+        );
+        p.set_on_reconnect(|_, _| Ok(None));
+        p
+    });
+    cx.run_until_parked();
+
+    // Reach Ready first.
+    let mut core = Core::new(20, 4);
+    core.feed(b"hello\r\n", &mut Vec::new());
+    let frame = ClientFrames::new(Features::EMPTY)
+        .frame(&Snapshot::of(&mut core), || 1)
+        .unwrap();
+    write_msg(&mut socket, &Event::Frame(Box::new(frame))).unwrap();
+    pane.update(cx, |pane, cx| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while pane.view.read(cx).screen().is_none() && std::time::Instant::now() < deadline {
+            pane.pump(cx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(pane.status(), Status::Ready(_)));
+        assert!(pane.takes_input());
+        assert!(!pane.needs_reattach());
+    });
+
+    // Host disconnects: stream closes, needs_reattach is set, input is blocked.
+    pane.update(cx, |pane, cx| {
+        pane.set_suspended(true, cx);
+        assert!(pane.needs_reattach());
+        assert!(!pane.takes_input());
+        assert!(!pane.waiting_for_host);
+    });
+
+    // User clicks Reconnect while host is disconnected -> callback returns Ok(None).
+    pane.update_in(cx, |pane, window, cx| {
+        pane.trigger_reconnect(window, cx);
+        assert!(pane.waiting_for_host);
+        assert!(pane.needs_reattach());
+        assert!(!pane.takes_input());
+        assert!(pane.notice.is_none());
+    });
+
+    // Simply clearing `suspended` without reattaching must NOT clear `needs_reattach`.
+    pane.update(cx, |pane, cx| {
+        pane.set_suspended(false, cx);
+        assert!(pane.needs_reattach());
+        assert!(!pane.takes_input());
+    });
+
+    // Once host reaches Ready, `reconnect_with_endpoint` reattaches and clears both flags.
+    let fresh_endpoint = TerminalEndpoint::remote(cfg).unwrap();
+    pane.update(cx, |pane, cx| {
+        pane.reconnect_with_endpoint(fresh_endpoint, cx);
+        assert!(!pane.needs_reattach());
+        assert!(!pane.waiting_for_host);
+        assert!(!pane.suspended);
+        assert!(matches!(pane.status(), Status::Connecting));
+    });
+
+    // Ended runs clear `needs_reattach` / `waiting_for_host` so exit status shows.
+    pane.update(cx, |pane, cx| {
+        pane.set_suspended(true, cx);
+        pane.set_waiting_for_host(true, cx);
+        pane.set_host_ended(true, cx);
+        assert!(!pane.needs_reattach());
+        assert!(!pane.waiting_for_host);
+        assert!(!pane.takes_input());
+    });
 }

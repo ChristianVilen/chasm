@@ -319,6 +319,31 @@ impl Shell {
             ("Hide, the shell keeps running", prefix::Cmd::TogglePopup)
         };
         let hide = cx.listener(|this, _: &ClickEvent, _, cx| this.hide_popup(cx));
+        let is_remote = !self.host.id().is_local();
+        let host_badge = HostRegistry::try_global(cx).and_then(|reg| {
+            let reg = reg.read(cx);
+            if !reg.is_multi_host() && !is_remote {
+                return None;
+            }
+            let name = reg.host_display_name(self.host.id()).to_owned();
+            Some(
+                div()
+                    .flex_none()
+                    .ty(style::ty::LABEL)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(if is_remote {
+                        style::accent()
+                    } else {
+                        style::muted()
+                    })
+                    .child(SharedString::from(name)),
+            )
+        });
+        let shown_path = if is_remote {
+            path.clone()
+        } else {
+            crate::paths::tilde(&path)
+        };
         let header = div()
             .flex_none()
             .h(style::r(32.))
@@ -332,6 +357,15 @@ impl Shell {
             .bg(style::panel())
             .whitespace_nowrap()
             .child(icon(Icon::Terminal, style::icon::I13).text_color(style::muted()))
+            .when_some(host_badge, |d, badge| {
+                d.child(badge).child(
+                    div()
+                        .flex_none()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child("·"),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -346,7 +380,7 @@ impl Shell {
                     .overflow_hidden()
                     .text_ellipsis()
                     .text_color(style::faint())
-                    .child(SharedString::from(crate::paths::tilde(&path)))
+                    .child(SharedString::from(shown_path))
                     .beside(style::ty::CAPTION.mono(), style::ty::CODE),
             )
             .child(split::pane_button("popup-hide".into(), Icon::X, tip, cmd, true).on_click(hide));

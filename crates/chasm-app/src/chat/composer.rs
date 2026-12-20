@@ -2140,7 +2140,11 @@ impl ChatView {
     }
 
     pub(super) fn send(&mut self, mode: SendMode, cx: &mut Context<Self>) {
-        if self.mode != Mode::Active || self.composer_importing(cx) {
+        if self.mode != Mode::Active
+            || self.composer_importing(cx)
+            || self.remote_launch_in_flight(cx)
+            || self.remote_launch_settled(cx)
+        {
             return;
         }
         self.release_held();
@@ -2168,6 +2172,10 @@ impl ChatView {
                     self.follow_sent(cx);
                 }
             }
+            return;
+        }
+        if self.should_submit_destination(cx) {
+            self.submit_destination(cx);
             return;
         }
         if self.starts_worktree() && self.start_worktree(cx) {

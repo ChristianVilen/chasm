@@ -1357,6 +1357,7 @@ impl Rows {
                 true => sidebar::Tone::STALE,
                 false => sidebar::Tone(done),
             },
+            shortcut_offset: 0,
         };
         let draw = |focus, item| {
             sidebar::item(

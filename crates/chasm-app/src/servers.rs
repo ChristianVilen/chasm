@@ -2177,14 +2177,17 @@ impl Render for ServerSetupModal {
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.dispatch(SetupEvent::ToggleDetails, cx)
                                     }))
-                                    .child(icon(
-                                        if *details_open {
-                                            Icon::ChevronDown
-                                        } else {
-                                            Icon::ChevronRight
-                                        },
-                                        style::icon::I10,
-                                    ))
+                                    .child(
+                                        icon(
+                                            if *details_open {
+                                                Icon::ChevronDown
+                                            } else {
+                                                Icon::ChevronRight
+                                            },
+                                            style::icon::I10,
+                                        )
+                                        .text_color(style::muted()),
+                                    )
                                     .child("Installation details"),
                             )
                             .when(*details_open, |d| {

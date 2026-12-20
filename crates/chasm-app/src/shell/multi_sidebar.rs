@@ -27,10 +27,12 @@ use crate::hosts::{HostId, HostRegistry, Hosted, ServerId};
 use crate::icons::forget_spin_scope;
 use crate::sidebar::focus::{FocusModel, Summary};
 use crate::sidebar::hosts::{
-    HostHeaderState, HostHealth, OnHostAction, WhileAwaySummary, host_header, while_away_banner,
+    HostAction, HostHeaderState, HostHealth, OnHostAction, WhileAwaySummary, host_header,
+    while_away_banner,
 };
 use crate::sidebar::peek;
 use crate::sidebar::{self, Item, ItemKey, Mark};
+use crate::style::{self, Typed as _};
 use crate::workspace::Selection;
 
 /// Host-qualified key preserving scroll positions across section updates.
@@ -38,6 +40,7 @@ use crate::workspace::Selection;
 pub(super) enum MultiRowKey {
     Header(HostId),
     WhileAway(ServerId),
+    Launch(chasm_protocol::LaunchRequestId),
     Item(HostId, ItemKey),
 }
 
@@ -52,6 +55,7 @@ struct HostSectionContext {
     last_synced_ms: Option<i64>,
     peek_hooks: peek::Hooks,
     is_active: bool,
+    shortcut_offset: usize,
 }
 
 /// One row of the flattened multi-host sidebar list.
@@ -61,6 +65,7 @@ enum MultiRow {
         host: HostId,
         summary: WhileAwaySummary,
     },
+    Launch(Box<crate::remote_launch::TrackedLaunch>),
     Item {
         section_ix: usize,
         item: Item,
@@ -122,6 +127,43 @@ pub(crate) fn flatten_visible_stops(
     out
 }
 
+/// Resolves a 1-based global shortcut number (`1..=9`) to its host and
+/// selection across non-collapsed hosts in sidebar order.
+pub(crate) fn numbered_visible_line(
+    hosts: &[(HostId, bool, Vec<Selection>)],
+    number: usize,
+) -> Option<Hosted<Selection>> {
+    if number == 0 || number > crate::sidebar::focus::SHORTCUTS {
+        return None;
+    }
+    let mut remaining = number - 1;
+    for (host, collapsed, shown) in hosts {
+        if *collapsed {
+            continue;
+        }
+        if remaining < shown.len() {
+            return Some(Hosted::new(host.clone(), shown[remaining]));
+        }
+        remaining -= shown.len();
+    }
+    None
+}
+
+/// Advances the running global shortcut offset for one host section,
+/// returning `(this_section_offset, next_offset)`. Collapsed hosts get `None`
+/// and do not advance the sequence.
+pub(crate) fn advance_shortcut_offset(
+    offset: usize,
+    collapsed: bool,
+    shown_count: usize,
+) -> (Option<usize>, usize) {
+    if collapsed {
+        (None, offset)
+    } else {
+        (Some(offset), offset.saturating_add(shown_count))
+    }
+}
+
 /// What the multi-host sidebar last observed so unchanged frames reuse its
 /// cached drawing.
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +186,7 @@ pub(super) struct MultiSidebar {
     list: ListState,
     sections: BTreeMap<HostId, Listed>,
     keys: Vec<MultiRowKey>,
+    pending_scroll_to_host: Option<HostId>,
     stamp: Option<MultiSidebarStamp>,
     host_subs: BTreeMap<HostId, [Subscription; 2]>,
     _observe: [Subscription; 2],
@@ -181,6 +224,7 @@ impl MultiSidebar {
             list,
             sections: BTreeMap::new(),
             keys: Vec::new(),
+            pending_scroll_to_host: None,
             stamp: None,
             host_subs: BTreeMap::new(),
             _observe: observe,
@@ -214,11 +258,18 @@ impl MultiSidebar {
         self.scope
     }
 
+    /// Requests that the sidebar scroll so `host`'s header row is visible on
+    /// the next render (after the list reflects newly added/switched hosts).
+    pub fn scroll_to_host(&mut self, host: HostId, cx: &mut Context<Self>) {
+        self.pending_scroll_to_host = Some(host);
+        cx.notify();
+    }
+
     pub fn changed(&mut self, stamp: MultiSidebarStamp, cx: &App) -> bool {
         let colors_changed = self.color_revision.changed(cx);
         let stamp_changed = self.stamp.as_ref() != Some(&stamp);
         self.stamp = Some(stamp);
-        colors_changed || stamp_changed
+        colors_changed || stamp_changed || self.pending_scroll_to_host.is_some()
     }
 
     #[allow(clippy::type_complexity)]
@@ -247,6 +298,7 @@ impl MultiSidebar {
         let mut combined_archived = crate::sidebar::model::Archived::default();
         let mut active_focused = false;
         let mut active_sort = SidebarSort::Manual;
+        let mut shortcut_offset = 0usize;
 
         for (ix, host_id) in host_ids.iter().enumerate() {
             let Some(shell_entity) = root.shell_for(host_id) else {
@@ -314,6 +366,14 @@ impl MultiSidebar {
                     summary: summary.clone(),
                 });
             }
+            if let HostId::Remote(server_id) = host_id
+                && let Some(coord) = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx)
+            {
+                for launch in coord.read(cx).launches_for(server_id) {
+                    new_keys.push(MultiRowKey::Launch(launch.request_id));
+                    rows.push(MultiRow::Launch(Box::new(launch.clone())));
+                }
+            }
             let inputs = shell.sidebar_inputs(cx);
             let peek = shell.peek.read(cx);
             let peek_hooks = peek::Hooks {
@@ -327,6 +387,9 @@ impl MultiSidebar {
                 worktree: shell.worktree_hover.downgrade(),
             };
             let section_ix = contexts.len();
+            let (section_offset, next_offset) =
+                advance_shortcut_offset(shortcut_offset, false, focus.shown().count());
+            shortcut_offset = next_offset;
             contexts.push(HostSectionContext {
                 host: host_id.clone(),
                 name: host_name,
@@ -336,6 +399,7 @@ impl MultiSidebar {
                 last_synced_ms,
                 peek_hooks,
                 is_active,
+                shortcut_offset: section_offset.unwrap_or(0),
             });
             for (item_ix, &item) in listed.items.iter().enumerate() {
                 let item_key = listed.keys[item_ix].clone();
@@ -387,6 +451,14 @@ impl MultiSidebar {
             .clone()
             .with_uniform_item_height(px(ROW_HINT) * chasm_ui::theme::zoom(cx));
         self.keys = new_keys;
+        if let Some(target_host) = self.pending_scroll_to_host.take()
+            && let Some(ix) = self
+                .keys
+                .iter()
+                .position(|k| *k == MultiRowKey::Header(target_host.clone()))
+        {
+            self.list.scroll_to_reveal_item(ix);
+        }
     }
 }
 
@@ -483,6 +555,176 @@ impl Render for MultiSidebar {
                 MultiRow::WhileAway { host, summary } => {
                     while_away_banner(host, summary, on_host_action.clone()).into_any_element()
                 }
+                MultiRow::Launch(launch) => {
+                    let status = launch.phase.label(&launch.host_name);
+                    let detail = launch
+                        .phase
+                        .detail()
+                        .or(launch.label.as_deref())
+                        .or(launch.branch.as_deref())
+                        .map(str::to_owned);
+                    let color = launch.phase.tone();
+                    let mut actions = Vec::new();
+                    if matches!(
+                        launch.phase,
+                        crate::remote_launch::RemoteLaunchPhase::Uncertain { .. }
+                    ) {
+                        let on_act = on_host_action.clone();
+                        let server_id = launch.server_id.clone();
+                        let request_id = launch.request_id;
+                        actions.push(
+                            div()
+                                .id(gpui::SharedString::from(format!(
+                                    "launch-check-{}",
+                                    request_id.0
+                                )))
+                                .children(crate::dev_control::maybe_target(
+                                    || "remote-launch-reconnect-check",
+                                ))
+                                .cursor_pointer()
+                                .px(style::space::S6)
+                                .py(style::space::S2)
+                                .rounded(style::radius::R4)
+                                .border_1()
+                                .border_color(style::edge())
+                                .bg(style::panel2())
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::text())
+                                .hover(|s| s.bg(style::hover()))
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_act(
+                                        HostAction::ReconnectAndCheckLaunch {
+                                            server_id: server_id.clone(),
+                                            request_id,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .child("Reconnect and check")
+                                .into_any_element(),
+                        );
+                    }
+                    if launch.phase.is_in_flight() {
+                        let on_act = on_host_action.clone();
+                        let server_id = launch.server_id.clone();
+                        let request_id = launch.request_id;
+                        actions.push(
+                            div()
+                                .id(gpui::SharedString::from(format!(
+                                    "launch-cancel-{}",
+                                    request_id.0
+                                )))
+                                .children(crate::dev_control::maybe_target(
+                                    || "remote-launch-cancel",
+                                ))
+                                .cursor_pointer()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::muted())
+                                .hover(|s| s.text_color(style::text()))
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_act(
+                                        HostAction::CancelLaunch {
+                                            server_id: server_id.clone(),
+                                            request_id,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .child("Cancel")
+                                .into_any_element(),
+                        );
+                    }
+                    if let Some(session) = launch.phase.session() {
+                        let on_act = on_host_action.clone();
+                        let host = HostId::Remote(launch.server_id.clone());
+                        actions.push(
+                            div()
+                                .id(gpui::SharedString::from(format!(
+                                    "launch-open-{}",
+                                    launch.request_id.0
+                                )))
+                                .cursor_pointer()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::accent())
+                                .hover(|s| s.underline())
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_act(
+                                        HostAction::OpenWhileAwayTarget {
+                                            host: host.clone(),
+                                            target: Selection::Agent(session),
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .child("Open")
+                                .into_any_element(),
+                        );
+                    }
+                    if launch.phase.is_terminal() {
+                        let on_act = on_host_action.clone();
+                        let request_id = launch.request_id;
+                        actions.push(
+                            div()
+                                .id(gpui::SharedString::from(format!(
+                                    "launch-dismiss-{}",
+                                    request_id.0
+                                )))
+                                .cursor_pointer()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::faint())
+                                .hover(|s| s.text_color(style::text()))
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_act(HostAction::DismissLaunch(request_id), window, cx);
+                                })
+                                .child("Dismiss")
+                                .into_any_element(),
+                        );
+                    }
+                    div()
+                        .mx(style::space::S8)
+                        .my(style::space::S2)
+                        .px(style::space::S8)
+                        .py(style::space::S6)
+                        .rounded(style::radius::R5)
+                        .border_1()
+                        .border_color(style::border())
+                        .bg(style::panel2())
+                        .flex()
+                        .flex_col()
+                        .gap(style::space::S4)
+                        .children(crate::dev_control::maybe_target(|| "remote-launch-status"))
+                        .child(
+                            div()
+                                .ty(style::ty::CAPTION)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(color)
+                                .child(gpui::SharedString::from(status)),
+                        )
+                        .children(detail.map(|d| {
+                            div()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::muted())
+                                .child(gpui::SharedString::from(d))
+                        }))
+                        .when(!actions.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(style::space::S8)
+                                    .children(actions),
+                            )
+                        })
+                        .into_any_element()
+                }
                 MultiRow::Item { section_ix, item } => {
                     let Some(ctx) = contexts.get(*section_ix) else {
                         return div().into_any_element();
@@ -525,6 +767,7 @@ impl Render for MultiSidebar {
                         ops: &inputs.ops,
                         by_activity: inputs.order.sort == SidebarSort::Activity,
                         renaming: inputs.renaming.as_ref(),
+                        shortcut_offset: ctx.shortcut_offset,
                     };
                     let target_host = ctx.host.clone();
                     let root_weak = root_for_rows.clone();
@@ -806,5 +1049,62 @@ mod tests {
         let is_multi = cx.update(|_, cx| HostRegistry::global(cx).read(cx).is_multi_host());
         assert!(!is_multi);
         assert!(shell.read_with(cx, |s, _| s.sidebar.is_some()));
+    }
+
+    #[test]
+    fn global_shortcuts_continue_across_hosts_and_skip_collapsed() {
+        let srv_a = remote("srv-a");
+
+        let mut offset = 0usize;
+        let (o1, next) = advance_shortcut_offset(offset, false, 2);
+        offset = next;
+        let (o2, next) = advance_shortcut_offset(offset, false, 3);
+        offset = next;
+        let (o3, _) = advance_shortcut_offset(offset, false, 5);
+        assert_eq!((o1, o2, o3), (Some(0), Some(2), Some(5)));
+
+        // Collapsing the first host resets the next visible host's offset to 0.
+        let mut collapsed_offset = 0usize;
+        let (c1, next) = advance_shortcut_offset(collapsed_offset, true, 2);
+        collapsed_offset = next;
+        let (c2, next) = advance_shortcut_offset(collapsed_offset, false, 3);
+        collapsed_offset = next;
+        let (c3, _) = advance_shortcut_offset(collapsed_offset, false, 5);
+        assert_eq!((c1, c2, c3), (None, Some(0), Some(3)));
+
+        let hosts = vec![
+            (HostId::Local, false, vec![Selection::Agent(sid(1))]),
+            (
+                srv_a.clone(),
+                false,
+                vec![Selection::Agent(sid(2)), Selection::Agent(sid(3))],
+            ),
+        ];
+        assert_eq!(
+            numbered_visible_line(&hosts, 1),
+            Some(Hosted::new(HostId::Local, Selection::Agent(sid(1))))
+        );
+        assert_eq!(
+            numbered_visible_line(&hosts, 2),
+            Some(Hosted::new(srv_a.clone(), Selection::Agent(sid(2))))
+        );
+        assert_eq!(
+            numbered_visible_line(&hosts, 3),
+            Some(Hosted::new(srv_a.clone(), Selection::Agent(sid(3))))
+        );
+        assert_eq!(numbered_visible_line(&hosts, 4), None);
+
+        let hosts_collapsed = vec![
+            (HostId::Local, true, vec![Selection::Agent(sid(1))]),
+            (
+                srv_a.clone(),
+                false,
+                vec![Selection::Agent(sid(2)), Selection::Agent(sid(3))],
+            ),
+        ];
+        assert_eq!(
+            numbered_visible_line(&hosts_collapsed, 1),
+            Some(Hosted::new(srv_a, Selection::Agent(sid(2))))
+        );
     }
 }

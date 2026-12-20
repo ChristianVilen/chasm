@@ -56,6 +56,7 @@ mod prompt;
 mod rebase_busy;
 mod reconnect;
 mod relaunch;
+mod remote_launch;
 mod remove_worktree;
 mod resources;
 mod root_sheet;
@@ -256,7 +257,8 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         browser_engine::warm();
         menu_bar::init(cx);
         chat::attachments::init(paths.clone(), cx);
-        hosts::HostRegistry::init(paths.clone(), cx);
+        let registry = hosts::HostRegistry::init(paths.clone(), cx);
+        remote_launch::RemoteLaunchCoordinator::init(registry, cx);
         kept::init(&paths.data_dir, cx);
         updates::Updates::init(&paths.data_dir, cx);
         relaunch::Relaunch::init(relaunch::Setup::for_process(&paths.data_dir), cx);

@@ -451,10 +451,22 @@ impl ShimConnector for RemoteTerminalConnector {
             .parse()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid run sequence"))?;
         let run = RunSeq(run_num);
-        let remote = open_terminal_stream(&self.config, terminal, run)
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        let remote = open_terminal_stream(&self.config, terminal, run).map_err(|e| match e {
+            SshError::Identity(_) => io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()),
+            SshError::InvalidConfig(_) => {
+                io::Error::new(io::ErrorKind::InvalidInput, e.to_string())
+            }
+            other => io::Error::other(other.to_string()),
+        })?;
         *self.handle.lock() = remote.handle.lock().clone();
         Ok(remote.stream)
+    }
+
+    fn should_retry(&self, err: &io::Error) -> bool {
+        !matches!(
+            err.kind(),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput
+        )
     }
 }
 

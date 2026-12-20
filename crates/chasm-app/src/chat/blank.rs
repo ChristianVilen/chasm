@@ -87,15 +87,23 @@ impl ChatView {
     /// says where, and the line is left out.
     pub(super) fn blank_caption(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let facts = self.blank_facts(cx)?;
+        let is_remote = self.is_remote(cx);
+        let fmt_path = |p: &str| {
+            if is_remote {
+                p.to_owned()
+            } else {
+                crate::paths::tilde(p)
+            }
+        };
         let place = match facts.place {
             Some(Place::Main) => "The agent works in the main checkout.".to_owned(),
             Some(Place::Worktree) => "The agent works in this branch's worktree.".to_owned(),
             Some(Place::Folder) => format!(
                 "The agent works in {}, which isn't a git repository.",
-                crate::paths::tilde(&facts.cwd)
+                fmt_path(&facts.cwd)
             ),
             Some(Place::Home) => "The agent works in your home folder.".to_owned(),
-            None => format!("The agent works in {}.", crate::paths::tilde(&facts.cwd)),
+            None => format!("The agent works in {}.", fmt_path(&facts.cwd)),
         };
         let choosing = self.starts_worktree();
         let new_worktree = (facts.place == Some(Place::Main) && !choosing)
@@ -300,11 +308,29 @@ impl ChatView {
         let name = match (&facts.project_name, &facts.worktree) {
             (Some(project), Some((_, Some(branch)))) => format!("{project} › {branch}"),
             (Some(project), _) => project.clone(),
+            (None, _) if self.is_remote(cx) => facts.cwd.clone(),
             (None, _) => crate::paths::tilde(&facts.cwd),
         };
-        let new_location = self.new_worktree_location(cx);
+        let multi_host =
+            crate::hosts::HostRegistry::try_global(cx).is_some_and(|r| r.read(cx).is_multi_host());
+        let host_prefix = (multi_host || self.is_remote(cx)).then(|| {
+            let host = self.host_id(cx);
+            crate::hosts::HostRegistry::try_global(cx)
+                .map(|r| r.read(cx).host_display_name(&host).to_owned())
+                .unwrap_or_else(|| "remote".to_owned())
+        });
+        let shown_name = match &host_prefix {
+            Some(host) => format!("{host} › {name}"),
+            None => name,
+        };
+        let new_location = self
+            .cross_host_location_chip(cx)
+            .or_else(|| self.new_worktree_location(cx));
         let location = new_location.unwrap_or_else(|| {
+            let openable = self.can_choose_destination(cx) && multi_host;
             div()
+                .id("blank-location")
+                .children(crate::dev_control::maybe_target(|| "launch-location"))
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
@@ -312,18 +338,29 @@ impl ChatView {
                 .items_center()
                 .justify_end()
                 .gap(style::space::S6)
-                .child(
-                    icon(icon_kind, style::icon::I12)
-                        .flex_none()
-                        .text_color(style::muted()),
-                )
+                .when(openable, |d| {
+                    d.cursor_pointer()
+                        .rounded(style::radius::R5)
+                        .px(style::space::S6)
+                        .hover(|s| s.bg(style::hover()))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_location_menu(&super::launch::OpenLocationMenu, window, cx);
+                        }))
+                })
+                .child(icon(icon_kind, style::icon::I12).flex_none().text_color(
+                    if self.is_remote(cx) {
+                        style::accent()
+                    } else {
+                        style::muted()
+                    },
+                ))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .ty(style::ty::CODE)
                         .text_color(style::text2())
-                        .child(name),
+                        .child(shown_name),
                 )
                 .when_some(kind, |d, kind| {
                     // It gives way before the name does.
@@ -377,7 +414,10 @@ impl ChatView {
                         .child(agent)
                         .child(location),
                 )
-                .children(self.new_worktree_error(cx))
+                .children(
+                    self.remote_launch_status_bar(cx)
+                        .or_else(|| self.new_worktree_error(cx)),
+                )
                 .children(self.env_hint(cx)),
         )
     }

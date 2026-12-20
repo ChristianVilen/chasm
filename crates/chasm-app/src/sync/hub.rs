@@ -662,6 +662,15 @@ impl SyncHub {
         self.client.pending()
     }
 
+    /// Drops a pending action's reply callback and asks the client not to
+    /// replay it on reconnect. Used for `Action::LaunchRemote` once the launch
+    /// becomes uncertain or is canceled, so reconnects query `LaunchStatus`
+    /// instead of silently replaying before a cancellation check.
+    pub fn discard(&mut self, id: ActionId) -> bool {
+        self.ack_replies.remove(&id);
+        self.client.discard(id)
+    }
+
     /// Every action sent, in order.
     #[cfg(test)]
     pub fn acted(&self) -> &[(ActionId, Action)] {

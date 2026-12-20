@@ -142,6 +142,14 @@ pub struct PendingLaunch {
     pub branch: Option<String>,
     pub created_at_ms: i64,
     pub label: Option<String>,
+    /// Optional originating draft session host/id so reconnect or restart can
+    /// associate the outcome back with the draft without storing prompt text
+    /// inside `servers.json`.
+    pub origin_host: Option<HostId>,
+    pub origin_session: Option<chasm_model::SessionId>,
+    /// Durable intent flag when the user requested cancellation before the
+    /// destination confirmed a terminal decision.
+    pub cancel_requested: bool,
 }
 
 /// Persistent desktop registration record for a remote server.
@@ -229,6 +237,15 @@ impl ServerRecord {
                 }
                 if let Some(label) = &l.label {
                     obj["label"] = json!(label);
+                }
+                if let Some(origin_host) = &l.origin_host {
+                    obj["origin_host"] = json!(origin_host.to_string());
+                }
+                if let Some(origin_session) = l.origin_session {
+                    obj["origin_session"] = json!(origin_session.to_string());
+                }
+                if l.cancel_requested {
+                    obj["cancel_requested"] = json!(true);
                 }
                 obj
             })
@@ -342,12 +359,46 @@ impl ServerRecord {
                     Some(Value::String(s)) => Some(s.clone()),
                     Some(_) => return Err("pending launch label must be a string".to_owned()),
                 };
+                let origin_host = match item.get("origin_host") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) if s == "local" => Some(HostId::Local),
+                    Some(Value::String(s)) => {
+                        let raw = s
+                            .strip_prefix("remote:")
+                            .ok_or_else(|| format!("invalid pending launch origin_host {s:?}"))?;
+                        Some(HostId::Remote(ServerId::parse(raw)?))
+                    }
+                    Some(_) => {
+                        return Err("pending launch origin_host must be a string".to_owned());
+                    }
+                };
+                let origin_session = match item.get("origin_session") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) => {
+                        Some(s.parse::<chasm_model::SessionId>().map_err(|e| {
+                            format!("invalid pending launch origin_session {s:?}: {e}")
+                        })?)
+                    }
+                    Some(_) => {
+                        return Err("pending launch origin_session must be a string".to_owned());
+                    }
+                };
+                let cancel_requested = match item.get("cancel_requested") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => {
+                        return Err("pending launch cancel_requested must be a boolean".to_owned());
+                    }
+                };
                 pending_launches.push(PendingLaunch {
                     request_id,
                     project,
                     branch,
                     created_at_ms,
                     label,
+                    origin_host,
+                    origin_session,
+                    cancel_requested,
                 });
             }
         }
@@ -682,6 +733,41 @@ impl HostRegistry {
     #[cfg(test)]
     pub fn init_offline(cx: &mut App) -> Entity<Self> {
         Self::init_offline_in(None, cx)
+    }
+
+    /// Installs an offline local-only registry backed by `store_dir`, for
+    /// deterministic restart/recovery tests. Saved remotes stay offline with
+    /// no background SSH threads.
+    #[cfg(test)]
+    pub fn init_offline_in_dir(store_dir: &Path, cx: &mut App) -> Entity<Self> {
+        let hub = SyncHub::new_offline(HostId::Local, "test".to_owned(), cx);
+        let actions = Actions::start(HostId::Local, hub.clone(), cx);
+        let mut store = ServersFile::new(store_dir);
+        let saved = store.load();
+        let registry = cx.new(|cx| {
+            let local = build_entry(
+                HostId::Local,
+                "test".to_owned(),
+                hub,
+                actions,
+                None,
+                None,
+                None,
+                cx,
+            );
+            let mut this = Self {
+                local,
+                remotes: BTreeMap::new(),
+                store: Some(store),
+                aliases: AliasRegistry::new(),
+            };
+            for record in saved {
+                let _ = this.attach_remote_offline(record, cx);
+            }
+            this
+        });
+        cx.set_global(GlobalHosts(registry.clone()));
+        registry
     }
 
     /// Installs an offline local-only registry backed by `store_dir` with no
@@ -1246,25 +1332,33 @@ impl HostRegistry {
         Ok(())
     }
 
-    /// Clears an explicit disconnect on a remote server and resumes connecting.
+    /// Clears an explicit disconnect on a remote server and resumes connecting,
+    /// or interrupts reconnect backoff immediately when the host dropped
+    /// unexpectedly.
     #[allow(dead_code)]
     pub fn reconnect_remote(
         &mut self,
         id: &ServerId,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if !self.remotes.contains_key(id) {
+        let Some(entry) = self.remotes.get(id) else {
             return Err(format!("unknown server {id}"));
+        };
+        let was_explicit = entry
+            .record
+            .as_ref()
+            .is_some_and(|r| r.explicitly_disconnected);
+        if was_explicit {
+            let candidate = self.candidate_records(
+                |_| true,
+                |rid, rec| {
+                    if rid == id {
+                        rec.explicitly_disconnected = false;
+                    }
+                },
+            );
+            self.persist_records(&candidate)?;
         }
-        let candidate = self.candidate_records(
-            |_| true,
-            |rid, rec| {
-                if rid == id {
-                    rec.explicitly_disconnected = false;
-                }
-            },
-        );
-        self.persist_records(&candidate)?;
         let entry = self.remotes.get_mut(id).expect("checked contains_key");
         if let Some(record) = &mut entry.record {
             record.explicitly_disconnected = false;
@@ -1272,7 +1366,11 @@ impl HostRegistry {
         let hub = entry.hub().clone();
         hub.update(cx, |h, cx| {
             h.set_explicitly_disconnected(false, cx);
-            h.resume();
+            if was_explicit {
+                h.resume();
+            } else {
+                h.retry(cx);
+            }
         });
         cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
         cx.notify();
@@ -1414,6 +1512,76 @@ impl HostRegistry {
         cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
         cx.notify();
         Ok(())
+    }
+
+    /// Marks a persisted pending launch as having a pending user cancellation
+    /// so reconnects dispatch `CancelLaunch` even across app restarts.
+    pub fn mark_pending_launch_cancel(
+        &mut self,
+        id: &ServerId,
+        request_id: LaunchRequestId,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(record) = self.remotes.get(id).and_then(|e| e.record.as_ref()) else {
+            return Err(format!("unknown server {id}"));
+        };
+        let Some(existing) = record
+            .pending_launches
+            .iter()
+            .find(|l| l.request_id == request_id)
+        else {
+            return Ok(());
+        };
+        if existing.cancel_requested {
+            return Ok(());
+        }
+        let candidate = self.candidate_records(
+            |_| true,
+            |rid, rec| {
+                if rid == id
+                    && let Some(l) = rec
+                        .pending_launches
+                        .iter_mut()
+                        .find(|l| l.request_id == request_id)
+                {
+                    l.cancel_requested = true;
+                }
+            },
+        );
+        self.persist_records(&candidate)?;
+        if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut())
+            && let Some(l) = record
+                .pending_launches
+                .iter_mut()
+                .find(|l| l.request_id == request_id)
+        {
+            l.cancel_requested = true;
+        }
+        cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
+        cx.notify();
+        Ok(())
+    }
+
+    /// Returns a verified [`SshConfig`] for opening a separate remote terminal
+    /// stream to `id`. Returns `None` when revoked, explicitly disconnected,
+    /// identity-mismatched, or missing a pinned `store_id`.
+    pub fn remote_terminal_config(&self, id: &ServerId, cx: &App) -> Option<SshConfig> {
+        let entry = self.remotes.get(id)?;
+        if entry.handle.is_revoked() {
+            return None;
+        }
+        let record = entry.record.as_ref()?;
+        if record.explicitly_disconnected {
+            return None;
+        }
+        let hub = entry.handle.hub.read(cx);
+        if hub.state().explicitly_disconnected() || hub.state().identity_mismatch().is_some() {
+            return None;
+        }
+        if record.store_id.is_empty() || record.channel.is_empty() {
+            return None;
+        }
+        Some(record.ssh_config())
     }
 
     /// Sends bridge-level wake probes on all connected remote SSH handles.
@@ -1815,6 +1983,9 @@ mod tests {
             branch: Some("feat/remote".into()),
             created_at_ms: 1_700_000_000_123,
             label: Some("Fix CSV".into()),
+            origin_host: Some(HostId::Local),
+            origin_session: Some(format!("{:026}", 7).parse().unwrap()),
+            cancel_requested: true,
         });
         store.save(std::slice::from_ref(&rec)).unwrap();
 
@@ -2014,6 +2185,9 @@ mod tests {
                     branch: Some("fix".into()),
                     created_at_ms: 100,
                     label: None,
+                    origin_host: None,
+                    origin_session: None,
+                    cancel_requested: false,
                 },
                 cx,
             )
@@ -2871,6 +3045,9 @@ mod tests {
             branch: Some("feat/x".into()),
             created_at_ms: 1000,
             label: Some("CSV import".into()),
+            origin_host: None,
+            origin_session: None,
+            cancel_requested: false,
         });
         reg.update(cx, |r, cx| {
             r.attach_remote_offline(rec, cx).unwrap();

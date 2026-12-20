@@ -103,8 +103,13 @@ pub struct Target {
 
 impl Target {
     pub fn new(paths: &ChannelPaths, terminal: TerminalId, run: RunSeq) -> Self {
+        Self::for_channel(paths.channel.as_str(), terminal, run)
+    }
+
+    /// Targets a terminal run directly by channel name without local paths.
+    pub fn for_channel(channel: impl Into<String>, terminal: TerminalId, run: RunSeq) -> Self {
         Self {
-            channel: paths.channel.as_str().to_owned(),
+            channel: channel.into(),
             session_id: terminal.to_string(),
             run_id: run.to_string(),
         }
@@ -114,6 +119,12 @@ impl Target {
 /// Opens a connection to a target's shim.
 pub trait ShimConnector: Send + 'static {
     fn connect(&mut self, target: &Target) -> io::Result<IpcStream>;
+
+    /// Whether a connection error should be retried until [`OUTAGE_LIMIT`].
+    /// Fatal identity or configuration errors return `false` to fail closed.
+    fn should_retry(&self, _err: &io::Error) -> bool {
+        true
+    }
 
     /// How the target's child exited, `(status, signal)`, if its shim
     /// recorded that: the shim may be gone before a viewer hears it.
@@ -380,16 +391,21 @@ impl Viewer {
         run: RunSeq,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let state = self.shared.lock().successor();
         let target = Target::new(&paths, terminal, run);
-        Self::start(
-            state,
-            target,
-            ShimSocket(paths),
-            HEALTHY,
-            OUTAGE_LIMIT,
-            wake,
-        )
+        self.reattach(target, ShimSocket(paths), wake)
+    }
+
+    /// Attaches again to `target` through `connector`, preserving the
+    /// verified child identity, size, theme, focus, and parked state from
+    /// this viewer.
+    pub fn reattach(
+        &self,
+        target: Target,
+        connector: impl ShimConnector,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let state = self.shared.lock().successor();
+        Self::start(state, target, connector, HEALTHY, OUTAGE_LIMIT, wake)
     }
 
     /// Attaches to `target` through `connector`. Returns at once; the
@@ -436,6 +452,19 @@ impl Viewer {
             .spawn(move || run.supervise(&target, connector, healthy, outage))
             .expect("spawn the terminal viewer thread");
         Self { shared }
+    }
+
+    /// Closes the active stream and stops supervision while preserving the
+    /// viewer's verified child identity, screen, size, theme, and focus for a
+    /// later [`Self::reattach`].
+    pub fn disconnect(&self) {
+        self.shared.lock().closed = true;
+        self.shared.writer.notify_all();
+        self.shared.consumer.notify_all();
+        let socket = self.shared.socket.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(socket) = socket.as_ref() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -567,14 +596,7 @@ impl Viewer {
 
 impl Drop for Viewer {
     fn drop(&mut self) {
-        self.shared.lock().closed = true;
-        self.shared.writer.notify_all();
-        self.shared.consumer.notify_all();
-        let socket = self.shared.socket.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(socket) = socket.as_ref() {
-            let _ = socket.shutdown(Shutdown::Both);
-        }
-        drop(socket);
+        self.disconnect();
         let wake = self.shared.wake().take();
         drop(wake);
     }
@@ -683,6 +705,16 @@ impl Shared {
                             }
                             s.exited(status, signal)
                         });
+                        return;
+                    }
+                    if !connector.should_retry(&e) {
+                        let detail = e.to_string();
+                        let failure = if e.kind() == io::ErrorKind::PermissionDenied {
+                            Failure::Mismatch(detail)
+                        } else {
+                            Failure::Unreachable(detail)
+                        };
+                        self.update(|s| s.fail(failure));
                         return;
                     }
                     e.to_string()

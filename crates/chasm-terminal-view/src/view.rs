@@ -329,6 +329,8 @@ pub struct TerminalView {
     /// Whether the program can take input: it hasn't exited and the
     /// connection hasn't failed. Otherwise the mouse stays local.
     pub(crate) takes_input: bool,
+    /// Remote panes only accept input when the viewer is strictly `Ready`.
+    pub(crate) remote_mode: bool,
     /// Whether the program has exited, after which no more rows come.
     exited: bool,
     /// The find bar's matches, highlighted.
@@ -378,8 +380,26 @@ impl TerminalView {
             prepared: None,
             shaped: 0,
             takes_input: true,
+            remote_mode: false,
             exited: false,
             hits: None,
+        }
+    }
+
+    pub fn set_remote_mode(&mut self, remote: bool, cx: &mut Context<Self>) {
+        if self.remote_mode != remote {
+            self.remote_mode = remote;
+            cx.notify();
+        }
+    }
+
+    pub fn set_takes_input(&mut self, takes_input: bool, cx: &mut Context<Self>) {
+        if self.takes_input != takes_input {
+            self.takes_input = takes_input;
+            if !takes_input {
+                self.cancel_pointer(cx);
+            }
+            cx.notify();
         }
     }
 
@@ -427,13 +447,15 @@ impl TerminalView {
             Damage::Rows(rows) => self.mark_screen_rows(rows.iter().map(|r| usize::from(*r))),
             Damage::All => self.grid.mark_all(),
         }
-        let takes_input = !matches!(updates.status, Status::Exited { .. } | Status::Failed(_));
-        if takes_input != self.takes_input {
-            self.takes_input = takes_input;
-            if !takes_input {
-                self.cancel_pointer(cx);
+        if !self.remote_mode {
+            let takes_input = !matches!(updates.status, Status::Exited { .. } | Status::Failed(_));
+            if takes_input != self.takes_input {
+                self.takes_input = takes_input;
+                if !takes_input {
+                    self.cancel_pointer(cx);
+                }
+                cx.notify();
             }
-            cx.notify();
         }
         self.exited = matches!(updates.status, Status::Exited { .. });
         let pages = std::mem::take(&mut updates.pages);

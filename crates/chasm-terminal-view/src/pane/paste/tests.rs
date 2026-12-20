@@ -8,6 +8,7 @@ use gpui::{AppContext, Entity, FileDropEvent, IntoElement, Render, div, point, p
 
 use super::super::tests::attach;
 use super::*;
+use crate::TerminalEndpoint;
 
 fn bitmap() -> Vec<u8> {
     let mut bytes = Cursor::new(Vec::new());
@@ -134,7 +135,7 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
         let (viewer, socket) = attach(Target::new(&paths, id, run));
         let pane = cx.new(|cx| {
             TerminalPane::with_viewer(
-                paths.clone(),
+                TerminalEndpoint::local(paths.clone()),
                 id,
                 run,
                 viewer,

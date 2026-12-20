@@ -257,6 +257,7 @@ impl Shell {
                     selection.as_ref(),
                     addable,
                     in_pane,
+                    !self.host.id().is_local(),
                 ))
             }
             MenuTarget::WebLink { url, browser } => Some(menu::web_link_menu(url, *browser)),

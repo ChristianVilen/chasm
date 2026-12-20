@@ -97,6 +97,13 @@ impl TerminalPane {
     }
 
     fn paste_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        if self.endpoint.is_remote() {
+            self.show_notice(
+                "Cannot paste local file paths into a remote terminal".into(),
+                cx,
+            );
+            return;
+        }
         if !self.takes_input() {
             return;
         }
@@ -116,6 +123,13 @@ impl TerminalPane {
         read: impl FnOnce() -> Result<Vec<u8>, &'static str> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        let Some(paths) = self.endpoint.local_paths().cloned() else {
+            self.show_notice(
+                "Cannot paste local images into a remote terminal".into(),
+                cx,
+            );
+            return;
+        };
         if !matches!(self.viewer.status(), Status::Ready(_)) {
             self.show_notice("Cannot paste image: terminal not ready".into(), cx);
             return;
@@ -125,11 +139,7 @@ impl TerminalPane {
             return;
         }
         self.pending_image = Some(Pending::default());
-        let dir = chasm_run::run_dir(
-            &self.paths,
-            &self.terminal.to_string(),
-            &self.run.to_string(),
-        );
+        let dir = chasm_run::run_dir(&paths, &self.terminal.to_string(), &self.run.to_string());
         // The weak pane belongs to exactly one run. Never look up focus or
         // the terminal's current run when the background work finishes.
         cx.spawn(async move |pane, cx| {

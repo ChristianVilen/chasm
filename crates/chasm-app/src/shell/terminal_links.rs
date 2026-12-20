@@ -46,6 +46,11 @@ pub(super) enum LinkRoute {
         worktree: WorktreeRef,
         label: String,
     },
+    /// A path printed by a remote terminal: copied only, never opened locally.
+    CopyRemotePath(String),
+    /// A URL printed by a remote terminal (loopback, `file://`, or web):
+    /// copied only, never opened locally against the desktop.
+    CopyRemoteUrl(String),
 }
 
 impl LinkRoute {
@@ -63,6 +68,8 @@ impl LinkRoute {
             }
             Self::System(_) => "Open in the system browser".into(),
             Self::Worktree { label, .. } => format!("Switch to worktree {label}").into(),
+            Self::CopyRemotePath(_) => "Copy remote path".into(),
+            Self::CopyRemoteUrl(_) => "Copy remote URL".into(),
         }
     }
 }
@@ -252,6 +259,10 @@ impl Shell {
         Rc::new(move |target, inverted, cx| {
             let shell = shell.upgrade()?;
             let shell = shell.read(cx);
+            if !shell.host.id().is_local() {
+                return route_for_host(shell.host.id(), target, inverted, &Place::default())
+                    .map(|r| r.hint());
+            }
             route_for_host(shell.host.id(), target, inverted, &shell.link_place(id, cx))
                 .map(|r| r.hint())
         })
@@ -286,9 +297,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let place = self.link_place(id, cx);
+        let is_remote = !self.host.id().is_local();
+        let place = if is_remote {
+            Place::default()
+        } else {
+            self.link_place(id, cx)
+        };
         let Some(route) = route_for_host(self.host.id(), target, inverted, &place) else {
-            if !self.host.id().is_local() {
+            if is_remote {
                 self.hint(
                     "Remote paths and local-only URLs aren't opened locally.",
                     cx,
@@ -296,16 +312,14 @@ impl Shell {
             }
             return;
         };
-        let is_remote = !self.host.id().is_local();
         match route {
-            LinkRoute::View { .. } | LinkRoute::Edit { .. } if is_remote => {
-                self.hint("Remote files can't be opened locally.", cx);
+            LinkRoute::CopyRemotePath(path) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+                self.toast(format!("Copied remote path {path}"), None, cx);
             }
-            LinkRoute::Browser { .. } if is_remote => {
-                self.hint("Remote loopback URLs aren't opened locally.", cx);
-            }
-            LinkRoute::System(url) if is_remote && is_local_only_url(&url) => {
-                self.hint("Remote loopback and file URLs aren't opened locally.", cx);
+            LinkRoute::CopyRemoteUrl(url) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
+                self.toast(format!("Copied remote URL {url}"), None, cx);
             }
             LinkRoute::View { path, line } => {
                 let view = crate::chat::ViewFile {
@@ -343,7 +357,7 @@ impl Shell {
 }
 
 /// Routes a terminal link respecting host provenance: remote terminals never
-/// stat local disk or open `file://` / loopback URLs on the desktop.
+/// stat local disk or open paths, `file://`, or loopback URLs on the desktop.
 pub(super) fn route_for_host(
     host: &crate::hosts::HostId,
     target: &LinkTarget,
@@ -352,12 +366,8 @@ pub(super) fn route_for_host(
 ) -> Option<LinkRoute> {
     if !host.is_local() {
         return match target {
-            LinkTarget::Url(url)
-                if chasm_terminal_view::openable(url) && !is_local_only_url(url) =>
-            {
-                Some(LinkRoute::System(url.clone()))
-            }
-            _ => None,
+            LinkTarget::Url(url) => Some(LinkRoute::CopyRemoteUrl(url.clone())),
+            LinkTarget::Path { path, .. } => Some(LinkRoute::CopyRemotePath(path.clone())),
         };
     }
     route(target, inverted, place)
@@ -623,5 +633,44 @@ mod tests {
         ] {
             assert!(!is_local_only_url(public), "expected allowed: {public}");
         }
+    }
+
+    #[test]
+    fn remote_terminal_links_are_copy_only() {
+        let remote = crate::hosts::HostId::Remote(crate::hosts::ServerId::parse("srv-1").unwrap());
+        let place = Place::default();
+        assert_eq!(
+            route_for_host(
+                &remote,
+                &LinkTarget::Path {
+                    path: "/home/dev/repo/src/main.rs".into(),
+                    line: Some(42),
+                    col: None,
+                },
+                false,
+                &place
+            ),
+            Some(LinkRoute::CopyRemotePath(
+                "/home/dev/repo/src/main.rs".into()
+            ))
+        );
+        assert_eq!(
+            route_for_host(
+                &remote,
+                &LinkTarget::Url("http://127.0.0.1:5173/app".into()),
+                false,
+                &place
+            ),
+            Some(LinkRoute::CopyRemoteUrl("http://127.0.0.1:5173/app".into()))
+        );
+        assert_eq!(
+            route_for_host(
+                &remote,
+                &LinkTarget::Url("https://example.com/docs".into()),
+                false,
+                &place
+            ),
+            Some(LinkRoute::CopyRemoteUrl("https://example.com/docs".into()))
+        );
     }
 }

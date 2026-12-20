@@ -1026,6 +1026,7 @@ pub(crate) fn remote_path_rows(
         return Vec::new();
     }
     let mut rows = Vec::new();
+    let mut validated_valid_path: Option<String> = None;
     if let Some((path, result)) = validated
         && path == query
     {
@@ -1038,6 +1039,13 @@ pub(crate) fn remote_path_rows(
                     (ProjectKind::Git, None) => format!("git repo on {host_name}"),
                     _ => format!("folder on {host_name}"),
                 };
+                let trimmed = path.trim_end_matches('/');
+                let title = if trimmed.is_empty() {
+                    path.clone()
+                } else {
+                    crate::paths::basename(trimmed).to_owned()
+                };
+                validated_valid_path = Some(trimmed.to_owned());
                 rows.push(Row {
                     target: Target::OpenRepo(path.clone()),
                     project: host_name.to_owned(),
@@ -1049,7 +1057,7 @@ pub(crate) fn remote_path_rows(
                         },
                         style::GlyphTone::Accent,
                     )),
-                    title: path.clone(),
+                    title,
                     detail: path.clone(),
                     path: path.clone(),
                     tag: Some(tag),
@@ -1096,6 +1104,12 @@ pub(crate) fn remote_path_rows(
             let prefix = query.rsplit_once('/').map_or("", |(_, tail)| tail);
             for entry in entries {
                 if !prefix.is_empty() && !query.ends_with('/') && !entry.name.starts_with(prefix) {
+                    continue;
+                }
+                if validated_valid_path
+                    .as_deref()
+                    .is_some_and(|valid| entry.path.trim_end_matches('/') == valid)
+                {
                     continue;
                 }
                 rows.push(Row {
@@ -4582,6 +4596,49 @@ mod offer_tests {
                 .iter()
                 .any(|r| r.target == Target::OpenRepo(same_path.clone()))
         );
+        // Validated remote path uses basename as title and deduplicates the
+        // matching browsed folder entry.
+        let dedup_rows = remote_path_rows(
+            "chasm-remote-test",
+            "/home/dev/projects/demo-repo",
+            Some(&(
+                "/home/dev/projects/demo-repo".into(),
+                CheckoutValidation::Valid {
+                    path: "/home/dev/projects/demo-repo".into(),
+                    kind: ProjectKind::Git,
+                    project: None,
+                    profile: None,
+                    main: Some("/home/dev/projects/demo-repo".into()),
+                    branch: Some("main".into()),
+                    head: None,
+                },
+            )),
+            Some(&(
+                "/home/dev/projects".into(),
+                Some("/home/dev".into()),
+                vec![
+                    DirectoryEntry {
+                        name: "demo-repo".into(),
+                        path: "/home/dev/projects/demo-repo".into(),
+                    },
+                    DirectoryEntry {
+                        name: "other-repo".into(),
+                        path: "/home/dev/projects/other-repo".into(),
+                    },
+                ],
+            )),
+        );
+        let matches: Vec<_> = dedup_rows
+            .iter()
+            .filter(|r| r.path == "/home/dev/projects/demo-repo")
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "expected deduplicated row: {dedup_rows:?}"
+        );
+        assert_eq!(matches[0].title, "demo-repo");
+        assert_eq!(matches[0].detail, "/home/dev/projects/demo-repo");
         assert_eq!(
             remote_complete_from_entries(
                 "/srv/a",

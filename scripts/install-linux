@@ -258,8 +258,72 @@ def discard(tree, allowed=FILES):
     tree.rmdir()
 
 
+def mkdir_safe(path):
+    """Creates path and missing ancestors without group/other write bits."""
+    path = Path(path)
+    missing = []
+    cur = path
+    while not cur.exists():
+        missing.append(cur)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    path.mkdir(parents=True, exist_ok=True)
+    for created in missing:
+        try:
+            created.chmod(0o755)
+        except OSError:
+            pass
+
+
+def check_channel_data_dir_safe(channel, create_data_base=False):
+    """Checks that existing ancestors of the channel data dir aren't
+    group- or world-writable (matching chasm_core::channel::xdg::check_tree)."""
+    raw_env = os.environ.get("XDG_DATA_HOME", "")
+    if raw_env and Path(raw_env).is_absolute():
+        raw_data = Path(raw_env)
+    else:
+        raw_data = Path.home() / ".local/share"
+    raw_target = raw_data / "chasm" / channel
+    if ".." in raw_target.parts or any(ord(c) < 32 or ord(c) == 127 for c in str(raw_target)):
+        raise ValueError(f"unsafe channel path: {raw_target}")
+    data_dir = raw_target
+    # Resolve root-level symlinks such as /home -> /var/home before checking.
+    for ancestor in data_dir.parents:
+        if ancestor.parent == Path("/") and ancestor != Path("/"):
+            try:
+                meta = ancestor.lstat()
+            except OSError:
+                break
+            if stat.S_ISLNK(meta.st_mode) and meta.st_uid == 0:
+                data_dir = Path(os.path.realpath(ancestor)) / data_dir.relative_to(ancestor)
+            break
+    uid = os.getuid()
+    sticky = False
+    prefix = Path("/")
+    for part in data_dir.parts[1:]:
+        prefix = prefix / part
+        try:
+            info = prefix.lstat()
+        except FileNotFoundError:
+            if not sticky:
+                break
+            raise ValueError(f"unsafe channel path: {prefix}") from None
+        if not stat.S_ISDIR(info.st_mode) or (info.st_uid != uid and info.st_uid != 0):
+            raise ValueError(f"unsafe channel path: {prefix}")
+        mode = stat.S_IMODE(info.st_mode)
+        sticky = bool(mode & 0o022)
+        if sticky and not (mode & 0o1000):
+            raise ValueError(
+                f"unsafe channel path: {prefix} (mode {mode:#o}); "
+                f"fix with: chmod go-w {shlex.quote(str(prefix))}"
+            )
+    if create_data_base:
+        mkdir_safe(raw_data)
+
+
 def write_atomic(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_safe(path.parent)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     tmp = Path(tmp_name)
     try:
@@ -317,7 +381,8 @@ def install_headless(args):
     if any(link == app or app in link.parents or link in app.parents for link in (command, unit_path)):
         raise ValueError("installation and links overlap")
     if not args.uninstall:
-        app.parent.mkdir(parents=True, exist_ok=True)
+        check_channel_data_dir_safe(channel, create_data_base=True)
+        mkdir_safe(app.parent)
     lock = os.open(app.parent, os.O_DIRECTORY) if app.parent.exists() else None
     try:
         if lock is not None:
@@ -375,7 +440,7 @@ def install_headless(args):
                 new.rename(app)
                 published = True
             if link_missing:
-                command.parent.mkdir(parents=True, exist_ok=True)
+                mkdir_safe(command.parent)
                 command.symlink_to(app / "chasm")
                 created_link = True
             if existing:
@@ -508,7 +573,7 @@ def install(args):
            for link in (*links, legacy)):
         raise ValueError("installation and links overlap")
     if not args.uninstall:
-        app.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_safe(app.parent)
     lock = os.open(app.parent, os.O_DIRECTORY) if app.parent.exists() else None
     try:
         if lock is not None:
@@ -568,7 +633,7 @@ def install(args):
                 new.rename(app)
                 published = True
             for link in missing:
-                link.parent.mkdir(parents=True, exist_ok=True)
+                mkdir_safe(link.parent)
                 link.symlink_to(links[link])
                 created.append(link)
             if existing:
@@ -608,6 +673,7 @@ def install(args):
 
 
 def main():
+    os.umask(0o022)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--from-checkout", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--channel", default="stable")

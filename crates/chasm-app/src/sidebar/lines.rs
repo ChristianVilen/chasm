@@ -165,7 +165,9 @@ pub(super) fn line_styled(
         on_event(clicked(selection, event, cx), window, cx)
     };
     let frame = match &line.kind {
-        LineKind::Agent(a) => agent_line(a, line.shortcut, selected, cx).on_click(click),
+        LineKind::Agent(a) => {
+            agent_line(a, cx.shortcut(line.shortcut), selected, cx).on_click(click)
+        }
         LineKind::Window(w) => {
             let close = (w.terminals.len() == 1).then_some(w.terminals[0]);
             let name = w.name.clone();
@@ -179,7 +181,7 @@ pub(super) fn line_styled(
             let id = SharedString::from(format!("window-{}", w.id));
             terminal_line(
                 id,
-                line.shortcut,
+                cx.shortcut(line.shortcut),
                 selected,
                 name,
                 lifecycle,
@@ -197,7 +199,7 @@ pub(super) fn line_styled(
             let mark = (cx.props.mark)(s.id);
             terminal_line(
                 id,
-                line.shortcut,
+                cx.shortcut(line.shortcut),
                 selected,
                 s.name().to_owned(),
                 Some(s.lifecycle.clone()),

@@ -533,6 +533,12 @@ impl Shell {
             Cmd::Search => self.open_search(window, cx),
             Cmd::StepLine { forward } => self.step_line(forward, cx),
             Cmd::Line(number) => {
+                if crate::hosts::HostRegistry::try_global(cx)
+                    .is_some_and(|r| r.read(cx).is_multi_host())
+                {
+                    cx.emit(super::WindowEvent::SelectNumberedLine(number));
+                    return;
+                }
                 let line = self.focus_model(cx).numbered(number.into());
                 if let Some(selection) = line {
                     self.sidebar_event(SidebarEvent::Select(selection), cx);
@@ -1100,9 +1106,15 @@ impl Shell {
     }
 
     /// Shows the settings page in the main area, or gives it the keys if
-    /// it shows.
+    /// it shows. Settings always belong to `HostId::Local`.
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open() {
+            return;
+        }
+        if !self.host.id().is_local() {
+            cx.emit(super::WindowEvent::OpenSettings(
+                super::SettingsRequest::General,
+            ));
             return;
         }
         self.traversal = None;
@@ -1160,11 +1172,23 @@ impl Shell {
 
     /// Shows the settings page at the project roots.
     pub(super) fn open_project_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.host.id().is_local() {
+            cx.emit(super::WindowEvent::OpenSettings(
+                super::SettingsRequest::ProjectRoots,
+            ));
+            return;
+        }
         self.open_settings_at(crate::settings::Section::Projects, window, cx);
     }
 
     /// Opens the settings' project roots with the root sheet over them.
     pub(super) fn add_project_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.host.id().is_local() {
+            cx.emit(super::WindowEvent::OpenSettings(
+                super::SettingsRequest::AddProjectRoot,
+            ));
+            return;
+        }
         self.open_project_roots(window, cx);
         if let Some(open) = &self.settings {
             open.view.update(cx, |page, cx| page.add_root(window, cx));
@@ -1178,6 +1202,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() {
+            cx.emit(super::WindowEvent::OpenSettings(
+                super::SettingsRequest::Server(server_id),
+            ));
+            return;
+        }
         self.open_settings(window, cx);
         if let Some(open) = &self.settings {
             open.view.update(cx, |page, cx| {
@@ -1188,6 +1218,12 @@ impl Shell {
 
     /// Opens Settings → Servers with the Add server modal open.
     pub(super) fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.host.id().is_local() {
+            cx.emit(super::WindowEvent::OpenSettings(
+                super::SettingsRequest::AddServer,
+            ));
+            return;
+        }
         self.open_settings(window, cx);
         if let Some(open) = &self.settings {
             open.view.update(cx, |page, cx| {

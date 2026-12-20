@@ -757,6 +757,20 @@ impl ChatView {
             this.removal_acked(acked, cx);
         })
         .detach();
+        if let Some(coord) = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx) {
+            cx.observe(&coord, |this, _, cx| {
+                // Unlock the draft editor if a remote launch returned NeedsSetup or Canceled.
+                let locked = this.mode != Mode::Active
+                    || this.launching()
+                    || this.remote_launch_in_flight(cx)
+                    || this.remote_launch_settled(cx);
+                this.editor
+                    .update(cx, |editor, cx| editor.set_read_only(locked, cx));
+                this.revalidate_destination(cx);
+                cx.notify();
+            })
+            .detach();
+        }
         cx.subscribe(&actions, |this, _, finished, cx| {
             this.launch_finished(finished, cx)
         })

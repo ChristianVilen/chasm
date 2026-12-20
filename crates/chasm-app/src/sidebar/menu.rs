@@ -1528,7 +1528,20 @@ fn port_items<'a>(
 }
 
 /// What a link in a terminal's menu offers.
-fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
+fn link_menu(uri: &str, remote: bool) -> Vec<MenuItem<Pick>> {
+    if remote {
+        let is_file = uri
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+            || uri.starts_with('/');
+        let label = if is_file {
+            "Copy remote path"
+        } else {
+            "Copy remote URL"
+        };
+        let copy = uri.strip_prefix("file://").unwrap_or(uri).to_owned();
+        return vec![item(label, None, Pick::Copy(copy))];
+    }
     vec![
         item("Open Link", None, Pick::OpenUrl(uri.to_owned())),
         item("Copy Link", None, Pick::Copy(uri.to_owned())),
@@ -1589,9 +1602,10 @@ pub fn terminal_menu(
     selection: Option<&AddTo>,
     addable: bool,
     in_pane: bool,
+    remote: bool,
 ) -> Vec<MenuItem<Pick>> {
     let term = |label: &str, pick| item(label.to_owned(), None, Pick::Terminal(pick));
-    let mut items = link.map(link_menu).unwrap_or_default();
+    let mut items = link.map(|u| link_menu(u, remote)).unwrap_or_default();
     if !items.is_empty() {
         items.push(separator());
     }

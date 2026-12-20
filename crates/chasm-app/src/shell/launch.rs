@@ -74,9 +74,26 @@ impl Shell {
             || crate::updates::Updates::try_global(cx).is_some_and(|u| u.read(cx).restarting())
     }
 
+    /// Whether this is the view of a server that isn't connected, which the
+    /// banner says by the server's name.
+    pub(super) fn server_unreachable(&self, cx: &Context<Self>) -> bool {
+        let state = self.hub.read(cx).state();
+        !self.host.id().is_local()
+            && !matches!(
+                state.conn(),
+                ConnState::Ready
+                    | ConnState::Synchronizing
+                    | ConnState::Incompatible(_)
+                    | ConnState::CrashLoop { .. }
+            )
+    }
+
     /// What the window says of the connection, if anything. With something
     /// on screen, chasmd syncing or recovering is the status bar's to say.
     pub(super) fn connection_note(&self, cx: &Context<Self>) -> Option<ConnectionNote> {
+        if self.server_unreachable(cx) {
+            return None;
+        }
         let state = self.hub.read(cx).state();
         let unloaded = self.unloaded();
         if unloaded && let Some(line) = state.launch_line() {
@@ -147,8 +164,18 @@ impl Shell {
         let note = (!self.launch_restarts(cx))
             .then(|| self.connection_note(cx))
             .flatten();
-        let shown = note.filter(|note| !note.waits).map(|note| {
-            chasm_ui::fade::after_loading_delay("launch-failed", self.launch_failed(note, cx))
+        let local = self.host.id().is_local();
+        let shown = note.and_then(|note| match note.waits {
+            false => Some(chasm_ui::fade::after_loading_delay(
+                "launch-failed",
+                self.launch_failed(note, cx),
+            )),
+            // This machine's goes with the logo.
+            true if local => None,
+            true => Some(chasm_ui::fade::after_loading_delay(
+                "server-loads",
+                div().child(super::placeholder(&note.message)),
+            )),
         });
         div()
             .relative()

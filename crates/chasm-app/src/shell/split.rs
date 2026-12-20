@@ -27,6 +27,7 @@ use gpui::{
 
 use super::{Notice, Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
+use crate::hosts::{HostId, HostRegistry};
 use crate::icons::{Icon, icon, status_icon};
 use crate::prefix::Cmd;
 use crate::sidebar::{self, SidebarEvent, menu::MenuTarget, model::AgentRow};
@@ -539,6 +540,7 @@ impl Shell {
         let selected = self.selected() == Some(Selection::Terminal(id));
         if let Some(old) = self.terminals.get(&id) {
             if old.run >= run {
+                self.sync_remote_terminal(id, cx);
                 return;
             }
             if selected && old.pane.focus_handle(cx).contains_focused(window, cx) {
@@ -553,13 +555,14 @@ impl Shell {
     }
 
     /// Why terminal `id`'s current run is over, once chasmd knows it is.
-    fn ended(&self, id: TerminalId) -> Option<String> {
+    pub(super) fn ended(&self, id: TerminalId) -> Option<String> {
         let row = self.model.shell(id)?;
         let subject = match row.program.as_deref() {
             None => "The shell",
             Some("command") => "The command",
             Some(program) => program,
         };
+        let is_remote = !self.host.id().is_local();
         Some(match &row.lifecycle {
             TerminalLifecycle::Waiting {}
             | TerminalLifecycle::Starting {}
@@ -567,6 +570,7 @@ impl Shell {
             | TerminalLifecycle::Blocked { .. } => return None,
             TerminalLifecycle::Exited { status, signal } => match (status, signal) {
                 (_, Some(signal)) => format!("{subject} was killed by signal {signal}."),
+                (Some(0), None) if is_remote => format!("{subject} exited with status 0."),
                 (Some(0) | None, None) => format!("{subject} exited."),
                 (Some(status), None) => format!("{subject} exited with status {status}."),
             },
@@ -1178,10 +1182,43 @@ impl Shell {
         } else {
             format!("{name} · {process}")
         };
+        let is_remote = !self.host.id().is_local();
         let path = row
             .and_then(|r| r.cwd.clone().or_else(|| Some(r.worktree.path.clone())))
-            .map(|p| crate::paths::tilde(&p))
+            .map(|p| {
+                if is_remote {
+                    // Never rewrite remote paths against the local $HOME.
+                    p
+                } else {
+                    crate::paths::tilde(&p)
+                }
+            })
             .unwrap_or_default();
+        let host_badge = crate::hosts::HostRegistry::try_global(cx).and_then(|reg| {
+            let reg = reg.read(cx);
+            if !reg.is_multi_host() && !is_remote {
+                return None;
+            }
+            let name = reg.host_display_name(self.host.id()).to_owned();
+            let color = if is_remote {
+                style::accent()
+            } else {
+                style::muted()
+            };
+            Some(
+                div()
+                    .id(SharedString::from(format!("terminal-host-{id}")))
+                    .children(crate::dev_control::maybe_target(|| "terminal-header-host"))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S4)
+                    .ty(style::ty::LABEL)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color)
+                    .child(SharedString::from(name)),
+            )
+        });
         // One that waits says so in its place.
         let waits = row.is_some_and(|r| r.lifecycle == TerminalLifecycle::Waiting {});
         let tag = (row.filter(|_| !waits)).and_then(|r| sidebar::shell_tag(&r.lifecycle));
@@ -1219,6 +1256,15 @@ impl Shell {
             .gap_2()
             .overflow_hidden()
             .child(icon(Icon::Terminal, style::icon::I13).text_color(style::muted()))
+            .when_some(host_badge, |d, badge| {
+                d.child(badge).child(
+                    div()
+                        .flex_none()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child("·"),
+                )
+            })
             .child(
                 div()
                     .min_w_0()
@@ -1287,6 +1333,30 @@ impl Shell {
             };
             (reason, next)
         });
+        let new_shell_btn = |btn_id: SharedString, run: RunSeq| {
+            div()
+                .id(btn_id)
+                .children(crate::dev_control::maybe_target(|| "terminal-new-shell"))
+                .flex_none()
+                .px(style::space::S8)
+                .py(style::space::S2)
+                .rounded(style::radius::R5)
+                .border_1()
+                .border_color(style::edge())
+                .bg(style::panel2())
+                .cursor_pointer()
+                .ty(style::ty::LABEL)
+                .text_color(style::text())
+                .hover(|s| s.bg(style::hover()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.reopen(id, run, cx);
+                }))
+                .child("Start new shell")
+        };
         let body = match (mounted, &ended) {
             (Some(mounted), _) => div()
                 .flex_1()
@@ -1318,7 +1388,22 @@ impl Shell {
                         ),
                 )
                 .children(ended.as_ref().map(|(reason, next)| {
-                    ended_line(reason, next).px(style::r(12.)).pb(style::r(10.))
+                    let action = row
+                        .filter(|_| self.hub.read(cx).state().can_act())
+                        .map(|r| {
+                            new_shell_btn(
+                                SharedString::from(format!("terminal-new-shell-{id}")),
+                                r.run,
+                            )
+                        });
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S8)
+                        .px(style::r(12.))
+                        .pb(style::r(10.))
+                        .child(div().flex_1().min_w_0().child(ended_line(reason, next)))
+                        .children(action)
                 })),
             // The screen is gone: what it said is lost, as after a restart.
             (None, Some((reason, next))) => div()
@@ -1326,25 +1411,77 @@ impl Shell {
                 .bg(style::terminal_bg())
                 .px(style::r(12.))
                 .pt(style::r(8.))
-                .child(ended_line(reason, next)),
+                .flex()
+                .flex_col()
+                .gap(style::space::S8)
+                .child(ended_line(reason, next))
+                .children(
+                    row.filter(|_| self.hub.read(cx).state().can_act())
+                        .map(|r| {
+                            new_shell_btn(
+                                SharedString::from(format!("terminal-new-shell-empty-{id}")),
+                                r.run,
+                            )
+                            .self_start()
+                        }),
+                ),
             (None, None) if waits || self.types_ahead(id) => {
                 self.waiting_terminal(id, setup_stopped)
             }
             (None, None) => {
+                let disconnected_remote = is_remote && self.remote_terminals_suspended(cx);
+                let host_name = crate::hosts::HostRegistry::try_global(cx)
+                    .map(|reg| reg.read(cx).host_display_name(self.host.id()).to_owned())
+                    .unwrap_or_else(|| "remote server".to_owned());
                 let text = match row.map(|r| &r.lifecycle) {
+                    _ if disconnected_remote => {
+                        format!("{host_name} is offline. Input is blocked until you reconnect.")
+                    }
                     None => "Waiting for this shell…".into(),
                     Some(TerminalLifecycle::Blocked { message }) => {
                         format!("chasmd can't reach this shell: {message}")
                     }
                     Some(_) => "Starting shell…".to_owned(),
                 };
+                let reconnect = match self.host.id() {
+                    HostId::Remote(server_id) if disconnected_remote => {
+                        let server_id = server_id.clone();
+                        Some(
+                            div()
+                                .id(SharedString::from(format!("terminal-reconnect-host-{id}")))
+                                .children(crate::dev_control::maybe_target(|| "terminal-reconnect"))
+                                .px(style::space::S10)
+                                .py(style::space::S4)
+                                .rounded(style::radius::R5)
+                                .border_1()
+                                .border_color(style::edge())
+                                .bg(style::panel2())
+                                .cursor_pointer()
+                                .ty(style::ty::LABEL)
+                                .text_color(style::text())
+                                .hover(|s| s.bg(style::hover()))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(reg) = HostRegistry::try_global(cx) {
+                                        let _ = reg
+                                            .update(cx, |r, cx| r.reconnect_remote(&server_id, cx));
+                                    }
+                                }))
+                                .child("Reconnect"),
+                        )
+                    }
+                    _ => None,
+                };
                 div()
                     .flex_1()
                     .flex()
+                    .flex_col()
+                    .gap(style::space::S8)
                     .items_center()
                     .justify_center()
                     .bg(style::terminal_bg())
                     .child(placeholder(text))
+                    .children(reconnect)
             }
         };
         div()
@@ -2345,5 +2482,83 @@ impl At<'_> {
 impl Preview {
     pub(super) fn released(&self) -> bool {
         self.released
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
+    use crate::shell::Shell;
+    use chasm_model::{PaneId, WindowId};
+
+    #[gpui::test]
+    fn remote_terminal_mount_never_falls_back_to_local_socket(cx: &mut gpui::TestAppContext) {
+        let reg = cx.update(HostRegistry::init_offline);
+        let sid = ServerId::parse("srv-build").unwrap();
+        let mut rec = ServerRecord::new(sid.clone(), "build", "build.local", "store-b", "stable");
+        rec.explicitly_disconnected = true;
+        reg.update(cx, |r, cx| {
+            r.attach_remote_offline(rec, cx).unwrap();
+        });
+        let handle = reg.read_with(cx, |r, _| r.get(&HostId::Remote(sid.clone())).unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = chasm_core::channel::ChannelPaths::new(
+            chasm_core::channel::Channel::parse("test-no-fallback").unwrap(),
+            tmp.path(),
+            u32::MAX,
+        );
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new_for_host(handle, paths, true, window, cx));
+        let tid: TerminalId = format!("{:026}", 7).parse().unwrap();
+        shell.update_in(cx, |s, window, cx| {
+            s.mount(tid, RunSeq(1), false, window, cx);
+            assert!(
+                !s.terminals.contains_key(&tid),
+                "disconnected remote terminal must never mount locally"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn split_pane_routes_both_directions_to_owning_host_only(cx: &mut gpui::TestAppContext) {
+        let reg = cx.update(HostRegistry::init_offline);
+        let sid = ServerId::parse("srv-build").unwrap();
+        let rec = ServerRecord::new(sid.clone(), "build", "build.local", "store-b", "stable");
+        reg.update(cx, |r, cx| {
+            r.attach_remote_offline(rec, cx).unwrap();
+        });
+        let local_handle = reg.read_with(cx, |r, _| r.local());
+        let remote_handle = reg.read_with(cx, |r, _| r.get(&HostId::Remote(sid.clone())).unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = chasm_core::channel::ChannelPaths::new(
+            chasm_core::channel::Channel::parse("test-split-hosts").unwrap(),
+            tmp.path(),
+            u32::MAX,
+        );
+        let wt = WorktreeRef {
+            project: chasm_protocol::ProjectId("shared-proj".into()),
+            path: "/same/path/repo".into(),
+        };
+        let win_id = WindowId(chasm_client::new_action_id().0);
+        let pane_id = PaneId(chasm_client::new_action_id().0);
+        let (local_shell, cx_l) = cx.add_window_view(|window, cx| {
+            Shell::new_for_host(local_handle, paths.clone(), true, window, cx)
+        });
+        let _ = cx_l;
+        let (remote_shell, cx_r) = cx.add_window_view(|window, cx| {
+            Shell::new_for_host(remote_handle, paths, true, window, cx)
+        });
+        // Offline shells refuse split silently without cross-host fallback.
+        local_shell.update(cx_r, |s, cx| {
+            s.split_pane(&wt, win_id, pane_id, Axis::LeftRight, cx);
+            s.split_pane(&wt, win_id, pane_id, Axis::TopBottom, cx);
+            assert_eq!(s.host.id(), &HostId::Local);
+        });
+        remote_shell.update(cx_r, |s, cx| {
+            s.split_pane(&wt, win_id, pane_id, Axis::LeftRight, cx);
+            s.split_pane(&wt, win_id, pane_id, Axis::TopBottom, cx);
+            assert_eq!(s.host.id(), &HostId::Remote(sid.clone()));
+        });
     }
 }

@@ -195,8 +195,20 @@ pub enum HostAction {
     Disconnect(ServerId),
     Reconnect(ServerId),
     Settings(ServerId),
-    OpenWhileAwayTarget { host: HostId, target: Selection },
+    OpenWhileAwayTarget {
+        host: HostId,
+        target: Selection,
+    },
     DismissWhileAway(ServerId),
+    ReconnectAndCheckLaunch {
+        server_id: ServerId,
+        request_id: chasm_protocol::LaunchRequestId,
+    },
+    CancelLaunch {
+        server_id: ServerId,
+        request_id: chasm_protocol::LaunchRequestId,
+    },
+    DismissLaunch(chasm_protocol::LaunchRequestId),
 }
 
 /// Callback invoked when the user interacts with a host header or banner.

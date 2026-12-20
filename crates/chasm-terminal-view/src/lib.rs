@@ -36,7 +36,7 @@ pub use geometry::{CellGeometry, FontMetrics};
 pub use keyboard::PastePrimary;
 pub use keyboard::{Clear, KEY_CONTEXT, PASTE_KEY, Paste, SelectAll, bind_keys, key_events};
 pub use links::{Target as LinkTarget, openable, split_citation};
-pub use pane::{START_GRACE, TerminalPane, TerminalPaneEvent, TerminalSettings};
+pub use pane::{START_GRACE, TerminalEndpoint, TerminalPane, TerminalPaneEvent, TerminalSettings};
 pub use pointer::Copy;
 pub use theme::TerminalTheme;
 pub use trace::ENV as TRACE_ENV;

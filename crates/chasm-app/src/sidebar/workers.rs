@@ -417,7 +417,11 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let armed_room = armed.as_ref().map_or(0., |_| armed::MARK + ROW_GAP);
     let l1 = l1()
         .gap(style::r(ROW_GAP))
-        .child(shortcut(l.shortcut, selected, style::ty::CAPTION.mono()))
+        .child(shortcut(
+            cx.shortcut(l.shortcut),
+            selected,
+            style::ty::CAPTION.mono(),
+        ))
         .child(tic(lead))
         .child(tic(match &w.group.pr {
             Some(pr) => icon(Icon::Pr, style::icon::I13).text_color(cx.props.tone.of(pr_color(pr))),
