@@ -94,7 +94,7 @@ impl Render for OpenFolder {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(title("Open", &name))
+                .child(title("Open", &name, cx))
                 .children(self.changed.then(|| {
                     note(
                         "The folder this link leads to changed since you were asked.",

@@ -472,7 +472,7 @@ impl Render for RootSheet {
                         .items_center()
                         .gap(style::r(8.))
                         .child(icon(Icon::Folder, style::icon::I14).text_color(style::muted()))
-                        .child(crate::sheet::title("Add project root", "")),
+                        .child(crate::sheet::title("Add project root", "", cx)),
                 )
                 .child(note(
                     "Chasm lists the Git repositories directly inside this folder.",

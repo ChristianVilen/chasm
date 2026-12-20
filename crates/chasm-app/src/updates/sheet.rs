@@ -316,7 +316,7 @@ impl Render for UpdateSheet {
                 let page = u.changelog_page();
                 vec![
                     head(&format!("What's new in Chasm {current}"), Some(&sub)),
-                    notes_area(&releases, &self.scroll),
+                    notes_area(&releases, &self.scroll, cx),
                     foot(
                         Some(div().into_any_element()),
                         Some(
@@ -407,7 +407,7 @@ fn offer_body(
     };
     let mut body = vec![
         head(&format!("Chasm {version} is available"), Some(&sub)),
-        notes_area(&releases, scroll),
+        notes_area(&releases, scroll, cx),
     ];
     if let Some(why) = not_updatable {
         let text = if cfg!(windows) {
@@ -693,7 +693,7 @@ fn detail_text(detail: &str) -> gpui::Div {
 }
 
 /// The notes, scrolling between the head and the foot.
-fn notes_area(releases: &[ReleaseNotes], scroll: &ScrollHandle) -> AnyElement {
+fn notes_area(releases: &[ReleaseNotes], scroll: &ScrollHandle, cx: &gpui::App) -> AnyElement {
     let content = if releases.is_empty() {
         div()
             .pt(style::space::S16)
@@ -701,7 +701,7 @@ fn notes_area(releases: &[ReleaseNotes], scroll: &ScrollHandle) -> AnyElement {
             .text_color(style::muted())
             .child("No release notes for this build.")
     } else {
-        notes::releases(releases)
+        notes::releases(releases, cx)
     };
     div()
         .relative()

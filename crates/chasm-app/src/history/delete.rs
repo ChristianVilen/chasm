@@ -280,7 +280,7 @@ impl Render for DeleteHistory {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(title("Delete this session?", ""))
+                .child(title("Delete this session?", "", cx))
                 .child(
                     div()
                         .px(px(11.))

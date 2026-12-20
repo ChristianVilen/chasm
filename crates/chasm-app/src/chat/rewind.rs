@@ -1080,14 +1080,14 @@ impl Render for Rewind {
         };
         let head = div()
             .flex()
-            .items_baseline()
+            .items_center()
             .gap(style::r(9.))
-            .child(title("Rewind", "").flex_none())
+            .child(title("Rewind", "", cx).flex_none())
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .ty(style::ty::CAPTION)
+                    .ty_beside(style::ty::CAPTION, crate::sheet::TITLE, cx)
                     .text_color(style::faint())
                     .child(
                         "Choose where the conversation ends. You can undo it until you send \

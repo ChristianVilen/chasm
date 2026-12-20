@@ -462,19 +462,27 @@ pub(crate) fn sheet(
     )
 }
 
-pub(crate) fn title(prefix: &str, name: &str) -> gpui::Div {
+/// The text role of a sheet's [`title`]. Text beside a title, in a row
+/// that centres its children, takes [`Typed::ty_beside`] with this as the
+/// base to share the title's baseline.
+///
+/// [`Typed::ty_beside`]: style::Typed::ty_beside
+pub(crate) const TITLE: style::ty::Type = style::ty::BODY;
+
+/// A sheet's title: `prefix`, then `name` in mono on its baseline.
+pub(crate) fn title(prefix: &str, name: &str, cx: &gpui::App) -> gpui::Div {
     div()
         .flex()
-        .items_baseline()
+        .items_center()
         .gap(style::r(6.))
         .font_weight(FontWeight::SEMIBOLD)
-        .ty(style::ty::BODY)
+        .ty(TITLE)
         .text_color(style::strong())
         .child(SharedString::from(prefix.to_owned()))
         .when(!name.is_empty(), |d| {
             d.child(
                 div()
-                    .ty(style::ty::UI.mono())
+                    .ty_beside(style::ty::UI.mono(), TITLE, cx)
                     .child(SharedString::from(format!("{name}?"))),
             )
         })

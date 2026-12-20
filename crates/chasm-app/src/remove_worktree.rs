@@ -1430,7 +1430,7 @@ impl Render for RemoveWorktree {
                 .flex()
                 .flex_col()
                 .gap(style::r(12.))
-                .child(title(heading, &self.name))
+                .child(title(heading, &self.name, cx))
                 .child(note(
                     &format!(
                         "{lead} {branch} Its changes and commits are kept for 30 days in \
@@ -1737,11 +1737,11 @@ impl Render for RecentlyRemoved {
                     div()
                         .flex()
                         .gap_2()
-                        .items_baseline()
-                        .child(title("Recently removed", ""))
+                        .items_center()
+                        .child(title("Recently removed", "", cx))
                         .child(
                             div()
-                                .ty(style::ty::LABEL)
+                                .ty_beside(style::ty::LABEL, crate::sheet::TITLE, cx)
                                 .text_color(style::muted())
                                 .child(SharedString::from(format!("in {}", self.project_name))),
                         ),

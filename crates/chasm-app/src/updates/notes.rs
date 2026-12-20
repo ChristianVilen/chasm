@@ -142,17 +142,17 @@ pub fn inline(markdown: &str) -> InlineText {
 }
 
 /// The releases, newest first.
-pub fn releases(notes: &[ReleaseNotes]) -> gpui::Div {
+pub fn releases(notes: &[ReleaseNotes], cx: &gpui::App) -> gpui::Div {
     div()
         .flex()
         .flex_col()
-        .children(notes.iter().enumerate().map(|(i, r)| release(i, r)))
+        .children(notes.iter().enumerate().map(|(i, r)| release(i, r, cx)))
 }
 
-fn release(i: usize, notes: &ReleaseNotes) -> gpui::Div {
+fn release(i: usize, notes: &ReleaseNotes, cx: &gpui::App) -> gpui::Div {
     let head = div()
         .flex()
-        .items_baseline()
+        .items_center()
         .gap(style::space::S10)
         .pt(style::space::S16)
         .pb(style::space::S10)
@@ -165,7 +165,7 @@ fn release(i: usize, notes: &ReleaseNotes) -> gpui::Div {
         )
         .children(notes.date.as_deref().map(|d| {
             div()
-                .ty(style::ty::CAPTION)
+                .ty_beside(style::ty::CAPTION, style::ty::UI, cx)
                 .text_color(style::faint())
                 .child(SharedString::from(super::long_date(d)))
         }));

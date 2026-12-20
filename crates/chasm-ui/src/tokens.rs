@@ -721,6 +721,15 @@ pub mod ty {
                 .font_family(t.family())
                 .font_features(t.features())
         }
+
+        /// Styles text by its role, moved down to share the baseline of
+        /// text of `base` beside it in a row that centres its children.
+        /// gpui's text reports no baseline, so a row aligning baselines
+        /// lines up its children's bottoms instead, and text of a smaller
+        /// role there sits below the larger's baseline.
+        fn ty_beside(self, t: Type, base: Type, cx: &App) -> Self {
+            self.ty(t).relative().top(t.drop_beside(base, cx))
+        }
     }
 
     impl<T: Styled> Typed for T {}

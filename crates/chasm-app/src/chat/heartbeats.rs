@@ -301,7 +301,7 @@ impl ChatView {
                 let due = beat.pending_ms.is_some();
                 let lead = div()
                     .flex()
-                    .items_baseline()
+                    .items_center()
                     .gap(style::space::S8)
                     .child(
                         div()
@@ -312,7 +312,7 @@ impl ChatView {
                     )
                     .children((!due).then(|| until(at, now)).flatten().map(|left| {
                         div()
-                            .ty(style::ty::CAPTION)
+                            .ty_beside(style::ty::CAPTION, style::ty::UI, cx)
                             .text_color(style::text2())
                             .child(left)
                     }));

@@ -84,7 +84,7 @@ impl Render for CloseProject {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(title("Close", &self.name))
+                .child(title("Close", &self.name, cx))
                 .child(
                     div()
                         .flex()
