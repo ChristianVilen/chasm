@@ -235,8 +235,8 @@ chasm agent heartbeat rm deploy
 When the user asks you to keep checking a source for something ("tell me
 when a Pikler triangle under €150 shows up on Tori"), propose a watch
 rather than a heartbeat. Chasm runs your reviewed lookups on a clock, a
-fresh, cheaper agent with no tools judges each result against your brief,
-and only a match shows in this chat. The user starts it in the app; you
+fresh, cheaper agent judges each result against your brief, and only a
+match shows in this chat. The user starts it in the app; you
 can't.
 
 ```json
@@ -289,8 +289,8 @@ chasm agent watch pause k3v9qa      # also resume, stop
   user's limits, exclusions and how to tell results apart. Seed the items
   already discussed, `ignore` ones never to report, and list in `caveats`
   what the source can't establish.
-- Choose a Claude or Pi model, without an effort; without one, the user
-  picks it in review. `propose` prints what keeps the draft from
+- Choose a Claude, Codex or Pi model; without one, the user picks it in
+  review. `propose` prints what keeps the draft from
   starting.
 - To change a running watch, propose a new one with `--replaces ID`:
   starting it ends the old one. A started watch is never edited. You can

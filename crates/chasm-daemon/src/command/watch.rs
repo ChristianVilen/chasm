@@ -1262,6 +1262,27 @@ mod tests {
         assert_eq!(f.spec(&watch).rev, rev);
     }
 
+    #[test]
+    fn a_codex_or_pi_model_checks_too() {
+        let f = fixture();
+        for harness in [Harness::Codex, Harness::Pi] {
+            let mut p = proposal(&f.flea());
+            p.model = Some(WatchModel {
+                harness,
+                model: "gpt-6.3-astra".into(),
+            });
+            let (watch, _) = f.propose(p);
+            assert_eq!(f.spec(&watch).problems, [] as [String; 0], "{harness:?}");
+        }
+        let mut p = proposal(&f.flea());
+        p.model = Some(WatchModel {
+            harness: Harness::Agy,
+            model: "gemini-4-neon".into(),
+        });
+        let (watch, _) = f.propose(p);
+        assert_eq!(f.spec(&watch).problems.len(), 1);
+    }
+
     /// Naming the revision a confirm is about to make doesn't start it
     /// unseen.
     #[test]

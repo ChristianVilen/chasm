@@ -298,7 +298,7 @@ fn argv(model: &str) -> Vec<String> {
 /// program and before the message: no tools, hooks, MCP servers or slash
 /// commands, and no session kept. Only the user's settings are read, for
 /// the account's login.
-pub(crate) fn claude_args(model: &str, system_prompt: &str) -> Vec<String> {
+fn claude_args(model: &str, system_prompt: &str) -> Vec<String> {
     [
         "-p",
         "--model",
@@ -349,7 +349,7 @@ fn call(
     }
 }
 
-/// A tool-less agent's answer ([`ask`]).
+/// A one-shot agent's answer ([`ask`]).
 pub(crate) struct Answer {
     /// Its stdout, up to the cap.
     pub stdout: Vec<u8>,
@@ -381,7 +381,7 @@ impl std::fmt::Display for AskError {
     }
 }
 
-/// Runs `program`, a tool-less agent, with `args` and `env` only, in
+/// Runs `program`, a one-shot agent, with `args` and `env` only, in
 /// `dir`, with no stdin, in a process group of its own: its stdout, kept
 /// up to `cap` bytes, if it succeeded within `timeout`. The group is
 /// killed at the deadline, once `stop` is set, and if this thread unwinds.

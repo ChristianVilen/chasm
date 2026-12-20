@@ -1,5 +1,5 @@
 //! Watches: reviewed local lookups chasm runs on a clock for a session,
-//! whose results a fresh, tool-less agent judges against a brief. A match
+//! whose results a fresh one-shot agent judges against a brief. A match
 //! shows in the session as a finding card; nothing else of a check does.
 //!
 //! An agent proposes a watch as a draft. chasmd resolves it into a

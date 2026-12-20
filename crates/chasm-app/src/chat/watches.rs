@@ -984,7 +984,8 @@ impl ChatView {
     }
 
     /// The models a check of this chat's watches can run with: Claude's,
-    /// and Pi's as this chat's Pi agent lists them. `current` is checked.
+    /// and Codex's or Pi's as this chat's agent of that harness lists
+    /// them. `current` is checked.
     fn watch_model_choices(
         &self,
         current: Option<&WatchModel>,
@@ -1011,14 +1012,16 @@ impl ChatView {
                 .map(|m| choice(Harness::Claude, m.id, m.name, Some(m.description))),
         );
         // Not another harness's, while a change of harness is on its way.
-        let pi = (self.live_ref(cx))
-            .filter(|_| self.harness() == Harness::Pi && !self.harness_pending())
+        let harness = self.harness();
+        let listed = (self.live_ref(cx))
+            .filter(|_| matches!(harness, Harness::Codex | Harness::Pi) && !self.harness_pending())
             .map_or(&[][..], LiveSnapshot::models);
-        if !pi.is_empty() {
-            items.push(MenuItem::heading(Harness::Pi.display_name()));
+        if !listed.is_empty() {
+            items.push(MenuItem::heading(harness.display_name()));
             items.extend(
-                pi.iter()
-                    .map(|m| choice(Harness::Pi, &m.id, &m.name, m.provider.as_deref())),
+                listed
+                    .iter()
+                    .map(|m| choice(harness, &m.id, &m.name, m.provider.as_deref())),
             );
         }
         items
@@ -1756,7 +1759,8 @@ pub(crate) mod tests {
         // A source's own problem is no reason to change the model.
         let missing = "tori: flea not found".to_owned();
         assert!(!wants_model(&detail(&s, vec![missing]).spec));
-        let judge = "Codex can't check watches; choose a Claude or Pi model".to_owned();
+        let judge =
+            "Antigravity can't check watches; choose a Claude Code, Codex or Pi model".to_owned();
         assert!(wants_model(&detail(&s, vec![judge]).spec));
         let mut none = s.clone();
         none.model = None;
