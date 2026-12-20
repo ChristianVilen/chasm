@@ -44,15 +44,7 @@ For now, Chasm ships its full documentation inside the CLI. To look up features,
 
 ## Performance
 
-Measured on an Apple M2 Max (120 Hz) with 8 projects, 60 worktrees, 151 sessions, and 20 terminals (`scripts/bench`, `scripts/term-gui-bench`, `scripts/term-bench`):
-
-- ~116 MiB idle and ~153 MiB active RSS.
-- ~380 ms startup to ready, and ~175 ms reconnect across a `chasmd` restart.
-- 3.6 ms mean terminal key-to-paint, and 1.58 ms p50 frames on 120 Hz fullscreen redraws (1.31 ms across 4 busy splits).
-- 115.6 MB/s `cat` throughput in `chasm-shim` (vs 95.9 MB/s Alacritty and 81.2 MB/s Ghostty, 120x40).
-- 143.9 MiB shim RSS after 100k scrollback lines (vs 468.5 MiB Alacritty and 1,301.3 MiB Ghostty).
-
-Compared against official Linux x86-64 release builds of Orca and T3 Code on the same machine (Ryzen 9 9950X3D, RTX 4090, CachyOS Linux, cgroup v2 across all app scopes):
+Against official Linux x86-64 releases of Orca and T3 Code on the same machine (Ryzen 9 9950X3D, CachyOS):
 
 | | Chasm `0.1.2` | Orca `1.4.311` | T3 Code `0.1.16` |
 | --- | ---: | ---: | ---: |
@@ -60,12 +52,19 @@ Compared against official Linux x86-64 release builds of Orca and T3 Code on the
 | **Cold startup (1 repo, median of 5)** | 601 ms | 1,249 ms | 1,275 ms |
 | **Idle RAM (40 worktrees, PSS / anon)** | 189 / 64 MiB | 391 / 318 MiB | 722 / 469 MiB |
 | **Idle CPU (40 worktrees, 20s avg)** | 0.29% | 0.97% | 2.89% |
-| **12 idle terminals (PSS / anon)** | 217 / 86 MiB | 546 / 473 MiB | 577 / 406 MiB |
 | **4× terminal flood (10k lines/s, CPU)** | 15.6% | 49.2% | 34.2% |
 | **Terminal throughput (`cat` / `colour`)** | 137 / 212 MB/s | 11.1 / 2.7 MB/s | 70.1 / 26.7 MB/s |
 
 <details>
-<summary>Full Linux benchmark breakdown and methodology</summary>
+<summary>Full benchmarks, macOS numbers and methodology</summary>
+
+**macOS**: measured on an Apple M2 Max (120 Hz) with 8 projects, 60 worktrees, 151 sessions, and 20 terminals (`scripts/bench`, `scripts/term-gui-bench`, `scripts/term-bench`):
+
+- ~116 MiB idle and ~153 MiB active RSS.
+- ~380 ms startup to ready, and ~175 ms reconnect across a `chasmd` restart.
+- 3.6 ms mean terminal key-to-paint, and 1.58 ms p50 frames on 120 Hz fullscreen redraws (1.31 ms across 4 busy splits).
+- 115.6 MB/s `cat` throughput in `chasm-shim` (vs 95.9 MB/s Alacritty and 81.2 MB/s Ghostty, 120x40).
+- 143.9 MiB shim RSS after 100k scrollback lines (vs 468.5 MiB Alacritty and 1,301.3 MiB Ghostty).
 
 **Workspace baseline & scaling** (1 repo vs. 8 repos / 40 worktrees / 16 dirty):
 
@@ -83,6 +82,7 @@ Compared against official Linux x86-64 release builds of Orca and T3 Code on the
 
 | Metric | Chasm `0.1.2` | Orca `1.4.311` | T3 Code `0.1.16` |
 | --- | ---: | ---: | ---: |
+| 12 idle terminals, RAM (PSS / anon) | 217 / 86 MiB | 546 / 473 MiB | 577 / 406 MiB |
 | 12 idle terminals, idle CPU (15s avg) | 0.35% | 1.20% | 8.06% |
 | 4× flood (10k lines/s, 15s), peak RAM (PSS / anon) | 332 / 195 MiB | 813 / 730 MiB | 423 / 353 MiB |
 | Hidden-tab flood (10k lines/s, 15s), CPU | 3.70% | 8.53% | 9.87% |
