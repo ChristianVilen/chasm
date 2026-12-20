@@ -184,6 +184,9 @@ pub struct FocusModel<'a> {
     /// While focused, the agents waiting on the user in the other
     /// projects, a group per project in list order.
     pub waiting_elsewhere: Vec<Waiting<'a>>,
+    /// The attention of every agent of the profile, whether its project
+    /// is folded, focused away or listed at all.
+    pub attention: Summary,
 }
 
 /// A project's agents that wait on the user, the most pressing first;
@@ -965,6 +968,7 @@ impl<'a> FocusModel<'a> {
             archived: model.archived.clone(),
             focused: focused.is_some(),
             waiting_elsewhere,
+            attention: summary(model.agents().collect::<Vec<_>>()),
         };
         // Numbers go to the lines on screen.
         for (n, line) in focus.lines_mut().enumerate().take(SHORTCUTS) {
@@ -2438,6 +2442,55 @@ mod tests {
             },
         ]);
         rows
+    }
+
+    #[test]
+    fn the_attention_total_counts_the_whole_profile_but_snoozed_agents() {
+        let mut rows = three_projects();
+        // A snoozed agent that would need the user counts for nothing.
+        for row in &mut rows {
+            if let Row::Session(s) = row
+                && s.id == sid(14)
+            {
+                s.effective_attention = approval(1);
+            }
+        }
+        let m = model(&rows);
+        let mut folds = Folds::default();
+        folds.toggle_fold(&ProjectId("p".into()));
+        let in_zeta = WorktreeRef {
+            project: ProjectId("q".into()),
+            path: "/z".into(),
+        };
+        let total = |folds: &Folds| {
+            let shown = Presentation {
+                folds: Some(folds),
+                selected: Some(&in_zeta),
+                ..Presentation::default()
+            };
+            let a = FocusModel::build(&m, None, shown).attention;
+            (a.needs_you, a.unread)
+        };
+        // Acme folded, and the agents outside every project.
+        assert_eq!(total(&folds), (5, 1));
+        // Focused on zeta, the other projects still count.
+        folds.focused = true;
+        assert_eq!(total(&folds), (5, 1));
+        // Nothing waits: the sidebar draws no line.
+        let calm: Vec<Row> = (rows.into_iter())
+            .map(|r| match r {
+                Row::Session(s) => Row::Session(SessionSummary {
+                    effective_attention: None,
+                    ..s
+                }),
+                r => r,
+            })
+            .collect();
+        let m = model(&calm);
+        assert_eq!(
+            FocusModel::build(&m, None, Presentation::default()).attention,
+            Summary::default()
+        );
     }
 
     fn numbers(f: &FocusModel) -> Vec<Option<usize>> {

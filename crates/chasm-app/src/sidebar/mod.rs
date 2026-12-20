@@ -22,8 +22,8 @@ use std::rc::Rc;
 use chasm_model::config::SidebarSort;
 use chasm_model::{Harness, InterruptReason, RunOutcome, SessionId, TerminalId, WindowId};
 use chasm_protocol::{
-    AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, SessionStatus,
-    SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
+    AttentionRank, AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest,
+    SessionStatus, SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
 };
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
@@ -216,6 +216,9 @@ pub enum SidebarEvent {
     OpenProject,
     /// The search of past sessions, as ⌘K.
     Search,
+    /// A count of the attention line: the next agent of that rank, in
+    /// next-attention's order.
+    NextAttention(AttentionRank),
     /// The browser of past sessions in the main area.
     History,
     /// The settings page in the main area.
@@ -938,6 +941,7 @@ pub fn render(
         .border_color(style::border())
         .child(top_row(top, focus.focused, &on_event))
         .child(search_field(&on_event, cx))
+        .children(attention_line(&focus.attention, &on_event, cx))
         .child(list)
         .children(undo)
         .child(footer(&focus.archived, sort, &on_event))
@@ -975,6 +979,133 @@ fn search_field(on_event: &OnEvent, cx: &gpui::App) -> Stateful<Div> {
             crate::keymap::shortcut(Cmd::Search, cx)
                 .map(|key| crate::chat::ui::kbd(key, crate::chat::ui::Cap::Outline)),
         )
+}
+
+/// The attention line's height, its margins included: the list moves by
+/// this much as it comes and goes.
+pub const ATTENTION_LINE: f32 = 24.;
+
+/// Under the search field, how many of the profile's agents need the user
+/// and how many finished a turn the user hasn't read, each a button to the
+/// next such agent; nothing while both are zero.
+fn attention_line(
+    attention: &focus::Summary,
+    on_event: &OnEvent,
+    cx: &gpui::App,
+) -> Option<Stateful<Div>> {
+    if attention.needs_you == 0 && attention.unread == 0 {
+        return None;
+    }
+    let count = |rank: AttentionRank, n: usize| {
+        let (id, glyph, tone, number, words, tip) = match rank {
+            AttentionRank::NeedsYou => (
+                "attention-needs-you",
+                Icon::StatusApproval,
+                style::wait(),
+                style::wait(),
+                if n == 1 { "needs you" } else { "need you" },
+                format!(
+                    "{n} {} waiting on an approval, an answer or a failure",
+                    if n == 1 { "agent is" } else { "agents are" }
+                ),
+            ),
+            AttentionRank::FinishedUnread => (
+                "attention-done",
+                Icon::StatusDone,
+                style::done(),
+                style::text(),
+                "done",
+                format!(
+                    "{n} {} a turn you haven't read",
+                    if n == 1 {
+                        "agent finished"
+                    } else {
+                        "agents finished"
+                    }
+                ),
+            ),
+        };
+        let on_click = on_event.clone();
+        (n > 0).then(|| {
+            div()
+                .id(id)
+                .children(crate::dev_control::maybe_target(|| id))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::r(6.))
+                .h(style::r(22.))
+                .pl(style::r(6.))
+                .pr(style::r(7.))
+                .rounded(style::radius::R6)
+                .text_color(style::muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                .active(|s| s.bg(style::press()).text_color(style::text()))
+                .tooltip_beside(move |_, cx| {
+                    crate::tooltip::text(format!("{tip}. Click for the next one"), cx)
+                })
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    on_click(SidebarEvent::NextAttention(rank), window, cx)
+                })
+                .child(icon(glyph, style::icon::I12).text_color(tone))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(style::r(4.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(number)
+                                .child(SharedString::from(n.to_string())),
+                        )
+                        .child(words),
+                )
+        })
+    };
+    let needs = count(AttentionRank::NeedsYou, attention.needs_you);
+    let done = count(AttentionRank::FinishedUnread, attention.unread);
+    let dot =
+        (needs.is_some() && done.is_some()).then(|| div().text_color(style::faint()).child("·"));
+    let group = SharedString::from("sidebar-attention");
+    let key = crate::keymap::shortcut(Cmd::NextAttention, cx).map(|key| {
+        Hover::revealed(
+            div()
+                .id("attention-key")
+                .flex_none()
+                .text_color(style::faint())
+                .tooltip_beside(|_, cx| {
+                    crate::tooltip::command("Next agent that needs you", Cmd::NextAttention, cx)
+                })
+                .child(SharedString::from(key)),
+            &group,
+        )
+    });
+    Some(
+        div()
+            .id("sidebar-attention")
+            .group(group.clone())
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::r(2.))
+            .h(style::r(22.))
+            .mt(style::r(-3.))
+            .mb(style::r(5.))
+            .mx(style::r(8.))
+            .pl(style::r(4.))
+            .pr(style::r(6.))
+            .ty(style::ty::CAPTION)
+            .text_color(style::muted())
+            .child(Hover::probe(group))
+            .children(needs)
+            .children(dot)
+            .children(done)
+            .child(div().flex_1())
+            .children(key),
+    )
 }
 
 /// The sidebar's foot: History, which browses past sessions,

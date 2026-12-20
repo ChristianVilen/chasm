@@ -2157,6 +2157,12 @@ impl Shell {
             SidebarEvent::DropTab(worktree, window, fallback) => {
                 self.tab_dropped(worktree, window, fallback, cx)
             }
+            SidebarEvent::NextAttention(rank) => {
+                // Selecting a row while switching would ask to switch back.
+                if !self.switch_pending() && !(self.all.multi() && self.profile.is_none()) {
+                    self.next_attention(Some(rank), cx);
+                }
+            }
             SidebarEvent::ToggleFocus => self.toggle_focus(cx),
             SidebarEvent::ShowAllProjects => self.set_focused(false, cx),
             // It needs the window, so it is taken where it arrives.

@@ -8,7 +8,7 @@ use chasm_client::View;
 use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
-use chasm_protocol::{Action, HistoryHit, SessionStatus, WorktreeRef};
+use chasm_protocol::{Action, AttentionRank, HistoryHit, SessionStatus, WorktreeRef};
 use gpui::{
     AnyView, App, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString,
     Subscription, Task, Window,
@@ -472,7 +472,7 @@ impl Shell {
                     self.reveal_line(selection, cx);
                 }
             }
-            Cmd::NextAttention => self.next_attention(cx),
+            Cmd::NextAttention => self.next_attention(None, cx),
             Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => {
                 // A shell outside every worktree closes; an agent there
                 // has no pane to close.
@@ -723,13 +723,17 @@ impl Shell {
         self.model.agents().chain(&self.model.archived)
     }
 
-    /// Shows the next agent that needs the user, as a click on its line does.
-    fn next_attention(&mut self, cx: &mut Context<Self>) {
+    /// Shows the next agent that needs the user, as a click on its line
+    /// does; with a `rank`, the next of those of that rank.
+    pub(super) fn next_attention(&mut self, rank: Option<AttentionRank>, cx: &mut Context<Self>) {
         let shown = self.selected();
         // Showing it ends the cursor, as other navigation does; this one
         // is kept.
         let mut cursor = self.traversal.take();
-        let step = traversal::step(&mut cursor, self.attention_agents(), shown);
+        let agents = self.attention_agents().filter(|a| {
+            rank.is_none_or(|rank| a.effective.as_ref().is_some_and(|e| e.rank == rank))
+        });
+        let step = traversal::step(&mut cursor, agents, shown);
         match step {
             Step::Empty => self.hint(super::commands::NOTHING_NEEDS_YOU, cx),
             Step::Stay => {}
@@ -1725,6 +1729,44 @@ mod tests {
             shell.read_with(cx, |s, _| s.selected()),
             Some(Selection::Agent(id(1)))
         );
+    }
+
+    #[gpui::test]
+    fn an_attention_count_cycles_through_its_own_rank(cx: &mut TestAppContext) {
+        use AttentionRank::{FinishedUnread, NeedsYou};
+        let (shell, cx) = attention_queue(
+            cx,
+            vec![
+                waiting(1, "home", NeedsYou),
+                waiting(2, "home", FinishedUnread),
+                waiting(3, "home", NeedsYou),
+                waiting(4, "work", NeedsYou),
+                waiting(5, "home", FinishedUnread),
+            ],
+        );
+        // The longest waiting first, the newest unread first, as
+        // next-attention goes, and only the active profile's.
+        for (rank, expected) in [
+            (NeedsYou, 1),
+            (NeedsYou, 3),
+            (NeedsYou, 1),
+            (FinishedUnread, 5),
+            (FinishedUnread, 2),
+            (FinishedUnread, 5),
+            (NeedsYou, 1),
+        ] {
+            shell.update(cx, |s, cx| {
+                s.sidebar_event(SidebarEvent::NextAttention(rank), cx)
+            });
+            serve_chats(cx);
+            shell.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.selected(),
+                    Some(Selection::Agent(id(expected))),
+                    "{rank:?}"
+                );
+            });
+        }
     }
 
     #[gpui::test]
