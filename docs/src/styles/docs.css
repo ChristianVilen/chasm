@@ -74,6 +74,10 @@ h1#_top,
   border: 1px solid var(--sl-color-hairline);
 }
 
+.sl-markdown-content img[src*='focus-mode'] {
+  max-width: 340px;
+}
+
 .sidebar .group-label .large,
 #starlight__on-this-page {
   color: var(--sl-color-gray-3);
