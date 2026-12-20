@@ -1,4 +1,4 @@
-# Chasm
+# <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo-light.svg" alt="Chasm" width="224"></picture>
 
 > Cross-harness agent session manager
 
@@ -141,7 +141,3 @@ Despite the early `0.1` version number, Chasm already covers most of the day-to-
 - [GPUI](https://www.gpui.rs/) from [Zed](https://github.com/zed-industries/zed) for the native UI framework.
 - [`alacritty_terminal`](https://github.com/alacritty/alacritty) and [`vte`](https://github.com/alacritty/vte) for terminal emulation.
 - [Orca](https://github.com/stablyai/orca) and [t3code](https://github.com/pingdotgg/t3code) for design and architecture inspiration.
-
-## License
-
-[MIT](LICENSE)
