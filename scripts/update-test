@@ -296,8 +296,7 @@ package() {
     helper="$("$src/target/release/chasm-app" --print-webkit-helper)"
     install -m755 "$helper" "$tree/chasm-webkit"
     install -m755 "$src/scripts/install-linux" "$tree/install"
-    install -m644 "$src/assets/icon/chasm.svg" "$src/assets/icon/chasm-128.png" \
-      "$src/assets/icon/chasm-256.png" "$tree/"
+    install -m644 "$src"/assets/icon/chasm-{32,48,64,128,256,512}.png "$tree/"
     "$src/scripts/bundle-files" --notice-files | xargs -d '\n' install -m644 -t "$tree/"
     install -m644 "$src/dev/linux-install.md" "$tree/README.md"
     (cd "$tree" && sha256sum ./* >SHA256SUMS)

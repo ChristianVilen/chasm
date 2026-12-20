@@ -58,9 +58,10 @@ channel = "release-test"
 app = home / "lib" / f"chasm-{channel}"
 cli = home / "bin" / app.name
 entry = data / f"applications/fi.zendit.chasm.{channel}.desktop"
-icon = data / f"icons/hicolor/scalable/apps/fi.zendit.chasm.{channel}.svg"
+# The scalable icon of releases before the PNG-only icon.
+svg = data / f"icons/hicolor/scalable/apps/fi.zendit.chasm.{channel}.svg"
 pngs = {data / f"icons/hicolor/{size}x{size}/apps/fi.zendit.chasm.{channel}.png": f"chasm-{size}.png"
-        for size in (128, 256)}
+        for size in (32, 48, 64, 128, 256, 512)}
 options = ["--channel", channel, "--dest", app.parent, "--bin-dir", cli.parent]
 
 
@@ -71,16 +72,17 @@ def extract(which):
     run("tar", "-xzf", f"/{which}.tar.gz", "-C", dest)
     tree = dest / "chasm-linux"
     assert list(dest.iterdir()) == [tree] and not tree.is_symlink()
-    expected = {"install", "chasm.svg", *pngs.values(), "README.md", "SHA256SUMS", "chasm-file-picker",
+    expected = {"install", *pngs.values(), "README.md", "SHA256SUMS", "chasm-file-picker",
                 "LICENSE", "THIRD_PARTY_LICENSES"}
     binaries = {"chasm-app", "chasmd", "chasm-shim", "chasm", "chasm-webkit"}
     names = {p.name for p in tree.iterdir()}
     # Releases before the license notices can still be upgraded from.
     if which == "old" and "LICENSE" not in names:
         expected -= {"LICENSE", "THIRD_PARTY_LICENSES"}
-    # Releases before the PNG icons can still be upgraded from.
-    if which == "old" and "chasm-128.png" not in names:
-        expected -= set(pngs.values())
+    # Releases with the SVG icon and fewer PNG sizes, or none, can still be
+    # upgraded from.
+    if which == "old" and "chasm.svg" in names:
+        expected = expected - set(pngs.values()) | {"chasm.svg"} | (set(pngs.values()) & names)
     # Releases before the page helper can still be upgraded from.
     if which == "old" and "chasm-webkit" not in names:
         binaries.remove("chasm-webkit")
@@ -111,7 +113,12 @@ def install(which, desktop=True):
     print(setup(tree))
     if desktop:
         run("desktop-file-validate", entry)
-    assert icon.samefile(app / "chasm.svg") and cli.samefile(app / "chasm")
+    assert cli.samefile(app / "chasm")
+    if (tree / "chasm.svg").exists():
+        assert svg.samefile(app / "chasm.svg")
+    else:
+        assert not os.path.lexists(svg) and not (app / "chasm.svg").exists()
+        assert json.loads((app / ".chasm-links").read_text()) == [str(cli), str(entry)]
     for png, name in pngs.items():
         if (tree / name).exists():
             assert png.samefile(app / name), name
@@ -281,7 +288,7 @@ def upgrade():
     stop(window)
     run(cli, "ctl", "stop")
     print(run(home / "new/chasm-linux/install", *options, "--uninstall"))
-    assert not any(os.path.lexists(p) for p in (app, entry, icon, cli, *pngs))
+    assert not any(os.path.lexists(p) for p in (app, entry, svg, cli, *pngs))
     for db in ("chasm.sqlite", "history.sqlite"):
         assert (data / "chasm" / channel / db).stat().st_size
 
@@ -325,7 +332,7 @@ def without_webkit():
     assert result.returncode and "the page helper stopped as it started: " in result.stderr
     assert f"{missing}: cannot open shared object file" in result.stderr, result
     print(run(tree / "install", *options, "--uninstall"))
-    assert not any(os.path.lexists(p) for p in (app, entry, icon, cli, *pngs))
+    assert not any(os.path.lexists(p) for p in (app, entry, svg, cli, *pngs))
 
 
 if __name__ == "__main__":

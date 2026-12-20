@@ -39,13 +39,12 @@ with tempfile.TemporaryDirectory() as tmp:
     data = home / "share"
     app = dest / "chasm-canary"
     command = bin_dir / app.name
-    icon = data / "icons/hicolor/scalable/apps/fi.zendit.chasm.canary.svg"
+    svg = data / "icons/hicolor/scalable/apps/fi.zendit.chasm.canary.svg"
     entry = data / "applications/fi.zendit.chasm.canary.desktop"
     settings = home / ".config/chasm/config.yaml"
     settings.parent.mkdir(parents=True)
     settings.write_text("keep")
     shutil.copy(script, tree / "install")
-    shutil.copy(root / "assets/icon/chasm.svg", tree)
     for name in installer["ICONS"]:
         shutil.copy(root / "assets/icon" / name, tree)
     pngs = {data / f"icons/hicolor/{size}/apps/fi.zendit.chasm.canary.png": name
@@ -79,22 +78,34 @@ with tempfile.TemporaryDirectory() as tmp:
         assert settings.read_text() == "keep"
         return result.stdout
 
+    def legacy(sizes=()):
+        """Gives the canary tree the shape installers before the PNG-only
+        icon left: the scalable SVG, its link recorded in .chasm-links, and
+        PNG icons only in `sizes`."""
+        (app / "chasm.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>\n')
+        svg.parent.mkdir(parents=True, exist_ok=True)
+        svg.symlink_to(app / "chasm.svg")
+        (app / ".chasm-links").write_text(json.dumps([str(command), str(entry), str(svg)]))
+        for png, name in pngs.items():
+            if name not in sizes:
+                png.unlink()
+                (app / name).unlink()
+
     run(channel="../other", ok=False)
     assert "PATH" in run()
     run("--u", ok=False)
     run("--dest", app, channel="nested", ok=False)
     run("--bin-dir", app, channel="nested", ok=False)
     assert command.resolve() == app / "chasm"
-    assert icon.read_bytes() == (tree / "chasm.svg").read_bytes()
     for png, name in pngs.items():
         assert png.read_bytes() == (tree / name).read_bytes()
-    # The updater reads the recorded links and expects exactly these three.
-    assert json.loads((app / ".chasm-links").read_text()) == [str(command), str(entry), str(icon)]
-    # A tree installed without the PNG icons gains them on upgrade, and an
-    # existing icon cache learns of them.
-    for png, name in pngs.items():
-        png.unlink()
-        (app / name).unlink()
+    # The updater reads the recorded links and expects exactly these.
+    assert json.loads((app / ".chasm-links").read_text()) == [str(command), str(entry)]
+    assert not os.path.lexists(svg)
+    # A tree installed with the SVG icon and without the PNG icons loses
+    # the SVG and gains the PNGs on upgrade, and an existing icon cache
+    # learns of them.
+    legacy()
     cache = data / "icons/hicolor/icon-theme.cache"
     refresh = shutil.which("gtk-update-icon-cache", path="/usr/bin:/bin")
     if refresh:
@@ -103,6 +114,13 @@ with tempfile.TemporaryDirectory() as tmp:
     run()
     if refresh:
         assert cache.stat().st_mtime > 0 and b"fi.zendit.chasm.canary" in cache.read_bytes()
+    assert not os.path.lexists(svg) and not (app / "chasm.svg").exists()
+    assert json.loads((app / ".chasm-links").read_text()) == [str(command), str(entry)]
+    # Another file in the SVG's place stays.
+    svg.write_text("unrelated")
+    run()
+    assert svg.read_text() == "unrelated"
+    svg.unlink()
     for png, name in pngs.items():
         assert png.resolve() == app / name
     for name in installer["NOTICES"]:
@@ -159,7 +177,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(ok=False, why="chasm-webkit is not the page helper built with this chasm-app")
     build_helper(working)
     assert app.stat().st_ino == before
-    for link in (command, icon, entry):
+    for link in (command, entry):
         target = os.readlink(link)
         link.unlink()
         link.symlink_to(home / "unrelated")
@@ -203,13 +221,15 @@ with tempfile.TemporaryDirectory() as tmp:
     run(channel="fresh", why=why)
     run("--uninstall", channel="fresh")
     build_helper(working)
-    kept = next(iter(pngs))
+    # Uninstalling a tree installed with the SVG icon removes it and its link.
+    legacy(sizes=("chasm-128.png", "chasm-256.png"))
+    kept = next(p for p, name in pngs.items() if name == "chasm-128.png")
     kept.unlink()
     kept.write_text("unrelated")
     run("--uninstall", why=f"Kept {kept}")
     assert kept.read_text() == "unrelated"
     kept.unlink()
-    assert not any(os.path.lexists(p) for p in (app, command, entry, icon, *pngs))
+    assert not any(os.path.lexists(p) for p in (app, command, entry, svg, *pngs))
     assert (bin_dir / "chasm-other").is_file()
     shutil.rmtree(dest)
     run("--uninstall", channel="other")

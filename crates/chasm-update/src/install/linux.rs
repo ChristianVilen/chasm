@@ -2,8 +2,10 @@
 //! installer.
 //!
 //! The tree records its channel in `.chasm-channel` and its links in
-//! `.chasm-links`: the CLI link in the bin directory, the desktop entry and
-//! the icon under the data home. The release is extracted into a private
+//! `.chasm-links`: the CLI link in the bin directory and the desktop entry
+//! under the data home. Trees installed before the PNG-only icon also list
+//! the scalable SVG icon under the data home, which the release's installer
+//! removes. The release is extracted into a private
 //! directory, its `SHA256SUMS` checked and its programs' `--version`
 //! probed, and only then its `install` run with the options those files
 //! give, so the installer stages, probes and exchanges the tree as a
@@ -78,8 +80,10 @@ fn tree_target(tree: &Path) -> Result<Target, String> {
     }
     let links: Vec<PathBuf> = serde_json::from_str(&read(".chasm-links")?)
         .map_err(|e| format!("invalid .chasm-links: {e}"))?;
-    let [command, entry, icon] = links.as_slice() else {
-        return Err("invalid .chasm-links: expected three links".into());
+    let (command, entry, icon) = match links.as_slice() {
+        [command, entry] => (command, entry, None),
+        [command, entry, icon] => (command, entry, Some(icon)),
+        _ => return Err("invalid .chasm-links: expected two or three links".into()),
     };
     if !links.iter().all(|link| link.is_absolute()) {
         return Err("invalid .chasm-links: relative path".into());
@@ -98,11 +102,12 @@ fn tree_target(tree: &Path) -> Result<Target, String> {
                 .is_some_and(|n| *n == *format!("{identity}.desktop"))
         })
         .ok_or("invalid .chasm-links: unexpected desktop entry")?;
-    if *icon
-        != data_home
-            .join("icons/hicolor/scalable/apps")
-            .join(format!("{identity}.svg"))
-    {
+    if icon.is_some_and(|icon| {
+        *icon
+            != data_home
+                .join("icons/hicolor/scalable/apps")
+                .join(format!("{identity}.svg"))
+    }) {
         return Err("invalid .chasm-links: unexpected icon".into());
     }
     Ok(Target::LinuxTree {
@@ -266,6 +271,12 @@ mod tests {
 
     fn links(dir: &Path, name: &str, identity: &str) -> String {
         let d = dir.display();
+        format!("[\"{d}/bin/{name}\", \"{d}/share/applications/{identity}.desktop\"]")
+    }
+
+    /// The links of a tree installed with the scalable SVG icon.
+    fn legacy_links(dir: &Path, name: &str, identity: &str) -> String {
+        let d = dir.display();
         format!(
             "[\"{d}/bin/{name}\", \"{d}/share/applications/{identity}.desktop\", \
              \"{d}/share/icons/hicolor/scalable/apps/{identity}.svg\"]"
@@ -293,6 +304,18 @@ mod tests {
             &links(d, "chasm-preview", "fi.zendit.chasm.preview"),
         );
         assert!(target(&preview.join("chasm")).is_ok());
+        let legacy = d.join("legacy");
+        let tree = tree(&legacy, "stable", &legacy_links(&legacy, "chasm", APP_ID));
+        assert_eq!(
+            target(&tree.join("chasm")),
+            Ok(Target::LinuxTree {
+                tree: tree.clone(),
+                channel: "stable".into(),
+                dest: legacy.join("lib"),
+                bin_dir: legacy.join("bin"),
+                data_home: legacy.join("share"),
+            })
+        );
     }
 
     #[test]
@@ -309,8 +332,12 @@ mod tests {
             ("wrong cli", links(d, "chasm-x", APP_ID)),
             ("wrong id", links(d, "chasm", "other")),
             (
-                "two links",
+                "no entry",
                 format!("[\"{0}/bin/chasm\", \"{0}/x\"]", d.display()),
+            ),
+            (
+                "wrong icon",
+                links(d, "chasm", APP_ID).replace(']', &format!(", \"{}/x.svg\"]", d.display())),
             ),
             ("not json", "nope".to_owned()),
             (

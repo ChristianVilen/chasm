@@ -932,12 +932,8 @@ mod linux {
                 fs::copy(path, tree.join("install")).unwrap();
             }
         }
-        fs::write(
-            tree.join("chasm.svg"),
-            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
-        )
-        .unwrap();
-        for icon in ["chasm-128.png", "chasm-256.png"] {
+        for size in [32, 48, 64, 128, 256, 512] {
+            let icon = format!("chasm-{size}.png");
             fs::write(tree.join(icon), b"\x89PNG\r\n\x1a\n").unwrap();
         }
         fs::write(tree.join("README.md"), "# chasm\n").unwrap();

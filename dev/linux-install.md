@@ -83,8 +83,7 @@ says why it can't.
 | `~/.local/lib/chasm/` | App, daemon, shim, CLI, page helper, file picker, desktop resources and license notices (`LICENSE`, `THIRD_PARTY_LICENSES`) |
 | `~/.local/bin/chasm` | Link to the CLI |
 | `$XDG_DATA_HOME/applications/fi.zendit.chasm.desktop` | Launcher pointing at the installed app by absolute path |
-| `$XDG_DATA_HOME/icons/hicolor/scalable/apps/fi.zendit.chasm.svg` | App icon |
-| `$XDG_DATA_HOME/icons/hicolor/{128x128,256x256}/apps/fi.zendit.chasm.png` | App icon for launchers that don't draw SVG |
+| `$XDG_DATA_HOME/icons/hicolor/{32x32,48x48,64x64,128x128,256x256,512x512}/apps/fi.zendit.chasm.png` | App icon |
 
 An unset or relative `XDG_DATA_HOME` defaults to `~/.local/share`.
 Installing, upgrading and removing also refresh an existing desktop entry
@@ -92,7 +91,9 @@ cache and icon theme cache there with `update-desktop-database` and
 `gtk-update-icon-cache`, when they are installed. Use the
 same options and data home for installation, upgrades and removal.
 The installer refuses to replace another file at any of these paths except
-the PNG icons, where it keeps the file, says so and goes on.
+the icons, where it keeps the file, says so and goes on. Upgrading or
+removing an installation made before the icon was PNG-only also removes its
+`icons/hicolor/scalable/apps/fi.zendit.chasm.svg` link.
 Keep the application directory separate from other installs. Paths must
 be printable without colons, and the app path cannot contain `=`.
 
@@ -184,8 +185,8 @@ It tests reopening from disk. For the in-app restart path, also run
 
 The archive contains one `chasm-linux/` directory with this guide as
 `README.md`, `SHA256SUMS` and executable `scripts/install-linux` as `install`,
-alongside `assets/icon/chasm.svg` as `chasm.svg` and its renderings
-`chasm-128.png` and `chasm-256.png` (`scripts/render-icon` writes them),
+alongside the app icons `assets/icon/chasm-32.png` to `chasm-512.png`
+(`scripts/render-icon` writes them from `chasm-mac.png`),
 the license notices
 `scripts/bundle-files --notices` lists (`LICENSE` and the
 `THIRD_PARTY_LICENSES` that `scripts/third-party-licenses` generates), the

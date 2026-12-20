@@ -16,7 +16,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 
 # chasm-app runs the WebKitGTK page helper beside it, and no other.
 HELPER = "chasm-webkit"
@@ -25,9 +24,12 @@ APP_ID = "fi.zendit.chasm"
 # License notices, installed beside the programs. An install from a
 # checkout goes without THIRD_PARTY_LICENSES when cargo-about is missing.
 NOTICES = ("LICENSE", "THIRD_PARTY_LICENSES")
-# Rendered copies of chasm.svg for the hicolor sizes, for launchers and
-# docks that don't draw SVG icons.
-ICONS = {"chasm-128.png": "128x128", "chasm-256.png": "256x256"}
+# The app icon at each hicolor size scripts/render-icon writes.
+ICONS = {f"chasm-{size}.png": f"{size}x{size}" for size in (32, 48, 64, 128, 256, 512)}
+# Trees installed before the PNG-only icon also hold chasm.svg, linked as
+# the scalable hicolor icon and recorded third in .chasm-links. Upgrades
+# and uninstalls take them over and remove the file and its link.
+LEGACY_ICON = "chasm.svg"
 
 
 def url_scheme(channel):
@@ -88,7 +90,7 @@ def replace(new, app):
 
 
 def stage(sources, new, channel, links, entry):
-    for name in (*PROGRAMS, *(n for n in NOTICES if n in sources), "chasm.svg", *ICONS):
+    for name in (*PROGRAMS, *(n for n in NOTICES if n in sources), *ICONS):
         src = sources[name]
         info = src.lstat()
         if not stat.S_ISREG(info.st_mode) or not info.st_size:
@@ -98,8 +100,6 @@ def stage(sources, new, channel, links, entry):
         target = new / name
         shutil.copyfile(src, target)
         target.chmod(0o755 if name in PROGRAMS else 0o644)
-    if ET.parse(new / "chasm.svg").getroot().tag != "{http://www.w3.org/2000/svg}svg":
-        raise ValueError("invalid chasm.svg")
     for name in ICONS:
         if not (new / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError(f"invalid {name}")
@@ -158,10 +158,10 @@ def check_helper(new, build, env):
 
 
 FILES = {*PROGRAMS, *NOTICES, *ICONS, ".chasm-channel", ".chasm-links", "chasm.desktop",
-         "chasm.svg"}
+         LEGACY_ICON}
 
 
-def check_owned(app, channel, manifest):
+def check_owned(app, channel, manifests):
     if (app.is_symlink() or not app.is_dir()
             or any(p.name not in FILES or not stat.S_ISREG(p.lstat().st_mode)
                    for p in app.iterdir())
@@ -169,7 +169,7 @@ def check_owned(app, channel, manifest):
             or (app / ".chasm-channel").read_bytes() != (channel + "\n").encode()
             or not (app / ".chasm-links").is_file()):
         raise ValueError(f"refusing to change an unrelated or modified installation: {app}")
-    if (app / ".chasm-links").read_bytes() != manifest.encode():
+    if (app / ".chasm-links").read_text() not in manifests:
         raise ValueError(f"use the original --bin-dir and XDG_DATA_HOME for {app}")
 
 
@@ -223,20 +223,22 @@ def install(args):
     links = {
         command: app / "chasm",
         (data / "applications").resolve() / f"{identity}.desktop": app / "chasm.desktop",
-        (data / "icons/hicolor/scalable/apps").resolve() / f"{identity}.svg": app / "chasm.svg",
     }
     # .chasm-links records only the links above, the ones the updater
-    # reads. The PNG icons' links follow from the same data home.
+    # reads. The icons' links follow from the same data home.
     manifest = json.dumps([str(link) for link in links])
+    legacy = (data / "icons/hicolor/scalable/apps").resolve() / f"{identity}.svg"
+    manifests = (manifest, json.dumps([*json.loads(manifest), str(legacy)]))
     pngs = {(data / f"icons/hicolor/{size}/apps").resolve() / f"{identity}.png": app / name
             for name, size in ICONS.items()}
     links.update(pngs)
-    for path in (app, *links):
+    for path in (app, *links, legacy):
         if not path.is_absolute() or not str(path).isprintable() or ":" in str(path):
             raise ValueError(f"unsupported installation path: {path!r}")
         if any((parent / ".chasm-links").is_file() for parent in path.parents):
             raise ValueError(f"cannot install inside another chasm installation: {path}")
-    if any(link == app or app in link.parents or link in app.parents for link in links):
+    if any(link == app or app in link.parents or link in app.parents
+           for link in (*links, legacy)):
         raise ValueError("installation and links overlap")
     if not args.uninstall:
         app.parent.mkdir(parents=True, exist_ok=True)
@@ -246,20 +248,21 @@ def install(args):
             fcntl.flock(lock, fcntl.LOCK_EX)
         existing = os.path.lexists(app)
         if existing:
-            check_owned(app, channel, manifest)
+            check_owned(app, channel, manifests)
         missing = []
         for link, target in links.items():
             if not os.path.lexists(link):
                 missing.append(link)
             elif not link.is_symlink() or os.readlink(link) != str(target):
-                # Only some desktops need the PNG icons; another file there
-                # is no reason to refuse every install and update.
+                # Another icon file at one size is no reason to refuse
+                # every install and update; the other sizes still work.
                 if link not in pngs:
                     raise ValueError(f"refusing to change an unrelated file: {link}")
                 print(f"Kept {link}, which isn't chasm's.", file=sys.stderr)
         if args.uninstall:
             for link, target in links.items():
                 unlink(link, target)
+            unlink(legacy, app / LEGACY_ICON)
             if existing:
                 discard(app)
             refresh(data)
@@ -272,7 +275,6 @@ def install(args):
             paths = subprocess.check_output([source / "bundle-files", root / "target/release"],
                                             text=True).splitlines()
             sources = {Path(p).name: Path(p) for p in paths}
-            sources["chasm.svg"] = root / "assets/icon/chasm.svg"
             sources.update((name, root / "assets/icon" / name) for name in ICONS)
             notices = subprocess.check_output([source / "bundle-files", "--notice-files"],
                                               text=True).splitlines()
@@ -287,14 +289,14 @@ def install(args):
             sources[HELPER] = Path(found.stdout.strip())
         else:
             sources = {name: source / name
-                       for name in (*PROGRAMS, *NOTICES, "chasm.svg", *ICONS)}
+                       for name in (*PROGRAMS, *NOTICES, *ICONS)}
         new = Path(tempfile.mkdtemp(dir=app.parent, prefix=".chasm-stage-"))
         created = []
         published = False
         try:
             unloadable = stage(sources, new, channel, manifest, desktop(app, channel, identity))
             if existing:
-                check_owned(app, channel, manifest)
+                check_owned(app, channel, manifests)
             else:
                 new.rename(app)
                 published = True
@@ -308,17 +310,19 @@ def install(args):
             for link in created:
                 unlink(link, links[link])
             if published:
-                check_owned(app, channel, manifest)
+                check_owned(app, channel, manifests)
                 discard(app)
             elif new.exists():
                 discard(new)
             raise
         if existing:
             try:
-                check_owned(old, channel, manifest)
+                check_owned(old, channel, manifests)
                 discard(old)
             except (OSError, ValueError) as error:
                 print(f"Kept previous tree at {old}: {error}", file=sys.stderr)
+        # A scalable icon left behind would win icon lookups over the PNGs.
+        unlink(legacy, app / LEGACY_ICON)
         refresh(data)
         print(f"Installed {app}. Quit and reopen chasm to use the new build.")
         if unloadable:
@@ -350,7 +354,7 @@ def main():
         parser.error("this installer requires Linux")
     try:
         install(args)
-    except (OSError, ValueError, ET.ParseError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"install: {error}")
 
 

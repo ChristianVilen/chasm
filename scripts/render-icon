@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Regenerates the macOS and Linux icons from their platform artwork.
+# Regenerates the macOS and Linux icons from the app artwork.
 set -euo pipefail
 
 usage() {
   cat <<'USAGE'
 Usage: scripts/render-icon
 
-Resizes assets/icon/chasm-mac.png to every size iconutil takes (16 to 512 px at
-1x and 2x) and writes assets/icon/chasm.icns, which is checked in and which
-scripts/assemble-bundle puts in every bundle. Renders assets/icon/chasm.svg
-to chasm-128.png and chasm-256.png for the Linux hicolor icon theme and the
-128 px X11 window icon. Run after editing either source.
-Needs rsvg-convert (`brew install librsvg`); bundling doesn't.
+Renders every icon from assets/icon/chasm-mac.png, a 1024 px image whose
+824 px rounded square sits on Apple's icon grid. Writes assets/icon/chasm.icns
+(16 to 512 px at 1x and 2x), which scripts/assemble-bundle puts in every
+bundle. For the Linux hicolor icon theme it writes chasm-32.png to
+chasm-512.png, cropped to the tighter margin Linux icon themes use; the
+128 px one is also the X11 window icon. Run on macOS after editing the
+artwork. Bundling doesn't need it.
 USAGE
 }
 
@@ -21,27 +22,25 @@ case "${1:-}" in
   *) usage >&2; exit 2 ;;
 esac
 
-command -v rsvg-convert >/dev/null || {
-  echo "render-icon: needs rsvg-convert (brew install librsvg)" >&2
-  exit 1
-}
-
 icon="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/assets/icon"
+art="$icon/chasm-mac.png"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 iconset="$work/chasm.iconset"
 mkdir "$iconset"
 for size in 16 32 128 256 512; do
-  sips -Z "$size" "$icon/chasm-mac.png" \
-    --out "$iconset/icon_${size}x${size}.png" >/dev/null
-  sips -Z "$((size * 2))" "$icon/chasm-mac.png" \
-    --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+  sips -Z "$size" "$art" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  sips -Z "$((size * 2))" "$art" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns -o "$work/chasm.icns" "$iconset"
 mv "$work/chasm.icns" "$icon/chasm.icns"
 echo "$icon/chasm.icns"
-for size in 128 256; do
-  rsvg-convert -w "$size" -h "$size" "$icon/chasm.svg" -o "$work/chasm-$size.png"
+
+# A centred 944 px crop leaves the rounded square about 6% from each edge,
+# as in Linux app icons, instead of Apple's 10%.
+sips -c 944 944 "$art" --out "$work/linux.png" >/dev/null
+for size in 32 48 64 128 256 512; do
+  sips -Z "$size" "$work/linux.png" --out "$work/chasm-$size.png" >/dev/null
   mv "$work/chasm-$size.png" "$icon/chasm-$size.png"
   echo "$icon/chasm-$size.png"
 done
