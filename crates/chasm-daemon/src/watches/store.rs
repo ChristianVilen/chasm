@@ -305,9 +305,10 @@ pub(crate) fn delete_session(tx: &Connection, session: &str) -> rusqlite::Result
 }
 
 /// Closes the open claims of runs `runs` as interrupted by a clean stop of
-/// chasmd; how many. Without penalty: the attempt is given back, nothing
-/// counts as failed and the watch stays due, so it checks once when chasmd
-/// is back.
+/// chasmd; how many. Without penalty: nothing counts as failed and the
+/// watch stays due. The attempt stays counted, as its model call may have
+/// cost already, so stops never let a watch run more than its `max_runs`:
+/// when chasmd is back it checks once, unless that was its last run.
 pub(crate) fn interrupt(db: &mut Connection, runs: &[i64], now: i64) -> rusqlite::Result<usize> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let watches: Vec<String> = tx
@@ -321,10 +322,6 @@ pub(crate) fn interrupt(db: &mut Connection, runs: &[i64], now: i64) -> rusqlite
         )?
         .collect::<rusqlite::Result<_>>()?;
     for id in &watches {
-        tx.execute(
-            "UPDATE watches SET attempts = max(attempts - 1, 0) WHERE id = ?1",
-            [id],
-        )?;
         trim_runs(&tx, id)?;
     }
     tx.commit()?;
@@ -1465,6 +1462,31 @@ mod tests {
         );
         let c = take(&mut db, T0);
         committed(finish(&mut db, &c, scan(&[]), T0).unwrap());
+        let (st, reason, _) = state(&db, "w");
+        assert_eq!(st, "ended");
+        assert_eq!(
+            serde_json::from_str::<WatchEnd>(&reason.unwrap()).unwrap(),
+            WatchEnd::MaxRuns {}
+        );
+    }
+
+    #[test]
+    fn clean_stops_count_toward_max_runs() {
+        let (_dir, mut db) = open();
+        start(
+            &db,
+            "w",
+            &spec("New", "Ongoing", json!({ "max_runs": 2 })),
+            T0,
+        );
+        for _ in 0..2 {
+            let c = take(&mut db, T0);
+            assert_eq!(interrupt(&mut db, &[c.run], T0).unwrap(), 1);
+        }
+        assert_eq!(count(&db, "SELECT attempts FROM watches"), 2);
+        assert_eq!(count(&db, "SELECT failures FROM watches"), 0);
+        let claimed = claim(&mut db, T0, &[]).unwrap();
+        assert!(claimed.claim.is_none());
         let (st, reason, _) = state(&db, "w");
         assert_eq!(st, "ended");
         assert_eq!(

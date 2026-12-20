@@ -12,7 +12,8 @@
 //! launch of generated titles ([`crate::titles::ask`]). A harness runs
 //! checks only once it is in [`VERIFIED`], after an isolated run showed it
 //! uses no tools, keeps no session and runs the chosen model;
-//! [`WATCH_BIN_ENV`] names a program to run in its place.
+//! In a debug build, [`WATCH_BIN_ENV`] names a program to run in its place
+//! ([`watch_bin`]).
 #![cfg_attr(not(test), allow(dead_code, reason = "used by the watch scheduler"))]
 
 use std::collections::BTreeMap;
@@ -34,8 +35,21 @@ use super::observations::{self, Record, Reply};
 use crate::profile::Profile;
 use crate::titles::AskError;
 
-/// The program run as every checking model instead of its harness's.
+/// The program run as every checking model instead of its harness's, in a
+/// debug build only ([`watch_bin`]).
 pub const WATCH_BIN_ENV: &str = "CHASM_WATCH_BIN";
+
+/// The program [`WATCH_BIN_ENV`] names, honoured only in a debug build: it
+/// skips the [`VERIFIED`] gate and pins nothing, so a release build always
+/// runs the chosen harness.
+pub(crate) fn watch_bin() -> Option<std::ffi::OsString> {
+    honoured(cfg!(debug_assertions), std::env::var_os(WATCH_BIN_ENV))
+}
+
+/// `bin` if this is a debug build.
+fn honoured(debug_build: bool, bin: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    bin.filter(|_| debug_build)
+}
 
 /// The directory checks run in, under the channel's data directory.
 pub const DIR: &str = "watches";
@@ -203,8 +217,7 @@ pub(crate) fn prepare(
             .pausing(WatchPause::ModelUnavailable { detail: bounded(e) })
     };
     let model = (spec.proposal.model.as_ref()).ok_or_else(|| unavailable("no model is chosen"))?;
-    let judge =
-        judge(&profile, model, std::env::var_os(WATCH_BIN_ENV)).map_err(|e| unavailable(&e))?;
+    let judge = judge(&profile, model, watch_bin()).map_err(|e| unavailable(&e))?;
     let dir = data_dir.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| other(format!("{}: {e}", dir.display())))?;
     Ok(Check {
@@ -486,9 +499,11 @@ fn lookup(
         });
     };
     if !status.success() {
-        let line = crate::titles::reason(&run.log().text, &String::from_utf8_lossy(&run.stdout));
-        let reason = format!("{name}: {status}: {line}");
-        return Err(if signs_in(&line) {
+        // Its stderr only: its stdout is the source's data.
+        let line = crate::titles::reason(&run.log().text, "");
+        let kind = LookupError::of(&line);
+        let reason = format!("{name}: {status}: {}", kind.message());
+        return Err(if kind == LookupError::SignIn {
             Failure::blocked(reason)
         } else {
             Failure::failed(WatchStage::Lookup {}, reason)
@@ -517,6 +532,53 @@ pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
         hash.update(&buf[..n]);
     }
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// What a failed lookup's last line of output says went wrong, as one of
+/// a few kinds with a fixed message: its output is the source's, so none
+/// of it is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LookupError {
+    SignIn,
+    RateLimited,
+    Network,
+    Other,
+}
+
+impl LookupError {
+    fn of(line: &str) -> Self {
+        let lower = line.to_lowercase();
+        let has = |phrases: &[&str]| phrases.iter().any(|p| lower.contains(p));
+        let word = |w: &str| lower.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
+        if signs_in(line) {
+            LookupError::SignIn
+        } else if has(&["rate limit", "rate-limit", "too many requests"]) || word("429") {
+            LookupError::RateLimited
+        } else if has(&[
+            "could not resolve",
+            "couldn't resolve",
+            "name resolution",
+            "connection refused",
+            "connection reset",
+            "network is unreachable",
+            "network error",
+            "timed out",
+            "timeout",
+        ]) {
+            LookupError::Network
+        } else {
+            LookupError::Other
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            LookupError::SignIn => "it needs a sign-in or was refused",
+            LookupError::RateLimited => "it was rate limited",
+            LookupError::Network => "it couldn't reach its service",
+            LookupError::Other => "it failed",
+        }
+    }
 }
 
 /// Whether `line`, a failed program's last line of output, says it needs
@@ -761,6 +823,13 @@ mod tests {
     }
 
     #[test]
+    fn the_watch_bin_stands_in_for_the_model_in_a_debug_build_only() {
+        let bin = Some(std::ffi::OsString::from("/tmp/judge"));
+        assert_eq!(honoured(true, bin.clone()), bin);
+        assert_eq!(honoured(false, bin), None);
+    }
+
+    #[test]
     fn lookup_env_drops_chasm_variables() {
         let env = lookup_env(&Profile::implicit()).unwrap();
         assert!(env.keys().all(|k| !k.starts_with("CHASM_")), "{env:?}");
@@ -777,8 +846,42 @@ mod tests {
             panic!("{out:?}")
         };
         assert_eq!(*stage, WatchStage::Lookup {});
-        assert!(reason.contains("boom: upstream 500"), "{reason}");
+        // Its exit status and a fixed message, none of its output.
+        assert_eq!(reason, "tori: exit status: 3: it failed");
         assert_eq!(out.unwrap_err().pause, None);
+    }
+
+    #[test]
+    fn a_failed_lookup_keeps_a_kind_of_error_not_its_output() {
+        for (line, kind) in [
+            (
+                "Error: not logged in for jane@example.com",
+                LookupError::SignIn,
+            ),
+            ("HTTP 429 Too Many Requests", LookupError::RateLimited),
+            (
+                "curl: (6) Could not resolve host: x.example",
+                LookupError::Network,
+            ),
+            ("secret listing text", LookupError::Other),
+            ("invalid listing 14293", LookupError::Other),
+        ] {
+            assert_eq!(LookupError::of(line), kind, "{line}");
+        }
+        let f = Fixture::new();
+        let exe = f.script(
+            "tori",
+            "echo 'Error: not logged in as jane@example.com' >&2; exit 1",
+        );
+        let err = run(&f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN))).unwrap_err();
+        let WatchRunOutcome::Blocked { reason } = &err.outcome else {
+            panic!("{err:?}")
+        };
+        assert!(!reason.contains("jane"), "{reason}");
+        let Some(WatchPause::Blocked { detail }) = &err.pause else {
+            panic!("{err:?}")
+        };
+        assert!(!detail.contains("jane"), "{detail}");
     }
 
     #[test]
@@ -1210,7 +1313,7 @@ mod tests {
         spec.proposal.sources.clear();
         let err = prepare(&config, &spec, f.dir.path()).unwrap_err();
         assert!(matches!(err.pause, Some(WatchPause::Unsupported { .. })));
-        if std::env::var_os(WATCH_BIN_ENV).is_none() {
+        if watch_bin().is_none() {
             assert!(!f.path(DIR).exists());
         }
     }

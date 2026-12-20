@@ -463,7 +463,7 @@ fn watches_pause_when_a_source_needs_a_sign_in() {
         WatchState::Paused {
             reason: WatchPause::Blocked { detail },
             ..
-        } => assert!(detail.contains("not logged in"), "{detail}"),
+        } => assert!(detail.contains("needs a sign-in"), "{detail}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(watch.next_ms, None, "{watch:?}");
@@ -474,4 +474,55 @@ fn watches_pause_when_a_source_needs_a_sign_in() {
     assert_eq!(fakes.calls(), 1);
     assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 0);
     assert!(findings(&mut app, session).is_empty());
+}
+
+/// A draft proposed before its program was installed starts once it is:
+/// confirming finds the fix and shows it as a new revision, which then
+/// starts.
+#[test]
+fn a_draft_whose_program_was_installed_since_starts_at_its_new_revision() {
+    let fakes = Fakes::new();
+    let live = Live::with_vars(&[], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let mut proposal = fakes.proposal();
+    let later = fakes.path("later");
+    proposal.sources[0].argv = vec![later.to_str().unwrap().into()];
+    let (watch, rev) = match app.act(Action::ProposeWatch {
+        session,
+        proposal: Box::new(proposal),
+        replaces: None,
+        from: None,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Watch { id, rev }),
+            ..
+        } => (id, rev),
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    fs::copy(fakes.path("feed"), &later).unwrap();
+    let confirmed = app.act(Action::ConfirmWatch {
+        session,
+        watch: watch.clone(),
+        rev,
+    });
+    let ActResult::Rejected {
+        reason: chasm_protocol::Rejection::WatchChanged { rev: new, .. },
+    } = confirmed
+    else {
+        panic!("{confirmed:?}")
+    };
+    assert_eq!(new.0, rev.0 + 1);
+    let draft = summary(&mut app, session);
+    assert_eq!(draft.rev, new, "{draft:?}");
+    assert!(matches!(draft.state, WatchState::Draft { .. }), "{draft:?}");
+    let confirmed = app.act(Action::ConfirmWatch {
+        session,
+        watch,
+        rev: new,
+    });
+    assert!(matches!(confirmed, ActResult::Done { .. }), "{confirmed:?}");
+    wait_until("the first check", || {
+        summary(&mut app, session).last_ok_ms.is_some()
+    });
 }

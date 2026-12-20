@@ -787,6 +787,8 @@ pub(crate) fn delete(
         message: e.to_string(),
     };
     let stopping = fence(shared, *session, action_id).map_err(internal)??;
+    // Archiving ended its watches: a check running stops at the next look.
+    shared.wake_schedule();
     shared.publish(GlobalMsg::Disposition(*session));
     shared.publish(GlobalMsg::Workspace);
     shared.engine().control_changed(&id);

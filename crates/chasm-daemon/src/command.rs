@@ -684,7 +684,7 @@ fn prepare(
             let checked = watch::prepare(
                 || shared.db(),
                 &prepared.config,
-                std::env::var_os(crate::watches::runner::WATCH_BIN_ENV),
+                crate::watches::runner::watch_bin(),
                 from_app,
                 action,
             )

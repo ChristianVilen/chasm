@@ -1091,6 +1091,110 @@ fn a_deleted_side_chat_is_gone_with_its_own_transcript_only() {
     assert_eq!(search_after(&mut app, "zebra", "marmot"), []);
 }
 
+/// Deleting a side chat ends its watches and stops a check of one running
+/// now, rather than letting it spend until its deadline.
+#[test]
+fn deleting_a_side_chat_stops_its_watch_check_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let script = |name: &str, body: String| {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = d.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let feed = script("feed", r#"echo '{"results":[{"id":"a"}]}'"#.to_owned());
+    // The checking model records its PID and waits, as a slow call would.
+    let pid = d.join("judge.pid");
+    let judge = script(
+        "judge",
+        format!(
+            "echo $$ > '{}'; while :; do sleep 0.05; done",
+            pid.display()
+        ),
+    );
+    let judge: &'static str = Box::leak(judge.into_boxed_str());
+    let live = Live::with_vars(
+        &[
+            &parent_script(&d.join("never")),
+            &side_script(FORKS[0], None, "zebra", None),
+        ],
+        &[("CHASM_WATCH_BIN", judge)],
+    );
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
+    done(app.act(send(parent, "first")));
+    wait_turn(&live, &parent.to_string(), 1);
+    let (side, _) = start(&live, &mut app, parent, "why?");
+    wait_turn(&live, &side.to_string(), 1);
+
+    let proposal = chasm_protocol::WatchProposal {
+        title: "Pikler".into(),
+        brief: "Only in Uusimaa.".into(),
+        matches: "Listings for sale".into(),
+        trigger: chasm_protocol::WatchTrigger::New {},
+        lifetime: chasm_protocol::WatchLifetime::Ongoing {},
+        every_ms: 900_000,
+        sources: vec![chasm_protocol::WatchSource {
+            source: "tori".into(),
+            argv: vec![feed],
+            records: "/results".into(),
+            key: chasm_protocol::WatchKeyRule::Pointer {
+                pointer: "/id".into(),
+            },
+            link: None,
+            fields: vec![],
+            coverage: "newest 30".into(),
+        }],
+        model: Some(chasm_protocol::WatchModel {
+            harness: Harness::Claude,
+            model: "haiku".into(),
+            effort: None,
+        }),
+        ignore: vec![],
+        seeds: vec![],
+        seeds_complete: false,
+        max_runs: None,
+        expires_in_ms: None,
+        limits: chasm_protocol::WatchLimits::default(),
+        caveats: vec![],
+    };
+    let (watch, rev) = match app.act(Action::ProposeWatch {
+        session: side,
+        proposal: Box::new(proposal),
+        replaces: None,
+        from: None,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Watch { id, rev }),
+            ..
+        } => (id, rev),
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    done(app.act(Action::ConfirmWatch {
+        session: side,
+        watch,
+        rev,
+    }));
+    wait_until("the check's model call", || {
+        fs::read_to_string(&pid).is_ok_and(|p| p.trim().parse::<i32>().is_ok())
+    });
+    let judge_pid: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+    assert!(support::alive(judge_pid));
+
+    done(app.act(Action::DeleteSideChat { session: side }));
+    // At once, not at the clock's next look or the check's deadline.
+    let started = std::time::Instant::now();
+    wait_until("the check to stop", || !support::alive(judge_pid));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 /// A start that can't go ahead is turned away before it allocates
 /// anything: a blank question, and a parent in no worktree to place a
 /// pane in.

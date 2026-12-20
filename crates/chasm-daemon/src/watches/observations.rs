@@ -57,6 +57,9 @@ pub(crate) struct Record {
     pub data: Value,
     /// Its safe HTTP(S) link, if it has one.
     pub link: Option<String>,
+    /// Where `data` holds the link, by JSON pointer, if the source names
+    /// one: it may differ between queries ([`merge`]).
+    pub link_at: Option<String>,
 }
 
 /// Reads the records of `source` from its `output`. Fails on output that
@@ -111,6 +114,14 @@ pub(crate) fn records(source: &WatchSource, output: &[u8]) -> Result<Vec<Record>
                 .and_then(|p| record.pointer(p))
                 .and_then(Value::as_str)
                 .and_then(safe_link);
+            // A projection keys each field by its pointer.
+            let link_at = source
+                .link
+                .as_ref()
+                .map(|p| match source.fields.is_empty() {
+                    true => p.clone(),
+                    false => format!("/{}", p.replace('~', "~0").replace('/', "~1")),
+                });
             Ok(Record {
                 key: WatchKey {
                     source: source.source.clone(),
@@ -118,6 +129,7 @@ pub(crate) fn records(source: &WatchSource, output: &[u8]) -> Result<Vec<Record>
                 },
                 data: project(record, &source.fields),
                 link,
+                link_at,
             })
         })
         .collect()
@@ -169,40 +181,82 @@ pub(crate) fn safe_link(link: &str) -> Option<String> {
 }
 
 /// Combines the records of one key, from one source's queries or several
-/// sources sharing a namespace, keeping the first's place and the first
-/// link. Records of one key that disagree, in their data or in their
-/// links, are an error: the scan can't say which is current.
+/// sources sharing a namespace, into one item in the first's place, with
+/// the first link: the first record's fields, with those only a later one
+/// has (or has where the first has `null`) added, object fields combined
+/// alike. A key's records contradict, an error as the scan can't say which
+/// is current, only when a value both have differs. The field the link is
+/// read from isn't compared: one query's link may carry its own tracking
+/// parameters.
 pub(crate) fn merge(records: Vec<Record>) -> Result<Vec<Record>, String> {
     let mut at: HashMap<WatchKey, usize> = HashMap::with_capacity(records.len());
     let mut out: Vec<Record> = Vec::with_capacity(records.len());
-    for record in records {
-        match at.get(&record.key) {
-            None => {
-                at.insert(record.key.clone(), out.len());
-                out.push(record);
-            }
-            Some(&i) => {
-                let first = &mut out[i];
-                if first.data != record.data {
-                    return Err(format!(
-                        "two different records for {}:{}",
-                        record.key.source, record.key.id
-                    ));
-                }
-                match (&first.link, record.link) {
-                    (Some(a), Some(b)) if *a != b => {
-                        return Err(format!(
-                            "two different links for {}:{}",
-                            record.key.source, record.key.id
-                        ));
-                    }
-                    (None, link) => first.link = link,
-                    _ => {}
-                }
-            }
+    for mut record in records {
+        let Some(&i) = at.get(&record.key) else {
+            at.insert(record.key.clone(), out.len());
+            out.push(record);
+            continue;
+        };
+        if let Some(pointer) = &record.link_at {
+            remove(&mut record.data, pointer);
+        }
+        let first = &mut out[i];
+        if combine(&mut first.data, record.data).is_err() {
+            return Err(format!(
+                "two different records for {}:{}",
+                record.key.source, record.key.id
+            ));
+        }
+        if first.link.is_none() {
+            first.link = record.link;
         }
     }
     Ok(out)
+}
+
+/// Adds to `kept` what `more` has and it lacks; an error if they disagree.
+fn combine(kept: &mut Value, more: Value) -> Result<(), ()> {
+    match (kept, more) {
+        (_, Value::Null) => Ok(()),
+        (kept @ Value::Null, more) => {
+            *kept = more;
+            Ok(())
+        }
+        (Value::Object(kept), Value::Object(more)) => {
+            for (field, value) in more {
+                match kept.get_mut(&field) {
+                    Some(old) => combine(old, value)?,
+                    None => {
+                        kept.insert(field, value);
+                    }
+                }
+            }
+            Ok(())
+        }
+        (kept, more) if *kept == more => Ok(()),
+        _ => Err(()),
+    }
+}
+
+/// Removes the value at `pointer` from `data`, if there is one.
+fn remove(data: &mut Value, pointer: &str) {
+    let Some((parent, last)) = pointer.rsplit_once('/') else {
+        return;
+    };
+    let last = last.replace("~1", "/").replace("~0", "~");
+    match data.pointer_mut(parent) {
+        Some(Value::Object(fields)) => {
+            fields.remove(&last);
+        }
+        Some(Value::Array(items)) => {
+            if let Ok(i) = last.parse::<usize>()
+                && i < items.len()
+            {
+                items[i] = Value::Null;
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The checking model's message: the brief, what counts as a match and the
@@ -535,11 +589,12 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_keys_merge_and_contradictory_ones_fail() {
+    fn duplicate_keys_merge_and_only_contradictory_ones_fail() {
         let rec = |id: &str, price: i64, link: Option<&str>| Record {
             key: key(id),
             data: json!({ "id": id, "price": price }),
             link: link.map(str::to_owned),
+            link_at: None,
         };
         let merged = merge(vec![
             rec("a", 70, None),
@@ -553,16 +608,101 @@ mod tests {
         assert_eq!(merged[0].link.as_deref(), Some("https://tori.fi/a"));
         let err = merge(vec![rec("a", 70, None), rec("a", 120, None)]).unwrap_err();
         assert!(err.contains("tori:a"), "{err}");
-        let err = merge(vec![
-            rec("a", 70, Some("https://tori.fi/a")),
-            rec("a", 70, Some("https://tori.fi/b")),
+        // Another query's link for it is no contradiction; the first stays.
+        let merged = merge(vec![
+            rec("a", 70, Some("https://tori.fi/a?q=pikler")),
+            rec("a", 70, Some("https://tori.fi/a?q=triangle")),
         ])
-        .unwrap_err();
-        assert!(err.contains("links"), "{err}");
+        .unwrap();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(
+            merged[0].link.as_deref(),
+            Some("https://tori.fi/a?q=pikler")
+        );
+        // One query's fuller record completes another's.
+        let merged = merge(vec![
+            Record {
+                key: key("a"),
+                data: json!({ "id": "a", "price": 70, "seller": null }),
+                link: None,
+                link_at: None,
+            },
+            Record {
+                key: key("a"),
+                data: json!({ "id": "a", "seller": "Liisa", "area": "Vantaa" }),
+                link: None,
+                link_at: None,
+            },
+        ])
+        .unwrap();
+        assert_eq!(
+            merged[0].data,
+            json!({ "id": "a", "price": 70, "seller": "Liisa", "area": "Vantaa" })
+        );
+        // Data that isn't an object must agree whole.
+        let scalar = |v: Value| Record {
+            key: key("a"),
+            data: v,
+            link: None,
+            link_at: None,
+        };
+        assert!(merge(vec![scalar(json!("x")), scalar(json!("x"))]).is_ok());
+        assert!(merge(vec![scalar(json!("x")), scalar(json!("y"))]).is_err());
         // Another namespace is another item.
         let mut other = rec("a", 120, None);
         other.key.source = "huuto".into();
         assert_eq!(merge(vec![rec("a", 70, None), other]).unwrap().len(), 2);
+    }
+
+    /// Two queries' results for one listing, as a source prints them: each
+    /// query's link carries its own term, and one has more of the seller.
+    #[test]
+    fn one_listing_from_two_queries_is_one_item() {
+        let query = |q: &str, seller: Value| {
+            json!({ "data": { "results": [{
+                "id": "a",
+                "price": 70,
+                "seller": seller,
+                "url": format!("https://tori.fi/a?q={q}"),
+            }]}})
+        };
+        for fields in [
+            vec![],
+            vec![
+                "/id".into(),
+                "/price".into(),
+                "/seller".into(),
+                "/url".into(),
+            ],
+        ] {
+            let mut source = by_id();
+            source.fields = fields;
+            let mut both = read(&source, query("pikler", json!({ "name": "Liisa" }))).unwrap();
+            both.extend(read(&source, query("kolmio", json!({ "area": "Vantaa" }))).unwrap());
+            let merged = merge(both).unwrap();
+            assert_eq!(merged.len(), 1, "{:?}", source.fields);
+            assert_eq!(
+                merged[0].link.as_deref(),
+                Some("https://tori.fi/a?q=pikler")
+            );
+            let seller = merged[0]
+                .data
+                .pointer("/seller")
+                .or(merged[0].data.get("/seller"));
+            assert_eq!(seller, Some(&json!({ "name": "Liisa", "area": "Vantaa" })));
+            // Another price for it is a contradiction.
+            let mut other = read(&source, query("pikler", json!(null))).unwrap();
+            let mut dearer = read(&source, query("kolmio", json!(null))).unwrap();
+            for r in &mut dearer {
+                let price = match r.data.get_mut("price") {
+                    Some(p) => p,
+                    None => r.data.get_mut("/price").unwrap(),
+                };
+                *price = json!(120);
+            }
+            other.extend(dearer);
+            assert!(merge(other).is_err(), "{:?}", source.fields);
+        }
     }
 
     #[test]
@@ -572,6 +712,7 @@ mod tests {
             key: key("a"),
             data: json!({ "title": injected }),
             link: None,
+            link_at: None,
         }];
         let message = input(
             "Only Uusimaa.",
@@ -603,6 +744,7 @@ mod tests {
                 key: key(&i.to_string()),
                 data: json!({ "text": "x".repeat(1500) }),
                 link: None,
+                link_at: None,
             })
             .collect();
         let err = input("b", "m", &records[..30], INPUT_BYTES, usize::MAX).map(|m| m.len());
@@ -616,6 +758,7 @@ mod tests {
             key: key(&i.to_string()),
             data: json!({ "title": "Pikler triangle", "price": 70 }),
             link: None,
+            link_at: None,
         };
         let thirty: Vec<Record> = (0..30).map(small).collect();
         assert!(input("b", "m", &thirty, INPUT_BYTES, REPLY_BYTES).is_ok());

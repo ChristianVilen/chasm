@@ -684,7 +684,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_stop_during_a_check_costs_nothing_and_it_runs_once_after() {
+    fn a_clean_stop_during_a_check_is_no_failure_and_it_runs_once_after() {
         let (dir, mut fake) = setup();
         start(&fake, "w", T0);
         let mut later = T0;
@@ -700,7 +700,8 @@ mod tests {
                     Ok((r.get(0)?, r.get(1)?))
                 })
                 .unwrap();
-            assert_eq!((failures, attempts), (0, 0), "stop {n}");
+            // The attempt stays counted: its model call may have cost.
+            assert_eq!((failures, attempts), (0, i64::from(n) + 1), "stop {n}");
             // Still due at its slot: nothing backed it off.
             assert!(next_ms(&fake, "w").is_some_and(|due| due <= later));
             fake.hold(false);

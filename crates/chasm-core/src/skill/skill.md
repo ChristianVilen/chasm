@@ -280,10 +280,11 @@ chasm agent watch pause k3v9qa      # also resume, stop
   maybe `"expires_in_ms": 604800000` to give up after a week.
 - Each source runs one read-only program that prints JSON, by name on
   your profile's `PATH` or by absolute path, with literal arguments.
-  Shells and `env` are refused, and keep credentials out of `argv`. Only
-  the program file is pinned for review, not scripts it runs, so prefer a
-  self-contained CLI. `records` points at the array of results, `key` at
-  each one's stable ID. Say what a scan covers.
+  Shells, `env` and interpreters (`python3`, `node`, `osascript`, ...)
+  are refused: only the program file is pinned for review, not a script it
+  runs, so name a directly executable CLI. Keep credentials out of `argv`.
+  `records` points at the array of results, `key` at each one's stable ID.
+  Say what a scan covers.
 - Write the brief for an agent that sees only it and the results: the
   user's limits, exclusions and how to tell results apart. Seed the items
   already discussed, `ignore` ones never to report, and list in `caveats`

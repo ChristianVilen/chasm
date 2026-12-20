@@ -1105,6 +1105,10 @@ pub(crate) fn archive_and_close(
             if closed.len() == 1 { "" } else { "s" },
         ));
     }
+    // Archiving ended their watches: a check running stops at the next look.
+    if !archived.is_empty() {
+        shared.wake_schedule();
+    }
     crate::discard::forget(shared, &discarded, false);
     for session in &archived {
         shared.publish(GlobalMsg::Disposition(*session));

@@ -47,6 +47,44 @@ const EVERY_MAX_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const RUNNERS: &[&str] = &[
     "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "env", "sudo", "doas", "xargs",
 ];
+/// Interpreters, and launchers that run a package or script, which a
+/// source can't name: only the program is pinned, so the script or package
+/// it would run could change unseen. Matched without a version suffix
+/// (`python3.12` is `python`).
+const INTERPRETERS: &[&str] = &[
+    "python",
+    "pypy",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "bunx",
+    "ts-node",
+    "tsx",
+    "npx",
+    "npm",
+    "pnpm",
+    "yarn",
+    "uv",
+    "uvx",
+    "pipx",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "luajit",
+    "osascript",
+    "rscript",
+    "tclsh",
+    "wish",
+    "pwsh",
+    "powershell",
+    "java",
+    "groovy",
+    "swift",
+    "awk",
+    "gawk",
+];
 
 /// What a watch action looked up before its transaction.
 #[derive(Debug)]
@@ -56,6 +94,13 @@ pub(super) enum Checked {
         profile: String,
         executables: Vec<Option<WatchExecutable>>,
         problems: Vec<String>,
+    },
+    /// A draft's stored spec, its proposal resolved again in its profile
+    /// and stored as a new revision if that found other programs or
+    /// problems; why, if so.
+    Draft {
+        spec: String,
+        revised: Option<String>,
     },
     /// The stored spec as it was checked, and whether its programs still
     /// match their pins.
@@ -68,9 +113,10 @@ pub(super) enum Checked {
 }
 
 /// Resolves a proposal's programs, or checks a stored revision's pins,
-/// outside the transaction: `db` is locked only to read. `judge_bin` is
+/// outside the transaction: `db` is locked only to read, or to store a
+/// draft's new revision ([`recheck`]). `judge_bin` is
 /// the program run as every checking model, if one is set
-/// ([`crate::watches::runner::WATCH_BIN_ENV`]). Pins are checked only for
+/// ([`crate::watches::runner::watch_bin`]). Pins are checked only for
 /// what deciding may start: an app's draft or a paused watch.
 pub(super) fn prepare<'a>(
     db: impl Fn() -> MutexGuard<'a, Connection>,
@@ -91,7 +137,14 @@ pub(super) fn prepare<'a>(
             }
             let profile = profile_of(&db(), &session.to_string())?;
             match profile {
-                Some(profile) => resolve(config, judge_bin, profile, proposal),
+                Some(profile) => {
+                    let (executables, problems) = resolve(config, judge_bin, &profile, proposal);
+                    Checked::Resolved {
+                        profile,
+                        executables,
+                        problems,
+                    }
+                }
                 None => Checked::Nothing,
             }
         }
@@ -102,10 +155,17 @@ pub(super) fn prepare<'a>(
                 _ => Some("paused"),
             };
             match row {
-                Some(row) if Some(row.state.as_str()) == startable => Checked::Pins {
-                    pins: store::parse_spec(&row.spec).and_then(|spec| pin::verify(&spec)),
-                    spec: row.spec,
-                },
+                Some(row) if Some(row.state.as_str()) == startable => {
+                    match store::parse_spec(&row.spec) {
+                        Ok(spec) if row.state == "draft" => {
+                            recheck(&db, watch, row.spec, spec, config, judge_bin)?
+                        }
+                        parsed => Checked::Pins {
+                            pins: parsed.and_then(|spec| pin::verify(&spec)),
+                            spec: row.spec,
+                        },
+                    }
+                }
                 _ => Checked::Nothing,
             }
         }
@@ -113,19 +173,69 @@ pub(super) fn prepare<'a>(
     }))
 }
 
+/// Draft `watch`, stored as `text`, resolved again as confirming it would
+/// run. Problems fixed or programs changed since its revision was made are
+/// stored as a new revision, unless it changed meanwhile, so the user sees
+/// and starts what would run, not what was found when it was proposed.
+/// Written outside the action's transaction: confirming is then rejected
+/// for the new revision, and a rejection keeps nothing it wrote.
+fn recheck<'a>(
+    db: impl Fn() -> MutexGuard<'a, Connection>,
+    watch: &WatchId,
+    text: String,
+    spec: WatchSpec,
+    config: &chasm_config::Config,
+    judge_bin: Option<std::ffi::OsString>,
+) -> rusqlite::Result<Checked> {
+    // Resolved without the database: it reads and hashes programs.
+    let (executables, problems) = resolve(config, judge_bin, &spec.profile, &spec.proposal);
+    if executables == spec.executables && problems == spec.problems {
+        return Ok(Checked::Draft {
+            spec: text,
+            revised: None,
+        });
+    }
+    let Some(rev) = spec.rev.0.checked_add(1).map(WatchRev) else {
+        return Ok(Checked::Draft {
+            spec: text,
+            revised: Some("it changed and has too many revisions to show it".into()),
+        });
+    };
+    let found = if problems.is_empty() {
+        "its programs changed".to_owned()
+    } else {
+        problems.join("; ")
+    };
+    let reason = format!("it was checked again as revision {}: {found}", rev.0);
+    let new = json(&WatchSpec {
+        rev,
+        executables,
+        problems,
+        ..spec
+    });
+    let wrote = db().execute(
+        "UPDATE watches SET spec = ?3 WHERE id = ?1 AND state = 'draft' AND spec = ?2",
+        params![watch.0, text, new],
+    )? > 0;
+    Ok(Checked::Draft {
+        spec: if wrote { new } else { text },
+        revised: wrote.then_some(reason),
+    })
+}
+
 /// `proposal`'s programs resolved in `profile`, with what keeps it from
 /// starting.
 fn resolve(
     config: &chasm_config::Config,
     judge_bin: Option<std::ffi::OsString>,
-    profile: String,
+    profile: &str,
     proposal: &WatchProposal,
-) -> Checked {
+) -> (Vec<Option<WatchExecutable>>, Vec<String>) {
     let mut problems = Vec::new();
     if proposal.model.is_none() {
         problems.push("choose the model its checks run with".to_owned());
     }
-    let env = crate::profile::Profile::resolve(config, &profile).and_then(|p| {
+    let env = crate::profile::Profile::resolve(config, profile).and_then(|p| {
         // As a check would find it.
         if let Some(model) = &proposal.model
             && let Err(reason) = crate::watches::runner::judge(&p, model, judge_bin)
@@ -143,15 +253,15 @@ fn resolve(
         .map(|source| {
             let env = env.as_ref().ok()?;
             pin::resolve(&source.argv[0], env)
+                .and_then(|exe| match runs_others(&exe.path) {
+                    Some(reason) => Err(reason),
+                    None => Ok(exe),
+                })
                 .inspect_err(|reason| problems.push(format!("{}: {reason}", source.source)))
                 .ok()
         })
         .collect();
-    Checked::Resolved {
-        profile,
-        executables,
-        problems,
-    }
+    (executables, problems)
 }
 
 pub(super) fn decide(
@@ -394,6 +504,25 @@ fn confirm(
         _ if spec.rev == rev => return Ok(Ok(Change::Unchanged)),
         _ => return Ok(Err(changed(spec.rev, "it started at another revision"))),
     }
+    // Its programs and problems as of now ([`recheck`]): what they were
+    // when it was proposed may be fixed since, or no longer hold.
+    let revised = match checked {
+        Checked::Draft {
+            spec: seen,
+            revised,
+        } if seen == row.spec => revised,
+        _ => {
+            return Ok(Err(changed(
+                spec.rev,
+                "it changed while its programs were checked",
+            )));
+        }
+    };
+    // Never started at a revision made as it was confirmed, even the one
+    // named: the user hasn't seen it.
+    if let Some(reason) = revised {
+        return Ok(Err(changed(spec.rev, reason)));
+    }
     if rev != spec.rev {
         return Ok(Err(changed(spec.rev, "it was revised since")));
     }
@@ -402,9 +531,6 @@ fn confirm(
     }
     if !spec.problems.is_empty() {
         return Ok(Err(bad(spec.problems.join("; "))));
-    }
-    if let Some(reason) = pins(checked, &row, &spec) {
-        return Ok(Err(reason));
     }
     if let Some(old) = &spec.replaces {
         match owned(tx, &id, old)? {
@@ -568,6 +694,28 @@ fn profile_of(db: &Connection, session: &str) -> rusqlite::Result<Option<String>
     .optional()
 }
 
+/// Why the program at `path` can't be a source's, if what it links to
+/// is one of [`RUNNERS`] or [`INTERPRETERS`] under another name.
+fn runs_others(path: &str) -> Option<String> {
+    let target = std::fs::canonicalize(path).ok()?;
+    let base = target.file_name()?.to_str()?;
+    (RUNNERS.contains(&base.to_ascii_lowercase().as_str()) || is_interpreter(base)).then(|| {
+        format!(
+            "{path} is {}, which runs other programs: name a directly executable lookup \
+             program",
+            target.display()
+        )
+    })
+}
+
+/// Whether `program`, a file name, is one of [`INTERPRETERS`].
+fn is_interpreter(program: &str) -> bool {
+    let name = program.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+    INTERPRETERS.contains(&name)
+}
+
 /// The programs and problems `checked` resolved, if in `profile`.
 fn resolved(
     checked: Checked,
@@ -721,6 +869,12 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
             !RUNNERS.contains(&base.to_ascii_lowercase().as_str()),
             || format!("{name} runs {base}, which runs other commands: name the lookup program"),
         )?;
+        check(!is_interpreter(base), || {
+            format!(
+                "{name} runs {base}, an interpreter whose script isn't pinned: name a directly \
+                 executable lookup program"
+            )
+        })?;
         let mut pointers = vec![("records", &s.records)];
         if let chasm_protocol::WatchKeyRule::Pointer { pointer } = &s.key {
             pointers.push(("key", pointer));
@@ -1039,31 +1193,20 @@ mod tests {
         let f = fixture();
         let (watch, rev) = f.propose(proposal(&f.flea()));
         program(&f.bin, "flea", "#!/bin/sh\necho changed\n");
+        // Confirming pins the program as it is now, as a new revision for
+        // review, and doesn't start it.
         let reason = rejection(f.confirm(&watch, rev, true));
         assert!(
-            matches!(&reason, Rejection::WatchChanged { rev: r, reason } if *r == rev && reason.contains("changed since it was reviewed")),
+            matches!(&reason, Rejection::WatchChanged { rev: WatchRev(2), reason } if reason.contains("checked again as revision 2")),
             "{reason:?}"
         );
         assert_eq!(f.state(&watch), "draft");
-        // Revising it pins the program as it is now, for review.
-        let revised = f.act(
-            Action::ReviseWatch {
-                session: f.session,
-                watch: watch.clone(),
-                base: rev,
-                proposal: Box::new(proposal(&f.flea())),
-                from: None,
-            },
-            false,
+        let spec = f.spec(&watch);
+        assert_eq!(spec.rev, WatchRev(2));
+        assert_eq!(
+            spec.executables[0].as_ref().unwrap().sha256,
+            pin::hash(&f.bin.join("flea")).unwrap()
         );
-        let ActResult::Done {
-            created: Some(Created::Watch { rev: rev2, .. }),
-            ..
-        } = revised
-        else {
-            panic!("{revised:?}")
-        };
-        assert_eq!(rev2, WatchRev(2));
         // The old revision is no longer the one to confirm.
         assert!(matches!(
             rejection(f.confirm(&watch, rev, true)),
@@ -1072,6 +1215,8 @@ mod tests {
                 ..
             }
         ));
+        assert_eq!(f.spec(&watch).rev, WatchRev(2));
+        let rev2 = WatchRev(2);
         assert_eq!(f.confirm(&watch, rev2, true), done());
 
         // A program that changes while the watch is paused keeps it paused.
@@ -1107,6 +1252,71 @@ mod tests {
         assert_eq!(spec.problems.len(), 2, "{:?}", spec.problems);
         assert!(matches!(
             rejection(f.confirm(&watch, rev, true)),
+            Rejection::BadWatch { .. }
+        ));
+        assert_eq!(f.state(&watch), "draft");
+        // Problems that still hold make no new revision.
+        assert_eq!(f.spec(&watch).rev, rev);
+    }
+
+    /// Naming the revision a confirm is about to make doesn't start it
+    /// unseen.
+    #[test]
+    fn a_revision_made_while_confirming_is_never_started_by_it() {
+        let f = fixture();
+        let (watch, _) = f.propose(proposal(&f.flea()));
+        program(&f.bin, "flea", "#!/bin/sh\necho changed\n");
+        assert!(matches!(
+            rejection(f.confirm(&watch, WatchRev(2), true)),
+            Rejection::WatchChanged {
+                rev: WatchRev(2),
+                ..
+            }
+        ));
+        assert_eq!(f.state(&watch), "draft");
+        assert_eq!(f.confirm(&watch, WatchRev(2), true), done());
+    }
+
+    #[test]
+    fn a_problem_fixed_since_the_proposal_shows_as_a_new_revision() {
+        let f = fixture();
+        let (watch, rev) = f.propose(proposal(&f.bin.join("later").display().to_string()));
+        let spec = f.spec(&watch);
+        assert_eq!(spec.problems.len(), 1, "{:?}", spec.problems);
+        // The program is installed after the draft was proposed.
+        program(&f.bin, "later", "#!/bin/sh\necho '{}'\n");
+        let reason = rejection(f.confirm(&watch, rev, true));
+        assert!(
+            matches!(
+                reason,
+                Rejection::WatchChanged {
+                    rev: WatchRev(2),
+                    ..
+                }
+            ),
+            "{reason:?}"
+        );
+        let spec = f.spec(&watch);
+        assert!(spec.problems.is_empty(), "{:?}", spec.problems);
+        assert!(spec.executables[0].is_some());
+        assert_eq!(f.state(&watch), "draft");
+        assert_eq!(f.confirm(&watch, WatchRev(2), true), done());
+        assert_eq!(f.state(&watch), "active");
+    }
+
+    #[test]
+    fn a_problem_found_since_the_proposal_shows_as_a_new_revision() {
+        let f = fixture();
+        let (watch, rev) = f.propose(proposal(&f.flea()));
+        std::fs::remove_file(f.bin.join("flea")).unwrap();
+        let reason = rejection(f.confirm(&watch, rev, true));
+        assert!(
+            matches!(&reason, Rejection::WatchChanged { rev: WatchRev(2), reason } if reason.contains("not an executable")),
+            "{reason:?}"
+        );
+        assert!(!f.spec(&watch).problems.is_empty());
+        assert!(matches!(
+            rejection(f.confirm(&watch, WatchRev(2), true)),
             Rejection::BadWatch { .. }
         ));
         assert_eq!(f.state(&watch), "draft");
@@ -1356,6 +1566,18 @@ mod tests {
                 Box::new(|p| p.sources[0].argv = vec!["/bin/BASH".into()]),
             ),
             (
+                "interpreter",
+                Box::new(|p| p.sources[0].argv = vec!["python3".into(), "look.py".into()]),
+            ),
+            (
+                "versioned interpreter",
+                Box::new(|p| p.sources[0].argv = vec!["/usr/bin/python3.12".into()]),
+            ),
+            (
+                "node",
+                Box::new(|p| p.sources[0].argv = vec!["node".into(), "look.js".into()]),
+            ),
+            (
                 "constant key",
                 Box::new(|p| p.sources[0].key = WatchKeyRule::Constant { key: "a\nb".into() }),
             ),
@@ -1414,6 +1636,48 @@ mod tests {
             );
         }
         assert!(is_pointer("") && is_pointer("/a~0b~1c") && !is_pointer("/a~"));
+    }
+
+    #[test]
+    fn an_interpreter_under_another_name_is_a_problem() {
+        let f = fixture();
+        let python = f.bin.join("python3");
+        program(&f.bin, "python3", "#!/bin/sh\n");
+        std::os::unix::fs::symlink(&python, f.bin.join("tori")).unwrap();
+        let mut p = proposal(&f.bin.join("tori").display().to_string());
+        p.sources[0].argv.push("look.py".into());
+        let (watch, _) = f.propose(p);
+        let spec = f.spec(&watch);
+        assert_eq!(spec.executables, vec![None]);
+        assert!(
+            spec.problems
+                .iter()
+                .any(|p| p.contains("runs other programs")),
+            "{:?}",
+            spec.problems
+        );
+    }
+
+    #[test]
+    fn interpreters_are_told_apart_from_lookup_programs() {
+        for name in [
+            "python",
+            "python3",
+            "python3.12",
+            "Node",
+            "osascript",
+            "perl5",
+            "bun",
+        ] {
+            assert!(is_interpreter(name), "{name}");
+        }
+        for name in ["gh", "flea", "tori-cli", "jq", "curl", "nodemon2x"] {
+            assert!(!is_interpreter(name), "{name}");
+        }
+        let mut p = proposal("python3");
+        p.sources[0].argv.push("look.py".into());
+        let reason = validate(&p).unwrap_err();
+        assert!(reason.contains("interpreter"), "{reason}");
     }
 
     #[test]

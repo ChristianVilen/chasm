@@ -1782,13 +1782,15 @@ fn prepare(
         Some(cutoff) => {
             crate::watches::carry::owed(&shared.db(), session, cutoff).map_err(|e| e.to_string())?
         }
-        None => vec![],
+        None => crate::watches::carry::Owed::default(),
     };
-    let findings: Vec<i64> = owed_findings.iter().map(|f| f.id).collect();
     let block = match prompt.text.trim_start().starts_with('/') {
         true => None,
-        false => crate::watches::carry::render(&owed_findings, budget),
+        false => {
+            crate::watches::carry::render(&owed_findings.findings, &owed_findings.rest, budget)
+        }
     };
+    let findings = owed_findings.ids;
     let carries_findings = block.is_some();
     if let Some(text) = block {
         budget = budget.saturating_sub(text.len());
