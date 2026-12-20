@@ -89,6 +89,12 @@ fn the_palette_lists_the_profile_s_watches_paused_ones_too(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(cx.debug_bounds("palette-watch-w1").is_some());
     assert!(cx.debug_bounds("palette-watch-w2").is_some());
+    // The paused one's row leads with its reason, its details in full.
+    let listed = palette.read_with(cx, |p, _| p.watch_list().to_vec());
+    assert_eq!(listed[1].status, "Paused: a source is blocked");
+    assert_eq!(listed[1].detail, "Paused: a source is blocked (sign in)");
+    assert!(listed[1].warns);
+    assert_eq!(listed[0].status, "Active · every 15 minutes");
     // Chosen, it opens the chat it checks for.
     let at = cx.debug_bounds("palette-watch-w2").unwrap().center();
     cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
@@ -238,4 +244,43 @@ fn stop_in_the_popover_stops_the_watch(cx: &mut TestAppContext) {
     );
     click(cx, "watch-stop-w1");
     assert_eq!(watch_actions(cx), ["stop w1"]);
+}
+
+#[gpui::test]
+fn a_changed_program_offers_no_resume_but_says_to_propose_it_again(cx: &mut TestAppContext) {
+    let (_, cx) = shown(cx);
+    let changed = watch(
+        0,
+        "w1",
+        WatchState::Paused {
+            reason: WatchPause::ExecutableChanged {
+                path: "/opt/tools/flea".into(),
+            },
+            since_ms: 0,
+        },
+    );
+    let by_hand = watch(
+        0,
+        "w2",
+        WatchState::Paused {
+            reason: WatchPause::User {},
+            since_ms: 0,
+        },
+    );
+    let mut live = crate::chat::tests::live(2, "");
+    live.watches = vec![changed, by_hand];
+    serve_live(cx, 0, live, 1);
+    click(
+        cx,
+        &format!("header-watches-{}", id::<chasm_model::SessionId>(0)),
+    );
+    // Resume would be refused: it isn't offered, and the popover says why
+    // and what to do. Stop stays.
+    assert!(drawn(cx, "watch-resume-w1").is_none());
+    assert!(drawn(cx, "watch-no-resume-w1").is_some());
+    assert!(drawn(cx, "watch-stop-w1").is_some());
+    // One paused by hand resumes.
+    assert!(drawn(cx, "watch-no-resume-w2").is_none());
+    click(cx, "watch-resume-w2");
+    assert_eq!(watch_actions(cx), ["resume w2"]);
 }

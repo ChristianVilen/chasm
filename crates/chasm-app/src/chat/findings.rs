@@ -6,7 +6,7 @@
 //! reaches back past it. Cards show among the transcript's items by time,
 //! as CI notices do.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use chasm_protocol::{FindingId, WatchFinding, WatchState, WatchSummary};
 
@@ -25,6 +25,10 @@ pub(super) struct FindingLog {
     older: bool,
     /// The `before` of the page on its way.
     fetching: Option<FindingId>,
+    /// The cards the user opened to list every item.
+    expanded: HashSet<FindingId>,
+    /// The cards whose every item is on its way.
+    fetching_full: HashSet<FindingId>,
 }
 
 impl FindingLog {
@@ -43,9 +47,13 @@ impl FindingLog {
             self.cards
                 .retain(|id, _| *id < floor || cards.iter().any(|c| c.id == *id));
         } else {
-            self.cards.clear();
+            // Only those listed stay, as fetched in full if they were.
+            self.cards.retain(|id, _| cards.iter().any(|c| c.id == *id));
             self.fetching = None;
         }
+        let held =
+            |id: &FindingId| self.cards.contains_key(id) || cards.iter().any(|c| c.id == *id);
+        self.expanded.retain(held);
         for card in cards {
             self.upsert(card.clone());
         }
@@ -55,9 +63,43 @@ impl FindingLog {
         }
     }
 
-    /// A card doesn't change once made, so the copy held stays.
+    /// A card doesn't change once made, so the copy held stays, unless
+    /// this one lists more of its items.
     fn upsert(&mut self, card: WatchFinding) {
-        self.cards.entry(card.id).or_insert(card);
+        match self.cards.get_mut(&card.id) {
+            Some(held) if held.items.len() < card.items.len() => *held = card,
+            Some(_) => {}
+            None => {
+                self.cards.insert(card.id, card);
+            }
+        }
+    }
+
+    /// Opens `id` to list every item. Returns whether its full copy must
+    /// be fetched, marking it on its way: the copy held lacks some and
+    /// none is on its way.
+    pub(super) fn expand(&mut self, id: FindingId) -> bool {
+        let Some(card) = self.cards.get(&id) else {
+            return false;
+        };
+        self.expanded.insert(id);
+        card.items.len() < found(card) && self.fetching_full.insert(id)
+    }
+
+    /// `id`'s full copy came, `card` if it was found. A card dropped
+    /// meanwhile stays dropped.
+    pub(super) fn apply_full(&mut self, id: FindingId, card: Option<WatchFinding>) {
+        if !self.fetching_full.remove(&id) || !self.cards.contains_key(&id) {
+            return;
+        }
+        if let Some(card) = card.filter(|c| c.id == id) {
+            self.upsert(card);
+        }
+    }
+
+    /// Whether `id` lists every item it holds.
+    pub(super) fn is_expanded(&self, id: FindingId) -> bool {
+        self.expanded.contains(&id)
     }
 
     /// The page fetched with `before`, newest first, and whether older ones
@@ -119,14 +161,17 @@ impl FindingLog {
 }
 
 /// Merges `extra` rows, each with its time, into `rows` by time: each
-/// before the first row whose time (`at`) is later, or the status row
-/// that ends the transcript, and after the rows of its own time. Rows
-/// without a time, such as a running turn's latest call, stay after the
-/// row before them. Rows of one time keep `extra`'s order.
+/// before the first row whose time (`at`) is later, and after the rows of
+/// its own time. Rows without a time, such as a running turn's latest
+/// call, stay after the row before them. Rows of one time keep `extra`'s
+/// order. The status row is at `footer_at`: the end of the transcript
+/// while a turn runs or waits, the latest turn's end once it has ended,
+/// so rows from after that go below its footer.
 pub(super) fn place(
     rows: &mut Vec<Row>,
     extra: impl IntoIterator<Item = (i64, Row)>,
     at: impl Fn(&RowKey) -> Option<i64>,
+    footer_at: i64,
 ) {
     let mut extra: Vec<_> = extra.into_iter().collect();
     if extra.is_empty() {
@@ -137,7 +182,7 @@ pub(super) fn place(
     let mut merged = Vec::with_capacity(rows.len() + extra.len());
     for row in rows.drain(..) {
         let before = match &row.key {
-            RowKey::Status => Some(i64::MAX),
+            RowKey::Status => Some(footer_at),
             key => at(key),
         };
         if let Some(before) = before {
@@ -163,6 +208,14 @@ pub(super) fn runs(watch: &WatchSummary) -> bool {
 /// the card offers to stop it.
 pub(super) fn stoppable(card: &WatchFinding, watches: &[WatchSummary]) -> bool {
     !card.ended && watches.iter().any(|w| w.id == card.watch && runs(w))
+}
+
+/// How many of `card`'s items show: all it holds once `expanded`.
+pub(super) fn shown_items(card: &WatchFinding, expanded: bool) -> usize {
+    match expanded {
+        true => card.items.len(),
+        false => card.items.len().min(SHOWN_ITEMS),
+    }
 }
 
 /// How many items `card` found: those it lists and those it counts.
@@ -209,6 +262,38 @@ pub(super) mod tests {
 
     fn ids(log: &FindingLog, floor: Option<i64>) -> Vec<i64> {
         log.shown(floor).iter().map(|c| c.id.0).collect()
+    }
+
+    #[test]
+    fn expanding_fetches_a_trimmed_card_once_and_keeps_the_full_copy() {
+        let mut log = FindingLog::default();
+        let mut trimmed = card(1, 100, 3);
+        trimmed.more = 2;
+        log.apply_live(&[trimmed.clone()], false);
+        assert!(!log.is_expanded(FindingId(1)));
+        assert!(log.expand(FindingId(1)));
+        assert!(!log.expand(FindingId(1)));
+        log.apply_full(FindingId(1), Some(card(1, 100, 5)));
+        assert_eq!(log.get(FindingId(1)).unwrap().items.len(), 5);
+        // `Live` again keeps the full copy, and it stays open.
+        log.apply_live(&[trimmed], false);
+        assert_eq!(log.get(FindingId(1)).unwrap().items.len(), 5);
+        assert!(log.is_expanded(FindingId(1)));
+        // A card that holds every item opens without a fetch.
+        log.apply_live(&[card(2, 200, 4)], false);
+        assert!(!log.expand(FindingId(2)));
+        assert!(log.is_expanded(FindingId(2)));
+        // A copy for a card dropped while it was on its way, or one never
+        // asked for, isn't kept.
+        let mut other = card(3, 300, 1);
+        other.more = 2;
+        log.apply_live(&[other], false);
+        assert!(log.expand(FindingId(3)));
+        log.apply_live(&[card(2, 200, 4)], false);
+        log.apply_full(FindingId(3), Some(card(3, 300, 3)));
+        assert!(log.get(FindingId(3)).is_none());
+        log.apply_full(FindingId(9), Some(card(9, 900, 3)));
+        assert!(log.get(FindingId(9)).is_none());
     }
 
     #[test]

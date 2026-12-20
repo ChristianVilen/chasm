@@ -117,7 +117,7 @@ pub(crate) use findings::matches_label;
 use markdown::MarkdownCache;
 pub(crate) use markdown::PromptDocs;
 use model::{ChatModel, Row, RowKey, Tail, diff};
-pub(crate) use watches::{every_words as watch_every, state_text as watch_state};
+pub(crate) use watches::palette_state as watch_palette_state;
 
 pub use activation::Mode;
 pub use commands::ComposerMenu;
@@ -1909,9 +1909,17 @@ impl ChatView {
         let hub_ref = hub.read(cx);
         let main = timeline_view(hub_ref, &self.main);
         let mut rows = self.model.project(main, &tail);
-        // Notices and cards go by time among the items of the main
-        // transcript, after those of their time. A running turn's latest
-        // call stays with its run.
+        let live = self.live_ref(cx);
+        // Notices, cards and drafts go by time among the items of the main
+        // transcript, after those of their time. An ended turn's footer
+        // goes at the turn's end: what came later goes after it. A running
+        // turn's latest call stays with its run.
+        let footer_at = match tail.status {
+            Some(model::Status::Ended { .. }) => (live
+                .and_then(|l| l.state.last_turn_end.as_ref()))
+            .map_or(i64::MIN, |end| end.at_ms),
+            _ => i64::MAX,
+        };
         let main_at = |key: &RowKey| match key {
             RowKey::Item(ScopeId::Main {}, item)
             | RowKey::Run(ScopeId::Main {}, item)
@@ -1920,11 +1928,6 @@ impl ChatView {
             }
             _ => None,
         };
-        let live = self.live_ref(cx);
-        let notices = live.map_or(&[][..], |l| &l.ci_notices[..]);
-        let notices =
-            (notices.iter()).map(|(id, at, text)| (*at, model::ci_notice(*id, text.clone())));
-        findings::place(&mut rows, notices, main_at);
         // Cards from before the first item loaded show once it is, and
         // none before the transcript arrives.
         let floor = match rows.first().map(|r| &r.key) {
@@ -1932,10 +1935,14 @@ impl ChatView {
             Some(RowKey::Older(ScopeId::Main {})) => rows.iter().find_map(|r| main_at(&r.key)),
             _ => None,
         };
+        let notices = live.map_or(&[][..], |l| &l.ci_notices[..]);
+        let notices =
+            (notices.iter()).map(|(id, at, text)| (*at, model::ci_notice(*id, text.clone())));
         let watches = live.map_or(&[][..], |l| &l.watches[..]);
         let cards = self.findings.shown(floor).into_iter().map(|card| {
             let stop = findings::stoppable(card, watches);
-            (card.at_ms, model::finding_card(card, stop))
+            let expanded = self.findings.is_expanded(card.id);
+            (card.at_ms, model::finding_card(card, stop, expanded))
         });
         // A draft's card shows while it waits for review, however far up
         // the transcript it was proposed.
@@ -1943,7 +1950,8 @@ impl ChatView {
             let (shown, reviewing, menu) = self.watches.card_state(w);
             (w.created_ms, model::watch_setup(w, shown, reviewing, menu))
         });
-        findings::place(&mut rows, cards.chain(drafts), main_at);
+        let extra = notices.chain(cards).chain(drafts);
+        findings::place(&mut rows, extra, main_at, footer_at);
         self.findings_floor = floor;
         let rows = self.with_subagents(rows, cx);
         self.split_text(rows, cx)
@@ -2147,6 +2155,33 @@ impl ChatView {
                 if paged {
                     chat.invalidate(cx);
                 }
+            })
+        });
+    }
+
+    /// Opens the card `id` to list every item, fetching them unless held.
+    pub(super) fn expand_finding(&mut self, id: FindingId, cx: &mut Context<Self>) {
+        let fetch = self.findings.expand(id);
+        self.invalidate(cx);
+        let Some(card) = fetch.then(|| self.findings.get(id)).flatten() else {
+            return;
+        };
+        // The newest card older than the one after it is the card itself.
+        let what = FetchReq::WatchFindings {
+            session: self.session,
+            watch: Some(card.watch.clone()),
+            before: Some(FindingId(id.0 + 1)),
+            limit: 1,
+        };
+        let me = cx.entity().downgrade();
+        self.hub.update(cx, |hub, _| {
+            hub.fetch_then(what, me, move |chat, _, body, cx| {
+                let full = match body {
+                    Ok(FetchBody::WatchFindings { findings, .. }) => findings.into_iter().next(),
+                    _ => None,
+                };
+                chat.findings.apply_full(id, full);
+                chat.invalidate(cx);
             })
         });
     }

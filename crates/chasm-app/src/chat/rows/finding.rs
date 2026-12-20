@@ -5,7 +5,7 @@ use chasm_protocol::{Action, FindingId};
 
 use super::*;
 use crate::actions::Busy;
-use crate::chat::findings::{SHOWN_ITEMS, found, matches_label, stoppable};
+use crate::chat::findings::{found, matches_label, shown_items, stoppable};
 use crate::chat::heartbeats::clock;
 
 impl ChatView {
@@ -31,44 +31,40 @@ impl ChatView {
                     .text_color(style::faint())
                     .child(clock(card.at_ms, crate::sidebar::now_ms())),
             );
-        let items = card
-            .items
-            .iter()
-            .take(SHOWN_ITEMS)
-            .enumerate()
-            .map(|(n, item)| {
-                // chasmd keeps only HTTP(S) links; anything else opens nothing.
-                let web = |url: &&String| url.starts_with("https://") || url.starts_with("http://");
-                let link = item.link.as_ref().filter(web).cloned().map(|url| {
-                    ui::text_button(format!("finding-{}-link-{n}", id.0), "View listing", true)
-                        .on_click(move |_, _, cx| crate::dev_control::open_url(&url, cx))
-                });
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(style::space::S8)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(style::strong())
-                                    .child(item.summary.clone()),
-                            )
-                            .child(
-                                div()
-                                    .ty(style::ty::CAPTION)
-                                    .text_color(style::muted())
-                                    .child(item.reason.clone()),
-                            ),
-                    )
-                    .children(link)
+        let shown = shown_items(card, self.findings.is_expanded(id));
+        let items = card.items.iter().take(shown).enumerate().map(|(n, item)| {
+            // chasmd keeps only HTTP(S) links; anything else opens nothing.
+            let web = |url: &&String| url.starts_with("https://") || url.starts_with("http://");
+            let link = item.link.as_ref().filter(web).cloned().map(|url| {
+                ui::text_button(format!("finding-{}-link-{n}", id.0), "View listing", true)
+                    .on_click(move |_, _, cx| crate::dev_control::open_url(&url, cx))
             });
-        let rest = found(card).saturating_sub(SHOWN_ITEMS.min(card.items.len()));
+            div()
+                .flex()
+                .items_start()
+                .gap(style::space::S8)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(style::strong())
+                                .child(item.summary.clone()),
+                        )
+                        .child(
+                            div()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::muted())
+                                .child(item.reason.clone()),
+                        ),
+                )
+                .children(link)
+        });
+        let rest = found(card).saturating_sub(shown);
         let body = div()
             .flex()
             .flex_col()
@@ -78,10 +74,19 @@ impl ChatView {
             .children(items)
             .when(rest > 0, |b| {
                 b.child(
-                    div()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child(format!("and {rest} more")),
+                    div().flex().child(
+                        ui::text_button(
+                            format!("finding-{}-more", id.0),
+                            format!("and {rest} more"),
+                            true,
+                        )
+                        .debug_selector(move || format!("finding-{}-more", id.0))
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.expand_finding(id, cx);
+                            },
+                        )),
+                    ),
                 )
             });
         let watches = self.live_ref(cx).map_or(&[][..], |l| &l.watches[..]);

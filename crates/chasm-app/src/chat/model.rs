@@ -1024,10 +1024,11 @@ pub(super) fn ci_notice(id: i64, text: String) -> Row {
 }
 
 /// The row of a watch's finding card, drawn again when what it lists
-/// changes, as when its full copy pages in, or whether it offers to stop
-/// its watch (`stop`).
-pub(super) fn finding_card(card: &chasm_protocol::WatchFinding, stop: bool) -> Row {
-    let ver = rehash(0, (super::findings::found(card), stop));
+/// changes, as when its full copy comes or it is opened (`expanded`), or
+/// whether it offers to stop its watch (`stop`).
+pub(super) fn finding_card(card: &chasm_protocol::WatchFinding, stop: bool, expanded: bool) -> Row {
+    let shown = super::findings::shown_items(card, expanded);
+    let ver = rehash(0, (super::findings::found(card), shown, stop));
     let mut row = row(RowKey::Finding(card.id), 0, ver);
     row.gap = Gap::Normal;
     row

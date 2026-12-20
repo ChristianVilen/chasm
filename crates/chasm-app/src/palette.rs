@@ -1231,15 +1231,19 @@ pub struct WatchItem {
     pub title: String,
     /// The title of the chat it checks for.
     pub parent: String,
-    /// How it is doing, or why it is paused.
+    /// How it is doing, or why it is paused, short enough for its row.
     pub status: String,
+    /// The same in full, as its details and its status's tooltip say it.
+    pub detail: String,
     pub paused: bool,
+    /// Paused for a problem to look at, rather than by hand.
+    pub warns: bool,
 }
 
 impl WatchItem {
     fn matches(&self, query: &str) -> bool {
         words_match(
-            &format!("{} {} {}", self.title, self.parent, self.status),
+            &format!("{} {} {}", self.title, self.parent, self.detail),
             query,
         )
     }
@@ -1464,6 +1468,11 @@ impl Palette {
     /// The profile's watches as fetched: none while on their way.
     fn watch_items(&self) -> &[WatchItem] {
         fetched(&self.watches)
+    }
+
+    #[cfg(test)]
+    pub fn watch_list(&self) -> &[WatchItem] {
+        self.watch_items()
     }
 
     /// How many of the profile's watches are paused, once fetched.
@@ -1924,21 +1933,24 @@ impl Palette {
                             .text_color(style::text())
                             .child(SharedString::from(watch.title.clone())),
                     )
-                    .child(
+                    .child({
+                        let detail = SharedString::from(watch.detail.clone());
                         div()
+                            .id(("palette-watch-status", at))
                             .flex_none()
                             .max_w(gpui::relative(0.5))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .ty(style::ty::CAPTION)
-                            .text_color(if watch.paused {
+                            .text_color(if watch.warns {
                                 style::wait()
                             } else {
                                 style::muted()
                             })
-                            .child(SharedString::from(watch.status.clone())),
-                    ),
+                            .child(SharedString::from(watch.status.clone()))
+                            .tooltip(move |_, cx| crate::tooltip::text(detail.clone(), cx))
+                    }),
             )
             .child(
                 div()
@@ -2035,7 +2047,13 @@ impl Palette {
             }
             List::Jobs => format!("Stops {} and what it started", self.jobs[i].command),
             List::Themes => format!("Saves ui.theme: {}", self.themes[i].as_str()),
-            List::Watches => format!("Opens {}", self.watch_items()[i].parent),
+            List::Watches => {
+                let watch = &self.watch_items()[i];
+                match watch.paused {
+                    true => format!("{} · Opens {}", watch.detail, watch.parent),
+                    false => format!("Opens {}", watch.parent),
+                }
+            }
         };
         div().min_w_0().truncate().child(SharedString::from(text))
     }
@@ -2385,7 +2403,9 @@ mod tests {
             title: title.into(),
             parent: parent.into(),
             status: status.into(),
+            detail: status.into(),
             paused: false,
+            warns: false,
         };
         let watches = [
             watch("Pikler triangles", "Kids room", "Active · every 15 minutes"),

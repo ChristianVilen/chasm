@@ -9,17 +9,18 @@
 //! nothing else.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
-use chasm_model::Harness;
+use chasm_model::{Harness, ModelOption};
 use chasm_protocol::{
     Action, FetchBody, FetchReq, LiveSnapshot, WatchDetail, WatchEnd, WatchId, WatchKeyRule,
-    WatchLifetime, WatchModel, WatchPause, WatchRev, WatchRun, WatchRunOutcome, WatchSpec,
-    WatchStage, WatchState, WatchSummary,
+    WatchLifetime, WatchModel, WatchPause, WatchProposal, WatchRev, WatchRun, WatchRunOutcome,
+    WatchSpec, WatchStage, WatchState, WatchSummary, WatchTrigger,
 };
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, SharedString, WeakEntity, div,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, SharedString, Task, WeakEntity, div,
     prelude::*,
 };
 
@@ -35,6 +36,9 @@ use crate::style::Typed as _;
 
 /// The checks the popover lists of each watch.
 const SHOWN_RUNS: usize = 5;
+
+/// How often the open popover's times are brought up to date.
+const MENU_TICK: Duration = Duration::from_secs(5);
 
 /// What the chat holds of its watches beyond `Live`.
 #[derive(Default)]
@@ -56,6 +60,8 @@ pub(super) struct Watches {
     menu_wanted: Option<WatchId>,
     /// The draft whose card's model menu is open.
     model_menu: Option<WatchId>,
+    /// While the popover is open, keeps its times current.
+    ticking: Option<Task<()>>,
 }
 
 impl Watches {
@@ -75,6 +81,20 @@ impl Watches {
             self.reviewing.contains(&watch.id),
             self.model_menu.as_ref() == Some(&watch.id),
         )
+    }
+
+    /// Whether `watch`'s detail, as last fetched, has a check running.
+    fn checking(&self, watch: &WatchId) -> bool {
+        (self.details.get(watch).and_then(|d| d.runs.first())).is_some_and(|r| r.outcome.is_none())
+    }
+
+    /// Whether the popover's word on `watch` may be out of date at `now`:
+    /// a check of it is due or running.
+    fn pending(&self, watch: &WatchSummary, now: i64) -> bool {
+        let times = self.details.get(&watch.id).map_or(watch, |d| &d.summary);
+        self.checking(&watch.id)
+            || matches!(watch.state, WatchState::Active {})
+                && times.next_ms.is_some_and(|next| next <= now)
     }
 
     /// The spec of `watch`'s latest revision, once fetched.
@@ -148,20 +168,48 @@ pub(crate) fn checks_per_day(every_ms: u64) -> u64 {
     86_400_000_u64.div_ceil(every_ms.max(1))
 }
 
-/// "Claude · haiku · low".
-pub(crate) fn model_text(model: &WatchModel) -> String {
-    let mut text = format!("{} · {}", model.harness.display_name(), model.model);
+/// `model` as the composer names it: "Haiku 5.5" for Claude's `haiku`,
+/// or its listed name among `options`, its harness's models.
+pub(crate) fn model_name(model: &WatchModel, options: &[ModelOption]) -> String {
+    crate::subagents::model_name_in(&model.model, model.harness, options)
+}
+
+/// "Claude Code · Haiku 5.5 · low".
+pub(crate) fn model_text(model: &WatchModel, options: &[ModelOption]) -> String {
+    let mut text = format!(
+        "{} · {}",
+        model.harness.display_name(),
+        model_name(model, options)
+    );
     if let Some(effort) = &model.effort {
         text.push_str(&format!(" · {effort}"));
     }
     text
 }
 
-fn lifetime_text(lifetime: WatchLifetime) -> &'static str {
-    match lifetime {
+/// What alerts under `proposal`'s rule, as a sentence built from its
+/// trigger, lifetime and first scan rather than the agent's own words,
+/// so the user reviews what chasmd will do.
+pub(crate) fn match_sentence(proposal: &WatchProposal) -> String {
+    let what = match proposal.trigger {
+        WatchTrigger::New {} => "Each new item that qualifies, once",
+        WatchTrigger::FirstQualifying {} => {
+            "Each item the first time it qualifies, current ones included"
+        }
+        WatchTrigger::Crossing {} => "Each time an item goes from not qualifying to qualifying",
+    };
+    let first = match proposal.trigger {
+        WatchTrigger::FirstQualifying {} => None,
+        _ if proposal.seeds_complete => Some("compared with the earlier search"),
+        _ => Some("from now on: the first check records what is there"),
+    };
+    let lifetime = match proposal.lifetime {
+        WatchLifetime::Once {} => "ends after the first check that finds any",
         WatchLifetime::Ongoing {} => "keeps watching",
-        WatchLifetime::Once {} => "ends with the first match",
-    }
+    };
+    (std::iter::once(what).chain(first).chain([lifetime]))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn stage_text(stage: WatchStage) -> &'static str {
@@ -204,6 +252,95 @@ pub(crate) fn pause_text(reason: &WatchPause) -> String {
     }
 }
 
+/// Why a watch is paused, short enough for a row: the reason first, a
+/// program by its file name and without the details [`pause_text`] adds.
+pub(crate) fn pause_brief(reason: &WatchPause) -> String {
+    match reason {
+        WatchPause::Failures { count, .. } => format!("Paused after {count} failed checks"),
+        WatchPause::Blocked { .. } => "Paused: a source is blocked".into(),
+        WatchPause::Unsupported { .. } => "Paused: a source isn't supported".into(),
+        WatchPause::ExecutableChanged { path } => {
+            format!("Paused: {} changed since it was reviewed", file_name(path))
+        }
+        WatchPause::PermissionRequested { .. } => {
+            "Paused: the checking model asked for a permission".into()
+        }
+        WatchPause::ModelUnavailable { .. } => "Paused: the checking model isn't available".into(),
+        WatchPause::Other { detail } => format!("Paused: {}", short_paths(detail)),
+        WatchPause::User {} | WatchPause::Inconclusive { .. } | WatchPause::KeyLimit { .. } => {
+            pause_text(reason)
+        }
+    }
+}
+
+/// Whether a pause is a problem to look at, rather than one made by hand.
+pub(crate) fn pause_warns(reason: &WatchPause) -> bool {
+    !matches!(reason, WatchPause::User {})
+}
+
+/// What to do instead of Resume when chasmd would refuse it for `watch`,
+/// paused for `reason`, whose spec is `spec`, if fetched: Resume checks
+/// the reviewed programs again, so a changed or missing one needs a new
+/// revision for the user to review, as a watch that remembers all it may
+/// needs a narrower one; an expired watch or one out of checks can't run.
+pub(crate) fn resume_blocked(
+    watch: &WatchSummary,
+    reason: &WatchPause,
+    spec: Option<&WatchSpec>,
+    now: i64,
+) -> Option<&'static str> {
+    let unresolved = spec.is_some_and(|s| s.executables.iter().any(Option::is_none));
+    match reason {
+        WatchPause::KeyLimit { .. } => {
+            Some("To keep watching, ask the agent to propose a narrower watch to review.")
+        }
+        WatchPause::ExecutableChanged { .. } => Some(PROPOSE_AGAIN),
+        _ if unresolved => Some(PROPOSE_AGAIN),
+        _ if watch.expires_ms.is_some_and(|at| at <= now) => {
+            Some("It has expired. Ask the agent to propose it again to keep watching.")
+        }
+        _ if watch.max_runs.is_some_and(|max| watch.attempts >= max) => {
+            Some("It has run all its checks. Ask the agent to propose it again to keep watching.")
+        }
+        _ => None,
+    }
+}
+
+const PROPOSE_AGAIN: &str =
+    "Resume can't use a changed program. Ask the agent to propose the watch again to review it.";
+
+/// The last part of `path`.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').find(|p| !p.is_empty()).unwrap_or(path)
+}
+
+/// `text` with each absolute path of more than one part as its file name.
+fn short_paths(text: &str) -> String {
+    (text.split(' '))
+        .map(|word| match word.strip_prefix('/') {
+            Some(rest) if rest.contains('/') => file_name(word),
+            _ => word,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// When the next check is, for the popover: "checking now" while one
+/// runs, "due now" once its time has come.
+fn next_text(next: i64, now: i64, checking: bool) -> String {
+    if checking {
+        return "checking now".into();
+    }
+    if next <= now {
+        return "due now".into();
+    }
+    match until(next, now) {
+        Some(left) if left == "now" => format!("next {} (in under a minute)", clock(next, now)),
+        Some(left) => format!("next {} ({left})", clock(next, now)),
+        None => format!("next {}", clock(next, now)),
+    }
+}
+
 /// How a watch ended, as a sentence.
 pub(crate) fn end_text(reason: &WatchEnd) -> &'static str {
     match reason {
@@ -218,8 +355,31 @@ pub(crate) fn end_text(reason: &WatchEnd) -> &'static str {
     }
 }
 
+/// A watch's state in a short line, as the palette's row says it.
+pub(crate) fn state_brief(state: &WatchState) -> String {
+    match state {
+        WatchState::Paused { reason, .. } => pause_brief(reason),
+        state => state_text(state),
+    }
+}
+
+/// What the palette says of `watch`: its state in brief, in full for its
+/// details and tooltip, and whether it warns.
+pub(crate) fn palette_state(watch: &WatchSummary) -> (String, String, bool) {
+    match &watch.state {
+        WatchState::Active {} => {
+            let text = format!("Active · {}", every_words(watch.every_ms).to_lowercase());
+            (text.clone(), text, false)
+        }
+        WatchState::Paused { reason, .. } => {
+            (pause_brief(reason), pause_text(reason), pause_warns(reason))
+        }
+        state => (state_brief(state), state_text(state), false),
+    }
+}
+
 /// A watch's state in a word or a sentence: what the popover and the
-/// palette say of it.
+/// palette's details say of it.
 pub(crate) fn state_text(state: &WatchState) -> String {
     match state {
         WatchState::Draft {} => "Waiting for review".into(),
@@ -329,6 +489,11 @@ fn line(text: impl Into<SharedString>) -> Div {
 }
 
 fn warning(text: impl Into<SharedString>, tone: gpui::Rgba) -> Div {
+    marked(Icon::Warn, text, tone)
+}
+
+/// `text` after `mark`, both in `tone`.
+fn marked(mark: Icon, text: impl Into<SharedString>, tone: gpui::Rgba) -> Div {
     div()
         .flex()
         .items_start()
@@ -339,12 +504,20 @@ fn warning(text: impl Into<SharedString>, tone: gpui::Rgba) -> Div {
             div()
                 .flex_none()
                 .mt(style::r(2.))
-                .child(icon(Icon::Warn, style::icon::I12).text_color(tone)),
+                .child(icon(mark, style::icon::I12).text_color(tone)),
         )
         .child(div().min_w_0().child(text.into()))
 }
 
 impl ChatView {
+    /// The models a watch of `harness` names by their listed names: this
+    /// chat's agent's, when it is of that harness.
+    fn watch_models<'a>(&self, harness: Harness, cx: &'a App) -> &'a [ModelOption] {
+        (self.live_ref(cx))
+            .filter(|_| self.harness() == harness && !self.harness_pending())
+            .map_or(&[], LiveSnapshot::models)
+    }
+
     /// The session's watches the live snapshot lists.
     pub(super) fn watch_list<'a>(&self, cx: &'a App) -> &'a [WatchSummary] {
         self.live_ref(cx).map_or(&[], |l| l.watches.as_slice())
@@ -418,6 +591,7 @@ impl ChatView {
         {
             self.watches.menu = true;
             self.heartbeat_menu = false;
+            self.tick_watch_menu(cx);
         }
         if self.watches.menu {
             let running = running(&listed);
@@ -479,8 +653,9 @@ impl ChatView {
         if let Some(ms) = spec.and_then(|s| s.proposal.expires_in_ms) {
             facts.push(format!("ends {} after it starts", duration_words(ms)));
         }
-        let model = (watch.model.as_ref()).map(model_text);
-        facts.push(model.clone().unwrap_or_else(|| "no model chosen".into()));
+        let model = watch.model.as_ref();
+        let options = model.map_or(&[][..], |m| self.watch_models(m.harness, cx));
+        facts.push(model.map_or_else(|| "no model chosen".into(), |m| model_text(m, options)));
         if let Some(spec) = spec {
             facts.push(format!("profile {}", spec.profile));
         }
@@ -540,12 +715,18 @@ impl ChatView {
                 div()
                     .ty(style::ty::LABEL)
                     .text_color(style::text())
-                    .child(format!(
-                        "{} · {}",
-                        proposal.matches,
-                        lifetime_text(proposal.lifetime)
-                    )),
+                    .debug_selector({
+                        let key = key.clone();
+                        move || format!("watch-setup-{key}-matches")
+                    })
+                    .child(match_sentence(proposal)),
             )
+            .when(!proposal.matches.trim().is_empty(), |b| {
+                b.child(line(format!(
+                    "The agent's words: {}",
+                    proposal.matches.trim()
+                )))
+            })
             .child(
                 div()
                     .ty(style::ty::LABEL)
@@ -553,15 +734,18 @@ impl ChatView {
                     .child(proposal.brief.clone()),
             );
         // Every command it runs, as it runs, and what each sends the model.
-        let to_model = model.as_deref().unwrap_or("the checking model");
+        let to_model = model.map_or_else(
+            || "the checking model".to_owned(),
+            |m| model_name(m, options),
+        );
         for (at, source) in proposal.sources.iter().enumerate() {
             // An empty pointer is the whole record.
             let sends = match source.fields.as_slice() {
                 fields if fields.iter().all(|f| !f.is_empty()) && !fields.is_empty() => format!(
-                    "Sends {to_model} the brief, what matches and each record's {}",
+                    "Sends the brief, match rule and each record's {} to {to_model}",
                     fields.join(", ")
                 ),
-                _ => format!("Sends {to_model} the brief, what matches and each whole record"),
+                _ => format!("Sends the brief, match rule and each whole record to {to_model}"),
             };
             let mut block = div()
                 .flex()
@@ -853,8 +1037,13 @@ impl ChatView {
         let paused = (running.iter())
             .filter(|w| matches!(w.state, WatchState::Paused { .. }))
             .count();
-        let tone = if paused > 0 {
+        let warns = (running.iter())
+            .any(|w| matches!(&w.state, WatchState::Paused { reason, .. } if pause_warns(reason)));
+        // A pause made by hand needs nothing done: neutral, unless all run.
+        let tone = if warns {
             style::wait()
+        } else if paused == running.len() {
+            style::muted()
         } else {
             style::accent()
         };
@@ -934,8 +1123,43 @@ impl ChatView {
             for watch in &running {
                 self.want_watch(watch, true, cx);
             }
+            self.tick_watch_menu(cx);
         }
         cx.notify();
+    }
+
+    /// While the popover is open, draws its times again every few seconds
+    /// and asks again how each watch that is due or being checked is
+    /// doing: chasmd lists a watch again when its check ends, not when it
+    /// starts.
+    fn tick_watch_menu(&mut self, cx: &mut Context<Self>) {
+        if self.watches.ticking.is_some() {
+            return;
+        }
+        self.watches.ticking = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(MENU_TICK).await;
+                let open = this.update(cx, |chat, cx| {
+                    if !chat.watches.menu {
+                        chat.watches.ticking = None;
+                        return false;
+                    }
+                    let now = crate::sidebar::now_ms();
+                    let pending: Vec<_> = (running(chat.watch_list(cx)).into_iter())
+                        .filter(|w| chat.watches.pending(w, now))
+                        .cloned()
+                        .collect();
+                    for watch in &pending {
+                        chat.want_watch(watch, true, cx);
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(open, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// The popover under the header's watch mark, while it is open: each
@@ -1028,6 +1252,15 @@ impl ChatView {
         // counts, and `Live` newer for its state.
         let times = detail.map_or(watch, |d| &d.summary);
         let paused = matches!(watch.state, WatchState::Paused { .. });
+        let no_resume = match &watch.state {
+            WatchState::Paused { reason, .. } => resume_blocked(
+                times,
+                reason,
+                detail.map(|d| &d.spec).filter(|s| s.rev == watch.rev),
+                now,
+            ),
+            _ => None,
+        };
         let enabled = self.can_act_on(&watch.id, cx);
         let control = |label: &'static str, tip: &'static str, action: Action| {
             let me = me.clone();
@@ -1046,24 +1279,26 @@ impl ChatView {
                 })
         };
         let (session, id) = (self.session, watch.id.clone());
-        let toggle = if paused {
-            control(
+        let toggle = if no_resume.is_some() {
+            None
+        } else if paused {
+            Some(control(
                 "Resume",
                 "Checks again now, keeping what it remembers",
                 Action::ResumeWatch {
                     session,
                     watch: id.clone(),
                 },
-            )
+            ))
         } else {
-            control(
+            Some(control(
                 "Pause",
                 "Stops checking until resumed; a running check is cancelled",
                 Action::PauseWatch {
                     session,
                     watch: id.clone(),
                 },
-            )
+            ))
         };
         let stop = control(
             "Stop",
@@ -1084,14 +1319,21 @@ impl ChatView {
                     .text_color(style::strong())
                     .child(watch.title.clone()),
             )
-            .child(toggle)
+            .children(toggle)
             .child(stop);
         let mut rest = Vec::new();
         if let WatchState::Paused { reason, since_ms } = &watch.state {
-            rest.push(warning(
-                format!("{} · since {}", pause_text(reason), clock(*since_ms, now)),
-                style::wait(),
-            ));
+            let text = format!("{} · since {}", pause_text(reason), clock(*since_ms, now));
+            rest.push(match pause_warns(reason) {
+                true => warning(text, style::wait()),
+                false => marked(Icon::Pause, text, style::text2()),
+            });
+        }
+        if let Some(why) = no_resume {
+            rest.push(line(why).text_color(style::text()).debug_selector({
+                let key = key.clone();
+                move || format!("watch-no-resume-{key}")
+            }));
         }
         if let Some(d) = detail {
             rest.push(
@@ -1102,11 +1344,10 @@ impl ChatView {
             );
         }
         let mut facts = vec![every_words(watch.every_ms)];
-        facts.push(
-            (watch.model.as_ref())
-                .map(model_text)
-                .unwrap_or_else(|| "no model".into()),
-        );
+        facts.push(watch.model.as_ref().map_or_else(
+            || "no model".into(),
+            |m| model_text(m, self.watch_models(m.harness, cx)),
+        ));
         facts.push(match times.attempts {
             1 => "1 check".into(),
             n => format!("{n} checks"),
@@ -1118,10 +1359,7 @@ impl ChatView {
             format!("last success {}", at(times.last_ok_ms)),
         ];
         if !paused && let Some(next) = times.next_ms {
-            when.push(match until(next, now) {
-                Some(left) => format!("next {} ({left})", clock(next, now)),
-                None => format!("next {}", clock(next, now)),
-            });
+            when.push(next_text(next, now, self.watches.checking(&watch.id)));
         }
         rest.push(line(when.join(" · ")));
         match detail {
@@ -1297,6 +1535,122 @@ pub(crate) mod tests {
             path: path.into(),
             sha256: "0".repeat(64),
         })]
+    }
+
+    #[test]
+    fn the_match_sentence_follows_the_rule_not_the_agent_s_words() {
+        let s = summary("w1", WatchState::Draft {});
+        let mut p = detail(&s, vec![]).spec.proposal;
+        p.matches = "Anything at all".into();
+        assert_eq!(
+            match_sentence(&p),
+            "Each new item that qualifies, once · from now on: the first check records what \
+             is there · keeps watching"
+        );
+        p.seeds_complete = true;
+        assert_eq!(
+            match_sentence(&p),
+            "Each new item that qualifies, once · compared with the earlier search · keeps \
+             watching"
+        );
+        p.trigger = WatchTrigger::FirstQualifying {};
+        p.lifetime = WatchLifetime::Once {};
+        assert_eq!(
+            match_sentence(&p),
+            "Each item the first time it qualifies, current ones included · ends after the \
+             first check that finds any"
+        );
+        p.trigger = WatchTrigger::Crossing {};
+        p.lifetime = WatchLifetime::Ongoing {};
+        p.seeds_complete = false;
+        assert_eq!(
+            match_sentence(&p),
+            "Each time an item goes from not qualifying to qualifying · from now on: the first \
+             check records what is there · keeps watching"
+        );
+    }
+
+    #[test]
+    fn pauses_read_short_with_the_reason_first() {
+        let changed = WatchPause::ExecutableChanged {
+            path: "/tmp/chasm-routed-4248cda123d55af5/fixture/flea".into(),
+        };
+        assert_eq!(
+            pause_brief(&changed),
+            "Paused: flea changed since it was reviewed"
+        );
+        assert!(pause_text(&changed).contains("/tmp/chasm-routed-4248cda123d55af5/fixture/flea"));
+        let other = WatchPause::Other {
+            detail: "cannot read /opt/tools/bin/flea: denied".into(),
+        };
+        assert_eq!(pause_brief(&other), "Paused: cannot read flea: denied");
+        let blocked = WatchPause::Blocked {
+            detail: "a very long sign-in page message".into(),
+        };
+        assert_eq!(pause_brief(&blocked), "Paused: a source is blocked");
+        assert!(pause_warns(&blocked));
+        assert!(!pause_warns(&WatchPause::User {}));
+    }
+
+    #[test]
+    fn resume_is_withheld_where_chasmd_would_refuse_it() {
+        let s = summary("w1", WatchState::Draft {});
+        let d = detail(&s, vec![]);
+        let changed = WatchPause::ExecutableChanged {
+            path: "/x/flea".into(),
+        };
+        let blocked = |w: &WatchSummary, r: &WatchPause, spec| resume_blocked(w, r, spec, 1_000);
+        assert!(blocked(&s, &changed, None).is_some());
+        assert!(blocked(&s, &WatchPause::KeyLimit { limit: 10 }, None).is_some());
+        assert!(blocked(&s, &WatchPause::User {}, Some(&d.spec)).is_none());
+        let failures = WatchPause::Failures {
+            count: 3,
+            last: "exit 1".into(),
+        };
+        assert!(blocked(&s, &failures, Some(&d.spec)).is_none());
+        // A program that isn't resolved can't be checked again either.
+        let mut unresolved = d.spec.clone();
+        unresolved.executables = vec![None];
+        assert!(blocked(&s, &failures, Some(&unresolved)).is_some());
+        // Nor can a watch past its end or out of checks.
+        let mut expired = s.clone();
+        expired.expires_ms = Some(1_000);
+        assert!(
+            blocked(&expired, &WatchPause::User {}, None)
+                .unwrap()
+                .contains("expired")
+        );
+        let mut spent = s.clone();
+        spent.max_runs = Some(3);
+        spent.attempts = 3;
+        assert!(
+            blocked(&spent, &WatchPause::User {}, None)
+                .unwrap()
+                .contains("all its checks")
+        );
+        spent.attempts = 2;
+        assert!(blocked(&spent, &WatchPause::User {}, None).is_none());
+    }
+
+    #[test]
+    fn the_next_check_says_when_it_is_due_or_running() {
+        let now = 1_000_000;
+        assert_eq!(next_text(now, now, false), "due now");
+        assert_eq!(next_text(now - 5_000, now, false), "due now");
+        assert_eq!(next_text(now, now, true), "checking now");
+        assert!(next_text(now + 20_000, now, false).ends_with("(in under a minute)"));
+        assert!(next_text(now + 5 * 60_000, now, false).ends_with("(in 5 min)"));
+    }
+
+    #[test]
+    fn a_model_shows_by_the_name_the_composer_gives_it() {
+        let haiku = WatchModel {
+            harness: Harness::Claude,
+            model: "haiku".into(),
+            effort: None,
+        };
+        assert_eq!(model_name(&haiku, &[]), "Haiku 5.5");
+        assert_eq!(model_text(&haiku, &[]), "Claude Code · Haiku 5.5");
     }
 
     #[test]

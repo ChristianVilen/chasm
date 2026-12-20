@@ -642,20 +642,19 @@ impl Shell {
     fn watch_items(&self, watches: Vec<chasm_protocol::WatchSummary>) -> Vec<palette::WatchItem> {
         watches
             .into_iter()
-            .map(|w| palette::WatchItem {
-                parent: (self.all.agent(w.session))
-                    .map_or_else(|| "A chat not shown".to_owned(), |a| a.title.clone()),
-                status: match &w.state {
-                    chasm_protocol::WatchState::Active {} => format!(
-                        "Active · {}",
-                        crate::chat::watch_every(w.every_ms).to_lowercase()
-                    ),
-                    state => crate::chat::watch_state(state),
-                },
-                paused: matches!(w.state, chasm_protocol::WatchState::Paused { .. }),
-                session: w.session,
-                watch: w.id,
-                title: w.title,
+            .map(|w| {
+                let (status, detail, warns) = crate::chat::watch_palette_state(&w);
+                palette::WatchItem {
+                    parent: (self.all.agent(w.session))
+                        .map_or_else(|| "A chat not shown".to_owned(), |a| a.title.clone()),
+                    status,
+                    detail,
+                    paused: matches!(w.state, chasm_protocol::WatchState::Paused { .. }),
+                    warns,
+                    session: w.session,
+                    watch: w.id,
+                    title: w.title,
+                }
             })
             .collect()
     }
