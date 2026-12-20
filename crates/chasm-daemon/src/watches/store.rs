@@ -19,6 +19,9 @@
 //! without its row fields. Item keys are stored as [`item_key`].
 //!
 //! Item memory lives for the life of the watch: ending one deletes it.
+//! Beyond [`MAX_KEYS`] items a scan forgets those least recently seen, never
+//! its own, so an item that returns after being forgotten is unknown to the
+//! watch again: a new arrival, eligible to alert once more.
 //! Finding batches stay with the session. A watch keeps its latest
 //! [`KEEP_RUNS`] run summaries.
 
@@ -34,7 +37,8 @@ use serde::{Deserialize, Serialize};
 use super::rule::{self, Memory, Observation, Rule};
 use crate::schedule::next_slot;
 
-/// The most item keys a watch remembers. One more pauses it.
+/// The most item keys a watch remembers, and the most distinct seeds it
+/// starts with. A scan past it forgets the least recently seen keys.
 pub(crate) const MAX_KEYS: u32 = 50_000;
 
 /// How many run summaries a watch keeps.
@@ -478,6 +482,10 @@ fn read_item(tx: &Connection, watch: &str, key: &str) -> rusqlite::Result<Option
 /// What a scan commits once its claim holds.
 struct Applied {
     writes: Vec<(String, Memory)>,
+    /// The keys of the scan's watched records, marked seen by its run.
+    seen: Vec<String>,
+    /// The scan adds keys to the watch's memory.
+    adds: bool,
     /// Every item the scan reported, in scan order.
     items: Vec<FindingItem>,
     /// The watch's lifetime is satisfied.
@@ -544,13 +552,6 @@ pub(crate) fn finish_with(
     let mut applied = None;
     let (mut result, next) = match outcome {
         Outcome::Scan(found) => match scan(&tx, claim, baseline_done, &found)? {
-            (_, counts) if counts.stored + counts.new_keys > MAX_KEYS as usize => (
-                WatchRunOutcome::Failed {
-                    stage: WatchStage::Commit {},
-                    reason: format!("more than {MAX_KEYS} items to remember"),
-                },
-                Next::Pause(WatchPause::KeyLimit { limit: MAX_KEYS }),
-            ),
             (a, c) if c.records > 0 && c.yes == 0 && c.no == 0 => {
                 applied = Some(a);
                 let count = inconclusive + 1;
@@ -632,6 +633,14 @@ pub(crate) fn finish_with(
     if let Some(a) = applied {
         for (key, m) in &a.writes {
             write_item(&tx, &claim.watch, key, *m)?;
+        }
+        tx.execute(
+            "UPDATE watch_items SET seen_run = ?3 \
+             WHERE watch = ?1 AND item_key IN (SELECT value FROM json_each(?2))",
+            params![claim.watch, json(&a.seen), claim.run],
+        )?;
+        if a.adds {
+            forget(&tx, &claim.watch, claim.run)?;
         }
         tx.execute(
             "UPDATE watches SET baseline_done = 1 WHERE id = ?1",
@@ -759,10 +768,19 @@ struct Counts {
     unknown: u32,
     /// The scan records its keys without alerting.
     baseline: bool,
-    /// Keys the scan adds to the watch's memory.
-    new_keys: usize,
-    /// Keys the watch remembers now.
-    stored: usize,
+}
+
+/// Forgets the keys of `watch` beyond [`MAX_KEYS`] that run `run` didn't
+/// see, least recently seen first, then oldest first.
+fn forget(tx: &Connection, watch: &str, run: i64) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "DELETE FROM watch_items WHERE rowid IN (\
+           SELECT rowid FROM watch_items WHERE watch = ?1 AND seen_run < ?2 \
+           ORDER BY seen_run, rowid \
+           LIMIT max(0, (SELECT count(*) FROM watch_items WHERE watch = ?1) - ?3))",
+    )?
+    .execute(params![watch, run, MAX_KEYS])
+    .map(drop)
 }
 
 /// Reconciles a complete scan against the watch's memory of its keys.
@@ -799,16 +817,7 @@ fn scan(
         .collect();
     let rule = Rule::from(spec);
     let reconciled = rule::reconcile(rule, baseline_done, &ignored, &previous, &observations);
-    let new_keys = watched.len() - previous.len();
-    let stored = if new_keys == 0 {
-        0
-    } else {
-        tx.query_row(
-            "SELECT count(*) FROM watch_items WHERE watch = ?1",
-            [&claim.watch],
-            |r| r.get(0),
-        )?
-    };
+    let adds = watched.len() > previous.len();
     let items = reconciled
         .hits
         .iter()
@@ -833,8 +842,6 @@ fn scan(
         no: count(Some(false)),
         unknown: count(None),
         baseline: !baseline_done && rule.silent_init(),
-        new_keys,
-        stored,
     };
     let applied = Applied {
         writes: reconciled
@@ -842,6 +849,8 @@ fn scan(
             .into_iter()
             .map(|(i, m)| (keys[i].clone(), m))
             .collect(),
+        seen: watched.iter().map(|&i| keys[i].clone()).collect(),
+        adds,
         items,
         matched: reconciled.ended,
     };
@@ -1457,32 +1466,58 @@ mod tests {
     }
 
     #[test]
-    fn too_many_keys_pause_the_watch_and_write_nothing() {
+    fn past_the_key_cap_a_scan_forgets_the_least_recently_seen() {
         let (_dir, mut db) = open();
-        start(&db, "w", &spec("FirstQualifying", "Ongoing", json!({})), T0);
+        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
+        let c = take(&mut db, T0);
+        committed(finish(&mut db, &c, scan(&[("a", NO)]), T0).unwrap());
+        // Older keys, none seen by a scan, fill the memory to its cap.
         db.execute(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1) \
-             INSERT INTO watch_items (watch, item_key) SELECT 'w', 'k' || i FROM n",
+             INSERT INTO watch_items (watch, item_key) \
+             SELECT 'w', json_array('tori', 'k' || i) FROM n",
             [MAX_KEYS - 1],
         )
         .unwrap();
-        let c = take(&mut db, T0);
-        assert_eq!(
-            committed(finish(&mut db, &c, scan(&[("a", YES), ("b", YES)]), T0).unwrap()),
-            None
-        );
-        let (st, reason, _) = state(&db, "w");
-        assert_eq!(st, "paused");
-        assert_eq!(
-            serde_json::from_str::<WatchPause>(&reason.unwrap()).unwrap(),
-            WatchPause::KeyLimit { limit: MAX_KEYS }
-        );
+        let has = |db: &Connection, id: &str| {
+            count(
+                db,
+                &format!(
+                    "SELECT count(*) FROM watch_items WHERE item_key = '{}'",
+                    item_key(&found(id, None).key)
+                ),
+            ) == 1
+        };
+        let c = take(&mut db, T0 + MIN);
+        let batch = finish(
+            &mut db,
+            &c,
+            scan(&[("a", NO), ("b", YES), ("c", YES)]),
+            T0 + MIN,
+        )
+        .unwrap();
+        assert!(committed(batch).is_some());
+        assert_eq!(state(&db, "w").0, "active");
         assert_eq!(
             count(&db, "SELECT count(*) FROM watch_items"),
-            i64::from(MAX_KEYS - 1)
+            i64::from(MAX_KEYS)
         );
-        assert!(cards(&db, "w").is_empty());
-        assert_eq!(count(&db, "SELECT baseline_done FROM watches"), 0);
+        // `a` is older than the filler but was seen since.
+        assert!(has(&db, "a") && has(&db, "b") && has(&db, "c"));
+        assert!(!has(&db, "k1") && !has(&db, "k2") && has(&db, "k3"));
+
+        // A forgotten key that returns is a new arrival again.
+        let c = take(&mut db, T0 + 2 * MIN);
+        let batch = finish(&mut db, &c, scan(&[("k1", YES)]), T0 + 2 * MIN).unwrap();
+        assert!(committed(batch).is_some());
+        let card = cards(&db, "w").pop().unwrap();
+        let ids: Vec<&str> = card.items.iter().map(|i| &*i.key.id).collect();
+        assert_eq!(ids, ["k1"]);
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM watch_items"),
+            i64::from(MAX_KEYS)
+        );
+        assert!(has(&db, "b") && !has(&db, "k3"));
     }
 
     #[test]

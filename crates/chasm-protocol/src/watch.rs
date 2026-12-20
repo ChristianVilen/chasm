@@ -44,7 +44,9 @@ pub struct WatchKey {
     pub id: String,
 }
 
-/// What makes an item a match.
+/// What makes an item a match. "Once per item" and "first seen" hold
+/// while the watch remembers the item: past its memory cap it forgets the
+/// least recently seen, and one that returns after that is unknown again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WatchTrigger {
     /// An item first seen after the first complete scan, which is recorded
@@ -160,7 +162,9 @@ pub struct WatchProposal {
     /// What the checking agent judges each record against: the relevant
     /// corrections, exclusions and how to tell results apart.
     pub brief: String,
-    /// What counts as a match, as one sentence shown in review.
+    /// What makes one record qualify, as one sentence shown in review.
+    /// The checking agent judges each scan on its own, so it states the
+    /// condition only: `trigger` decides what is new.
     pub matches: String,
     pub trigger: WatchTrigger,
     pub lifetime: WatchLifetime,

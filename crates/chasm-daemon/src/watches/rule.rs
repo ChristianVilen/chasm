@@ -44,8 +44,8 @@ pub(crate) struct Memory {
 }
 
 /// Memory for a key known before the watch starts, such as a discussed
-/// listing. `last` is its known verdict, if any. A seed is never reported
-/// and never a new arrival: a seeded key cannot alert for
+/// listing. `last` is its known verdict, if any. While remembered, a seed
+/// is never reported and never a new arrival: a seeded key cannot alert for
 /// [`WatchTrigger::New`], and a seeded `Some(false)` lets a
 /// [`WatchTrigger::Crossing`] alert on its first `true`.
 pub(crate) fn seed(last: Option<bool>) -> Memory {

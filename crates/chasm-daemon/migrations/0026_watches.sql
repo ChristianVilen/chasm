@@ -30,14 +30,18 @@ CREATE TABLE watches (
 CREATE INDEX watches_due ON watches(next_ms) WHERE state='active';
 CREATE INDEX watches_owner ON watches(session, state);
 -- What a watch remembers of each item, by its key as JSON `[source, id]`.
+-- `seen_run` is the run whose scan last held the item, 0 for a seed never
+-- scanned; the least recently seen are forgotten beyond a watch's cap.
 CREATE TABLE watch_items (
   watch TEXT NOT NULL REFERENCES watches(id) ON DELETE CASCADE,
   item_key TEXT NOT NULL,
   last_yes INTEGER,
   reported INTEGER NOT NULL DEFAULT 0,
   pending_new INTEGER NOT NULL DEFAULT 0,
+  seen_run INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(watch, item_key)
 );
+CREATE INDEX watch_items_seen ON watch_items(watch, seen_run);
 -- A watch's recent checks. `result` is JSON of `WatchRunOutcome`; one
 -- without `ended_ms` is the watch's open claim.
 CREATE TABLE watch_runs (
