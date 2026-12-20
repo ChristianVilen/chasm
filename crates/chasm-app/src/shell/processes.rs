@@ -765,6 +765,7 @@ impl Shell {
                     move |_, _, cx| {
                         let _ = me.update(cx, |this, cx| this.toggle_app_parts(cx));
                     },
+                    cx,
                 )
                 .into_any_element(),
             );

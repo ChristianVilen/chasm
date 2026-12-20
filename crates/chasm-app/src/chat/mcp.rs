@@ -277,7 +277,7 @@ impl ChatView {
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .items_baseline()
+                            .items_center()
                             .gap(style::space::S6)
                             .child(label)
                             .children(row.key.environment.clone().map(|env| {
@@ -285,7 +285,7 @@ impl ChatView {
                                     .flex_none()
                                     .max_w(style::r(64.))
                                     .truncate()
-                                    .ty(style::ty::CAPTION)
+                                    .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
                                     .text_color(style::faint())
                                     .child(env)
                             })),

@@ -689,6 +689,7 @@ pub fn memory_summary(
     multi: bool,
     parts: AppParts,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
 ) -> Div {
     let part = |label: &str, chevron: Option<Icon>, detail: String, value: String| {
         row()
@@ -734,7 +735,7 @@ pub fn memory_summary(
     divider()
         .child(total(&m))
         .child(app)
-        .children(shown.map(app_parts))
+        .children(shown.map(|b| app_parts(b, cx)))
         .child(part(
             "Agents & terminals",
             None,
@@ -774,7 +775,7 @@ fn part_colors() -> [Rgba; 6] {
 /// The desktop app's parts under its row: one bar of its whole footprint,
 /// what it freed left as empty track beside what it uses, then each part
 /// in use.
-fn app_parts(b: Option<super::AppBreakdown>) -> Div {
+fn app_parts(b: Option<super::AppBreakdown>, cx: &App) -> Div {
     let list = div().flex().flex_col().pl(style::r(21.)).pb(style::r(4.));
     let Some(b) = b else {
         return list.child(note("Unavailable"));
@@ -784,6 +785,7 @@ fn app_parts(b: Option<super::AppBreakdown>) -> Div {
             &super::memory_text(Some(bytes)),
             style::ty::CAPTION.mono(),
             color,
+            cx,
         )
     };
     let caption = || {
@@ -976,12 +978,12 @@ fn swatch(fill: impl Into<Fill>) -> Div {
 }
 
 /// A size in mono, its unit quieter than its number.
-fn size(text: &str, ty: style::ty::Type, color: Rgba) -> Div {
+fn size(text: &str, ty: style::ty::Type, color: Rgba, cx: &App) -> Div {
     let (n, unit) = text.rsplit_once(' ').unwrap_or((text, ""));
     div()
         .flex_none()
         .flex()
-        .items_baseline()
+        .items_center()
         .gap(style::r(3.))
         .ty(ty)
         .text_color(color)
@@ -989,7 +991,7 @@ fn size(text: &str, ty: style::ty::Type, color: Rgba) -> Div {
         .when(!unit.is_empty(), |d| {
             d.child(
                 div()
-                    .ty(style::ty::MICRO.mono())
+                    .ty_beside(style::ty::MICRO.mono(), ty, cx)
                     .font_weight(FontWeight::NORMAL)
                     .text_color(style::faint())
                     .child(SharedString::from(unit.to_owned())),
@@ -1027,7 +1029,7 @@ pub struct StatusTip {
 
 impl StatusTip {
     /// The total, the bar of its parts and their legend.
-    fn usage(&self) -> Div {
+    fn usage(&self, cx: &App) -> Div {
         let m = &self.memory;
         let parts = Part::ALL.map(|p| (p, p.bytes(m)));
         div()
@@ -1036,7 +1038,7 @@ impl StatusTip {
             .child(
                 div()
                     .flex()
-                    .items_baseline()
+                    .items_center()
                     .child(
                         div()
                             .flex_1()
@@ -1049,7 +1051,10 @@ impl StatusTip {
                             &super::memory_text(m.total()),
                             style::ty::TITLE.mono(),
                             style::strong(),
+                            cx,
                         )
+                        // The tip's text is LABEL.
+                        .ty_beside(style::ty::TITLE.mono(), style::ty::LABEL, cx)
                         .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
@@ -1067,6 +1072,7 @@ impl StatusTip {
                         &super::memory_text(n),
                         style::ty::CAPTION.mono(),
                         style::text(),
+                        cx,
                     ))
             }))
             .child(note(counted(self.model.multi())).pt(style::r(5.)))
@@ -1074,7 +1080,7 @@ impl StatusTip {
 
     /// Agents' and terminals' memory by worktree, largest first, then what
     /// runs in a worktree that Chasm didn't start.
-    fn worktrees(&self) -> Option<Div> {
+    fn worktrees(&self, cx: &App) -> Option<Div> {
         let mut list = sections(&self.model, &self.snapshot, None);
         let outside = list.pop_if(|t| t.group == Group::Outside);
         if list.is_empty() && outside.is_none() {
@@ -1102,6 +1108,7 @@ impl StatusTip {
                     &super::memory_text(Some(bytes)),
                     style::ty::CAPTION.mono(),
                     color,
+                    cx,
                 ))
         };
         let mut d = div().flex().flex_col();
@@ -1154,7 +1161,7 @@ impl StatusTip {
     /// How full the machine is, Chasm's share of it marked, and how short
     /// of memory macOS says it is. A shortage takes the heading, and names
     /// what stopping idle agents would free.
-    fn machine(&self) -> Div {
+    fn machine(&self, cx: &App) -> Div {
         let s = &self.snapshot;
         let host = Host::of(s);
         let chasm = self.memory.total();
@@ -1175,14 +1182,14 @@ impl StatusTip {
                 .children(host.in_use().map(|(n, of)| {
                     let quiet = |text: &'static str| {
                         div()
-                            .ty(style::ty::MICRO.mono())
+                            .ty_beside(style::ty::MICRO.mono(), style::ty::CAPTION.mono(), cx)
                             .text_color(style::faint())
                             .child(text)
                     };
                     div()
                         .flex_none()
                         .flex()
-                        .items_baseline()
+                        .items_center()
                         .gap(style::r(4.))
                         .ty(style::ty::CAPTION.mono())
                         .text_color(style::muted())
@@ -1236,13 +1243,13 @@ impl StatusTip {
 }
 
 impl Render for StatusTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let mut blocks = vec![self.usage()];
-        blocks.extend(self.worktrees());
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut blocks = vec![self.usage(cx)];
+        blocks.extend(self.worktrees(cx));
         if super::under_pressure(&self.snapshot) {
-            blocks.insert(0, self.machine());
+            blocks.insert(0, self.machine(cx));
         } else {
-            blocks.push(self.machine());
+            blocks.push(self.machine(cx));
         }
         shell(TIP_WIDTH)
             .children(blocks.into_iter().enumerate().map(|(i, block)| {
@@ -1377,8 +1384,8 @@ mod tests {
     struct Parts(crate::resources::AppBreakdown);
 
     impl Render for Parts {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            frame(POPOVER_WIDTH).child(app_parts(Some(self.0)))
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            frame(POPOVER_WIDTH).child(app_parts(Some(self.0), cx))
         }
     }
 

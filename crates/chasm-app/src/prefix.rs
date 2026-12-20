@@ -1386,6 +1386,7 @@ pub fn card(
     here: &Here,
     n: usize,
     scroll: &ScrollHandle,
+    cx: &gpui::App,
 ) -> Div {
     card_of(
         here.heading(&crate::keymap::prefix_label(keymap)),
@@ -1395,6 +1396,7 @@ pub fn card(
         }],
         n,
         scroll,
+        cx,
     )
 }
 
@@ -1407,6 +1409,7 @@ pub fn keys_card(
     here: &Here,
     n: usize,
     scroll: &ScrollHandle,
+    cx: &gpui::App,
 ) -> Div {
     let prefix = crate::keymap::prefix_label(keymap);
     let prefixed = groups(keymap, popups, here);
@@ -1421,7 +1424,7 @@ pub fn keys_card(
         });
     }
     bands.retain(|band| !band.groups.is_empty());
-    card_of(here.heading("Keys"), bands, n, scroll)
+    card_of(here.heading("Keys"), bands, n, scroll, cx)
 }
 
 /// A band's title: a keycap, if it has one, then words.
@@ -1457,7 +1460,13 @@ fn dim_note(needs: &[Needs]) -> Option<String> {
     Some(format!("Dimmed keys do nothing here: they need {list}."))
 }
 
-fn card_of(heading: String, bands: Vec<Band>, n: usize, scroll: &ScrollHandle) -> Div {
+fn card_of(
+    heading: String,
+    bands: Vec<Band>,
+    n: usize,
+    scroll: &ScrollHandle,
+    cx: &gpui::App,
+) -> Div {
     let needs: Vec<Needs> = (bands.iter())
         .flat_map(|band| &band.groups)
         .flat_map(|(_, lines)| lines)
@@ -1481,7 +1490,7 @@ fn card_of(heading: String, bands: Vec<Band>, n: usize, scroll: &ScrollHandle) -
                 groups
                     .by_ref()
                     .take(take)
-                    .map(|(name, lines)| group(name, lines)),
+                    .map(|(name, lines)| group(name, lines, cx)),
             )
         });
         div()
@@ -1511,7 +1520,7 @@ fn card_of(heading: String, bands: Vec<Band>, n: usize, scroll: &ScrollHandle) -
         .overflow_hidden()
         .shadow(crate::style::modal_shadow())
         .text_color(style::text2())
-        .ty(style::ty::LABEL)
+        .ty(CARD)
         .child(
             div()
                 .flex_none()
@@ -1559,7 +1568,7 @@ fn card_of(heading: String, bands: Vec<Band>, n: usize, scroll: &ScrollHandle) -
 }
 
 /// A group: its name, then its lines.
-fn group(name: &str, lines: Vec<Line>) -> Div {
+fn group(name: &str, lines: Vec<Line>, cx: &gpui::App) -> Div {
     div()
         .pb(style::r(10.))
         .flex()
@@ -1573,16 +1582,19 @@ fn group(name: &str, lines: Vec<Line>) -> Div {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name.to_uppercase()),
         )
-        .children(lines.into_iter().map(line_view))
+        .children(lines.into_iter().map(|line| line_view(line, cx)))
 }
 
 /// A line: what it does, wrapping, with any more keys for it under that,
 /// and its keycaps at the right. A dimmed line's keys do nothing here.
-fn line_view(line: Line) -> Div {
+fn line_view(line: Line, cx: &gpui::App) -> Div {
+    // Tops aligned, so a text that wraps keeps its arguments on its first
+    // line: they take its line height to share its baseline.
     let args = line.args.map(|args| {
         div()
             .min_w_0()
-            .ty(style::ty::CAPTION.mono())
+            .ty_beside(style::ty::CAPTION.mono(), CARD, cx)
+            .line_height(CARD.line)
             .text_color(style::muted())
             .child(args)
     });
@@ -1610,7 +1622,7 @@ fn line_view(line: Line) -> Div {
                     div()
                         .flex()
                         .flex_wrap()
-                        .items_baseline()
+                        .items_start()
                         .gap_x(style::r(5.))
                         .child(div().min_w_0().child(line.text))
                         .children(args),
@@ -1632,6 +1644,9 @@ fn line_view(line: Line) -> Div {
 
 /// A line of the card is at least this tall.
 const LINE: f32 = 22.;
+
+/// The text role of the card's lines.
+const CARD: style::ty::Type = style::ty::LABEL;
 
 fn card_kbd(label: SharedString) -> Div {
     div()

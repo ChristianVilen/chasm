@@ -1111,7 +1111,7 @@ impl ChatView {
                 .flex_1()
                 .min_w_0()
                 .flex()
-                .items_baseline()
+                .items_center()
                 .gap(style::space::S8)
                 .child(
                     div()
@@ -1130,7 +1130,7 @@ impl ChatView {
                 .child(
                     div()
                         .flex_none()
-                        .ty(style::ty::LABEL)
+                        .ty_beside(style::ty::LABEL, style::ty::UI, cx)
                         .text_color(style::faint())
                         .child("write it in the composer below"),
                 ),

@@ -704,7 +704,7 @@ impl Cleanup {
     fn header(&self, cx: &App) -> gpui::AnyElement {
         let line = div()
             .flex()
-            .items_baseline()
+            .items_center()
             .gap(style::r(8.))
             .ty(style::ty::LABEL)
             .text_color(style::muted());

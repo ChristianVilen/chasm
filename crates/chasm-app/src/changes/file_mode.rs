@@ -33,6 +33,10 @@ pub(super) const REREAD: std::time::Duration = std::time::Duration::from_secs(1)
 /// folder, its buttons' labels and the diff's split and wrap buttons.
 const TIGHT: f32 = 620.;
 
+/// The text role of the file's name in the bar, which the text beside it
+/// shares a baseline with.
+const NAME: style::ty::Type = style::ty::LABEL.code();
+
 /// The places kept for back and forward.
 const PLACES: usize = 50;
 
@@ -1037,7 +1041,7 @@ impl ChangesView {
         // the line marked.
         let name = div()
             .flex()
-            .items_baseline()
+            .items_center()
             .gap(style::space::S8)
             .min_w_0()
             .flex_shrink(100.)
@@ -1048,7 +1052,7 @@ impl ChangesView {
                 div()
                     .min_w_0()
                     .flex()
-                    .ty(style::ty::LABEL.code())
+                    .ty(NAME)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(style::strong())
                     .child(
@@ -1087,7 +1091,7 @@ impl ChangesView {
                             .overflow_hidden()
                             .text_ellipsis()
                             .debug_selector(|| "changes-picture-header".to_owned())
-                            .ty(style::ty::CAPTION)
+                            .ty_beside(style::ty::CAPTION, NAME, cx)
                             .text_color(style::muted())
                             .child(header)
                     }),
@@ -1101,7 +1105,7 @@ impl ChangesView {
                             .flex_shrink(1000.)
                             .overflow_hidden()
                             .text_ellipsis()
-                            .ty(style::ty::CAPTION.code())
+                            .ty_beside(style::ty::CAPTION.code(), NAME, cx)
                             .text_color(style::faint())
                             .child(SharedString::from(dir)),
                     )

@@ -5,15 +5,29 @@
 # MarkupStyle) and the inline text component (styled by its caller) are
 # exempt. A line that must set one by hand says why and carries
 # `text-role: ok`.
+#
+# Also fails on `items_baseline`: GPUI's text reports no baseline, so such
+# a row lines up its children's bottoms. Text beside text of another role
+# takes `.ty_beside(role, base, cx)` in a row that centres its children.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-hits="$(grep -rnE '\.(text_size|font_family|font_features)\(' \
-  crates/chasm-app/src crates/chasm-ui/src crates/chasm-terminal-view/src crates/chasm-editor/src \
+dirs=(crates/chasm-app/src crates/chasm-ui/src crates/chasm-terminal-view/src crates/chasm-editor/src)
+status=0
+
+hits="$(grep -rnE '\.(text_size|font_family|font_features)\(' "${dirs[@]}" \
   | grep -vE '^crates/chasm-ui/src/(tokens|inline_text)\.rs:' \
   | grep -v 'text-role: ok' || true)"
 if [[ -n "$hits" ]]; then
   echo 'error: style text with .ty(style::ty::ROLE), not by hand:' >&2
   while IFS= read -r hit; do echo "  $hit" >&2; done <<<"$hits"
-  exit 1
+  status=1
 fi
+
+hits="$(grep -rnE '\.items_baseline\(' "${dirs[@]}" || true)"
+if [[ -n "$hits" ]]; then
+  echo 'error: items_baseline lines up bottoms; centre the row and use .ty_beside(role, base, cx):' >&2
+  while IFS= read -r hit; do echo "  $hit" >&2; done <<<"$hits"
+  status=1
+fi
+exit "$status"

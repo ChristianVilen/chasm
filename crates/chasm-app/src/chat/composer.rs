@@ -952,7 +952,9 @@ impl ChatView {
         let rows = menu.entries.iter().enumerate().map(|(ix, entry)| {
             let lit = ix == menu.selected;
             let row = match &entry.choice {
-                Choice::Command(command) => command_row(command, self.harness(), &entry.hits, lit),
+                Choice::Command(command) => {
+                    command_row(command, self.harness(), &entry.hits, lit, cx)
+                }
                 Choice::File(path) => {
                     let change = menu.listing.as_ref().and_then(|l| l.change(path));
                     file_row(path, &entry.hits, change, lit)
@@ -1020,14 +1022,19 @@ impl ChatView {
                     },
                 ),
                 Kind::Command if self.live_ref(cx).is_some_and(|l| !l.commands().is_empty()) => (
-                    empty_title("No command matches ", &format!("/{query}"), ""),
+                    empty_title("No command matches ", &format!("/{query}"), "", cx),
                     match &send {
                         Some(key) => format!("{key} sends it to {harness} as typed"),
                         None => format!("It is sent to {harness} as typed"),
                     },
                 ),
                 Kind::Command => (
-                    empty_title(&format!("{harness} has no commands Chasm can list"), "", ""),
+                    empty_title(
+                        &format!("{harness} has no commands Chasm can list"),
+                        "",
+                        "",
+                        cx,
+                    ),
                     match &send {
                         Some(key) => format!("Type one in full; {key} sends it as typed"),
                         None => "Type one in full; it is sent as typed".to_owned(),
@@ -1043,6 +1050,7 @@ impl ChatView {
                             "No file matches ",
                             &format!("@{query}"),
                             &format!(" in {name}"),
+                            cx,
                         ),
                         "esc keeps it as plain text".to_owned(),
                     )
@@ -3197,6 +3205,7 @@ fn command_row(
     harness: Harness,
     hits: &[usize],
     lit: bool,
+    cx: &App,
 ) -> Div {
     let prefix = command.kind.prefix(harness);
     let offset = prefix.chars().count();
@@ -3208,7 +3217,7 @@ fn command_row(
             div()
                 .flex_none()
                 .flex()
-                .items_baseline()
+                .items_center()
                 .min_w(style::r(150.))
                 .ty(style::ty::CODE)
                 .text_color(style::text())
@@ -3216,7 +3225,7 @@ fn command_row(
                 .children(command.argument_hint.clone().map(|hint| {
                     div()
                         .ml(style::r(7.))
-                        .ty(style::ty::CAPTION)
+                        .ty_beside(style::ty::CAPTION, style::ty::CODE, cx)
                         .text_color(style::faint())
                         .child(hint)
                 })),
@@ -3383,18 +3392,19 @@ fn menu_heading(text: &str, code: bool, first: bool) -> Div {
 }
 
 /// Why the menu has no choices, with what was typed as code.
-fn empty_title(before: &str, code: &str, after: &str) -> Div {
+fn empty_title(before: &str, code: &str, after: &str, cx: &App) -> Div {
     div()
         .flex()
         .flex_wrap()
-        .items_baseline()
+        .items_center()
         .font_weight(FontWeight::MEDIUM)
         .text_color(style::text2())
         .child(before.to_owned())
         .when(!code.is_empty(), |d| {
             d.child(
                 div()
-                    .ty(style::ty::CODE)
+                    // The menu's text is LABEL.
+                    .ty_beside(style::ty::CODE, style::ty::LABEL, cx)
                     .text_color(style::text())
                     .child(code.to_owned()),
             )

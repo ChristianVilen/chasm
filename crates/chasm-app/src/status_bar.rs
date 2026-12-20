@@ -9,8 +9,8 @@ use chasm_model::{Harness, PlanSpan, PlanWindow};
 use chasm_protocol::{DaemonPhase, HarnessUsage, PullRequest, WorktreeRef};
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    App, AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px, relative,
 };
 
@@ -436,7 +436,7 @@ impl Render for StatusBar {
                     .items_center()
                     .gap(style::space::S12)
                     .pr(style::space::S7)
-                    .children(s.meters.iter().map(|m| meter_view(m, bars))),
+                    .children(s.meters.iter().map(|m| meter_view(m, bars, cx))),
             );
         }
         bar
@@ -558,9 +558,15 @@ fn sep() -> Div {
         .bg(style::border())
 }
 
+/// A meter's percent sign: a unit, smaller than its figure.
+const PERCENT: style::ty::Type = style::ty::Type {
+    size: gpui::Rems(style::ty::CAPTION.size.0 * 0.82),
+    ..style::ty::CAPTION
+};
+
 /// A provider's mark and a bar for each span it reports, the shorter
 /// first: so a provider with one window has one bar.
-fn meter_view(m: &Meter, bars: UsageMeters) -> impl IntoElement {
+fn meter_view(m: &Meter, bars: UsageMeters, cx: &App) -> impl IntoElement {
     let name = crate::harness::short_name(m.harness);
     let windows = m.windows.clone();
     div()
@@ -647,13 +653,12 @@ fn meter_view(m: &Meter, bars: UsageMeters) -> impl IntoElement {
                         .min_w(style::r(24.))
                         .flex()
                         .justify_end()
-                        .items_baseline()
+                        .items_center()
                         .text_color(l.tone.color())
                         .child(l.used_pct.to_string())
                         .child(
                             div()
-                                // A unit, smaller than its figure.
-                                .text_size(style::ty::CAPTION.size * 0.82) // text-role: ok
+                                .ty_beside(PERCENT, style::ty::CAPTION, cx)
                                 .opacity(0.7)
                                 .child("%"),
                         )
@@ -675,7 +680,7 @@ struct UsageTip {
 }
 
 impl Render for UsageTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tick = || {
             div()
                 .w(style::r(2.))
@@ -732,10 +737,14 @@ impl Render for UsageTip {
                             .text_color(style::text2())
                             .child(SharedString::from(name.to_owned()))
                     }))
-                    .children(list.into_iter().map(|w| window_row(w, self.now, tick)))
+                    .children(list.into_iter().map(|w| window_row(w, self.now, tick, cx)))
             }))
         } else {
-            tip.children(self.windows.iter().map(|w| window_row(w, self.now, tick)))
+            tip.children(
+                self.windows
+                    .iter()
+                    .map(|w| window_row(w, self.now, tick, cx)),
+            )
         };
         tip.when(has_ticks, |d| {
             d.child(
@@ -753,7 +762,12 @@ impl Render for UsageTip {
 }
 
 /// One window of a [`UsageTip`] at `now`.
-fn window_row(w: &PlanWindow, now: chrono::DateTime<chrono::Local>, tick: impl Fn() -> Div) -> Div {
+fn window_row(
+    w: &PlanWindow,
+    now: chrono::DateTime<chrono::Local>,
+    tick: impl Fn() -> Div,
+    cx: &App,
+) -> Div {
     let (name, at): (_, fn(&chrono::DateTime<chrono::Local>) -> String) = match w.span {
         PlanSpan::FiveHours => ("5-hour window", |t| t.format("%-H:%M").to_string()),
         PlanSpan::SevenDays => ("Weekly", |t| t.format("%a %-H:%M").to_string()),
@@ -803,20 +817,21 @@ fn window_row(w: &PlanWindow, now: chrono::DateTime<chrono::Local>, tick: impl F
         .child(
             div()
                 .flex()
-                .items_baseline()
+                .items_center()
                 .justify_between()
                 .child(name)
                 .child(
                     div()
                         .flex()
-                        .items_baseline()
-                        .ty(style::ty::UI.mono())
+                        .items_center()
+                        // The tip's text is LABEL.
+                        .ty_beside(style::ty::UI.mono(), style::ty::LABEL, cx)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(level)
                         .child(used.to_string())
                         .child(
                             div()
-                                .ty(style::ty::CAPTION)
+                                .ty_beside(style::ty::CAPTION, style::ty::UI.mono(), cx)
                                 .text_color(style::faint())
                                 .font_weight(FontWeight::NORMAL)
                                 .child("%"),

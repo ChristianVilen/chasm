@@ -122,9 +122,9 @@ impl Shell {
             let (card_width, columns) = prefix::card_size(width, rem);
             let (left, width) = (left + (width - card_width) / 2., card_width);
             let mut card = if keys {
-                prefix::keys_card(&keymap, &popups, &here, columns, &scroll)
+                prefix::keys_card(&keymap, &popups, &here, columns, &scroll, cx)
             } else {
-                prefix::card(&keymap, &popups, &here, columns, &scroll)
+                prefix::card(&keymap, &popups, &here, columns, &scroll, cx)
             }
             .w(width)
             .max_h((bottom - gap - top).max(px(0.)))
