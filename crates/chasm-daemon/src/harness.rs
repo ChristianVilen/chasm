@@ -722,6 +722,36 @@ pub(crate) fn prompt_fits(
 
 /// The JSON-RPC ID of a request chasm writes as outbox intent `intent`: the
 /// intent's `req_id`, so writing the intent again is the same request.
+/// The outbox intent of the request opening run `run`'s conversation.
+pub(crate) fn open_intent(session: &str, run: RunSeq) -> String {
+    format!("open:{session}:{run}")
+}
+
+/// The messages of the write that opened run `run`'s conversation
+/// ([`open_intent`]), as its log keeps them. `None` if it has none.
+pub(crate) fn opened(source: &RunSource, session: &str, run: RunSeq) -> Option<Vec<Value>> {
+    let opening = crate::outbox::req_id(&open_intent(session, run));
+    let mut opened = None;
+    let mut log = crate::spool::Follower::default();
+    source
+        .visit_in(session, run, &mut log, 0, &mut |record| {
+            if let chasm_run::session_dir::InRecord::Accepted {
+                req_id, payload, ..
+            } = record
+                && req_id == opening
+            {
+                opened = Some(payload);
+            }
+        })
+        .ok()?;
+    Some(
+        opened?
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect(),
+    )
+}
+
 pub(crate) fn rpc_id(intent: &str) -> String {
     format!("chasm-{:032x}", crate::outbox::req_id(intent))
 }

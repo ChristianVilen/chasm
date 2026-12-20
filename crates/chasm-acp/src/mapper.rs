@@ -81,6 +81,12 @@ enum Call {
     Initialize(Value),
     Load(String),
     New,
+    /// A new session in place of the open one, for the user's `/clear`
+    /// ([`wire::clear_session`]): the turn of the prompt that asked for
+    /// it.
+    Clear {
+        turn: TurnId,
+    },
     Resume {
         session: String,
     },
@@ -313,7 +319,10 @@ impl<D: Dialect> AcpMapper<D> {
                     "session/load" if let Some(session) = params["sessionId"].as_str() => {
                         Call::Load(session.to_owned())
                     }
-                    "session/new" => Call::New,
+                    "session/new" => match wire::prompt_action(&params) {
+                        Some(action) => self.clear(action, out),
+                        None => Call::New,
+                    },
                     "session/fork" => Call::Fork,
                     "session/resume" => Call::Resume {
                         session: params["sessionId"].as_str().unwrap_or_default().to_owned(),
@@ -501,6 +510,12 @@ impl<D: Dialect> AcpMapper<D> {
             }
             (Call::New | Call::Fork, Ok(r)) => self.session_started(&r, None, out),
             (Call::Resume { session }, Ok(r)) => self.session_started(&r, Some(&session), out),
+            (Call::Clear { turn }, Ok(r)) => self.cleared(turn, &r, out),
+            (Call::Clear { turn }, Err(e)) => {
+                let message = self.dialect.error_message("session/new", &e);
+                let message = format!("Can't start a new session: {message}");
+                self.end_turn(turn, TurnOutcome::Error { message }, out);
+            }
             (Call::New, Err(e)) => {
                 let outcome = self.failure("session/new", &e);
                 self.fail(outcome, out);
@@ -583,6 +598,37 @@ impl<D: Dialect> AcpMapper<D> {
             }
             (Call::Load(_) | Call::Other, _) => {}
         }
+    }
+
+    /// A new session chasm opened in place of the run's, for the `/clear`
+    /// `action` sent: its turn, which shows as the notice it gives rather
+    /// than as a message.
+    fn clear(&mut self, action: chasm_model::ActionId, out: &mut Vec<CanonicalEvent>) -> Call {
+        self.flush_text(ItemStatus::Complete, out);
+        let cause = TurnCause::Prompt {
+            action: Some(action),
+            message: None,
+        };
+        Call::Clear {
+            turn: self.start_turn(cause, out),
+        }
+    }
+
+    /// The agent's answer to a [`Call::Clear`]: the run goes on in the new
+    /// session, with none of the old one's usage.
+    fn cleared(&mut self, turn: TurnId, r: &Value, out: &mut Vec<CanonicalEvent>) {
+        if r["sessionId"].as_str().is_none_or(str::is_empty) {
+            let message = "the agent opened a session without naming it".to_owned();
+            return self.end_turn(turn, TurnOutcome::Error { message }, out);
+        }
+        out.push(CanonicalEvent::ContextReset {
+            cause: chasm_model::ResetCause::Clear,
+        });
+        self.chain = None;
+        self.usage = UsageSnapshot::default();
+        self.tokens = None;
+        self.session_started(r, None, out);
+        self.end_turn(turn, TurnOutcome::Completed {}, out);
     }
 
     /// `session/new`, `session/resume` or `session/fork` succeeded.

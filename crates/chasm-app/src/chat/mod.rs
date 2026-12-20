@@ -910,6 +910,7 @@ impl ChatView {
         // native commands first so they win an exact tie.
         let native: &[_] = match self.harness() {
             chasm_model::Harness::Codex => &*completion::CODEX_COMMANDS,
+            chasm_model::Harness::Agy => &*completion::AGY_COMMANDS,
             _ => &[],
         };
         native.iter().chain(completion::prompt_commands(reported))

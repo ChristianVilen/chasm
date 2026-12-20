@@ -232,6 +232,27 @@ pub fn resume_session(id: Id, session: &str, cwd: &str) -> Message {
     )
 }
 
+/// A new, empty session in place of the one `opened` (chasm's
+/// `session/new`, `session/resume` or `session/fork` request) opened, with
+/// that request's settings, for the user's `/clear` that `action` sent.
+/// The action goes in `_meta`, where [`prompt_action`] finds it: a
+/// `session/new` naming one is a clear. `None` if `opened` opened no
+/// session.
+pub fn clear_session(id: Id, action: ActionId, opened: &Value) -> Option<Message> {
+    let method = opened["method"].as_str()?;
+    if !["session/new", "session/resume", "session/fork"].contains(&method) {
+        return None;
+    }
+    let mut params = opened["params"].as_object()?.clone();
+    params.remove("sessionId");
+    let meta = params.entry("_meta").or_insert_with(|| json!({}));
+    if !meta.is_object() {
+        *meta = json!({});
+    }
+    meta["chasm"] = json!({"action": action.to_string()});
+    Some(request(id, "session/new", Value::Object(params)))
+}
+
 /// A prompt, carrying the chasm action that sent it in `_meta`, where
 /// [`prompt_action`] finds it.
 pub fn prompt(id: Id, session: &str, text: &str, action: Option<ActionId>) -> Message {
@@ -377,6 +398,29 @@ mod tests {
             assert_eq!(Id::from_provider(&id.provider()), id, "{id:?}");
         }
         assert_ne!(Id::from(7).provider(), Id::from("#7").provider());
+    }
+
+    #[test]
+    fn a_clear_opens_a_new_session_as_the_run_opened_its_own() {
+        let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let mut resumed = resume_session(1.into(), "s", "/w").to_value();
+        resumed["params"]["_meta"] = json!({"agent": {"append": "hint"}});
+        let Some(Message::Request { id, method, params }) =
+            clear_session("c".into(), action, &resumed)
+        else {
+            panic!("no clear");
+        };
+        assert_eq!((id, method.as_str()), (Id::from("c"), "session/new"));
+        assert_eq!(
+            params,
+            json!({"cwd": "/w", "mcpServers": [], "_meta": {
+                "agent": {"append": "hint"},
+                "chasm": {"action": action.to_string()},
+            }})
+        );
+        assert_eq!(prompt_action(&params), Some(action));
+        let prompted = prompt(1.into(), "s", "hi", None).to_value();
+        assert_eq!(clear_session("c".into(), action, &prompted), None);
     }
 
     #[test]

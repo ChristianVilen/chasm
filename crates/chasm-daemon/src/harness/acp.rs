@@ -41,7 +41,7 @@ pub(super) fn handshake(
             (intent, msg)
         }
         Some(Handshake::Initialized { .. } | Handshake::Configured { .. }) => {
-            let intent = intent("open", run);
+            let intent = super::open_intent(run.session, run.run);
             let id = Id::Str(rpc_id(&intent));
             let msg = match run.resume {
                 // Until the fork's agent names a session of its own.

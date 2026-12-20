@@ -36,6 +36,7 @@ resolve.
 | `resume-not-found` | `session/resume` of an unknown ID (`-32603`), then `session/prompt` on it (`-32002 Session not found`) |
 | `slash-command` | `/compact` as prompt text: a silent turn |
 | `slash-skill` | `/plan <text>` as prompt text: expanded by agy |
+| `clear` | a second `session/new` in the same process, as chasm's `/clear` writes it (agy 1.6.1): the new session doesn't know the first one's conversation |
 | `skip-tool-run` | `--dangerously-skip-permissions`: no permission request, no `pending` status |
 | `skip-question-form` | `--dangerously-skip-permissions` with the form capability: questions still ask |
 | `concurrent-a`, `concurrent-b` | two processes on the default store; `b` starts and runs a turn while `a` is inside a 20 s tool |

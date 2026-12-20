@@ -1444,3 +1444,74 @@ fn agy_is_titled_once_while_the_first_turn_is_running() {
     let calls = fs::read_to_string(live.fake.path().join("title.calls")).unwrap();
     assert_eq!(calls.matches("<message>").count(), 1, "{calls}");
 }
+
+/// `/clear` has agy open a new session as the run's own opened, in the
+/// same process, which the session goes on in: the next prompt goes to
+/// it, the context starts empty, and the transcript shows the clear as a
+/// notice rather than a message.
+#[test]
+fn agy_clear_goes_on_in_a_new_session() {
+    const NEW: &str = "32de84f1-ffb1-4dad-920f-571cd18374a5";
+    let mut live = Live::agy(&scripts("clear"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Remember the code word ZEBRA-41.");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    let clear = send(&mut app, session, " /clear\n");
+    wait_turn(&live, &id, RunSeq(1), 2);
+    let state = live.live_state(&id);
+    assert_eq!(state.provider_session.as_deref(), Some(NEW));
+    assert_eq!(state.context.and_then(|c| c.tokens), None);
+    send(
+        &mut app,
+        session,
+        "What code word did I ask you to remember?",
+    );
+    wait_turn(&live, &id, RunSeq(1), 3);
+
+    let writes = written(&live, &id, "1");
+    assert_eq!(
+        methods(&writes),
+        [
+            "initialize",
+            "session/new",
+            "session/prompt",
+            "session/new",
+            "session/prompt"
+        ]
+    );
+    let mut expected = writes[1]["params"].clone();
+    expected["_meta"]["chasm"] = serde_json::json!({"action": clear.to_string()});
+    assert_eq!(writes[3]["params"], expected);
+    assert_eq!(writes[4]["params"]["sessionId"], NEW);
+    let timeline = live.timeline(&id);
+    assert_eq!(
+        texts(&timeline),
+        [
+            ("user".into(), "Remember the code word ZEBRA-41.".into()),
+            ("agent".into(), "OK".into()),
+            (
+                "user".into(),
+                "What code word did I ask you to remember?".into()
+            ),
+            ("agent".into(), "UNKNOWN".into()),
+        ]
+    );
+    assert!(timeline.iter().any(|(_, item)| matches!(
+        item.body,
+        ItemBody::Notice {
+            notice: Notice::ContextReset {
+                cause: chasm_model::ResetCause::Clear
+            }
+        }
+    )));
+
+    drop(app);
+    live.kill9();
+    lose_cache(&live);
+    live.start();
+    wait_turn(&live, &id, RunSeq(1), 3);
+    assert_eq!(live.timeline(&id), timeline, "the rebuilt timeline");
+    no_duplicates(&live, &id, "1");
+}

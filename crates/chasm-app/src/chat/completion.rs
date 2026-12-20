@@ -20,22 +20,37 @@ pub const LIMIT: usize = 50;
 /// The most entries of one directory listed.
 const LISTED: usize = 500;
 
-/// The app-server lists skills separately from its native thread
-/// operations, which Chasm carries out.
-pub(super) static CODEX_COMMANDS: LazyLock<[AgentCommand; 3]> = LazyLock::new(|| {
-    [
-        ("compact", "Summarize the conversation to free up context"),
-        ("clear", "Start a new conversation with empty context"),
-        ("new", "Start a new conversation with empty context"),
-    ]
-    .map(|(name, description)| AgentCommand {
+/// The commands that start a new conversation in place of the open one,
+/// which Chasm carries out.
+const CLEAR: [(&str, &str); 2] = [
+    ("clear", "Start a new conversation with empty context"),
+    ("new", "Start a new conversation with empty context"),
+];
+
+fn built_in((name, description): (&str, &str)) -> AgentCommand {
+    AgentCommand {
         kind: CommandKind::Command,
         name: name.into(),
         description: Some(description.into()),
         argument_hint: None,
         source: Some(CommandSource::BuiltIn),
-    })
+    }
+}
+
+/// The app-server lists skills separately from its native thread
+/// operations, which Chasm carries out.
+pub(super) static CODEX_COMMANDS: LazyLock<[AgentCommand; 3]> = LazyLock::new(|| {
+    [
+        ("compact", "Summarize the conversation to free up context"),
+        CLEAR[0],
+        CLEAR[1],
+    ]
+    .map(built_in)
 });
+
+/// Antigravity lists no command for a new conversation over ACP; Chasm
+/// opens a new session in it.
+pub(super) static AGY_COMMANDS: LazyLock<[AgentCommand; 2]> = LazyLock::new(|| CLEAR.map(built_in));
 
 /// Skills chasmd expands before the harness receives the prompt.
 pub(super) static CHASM_SKILLS: LazyLock<[AgentCommand; 5]> = LazyLock::new(|| {

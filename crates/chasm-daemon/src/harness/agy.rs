@@ -399,6 +399,24 @@ impl Observer for Transcript {
     }
 }
 
+/// The write opening a new, empty session in place of run `run`'s, in
+/// the same agy, for the `/clear` that `action` sent: a `session/new` as
+/// the run's handshake opened its session ([`wire::clear_session`]).
+/// `None` if the run's log has no such request.
+pub(crate) fn clear(
+    source: &RunSource,
+    session: &str,
+    run: RunSeq,
+    intent: &str,
+    action: ActionId,
+) -> Option<Vec<u8>> {
+    let id = Id::Str(rpc_id(intent));
+    let msg = super::opened(source, session, run)?
+        .iter()
+        .find_map(|msg| wire::clear_session(id.clone(), action, msg))?;
+    Some(msg.to_line())
+}
+
 /// The longest agy session ID chasm takes; agy's are UUIDs.
 pub(crate) const MAX_SESSION_ID: usize = 64;
 

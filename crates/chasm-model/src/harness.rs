@@ -197,9 +197,8 @@ impl Harness {
     /// arguments: its whole outcome is a notice, not a turn's work.
     pub fn context_command(self, prompt: &str) -> Option<ContextCommand> {
         match (self, prompt.trim()) {
-            (Self::Claude, "/clear" | "/reset" | "/new") | (Self::Codex, "/clear" | "/new") => {
-                Some(ContextCommand::Clear)
-            }
+            (Self::Claude, "/clear" | "/reset" | "/new")
+            | (Self::Codex | Self::Agy, "/clear" | "/new") => Some(ContextCommand::Clear),
             (Self::Claude | Self::Codex | Self::OpenCode, "/compact") => {
                 Some(ContextCommand::Compact)
             }
@@ -495,6 +494,9 @@ mod tests {
             (Harness::OpenCode, "/compact", Some(Compact)),
             (Harness::Codex, "/clear now", None),
             (Harness::Pi, "/clear", None),
+            (Harness::Agy, "/clear", Some(Clear)),
+            (Harness::Agy, "/new", Some(Clear)),
+            (Harness::Agy, "/compact", None),
         ] {
             assert_eq!(
                 harness.context_command(prompt),

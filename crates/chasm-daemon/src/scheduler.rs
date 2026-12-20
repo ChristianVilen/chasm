@@ -1671,10 +1671,13 @@ fn prepare(
         (prompt, harness, mode)
     };
     let driver = crate::harness::driver(harness);
-    // Codex's `/clear` starts a new thread once the run's is open, and
-    // between turns only.
-    let clear = harness == chasm_model::Harness::Codex
-        && harness.context_command(&prompt.text) == Some(chasm_model::ContextCommand::Clear);
+    // `/clear` has Codex start a new thread, and agy open a new session,
+    // once the run's is open, and between turns only.
+    let clear = matches!(
+        harness,
+        chasm_model::Harness::Codex | chasm_model::Harness::Agy
+    ) && harness.context_command(&prompt.text)
+        == Some(chasm_model::ContextCommand::Clear);
     if clear && (turn.steer_only || turn.ready.is_none()) {
         return Ok(None);
     }
@@ -1780,8 +1783,13 @@ fn prepare(
         // The notes go with it, as the conversation they are for does; an
         // owed conversation goes to the new one with the next prompt.
         let source = shared.engine().source();
-        let Some(payload) = crate::harness::codex::clear(source, session, seq, prompt.action)
-        else {
+        let payload = match harness {
+            chasm_model::Harness::Agy => {
+                crate::harness::agy::clear(source, session, seq, &intent, prompt.action)
+            }
+            _ => crate::harness::codex::clear(source, session, seq, prompt.action),
+        };
+        let Some(payload) = payload else {
             return Err(format!(
                 "{session}: run {run} has no thread request to clear from"
             ));

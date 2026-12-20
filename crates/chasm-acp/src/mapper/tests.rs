@@ -193,6 +193,72 @@ fn a_fork_names_the_new_session() {
     );
 }
 
+/// A clear's `session/new` starts the turn of the `/clear` that asked for
+/// it, with no message of its own, and the run goes on in the new session
+/// from an empty context.
+#[test]
+fn a_clear_goes_on_in_a_new_session() {
+    let mut f = Feed::new();
+    f.session();
+    f.prompt(2, "remember");
+    f.update(json!({"sessionUpdate": "usage_update", "used": 900, "size": 1000}));
+    f.out(json!({"id": 2, "result": {"stopReason": "end_turn"}}));
+    let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let opened = wire::new_session(1.into(), "/w").to_value();
+    let mut ev = f.written(wire::clear_session(3.into(), action, &opened).unwrap());
+    assert!(items(&ev).is_empty(), "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e,
+        CanonicalEvent::TurnStarted { cause: TurnCause::Prompt { action: Some(a), message: None }, .. }
+            if *a == action)));
+    ev.extend(f.out(json!({"id": 3, "result": {"sessionId": "new"}})));
+    let reset = ev.iter().position(|e| {
+        matches!(e, CanonicalEvent::ContextReset { cause } if *cause == chasm_model::ResetCause::Clear)
+    });
+    let ready = ev.iter().position(|e| *e == handshake_ready("new"));
+    assert!(reset.is_some() && reset < ready, "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e,
+        CanonicalEvent::RunStarted { provider_session: Some(s), .. } if s == "new")));
+    assert_eq!(ended(&ev), [(turn(2), completed())]);
+    // The new session's first report of its size is news.
+    let ev = f.out(
+        json!({"method": "session/update", "params": {"sessionId": "new",
+        "update": {"sessionUpdate": "usage_update", "used": 900, "size": 1000}}}),
+    );
+    assert!(
+        ev.iter().any(|e| matches!(
+            e,
+            CanonicalEvent::Context {
+                tokens: Some(900),
+                ..
+            }
+        )),
+        "{ev:?}"
+    );
+}
+
+/// A clear the agent refuses ends its turn with the error, and the run
+/// stays in the session it had.
+#[test]
+fn a_refused_clear_keeps_the_session() {
+    let mut f = Feed::new();
+    f.session();
+    let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let opened = wire::new_session(1.into(), "/w").to_value();
+    f.written(wire::clear_session(2.into(), action, &opened).unwrap());
+    let ev = f.out(json!({"id": 2, "error": {"code": -32603, "message": "busy"}}));
+    assert!(
+        !ev.iter().any(|e| matches!(
+            e,
+            CanonicalEvent::Handshake { .. } | CanonicalEvent::ContextReset { .. }
+        )),
+        "{ev:?}"
+    );
+    assert!(
+        matches!(&ended(&ev)[..], [(t, TurnOutcome::Error { message })]
+        if *t == turn(1) && message.starts_with("Can't start a new session") && message.contains("busy"))
+    );
+}
+
 #[test]
 fn failed_handshake_requests_end_a_turn_with_their_error() {
     for (msg, method) in [

@@ -240,6 +240,27 @@ def slash_command(out, cwd):
     a.close()
 
 
+def clear(out, cwd):
+    """A second `session/new` in the same process, as chasm's `/clear`
+    sends it: the new session doesn't know the first one's conversation."""
+    a, sid = start(out, cwd, "clear")
+    prompt(a, sid, "Remember the code word ZEBRA-41. Reply with only OK. No tools.")
+    meta = {"chasm": {"action": "01ARZ3NDEKTSV4RRFFQ69G5FAV"}}
+    rid = a.request(
+        "session/new", {"cwd": a.cwd, "mcpServers": [], "_meta": meta}
+    )
+    sid = a.wait_response(rid, 60)["result"]["sessionId"]
+    created(sid)
+    prompt(
+        a,
+        sid,
+        "What code word did I ask you to remember? If you were never told "
+        "one, reply with only UNKNOWN. No tools.",
+    )
+    time.sleep(2)
+    a.close()
+
+
 def slash_skill(out, cwd):
     a, sid = start(out, cwd, "slash-skill")
     prompt(a, sid, "/plan Reply with only the word PONG. Do not run tools.")
@@ -421,6 +442,7 @@ SCENARIOS = {
     "resume-not-found": resume_not_found,
     "slash-command": slash_command,
     "slash-skill": slash_skill,
+    "clear": clear,
     "skip-tool-run": skip_tool_run,
     "skip-question": skip_question,
 }

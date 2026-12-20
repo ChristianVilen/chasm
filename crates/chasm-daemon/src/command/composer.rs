@@ -141,7 +141,7 @@ pub(super) fn decide(
                 set_draft(tx, &session, next, "", &[])?;
                 draft_rev = Some(next);
             }
-            let command = (harness == Harness::Codex)
+            let command = matches!(harness, Harness::Codex | Harness::Agy)
                 .then(|| harness.context_command(text))
                 .flatten();
             if command.is_some() && !attachments.is_empty() {
@@ -157,8 +157,8 @@ pub(super) fn decide(
             if compacting && compacts_now(tx, &session, live)? {
                 return compact(env, fx, &session, draft_rev);
             }
-            // Codex starts its new thread, and compacts, between turns,
-            // never in one.
+            // Codex starts its new thread, agy its new session, and Codex
+            // compacts, between turns, never in one.
             let mode = match command {
                 Some(chasm_model::ContextCommand::Clear) => SendMode::Queue,
                 _ if compacting => SendMode::Queue,

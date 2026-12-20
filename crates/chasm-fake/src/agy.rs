@@ -52,6 +52,7 @@ pub const SCENARIOS: Scenarios = &[
         &[&["fixtures/resume-1.ndjson"], &["fixtures/resume-2.ndjson"]],
     ),
     ("resume-not-found", &[&["fixtures/resume-not-found.ndjson"]]),
+    ("clear", &[&["fixtures/clear.ndjson"]]),
     (
         "crash-mid-turn",
         &[

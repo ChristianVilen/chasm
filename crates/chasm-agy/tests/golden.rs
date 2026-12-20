@@ -26,7 +26,7 @@ fn decode(seq: RunSeq, run: &Run) -> Decoded {
 #[test]
 fn real_agy_recordings() {
     let recordings = check_recordings(manifest(), chasm_agy::mapper);
-    assert_eq!(recordings.len(), 20, "twenty recorded sessions");
+    assert_eq!(recordings.len(), 21, "twenty-one recorded sessions");
     // Every recorded line is a known one.
     for (name, decoded) in recordings {
         for (at, event) in &decoded {
@@ -191,6 +191,20 @@ fn each_scenario_shows_what_it_is_for() {
     assert_eq!(sessions[0], sessions[1]);
     assert_eq!(p.turn_ends(), [completed(), completed()]);
     assert!(p.texts().concat().contains("PELICAN"));
+
+    // A second session/new in the same process, carrying the /clear's
+    // action, forgets the first session's conversation.
+    let p = play("clear");
+    let sessions = p.sessions();
+    assert_eq!(sessions.len(), 2);
+    assert_ne!(sessions[0], sessions[1]);
+    assert_eq!(p.turn_ends(), [completed(), completed(), completed()]);
+    assert!(
+        p.events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::ContextReset { .. }))
+    );
+    assert_eq!(p.texts(), ["OK", "UNKNOWN"]);
 
     let p = play("resume-not-found");
     let ends = p.turn_ends();
