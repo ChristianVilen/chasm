@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# Regenerates assets/icon/chasm.icns and the Linux PNGs from
-# assets/icon/chasm.svg; see usage.
+# Regenerates the macOS and Linux icons from their platform artwork.
 set -euo pipefail
 
 usage() {
   cat <<'USAGE'
 Usage: scripts/render-icon
 
-Renders assets/icon/chasm.svg at every size iconutil takes (16 to 512 px at
+Resizes assets/icon/chasm-mac.png to every size iconutil takes (16 to 512 px at
 1x and 2x) and writes assets/icon/chasm.icns, which is checked in and which
-scripts/assemble-bundle puts in every bundle. Also writes chasm-128.png and
-chasm-256.png beside it: the Linux distribution installs both into the hicolor
-icon theme, and chasm-app embeds the 128 px one as its X11 window icon. Run it
-after editing the SVG.
+scripts/assemble-bundle puts in every bundle. Renders assets/icon/chasm.svg
+to chasm-128.png and chasm-256.png for the Linux hicolor icon theme and the
+128 px X11 window icon. Run after editing either source.
 Needs rsvg-convert (`brew install librsvg`); bundling doesn't.
 USAGE
 }
@@ -34,10 +32,10 @@ trap 'rm -rf "$work"' EXIT
 iconset="$work/chasm.iconset"
 mkdir "$iconset"
 for size in 16 32 128 256 512; do
-  rsvg-convert -w "$size" -h "$size" "$icon/chasm.svg" \
-    -o "$iconset/icon_${size}x${size}.png"
-  rsvg-convert -w $((size * 2)) -h $((size * 2)) "$icon/chasm.svg" \
-    -o "$iconset/icon_${size}x${size}@2x.png"
+  sips -Z "$size" "$icon/chasm-mac.png" \
+    --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  sips -Z "$((size * 2))" "$icon/chasm-mac.png" \
+    --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns -o "$work/chasm.icns" "$iconset"
 mv "$work/chasm.icns" "$icon/chasm.icns"
