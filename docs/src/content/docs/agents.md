@@ -44,7 +44,7 @@ As you step through prompts, Chasm dims the later turns in the transcript and pr
 
 ![Rewind panel showing the prompt timeline, dimmed later turn, and chat, agent, and file impact preview](../../assets/screenshots/rewind.png)
 
-<p class="media-caption">Step back through earlier prompts and preview dimmed turns and file changes.</p>
+<p class="media-caption">The rewind timeline dims later turns and previews what will be reverted.</p>
 
 ### Fork
 
