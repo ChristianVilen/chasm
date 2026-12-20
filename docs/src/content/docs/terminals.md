@@ -29,6 +29,8 @@ All layout actions work through tmux-style prefix keys (`Ctrl+F` by default), di
 
 ![Mixed split layout with an agent chat on the left and stacked terminal panes on the right](../../assets/screenshots/terminals-splits.png)
 
+<p class="media-caption">Mix agent chats and stacked GPU-accelerated terminals in any nested split layout within a worktree.</p>
+
 ## Overlay popups
 
 Popups float over your current workspace without disturbing your tabs or split ratios.
@@ -40,6 +42,8 @@ Press `Ctrl+F p` (or run **Popup shell** from the command palette) to toggle a f
 By default, each worktree gets its own popup shell. If you prefer a single shared scratch terminal across every project and worktree in your profile, set `terminal.popup_scope: global` in [Configuration](/configuration/).
 
 ![Floating popup shell overlay above a dimmed workspace](../../assets/screenshots/popup-shell.png)
+
+<p class="media-caption">The popup shell floats over your workspace and stays running in the background when hidden.</p>
 
 ### Custom command popups
 

@@ -76,6 +76,14 @@ h1#_top,
 
 .sl-markdown-content img[src*='-narrow'] {
   max-width: 340px;
+  margin-inline: auto;
+}
+
+.media-caption {
+  margin-top: -0.75rem;
+  color: var(--sl-color-gray-3);
+  font-size: 0.875rem;
+  text-align: center;
 }
 
 .sidebar .group-label .large,

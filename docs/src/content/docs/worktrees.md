@@ -16,6 +16,8 @@ Each worktree holds its own tabs, agents, and terminals, and displays its branch
 
 ![Focused project in the sidebar showing worktrees, branches, PR status, and active sessions](../../assets/screenshots/sidebar-worktrees-narrow.png)
 
+<p class="media-caption">A focused project in the sidebar showing its worktrees, PR status, diff stats, and live agent and shell rows.</p>
+
 ## Creating a worktree
 
 Open a new worktree from a project's menu or the command palette. You can:

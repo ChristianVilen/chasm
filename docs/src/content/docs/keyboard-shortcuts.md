@@ -15,6 +15,8 @@ You never have to memorize everything up front:
 
 ![Command palette filtering worktree actions with shortcuts shown beside each entry](../../assets/screenshots/command-palette.png)
 
+<p class="media-caption">The command palette fuzzy-searches every action and shows its active shortcut beside each result.</p>
+
 ## How the prefix key works
 
 The default prefix key is:
@@ -25,6 +27,8 @@ The default prefix key is:
 Press and release the prefix key, then press the command key. Press the prefix key **twice** to send it through to the active terminal or editor (for example, `⌃F ⌃F` moves forward a character in an editor or sends `Ctrl+F` to a terminal app).
 
 ![Prefix help card showing available prefix keys with inapplicable actions dimmed](../../assets/screenshots/prefix-help.png)
+
+<p class="media-caption">The prefix help card lists every prefix key and dims actions that don't apply to the current pane.</p>
 
 ### Two-key sequences and sticky modes
 

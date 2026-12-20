@@ -32,6 +32,8 @@ When an agent wants to run a shell command or edit files outside its current per
 
 ![Agent chat showing an inline command approval prompt and composer controls](../../assets/screenshots/approval.png)
 
+<p class="media-caption">Inline approval cards let you allow or deny commands without leaving the chat, with model and permission controls right below.</p>
+
 ## Session tools
 
 ### Rewind (including files)
@@ -74,6 +76,8 @@ Clicking a file link in a chat opens that file directly in the panel's read-only
 To give targeted feedback, click any line in the diff to add an inline comment. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send comments** to deliver all of them to the agent as one structured prompt (queued automatically if the agent is still busy).
 
 ![Changes panel showing Branch, Uncommitted, and Turn diff scopes beside an agent chat](../../assets/screenshots/diff-review.png)
+
+<p class="media-caption">The Changes panel shows branch, uncommitted, and per-turn diffs side by side with the agent chat.</p>
 
 ## Browser previews and annotations
 

@@ -12,6 +12,8 @@ You can adjust most personal settings from the in-app **Settings** view (which w
 
 ![In-app Settings view for configuring agents, appearance, terminal, and other personal defaults](../../assets/screenshots/settings.png)
 
+<p class="media-caption">Most personal settings can be adjusted in the Settings view, which writes directly back to config.yaml.</p>
+
 ## Starter `config.yaml`
 
 Here is a practical example covering the settings most people customize:
