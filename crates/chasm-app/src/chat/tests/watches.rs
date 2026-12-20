@@ -171,7 +171,7 @@ fn the_card_counts_known_and_ignored_items_without_a_toggle(cx: &mut TestAppCont
     let asked = watch_fetches(cx);
     let mut known = detail(&draft, vec![]);
     let key = WatchKey {
-        source: "tori".into(),
+        source: "issues".into(),
         id: "1".into(),
     };
     known.spec.proposal.ignore = vec![key.clone()];
@@ -308,6 +308,34 @@ fn a_draft_without_a_model_asks_for_one_and_revises_with_it(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_draft_without_matches_starts_without_a_model(cx: &mut TestAppContext) {
+    let (_, cx) = mounted(cx);
+    let mut draft = summary("w1", WatchState::Draft {});
+    draft.model = None;
+    draft.trigger = chasm_protocol::WatchTrigger::Changed {};
+    let mut l = live(2, "");
+    l.watches = vec![draft.clone()];
+    serve_live(cx, vec![(1, l)], 1);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    let mut unjudged = detail(&draft, vec![]);
+    unjudged.spec.proposal.matches.clear();
+    unjudged.spec.proposal.brief.clear();
+    answer(
+        cx,
+        asked[0].0,
+        FetchBody::Watch {
+            watch: Box::new(unjudged),
+        },
+    );
+    // No model to choose: it starts as it is.
+    assert!(drawn(cx, "watch-setup-w1-matches").is_some());
+    assert!(drawn(cx, "watch-model-w1").is_none());
+    click(cx, "watch-start-w1");
+    assert_eq!(watch_actions(cx), ["confirm w1 1"]);
+}
+
+#[gpui::test]
 fn a_model_with_a_problem_can_be_changed_but_not_started(cx: &mut TestAppContext) {
     let (_, cx) = mounted(cx);
     let draft = summary("w1", WatchState::Draft {});
@@ -413,7 +441,7 @@ fn check_again_confirms_the_revision_shown_and_follows_chasmd_s_answer(cx: &mut 
         cx,
         asked[1].0,
         FetchBody::Watch {
-            watch: Box::new(detail(&blocked, vec!["tori: flea not found".into()])),
+            watch: Box::new(detail(&blocked, vec!["issues: feed not found".into()])),
         },
     );
     assert!(drawn(cx, "watch-again-w1").is_some());
@@ -428,7 +456,7 @@ fn check_again_confirms_the_revision_shown_and_follows_chasmd_s_answer(cx: &mut 
     reject_last(
         cx,
         chasm_protocol::Rejection::BadWatch {
-            reason: "tori: flea not found".into(),
+            reason: "issues: feed not found".into(),
         },
     );
     assert_eq!(recheck(&chats[0], cx, &blocked), Recheck::StillBlocked);
@@ -445,7 +473,7 @@ fn check_again_confirms_the_revision_shown_and_follows_chasmd_s_answer(cx: &mut 
         cx,
         chasm_protocol::Rejection::WatchChanged {
             rev: WatchRev(3),
-            reason: "flea is now found".into(),
+            reason: "feed is now found".into(),
         },
     );
     assert_eq!(recheck(&chats[0], cx, &changed), Recheck::None);
@@ -480,7 +508,7 @@ fn check_again_reports_a_change_that_brings_no_new_revision(cx: &mut TestAppCont
         cx,
         asked[0].0,
         FetchBody::Watch {
-            watch: Box::new(detail(&draft, vec!["tori: flea not found".into()])),
+            watch: Box::new(detail(&draft, vec!["issues: feed not found".into()])),
         },
     );
     // Its chat moved to another profile: the same revision, rejected.
@@ -503,7 +531,7 @@ fn check_again_reports_a_change_that_brings_no_new_revision(cx: &mut TestAppCont
     reject_last(
         cx,
         chasm_protocol::Rejection::BadWatch {
-            reason: "tori: flea not found".into(),
+            reason: "issues: feed not found".into(),
         },
     );
     assert_eq!(recheck(&chats[0], cx, &draft), Recheck::StillBlocked);

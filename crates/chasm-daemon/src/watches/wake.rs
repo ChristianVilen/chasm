@@ -22,7 +22,7 @@ use super::carry;
 use crate::Shared;
 
 /// What the prompt asks of the agent, after the block of findings.
-pub(crate) const TEXT: &str = "This chat's background watches found the matches listed above. \
+pub(crate) const TEXT: &str = "This chat's background watches reported the findings listed above. \
                                Tell the user about them briefly, with their links.";
 
 /// The `prompts.source` of the prompts [`found`] queues.
@@ -178,16 +178,17 @@ mod tests {
         /// Commits a finding batch; its ID.
         fn find(&self) -> i64 {
             let card = Card {
-                title: "Pikler triangles".into(),
+                title: "Crash reports".into(),
                 items: vec![FindingItem {
                     key: WatchKey {
-                        source: "tori".into(),
+                        source: "issues".into(),
                         id: ulid::Ulid::generate().to_string(),
                     },
-                    summary: "€70 · Vantaa".into(),
-                    reason: "available".into(),
+                    summary: "Crash on startup".into(),
+                    reason: "a panic at launch".into(),
                     link: None,
                 }],
+                changed: false,
                 ended: false,
             };
             self.db

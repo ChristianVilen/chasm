@@ -7,43 +7,32 @@
         "watch": "w7k2pq",
         "base": 1,
         "proposal": {
-          "title": "Pikler triangle 123",
-          "brief": "Below €150 and available.",
-          "matches": "Once it costs under €150",
+          "title": "Status page",
           "trigger": {
-            "Crossing": {}
+            "Changed": {}
           },
           "lifetime": {
-            "Once": {}
+            "Ongoing": {}
           },
-          "every_ms": 3600000,
+          "every_ms": 600000,
           "sources": [
             {
-              "source": "tori-item",
+              "source": "status",
               "argv": [
-                "/usr/local/bin/flea",
-                "--format",
-                "json",
-                "tori",
-                "item",
-                "123"
+                "/usr/bin/curl",
+                "-fsS",
+                "https://status.example.com/api/summary.txt"
               ],
+              "output": {
+                "Text": {}
+              },
               "records": "",
               "key": {
                 "Constant": {
-                  "key": "123"
+                  "key": "page"
                 }
               },
-              "coverage": "one listing"
-            }
-          ],
-          "seeds": [
-            {
-              "key": {
-                "source": "tori-item",
-                "id": "123"
-              },
-              "last": false
+              "coverage": "the whole status page"
             }
           ]
         }

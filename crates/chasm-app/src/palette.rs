@@ -2408,12 +2408,12 @@ mod tests {
             warns: false,
         };
         let watches = [
-            watch("Pikler triangles", "Kids room", "Active · every 15 minutes"),
+            watch("Crash reports", "Bug triage", "Active · every 15 minutes"),
             watch("Releases", "Chasm", "Paused: a source is blocked (sign in)"),
         ];
         assert_eq!(watch_lines(&watches, ""), [0, 1]);
-        assert_eq!(watch_lines(&watches, "pikler"), [0]);
-        assert_eq!(watch_lines(&watches, "kids"), [0]);
+        assert_eq!(watch_lines(&watches, "crash"), [0]);
+        assert_eq!(watch_lines(&watches, "triage"), [0]);
         assert_eq!(watch_lines(&watches, "paused"), [1]);
     }
 

@@ -9,7 +9,7 @@
               "id": "w7k2pq",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Active": {}
               },
@@ -41,7 +41,7 @@
               "id": "w8d1aa",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Draft": {}
               },
@@ -62,7 +62,7 @@
               "id": "wp0",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Paused": {
                   "reason": {
@@ -89,13 +89,13 @@
               "id": "wp1",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Paused": {
                   "reason": {
                     "Failures": {
                       "count": 3,
-                      "last": "flea exited with status 1"
+                      "last": "gh exited with status 1"
                     }
                   },
                   "since_ms": 1764850000001
@@ -119,7 +119,7 @@
               "id": "wp2",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Paused": {
                   "reason": {
@@ -148,12 +148,12 @@
               "id": "wp3",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Paused": {
                   "reason": {
                     "Blocked": {
-                      "detail": "tori asks to sign in"
+                      "detail": "gh asks to sign in"
                     }
                   },
                   "since_ms": 1764850000003
@@ -177,7 +177,7 @@
               "id": "wp4",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Paused": {
                   "reason": {
@@ -206,12 +206,12 @@
               "id": "wp5",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Paused": {
                   "reason": {
                     "ExecutableChanged": {
-                      "path": "/usr/local/bin/flea"
+                      "path": "/usr/local/bin/gh"
                     }
                   },
                   "since_ms": 1764850000005
@@ -235,7 +235,7 @@
               "id": "wp7",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Paused": {
                   "reason": {
@@ -264,13 +264,11 @@
               "id": "wp8",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Paused": {
                   "reason": {
-                    "KeyLimit": {
-                      "limit": 50000
-                    }
+                    "User": {}
                   },
                   "since_ms": 1764850000008
                 }
@@ -278,7 +276,7 @@
               "rev": 1,
               "confirmed": 1,
               "trigger": {
-                "Crossing": {}
+                "Changed": {}
               },
               "lifetime": {
                 "Ongoing": {}
@@ -293,7 +291,7 @@
               "id": "wp9",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Paused": {
                   "reason": {
@@ -322,7 +320,7 @@
               "id": "we0",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Ended": {
                   "reason": {
@@ -349,7 +347,7 @@
               "id": "we1",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Ended": {
                   "reason": {
@@ -376,7 +374,7 @@
               "id": "we2",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Ended": {
                   "reason": {
@@ -405,7 +403,7 @@
               "id": "we3",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Ended": {
                   "reason": {
@@ -432,7 +430,7 @@
               "id": "we4",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Ended": {
                   "reason": {
@@ -459,7 +457,7 @@
               "id": "we5",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Ended": {
                   "reason": {
@@ -486,7 +484,7 @@
               "id": "we6",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Ended": {
                   "reason": {
@@ -515,7 +513,7 @@
               "id": "we7",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Ended": {
                   "reason": {

@@ -158,15 +158,15 @@ mod tests {
     fn finding(db: &Connection, watch: &str, at_ms: i64, summary: &str) -> FindingId {
         let item = |id: &str, summary: &str| FindingItem {
             key: WatchKey {
-                source: "tori".into(),
+                source: "issues".into(),
                 id: id.into(),
             },
             summary: summary.into(),
-            reason: "under the limit".into(),
+            reason: "a panic at startup".into(),
             link: None,
         };
         let card = Card {
-            title: "Pikler triangles".into(),
+            title: "Crash reports".into(),
             items: vec![
                 item("a", summary),
                 item("b", "b"),
@@ -174,6 +174,7 @@ mod tests {
                 item("d", "d"),
                 item("e", "e"),
             ],
+            changed: false,
             ended: false,
         };
         db.execute(

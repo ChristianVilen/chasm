@@ -32,6 +32,8 @@ CREATE INDEX watches_owner ON watches(session, state);
 -- What a watch remembers of each item, by its key as JSON `[source, id]`.
 -- `seen_run` is the run whose scan last held the item, 0 for a seed never
 -- scanned; the least recently seen are forgotten beyond a watch's cap.
+-- `content` is a hash of the item's judged content when it was last
+-- judged, kept only by a watch that reports changes.
 CREATE TABLE watch_items (
   watch TEXT NOT NULL REFERENCES watches(id) ON DELETE CASCADE,
   item_key TEXT NOT NULL,
@@ -39,6 +41,7 @@ CREATE TABLE watch_items (
   reported INTEGER NOT NULL DEFAULT 0,
   pending_new INTEGER NOT NULL DEFAULT 0,
   seen_run INTEGER NOT NULL DEFAULT 0,
+  content INTEGER,
   PRIMARY KEY(watch, item_key)
 );
 CREATE INDEX watch_items_seen ON watch_items(watch, seen_run);

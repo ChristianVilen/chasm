@@ -104,6 +104,7 @@ pub(crate) fn owed(db: &Connection, session: &str, cutoff: i64) -> rusqlite::Res
                 Card {
                     title: "(unreadable finding)".into(),
                     items: vec![],
+                    changed: false,
                     ended: false,
                 }
             });
@@ -241,9 +242,10 @@ fn heading(f: &Finding) -> String {
                 .to_string()
         })
         .unwrap_or_default();
+    let changed = if f.card.changed { " · changed" } else { "" };
     let ended = if f.card.ended { " · watch ended" } else { "" };
     format!(
-        "\nBatch {} · {} · {at} · watch {}{ended}\n",
+        "\nBatch {} · {} · {at} · watch {}{changed}{ended}\n",
         f.id,
         clean(&f.card.title),
         clean(&f.watch)
@@ -252,12 +254,15 @@ fn heading(f: &Finding) -> String {
 
 fn item_text(item: &chasm_protocol::FindingItem) -> String {
     let mut text = format!(
-        "- [{}:{}] {}\n  Evidence: {}\n",
+        "- [{}:{}] {}\n",
         clean(&item.key.source),
         clean(&item.key.id),
         clean(&item.summary),
-        clean(&item.reason)
     );
+    // A watch without a model gives no evidence.
+    if !item.reason.is_empty() {
+        text.push_str(&format!("  Evidence: {}\n", clean(&item.reason)));
+    }
     if let Some(link) = &item.link {
         text.push_str(&format!("  Link: {}\n", clean(link)));
     }
@@ -351,11 +356,11 @@ mod tests {
     fn item(id: &str, summary: &str) -> FindingItem {
         FindingItem {
             key: WatchKey {
-                source: "tori".into(),
+                source: "issues".into(),
                 id: id.into(),
             },
             summary: summary.into(),
-            reason: "under the limit and available".into(),
+            reason: "the report shows a crash log.".into(),
             link: Some(format!("https://example.com/{id}")),
         }
     }
@@ -363,8 +368,9 @@ mod tests {
     /// Commits a finding batch of `items` for `watch`; its ID.
     fn find(db: &Connection, watch: &str, items: Vec<FindingItem>) -> i64 {
         let card = Card {
-            title: "Pikler triangles".into(),
+            title: "Crash reports".into(),
             items,
+            changed: false,
             ended: false,
         };
         db.execute(
@@ -545,8 +551,9 @@ mod tests {
             watch: watch.into(),
             at_ms: 1_766_232_900_000,
             card: Card {
-                title: "Pikler triangles".into(),
+                title: "Crash reports".into(),
                 items,
+                changed: false,
                 ended: false,
             },
         }
@@ -557,8 +564,8 @@ mod tests {
         assert_eq!(render(&[], &Rest::default(), CAP), None);
         let text = render(
             &[
-                finding(9, "w1", vec![item("2", "€70 · Vantaa")]),
-                finding(4, "w1", vec![item("1", "€90 · Espoo")]),
+                finding(9, "w1", vec![item("2", "#70 · crash on startup")]),
+                finding(4, "w1", vec![item("1", "#90 · crash on exit")]),
             ],
             &Rest::default(),
             CAP,
@@ -567,10 +574,10 @@ mod tests {
         assert!(text.starts_with(OPEN), "{text}");
         assert!(text.ends_with(&format!("{CLOSE}\n\n")), "{text}");
         for part in [
-            "Batch 9 · Pikler triangles",
+            "Batch 9 · Crash reports",
             "watch w1",
-            "- [tori:2] €70 · Vantaa",
-            "Evidence: under the limit and available",
+            "- [issues:2] #70 · crash on startup",
+            "Evidence: the report shows a crash log.",
             "Link: https://example.com/2",
         ] {
             assert!(text.contains(part), "{part}: {text}");
@@ -592,7 +599,7 @@ mod tests {
             .collect();
         let text = render(&findings, &Rest::default(), usize::MAX).unwrap();
         assert!(text.len() <= CAP, "{}", text.len());
-        let shown = text.matches("\n- [tori:").count();
+        let shown = text.matches("\n- [issues:").count();
         assert!((1..20).contains(&shown), "{shown}");
         // The newest, whole, and the count of the rest.
         assert!(text.contains("Batch 19 "), "{text}");
@@ -622,7 +629,7 @@ mod tests {
         let huge = format!("https://example.com/{}", "s".repeat(CAP));
         long.link = Some(huge);
         let text = render(&[finding(1, "w1", vec![long])], &Rest::default(), CAP).unwrap();
-        assert!(!text.contains("[tori:1]"), "{text}");
+        assert!(!text.contains("[issues:1]"), "{text}");
         assert!(text.contains("Not shown: 1 item of 1 batch."), "{text}");
     }
 
@@ -631,7 +638,7 @@ mod tests {
         let items = (0..30).map(|n| item(&n.to_string(), "x".repeat(200).as_str()));
         let batch = finding(9, "w1", items.collect());
         let text = render(&[batch], &Rest::default(), CAP).unwrap();
-        let shown = text.matches("\n- [tori:").count();
+        let shown = text.matches("\n- [issues:").count();
         let rest = 30 - shown;
         assert!(
             text.contains(&format!("Not shown: {rest} items of 1 batch.")),

@@ -19,11 +19,7 @@ impl ChatView {
         };
         let tone = style::accent();
         let head = ui::card_head(Icon::Search, tone)
-            .child(ui::card_title().child(format!(
-                "{} · {}",
-                card.title,
-                matches_label(found(card))
-            )))
+            .child(ui::card_title().child(format!("{} · {}", card.title, matches_label(card))))
             .child(
                 div()
                     .flex_none()
@@ -43,12 +39,14 @@ impl ChatView {
                         .text_color(style::strong())
                         .child(item.summary.clone()),
                 )
-                .child(
-                    div()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::muted())
-                        .child(item.reason.clone()),
-                )
+                .when(!item.reason.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::muted())
+                            .child(item.reason.clone()),
+                    )
+                })
         });
         let rest = found(card).saturating_sub(shown);
         let body = div()

@@ -5,9 +5,9 @@
       "ProposeWatch": {
         "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
         "proposal": {
-          "title": "Pikler triangles · Tori",
-          "brief": "Only in Uusimaa. Exclude sold and previously discussed listings.",
-          "matches": "New listings from now on",
+          "title": "Crash reports · cli",
+          "brief": "Only crashes on startup. Skip ones already discussed.",
+          "matches": "The issue reports a crash",
           "trigger": {
             "New": {}
           },
@@ -17,32 +17,30 @@
           "every_ms": 900000,
           "sources": [
             {
-              "source": "tori",
+              "source": "cli-issues",
               "argv": [
-                "flea",
-                "--format",
-                "json",
-                "tori",
-                "search",
-                "pikler",
-                "--sort",
-                "newest",
+                "gh",
+                "issue",
+                "list",
+                "--repo",
+                "acme/cli",
+                "--json",
+                "number,title,url,body",
                 "--limit",
                 "30"
               ],
-              "records": "/data/results",
+              "records": "",
               "key": {
                 "Pointer": {
-                  "pointer": "/listing_id"
+                  "pointer": "/number"
                 }
               },
               "link": "/url",
               "fields": [
                 "/title",
-                "/price",
-                "/location"
+                "/body"
               ],
-              "coverage": "newest 30 results"
+              "coverage": "newest 30 issues"
             }
           ],
           "model": {
@@ -51,14 +49,14 @@
           },
           "ignore": [
             {
-              "source": "tori",
+              "source": "cli-issues",
               "id": "98765"
             }
           ],
           "seeds": [
             {
               "key": {
-                "source": "tori",
+                "source": "cli-issues",
                 "id": "55555"
               }
             }
@@ -73,7 +71,7 @@
             "reply_bytes": 16384
           },
           "caveats": [
-            "Search results can't prove a listing is still available."
+            "The newest 30 issues can miss a burst of reports."
           ]
         },
         "replaces": "w1old",

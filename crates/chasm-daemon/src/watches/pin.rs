@@ -97,9 +97,9 @@ pub(crate) mod tests {
     #[test]
     fn a_bare_name_resolves_on_the_path_and_an_absolute_one_as_is() {
         let dir = tempfile::tempdir().unwrap();
-        let abs = program(dir.path(), "flea", "#!/bin/sh\necho 1\n");
+        let abs = program(dir.path(), "feed", "#!/bin/sh\necho 1\n");
         let env = BTreeMap::from([("PATH".to_owned(), dir.path().display().to_string())]);
-        let by_name = resolve("flea", &env).unwrap();
+        let by_name = resolve("feed", &env).unwrap();
         assert_eq!(by_name.path, abs);
         assert_eq!(by_name.sha256.len(), 64);
         assert_eq!(resolve(&abs, &BTreeMap::new()).unwrap(), by_name);
@@ -118,15 +118,15 @@ pub(crate) mod tests {
 
     #[test]
     fn only_bare_names_are_looked_up() {
-        assert!(is_bare("flea"));
+        assert!(is_bare("feed"));
         for not in [
             "",
             ".",
             "..",
-            "./flea",
-            "bin/flea",
-            "/usr/bin/flea",
-            "../flea",
+            "./feed",
+            "bin/feed",
+            "/usr/bin/feed",
+            "../feed",
         ] {
             assert!(!is_bare(not), "{not}");
         }

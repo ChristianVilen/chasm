@@ -21,7 +21,8 @@
 use std::sync::MutexGuard;
 
 use chasm_protocol::{
-    WatchEnd, WatchExecutable, WatchId, WatchPause, WatchProposal, WatchRev, WatchSpec,
+    WatchEnd, WatchExecutable, WatchId, WatchKeyRule, WatchOutput, WatchPause, WatchProposal,
+    WatchRev, WatchSpec, WatchTrigger,
 };
 
 use super::*;
@@ -193,7 +194,7 @@ fn resolve(
     proposal: &WatchProposal,
 ) -> (Vec<Option<WatchExecutable>>, Vec<String>) {
     let mut problems = Vec::new();
-    if proposal.model.is_none() {
+    if proposal.judged() && proposal.model.is_none() {
         problems.push("choose the model its checks run with".to_owned());
     }
     let env = crate::profile::Profile::resolve(config, profile).and_then(|p| {
@@ -546,12 +547,6 @@ fn resume(
         "draft" => return Ok(Err(bad("it hasn't started: the user starts it in the app"))),
         _ => return Ok(Err(bad("it has ended"))),
     }
-    if let Some(WatchPause::KeyLimit { limit }) = row.pause() {
-        return Ok(Err(bad(format!(
-            "it remembers {limit} items, as many as a watch may: stop it and propose a \
-             narrower one"
-        ))));
-    }
     let spec = spec_of(&row)?;
     if row.expires_ms.is_some_and(|at| at <= now) {
         return Ok(Err(bad("it has expired")));
@@ -608,10 +603,6 @@ struct Owned {
 }
 
 impl Owned {
-    fn pause(&self) -> Option<WatchPause> {
-        serde_json::from_str(self.reason.as_deref()?).ok()
-    }
-
     fn end(&self) -> Option<WatchEnd> {
         serde_json::from_str(self.reason.as_deref()?).ok()
     }
@@ -796,11 +787,22 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
         || format!("it is longer than {PROPOSAL_BYTES_MAX} bytes"),
     )?;
     text("the title", &p.title, TITLE_MAX)?;
-    check(!p.brief.trim().is_empty(), || "the brief is empty".into())?;
     check(p.brief.len() <= BRIEF_MAX, || {
         format!("the brief is longer than {BRIEF_MAX} bytes")
     })?;
-    text("what matches", &p.matches, MATCHES_MAX)?;
+    if p.judged() {
+        check(!p.brief.trim().is_empty(), || "the brief is empty".into())?;
+        text("what matches", &p.matches, MATCHES_MAX)?;
+    } else {
+        // Every record qualifies: nothing for a model to judge.
+        check(p.model.is_none(), || {
+            "a model judges records against what matches: say what matches, or drop the model"
+                .into()
+        })?;
+        check(p.trigger != (WatchTrigger::Crossing {}), || {
+            "a crossing needs a model to judge when an item stops and starts qualifying".into()
+        })?;
+    }
     check((60_000..=EVERY_MAX_MS).contains(&p.every_ms), || {
         "checks are from a minute to 30 days apart".into()
     })?;
@@ -823,11 +825,26 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
             pin::is_bare(program) || std::path::Path::new(program).is_absolute(),
             || format!("{name}'s program {program:?} is neither a name nor an absolute path"),
         )?;
+        if s.output == (WatchOutput::Text {}) {
+            // Its one record is its whole output, which has no fields.
+            check(
+                matches!(s.key, WatchKeyRule::Constant { .. })
+                    && s.records.is_empty()
+                    && s.link.is_none()
+                    && s.fields.is_empty(),
+                || {
+                    format!(
+                        "{name} prints text, its one record: give it a constant key and no \
+                         records, link or fields"
+                    )
+                },
+            )?;
+        }
         let mut pointers = vec![("records", &s.records)];
-        if let chasm_protocol::WatchKeyRule::Pointer { pointer } = &s.key {
+        if let WatchKeyRule::Pointer { pointer } = &s.key {
             pointers.push(("key", pointer));
         }
-        if let chasm_protocol::WatchKeyRule::Constant { key } = &s.key {
+        if let WatchKeyRule::Constant { key } = &s.key {
             check(usable_key(key), || {
                 format!("{name}'s constant key is unusable")
             })?;
@@ -932,7 +949,7 @@ mod tests {
         insert_session(&db, session, "default", "/", Harness::Claude, false, 0).unwrap();
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
-        program(&bin, "flea", "#!/bin/sh\necho '{}'\n");
+        program(&bin, "feed", "#!/bin/sh\necho '{}'\n");
         Fixture {
             _dir: dir,
             db: std::sync::Mutex::new(db),
@@ -944,18 +961,19 @@ mod tests {
 
     fn proposal(program: &str) -> WatchProposal {
         WatchProposal {
-            title: "Pikler triangles · Tori".into(),
-            brief: "Only in Uusimaa.".into(),
-            matches: "New listings from now on".into(),
+            title: "Crash reports · cli".into(),
+            brief: "Only crashes on startup.".into(),
+            matches: "The issue reports a crash".into(),
             trigger: WatchTrigger::New {},
             lifetime: WatchLifetime::Ongoing {},
             every_ms: 900_000,
             sources: vec![WatchSource {
-                source: "tori".into(),
+                source: "issues".into(),
                 argv: vec![program.into(), "search".into()],
+                output: Default::default(),
                 records: "/data/results".into(),
                 key: WatchKeyRule::Pointer {
-                    pointer: "/listing_id".into(),
+                    pointer: "/issue_id".into(),
                 },
                 link: Some("/url".into()),
                 fields: vec![],
@@ -976,8 +994,8 @@ mod tests {
     }
 
     impl Fixture {
-        fn flea(&self) -> String {
-            self.bin.join("flea").display().to_string()
+        fn feed(&self) -> String {
+            self.bin.join("feed").display().to_string()
         }
 
         /// Prepares and decides `action` as chasmd does, from the app or
@@ -990,7 +1008,7 @@ mod tests {
         /// What chasmd looks up for `action` before deciding it.
         fn prepare(&self, action: &Action, from_app: bool) -> Result<Checked, Rejection> {
             // The fixture's lookup program stands in for the checking model.
-            let judge = Some(self.flea().into());
+            let judge = Some(self.feed().into());
             prepare(
                 || self.db.lock().unwrap(),
                 &self.config,
@@ -1113,23 +1131,23 @@ mod tests {
     #[test]
     fn a_proposal_pins_its_program_in_the_sessions_profile() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.flea()));
+        let (watch, rev) = f.propose(proposal(&f.feed()));
         assert_eq!(rev, WatchRev(1));
         assert_eq!(f.state(&watch), "draft");
         let spec = f.spec(&watch);
         assert_eq!(spec.profile, "default");
         assert!(spec.problems.is_empty(), "{:?}", spec.problems);
         let exe = spec.executables[0].as_ref().unwrap();
-        assert_eq!(exe.path, f.flea());
-        assert_eq!(exe.sha256, pin::hash(&f.bin.join("flea")).unwrap());
+        assert_eq!(exe.path, f.feed());
+        assert_eq!(exe.sha256, pin::hash(&f.bin.join("feed")).unwrap());
         // The proposal is kept as written.
-        assert_eq!(spec.proposal.sources[0].argv[0], f.flea());
+        assert_eq!(spec.proposal.sources[0].argv[0], f.feed());
     }
 
     #[test]
     fn an_agent_cannot_start_its_own_draft() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.flea()));
+        let (watch, rev) = f.propose(proposal(&f.feed()));
         assert!(matches!(
             rejection(f.confirm(&watch, rev, false)),
             Rejection::BadWatch { .. }
@@ -1148,8 +1166,8 @@ mod tests {
     #[test]
     fn a_changed_program_needs_review_again() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.flea()));
-        program(&f.bin, "flea", "#!/bin/sh\necho changed\n");
+        let (watch, rev) = f.propose(proposal(&f.feed()));
+        program(&f.bin, "feed", "#!/bin/sh\necho changed\n");
         // Confirming pins the program as it is now, as a new revision for
         // review, and doesn't start it.
         let reason = rejection(f.confirm(&watch, rev, true));
@@ -1162,7 +1180,7 @@ mod tests {
         assert_eq!(spec.rev, WatchRev(2));
         assert_eq!(
             spec.executables[0].as_ref().unwrap().sha256,
-            pin::hash(&f.bin.join("flea")).unwrap()
+            pin::hash(&f.bin.join("feed")).unwrap()
         );
         // The old revision is no longer the one to confirm.
         assert!(matches!(
@@ -1180,7 +1198,7 @@ mod tests {
         // for an agent; the user resuming it pins it again, at the same
         // revision.
         assert_eq!(f.simple(pause_of, &watch), done());
-        program(&f.bin, "flea", "#!/bin/sh\necho again\n");
+        program(&f.bin, "feed", "#!/bin/sh\necho again\n");
         let reason = rejection(f.simple(resume_of, &watch));
         assert!(
             matches!(&reason, Rejection::WatchChanged { reason, .. } if reason.contains("the user resumes it")),
@@ -1193,25 +1211,25 @@ mod tests {
         assert_eq!(spec.rev, rev2);
         assert_eq!(
             spec.executables[0].as_ref().unwrap().sha256,
-            pin::hash(&f.bin.join("flea")).unwrap()
+            pin::hash(&f.bin.join("feed")).unwrap()
         );
         assert_eq!(pin::repin(&spec), Ok(spec.executables.clone()));
         // A program gone can't be pinned again.
         assert_eq!(f.simple(pause_of, &watch), done());
-        std::fs::remove_file(f.bin.join("flea")).unwrap();
+        std::fs::remove_file(f.bin.join("feed")).unwrap();
         assert!(matches!(
             rejection(f.by_user(resume_of, &watch)),
             Rejection::WatchChanged { .. }
         ));
         assert_eq!(f.state(&watch), "paused");
-        program(&f.bin, "flea", "#!/bin/sh\necho again\n");
+        program(&f.bin, "feed", "#!/bin/sh\necho again\n");
         // A started watch isn't revised.
         let revised = f.act(
             Action::ReviseWatch {
                 session: f.session,
                 watch: watch.clone(),
                 base: rev2,
-                proposal: Box::new(proposal(&f.flea())),
+                proposal: Box::new(proposal(&f.feed())),
                 from: None,
             },
             false,
@@ -1224,7 +1242,7 @@ mod tests {
     #[test]
     fn a_resume_overtaken_by_a_pause_is_refused() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.flea()));
+        let (watch, rev) = f.propose(proposal(&f.feed()));
         assert_eq!(f.confirm(&watch, rev, true), done());
         assert_eq!(f.simple(pause_of, &watch), done());
         let stale = resume_of(f.session, watch.clone());
@@ -1266,7 +1284,7 @@ mod tests {
     fn a_codex_or_pi_model_checks_too() {
         let f = fixture();
         for harness in [Harness::Codex, Harness::Pi] {
-            let mut p = proposal(&f.flea());
+            let mut p = proposal(&f.feed());
             p.model = Some(WatchModel {
                 harness,
                 model: "gpt-6.3-astra".into(),
@@ -1274,7 +1292,7 @@ mod tests {
             let (watch, _) = f.propose(p);
             assert_eq!(f.spec(&watch).problems, [] as [String; 0], "{harness:?}");
         }
-        let mut p = proposal(&f.flea());
+        let mut p = proposal(&f.feed());
         p.model = Some(WatchModel {
             harness: Harness::Agy,
             model: "gemini-4-neon".into(),
@@ -1288,8 +1306,8 @@ mod tests {
     #[test]
     fn a_revision_made_while_confirming_is_never_started_by_it() {
         let f = fixture();
-        let (watch, _) = f.propose(proposal(&f.flea()));
-        program(&f.bin, "flea", "#!/bin/sh\necho changed\n");
+        let (watch, _) = f.propose(proposal(&f.feed()));
+        program(&f.bin, "feed", "#!/bin/sh\necho changed\n");
         assert!(matches!(
             rejection(f.confirm(&watch, WatchRev(2), true)),
             Rejection::WatchChanged {
@@ -1331,8 +1349,8 @@ mod tests {
     #[test]
     fn a_problem_found_since_the_proposal_shows_as_a_new_revision() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.flea()));
-        std::fs::remove_file(f.bin.join("flea")).unwrap();
+        let (watch, rev) = f.propose(proposal(&f.feed()));
+        std::fs::remove_file(f.bin.join("feed")).unwrap();
         let reason = rejection(f.confirm(&watch, rev, true));
         assert!(
             matches!(&reason, Rejection::WatchChanged { rev: WatchRev(2), reason } if reason.contains("not an executable")),
@@ -1357,14 +1375,14 @@ mod tests {
         let foreign = f.act(
             Action::ProposeWatch {
                 session: f.session,
-                proposal: Box::new(proposal(&f.flea())),
+                proposal: Box::new(proposal(&f.feed())),
                 replaces: None,
                 from: Some(other),
             },
             false,
         );
         assert!(matches!(rejection(foreign), Rejection::BadWatch { .. }));
-        let (watch, rev) = f.propose(proposal(&f.flea()));
+        let (watch, rev) = f.propose(proposal(&f.feed()));
         // Through another session, it isn't there.
         for action in [
             Action::ConfirmWatch {
@@ -1398,7 +1416,7 @@ mod tests {
     #[test]
     fn lifecycle_actions_are_idempotent() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.flea()));
+        let (watch, rev) = f.propose(proposal(&f.feed()));
         assert!(matches!(
             rejection(f.simple(pause_of, &watch)),
             Rejection::BadWatch { .. }
@@ -1428,7 +1446,7 @@ mod tests {
             Rejection::BadWatch { .. }
         ));
         // A stopped draft is discarded.
-        let (draft, _) = f.propose(proposal(&f.flea()));
+        let (draft, _) = f.propose(proposal(&f.feed()));
         f.simple(stop_of, &draft);
         let reason: String =
             f.db.lock()
@@ -1448,12 +1466,12 @@ mod tests {
     #[test]
     fn confirming_a_replacement_ends_the_watch_it_replaces() {
         let f = fixture();
-        let (old, rev) = f.propose(proposal(&f.flea()));
+        let (old, rev) = f.propose(proposal(&f.feed()));
         f.confirm(&old, rev, true);
         let created = f.act(
             Action::ProposeWatch {
                 session: f.session,
-                proposal: Box::new(proposal(&f.flea())),
+                proposal: Box::new(proposal(&f.feed())),
                 replaces: Some(old.clone()),
                 from: None,
             },
@@ -1475,7 +1493,7 @@ mod tests {
         let other = f.act(
             Action::ProposeWatch {
                 session: f.session,
-                proposal: Box::new(proposal(&f.flea())),
+                proposal: Box::new(proposal(&f.feed())),
                 replaces: Some(old.clone()),
                 from: None,
             },
@@ -1483,11 +1501,11 @@ mod tests {
         );
         assert!(matches!(rejection(other), Rejection::BadWatch { .. }));
         // Nor is a draft replaced: it would leave what it replaces running.
-        let (draft, _) = f.propose(proposal(&f.flea()));
+        let (draft, _) = f.propose(proposal(&f.feed()));
         let chained = f.act(
             Action::ProposeWatch {
                 session: f.session,
-                proposal: Box::new(proposal(&f.flea())),
+                proposal: Box::new(proposal(&f.feed())),
                 replaces: Some(draft),
                 from: None,
             },
@@ -1499,7 +1517,7 @@ mod tests {
     #[test]
     fn a_watch_failing_or_out_of_time_resumes_only_if_it_can_run() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.flea()));
+        let (watch, rev) = f.propose(proposal(&f.feed()));
         f.confirm(&watch, rev, true);
         let fail = WatchPause::Failures {
             count: 3,
@@ -1524,7 +1542,7 @@ mod tests {
     #[test]
     fn an_archived_session_takes_no_new_watch() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.flea()));
+        let (watch, rev) = f.propose(proposal(&f.feed()));
         {
             let db = f.db.lock().unwrap();
             disposition::archive(
@@ -1542,7 +1560,7 @@ mod tests {
         let again = f.act(
             Action::ProposeWatch {
                 session: f.session,
-                proposal: Box::new(proposal(&f.flea())),
+                proposal: Box::new(proposal(&f.feed())),
                 replaces: None,
                 from: None,
             },
@@ -1564,7 +1582,7 @@ mod tests {
             ),
             (
                 "relative",
-                Box::new(|p| p.sources[0].argv[0] = "./flea".into()),
+                Box::new(|p| p.sources[0].argv[0] = "./feed".into()),
             ),
             ("empty argv", Box::new(|p| p.sources[0].argv.clear())),
             (
@@ -1587,6 +1605,46 @@ mod tests {
                 Box::new(|p| p.caveats = vec!["c".repeat(1000); 1100]),
             ),
             ("max runs", Box::new(|p| p.max_runs = Some(0))),
+            ("blank matches", Box::new(|p| p.matches = " ".into())),
+            ("model without matches", Box::new(|p| p.matches.clear())),
+            (
+                "crossing without a model",
+                Box::new(|p| {
+                    p.matches.clear();
+                    p.model = None;
+                    p.trigger = WatchTrigger::Crossing {};
+                }),
+            ),
+            (
+                "text by pointer",
+                Box::new(|p| {
+                    p.sources[0] = text_source(&p.sources[0].argv[0]);
+                    p.sources[0].key = WatchKeyRule::Pointer {
+                        pointer: "/text".into(),
+                    };
+                }),
+            ),
+            (
+                "text records",
+                Box::new(|p| {
+                    p.sources[0] = text_source(&p.sources[0].argv[0]);
+                    p.sources[0].records = "/text".into();
+                }),
+            ),
+            (
+                "text link",
+                Box::new(|p| {
+                    p.sources[0] = text_source(&p.sources[0].argv[0]);
+                    p.sources[0].link = Some("/text".into());
+                }),
+            ),
+            (
+                "text fields",
+                Box::new(|p| {
+                    p.sources[0] = text_source(&p.sources[0].argv[0]);
+                    p.sources[0].fields = vec!["/text".into()];
+                }),
+            ),
             (
                 "deadline",
                 Box::new(|p| p.limits.deadline_ms = Some(91_000)),
@@ -1596,7 +1654,7 @@ mod tests {
                 "seeds",
                 Box::new(|p| {
                     let key = WatchKey {
-                        source: "tori".into(),
+                        source: "issues".into(),
                         id: "1".into(),
                     };
                     p.seeds = vec![
@@ -1613,7 +1671,7 @@ mod tests {
             ),
         ];
         for (name, edit) in cases {
-            let mut p = proposal(&f.flea());
+            let mut p = proposal(&f.feed());
             edit(&mut p);
             let result = f.act(
                 Action::ProposeWatch {
@@ -1632,15 +1690,65 @@ mod tests {
         assert!(is_pointer("") && is_pointer("/a~0b~1c") && !is_pointer("/a~"));
     }
 
+    fn text_source(program: &str) -> WatchSource {
+        WatchSource {
+            source: "status".into(),
+            argv: vec![program.into(), "status".into()],
+            output: WatchOutput::Text {},
+            records: String::new(),
+            key: WatchKeyRule::Constant { key: "page".into() },
+            link: None,
+            fields: vec![],
+            coverage: "the status page".into(),
+        }
+    }
+
+    #[test]
+    fn a_model_comes_with_what_matches() {
+        let f = fixture();
+        // Without matches or a model, every record counts: nothing to
+        // choose, and the brief is optional.
+        let mut p = proposal(&f.feed());
+        p.matches.clear();
+        p.brief.clear();
+        p.model = None;
+        p.trigger = WatchTrigger::Changed {};
+        p.sources = vec![text_source(&f.feed())];
+        let (watch, _) = f.propose(p);
+        let spec = f.spec(&watch);
+        assert!(spec.problems.is_empty(), "{:?}", spec.problems);
+        // With matches, a model is still to choose.
+        let mut p = proposal(&f.feed());
+        p.model = None;
+        let (watch, _) = f.propose(p);
+        assert_eq!(
+            f.spec(&watch).problems,
+            ["choose the model its checks run with"]
+        );
+        // With matches, a brief is required.
+        let mut p = proposal(&f.feed());
+        p.brief.clear();
+        let result = f.act(
+            Action::ProposeWatch {
+                session: f.session,
+                proposal: Box::new(p),
+                replaces: None,
+                from: None,
+            },
+            false,
+        );
+        assert!(matches!(rejection(result), Rejection::BadWatch { .. }));
+    }
+
     #[test]
     fn shells_interpreters_and_runners_are_lookup_programs() {
         let f = fixture();
         let python = f.bin.join("python3");
         program(&f.bin, "python3", "#!/bin/sh\n");
-        std::os::unix::fs::symlink(&python, f.bin.join("tori")).unwrap();
-        let tori = f.bin.join("tori").display().to_string();
+        std::os::unix::fs::symlink(&python, f.bin.join("issues")).unwrap();
+        let issues = f.bin.join("issues").display().to_string();
         for argv in [
-            vec![tori.clone(), "look.py".into()],
+            vec![issues.clone(), "look.py".into()],
             vec![python.display().to_string(), "look.py".into()],
             vec!["/bin/sh".into(), "-c".into(), "echo '{}'".into()],
         ] {
@@ -1656,7 +1764,7 @@ mod tests {
     #[test]
     fn many_sources_arguments_and_fields_are_taken() {
         let f = fixture();
-        let mut p = proposal(&f.flea());
+        let mut p = proposal(&f.feed());
         p.sources = vec![p.sources[0].clone(); 12];
         for (i, s) in p.sources.iter_mut().enumerate() {
             s.source = format!("s{i}");
@@ -1672,9 +1780,9 @@ mod tests {
     #[test]
     fn the_views_show_a_sessions_watches_only() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.flea()));
+        let (watch, rev) = f.propose(proposal(&f.feed()));
         f.confirm(&watch, rev, true);
-        let (draft, _) = f.propose(proposal(&f.flea()));
+        let (draft, _) = f.propose(proposal(&f.feed()));
         let db = f.db.lock().unwrap();
         let scope = chasm_protocol::WatchScope::Session { session: f.session };
         let list = crate::watches::view::summaries(&db, &scope).unwrap();

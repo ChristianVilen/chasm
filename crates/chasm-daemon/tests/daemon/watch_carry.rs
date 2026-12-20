@@ -37,11 +37,11 @@ fn db(live: &Live) -> rusqlite::Connection {
 /// Commits a finding batch of one item to `watch`, as a check would.
 fn find(live: &Live, watch: &str, id: &str, summary: &str) {
     let body = serde_json::json!({
-        "title": "Pikler triangles",
+        "title": "Crash reports",
         "items": [{
-            "key": { "source": "tori", "id": id },
+            "key": { "source": "issues", "id": id },
             "summary": summary,
-            "reason": "under the limit and available",
+            "reason": "the report shows a crash log.",
             "link": format!("https://example.com/{id}"),
         }],
     });
@@ -82,7 +82,7 @@ fn a_finding_is_carried_once_with_the_user_s_next_message() {
     let received = || fs::read_to_string(live.fake.path().join("received-0")).unwrap_or_default();
     let block = "<chasm-watch-findings>";
 
-    find(&live, "w1", "1", "€70 · Vantaa");
+    find(&live, "w1", "1", "#70 · crash on startup");
     // Another agent's message carries nothing. Its turn waits for an
     // approval, so the user's message waits in the queue.
     send(&mut app, "approval", Some(other));
@@ -93,7 +93,7 @@ fn a_finding_is_carried_once_with_the_user_s_next_message() {
     assert!(!received().contains(block), "{}", received());
     send(&mut app, "does that one fold?", None);
     // A batch found after the message was sent, before it goes, isn't its.
-    find(&live, "w1", "2", "€40 · Espoo");
+    find(&live, "w1", "2", "#40 · crash on exit");
     let request = live.live_state(&session_id).open_requests[0].id.clone();
     let approved = app.act(Action::Approve {
         session,
@@ -107,8 +107,11 @@ fn a_finding_is_carried_once_with_the_user_s_next_message() {
     });
     let heard = received();
     assert_eq!(heard.matches(block).count(), 1, "{heard}");
-    assert!(heard.contains("[tori:1] €70 · Vantaa"), "{heard}");
-    assert!(!heard.contains("[tori:2]"), "{heard}");
+    assert!(
+        heard.contains("[issues:1] #70 · crash on startup"),
+        "{heard}"
+    );
+    assert!(!heard.contains("[issues:2]"), "{heard}");
     assert!(
         heard.find(block) < heard.find("does that one fold?"),
         "{heard}"
@@ -131,8 +134,8 @@ fn a_finding_is_carried_once_with_the_user_s_next_message() {
     wait_until("the next message", || received().contains("and the other?"));
     let heard = received();
     assert_eq!(heard.matches(block).count(), 2, "{heard}");
-    assert_eq!(heard.matches("[tori:1]").count(), 1, "{heard}");
-    assert!(heard.contains("[tori:2] €40 · Espoo"), "{heard}");
+    assert_eq!(heard.matches("[issues:1]").count(), 1, "{heard}");
+    assert!(heard.contains("[issues:2] #40 · crash on exit"), "{heard}");
     send(&mut app, "thanks", None);
     wait_until("the last message", || received().contains("thanks"));
     assert_eq!(received().matches(block).count(), 2, "{}", received());

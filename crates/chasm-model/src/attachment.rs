@@ -183,8 +183,8 @@ pub fn file_name(path: &str) -> &str {
 }
 
 /// `text` with each absolute path of more than one part, a word of it,
-/// as its file name: "cannot read /opt/bin/flea: denied" reads "cannot
-/// read flea: denied".
+/// as its file name: "cannot read /opt/bin/feed: denied" reads "cannot
+/// read feed: denied".
 pub fn short_paths(text: &str) -> String {
     (text.split(' '))
         .map(|word| match word.strip_prefix('/') {

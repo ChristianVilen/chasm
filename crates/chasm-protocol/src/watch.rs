@@ -57,6 +57,10 @@ pub enum WatchTrigger {
     /// An item going from a definite no to yes. The first scan is
     /// recorded silently.
     Crossing {},
+    /// A known item whose content (its source's `fields`, or the whole
+    /// record) differs from the last scan's, and that qualifies. The first
+    /// scan and an item's first sighting are recorded silently.
+    Changed {},
 }
 
 /// When a watch ends by itself.
@@ -77,8 +81,31 @@ pub enum WatchKeyRule {
     Constant { key: String },
 }
 
+/// What a source prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WatchOutput {
+    /// JSON, its records where `records` points.
+    Json {},
+    /// Plain text: all of it, trimmed, is the one record of a single
+    /// target, `{"text": "..."}`, under a constant key. Such a source names
+    /// no records, link or fields.
+    Text {},
+}
+
+impl Default for WatchOutput {
+    fn default() -> Self {
+        WatchOutput::Json {}
+    }
+}
+
+impl WatchOutput {
+    fn is_json(&self) -> bool {
+        *self == WatchOutput::Json {}
+    }
+}
+
 /// One reviewed lookup: a program run with literal arguments, no implicit
-/// shell, that prints JSON.
+/// shell, that prints JSON or plain text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchSource {
     /// The namespace of its keys, such as `cli-issues`. Sources may share one,
@@ -89,15 +116,19 @@ pub struct WatchSource {
     /// makes a revision, and a check runs the pinned program
     /// ([`WatchSpec::executables`]) with the rest of these arguments.
     pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "WatchOutput::is_json")]
+    pub output: WatchOutput,
     /// A JSON pointer to the array of records, or to the one record, an
-    /// object, of a source with a single target.
+    /// object, of a source with a single target. Empty, the whole output.
+    #[serde(default)]
     pub records: String,
     pub key: WatchKeyRule,
     /// A JSON pointer within a record to its HTTP(S) link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
-    /// JSON pointers within a record to what the checking agent is given;
-    /// empty for the whole record.
+    /// JSON pointers within a record to what the checking agent is given
+    /// and what a [`WatchTrigger::Changed`] compares; empty for the whole
+    /// record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<String>,
     /// What one scan covers, as shown in review, such as "newest 30
@@ -161,17 +192,23 @@ pub struct WatchProposal {
     pub title: String,
     /// What the checking agent judges each record against: the relevant
     /// corrections, exclusions and how to tell results apart.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub brief: String,
     /// What makes one record qualify, as one sentence shown in review.
     /// The checking agent judges each scan on its own, so it states the
-    /// condition only: `trigger` decides what is new.
+    /// condition only: `trigger` decides what is new. Empty for a watch
+    /// with no checking agent, where every record qualifies and `trigger`
+    /// alone decides what is reported.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub matches: String,
     pub trigger: WatchTrigger,
     pub lifetime: WatchLifetime,
     /// Between checks; at least a minute.
     pub every_ms: u64,
     pub sources: Vec<WatchSource>,
-    /// None asks for one in review; a revision without one can't start.
+    /// The checking agent of a watch with `matches`. None there asks for
+    /// one in review, and a revision without one can't start; a watch
+    /// without `matches` has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<WatchModel>,
     /// Items never reported.
@@ -193,6 +230,13 @@ pub struct WatchProposal {
     /// What its sources can't establish, shown in review.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caveats: Vec<String>,
+}
+
+impl WatchProposal {
+    /// Whether a checking agent judges its records: it says what matches.
+    pub fn judged(&self) -> bool {
+        !self.matches.is_empty()
+    }
 }
 
 /// One revision of a watch: its proposal as chasmd resolved it, which is
@@ -236,8 +280,6 @@ pub enum WatchPause {
     ExecutableChanged { path: String },
     /// The checking agent's model or harness isn't available.
     ModelUnavailable { detail: String },
-    /// It remembers as many items as a watch may.
-    KeyLimit { limit: u32 },
     /// Bounded.
     Other { detail: String },
 }
@@ -429,6 +471,10 @@ pub struct WatchFinding {
     pub items: Vec<FindingItem>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more: u32,
+    /// Its items changed ([`WatchTrigger::Changed`]) rather than newly
+    /// matched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
     /// The watch ended with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
@@ -462,18 +508,19 @@ mod tests {
 
     fn proposal() -> WatchProposal {
         WatchProposal {
-            title: "Pikler triangles · Tori".into(),
-            brief: "Only in Uusimaa. Exclude sold listings.".into(),
-            matches: "New listings from now on".into(),
+            title: "Crash reports · cli".into(),
+            brief: "Only crashes on startup. Skip duplicates.".into(),
+            matches: "The issue reports a crash".into(),
             trigger: WatchTrigger::New {},
             lifetime: WatchLifetime::Ongoing {},
             every_ms: 900_000,
             sources: vec![WatchSource {
-                source: "tori".into(),
-                argv: vec!["flea".into(), "--format".into(), "json".into()],
-                records: "/data/results".into(),
+                source: "cli-issues".into(),
+                argv: vec!["gh".into(), "issue".into(), "list".into()],
+                output: WatchOutput::Json {},
+                records: "".into(),
                 key: WatchKeyRule::Pointer {
-                    pointer: "/listing_id".into(),
+                    pointer: "/number".into(),
                 },
                 link: Some("/url".into()),
                 fields: vec![],
@@ -510,6 +557,49 @@ mod tests {
     }
 
     #[test]
+    fn a_text_source_without_a_model_omits_its_condition() {
+        let mut p = proposal();
+        p.brief.clear();
+        p.matches.clear();
+        p.trigger = WatchTrigger::Changed {};
+        p.sources[0] = WatchSource {
+            source: "status".into(),
+            argv: vec![
+                "curl".into(),
+                "-s".into(),
+                "https://example.com/status".into(),
+            ],
+            output: WatchOutput::Text {},
+            records: String::new(),
+            key: WatchKeyRule::Constant { key: "page".into() },
+            link: None,
+            fields: vec![],
+            coverage: "the status page".into(),
+        };
+        assert!(!p.judged());
+        let json = round_trip(&p);
+        for absent in ["brief", "matches", "model"] {
+            assert!(json.get(absent).is_none(), "{absent} written");
+        }
+        assert_eq!(
+            json["sources"][0]["output"],
+            serde_json::json!({ "Text": {} })
+        );
+        assert_eq!(json["trigger"], serde_json::json!({ "Changed": {} }));
+        // A JSON source writes no output, and one read without it is JSON.
+        let mut json = round_trip(&proposal());
+        assert!(json["sources"][0].get("output").is_none());
+        json["sources"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("records");
+        let read: WatchProposal = serde_json::from_value(json).unwrap();
+        assert_eq!(read.sources[0].output, WatchOutput::Json {});
+        assert_eq!(read.sources[0].records, "");
+        assert!(read.judged());
+    }
+
+    #[test]
     fn a_spec_round_trips_with_its_pins() {
         let mut proposal = proposal();
         proposal.model = Some(WatchModel {
@@ -518,7 +608,7 @@ mod tests {
         });
         proposal.seeds = vec![WatchSeed {
             key: WatchKey {
-                source: "tori".into(),
+                source: "cli-issues".into(),
                 id: "123".into(),
             },
             last: Some(false),
@@ -529,7 +619,7 @@ mod tests {
             profile: "default".into(),
             proposal,
             executables: vec![Some(WatchExecutable {
-                path: "/usr/local/bin/flea".into(),
+                path: "/usr/local/bin/gh".into(),
                 sha256: "ab".repeat(32),
             })],
             problems: vec![],
@@ -543,7 +633,7 @@ mod tests {
             "id": "w1",
             "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
             "profile": "default",
-            "title": "Tori",
+            "title": "Crash reports",
             "state": { "Paused": { "reason": { "Failures": { "count": 3, "last": "exit 1" } }, "since_ms": 5 } },
             "rev": 1,
             "trigger": { "Crossing": {} },
@@ -565,20 +655,23 @@ mod tests {
             watch: WatchId("w1".into()),
             run: WatchRunId(40),
             at_ms: 1_700_000_000_000,
-            title: "Tori".into(),
+            title: "Crash reports".into(),
             items: vec![FindingItem {
                 key: WatchKey {
-                    source: "tori".into(),
+                    source: "cli-issues".into(),
                     id: "123".into(),
                 },
-                summary: "€70 · Vantaa".into(),
-                reason: "Listed as available.".into(),
-                link: Some("https://www.tori.fi/123".into()),
+                summary: "Crash on startup".into(),
+                reason: "The report shows a panic at launch.".into(),
+                link: Some("https://github.com/acme/cli/issues/123".into()),
             }],
             more: 0,
+            changed: false,
             ended: false,
         });
-        assert!(json.get("more").is_none() && json.get("ended").is_none());
+        for absent in ["more", "changed", "ended"] {
+            assert!(json.get(absent).is_none(), "{absent} written");
+        }
         assert_eq!(json["id"], 7);
     }
 

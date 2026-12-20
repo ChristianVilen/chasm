@@ -1131,15 +1131,16 @@ fn deleting_a_side_chat_stops_its_watch_check_at_once() {
     wait_turn(&live, &side.to_string(), 1);
 
     let proposal = chasm_protocol::WatchProposal {
-        title: "Pikler".into(),
-        brief: "Only in Uusimaa.".into(),
-        matches: "Listings for sale".into(),
+        title: "Crash".into(),
+        brief: "Only crashes on startup.".into(),
+        matches: "Issues that report a crash".into(),
         trigger: chasm_protocol::WatchTrigger::New {},
         lifetime: chasm_protocol::WatchLifetime::Ongoing {},
         every_ms: 900_000,
         sources: vec![chasm_protocol::WatchSource {
-            source: "tori".into(),
+            source: "issues".into(),
             argv: vec![feed],
+            output: Default::default(),
             records: "/results".into(),
             key: chasm_protocol::WatchKeyRule::Pointer {
                 pointer: "/id".into(),

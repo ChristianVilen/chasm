@@ -294,7 +294,6 @@ fn state_text(state: &WatchState, now: i64) -> String {
                 WatchPause::ModelUnavailable { detail } => {
                     format!("its model is unavailable: {detail}")
                 }
-                WatchPause::KeyLimit { limit } => format!("it remembers {limit} items, the most"),
                 WatchPause::Other { detail } => short_paths(detail),
             };
             format!("paused {why} since {}", clock(*since_ms, now))
@@ -303,7 +302,7 @@ fn state_text(state: &WatchState, now: i64) -> String {
             let why = match reason {
                 WatchEnd::Stopped {} => "stopped".to_owned(),
                 WatchEnd::Discarded {} => "discarded".to_owned(),
-                WatchEnd::Matched { .. } => "found its match".to_owned(),
+                WatchEnd::Matched { .. } => "reported its finding".to_owned(),
                 WatchEnd::Expired {} => "expired".to_owned(),
                 WatchEnd::MaxRuns {} => "ran its checks".to_owned(),
                 WatchEnd::Archived {} => "agent archived".to_owned(),
@@ -320,6 +319,7 @@ fn kind(trigger: WatchTrigger, lifetime: WatchLifetime) -> String {
         WatchTrigger::New {} => "new items",
         WatchTrigger::FirstQualifying {} => "qualifying items",
         WatchTrigger::Crossing {} => "items turning into a match",
+        WatchTrigger::Changed {} => "changed items",
     };
     let lifetime = match lifetime {
         WatchLifetime::Ongoing {} => "until stopped",
@@ -364,16 +364,23 @@ fn show(d: &WatchDetail, now: i64) -> String {
         spec.profile
     );
     out += &format!(
-        "every {}: {}\nmatches: {}\n",
+        "every {}: {}\n",
         chasm_protocol::every_text(p.every_ms),
         kind(p.trigger, p.lifetime),
-        p.matches
     );
-    out += &match &p.model {
-        Some(m) => format!("model: {} {}\n", m.harness.as_str(), m.model),
-        None => "model: not chosen\n".to_owned(),
+    out += &match (&p.model, p.judged()) {
+        (_, false) => "matches: every record (no model)\n".to_owned(),
+        (Some(m), true) => format!(
+            "matches: {}\nmodel: {} {}\n",
+            p.matches,
+            m.harness.as_str(),
+            m.model
+        ),
+        (None, true) => format!("matches: {}\nmodel: not chosen\n", p.matches),
     };
-    out += &format!("brief:\n  {}\n", p.brief.replace('\n', "\n  "));
+    if !p.brief.is_empty() {
+        out += &format!("brief:\n  {}\n", p.brief.replace('\n', "\n  "));
+    }
     for (source, exe) in p.sources.iter().zip(&spec.executables) {
         out += &format!(
             "source {}: {}\n  covers {}\n",
@@ -450,15 +457,22 @@ fn outcome_text(o: &WatchRunOutcome) -> String {
 }
 
 fn finding_text(f: &WatchFinding, now: i64) -> String {
+    let (one, many) = match f.changed {
+        true => ("change", "changes"),
+        false => ("item", "items"),
+    };
+    let n = f.items.len();
     let mut out = format!(
-        "#{} {} · {} item{}\n",
+        "#{} {} · {n} {}\n",
         f.id.0,
         clock(f.at_ms, now),
-        f.items.len(),
-        if f.items.len() == 1 { "" } else { "s" }
+        if n == 1 { one } else { many }
     );
     for item in &f.items {
-        out += &format!("  {}: {}\n    {}\n", item.key.id, item.summary, item.reason);
+        out += &format!("  {}: {}\n", item.key.id, item.summary);
+        if !item.reason.is_empty() {
+            out += &format!("    {}\n", item.reason);
+        }
         if let Some(link) = &item.link {
             out += &format!("    {link}\n");
         }
@@ -475,11 +489,33 @@ mod tests {
 
     #[test]
     fn the_skill_s_example_is_a_proposal() {
-        let section = chasm_core::skill::WATCH;
-        let start = section.find("```json\n").unwrap() + "```json\n".len();
-        let json = &section[start..start + section[start..].find("```").unwrap()];
-        let p: WatchProposal = serde_json::from_str(json).unwrap();
-        assert_eq!(p.seeds.len(), 2);
+        let examples: Vec<WatchProposal> = (chasm_core::skill::WATCH.split("```json\n").skip(1))
+            .map(|block| serde_json::from_str(&block[..block.find("```").unwrap()]).unwrap())
+            .collect();
+        assert_eq!(examples.len(), 2);
+        assert_eq!(examples[0].seeds.len(), 2);
+        assert!(examples[0].judged());
+        let text = &examples[1];
+        assert!(!text.judged() && text.model.is_none());
+        assert_eq!(text.trigger, WatchTrigger::Changed {});
+        assert_eq!(text.sources[0].output, chasm_protocol::WatchOutput::Text {});
+    }
+
+    #[test]
+    fn a_batch_of_changes_reads_as_such() {
+        let finding: WatchFinding = serde_json::from_value(serde_json::json!({
+            "id": 3, "watch": "w1", "run": 1, "title": "Status page", "at_ms": 0, "changed": true,
+            "items": [{ "key": { "source": "status", "id": "page" },
+                        "summary": "Degraded performance", "reason": "", "link": null }]
+        }))
+        .unwrap();
+        assert_eq!(
+            finding_text(&finding, 0),
+            format!(
+                "#3 {} · 1 change\n  page: Degraded performance\n",
+                clock(0, 0)
+            )
+        );
     }
 
     #[test]
@@ -489,13 +525,13 @@ mod tests {
             since_ms: 0,
         };
         let changed = paused(WatchPause::ExecutableChanged {
-            path: "/tmp/chasm-routed-4248cda1/fixture/flea".into(),
+            path: "/tmp/chasm-routed-4248cda1/fixture/feed".into(),
         });
-        assert!(state_text(&changed, 0).starts_with("paused flea changed since it was reviewed"));
+        assert!(state_text(&changed, 0).starts_with("paused feed changed since it was reviewed"));
         let other = paused(WatchPause::Other {
-            detail: "cannot read /opt/tools/bin/flea: denied".into(),
+            detail: "cannot read /opt/tools/bin/feed: denied".into(),
         });
-        assert!(state_text(&other, 0).starts_with("paused cannot read flea: denied since"));
+        assert!(state_text(&other, 0).starts_with("paused cannot read feed: denied since"));
     }
 
     #[test]
@@ -504,9 +540,9 @@ mod tests {
         let file = dir.path().join("p.json");
         std::fs::write(
             &file,
-            r#"{"title":"Tori","brief":"b","matches":"m","trigger":{"New":{}},
+            r#"{"title":"Issues","brief":"b","matches":"m","trigger":{"New":{}},
                 "lifetime":{"Once":{}},"every_ms":900000,
-                "sources":[{"source":"tori","argv":["flea"],"records":"/data",
+                "sources":[{"source":"issues","argv":["feed"],"records":"/data",
                   "key":{"Pointer":{"pointer":"/id"}},"coverage":"newest 30"}]}"#,
         )
         .unwrap();

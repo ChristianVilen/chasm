@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use chasm_protocol::{
     FindingId, FindingItem, WatchEnd, WatchKey, WatchPause, WatchRunOutcome, WatchSpec, WatchStage,
+    WatchTrigger,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,9 @@ fn next(spec: &WatchSpec, anchor: i64, after: i64, expires: Option<i64>) -> i64 
 pub(crate) struct Card {
     pub title: String,
     pub items: Vec<FindingItem>,
+    /// Its items changed rather than newly matched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
 }
@@ -88,6 +92,8 @@ pub(crate) struct Found {
     pub reason: String,
     /// Read from the record, HTTP(S) only.
     pub link: Option<String>,
+    /// A hash of the record as judged ([`super::observations::content`]).
+    pub content: i64,
 }
 
 /// What a check came to: what [`super::runner::check`] returns and
@@ -455,18 +461,25 @@ pub(crate) fn claim(db: &mut Connection, now: i64, busy: &[String]) -> rusqlite:
 
 fn write_item(tx: &Connection, watch: &str, key: &str, m: Memory) -> rusqlite::Result<()> {
     tx.prepare_cached(
-        "INSERT INTO watch_items (watch, item_key, last_yes, reported, pending_new) \
-         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (watch, item_key) DO UPDATE SET \
+        "INSERT INTO watch_items (watch, item_key, last_yes, reported, pending_new, content) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (watch, item_key) DO UPDATE SET \
          last_yes = excluded.last_yes, reported = excluded.reported, \
-         pending_new = excluded.pending_new",
+         pending_new = excluded.pending_new, content = excluded.content",
     )?
-    .execute(params![watch, key, m.last, m.reported, m.pending_new])
+    .execute(params![
+        watch,
+        key,
+        m.last,
+        m.reported,
+        m.pending_new,
+        m.content
+    ])
     .map(drop)
 }
 
 fn read_item(tx: &Connection, watch: &str, key: &str) -> rusqlite::Result<Option<Memory>> {
     tx.prepare_cached(
-        "SELECT last_yes, reported, pending_new FROM watch_items \
+        "SELECT last_yes, reported, pending_new, content FROM watch_items \
          WHERE watch = ?1 AND item_key = ?2",
     )?
     .query_row([watch, key], |r| {
@@ -474,6 +487,7 @@ fn read_item(tx: &Connection, watch: &str, key: &str) -> rusqlite::Result<Option
             last: r.get(0)?,
             reported: r.get(1)?,
             pending_new: r.get(2)?,
+            content: r.get(3)?,
         })
     })
     .optional()
@@ -650,6 +664,7 @@ pub(crate) fn finish_with(
             let card = Card {
                 title: spec.proposal.title.clone(),
                 items: a.items,
+                changed: spec.proposal.trigger == (WatchTrigger::Changed {}),
                 ended: matched || out_of_runs,
             };
             tx.execute(
@@ -813,6 +828,7 @@ fn scan(
         .map(|(key, f)| Observation {
             key,
             verdict: f.verdict,
+            content: f.content,
         })
         .collect();
     let rule = Rule::from(spec);
@@ -884,9 +900,9 @@ mod tests {
 
     fn spec(trigger: &str, lifetime: &str, extra: serde_json::Value) -> String {
         let mut proposal = json!({
-            "title": "Pikler triangles",
-            "brief": "Only in Uusimaa.",
-            "matches": "new listings",
+            "title": "Crash reports",
+            "brief": "Only crashes on startup.",
+            "matches": "new crash reports",
             "trigger": { trigger: {} },
             "lifetime": { lifetime: {} },
             "every_ms": MIN,
@@ -907,13 +923,14 @@ mod tests {
 
     fn found(id: &str, verdict: Option<bool>) -> Found {
         Found {
+            content: 0,
             key: WatchKey {
-                source: "tori".into(),
+                source: "issues".into(),
                 id: id.into(),
             },
             verdict,
-            summary: format!("listing {id}"),
-            reason: "available".into(),
+            summary: format!("issue {id}"),
+            reason: "a panic".into(),
             link: Some(format!("https://example.com/{id}")),
         }
     }
@@ -1028,7 +1045,7 @@ mod tests {
         )
         .expect("a batch");
         let card = &cards(&db, "w")[0];
-        assert_eq!(card.title, "Pikler triangles");
+        assert_eq!(card.title, "Crash reports");
         let ids: Vec<_> = card.items.iter().map(|i| i.key.id.as_str()).collect();
         assert_eq!(ids, ["c", "d"]);
         assert_eq!(card.items[0].link.as_deref(), Some("https://example.com/c"));
@@ -1054,6 +1071,45 @@ mod tests {
             None
         );
         assert_eq!(cards(&db, "w").len(), 1);
+    }
+
+    #[test]
+    fn changed_keeps_each_item_s_content_and_marks_its_cards() {
+        let (_dir, mut db) = open();
+        start(&db, "w", &spec("Changed", "Ongoing", json!({})), T0);
+        let mut at = T0;
+        let mut check = |db: &mut Connection, items: &[(&str, i64)]| {
+            let c = take(db, at);
+            let found = items
+                .iter()
+                .map(|&(id, content)| Found {
+                    content,
+                    ..found(id, YES)
+                })
+                .collect();
+            at += MIN;
+            committed(finish(db, &c, Outcome::Scan(found), at - MIN + 5).unwrap())
+        };
+        assert_eq!(
+            check(&mut db, &[("a", 1)]),
+            None,
+            "the first scan is silent"
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT content FROM watch_items WHERE item_key = '[\"issues\",\"a\"]'"
+            ),
+            1
+        );
+        assert_eq!(check(&mut db, &[("a", 1), ("b", 7)]), None);
+        assert!(check(&mut db, &[("a", 2), ("b", 7)]).is_some());
+        assert_eq!(check(&mut db, &[("a", 2), ("b", 7)]), None);
+        let cards = cards(&db, "w");
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].changed);
+        let ids: Vec<_> = cards[0].items.iter().map(|i| i.key.id.as_str()).collect();
+        assert_eq!(ids, ["a"]);
     }
 
     #[test]
@@ -1232,8 +1288,8 @@ mod tests {
             "New",
             "Ongoing",
             json!({
-                "ignore": [{ "source": "tori", "id": "sold" }],
-                "seeds": [{ "key": { "source": "tori", "id": "discussed" } }],
+                "ignore": [{ "source": "issues", "id": "fixed" }],
+                "seeds": [{ "key": { "source": "issues", "id": "discussed" } }],
             }),
         );
         start(&db, "w", &spec, T0);
@@ -1244,7 +1300,7 @@ mod tests {
             finish(
                 &mut db,
                 &c,
-                scan(&[("sold", YES), ("discussed", YES), ("fresh", YES)]),
+                scan(&[("fixed", YES), ("discussed", YES), ("fresh", YES)]),
                 T0 + MIN,
             )
             .unwrap(),
@@ -1258,7 +1314,7 @@ mod tests {
         assert_eq!(
             count(
                 &db,
-                "SELECT count(*) FROM watch_items WHERE item_key LIKE '%sold%'"
+                "SELECT count(*) FROM watch_items WHERE item_key LIKE '%fixed%'"
             ),
             0
         );
@@ -1341,7 +1397,7 @@ mod tests {
         finish(&mut db, &c, Outcome::Blocked("sign in".into()), T0).unwrap();
         let c = take(&mut db, T0);
         let why = WatchPause::ExecutableChanged {
-            path: "/usr/bin/flea".into(),
+            path: "/usr/bin/feed".into(),
         };
         finish(
             &mut db,
@@ -1475,7 +1531,7 @@ mod tests {
         db.execute(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1) \
              INSERT INTO watch_items (watch, item_key) \
-             SELECT 'w', json_array('tori', 'k' || i) FROM n",
+             SELECT 'w', json_array('issues', 'k' || i) FROM n",
             [MAX_KEYS - 1],
         )
         .unwrap();
@@ -1645,11 +1701,11 @@ mod tests {
         let spec = spec(
             "New",
             "Ongoing",
-            json!({ "ignore": [{ "source": "tori", "id": "sold" }] }),
+            json!({ "ignore": [{ "source": "issues", "id": "fixed" }] }),
         );
         start(&db, "w", &spec, T0);
         let c = take(&mut db, T0);
-        finish(&mut db, &c, scan(&[("sold", YES), ("a", None)]), T0).unwrap();
+        finish(&mut db, &c, scan(&[("fixed", YES), ("a", None)]), T0).unwrap();
         assert_eq!(
             results(&db, "w")[0],
             WatchRunOutcome::Inconclusive {
@@ -1707,7 +1763,7 @@ mod tests {
     fn complete_seeds_stand_for_the_first_scan() {
         let (_dir, mut db) = open();
         let seeds = json!({
-            "seeds": [{ "key": { "source": "tori", "id": "a" } }],
+            "seeds": [{ "key": { "source": "issues", "id": "a" } }],
             "seeds_complete": true,
         });
         start(&db, "w", &spec("New", "Ongoing", seeds), T0);
@@ -1773,7 +1829,7 @@ mod tests {
 
     fn seeds(ids: impl Iterator<Item = u32>) -> serde_json::Value {
         let seeds: Vec<_> = ids
-            .map(|n| json!({ "key": { "source": "tori", "id": n.to_string() }, "last": false }))
+            .map(|n| json!({ "key": { "source": "issues", "id": n.to_string() }, "last": false }))
             .collect();
         json!({ "seeds": seeds })
     }
@@ -1795,7 +1851,7 @@ mod tests {
         extra["seeds"]
             .as_array_mut()
             .unwrap()
-            .push(json!({ "key": { "source": "tori", "id": "0" }, "last": true }));
+            .push(json!({ "key": { "source": "issues", "id": "0" }, "last": true }));
         start(&db, "w", &spec("New", "Ongoing", extra), T0);
         assert_eq!(
             count(&db, "SELECT count(*) FROM watch_items"),
@@ -1805,7 +1861,7 @@ mod tests {
         assert_eq!(
             count(
                 &db,
-                "SELECT last_yes FROM watch_items WHERE item_key = '[\"tori\",\"0\"]'"
+                "SELECT last_yes FROM watch_items WHERE item_key = '[\"issues\",\"0\"]'"
             ),
             1
         );

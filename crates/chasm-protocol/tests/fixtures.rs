@@ -445,6 +445,8 @@ fn fixtures_cover_every_variant() {
         ("WatchTrigger", variants::<chasm_protocol::WatchTrigger>()),
         ("WatchLifetime", variants::<chasm_protocol::WatchLifetime>()),
         ("WatchKeyRule", variants::<chasm_protocol::WatchKeyRule>()),
+        // `Json`, the default, is never written.
+        ("WatchOutput", &["Text"][..]),
         ("WatchState", variants::<chasm_protocol::WatchState>()),
         ("WatchPause", variants::<chasm_protocol::WatchPause>()),
         ("WatchEnd", variants::<chasm_protocol::WatchEnd>()),

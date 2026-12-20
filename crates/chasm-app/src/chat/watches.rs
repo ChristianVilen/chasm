@@ -14,7 +14,7 @@ use std::time::Duration;
 use chasm_model::{Harness, ModelOption, file_name, short_paths};
 use chasm_protocol::{
     ActResult, Action, FetchBody, FetchReq, LiveSnapshot, Rejection, WatchDetail, WatchEnd,
-    WatchId, WatchLifetime, WatchModel, WatchPause, WatchProposal, WatchRev, WatchRun,
+    WatchId, WatchLifetime, WatchModel, WatchOutput, WatchPause, WatchProposal, WatchRev, WatchRun,
     WatchRunOutcome, WatchSpec, WatchStage, WatchState, WatchSummary, WatchTrigger,
 };
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
@@ -158,9 +158,13 @@ pub(super) fn start_blocked(spec: &WatchSpec) -> Option<String> {
     spec.problems.first().cloned()
 }
 
-/// Whether the card of `spec` offers a choice of model: it has none, or
-/// a problem not about one of its sources, which may be its model's.
+/// Whether the card of `spec` offers a choice of model: it judges its
+/// records and has no model, or a problem not about one of its sources,
+/// which may be its model's.
 pub(super) fn wants_model(spec: &WatchSpec) -> bool {
+    if !spec.proposal.judged() {
+        return false;
+    }
     let of_source = |problem: &str| {
         (spec.proposal.sources.iter()).any(|s| {
             problem
@@ -221,12 +225,21 @@ pub(crate) fn model_text(model: &WatchModel, options: &[ModelOption]) -> String 
 /// trigger, lifetime and first scan rather than the agent's own words,
 /// so the user reviews what chasmd will do.
 pub(crate) fn match_sentence(proposal: &WatchProposal) -> String {
-    let what = match proposal.trigger {
-        WatchTrigger::New {} => "Each item new to the watch, if it qualifies when first judged",
-        WatchTrigger::FirstQualifying {} => {
+    let judged = proposal.judged();
+    let what = match (proposal.trigger, judged) {
+        (WatchTrigger::New {}, true) => {
+            "Each item new to the watch, if it qualifies when first judged"
+        }
+        (WatchTrigger::New {}, false) => "Each item new to the watch",
+        (WatchTrigger::FirstQualifying {}, true) => {
             "Each item the first time it qualifies, current ones included"
         }
-        WatchTrigger::Crossing {} => "Each time an item goes from not qualifying to qualifying",
+        (WatchTrigger::FirstQualifying {}, false) => "Each item once, current ones included",
+        (WatchTrigger::Crossing {}, _) => {
+            "Each time an item goes from not qualifying to qualifying"
+        }
+        (WatchTrigger::Changed {}, true) => "Each time a known item changes, if it then qualifies",
+        (WatchTrigger::Changed {}, false) => "Each time a known item changes",
     };
     let first = match proposal.trigger {
         WatchTrigger::FirstQualifying {} => None,
@@ -286,9 +299,6 @@ pub(crate) fn pause_text(reason: &WatchPause) -> String {
         WatchPause::ModelUnavailable { detail } => {
             format!("Paused: the checking model isn't available ({detail})")
         }
-        WatchPause::KeyLimit { limit } => {
-            format!("Paused: it remembers {limit} items, as many as a watch may")
-        }
         WatchPause::Other { detail } => format!("Paused: {detail}"),
     }
 }
@@ -305,9 +315,7 @@ pub(crate) fn pause_brief(reason: &WatchPause) -> String {
         }
         WatchPause::ModelUnavailable { .. } => "Paused: the checking model isn't available".into(),
         WatchPause::Other { detail } => format!("Paused: {}", short_paths(detail)),
-        WatchPause::User {} | WatchPause::Inconclusive { .. } | WatchPause::KeyLimit { .. } => {
-            pause_text(reason)
-        }
+        WatchPause::User {} | WatchPause::Inconclusive { .. } => pause_text(reason),
     }
 }
 
@@ -316,26 +324,16 @@ pub(crate) fn pause_warns(reason: &WatchPause) -> bool {
     !matches!(reason, WatchPause::User {})
 }
 
-/// What to do instead of Resume when chasmd would refuse it for `watch`,
-/// paused for `reason`: Resume takes a changed program as it is now, but a
-/// watch that remembers all it may needs a narrower one, and an expired
-/// watch or one out of checks can't run.
-pub(crate) fn resume_blocked(
-    watch: &WatchSummary,
-    reason: &WatchPause,
-    now: i64,
-) -> Option<&'static str> {
-    match reason {
-        WatchPause::KeyLimit { .. } => {
-            Some("To keep watching, ask the agent to propose a narrower watch to review.")
-        }
-        _ if watch.expires_ms.is_some_and(|at| at <= now) => {
-            Some("It has expired. Ask the agent to propose it again to keep watching.")
-        }
-        _ if watch.max_runs.is_some_and(|max| watch.attempts >= max) => {
-            Some("It has run all its checks. Ask the agent to propose it again to keep watching.")
-        }
-        _ => None,
+/// What to do instead of Resume when chasmd would refuse it for `watch`:
+/// Resume takes a changed program as it is now, but an expired watch or
+/// one out of checks can't run.
+pub(crate) fn resume_blocked(watch: &WatchSummary, now: i64) -> Option<&'static str> {
+    if watch.expires_ms.is_some_and(|at| at <= now) {
+        Some("It has expired. Ask the agent to propose it again to keep watching.")
+    } else if watch.max_runs.is_some_and(|max| watch.attempts >= max) {
+        Some("It has run all its checks. Ask the agent to propose it again to keep watching.")
+    } else {
+        None
     }
 }
 
@@ -360,7 +358,7 @@ pub(crate) fn end_text(reason: &WatchEnd) -> &'static str {
     match reason {
         WatchEnd::Stopped {} => "Stopped",
         WatchEnd::Discarded {} => "Cancelled",
-        WatchEnd::Matched { .. } => "Ended with its match",
+        WatchEnd::Matched { .. } => "Ended with its finding",
         WatchEnd::Expired {} => "Expired",
         WatchEnd::MaxRuns {} => "Ran all its checks",
         WatchEnd::Archived {} => "Ended when its chat was archived",
@@ -722,7 +720,14 @@ impl ChatView {
         }
         let model = watch.model.as_ref();
         let options = model.map_or(&[][..], |m| self.watch_models(m.harness, cx));
-        facts.push(model.map_or_else(|| "no model chosen".into(), |m| model_text(m, options)));
+        // A watch without matches runs no model: there is none to miss.
+        match model {
+            Some(m) => facts.push(model_text(m, options)),
+            None if spec.is_some_and(|s| s.proposal.judged()) => {
+                facts.push("no model chosen".into());
+            }
+            None => {}
+        }
         if let Some(spec) = spec {
             facts.push(format!("profile {}", spec.profile));
         }
@@ -777,6 +782,7 @@ impl ChatView {
             return centered(column().child(card)).into_any_element();
         };
         let proposal = &spec.proposal;
+        let judged = proposal.judged();
         body = body
             .child(
                 div()
@@ -788,18 +794,20 @@ impl ChatView {
                     })
                     .child(match_sentence(proposal)),
             )
-            .when(!proposal.matches.trim().is_empty(), |b| {
+            .when(judged, |b| {
                 b.child(line(format!(
                     "The agent's words: {}",
                     proposal.matches.trim()
                 )))
             })
-            .child(
-                div()
-                    .ty(style::ty::LABEL)
-                    .text_color(style::muted())
-                    .child(proposal.brief.clone()),
-            );
+            .when(!proposal.brief.trim().is_empty(), |b| {
+                b.child(
+                    div()
+                        .ty(style::ty::LABEL)
+                        .text_color(style::muted())
+                        .child(proposal.brief.clone()),
+                )
+            });
         // Every command it runs, as it runs, and what each sends the model.
         let to_model = model.map_or_else(
             || "the checking model".to_owned(),
@@ -807,12 +815,16 @@ impl ChatView {
         );
         for (at, source) in proposal.sources.iter().enumerate() {
             // An empty pointer is the whole record.
-            let sends = match source.fields.as_slice() {
-                fields if fields.iter().all(|f| !f.is_empty()) && !fields.is_empty() => format!(
-                    "Sends the brief, match rule and each record's {} to {to_model}",
-                    fields.join(", ")
-                ),
-                _ => format!("Sends the brief, match rule and each whole record to {to_model}"),
+            let fields = source.fields.as_slice();
+            let named = fields.iter().all(|f| !f.is_empty()) && !fields.is_empty();
+            let what = match (source.output, named) {
+                (WatchOutput::Text {}, _) => "its whole output".to_owned(),
+                (WatchOutput::Json {}, true) => format!("each record's {}", fields.join(", ")),
+                (WatchOutput::Json {}, false) => "each whole record".to_owned(),
+            };
+            let sends = match judged {
+                true => format!("Sends the brief, match rule and {what} to {to_model}"),
+                false => format!("Sends nothing to a model: what counts is {what}"),
             };
             let block = div()
                 .flex()
@@ -1306,10 +1318,7 @@ impl ChatView {
         // counts, and `Live` newer for its state.
         let times = detail.map_or(watch, |d| &d.summary);
         let paused = matches!(watch.state, WatchState::Paused { .. });
-        let no_resume = match &watch.state {
-            WatchState::Paused { reason, .. } => resume_blocked(times, reason, now),
-            _ => None,
-        };
+        let no_resume = paused.then(|| resume_blocked(times, now)).flatten();
         let enabled = self.can_act_on(&watch.id, cx);
         let control = |label: &'static str, tip: &'static str, action: Action| {
             let me = me.clone();
@@ -1384,7 +1393,7 @@ impl ChatView {
                 move || format!("watch-no-resume-{key}")
             }));
         }
-        if let Some(d) = detail {
+        if let Some(d) = detail.filter(|d| !d.spec.proposal.brief.trim().is_empty()) {
             rest.push(
                 div()
                     .ty(style::ty::CAPTION)
@@ -1474,7 +1483,7 @@ pub(crate) mod tests {
             id: WatchId(id.into()),
             session: crate::chat::tests::session(1),
             profile: "default".into(),
-            title: format!("Pikler triangles {id}"),
+            title: format!("Crash reports {id}"),
             state,
             rev: WatchRev(1),
             confirmed: None,
@@ -1506,20 +1515,21 @@ pub(crate) mod tests {
                 profile: "default".into(),
                 proposal: WatchProposal {
                     title: summary.title.clone(),
-                    brief: "Only in Uusimaa. Exclude sold listings.".into(),
-                    matches: "New listings from now on".into(),
+                    brief: "Only crashes on startup. Skip duplicates.".into(),
+                    matches: "The issue reports a crash".into(),
                     trigger: summary.trigger,
                     lifetime: summary.lifetime,
                     every_ms: summary.every_ms,
                     sources: vec![WatchSource {
-                        source: "tori".into(),
-                        argv: vec!["flea".into(), "search".into(), "pikler triangle".into()],
+                        source: "issues".into(),
+                        argv: vec!["feed".into(), "search".into(), "crash on start".into()],
+                        output: Default::default(),
                         records: "/data/results".into(),
                         key: WatchKeyRule::Pointer {
-                            pointer: "/listing_id".into(),
+                            pointer: "/number".into(),
                         },
                         link: Some("/url".into()),
-                        fields: vec!["/title".into(), "/price".into()],
+                        fields: vec!["/title".into(), "/state".into()],
                         coverage: "newest 30 results".into(),
                     }],
                     model: summary.model.clone(),
@@ -1532,7 +1542,7 @@ pub(crate) mod tests {
                     caveats: vec![],
                 },
                 executables: vec![Some(WatchExecutable {
-                    path: "/usr/local/bin/flea".into(),
+                    path: "/usr/local/bin/feed".into(),
                     sha256: "ab".repeat(32),
                 })],
                 problems,
@@ -1563,18 +1573,18 @@ pub(crate) mod tests {
         let d = detail(&s, vec![]);
         assert_eq!(
             command_line(&d.spec, 0),
-            "/usr/local/bin/flea search 'pikler triangle'"
+            "/usr/local/bin/feed search 'crash on start'"
         );
         // Without a program found, the name proposed.
         let mut spec = d.spec;
         spec.executables = vec![None];
-        assert_eq!(command_line(&spec, 0), "flea search 'pikler triangle'");
+        assert_eq!(command_line(&spec, 0), "feed search 'crash on start'");
         // A path with a space reads as one word; what would hide shows.
-        spec.executables = d_exe("/opt/My Tools/flea");
-        spec.proposal.sources[0].argv = vec!["flea".into(), "a\nb".into(), "x\u{202E}y".into()];
+        spec.executables = d_exe("/opt/My Tools/feed");
+        spec.proposal.sources[0].argv = vec!["feed".into(), "a\nb".into(), "x\u{202E}y".into()];
         assert_eq!(
             command_line(&spec, 0),
-            r"'/opt/My Tools/flea' $'a\u000ab' $'x\u202ey'"
+            r"'/opt/My Tools/feed' $'a\u000ab' $'x\u202ey'"
         );
     }
 
@@ -1591,7 +1601,7 @@ pub(crate) mod tests {
         let mut p = detail(&s, vec![]).spec.proposal;
         assert_eq!(known_text(&p), None);
         let key = chasm_protocol::WatchKey {
-            source: "tori".into(),
+            source: "issues".into(),
             id: "1".into(),
         };
         p.ignore = vec![key.clone()];
@@ -1637,22 +1647,37 @@ pub(crate) mod tests {
             "Each time an item goes from not qualifying to qualifying · from now on: the first \
              check records what is there · keeps watching"
         );
+        p.trigger = WatchTrigger::Changed {};
+        assert_eq!(
+            match_sentence(&p),
+            "Each time a known item changes, if it then qualifies · from now on: the first \
+             check records what is there · keeps watching"
+        );
+        // Without a model every record qualifies.
+        p.matches.clear();
+        assert_eq!(
+            match_sentence(&p),
+            "Each time a known item changes · from now on: the first check records what is \
+             there · keeps watching"
+        );
+        p.trigger = WatchTrigger::New {};
+        assert!(match_sentence(&p).starts_with("Each item new to the watch · "));
     }
 
     #[test]
     fn pauses_read_short_with_the_reason_first() {
         let changed = WatchPause::ExecutableChanged {
-            path: "/tmp/chasm-routed-4248cda123d55af5/fixture/flea".into(),
+            path: "/tmp/chasm-routed-4248cda123d55af5/fixture/feed".into(),
         };
         assert_eq!(
             pause_brief(&changed),
-            "Paused: flea changed since it was reviewed"
+            "Paused: feed changed since it was reviewed"
         );
-        assert!(pause_text(&changed).contains("/tmp/chasm-routed-4248cda123d55af5/fixture/flea"));
+        assert!(pause_text(&changed).contains("/tmp/chasm-routed-4248cda123d55af5/fixture/feed"));
         let other = WatchPause::Other {
-            detail: "cannot read /opt/tools/bin/flea: denied".into(),
+            detail: "cannot read /opt/tools/bin/feed: denied".into(),
         };
-        assert_eq!(pause_brief(&other), "Paused: cannot read flea: denied");
+        assert_eq!(pause_brief(&other), "Paused: cannot read feed: denied");
         let blocked = WatchPause::Blocked {
             detail: "a very long sign-in page message".into(),
         };
@@ -1672,13 +1697,12 @@ pub(crate) mod tests {
             watch.confirmed = Some(watch.rev);
             (watch, reason)
         };
-        let blocked = |(w, r): &(WatchSummary, WatchPause)| resume_blocked(w, r, 1_000);
+        let blocked = |(w, _): &(WatchSummary, WatchPause)| resume_blocked(w, 1_000);
         // Resume pins a changed program again.
         let changed = paused(WatchPause::ExecutableChanged {
-            path: "/x/flea".into(),
+            path: "/x/feed".into(),
         });
         assert!(blocked(&changed).is_none());
-        assert!(blocked(&paused(WatchPause::KeyLimit { limit: 10 })).is_some());
         let by_hand = paused(WatchPause::User {});
         assert!(blocked(&by_hand).is_none());
         let failures = paused(WatchPause::Failures {
@@ -1722,7 +1746,7 @@ pub(crate) mod tests {
     fn start_is_blocked_by_a_problem() {
         let s = summary("w1", WatchState::Draft {});
         assert_eq!(start_blocked(&detail(&s, vec![]).spec), None);
-        let problem = "tori: flea not found".to_owned();
+        let problem = "issues: feed not found".to_owned();
         assert_eq!(
             start_blocked(&detail(&s, vec![problem.clone()]).spec),
             Some(problem)
@@ -1734,7 +1758,7 @@ pub(crate) mod tests {
         let s = summary("w1", WatchState::Draft {});
         assert!(!wants_model(&detail(&s, vec![]).spec));
         // A source's own problem is no reason to change the model.
-        let missing = "tori: flea not found".to_owned();
+        let missing = "issues: feed not found".to_owned();
         assert!(!wants_model(&detail(&s, vec![missing]).spec));
         let judge =
             "Antigravity can't check watches; choose a Claude Code, Codex or Pi model".to_owned();
@@ -1742,6 +1766,11 @@ pub(crate) mod tests {
         let mut none = s.clone();
         none.model = None;
         assert!(wants_model(&detail(&none, vec![]).spec));
+        // Without matches it runs no model: there is none to choose.
+        let mut unjudged = detail(&none, vec![]).spec;
+        unjudged.proposal.matches.clear();
+        unjudged.proposal.model = None;
+        assert!(!wants_model(&unjudged));
     }
 
     #[test]

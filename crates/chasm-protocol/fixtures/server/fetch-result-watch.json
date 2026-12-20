@@ -9,7 +9,7 @@
               "id": "w7k2pq",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Draft": {}
               },
@@ -30,9 +30,9 @@
               "rev": 2,
               "profile": "default",
               "proposal": {
-                "title": "Pikler triangle 123",
-                "brief": "Below €150 and available.",
-                "matches": "Once it costs under €150",
+                "title": "Release 2.0 of cli",
+                "brief": "A release that isn't a draft.",
+                "matches": "Once version 2.0 is published",
                 "trigger": {
                   "Crossing": {}
                 },
@@ -42,43 +42,43 @@
                 "every_ms": 3600000,
                 "sources": [
                   {
-                    "source": "tori-item",
+                    "source": "cli-release",
                     "argv": [
-                      "/usr/local/bin/flea",
-                      "--format",
-                      "json",
-                      "tori",
-                      "item",
-                      "123"
+                      "/usr/local/bin/gh",
+                      "release",
+                      "view",
+                      "v2.0",
+                      "--json",
+                      "isDraft,url"
                     ],
                     "records": "",
                     "key": {
                       "Constant": {
-                        "key": "123"
+                        "key": "v2.0"
                       }
                     },
-                    "coverage": "one listing"
+                    "coverage": "one release"
                   },
                   {
-                    "source": "tori",
+                    "source": "cli-issues",
                     "argv": [
-                      "flea-missing",
+                      "glab",
                       "search"
                     ],
-                    "records": "/data/results",
+                    "records": "",
                     "key": {
                       "Pointer": {
-                        "pointer": "/listing_id"
+                        "pointer": "/number"
                       }
                     },
-                    "coverage": "newest 30 results"
+                    "coverage": "newest 30 issues"
                   }
                 ],
                 "seeds": [
                   {
                     "key": {
-                      "source": "tori-item",
-                      "id": "123"
+                      "source": "cli-release",
+                      "id": "v2.0"
                     },
                     "last": false
                   }
@@ -86,14 +86,14 @@
               },
               "executables": [
                 {
-                  "path": "/usr/local/bin/flea",
+                  "path": "/usr/local/bin/gh",
                   "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
                 },
                 null
               ],
               "problems": [
                 "no model is chosen",
-                "flea-missing isn't on PATH"
+                "glab isn't on PATH"
               ]
             },
             "runs": [
@@ -187,7 +187,7 @@
                 "ended_ms": 1764850200000,
                 "outcome": {
                   "Blocked": {
-                    "reason": "tori asks to sign in"
+                    "reason": "gh asks to sign in"
                   }
                 }
               },

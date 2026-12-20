@@ -253,7 +253,7 @@ fn a_changed_program_resumes_like_one_paused_by_hand(cx: &mut TestAppContext) {
         "w1",
         WatchState::Paused {
             reason: WatchPause::ExecutableChanged {
-                path: "/opt/tools/flea".into(),
+                path: "/opt/tools/feed".into(),
             },
             since_ms: 0,
         },
@@ -294,7 +294,7 @@ fn a_resumed_watch_s_detail_is_asked_for_again(cx: &mut TestAppContext) {
         "w1",
         WatchState::Paused {
             reason: WatchPause::ExecutableChanged {
-                path: "/usr/local/bin/flea".into(),
+                path: "/usr/local/bin/feed".into(),
             },
             since_ms: 0,
         },

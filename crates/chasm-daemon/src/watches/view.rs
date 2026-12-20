@@ -208,6 +208,7 @@ pub(crate) fn findings(
                 title: card.title,
                 items: card.items,
                 more: 0,
+                changed: card.changed,
                 ended: card.ended,
             }))
         },

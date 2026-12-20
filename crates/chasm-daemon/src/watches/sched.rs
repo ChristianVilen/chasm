@@ -483,13 +483,14 @@ mod tests {
             }
             // Even a cancelled check answers, as a late worker would.
             Some(Outcome::Scan(vec![Found {
+                content: 0,
                 key: WatchKey {
-                    source: "tori".into(),
+                    source: "issues".into(),
                     id: "1".into(),
                 },
                 verdict: Some(true),
-                summary: "€70".into(),
-                reason: "available".into(),
+                summary: "#70".into(),
+                reason: "a panic".into(),
                 link: None,
             }]))
         }
@@ -531,9 +532,9 @@ mod tests {
             "rev": 1,
             "profile": "default",
             "proposal": {
-                "title": "Pikler triangles",
-                "brief": "Only in Uusimaa.",
-                "matches": "new listings",
+                "title": "Crash reports",
+                "brief": "Only crashes on startup.",
+                "matches": "new crash reports",
                 "trigger": { "New": {} },
                 "lifetime": { "Ongoing": {} },
                 "every_ms": MIN,

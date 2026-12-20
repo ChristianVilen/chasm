@@ -86,8 +86,8 @@ impl Fakes {
             .map(|(id, _)| {
                 serde_json::json!({
                     "id": id,
-                    "title": format!("Pikler triangle {id}"),
-                    "url": format!("https://www.tori.fi/{id}"),
+                    "title": format!("Crash report {id}"),
+                    "url": format!("https://example.com/{id}"),
                 })
             })
             .collect();
@@ -98,8 +98,8 @@ impl Fakes {
                 serde_json::json!({
                     "index": index,
                     "verdict": if *yes { "yes" } else { "no" },
-                    "summary": format!("listing {id}"),
-                    "reason": "in Vantaa",
+                    "summary": format!("issue {id}"),
+                    "reason": "in startup",
                 })
             })
             .collect();
@@ -132,15 +132,16 @@ impl Fakes {
 
     fn proposal(&self) -> WatchProposal {
         WatchProposal {
-            title: "Pikler".into(),
-            brief: "Only in Uusimaa.".into(),
-            matches: "Listings for sale".into(),
+            title: "Crash".into(),
+            brief: "Only crashes on startup.".into(),
+            matches: "Issues that report a crash".into(),
             trigger: WatchTrigger::FirstQualifying {},
             lifetime: WatchLifetime::Ongoing {},
             every_ms: EVERY_MS,
             sources: vec![WatchSource {
-                source: "tori".into(),
+                source: "issues".into(),
                 argv: vec![self.path("feed").to_str().unwrap().into()],
+                output: Default::default(),
                 records: "/results".into(),
                 key: WatchKeyRule::Pointer {
                     pointer: "/id".into(),
@@ -293,7 +294,7 @@ fn watches_check_quietly_then_wake_the_agent_once_per_batch() {
     assert_eq!(fakes.calls(), 1);
 
     // 96 checks, a day's worth, that find nothing change nothing anyone
-    // sees. An empty listing needs no model.
+    // sees. An empty issue needs no model.
     fakes.set(&[]);
     // Its row, but for the start defaults chasmd fills in as it learns
     // the harnesses' models.
@@ -348,7 +349,7 @@ fn watches_check_quietly_then_wake_the_agent_once_per_batch() {
         .map(|i| (i.key.id.as_str(), i.summary.as_str()))
         .collect();
     items.sort_unstable();
-    assert_eq!(items, [("a", "listing a"), ("b", "listing b")]);
+    assert_eq!(items, [("a", "issue a"), ("b", "issue b")]);
     wait_until("the agent hears of the batch", || {
         received(&live).contains(TELL)
     });
@@ -361,9 +362,9 @@ fn watches_check_quietly_then_wake_the_agent_once_per_batch() {
     let heard = received(&live);
     assert_eq!(heard.matches(BLOCK).count(), 1, "{heard}");
     assert!(heard.find(BLOCK) < heard.find(TELL), "{heard}");
-    assert!(heard.contains("[tori:a] listing a"), "{heard}");
-    assert!(heard.contains("[tori:b] listing b"), "{heard}");
-    assert!(!heard.contains("[tori:q]"), "{heard}");
+    assert!(heard.contains("[issues:a] issue a"), "{heard}");
+    assert!(heard.contains("[issues:b] issue b"), "{heard}");
+    assert!(!heard.contains("[issues:q]"), "{heard}");
     assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 1);
     assert_eq!(wakes(&live, "dispatched"), 1);
     let carried = "SELECT count(*) FROM watch_findings WHERE carried_by IS NOT NULL";
@@ -372,7 +373,7 @@ fn watches_check_quietly_then_wake_the_agent_once_per_batch() {
         live.live_state(&id).turn == chasm_model::TurnState::Idle {}
     });
 
-    // The same listings again are checked and silent.
+    // The same issues again are checked and silent.
     let calls = fakes.calls();
     let attempts = summary(&mut app, session).attempts;
     for _ in 0..3 {
@@ -447,8 +448,8 @@ fn a_busy_agent_hears_of_its_findings_after_its_turn_in_one_prompt() {
     let heard = received(&live);
     assert!(heard.find("approval") < heard.find(BLOCK), "{heard}");
     assert_eq!(heard.matches(BLOCK).count(), 1, "{heard}");
-    assert!(heard.contains("[tori:a] listing a"), "{heard}");
-    assert!(heard.contains("[tori:b] listing b"), "{heard}");
+    assert!(heard.contains("[issues:a] issue a"), "{heard}");
+    assert!(heard.contains("[issues:b] issue b"), "{heard}");
     assert_eq!(wakes(&live, "dispatched"), 1);
     assert_eq!(wakes(&live, "queued"), 0);
     let carried = "SELECT count(*) FROM watch_findings WHERE carried_by IS NOT NULL";

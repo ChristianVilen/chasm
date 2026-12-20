@@ -223,11 +223,16 @@ pub(super) fn found(card: &WatchFinding) -> usize {
     card.items.len() + card.more as usize
 }
 
-/// "1 match", "3 matches".
-pub(crate) fn matches_label(n: usize) -> String {
-    match n {
-        1 => "1 match".into(),
-        n => format!("{n} matches"),
+/// "1 match", "3 matches", or of a card of changes, "1 change", "3
+/// changes".
+pub(crate) fn matches_label(card: &WatchFinding) -> String {
+    let (one, many) = match card.changed {
+        true => ("change", "changes"),
+        false => ("match", "matches"),
+    };
+    match found(card) {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
     }
 }
 
@@ -243,19 +248,20 @@ pub(super) mod tests {
             watch: WatchId("w1".into()),
             run: WatchRunId(id),
             at_ms,
-            title: "Tori".into(),
+            title: "Issues".into(),
             items: (0..items)
                 .map(|n| FindingItem {
                     key: WatchKey {
-                        source: "tori".into(),
+                        source: "issues".into(),
                         id: format!("{id}-{n}"),
                     },
-                    summary: format!("listing {id}-{n}"),
-                    reason: "Listed as available.".into(),
+                    summary: format!("issue {id}-{n}"),
+                    reason: "Reports a crash.".into(),
                     link: None,
                 })
                 .collect(),
             more: 0,
+            changed: false,
             ended: false,
         }
     }
@@ -294,6 +300,18 @@ pub(super) mod tests {
         assert!(log.get(FindingId(3)).is_none());
         log.apply_full(FindingId(9), Some(card(9, 900, 3)));
         assert!(log.get(FindingId(9)).is_none());
+    }
+
+    #[test]
+    fn a_card_counts_matches_or_changes() {
+        let mut c = card(1, 100, 1);
+        assert_eq!(matches_label(&c), "1 match");
+        c.more = 2;
+        assert_eq!(matches_label(&c), "3 matches");
+        c.changed = true;
+        assert_eq!(matches_label(&c), "3 changes");
+        c.more = 0;
+        assert_eq!(matches_label(&c), "1 change");
     }
 
     #[test]

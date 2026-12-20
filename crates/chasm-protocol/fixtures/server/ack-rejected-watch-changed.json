@@ -6,7 +6,7 @@
         "reason": {
           "WatchChanged": {
             "rev": 2,
-            "reason": "/usr/local/bin/flea changed"
+            "reason": "/usr/local/bin/gh changed"
           }
         }
       }

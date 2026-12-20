@@ -26,7 +26,7 @@
               "id": "w7k2pq",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "state": {
                 "Active": {}
               },
@@ -61,15 +61,15 @@
               "watch": "w7k2pq",
               "run": 220,
               "at_ms": 1764800000000,
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "items": [
                 {
                   "key": {
-                    "source": "tori",
+                    "source": "cli-issues",
                     "id": "99"
                   },
-                  "summary": "€90 · Helsinki",
-                  "reason": "Listed as available."
+                  "summary": "Crash when the config is empty",
+                  "reason": "The report shows a panic at startup."
                 }
               ]
             },
@@ -78,27 +78,28 @@
               "watch": "w7k2pq",
               "run": 300,
               "at_ms": 1764850300000,
-              "title": "Pikler triangles · Tori",
+              "title": "Crash reports · cli",
               "items": [
                 {
                   "key": {
-                    "source": "tori",
+                    "source": "cli-issues",
                     "id": "123"
                   },
-                  "summary": "€70 · Vantaa · Pikler triangle with slide",
-                  "reason": "Under your limit and listed as available.",
-                  "link": "https://www.tori.fi/recommerce/forsale/item/123"
+                  "summary": "Crash on startup after upgrading",
+                  "reason": "The stack trace shows a panic in config loading.",
+                  "link": "https://github.com/acme/cli/issues/123"
                 },
                 {
                   "key": {
-                    "source": "tori",
+                    "source": "cli-issues",
                     "id": "124"
                   },
-                  "summary": "€120 · Espoo",
-                  "reason": "Seller says it is available."
+                  "summary": "Startup crash on Linux",
+                  "reason": "The reporter says it crashes before the first prompt."
                 }
               ],
               "more": 3,
+              "changed": true,
               "ended": true
             }
           ],

@@ -1807,10 +1807,10 @@ fn a_proposed_watch_waits_for_the_user_and_can_be_stopped() {
     let file = dir.path().join("watch.json");
     let proposal = |argv: &str| {
         format!(
-            r#"{{"title":"Tori","brief":"Only in Uusimaa.","matches":"New listings",
+            r#"{{"title":"Issues","brief":"Only crashes on startup.","matches":"New crash reports",
                 "trigger":{{"New":{{}}}},"lifetime":{{"Ongoing":{{}}}},"every_ms":900000,
                 "model":{{"harness":"Claude","model":"haiku"}},
-                "sources":[{{"source":"tori","argv":{argv},"records":"/data",
+                "sources":[{{"source":"issues","argv":{argv},"records":"/data",
                   "key":{{"Pointer":{{"pointer":"/id"}}}},"coverage":"newest 30"}}]}}"#
         )
     };
@@ -1819,7 +1819,7 @@ fn a_proposed_watch_waits_for_the_user_and_can_be_stopped() {
         "agent", "watch", "propose", "--agent", id, "--file", file_arg,
     ];
 
-    std::fs::write(&file, proposal(r#"["./flea"]"#)).unwrap();
+    std::fs::write(&file, proposal(r#"["./feed"]"#)).unwrap();
     let out = chasm.run(&propose);
     assert!(!out.status.success());
     assert!(
