@@ -85,6 +85,7 @@ h1#_top,
   font-size: 0.875rem;
   line-height: 1.5;
   text-align: center;
+  text-wrap: balance;
 }
 
 .sidebar .group-label .large,
