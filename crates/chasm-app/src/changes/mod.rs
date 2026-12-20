@@ -484,10 +484,34 @@ pub struct ChangesView {
     /// The file whose path was copied last, by path, while its button
     /// says so, and the wait until it stops.
     copied: Option<(String, Task<()>)>,
+    /// A changed image at full size, over the window.
+    viewer: Option<crate::chat::viewer::Viewer>,
     focus: FocusHandle,
 }
 
 impl EventEmitter<ChangesEvent> for ChangesView {}
+
+impl crate::chat::viewer::ImageHost for ChangesView {
+    fn image_viewer(&self) -> &Option<crate::chat::viewer::Viewer> {
+        &self.viewer
+    }
+
+    fn image_viewer_mut(&mut self) -> &mut Option<crate::chat::viewer::Viewer> {
+        &mut self.viewer
+    }
+
+    fn gallery(&mut self, _: &App) -> Vec<crate::chat::viewer::Shot> {
+        (self.diff_images().into_iter())
+            .map(|image| image.shot)
+            .collect()
+    }
+
+    fn shot_tag(&self, shot: &crate::chat::viewer::Shot) -> Option<&'static str> {
+        (self.diff_images().into_iter())
+            .find(|image| image.shot.same(shot))
+            .map(|image| image.side)
+    }
+}
 
 impl Focusable for ChangesView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -593,6 +617,7 @@ impl ChangesView {
             outcome: None,
             refocus: false,
             copied: None,
+            viewer: None,
             focus: cx.focus_handle(),
         }
     }
@@ -2215,6 +2240,9 @@ impl Render for ChangesView {
             .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(None, window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.step_find(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.step_find(false, cx)))
+            .children(crate::chat::viewer::ImageHost::render_viewer(
+                self, window, cx,
+            ))
             .map(|d| {
                 let tab = self.viewing.as_ref().map(|v| v.tab);
                 match (tab, self.folder.clone()) {

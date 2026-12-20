@@ -32,6 +32,7 @@
 //! main thread, so one shows plain until its check finds a file, and the
 //! chat draws again then. Citations in the index take precedence.
 
+use crate::chat::viewer::ImageHost as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;

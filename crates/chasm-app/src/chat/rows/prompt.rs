@@ -1,5 +1,6 @@
 use super::*;
 use crate::chat::agent_report::{self, AgentReport};
+use crate::chat::viewer::ImageHost as _;
 
 impl ChatView {
     /// A prompt the user or Chasm sent.

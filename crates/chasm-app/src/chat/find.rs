@@ -20,6 +20,7 @@
 //!
 //! [`selectable`]: chasm_ui::selectable
 
+use crate::chat::viewer::ImageHost as _;
 use std::collections::HashMap;
 use std::ops::Range;
 

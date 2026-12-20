@@ -95,7 +95,7 @@ pub(crate) use crate::image_stage::{PanZoomGesture, ReleaseOutcome, Stage, Zoom}
 const PAN_STEP: Pixels = px(96.);
 
 /// The image the viewer shows.
-enum Picture {
+pub(crate) enum Picture {
     /// One the user sent, from the attachment store, and its pixels per
     /// point at its actual size.
     Sent(Attachment, f32),
@@ -111,6 +111,16 @@ enum Picture {
         /// Its pixels per point at its actual size.
         density: f32,
     },
+    /// One as a revision of a repository has it, which may be in no file.
+    Revision {
+        revision: Revision,
+        image: Arc<RenderImage>,
+        natural: (u32, u32),
+        translucent: bool,
+        density: f32,
+        /// The image's file as git keeps it, to copy.
+        bytes: Arc<[u8]>,
+    },
 }
 
 impl Picture {
@@ -118,26 +128,122 @@ impl Picture {
         match self {
             Picture::Sent(image, _) => Shot::Sent(image.clone()),
             Picture::Local { path, .. } => Shot::File(vec![path.clone()]),
+            Picture::Revision { revision, .. } => Shot::Revision(revision.clone()),
         }
     }
 }
 
-/// An image of the transcript's that the viewer can show.
+/// An image the viewer can show.
 #[derive(Clone, Debug, PartialEq)]
-enum Shot {
+pub(crate) enum Shot {
     /// One the user sent.
     Sent(Attachment),
     /// A file a reply or a prompt shows or links to: the paths to try in
     /// turn.
     File(Vec<PathBuf>),
+    /// One a revision of a repository has.
+    Revision(Revision),
+}
+
+/// The file at `path` in `rev` of the repository at `root`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Revision {
+    pub root: PathBuf,
+    pub rev: String,
+    /// Relative to `root`, `/`-separated.
+    pub path: String,
+}
+
+impl Revision {
+    /// The file's bytes, read from git's object without checking anything
+    /// out, if it is there and no larger than an image file read.
+    pub(crate) fn read(&self) -> Result<Vec<u8>, &'static str> {
+        let object = format!("{}:{}", self.rev, self.path);
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.root)
+                .args(args)
+                .arg(&object)
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| out.stdout)
+        };
+        let gone = "It can't be read from git.";
+        let bytes: u64 = (git(&["cat-file", "-s"]).ok_or(gone)?)
+            .trim_ascii()
+            .iter()
+            .try_fold(0u64, |n, d| {
+                d.is_ascii_digit().then(|| n * 10 + u64::from(d - b'0'))
+            })
+            .ok_or(gone)?;
+        if bytes > super::attachments::images::local::MAX_FILE {
+            return Err("The image is too large to show.");
+        }
+        git(&["cat-file", "blob"]).ok_or(gone)
+    }
+
+    fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+}
+
+/// An image read for the viewer, off the main thread.
+enum Read {
+    File(PathBuf, Decoded),
+    Revision(Revision, Decoded, Vec<u8>),
+}
+
+/// Reads the image `shot` names, at its own size: a file the first of
+/// its paths that is one.
+fn read_shot(shot: Shot, cx: &App) -> Task<Option<Read>> {
+    match shot {
+        Shot::Sent(_) => Task::ready(None),
+        Shot::File(paths) => {
+            let read = super::attachments::images::local::first_original(paths, cx);
+            cx.background_spawn(async move { read.await.map(|(path, d)| Read::File(path, d)) })
+        }
+        Shot::Revision(revision) => {
+            let svg = cx.svg_renderer();
+            cx.background_spawn(async move {
+                let bytes = revision.read().ok()?;
+                let decoded =
+                    super::attachments::images::local::read_bytes(bytes.clone(), None, &svg)?;
+                Some(Read::Revision(revision, decoded, bytes))
+            })
+        }
+    }
+}
+
+/// The viewer's picture of what was read, and the read of its own pixels
+/// where it has fewer.
+fn picture_of(read: Read, cx: &App) -> (Picture, Option<Task<Option<Arc<RenderImage>>>>) {
+    match read {
+        Read::File(path, decoded) => local_picture(path, decoded, cx),
+        Read::Revision(revision, decoded, bytes) => (
+            Picture::Revision {
+                revision,
+                image: decoded.image,
+                natural: decoded.natural,
+                translucent: decoded.translucent,
+                density: decoded.density,
+                bytes: bytes.into(),
+            },
+            None,
+        ),
+    }
 }
 
 impl Shot {
     /// Whether the two are the same image.
-    fn same(&self, other: &Shot) -> bool {
+    pub(crate) fn same(&self, other: &Shot) -> bool {
         match (self, other) {
             (Shot::Sent(a), Shot::Sent(b)) => a.blob() == b.blob(),
             (Shot::File(a), Shot::File(b)) => a.iter().any(|path| b.contains(path)),
+            (Shot::Revision(a), Shot::Revision(b)) => a == b,
             _ => false,
         }
     }
@@ -164,7 +270,7 @@ fn spans<'a>(blocks: &'a [markup::Block], out: &mut Vec<&'a markup::Span>) {
 }
 
 /// The image shown, and how.
-pub(super) struct Viewer {
+pub(crate) struct Viewer {
     picture: Picture,
     /// Full-resolution bitmap loaded on demand for the viewer and dropped from
     /// the GPU atlas on close.
@@ -207,14 +313,16 @@ impl Viewer {
         match &self.picture {
             Picture::Sent(Attachment::Image { width, height, .. }, _) => (*width, *height),
             Picture::Sent(..) => (1, 1),
-            Picture::Local { natural, .. } => *natural,
+            Picture::Local { natural, .. } | Picture::Revision { natural, .. } => *natural,
         }
     }
 
     /// The image's pixels per point at its actual size.
     fn density(&self) -> f32 {
         match &self.picture {
-            Picture::Sent(_, density) | Picture::Local { density, .. } => *density,
+            Picture::Sent(_, density)
+            | Picture::Local { density, .. }
+            | Picture::Revision { density, .. } => *density,
         }
     }
 
@@ -247,6 +355,7 @@ impl Viewer {
                 .blob()
                 .and_then(|b| super::attachments::images::cached(b, cx)),
             Picture::Local { preview, .. } => Some(preview.clone()),
+            Picture::Revision { image, .. } => Some(image.clone()),
         };
         let width = |image: &Arc<RenderImage>| image.size(0).width.0 as f32;
         match (preview, self.full.clone()) {
@@ -264,6 +373,14 @@ impl Viewer {
     }
 }
 
+#[cfg(test)]
+impl Viewer {
+    /// The image shown, its size, and its place among the host's.
+    pub(crate) fn showing(&self) -> (Shot, (u32, u32), Option<(usize, usize)>) {
+        (self.picture.shot(), self.natural(), self.place)
+    }
+}
+
 /// The bitmaps of `picture`, `full` the original read for it, that only
 /// the viewer draws.
 fn owned_bitmaps(
@@ -274,6 +391,8 @@ fn owned_bitmaps(
         // The transcript drops its bitmap when the row goes; one that
         // outlived the row was uploaded again for the viewer alone.
         Picture::Local { preview, .. } if Arc::strong_count(&preview) == 1 => Some(preview),
+        // Read for the viewer alone.
+        Picture::Revision { image, .. } => Some(image),
         _ => None,
     };
     full.into_iter().chain(preview)
@@ -311,11 +430,11 @@ fn local_picture(
 /// Hands the viewer the original that `read` gets. The viewer owns the
 /// task: replacing its image or closing it cancels the delivery even if
 /// the background decoder has already started.
-fn deliver(read: Task<Option<Arc<RenderImage>>>, cx: &mut Context<ChatView>) -> Task<()> {
+fn deliver<H: ImageHost>(read: Task<Option<Arc<RenderImage>>>, cx: &mut Context<H>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         let full = read.await;
         let _ = this.update(cx, |this, cx| {
-            if let Some(viewer) = &mut this.viewer {
+            if let Some(viewer) = this.image_viewer_mut() {
                 viewer._held = full.as_deref().map(super::attachments::images::Held::new);
                 viewer.full = full;
                 cx.notify();
@@ -345,235 +464,6 @@ impl ChatView {
             crate::file_actions::FileTarget::linked(root.as_deref(), &image, None)
         });
         cx.emit(crate::file_actions::ImageMenuRequested { image, file, at });
-    }
-
-    /// The file holding the viewed image's pixels, and whether it is one
-    /// the chat names rather than one the user sent.
-    fn viewed_file(&self, cx: &App) -> Option<(PathBuf, bool)> {
-        match &self.viewer.as_ref()?.picture {
-            Picture::Sent(image, _) => {
-                Some((super::attachments::images::stored(image, cx)?, false))
-            }
-            Picture::Local { path, .. } => Some((path.clone(), true)),
-        }
-    }
-
-    /// Puts the viewed image on the clipboard, and says so on the copy
-    /// button, or why it couldn't where Mark up says why it couldn't.
-    fn copy_viewed(&mut self, cx: &mut Context<Self>) {
-        let Some((path, _)) = self.viewed_file(cx) else {
-            return;
-        };
-        let copy = crate::image_clipboard::copy(path, cx);
-        let task = cx.spawn(async move |this, cx| {
-            let copied = copy.await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(viewer) = &mut this.viewer else {
-                    return;
-                };
-                match copied {
-                    Ok(()) => viewer.markup_error = None,
-                    Err(error) => {
-                        viewer.markup_error = Some(error);
-                        viewer.copied = None;
-                    }
-                }
-                cx.notify();
-            });
-            cx.background_executor()
-                .timer(crate::file_actions::COPIED_SHOWN)
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(viewer) = &mut this.viewer {
-                    viewer.copied = None;
-                    cx.notify();
-                }
-            });
-        });
-        if let Some(viewer) = &mut self.viewer {
-            viewer.copied = Some(task);
-        }
-        cx.notify();
-    }
-
-    /// Opens the viewed image's menu at the pointer.
-    fn image_menu_at(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        if let Some(viewer) = &mut self.viewer {
-            viewer.menu = Some(event.position);
-            cx.notify();
-        }
-    }
-
-    /// The viewed image's menu, while open. It is the viewer's own, over
-    /// it, and keeps the keys within it, so the viewer stays open.
-    fn render_image_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::sidebar::menu::{OpenIn, Pick, image_menu};
-        let at = self.viewer.as_ref()?.menu?;
-        let (image, named) = self.viewed_file(cx)?;
-        let root = self.worktree().map(|w| w.path);
-        let file =
-            named.then(|| crate::file_actions::FileTarget::linked(root.as_deref(), &image, None));
-        let items = image_menu(&image, file.as_ref());
-        let (pick, dismiss) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let close = |this: &mut Self| {
-            if let Some(viewer) = &mut this.viewer {
-                viewer.menu = None;
-            }
-        };
-        let panel = chasm_ui::menu::menu_panel(
-            &items,
-            move |picked, _, cx| {
-                let _ = pick.update(cx, |this, cx| {
-                    close(this);
-                    match picked {
-                        Pick::CopyImage(_) => this.copy_viewed(cx),
-                        Pick::Copy(text) => {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
-                        }
-                        Pick::OpenIn(OpenIn::FileManager) => crate::shell::reveal(&image, cx),
-                        Pick::OpenIn(OpenIn::Editor) => cx.emit(super::EditFile {
-                            worktree: this.worktree(),
-                            path: image.clone(),
-                            line: None,
-                        }),
-                        _ => {}
-                    }
-                    cx.notify();
-                });
-            },
-            move |_, cx| {
-                let _ = dismiss.update(cx, |this, cx| {
-                    close(this);
-                    cx.notify();
-                });
-            },
-        );
-        Some(
-            chasm_ui::menu::anchored_menu(panel)
-                .id("image-menu")
-                .position(at + point(px(1.), px(1.)))
-                .priority(4)
-                .into_any_element(),
-        )
-    }
-
-    pub(crate) fn viewer_open(&self) -> bool {
-        self.viewer.is_some()
-    }
-
-    /// Returns focus to the control below the viewer and frees its atlas entry.
-    pub(super) fn dismiss_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(mut viewer) = self.viewer.take() {
-            let restore = viewer.restore.take();
-            for image in viewer.into_owned_bitmaps() {
-                cx.drop_image(image, Some(window));
-            }
-            if let Some(restore) = restore {
-                window.focus(&restore, cx);
-            }
-            cx.notify();
-        }
-    }
-
-    /// Drops any full-resolution lightbox bitmap from every window's GPU sprite
-    /// atlas when the chat view itself is released.
-    pub(super) fn release_viewer(&mut self, cx: &mut App) {
-        if let Some(viewer) = self.viewer.take() {
-            let images: Vec<_> = viewer.into_owned_bitmaps().collect();
-            // During a window update the current atlas becomes accessible again
-            // when the update returns.
-            cx.defer(move |cx| {
-                for image in images {
-                    cx.drop_image(image, None);
-                }
-            });
-        }
-    }
-
-    /// Shows image attachment `image` over the window.
-    pub(super) fn open_image(
-        &mut self,
-        image: Attachment,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !image.is_image() {
-            return;
-        }
-        let read = super::attachments::images::load(&image, None, cx);
-        let density = super::attachments::images::density(&image, cx);
-        self.show_picture(Picture::Sent(image, density), read, window, cx);
-    }
-
-    /// Shows the image file at `path`, which the transcript draws as
-    /// `shown`, over the window, fitted.
-    pub(super) fn open_local_image(
-        &mut self,
-        path: PathBuf,
-        shown: Decoded,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (picture, read) = local_picture(path, shown, cx);
-        self.show_picture(picture, read, window, cx);
-    }
-
-    fn show_picture(
-        &mut self,
-        picture: Picture,
-        read: Option<Task<Option<Arc<RenderImage>>>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.dismiss_viewer(window, cx);
-        let restore = window.focused(cx);
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        let load = read.map(|read| deliver(read, cx));
-        // Whatever took focus is in front now, and keeps it.
-        let blur = cx.on_focus_out(&focus, window, |this, _, window, cx| {
-            // Another application coming to the front takes nothing here;
-            // what moved focus meanwhile is settled on the way back.
-            if !window.is_window_active() {
-                return;
-            }
-            this.yield_viewer(window, cx);
-        });
-        // Focus taken while the window was in the background would leave the
-        // viewer on screen with the keys going to what is under it.
-        let back = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() && !this.viewer_focused(window) {
-                this.yield_viewer(window, cx);
-            }
-        });
-        let aim = picture.shot();
-        let mut viewer = Viewer {
-            picture,
-            full: None,
-            _held: None,
-            _load: load,
-            zoom: Zoom::default(),
-            aim,
-            place: None,
-            files: false,
-            _step: None,
-            preparing: None,
-            markup_error: None,
-            copied: None,
-            menu: None,
-            press: None,
-            focus,
-            restore,
-            _blur: blur,
-            _back: back,
-        };
-        if matches!(viewer.picture, Picture::Sent(..)) {
-            viewer.zoom = viewer.stage(window).attachment_zoom();
-        }
-        self.viewer = Some(viewer);
-        self.place_image(cx);
-        cx.notify();
     }
 
     /// The images in the transcript, in order and each once: a prompt's
@@ -658,118 +548,6 @@ impl ChatView {
         shots
     }
 
-    /// Finds where the shown image is among the transcript's.
-    fn place_image(&mut self, cx: &App) {
-        let images = self.transcript_images(cx);
-        if let Some(viewer) = &mut self.viewer {
-            let shown = viewer.picture.shot();
-            viewer.place = (images.iter())
-                .position(|shot| shot.same(&shown))
-                .map(|at| (at, images.len()));
-            viewer.files = images.iter().any(|shot| matches!(shot, Shot::File(_)));
-        }
-    }
-
-    /// Goes to the transcript's image after the viewed one, or before it,
-    /// at the same zoom. Returns whether there was one to go to.
-    fn go_to_image(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let images = self.transcript_images(cx);
-        let Some(viewer) = &mut self.viewer else {
-            return false;
-        };
-        let Some(at) = images.iter().position(|shot| shot.same(&viewer.aim)) else {
-            return false;
-        };
-        let to = match forward {
-            true => at + 1,
-            false => at.wrapping_sub(1),
-        };
-        let Some(shot) = images.get(to).cloned() else {
-            self.place_image(cx);
-            cx.notify();
-            return false;
-        };
-        // The place moves when the image does, with its name and size.
-        viewer.aim = shot.clone();
-        viewer._step = None;
-        viewer.preparing = None;
-        viewer.markup_error = None;
-        cx.notify();
-        match shot {
-            Shot::Sent(image) => {
-                let read = super::attachments::images::load(&image, None, cx);
-                let density = super::attachments::images::density(&image, cx);
-                self.swap_picture(Picture::Sent(image, density), read, window, cx);
-            }
-            Shot::File(paths) => {
-                let read = super::attachments::images::local::first_original(paths, cx);
-                let step = cx.spawn_in(window, async move |this, cx| {
-                    let read = read.await;
-                    let _ = this.update_in(cx, |this, window, cx| match read {
-                        Some((path, shown)) => {
-                            let (picture, read) = local_picture(path, shown, cx);
-                            this.swap_picture(picture, read, window, cx);
-                        }
-                        // Past one that can't be read, or back to the one
-                        // shown at the end.
-                        None => {
-                            if !this.go_to_image(forward, window, cx)
-                                && let Some(viewer) = &mut this.viewer
-                            {
-                                viewer.aim = viewer.picture.shot();
-                                this.place_image(cx);
-                            }
-                        }
-                    });
-                });
-                viewer._step = Some(step);
-            }
-        }
-        true
-    }
-
-    /// Shows `picture` in the open viewer in place of its image, keeping
-    /// the zoom and the keys.
-    fn swap_picture(
-        &mut self,
-        picture: Picture,
-        read: Option<Task<Option<Arc<RenderImage>>>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let load = read.map(|read| deliver(read, cx));
-        let Some(viewer) = &mut self.viewer else {
-            return;
-        };
-        let old = std::mem::replace(&mut viewer.picture, picture);
-        let full = viewer.full.take();
-        viewer._held = None;
-        viewer._load = load;
-        viewer.press = None;
-        for image in owned_bitmaps(old, full) {
-            cx.drop_image(image, Some(window));
-        }
-        self.place_image(cx);
-        cx.notify();
-    }
-
-    /// Closes the viewer, leaving focus where something else put it.
-    fn yield_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Markup borrows focus until Cancel returns to this exact gallery position.
-        if self.marking.open.is_some() {
-            return;
-        }
-        if let Some(viewer) = &mut self.viewer {
-            viewer.restore = None;
-        }
-        self.dismiss_viewer(window, cx);
-    }
-
-    /// The image viewer is open and has the keys.
-    pub(super) fn viewer_focused(&self, window: &Window) -> bool {
-        (self.viewer.as_ref()).is_some_and(|viewer| viewer.focus.is_focused(window))
-    }
-
     pub(super) fn can_mark_local(&self, cx: &App) -> bool {
         self.takes_drops()
             && self.answering.is_none()
@@ -826,6 +604,451 @@ impl ChatView {
         }));
         cx.notify();
     }
+}
+
+impl ImageHost for ChatView {
+    fn image_viewer(&self) -> &Option<Viewer> {
+        &self.viewer
+    }
+
+    fn image_viewer_mut(&mut self) -> &mut Option<Viewer> {
+        &mut self.viewer
+    }
+
+    fn gallery(&mut self, cx: &App) -> Vec<Shot> {
+        self.transcript_images(cx)
+    }
+
+    /// Markup borrows focus until Cancel returns to this exact gallery
+    /// position.
+    fn viewer_held(&self) -> bool {
+        self.marking.open.is_some()
+    }
+
+    fn can_mark_image(&self, cx: &App) -> bool {
+        self.can_mark_local(cx)
+    }
+
+    fn mark_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_local(window, cx)
+    }
+
+    fn image_menu_file(&self, image: &std::path::Path) -> Option<crate::file_actions::FileTarget> {
+        let root = self.worktree().map(|w| w.path);
+        Some(crate::file_actions::FileTarget::linked(
+            root.as_deref(),
+            image,
+            None,
+        ))
+    }
+
+    fn edit_image(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        cx.emit(super::EditFile {
+            worktree: self.worktree(),
+            path,
+            line: None,
+        });
+    }
+}
+
+/// What shows the image viewer over the window: its slot for it, the
+/// images its arrows go through, and what it adds to the viewer.
+pub(crate) trait ImageHost: Sized + 'static {
+    fn image_viewer(&self) -> &Option<Viewer>;
+    fn image_viewer_mut(&mut self) -> &mut Option<Viewer>;
+
+    /// The images the arrows go through, in order and each once.
+    fn gallery(&mut self, cx: &App) -> Vec<Shot>;
+
+    /// What tells `shot` apart from an image of the same name, after it
+    /// in the caption.
+    fn shot_tag(&self, _shot: &Shot) -> Option<&'static str> {
+        None
+    }
+
+    /// Something else of the host's holds the viewer's place, which
+    /// keeps it while hidden.
+    fn viewer_held(&self) -> bool {
+        false
+    }
+
+    fn can_mark_image(&self, _cx: &App) -> bool {
+        false
+    }
+
+    fn mark_image(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// The file target the menu of the image file at `image` acts on.
+    fn image_menu_file(&self, _image: &std::path::Path) -> Option<crate::file_actions::FileTarget> {
+        None
+    }
+
+    /// Opens the image file at `path` in the editor.
+    fn edit_image(&mut self, _path: PathBuf, _cx: &mut Context<Self>) {}
+
+    /// The file holding the viewed image's pixels, and whether it is one
+    /// the chat names rather than one the user sent.
+    fn viewed_file(&self, cx: &App) -> Option<(PathBuf, bool)> {
+        match &self.image_viewer().as_ref()?.picture {
+            Picture::Sent(image, _) => {
+                Some((super::attachments::images::stored(image, cx)?, false))
+            }
+            Picture::Local { path, .. } => Some((path.clone(), true)),
+            Picture::Revision { .. } => None,
+        }
+    }
+
+    /// The viewed image can go on the clipboard.
+    fn can_copy_viewed(&self, cx: &App) -> bool {
+        matches!(
+            self.image_viewer().as_ref().map(|v| &v.picture),
+            Some(Picture::Revision { .. })
+        ) || self.viewed_file(cx).is_some()
+    }
+
+    /// Puts the viewed image on the clipboard, and says so on the copy
+    /// button, or why it couldn't where Mark up says why it couldn't.
+    fn copy_viewed(&mut self, cx: &mut Context<Self>) {
+        let copy = match self.image_viewer().as_ref().map(|v| &v.picture) {
+            Some(Picture::Revision { bytes, .. }) => {
+                crate::image_clipboard::copy_bytes(bytes.to_vec(), cx)
+            }
+            _ => {
+                let Some((path, _)) = self.viewed_file(cx) else {
+                    return;
+                };
+                crate::image_clipboard::copy(path, cx)
+            }
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let copied = copy.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(viewer) = this.image_viewer_mut() else {
+                    return;
+                };
+                match copied {
+                    Ok(()) => viewer.markup_error = None,
+                    Err(error) => {
+                        viewer.markup_error = Some(error);
+                        viewer.copied = None;
+                    }
+                }
+                cx.notify();
+            });
+            cx.background_executor()
+                .timer(crate::file_actions::COPIED_SHOWN)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(viewer) = this.image_viewer_mut() {
+                    viewer.copied = None;
+                    cx.notify();
+                }
+            });
+        });
+        if let Some(viewer) = self.image_viewer_mut() {
+            viewer.copied = Some(task);
+        }
+        cx.notify();
+    }
+
+    /// Opens the viewed image's menu at the pointer.
+    fn image_menu_at(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if let Some(viewer) = self.image_viewer_mut() {
+            viewer.menu = Some(event.position);
+            cx.notify();
+        }
+    }
+
+    /// The viewed image's menu, while open. It is the viewer's own, over
+    /// it, and keeps the keys within it, so the viewer stays open.
+    fn render_image_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::sidebar::menu::{OpenIn, Pick, image_menu};
+        let at = self.image_viewer().as_ref()?.menu?;
+        let (image, named) = self.viewed_file(cx)?;
+        let file = named.then(|| self.image_menu_file(&image)).flatten();
+        let items = image_menu(&image, file.as_ref());
+        let (pick, dismiss) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let close = |this: &mut Self| {
+            if let Some(viewer) = this.image_viewer_mut() {
+                viewer.menu = None;
+            }
+        };
+        let panel = chasm_ui::menu::menu_panel(
+            &items,
+            move |picked, _, cx| {
+                let _ = pick.update(cx, |this, cx| {
+                    close(this);
+                    match picked {
+                        Pick::CopyImage(_) => this.copy_viewed(cx),
+                        Pick::Copy(text) => {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
+                        }
+                        Pick::OpenIn(OpenIn::FileManager) => crate::shell::reveal(&image, cx),
+                        Pick::OpenIn(OpenIn::Editor) => this.edit_image(image.clone(), cx),
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+            },
+            move |_, cx| {
+                let _ = dismiss.update(cx, |this, cx| {
+                    close(this);
+                    cx.notify();
+                });
+            },
+        );
+        Some(
+            chasm_ui::menu::anchored_menu(panel)
+                .id("image-menu")
+                .position(at + point(px(1.), px(1.)))
+                .priority(4)
+                .into_any_element(),
+        )
+    }
+
+    fn viewer_open(&self) -> bool {
+        self.image_viewer().is_some()
+    }
+
+    /// Returns focus to the control below the viewer and frees its atlas entry.
+    fn dismiss_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut viewer) = self.image_viewer_mut().take() {
+            let restore = viewer.restore.take();
+            for image in viewer.into_owned_bitmaps() {
+                cx.drop_image(image, Some(window));
+            }
+            if let Some(restore) = restore {
+                window.focus(&restore, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Drops any full-resolution lightbox bitmap from every window's GPU sprite
+    /// atlas when the chat view itself is released.
+    fn release_viewer(&mut self, cx: &mut App) {
+        if let Some(viewer) = self.image_viewer_mut().take() {
+            let images: Vec<_> = viewer.into_owned_bitmaps().collect();
+            // During a window update the current atlas becomes accessible again
+            // when the update returns.
+            cx.defer(move |cx| {
+                for image in images {
+                    cx.drop_image(image, None);
+                }
+            });
+        }
+    }
+
+    /// Shows image attachment `image` over the window.
+    fn open_image(&mut self, image: Attachment, window: &mut Window, cx: &mut Context<Self>) {
+        if !image.is_image() {
+            return;
+        }
+        let read = super::attachments::images::load(&image, None, cx);
+        let density = super::attachments::images::density(&image, cx);
+        self.show_picture(Picture::Sent(image, density), read, window, cx);
+    }
+
+    /// Shows the image file at `path`, which the transcript draws as
+    /// `shown`, over the window, fitted.
+    fn open_local_image(
+        &mut self,
+        path: PathBuf,
+        shown: Decoded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (picture, read) = local_picture(path, shown, cx);
+        self.show_picture(picture, read, window, cx);
+    }
+
+    /// Shows `shot` over the window, fitted, once it is read.
+    fn open_shot(&mut self, shot: Shot, window: &mut Window, cx: &mut Context<Self>) {
+        let read = match shot {
+            Shot::Sent(image) => return self.open_image(image, window, cx),
+            shot => read_shot(shot, cx),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(read) = read.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let (picture, read) = picture_of(read, cx);
+                this.show_picture(picture, read, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn show_picture(
+        &mut self,
+        picture: Picture,
+        read: Option<Task<Option<Arc<RenderImage>>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_viewer(window, cx);
+        let restore = window.focused(cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let load = read.map(|read| deliver(read, cx));
+        // Whatever took focus is in front now, and keeps it.
+        let blur = cx.on_focus_out(&focus, window, |this, _, window, cx| {
+            // Another application coming to the front takes nothing here;
+            // what moved focus meanwhile is settled on the way back.
+            if !window.is_window_active() {
+                return;
+            }
+            this.yield_viewer(window, cx);
+        });
+        // Focus taken while the window was in the background would leave the
+        // viewer on screen with the keys going to what is under it.
+        let back = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && !this.viewer_focused(window) {
+                this.yield_viewer(window, cx);
+            }
+        });
+        let aim = picture.shot();
+        let mut viewer = Viewer {
+            picture,
+            full: None,
+            _held: None,
+            _load: load,
+            zoom: Zoom::default(),
+            aim,
+            place: None,
+            files: false,
+            _step: None,
+            preparing: None,
+            markup_error: None,
+            copied: None,
+            menu: None,
+            press: None,
+            focus,
+            restore,
+            _blur: blur,
+            _back: back,
+        };
+        if matches!(viewer.picture, Picture::Sent(..)) {
+            viewer.zoom = viewer.stage(window).attachment_zoom();
+        }
+        *self.image_viewer_mut() = Some(viewer);
+        self.place_image(cx);
+        cx.notify();
+    }
+
+    /// Finds where the shown image is among the transcript's.
+    fn place_image(&mut self, cx: &App) {
+        let images = self.gallery(cx);
+        if let Some(viewer) = self.image_viewer_mut() {
+            let shown = viewer.picture.shot();
+            viewer.place = (images.iter())
+                .position(|shot| shot.same(&shown))
+                .map(|at| (at, images.len()));
+            viewer.files = images.iter().any(|shot| matches!(shot, Shot::File(_)));
+        }
+    }
+
+    /// Goes to the transcript's image after the viewed one, or before it,
+    /// at the same zoom. Returns whether there was one to go to.
+    fn go_to_image(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let images = self.gallery(cx);
+        let Some(viewer) = self.image_viewer_mut() else {
+            return false;
+        };
+        let Some(at) = images.iter().position(|shot| shot.same(&viewer.aim)) else {
+            return false;
+        };
+        let to = match forward {
+            true => at + 1,
+            false => at.wrapping_sub(1),
+        };
+        let Some(shot) = images.get(to).cloned() else {
+            self.place_image(cx);
+            cx.notify();
+            return false;
+        };
+        // The place moves when the image does, with its name and size.
+        viewer.aim = shot.clone();
+        viewer._step = None;
+        viewer.preparing = None;
+        viewer.markup_error = None;
+        cx.notify();
+        match shot {
+            Shot::Sent(image) => {
+                let read = super::attachments::images::load(&image, None, cx);
+                let density = super::attachments::images::density(&image, cx);
+                self.swap_picture(Picture::Sent(image, density), read, window, cx);
+            }
+            shot => {
+                let read = read_shot(shot, cx);
+                let step = cx.spawn_in(window, async move |this, cx| {
+                    let read = read.await;
+                    let _ = this.update_in(cx, |this, window, cx| match read {
+                        Some(read) => {
+                            let (picture, read) = picture_of(read, cx);
+                            this.swap_picture(picture, read, window, cx);
+                        }
+                        // Past one that can't be read, or back to the one
+                        // shown at the end.
+                        None => {
+                            if !this.go_to_image(forward, window, cx)
+                                && let Some(viewer) = this.image_viewer_mut()
+                            {
+                                viewer.aim = viewer.picture.shot();
+                                this.place_image(cx);
+                            }
+                        }
+                    });
+                });
+                viewer._step = Some(step);
+            }
+        }
+        true
+    }
+
+    /// Shows `picture` in the open viewer in place of its image, keeping
+    /// the zoom and the keys.
+    fn swap_picture(
+        &mut self,
+        picture: Picture,
+        read: Option<Task<Option<Arc<RenderImage>>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let load = read.map(|read| deliver(read, cx));
+        let Some(viewer) = self.image_viewer_mut() else {
+            return;
+        };
+        let old = std::mem::replace(&mut viewer.picture, picture);
+        let full = viewer.full.take();
+        viewer._held = None;
+        viewer._load = load;
+        viewer.press = None;
+        for image in owned_bitmaps(old, full) {
+            cx.drop_image(image, Some(window));
+        }
+        self.place_image(cx);
+        cx.notify();
+    }
+
+    /// Closes the viewer, leaving focus where something else put it.
+    fn yield_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Markup borrows focus until Cancel returns to this exact gallery position.
+        if self.viewer_held() {
+            return;
+        }
+        if let Some(viewer) = self.image_viewer_mut() {
+            viewer.restore = None;
+        }
+        self.dismiss_viewer(window, cx);
+    }
+
+    /// The image viewer is open and has the keys.
+    fn viewer_focused(&self, window: &Window) -> bool {
+        (self.image_viewer().as_ref()).is_some_and(|viewer| viewer.focus.is_focused(window))
+    }
 
     fn close_image(&mut self, _: &CloseImage, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_viewer(window, cx);
@@ -838,7 +1061,7 @@ impl ChatView {
         cx: &mut Context<Self>,
         change: impl FnOnce(&Stage, &mut Zoom),
     ) {
-        if let Some(viewer) = &mut self.viewer {
+        if let Some(viewer) = self.image_viewer_mut() {
             let stage = viewer.stage(window);
             // The window may have been resized since the last change.
             stage.settle(&mut viewer.zoom);
@@ -871,7 +1094,7 @@ impl ChatView {
     }
 
     fn press_image(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(viewer) = &mut self.viewer else {
+        let Some(viewer) = self.image_viewer_mut() else {
             return;
         };
         // Focus back from wherever it went, for the keys.
@@ -886,7 +1109,7 @@ impl ChatView {
     }
 
     fn drag_image(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(viewer) = &mut self.viewer else {
+        let Some(viewer) = self.image_viewer_mut() else {
             return;
         };
         let stage = viewer.stage(window);
@@ -906,7 +1129,7 @@ impl ChatView {
     /// A click on the image goes between the fit and its detail, and one
     /// beside it closes the viewer. The end of a drag does neither.
     fn release_image(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(viewer) = &mut self.viewer else {
+        let Some(viewer) = self.image_viewer_mut() else {
             return;
         };
         let Some(press) = viewer.press.take() else {
@@ -947,15 +1170,11 @@ impl ChatView {
     }
 
     /// The open image, over the window.
-    pub(super) fn render_viewer(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.marking.open.is_some() {
+    fn render_viewer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.viewer_held() {
             return None;
         }
-        let viewer = self.viewer.as_ref()?;
+        let viewer = self.image_viewer().as_ref()?;
         let stage = viewer.stage(window);
         let mut zoom = viewer.zoom;
         stage.settle(&mut zoom);
@@ -978,9 +1197,17 @@ impl ChatView {
                 None,
                 Some(path.clone()),
             ),
+            Picture::Revision {
+                revision, bytes, ..
+            } => (
+                revision.name().to_owned(),
+                Some(crate::fmt::bytes(bytes.len() as u64)),
+                None,
+            ),
         };
+        let tag = self.shot_tag(&viewer.picture.shot()).map(str::to_owned);
         let (w, h) = viewer.natural();
-        let caption = [Some(name.clone()), Some(format!("{w}×{h}")), detail]
+        let caption = [Some(name.clone()), tag, Some(format!("{w}×{h}")), detail]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -1004,6 +1231,9 @@ impl ChatView {
         let canvas = matches!(
             viewer.picture,
             Picture::Local {
+                translucent: true,
+                ..
+            } | Picture::Revision {
                 translucent: true,
                 ..
             }
@@ -1206,7 +1436,7 @@ impl ChatView {
                     })),
             )
             .child(reset)
-            .when(self.viewed_file(cx).is_some(), |d| {
+            .when(self.can_copy_viewed(cx), |d| {
                 let copied = viewer.copied.is_some();
                 let label = if copied { "Copied" } else { "Copy image" };
                 d.child(
@@ -1256,7 +1486,7 @@ impl ChatView {
                         .child(error),
                 )
             })
-            .when(self.can_mark_local(cx), |d| {
+            .when(self.can_mark_image(cx), |d| {
                 d.child(
                     button("image-markup", "Mark up")
                         .gap(style::space::S4)
@@ -1272,7 +1502,7 @@ impl ChatView {
                             crate::tooltip::text("Mark up a copy for this chat", cx)
                         })
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.mark_local(window, cx)
+                            this.mark_image(window, cx)
                         })),
                 )
                 .child(rule())
@@ -1397,7 +1627,7 @@ mod tests {
         tests::{frames, prompt},
     };
     use super::super::tests::{facts, live, mount_split, reply, serve_live, serve_timeline};
-    use super::{Stage, Zoom};
+    use super::{ImageHost as _, Stage, Zoom};
     use crate::image_stage::MAX_LEVEL;
 
     /// A stage of 1000 × 600 points at two screen pixels a point, for an
@@ -1940,6 +2170,7 @@ mod tests {
                 super::Picture::Local { path, .. } => {
                     path.file_name().unwrap().to_string_lossy().into_owned()
                 }
+                super::Picture::Revision { revision, .. } => revision.name().to_owned(),
             }
         })
     }
@@ -2186,7 +2417,7 @@ mod tests {
             (images.into_iter())
                 .map(|shot| match shot {
                     super::Shot::File(paths) => paths[0].file_name().unwrap().to_owned(),
-                    super::Shot::Sent(_) => panic!("no attachments"),
+                    super::Shot::Sent(_) | super::Shot::Revision(_) => panic!("no attachments"),
                 })
                 .collect::<Vec<_>>()
         });

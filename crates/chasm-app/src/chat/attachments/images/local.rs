@@ -1,6 +1,7 @@
 //! Bounded still previews for local Markdown images, and the same files at
 //! their own size for the viewer a click on one opens.
 
+use crate::chat::viewer::ImageHost as _;
 use std::{
     fs::File,
     io::{Cursor, Read},

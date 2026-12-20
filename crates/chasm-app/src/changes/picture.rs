@@ -26,6 +26,7 @@ use gpui::{
 use super::*;
 use crate::chat::attachments::images::{Held, local};
 use crate::chat::attachments::video;
+use crate::chat::viewer::{ImageHost as _, Revision, Shot};
 use crate::image_stage::{MAX_FIT, PanZoomGesture, Stage, Zoom};
 
 /// How a file shows as a picture.
@@ -226,32 +227,13 @@ fn load_revision(
     bounds: (u32, u32),
     svg: &SvgRenderer,
 ) -> Result<Loaded, &'static str> {
-    let object = format!("{rev}:{path}");
-    let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .arg(&object)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| out.stdout)
-    };
-    let gone = "It can't be read from git.";
-    let bytes: u64 = (git(&["cat-file", "-s"]).ok_or(gone)?)
-        .trim_ascii()
-        .iter()
-        .try_fold(0u64, |n, d| {
-            d.is_ascii_digit().then(|| n * 10 + u64::from(d - b'0'))
-        })
-        .ok_or(gone)?;
-    if bytes > local::MAX_FILE {
-        return Err("The image is too large to show.");
+    let blob = Revision {
+        root: root.to_owned(),
+        rev: rev.to_owned(),
+        path: path.to_owned(),
     }
-    let blob = git(&["cat-file", "blob"]).ok_or(gone)?;
+    .read()?;
+    let bytes = blob.len() as u64;
     let decoded = local::read_bytes(blob, Some(bounds), svg).ok_or(UNDECODED)?;
     Ok(Loaded {
         natural: Some(decoded.natural),
@@ -655,6 +637,18 @@ impl ChangesView {
     }
 }
 
+const BEFORE: &str = "Before";
+const AFTER: &str = "After";
+
+/// One side of a changed image, as the image viewer goes through them.
+pub(super) struct DiffImage {
+    /// The changed file's path.
+    pub file: String,
+    /// [`BEFORE`] or [`AFTER`].
+    pub side: &'static str,
+    pub shot: Shot,
+}
+
 /// One side of a changed image's diff.
 pub(super) enum Side {
     /// The file isn't on this side: added, or deleted.
@@ -712,7 +706,76 @@ impl ChangesView {
         if self.compares.get(&file.path).is_none_or(|c| c.key != key) {
             self.read_compare(root, file.path.clone(), key, cx);
         }
-        Some(self.compare_element(&file.path))
+        Some(self.compare_element(&file.path, cx))
+    }
+
+    /// The images of the diff's changed images, in the order the tree
+    /// lists their files, each before and then after where it is on that
+    /// side.
+    pub(super) fn diff_images(&self) -> Vec<DiffImage> {
+        let Listing::Ready(changes) = &self.listing else {
+            return Vec::new();
+        };
+        let (Some(worktree), Some(from)) = (&self.worktree, &changes.from) else {
+            return Vec::new();
+        };
+        let root = PathBuf::from(&worktree.path);
+        let paths: Vec<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
+        let order = super::tree::rows(&paths)
+            .into_iter()
+            .filter_map(|row| match row {
+                super::tree::TreeRow::File { index, .. } => changes.files.get(index),
+                super::tree::TreeRow::Dir { .. } => None,
+            });
+        let mut shots = Vec::new();
+        for file in order {
+            if file.lines.is_some() || kind(Path::new(&file.path)) != Some(Kind::Image) {
+                continue;
+            }
+            let image = |side, shot| DiffImage {
+                file: file.path.clone(),
+                side,
+                shot,
+            };
+            let (before, after) = sides(file.status);
+            if before {
+                let revision = Revision {
+                    root: root.clone(),
+                    rev: from.clone(),
+                    path: file.old_path.clone().unwrap_or_else(|| file.path.clone()),
+                };
+                shots.push(image(BEFORE, Shot::Revision(revision)));
+            }
+            let after = match (after, changes.live, &changes.to) {
+                (false, ..) => None,
+                (true, true, _) => Some(Shot::File(vec![root.join(&file.path)])),
+                (true, false, Some(to)) => Some(Shot::Revision(Revision {
+                    root: root.clone(),
+                    rev: to.clone(),
+                    path: file.path.clone(),
+                })),
+                (true, false, None) => None,
+            };
+            shots.extend(after.map(|shot| image(AFTER, shot)));
+        }
+        shots
+    }
+
+    /// Opens the diff's image of the file at `path` on the side `label`
+    /// names in the image viewer.
+    fn view_compared(
+        &mut self,
+        path: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shot = (self.diff_images().into_iter())
+            .find(|image| image.file == path && image.side == label)
+            .map(|image| image.shot);
+        if let Some(shot) = shot {
+            self.open_shot(shot, window, cx);
+        }
     }
 
     /// Reads both sides of the image at `path` that `key` compares.
@@ -780,7 +843,7 @@ impl ChangesView {
 
     /// The image at `path` before and after, side by side, each fitted
     /// to its half.
-    fn compare_element(&self, path: &str) -> AnyElement {
+    fn compare_element(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let Some((before, after)) = self.compares.get(path).and_then(|c| c.sides.as_ref()) else {
             return div()
                 .h(style::r(200.))
@@ -802,16 +865,32 @@ impl ChangesView {
         let column = |label: &'static str, side: &Side| {
             let caption = match side {
                 Side::Shown(bitmap) => bitmap.header(None),
-                Side::Absent if label == "Before" => "Not there before".to_owned(),
+                Side::Absent if label == BEFORE => "Not there before".to_owned(),
                 Side::Absent => "Deleted".to_owned(),
                 Side::Failed(why) => (*why).to_owned(),
             };
             let picture = match side {
-                Side::Shown(bitmap) => div()
-                    .h(height)
-                    .w_full()
-                    .child(stage_element(bitmap, Zoom::default(), None))
-                    .into_any_element(),
+                Side::Shown(bitmap) => {
+                    let path = path.to_owned();
+                    let target = format!("changes-image-{}-{path}", label.to_lowercase())
+                        .replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-");
+                    div()
+                        .id(SharedString::from(target.clone()))
+                        .debug_selector({
+                            let target = target.clone();
+                            move || target
+                        })
+                        .relative()
+                        .h(height)
+                        .w_full()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                            this.view_compared(&path, label, window, cx)
+                        }))
+                        .child(stage_element(bitmap, Zoom::default(), None))
+                        .children(crate::dev_control::maybe_target(|| target))
+                        .into_any_element()
+                }
                 _ => div()
                     .h(height)
                     .w_full()
@@ -854,8 +933,8 @@ impl ChangesView {
             .gap(pad)
             .px(pad)
             .py(style::space::S10)
-            .child(column("Before", before))
-            .child(column("After", after))
+            .child(column(BEFORE, before))
+            .child(column(AFTER, after))
             .into_any_element()
     }
 }
@@ -906,6 +985,165 @@ mod tests {
         for status in ['M', 'R', 'C', 'T'] {
             assert_eq!(sides(status), (true, true));
         }
+    }
+
+    /// Runs git in `root`, asserting it succeeds.
+    fn git(root: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "{args:?}");
+    }
+
+    fn png(path: &Path, w: u32, h: u32) {
+        image::RgbaImage::from_pixel(w, h, image::Rgba([200, 40, 40, 255]))
+            .save(path)
+            .unwrap();
+    }
+
+    fn binary(path: &str, status: char) -> ChangedFile {
+        ChangedFile {
+            path: path.into(),
+            old_path: None,
+            status,
+            lines: None,
+            whitespace_only: false,
+        }
+    }
+
+    /// A click on a diff's image opens it in the image viewer, whose
+    /// arrows go through each changed image before and after, in the
+    /// order of the files, and Esc closes it back to the panel.
+    #[gpui::test]
+    fn a_diff_s_images_open_in_the_viewer_before_and_after(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        git(&root, &["init", "-q"]);
+        png(&root.join("a.png"), 30, 20);
+        png(&root.join("c.png"), 12, 12);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "a"]);
+        png(&root.join("a.png"), 40, 10);
+        std::fs::create_dir(root.join("art")).unwrap();
+        png(&root.join("art/b.png"), 8, 6);
+        std::fs::remove_file(root.join("c.png")).unwrap();
+
+        cx.update(|cx| {
+            crate::sync::SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+            crate::chat::viewer::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        view.update_in(cx, |view, window, cx| {
+            view.worktree = Some(WorktreeRef {
+                project: chasm_protocol::ProjectId("p".into()),
+                path: root.to_string_lossy().into_owned(),
+            });
+            view.listing = Listing::Ready(Changes {
+                files: vec![
+                    binary("a.png", 'M'),
+                    binary("art/b.png", 'A'),
+                    binary("c.png", 'D'),
+                    ChangedFile {
+                        lines: Some((1, 0)),
+                        ..binary("d.txt", 'M')
+                    },
+                ],
+                live: true,
+                from: Some("HEAD".into()),
+                ..Changes::default()
+            });
+            window.focus(&view.focus, cx);
+        });
+        let sides = view.read_with(cx, |view, _| {
+            (view.diff_images().into_iter())
+                .map(|image| format!("{} {}", image.file, image.side))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            sides,
+            // Top-level files first, as the tree lists them.
+            [
+                "a.png Before",
+                "a.png After",
+                "c.png Before",
+                "art/b.png After"
+            ]
+        );
+
+        let showing = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let (shot, size, place) = view.viewer.as_ref()?.showing();
+                let what = match shot {
+                    Shot::Revision(r) => format!("{} at {}", r.path, r.rev),
+                    Shot::File(paths) => {
+                        paths[0].file_name().unwrap().to_string_lossy().into_owned()
+                    }
+                    Shot::Sent(_) => unreachable!(),
+                };
+                Some((what, size, place))
+            })
+        };
+        view.update_in(cx, |view, window, cx| {
+            view.view_compared("a.png", BEFORE, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            showing(cx),
+            Some(("a.png at HEAD".into(), (30, 20), Some((0, 4))))
+        );
+        view.read_with(cx, |view, _| {
+            let shot = view.viewer.as_ref().unwrap().showing().0;
+            assert_eq!(view.shot_tag(&shot), Some(BEFORE));
+        });
+
+        let steps = [
+            ("a.png", (40, 10), 1),
+            ("c.png at HEAD", (12, 12), 2),
+            ("b.png", (8, 6), 3),
+            // It stops at the last.
+            ("b.png", (8, 6), 3),
+        ];
+        for (what, size, at) in steps {
+            cx.simulate_keystrokes("right");
+            cx.run_until_parked();
+            assert_eq!(showing(cx), Some((what.into(), size, Some((at, 4)))));
+        }
+
+        // The deleted image, in no file, still copies.
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(chasm_editor::secondary!("c"));
+        cx.run_until_parked();
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| match item.entries() {
+                [gpui::ClipboardEntry::Image(image)] => image::load_from_memory(&image.bytes)
+                    .ok()
+                    .map(|i| (i.width(), i.height())),
+                _ => None,
+            });
+        assert_eq!(copied, Some((12, 12)));
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.viewer.is_none()));
+        let focus = view.read_with(cx, |view, _| view.focus.clone());
+        assert!(cx.update(|window, _| focus.is_focused(window)));
     }
 
     #[test]

@@ -8,6 +8,7 @@
 pub(crate) mod marks;
 mod raster;
 
+use crate::chat::viewer::ImageHost as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

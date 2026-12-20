@@ -84,6 +84,7 @@ mod tests {
 
     use super::super::tests::{live, mount_split, reply, serve_live, serve_timeline};
     use super::*;
+    use crate::chat::viewer::ImageHost as _;
 
     /// The first chat, its composer focused, with two prompts sent and
     /// replied to.

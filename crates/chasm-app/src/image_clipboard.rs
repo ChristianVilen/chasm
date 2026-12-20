@@ -19,6 +19,15 @@ pub fn copy(path: PathBuf, cx: &App) -> Task<Result<(), String>> {
     })
 }
 
+/// Copies the image `bytes` of a file hold, saying why when it can't.
+pub fn copy_bytes(bytes: Vec<u8>, cx: &App) -> Task<Result<(), String>> {
+    let read = cx.background_spawn(async move { png(bytes) });
+    cx.spawn(async move |cx| {
+        let png = read.await?;
+        write(png, cx).await
+    })
+}
+
 /// The file at `path` as PNG: its own bytes if it is one, else its first
 /// frame encoded.
 fn read_png(path: &Path) -> Result<Vec<u8>, String> {

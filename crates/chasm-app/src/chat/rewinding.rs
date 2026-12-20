@@ -7,6 +7,7 @@
 //! the dock closes with nothing rewound. Until then it only scrolls: its
 //! rows take no click but a prompt's, which chooses it.
 
+use crate::chat::viewer::ImageHost as _;
 use std::collections::{HashMap, HashSet};
 
 use chasm_model::{ItemId, ScopeId};

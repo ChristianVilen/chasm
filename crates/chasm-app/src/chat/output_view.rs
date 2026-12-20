@@ -12,6 +12,7 @@
 //! button and a press beside it, and focus goes back to where it was. The
 //! chat under it takes no keys meanwhile.
 
+use crate::chat::viewer::ImageHost as _;
 use std::ops::Range;
 use std::rc::Rc;
 

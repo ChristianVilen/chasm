@@ -23,6 +23,7 @@ use super::toasts::ToastAction;
 use super::*;
 use crate::actions::Busy;
 use crate::chat::attachments::{self, Pending};
+use crate::chat::viewer::ImageHost as _;
 use capture::{Crop, Frame};
 use chasm_protocol::SendMode;
 use chasm_protocol::layout::Direction;

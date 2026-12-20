@@ -5,6 +5,7 @@
 //! tile. Esc, the close button and a press beside it close it, and focus
 //! goes back to where it was.
 
+use crate::chat::viewer::ImageHost as _;
 use std::rc::Rc;
 
 use chasm_model::Attachment;

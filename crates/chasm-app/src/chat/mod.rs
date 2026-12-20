@@ -82,6 +82,7 @@ pub mod ui;
 pub mod viewer;
 mod worktree_mention;
 
+use crate::chat::viewer::ImageHost as _;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
