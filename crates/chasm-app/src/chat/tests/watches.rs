@@ -119,7 +119,7 @@ fn a_draft_starts_only_the_revision_shown_and_only_without_problems(cx: &mut Tes
     // Unloaded, there is nothing to start.
     assert!(drawn(cx, "watch-start-w1").is_none());
     // A problem leaves Start disabled: pressed, it sends nothing.
-    let problem = "checks run without an effort setting".to_owned();
+    let problem = "haiku isn't available on this profile".to_owned();
     answer(
         cx,
         asked[0].0,
@@ -260,7 +260,6 @@ fn a_draft_without_a_model_asks_for_one_and_revises_with_it(cx: &mut TestAppCont
     revised.model = Some(chasm_protocol::WatchModel {
         harness: chasm_model::Harness::Claude,
         model: "haiku".into(),
-        effort: None,
     });
     l.watches = vec![revised.clone()];
     serve_live(cx, vec![(1, l)], 2);
@@ -291,7 +290,7 @@ fn a_model_with_a_problem_can_be_changed_but_not_started(cx: &mut TestAppContext
     serve_live(cx, vec![(1, l)], 1);
     find::tests::frames(cx);
     let asked = watch_fetches(cx);
-    let problem = "checks run without an effort setting".to_owned();
+    let problem = "haiku isn't available on this profile".to_owned();
     answer(
         cx,
         asked[0].0,

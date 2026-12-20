@@ -91,7 +91,6 @@ fn a_confirmed_watch_checks_at_once_then_when_the_clock_says() {
         model: Some(WatchModel {
             harness: Harness::Claude,
             model: "haiku".into(),
-            effort: None,
         }),
         ignore: vec![],
         seeds: vec![],

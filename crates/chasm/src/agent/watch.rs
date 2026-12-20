@@ -255,7 +255,6 @@ fn detail(ctx: &mut Ctx<'_>, session: SessionId, watch: &WatchId) -> Result<Watc
     match ctx.chasmd.fetch(FetchReq::Watch {
         session,
         watch: watch.clone(),
-        rev: None,
     })? {
         Ok(FetchBody::Watch { watch }) => Ok(*watch),
         Ok(other) => bail!(crate::unexpected("fetch result", other)),
@@ -291,9 +290,6 @@ fn state_text(state: &WatchState, now: i64) -> String {
                 WatchPause::Unsupported { detail } => format!("unsupported: {detail}"),
                 WatchPause::ExecutableChanged { path } => {
                     format!("{} changed since it was reviewed", file_name(path))
-                }
-                WatchPause::PermissionRequested { detail } => {
-                    format!("the checking agent asked for a permission: {detail}")
                 }
                 WatchPause::ModelUnavailable { detail } => {
                     format!("its model is unavailable: {detail}")

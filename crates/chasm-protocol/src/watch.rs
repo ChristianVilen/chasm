@@ -118,8 +118,6 @@ pub struct WatchExecutable {
 pub struct WatchModel {
     pub harness: Harness,
     pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
 }
 
 /// An item known before the watch starts. It never counts as reported.
@@ -232,8 +230,6 @@ pub enum WatchPause {
     Unsupported { detail: String },
     /// A source's program no longer matches its pinned identity.
     ExecutableChanged { path: String },
-    /// The checking agent asked for a permission or a tool.
-    PermissionRequested { detail: String },
     /// The checking agent's model or harness isn't available.
     ModelUnavailable { detail: String },
     /// It remembers as many items as a watch may.
@@ -337,7 +333,6 @@ pub enum WatchRunOutcome {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchRun {
     pub id: WatchRunId,
-    pub rev: WatchRev,
     pub started_ms: i64,
     /// With `outcome`, once it ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -516,7 +511,6 @@ mod tests {
         proposal.model = Some(WatchModel {
             harness: Harness::Claude,
             model: "haiku".into(),
-            effort: None,
         });
         proposal.seeds = vec![WatchSeed {
             key: WatchKey {
@@ -627,7 +621,6 @@ mod tests {
         ] {
             round_trip(&WatchRun {
                 id: WatchRunId(1),
-                rev: WatchRev(1),
                 started_ms: 1,
                 ended_ms: Some(2),
                 outcome: Some(outcome),

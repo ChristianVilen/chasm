@@ -51,12 +51,8 @@ fn answer(db: &Connection, what: FetchReq) -> rusqlite::Result<Result<FetchBody,
                 watches: view::summaries(db, &scope)?,
             }
         }
-        FetchReq::Watch {
-            session,
-            watch,
-            rev,
-        } => {
-            let Some(detail) = view::detail(db, session, &watch, rev)? else {
+        FetchReq::Watch { session, watch } => {
+            let Some(detail) = view::detail(db, session, &watch)? else {
                 return Ok(Err(FetchError::NotFound {}));
             };
             FetchBody::Watch {

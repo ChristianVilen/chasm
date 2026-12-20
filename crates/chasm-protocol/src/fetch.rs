@@ -155,13 +155,10 @@ pub enum FetchReq {
     Heartbeats { session: SessionId },
     /// The watches of `scope`.
     Watches { scope: crate::WatchScope },
-    /// One of `session`'s watches with its latest revision, or revision
-    /// `rev`, and its recent checks.
+    /// One of `session`'s watches with its spec and recent checks.
     Watch {
         session: SessionId,
         watch: crate::WatchId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        rev: Option<crate::WatchRev>,
     },
     /// Up to `limit` of `session`'s findings, of `watch` alone if given,
     /// newest first, older than `before` if given, each with all its

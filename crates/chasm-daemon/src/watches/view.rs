@@ -3,22 +3,17 @@
 //! by the owning session, so a watch or finding ID of another session
 //! reads as nothing.
 
-#![cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the watch fetches read through these")
-)]
-
 use chasm_model::SessionId;
 use chasm_protocol::{
-    FindingId, WatchDetail, WatchEnd, WatchFinding, WatchId, WatchPause, WatchRev, WatchRun,
-    WatchRunId, WatchRunOutcome, WatchScope, WatchState, WatchSummary,
+    FindingId, WatchDetail, WatchEnd, WatchFinding, WatchId, WatchPause, WatchRun, WatchRunId,
+    WatchRunOutcome, WatchScope, WatchState, WatchSummary,
 };
 use rusqlite::{Connection, OptionalExtension, Row};
 
 use super::store::{Card, parse_spec};
 
 /// How many ended watches a session's list keeps after its live ones.
-pub(crate) const ENDED_LISTED: i64 = 5;
+const ENDED_LISTED: i64 = 5;
 
 /// The columns [`summary`] reads, of `watches w`.
 const COLUMNS: &str = "w.id, w.session, w.spec, w.state, w.reason, w.created_ms, w.state_ms, \
@@ -136,13 +131,11 @@ pub(crate) fn summaries(
 }
 
 /// `session`'s watch `watch` with its spec and recent checks, newest
-/// first; `None` if it isn't the session's, or `rev` isn't its latest
-/// revision, the only one kept.
+/// first; `None` if it isn't the session's.
 pub(crate) fn detail(
     db: &Connection,
     session: SessionId,
     watch: &WatchId,
-    rev: Option<WatchRev>,
 ) -> rusqlite::Result<Option<WatchDetail>> {
     let Some((summary, spec)) = db
         .query_row(
@@ -155,12 +148,6 @@ pub(crate) fn detail(
     else {
         return Ok(None);
     };
-    if rev.is_some_and(|rev| rev != spec.rev) {
-        return Ok(None);
-    }
-    // Runs exist only once a watch starts, and a started watch keeps its
-    // revision (resuming may pin its programs again, at the same one):
-    // every run is of its revision.
     let runs = db
         .prepare(
             "SELECT id, started_ms, ended_ms, result FROM watch_runs WHERE watch = ?1 \
@@ -170,7 +157,6 @@ pub(crate) fn detail(
             let result: Option<String> = r.get(3)?;
             Ok(WatchRun {
                 id: WatchRunId(r.get(0)?),
-                rev: spec.rev,
                 started_ms: r.get(1)?,
                 ended_ms: r.get(2)?,
                 outcome: result
@@ -186,10 +172,7 @@ pub(crate) fn detail(
     }))
 }
 
-/// The most findings [`findings`] reads at once.
-pub(crate) const FINDINGS_MAX: u32 = 200;
-
-/// Up to `limit`, at most [`FINDINGS_MAX`], of `session`'s findings, of
+/// Up to `limit` of `session`'s findings, of
 /// `watch` alone if given, older than `before` if given, newest first, each
 /// with all its items. One whose card can't be read is left out.
 pub(crate) fn findings(
@@ -210,7 +193,7 @@ pub(crate) fn findings(
             session.to_string(),
             watch.map(|w| w.0.as_str()),
             before.map(|b| b.0),
-            limit.min(FINDINGS_MAX)
+            limit
         ],
         |r| {
             let body: String = r.get(4)?;
@@ -224,7 +207,7 @@ pub(crate) fn findings(
                 at_ms: r.get(3)?,
                 title: card.title,
                 items: card.items,
-                more: card.more,
+                more: 0,
                 ended: card.ended,
             }))
         },

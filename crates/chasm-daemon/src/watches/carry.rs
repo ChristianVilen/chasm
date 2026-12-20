@@ -24,7 +24,7 @@ use rusqlite::{Connection, params};
 use super::store::Card;
 
 /// The most bytes of one carried block.
-pub(crate) const CAP: usize = 4096;
+const CAP: usize = 4096;
 
 const OPEN: &str = "<chasm-watch-findings>";
 const CLOSE: &str = "</chasm-watch-findings>";
@@ -103,7 +103,6 @@ pub(crate) fn owed(db: &Connection, session: &str, cutoff: i64) -> rusqlite::Res
                 Card {
                     title: "(unreadable finding)".into(),
                     items: vec![],
-                    more: 0,
                     ended: false,
                 }
             });
@@ -121,8 +120,7 @@ pub(crate) fn owed(db: &Connection, session: &str, cutoff: i64) -> rusqlite::Res
         let (batches, items) = db.query_row(
             &format!(
                 "SELECT count(*), coalesce(sum(CASE WHEN json_valid(body) THEN \
-                 coalesce(json_array_length(body, '$.items'), 0) \
-                 + coalesce(json_extract(body, '$.more'), 0) ELSE 0 END), 0) FROM {past}"
+                 coalesce(json_array_length(body, '$.items'), 0) ELSE 0 END), 0) FROM {past}"
             ),
             params![session, cutoff],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
@@ -265,22 +263,15 @@ fn item_text(item: &chasm_protocol::FindingItem) -> String {
     text
 }
 
-/// The line that counts the items not shown, those of `units`, those a
-/// card holds only the count of and those of `rest`, never loaded, and how
-/// to list them; empty for none.
+/// The line that counts the items not shown, those of `units` and those
+/// of `rest`, never loaded, and how to list them; empty for none.
 fn overflow(findings: &[Finding], units: &[(usize, Option<usize>)], rest: &Rest) -> String {
-    let counted = (findings.iter().enumerate()).filter(|(_, f)| f.card.more > 0);
-    let mut batches: Vec<usize> = (units.iter().map(|&(b, _)| b))
-        .chain(counted.clone().map(|(b, _)| b))
-        .collect();
+    let mut batches: Vec<usize> = units.iter().map(|&(b, _)| b).collect();
     if batches.is_empty() && rest.batches == 0 {
         return String::new();
     }
-    batches.sort_unstable();
     batches.dedup();
-    let items = units.iter().filter(|(_, i)| i.is_some()).count()
-        + counted.map(|(_, f)| f.card.more as usize).sum::<usize>()
-        + rest.items;
+    let items = units.iter().filter(|(_, i)| i.is_some()).count() + rest.items;
     let mut watches: Vec<&str> = vec![];
     let named = (batches.iter().map(|&b| findings[b].watch.as_str()))
         .chain(rest.watches.iter().map(String::as_str));
@@ -373,7 +364,6 @@ mod tests {
         let card = Card {
             title: "Pikler triangles".into(),
             items,
-            more: 0,
             ended: false,
         };
         db.execute(
@@ -556,7 +546,6 @@ mod tests {
             card: Card {
                 title: "Pikler triangles".into(),
                 items,
-                more: 0,
                 ended: false,
             },
         }
@@ -639,11 +628,10 @@ mod tests {
     #[test]
     fn a_batch_cut_short_counts_its_own_rest() {
         let items = (0..30).map(|n| item(&n.to_string(), "x".repeat(200).as_str()));
-        let mut batch = finding(9, "w1", items.collect());
-        batch.card.more = 5;
+        let batch = finding(9, "w1", items.collect());
         let text = render(&[batch], &Rest::default(), CAP).unwrap();
         let shown = text.matches("\n- [tori:").count();
-        let rest = 30 - shown + 5;
+        let rest = 30 - shown;
         assert!(
             text.contains(&format!("Not shown: {rest} items of 1 batch.")),
             "{text}"

@@ -147,7 +147,6 @@ impl Fakes {
             model: Some(WatchModel {
                 harness: Harness::Claude,
                 model: "haiku".into(),
-                effort: None,
             }),
             ignore: vec![],
             seeds: vec![],

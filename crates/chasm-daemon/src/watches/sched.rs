@@ -22,16 +22,16 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_protocol::{WatchRunOutcome, WatchStage};
+use chasm_protocol::WatchStage;
 use rusqlite::Connection;
 
-use super::runner::{self, Failure, Scan};
-use super::store::{self, Claim, Finished, Found, Outcome};
+use super::runner;
+use super::store::{self, Claim, Finished, Outcome};
 use crate::Shared;
 use crate::schedule::TICK;
 
 /// The most checks running at once.
-pub(crate) const GLOBAL: usize = 2;
+const GLOBAL: usize = 2;
 
 /// What the scheduler runs checks against: chasmd, or a fake in tests.
 pub(crate) trait Host: Send + Sync + 'static {
@@ -339,52 +339,6 @@ fn commit<H: Host>(host: &H, claim: &Claim, outcome: Option<Outcome>, now: Now) 
     }
 }
 
-/// What a check's result commits as; `None` for a cancelled check.
-fn outcome(result: Result<Scan, Failure>) -> Option<Outcome> {
-    let failure = match result {
-        Ok(scan) => {
-            return Some(Outcome::Scan(
-                scan.items
-                    .into_iter()
-                    .map(|i| Found {
-                        key: i.key,
-                        verdict: i.verdict,
-                        summary: i.summary,
-                        reason: i.reason,
-                        link: i.link,
-                    })
-                    .collect(),
-            ));
-        }
-        Err(failure) => failure,
-    };
-    let (stage, reason) = match failure.outcome {
-        WatchRunOutcome::Cancelled {} | WatchRunOutcome::Interrupted {} => return None,
-        WatchRunOutcome::Blocked { reason } if failure.pause.is_some() => {
-            return Some(Outcome::Blocked(reason));
-        }
-        // A model's own `blocked` reply is an ordinary failure.
-        WatchRunOutcome::Blocked { reason } => (WatchStage::Model {}, reason),
-        WatchRunOutcome::Failed { stage, reason } => (stage, reason),
-        WatchRunOutcome::TimedOut { stage } => match failure.pause {
-            None => return Some(Outcome::TimedOut(stage)),
-            Some(_) => (stage, "timed out".to_owned()),
-        },
-        WatchRunOutcome::Ok { .. } | WatchRunOutcome::Inconclusive { .. } => (
-            WatchStage::Validate {},
-            "a failed check reported a scan".to_owned(),
-        ),
-    };
-    Some(match failure.pause {
-        Some(pause) => Outcome::Halt {
-            stage,
-            reason,
-            pause,
-        },
-        None => Outcome::Failed { stage, reason },
-    })
-}
-
 impl Host for Shared {
     fn db(&self) -> MutexGuard<'_, Connection> {
         Shared::db(self)
@@ -395,19 +349,11 @@ impl Host for Shared {
     }
 
     fn check(&self, claim: &Claim, cancel: &AtomicBool) -> Option<Outcome> {
-        let spec = match store::parse_spec(&claim.spec) {
-            Ok(spec) => spec,
-            Err(reason) => {
-                return Some(Outcome::Failed {
-                    stage: WatchStage::Lookup {},
-                    reason,
-                });
-            }
-        };
         let config = self.settings.config();
-        let result = runner::prepare(&config, &spec, &self.paths.data_dir)
-            .and_then(|check| runner::check(&check, Instant::now() + runner::DEADLINE, cancel));
-        outcome(result)
+        match runner::prepare(&config, &claim.spec, &self.paths.data_dir) {
+            Ok(check) => runner::check(&check, Instant::now() + runner::DEADLINE, cancel),
+            Err(outcome) => Some(outcome),
+        }
     }
 
     fn changed(&self, sessions: &[String]) {
@@ -430,6 +376,7 @@ mod tests {
     use chasm_protocol::{WatchKey, WatchPause};
     use serde_json::json;
 
+    use super::store::Found;
     use super::*;
 
     const S: &str = "01JEB6Q8Z3M4N5P6Q7R8S9T001";
@@ -840,51 +787,5 @@ mod tests {
         *fake.panics.lock().unwrap() = None;
         run_due(&fake, T0 + 2 * MIN).unwrap();
         assert_eq!(results(&fake, "a"), ["Failed", "Ok"]);
-    }
-
-    #[test]
-    fn check_failures_map_to_store_outcomes() {
-        let fail = |result, pause| {
-            outcome(Err(Failure {
-                outcome: result,
-                pause,
-            }))
-        };
-        let stage = WatchStage::Lookup {};
-        assert!(fail(WatchRunOutcome::Cancelled {}, None).is_none());
-        let blocked = || WatchRunOutcome::Blocked {
-            reason: "sign in".into(),
-        };
-        let pause = WatchPause::Blocked {
-            detail: "sign in".into(),
-        };
-        assert!(matches!(
-            fail(blocked(), Some(pause.clone())),
-            Some(Outcome::Blocked(r)) if r == "sign in"
-        ));
-        assert!(matches!(
-            fail(blocked(), None),
-            Some(Outcome::Failed {
-                stage: WatchStage::Model {},
-                ..
-            })
-        ));
-        assert!(matches!(
-            fail(WatchRunOutcome::TimedOut { stage }, None),
-            Some(Outcome::TimedOut(WatchStage::Lookup {}))
-        ));
-        let failed = || WatchRunOutcome::Failed {
-            stage,
-            reason: "exit 1".into(),
-        };
-        assert!(matches!(fail(failed(), None), Some(Outcome::Failed { .. })));
-        assert!(matches!(
-            fail(failed(), Some(pause)),
-            Some(Outcome::Halt { .. })
-        ));
-        assert!(matches!(
-            outcome(Ok(Scan::default())),
-            Some(Outcome::Scan(found)) if found.is_empty()
-        ));
     }
 }

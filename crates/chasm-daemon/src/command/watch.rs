@@ -38,6 +38,9 @@ const MODEL_MAX: usize = 200;
 /// The longest proposal, as JSON: the watch's detail, with its runs and
 /// findings, is sent in one frame.
 const PROPOSAL_BYTES_MAX: usize = 1 << 20;
+// A proposal within its cap can't ignore or seed more items than a watch
+// remembers: the shortest entry, `{"source":"","id":""},`, is 23 bytes.
+const _: () = assert!(PROPOSAL_BYTES_MAX / 23 < store::MAX_KEYS as usize);
 /// The longest interval between checks.
 const EVERY_MAX_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -851,10 +854,6 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
     if let Some(model) = &p.model {
         text("the model", &model.model, MODEL_MAX)?;
     }
-    let max = store::MAX_KEYS as usize;
-    check(p.ignore.len() <= max, || {
-        format!("it ignores more than {max} items")
-    })?;
     for key in p.ignore.iter().chain(p.seeds.iter().map(|s| &s.key)) {
         check(usable_key(&key.source) && usable_key(&key.id), || {
             format!("the key {}:{} is unusable", key.source, key.id)
@@ -871,9 +870,6 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
             ));
         }
     }
-    check(seeds.len() <= max, || {
-        format!("it seeds more than {max} items")
-    })?;
     check(p.max_runs != Some(0), || "max_runs is 0".into())?;
     check(
         p.expires_in_ms
@@ -968,7 +964,6 @@ mod tests {
             model: Some(WatchModel {
                 harness: Harness::Claude,
                 model: "haiku".into(),
-                effort: None,
             }),
             ignore: vec![],
             seeds: vec![],
@@ -1677,13 +1672,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(by_profile.len(), 2);
-        let detail = crate::watches::view::detail(&db, f.session, &watch, None)
+        let detail = crate::watches::view::detail(&db, f.session, &watch)
             .unwrap()
             .unwrap();
         assert_eq!(detail.spec.rev, rev);
         let other = SessionId(ulid::Ulid::generate());
         assert!(
-            crate::watches::view::detail(&db, other, &watch, None)
+            crate::watches::view::detail(&db, other, &watch)
                 .unwrap()
                 .is_none()
         );

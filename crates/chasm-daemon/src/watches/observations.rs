@@ -8,7 +8,6 @@
 //! is untrusted data: it reaches the model only inside a JSON block that
 //! can't close the block's tag, and nothing the model says becomes a key, a
 //! link or an instruction to chasm.
-#![cfg_attr(not(test), allow(dead_code, reason = "used by the watch scheduler"))]
 
 use std::collections::HashMap;
 

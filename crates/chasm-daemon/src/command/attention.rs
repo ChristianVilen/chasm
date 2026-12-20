@@ -527,8 +527,8 @@ pub(crate) mod tests {
                 item("b", "b"),
                 item("c", "c"),
                 item("d", "d"),
+                item("e", "e"),
             ],
-            more: 1,
             ended: false,
         };
         db.execute(

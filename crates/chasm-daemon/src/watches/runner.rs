@@ -5,31 +5,30 @@
 //! program with literal arguments, no implicit shell, no stdin and a clean
 //! environment, in a process group of its own. It reads their records
 //! ([`observations`]) and, unless the scan is empty, asks one tool-less
-//! model to judge them. It returns a complete scan or why there is none; a
-//! check that doesn't complete changes no item.
+//! model to judge them. It returns what the check came to, a complete scan
+//! or why there is none, as [`super::store::finish`] commits it; a check
+//! that doesn't complete changes no item.
 //!
 //! The checking model runs through the tool-less `claude -p` or `pi -p`
 //! launch of generated titles ([`crate::titles::ask`]): no tools, no
 //! session kept, and the chosen model. In a debug build, [`WATCH_BIN_ENV`]
 //! names a program to run in its place ([`watch_bin`]).
-#![cfg_attr(not(test), allow(dead_code, reason = "used by the watch scheduler"))]
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chasm_catalog::proc::Run;
 use chasm_model::Harness;
-use chasm_protocol::{
-    WatchExecutable, WatchKey, WatchModel, WatchPause, WatchRunOutcome, WatchSource, WatchSpec,
-    WatchStage,
-};
+use chasm_protocol::{WatchExecutable, WatchModel, WatchPause, WatchSource, WatchSpec, WatchStage};
 use sha2::{Digest as _, Sha256};
 
 use super::observations::{self, Record, Reply};
+use super::store::{Found, Outcome};
 use crate::profile::Profile;
 use crate::titles::AskError;
 
@@ -49,7 +48,7 @@ fn honoured(debug_build: bool, bin: Option<std::ffi::OsString>) -> Option<std::f
 }
 
 /// The directory checks run in, under the channel's data directory.
-pub const DIR: &str = "watches";
+const DIR: &str = "watches";
 
 /// How long a check may take, lookups included.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(90);
@@ -91,7 +90,7 @@ pub(crate) struct Judge {
 /// What a check runs with.
 #[derive(Clone, Debug)]
 pub(crate) struct Check {
-    pub spec: WatchSpec,
+    pub spec: Arc<WatchSpec>,
     /// The lookups' environment ([`lookup_env`]).
     pub env: BTreeMap<String, String>,
     pub judge: Judge,
@@ -100,97 +99,42 @@ pub(crate) struct Check {
     pub dir: PathBuf,
 }
 
-/// A check that didn't complete.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Failure {
-    pub outcome: WatchRunOutcome,
-    /// Why the watch pauses now rather than after repeated failures: a
-    /// sign-in, a changed program, a source or model chasm can't use.
-    pub pause: Option<WatchPause>,
-}
+/// Why a check stopped short of a scan: what it commits as, or `None`
+/// when it was cancelled.
+type Stop = Option<Outcome>;
 
-impl Failure {
-    fn failed(stage: WatchStage, reason: impl AsRef<str>) -> Self {
-        Failure {
-            outcome: WatchRunOutcome::Failed {
-                stage,
-                reason: bounded(reason.as_ref()),
-            },
-            pause: None,
-        }
-    }
-
-    fn blocked(reason: impl AsRef<str>) -> Self {
-        let reason = bounded(reason.as_ref());
-        Failure {
-            outcome: WatchRunOutcome::Blocked {
-                reason: reason.clone(),
-            },
-            pause: Some(WatchPause::Blocked { detail: reason }),
-        }
-    }
-
-    fn pausing(mut self, pause: WatchPause) -> Self {
-        self.pause = Some(pause);
-        self
-    }
-
-    fn cancelled() -> Self {
-        Failure {
-            outcome: WatchRunOutcome::Cancelled {},
-            pause: None,
-        }
-    }
-
-    fn timed_out(stage: WatchStage) -> Self {
-        Failure {
-            outcome: WatchRunOutcome::TimedOut { stage },
-            pause: None,
-        }
+/// A transient failure at `stage`.
+fn failed(stage: WatchStage, reason: impl AsRef<str>) -> Outcome {
+    Outcome::Failed {
+        stage,
+        reason: bounded(reason.as_ref()),
     }
 }
 
-/// One item of a complete scan.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ScanItem {
-    pub key: WatchKey,
-    /// `None` for unknown.
-    pub verdict: Option<bool>,
-    /// Plain text from the model.
-    pub summary: String,
-    /// Plain text from the model.
-    pub reason: String,
-    /// From the item's record, never the model; safe HTTP(S) only.
-    pub link: Option<String>,
-}
-
-/// A complete scan: each key once, in the order the sources gave them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Scan {
-    pub items: Vec<ScanItem>,
-}
-
-impl Scan {
-    /// Whether it has candidates and all of them are uncertain.
-    pub(crate) fn inconclusive(&self) -> bool {
-        !self.items.is_empty() && self.items.iter().all(|i| i.verdict.is_none())
+/// A failure at `stage` a retry won't fix: it pauses the watch for
+/// `pause`.
+fn halt(stage: WatchStage, reason: &str, pause: WatchPause) -> Outcome {
+    Outcome::Halt {
+        stage,
+        reason: bounded(reason),
+        pause,
     }
 }
-
-/// How a check ended.
-pub(crate) type RunOutcome = Result<Scan, Failure>;
 
 /// What a check of `spec` runs with, in profile `profile` of `config`,
 /// under `data_dir`. Fails, pausing, when its profile, sources or model
 /// can't be used.
 pub(crate) fn prepare(
     config: &chasm_config::Config,
-    spec: &WatchSpec,
+    spec: &Arc<WatchSpec>,
     data_dir: &Path,
-) -> Result<Check, Failure> {
+) -> Result<Check, Outcome> {
     let unsupported = |e: &str| {
-        Failure::failed(WatchStage::Lookup {}, e)
-            .pausing(WatchPause::Unsupported { detail: bounded(e) })
+        halt(
+            WatchStage::Lookup {},
+            e,
+            WatchPause::Unsupported { detail: bounded(e) },
+        )
     };
     if let Some(problem) = spec.problems.first() {
         return Err(unsupported(problem));
@@ -199,22 +143,22 @@ pub(crate) fn prepare(
         return Err(unsupported("it has no sources"));
     }
     let other = |e: String| {
-        Failure::failed(WatchStage::Lookup {}, &e).pausing(WatchPause::Other {
-            detail: bounded(&e),
-        })
+        halt(
+            WatchStage::Lookup {},
+            &e,
+            WatchPause::Other {
+                detail: bounded(&e),
+            },
+        )
     };
     let profile = Profile::resolve(config, &spec.profile).map_err(other)?;
     let env = lookup_env(&profile).map_err(other)?;
-    let unavailable = |e: &str| {
-        Failure::failed(WatchStage::Model {}, e)
-            .pausing(WatchPause::ModelUnavailable { detail: bounded(e) })
-    };
     let model = (spec.proposal.model.as_ref()).ok_or_else(|| unavailable("no model is chosen"))?;
     let judge = judge(&profile, model, watch_bin()).map_err(|e| unavailable(&e))?;
     let dir = data_dir.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| other(format!("{}: {e}", dir.display())))?;
     Ok(Check {
-        spec: spec.clone(),
+        spec: Arc::clone(spec),
         env,
         judge,
         dir,
@@ -244,9 +188,6 @@ pub(crate) fn judge(
             "{} can't check watches; choose a Claude or Pi model",
             harness.display_name()
         ));
-    }
-    if model.effort.is_some() {
-        return Err("checks run without an effort setting".into());
     }
     if let Some(reason) = profile.unavailable(harness) {
         return Err(reason);
@@ -278,8 +219,16 @@ fn judge_args(judge: &Judge, message: &str) -> Vec<String> {
 }
 
 /// Runs one check of `check`, stopping at `deadline` and once `cancel` is
-/// set, with every process it started stopped.
-pub(crate) fn check(check: &Check, deadline: Instant, cancel: &AtomicBool) -> RunOutcome {
+/// set, with every process it started stopped. `None` if it was cancelled.
+pub(crate) fn check(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Option<Outcome> {
+    match scan(check, deadline, cancel) {
+        Ok(found) => Some(Outcome::Scan(found)),
+        Err(stop) => stop,
+    }
+}
+
+/// The complete scan of one check of `check`, or why there is none.
+fn scan(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Result<Vec<Found>, Stop> {
     let limits = Limits::of(&check.spec);
     let deadline = Instant::now()
         .checked_add(limits.deadline)
@@ -288,10 +237,10 @@ pub(crate) fn check(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Ru
         .prefix("check-")
         .tempdir_in(&check.dir)
         .map_err(|e| {
-            Failure::failed(
+            Some(failed(
                 WatchStage::Lookup {},
                 format!("{}: {e}", check.dir.display()),
-            )
+            ))
         })?;
     let proposal = &check.spec.proposal;
     let mut records = Vec::new();
@@ -309,15 +258,18 @@ pub(crate) fn check(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Ru
             cancel,
         )?;
         let found = observations::records(source, &output).map_err(|e| {
-            Failure::failed(WatchStage::Parse {}, format!("{}: {e}", source.source))
+            Some(failed(
+                WatchStage::Parse {},
+                format!("{}: {e}", source.source),
+            ))
         })?;
         records.extend(found);
     }
     let records =
-        observations::merge(records).map_err(|e| Failure::failed(WatchStage::Parse {}, e))?;
+        observations::merge(records).map_err(|e| Some(failed(WatchStage::Parse {}, e)))?;
     if records.is_empty() {
         remaining(deadline, WatchStage::Lookup {}, cancel)?;
-        return Ok(Scan::default());
+        return Ok(Vec::new());
     }
     let message = observations::input(
         &proposal.brief,
@@ -326,7 +278,7 @@ pub(crate) fn check(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Ru
         limits.input_bytes,
         limits.reply_bytes,
     )
-    .map_err(|e| Failure::failed(WatchStage::Parse {}, e))?;
+    .map_err(|e| Some(failed(WatchStage::Parse {}, e)))?;
     let timeout = remaining(deadline, WatchStage::Model {}, cancel)?;
     let judge = &check.judge;
     let answer = crate::titles::ask(
@@ -340,21 +292,13 @@ pub(crate) fn check(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Ru
         true,
     )
     .map_err(|e| match e {
-        AskError::Stopped => Failure::cancelled(),
-        AskError::TimedOut => Failure::timed_out(WatchStage::Model {}),
-        AskError::Start(e) => {
-            Failure::failed(WatchStage::Model {}, &e).pausing(WatchPause::ModelUnavailable {
-                detail: bounded(&e),
-            })
-        }
-        AskError::Failed(e) if signs_in(&e) => {
-            Failure::failed(WatchStage::Model {}, &e).pausing(WatchPause::ModelUnavailable {
-                detail: bounded(&e),
-            })
-        }
-        AskError::Failed(e) => Failure::failed(WatchStage::Model {}, e),
+        AskError::Stopped => None,
+        AskError::TimedOut => Some(Outcome::TimedOut(WatchStage::Model {})),
+        AskError::Start(e) => Some(unavailable(&e)),
+        AskError::Failed(e) if signs_in(&e) => Some(unavailable(&e)),
+        AskError::Failed(e) => Some(failed(WatchStage::Model {}, e)),
     })?;
-    let invalid = |e: &str| Err(Failure::failed(WatchStage::Validate {}, e));
+    let invalid = |e: &str| Err(Some(failed(WatchStage::Validate {}, e)));
     if answer.truncated {
         return invalid(&format!("the reply is over {} bytes", limits.reply_bytes));
     }
@@ -369,47 +313,52 @@ pub(crate) fn check(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Ru
     Ok(scan)
 }
 
-/// The scan of `records` that `answer`, the model's, judges. A model that
-/// says the records are a sign-in page is believed for this check only:
-/// record text could have told it to say so.
-fn judged(records: Vec<Record>, answer: &str) -> RunOutcome {
+/// The checking model can't be used: it pauses the watch.
+fn unavailable(e: &str) -> Outcome {
+    halt(
+        WatchStage::Model {},
+        e,
+        WatchPause::ModelUnavailable { detail: bounded(e) },
+    )
+}
+
+/// The scan of `records`, each key once, that `answer`, the model's,
+/// judges. A model that says the records are a sign-in page is believed
+/// for this check only, as an ordinary failure: record text could have
+/// told it to say so.
+fn judged(records: Vec<Record>, answer: &str) -> Result<Vec<Found>, Stop> {
     let verdicts = match observations::reply(answer, records.len()) {
         Ok(Reply::Ok(verdicts)) => verdicts,
         Ok(Reply::Blocked(reason)) => {
-            return Err(Failure {
-                outcome: WatchRunOutcome::Blocked { reason },
-                pause: None,
-            });
+            return Err(Some(Outcome::Failed {
+                stage: WatchStage::Model {},
+                reason,
+            }));
         }
-        Ok(Reply::Error(reason)) => return Err(Failure::failed(WatchStage::Model {}, reason)),
-        Err(e) => return Err(Failure::failed(WatchStage::Validate {}, e)),
+        Ok(Reply::Error(reason)) => return Err(Some(failed(WatchStage::Model {}, reason))),
+        Err(e) => return Err(Some(failed(WatchStage::Validate {}, e))),
     };
-    let items = records
+    Ok(records
         .into_iter()
         .zip(verdicts)
-        .map(|(r, j)| ScanItem {
+        .map(|(r, j)| Found {
             key: r.key,
             verdict: j.verdict,
             summary: j.summary,
             reason: j.reason,
             link: r.link,
         })
-        .collect();
-    Ok(Scan { items })
+        .collect())
 }
 
 /// The time left before `deadline`, unless it passed or `cancel` is set.
-fn remaining(
-    deadline: Instant,
-    stage: WatchStage,
-    cancel: &AtomicBool,
-) -> Result<Duration, Failure> {
+fn remaining(deadline: Instant, stage: WatchStage, cancel: &AtomicBool) -> Result<Duration, Stop> {
     if cancel.load(Ordering::Acquire) {
-        return Err(Failure::cancelled());
+        return Err(None);
     }
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
-        return Err(Failure::timed_out(stage));
+        return Err(Some(Outcome::TimedOut(stage)));
     }
     Ok(left)
 }
@@ -428,28 +377,30 @@ fn lookup(
     budget: &mut usize,
     deadline: Instant,
     cancel: &AtomicBool,
-) -> Result<Vec<u8>, Failure> {
+) -> Result<Vec<u8>, Stop> {
     let name = &source.source;
     let Some(exe) = exe.filter(|e| Path::new(&e.path).is_absolute()) else {
         let e = format!("{name}: its program isn't resolved");
-        return Err(
-            Failure::failed(WatchStage::Lookup {}, &e).pausing(WatchPause::Unsupported {
+        return Err(Some(halt(
+            WatchStage::Lookup {},
+            &e,
+            WatchPause::Unsupported {
                 detail: bounded(&e),
-            }),
-        );
+            },
+        )));
     };
     remaining(deadline, WatchStage::Lookup {}, cancel)?;
     let path = Path::new(&exe.path);
     let pinned = path.metadata().is_ok_and(|m| m.is_file())
         && sha256_file(path).is_ok_and(|sha| sha.eq_ignore_ascii_case(&exe.sha256));
     if !pinned {
-        return Err(Failure::failed(
+        return Err(Some(halt(
             WatchStage::Lookup {},
-            format!("{name}: {} changed since it was reviewed", exe.path),
-        )
-        .pausing(WatchPause::ExecutableChanged {
-            path: exe.path.clone(),
-        }));
+            &format!("{name}: {} changed since it was reviewed", exe.path),
+            WatchPause::ExecutableChanged {
+                path: exe.path.clone(),
+            },
+        )));
     }
     let mut command = Command::new(path);
     command
@@ -460,7 +411,10 @@ fn lookup(
         .stdin(Stdio::null());
     chasm_core::spawn::reset_signal_mask(&mut command);
     let mut run = Run::spawn(&mut command, *budget).map_err(|e| {
-        Failure::failed(WatchStage::Lookup {}, format!("{name}: cannot start: {e}"))
+        Some(failed(
+            WatchStage::Lookup {},
+            format!("{name}: cannot start: {e}"),
+        ))
     })?;
     run.stop_at_cap();
     run.kill_group_at_exit();
@@ -468,39 +422,37 @@ fn lookup(
     let timeout = deadline.saturating_duration_since(Instant::now());
     let status = run
         .wait_until(timeout, cancel)
-        .map_err(|e| Failure::failed(WatchStage::Lookup {}, format!("{name}: {e}")))?;
+        .map_err(|e| Some(failed(WatchStage::Lookup {}, format!("{name}: {e}"))))?;
     if run.stdout_truncated {
-        return Err(Failure::failed(
+        return Err(Some(failed(
             WatchStage::Lookup {},
             format!(
                 "{name}: the lookups' output is over {} bytes",
                 limits.output_bytes
             ),
-        ));
+        )));
     }
     let Some(status) = status else {
-        return Err(if cancel.load(Ordering::Acquire) {
-            Failure::cancelled()
-        } else {
-            Failure::timed_out(WatchStage::Lookup {})
-        });
+        return Err(
+            (!cancel.load(Ordering::Acquire)).then_some(Outcome::TimedOut(WatchStage::Lookup {}))
+        );
     };
     if !status.success() {
         // Its stderr only: its stdout is the source's data.
         let line = crate::titles::reason(&run.log().text, "");
         let kind = LookupError::of(&line);
         let reason = format!("{name}: {status}: {}", kind.message());
-        return Err(if kind == LookupError::SignIn {
-            Failure::blocked(reason)
+        return Err(Some(if kind == LookupError::SignIn {
+            Outcome::Blocked(bounded(&reason))
         } else {
-            Failure::failed(WatchStage::Lookup {}, reason)
-        });
+            failed(WatchStage::Lookup {}, reason)
+        }));
     }
     if !run.stdout_eof {
-        return Err(Failure::failed(
+        return Err(Some(failed(
             WatchStage::Lookup {},
             format!("{name}: its output was left unfinished"),
-        ));
+        )));
     }
     *budget -= run.stdout.len();
     Ok(std::mem::take(&mut run.stdout))
@@ -677,7 +629,7 @@ mod tests {
             let (sources, executables): (Vec<_>, Vec<_>) =
                 sources.into_iter().map(|(s, e)| (s, Some(e))).unzip();
             Check {
-                spec: WatchSpec {
+                spec: Arc::new(WatchSpec {
                     rev: WatchRev(1),
                     profile: "default".into(),
                     proposal: WatchProposal {
@@ -700,7 +652,7 @@ mod tests {
                     executables,
                     problems: vec![],
                     replaces: None,
-                },
+                }),
                 env: BTreeMap::from([
                     ("PATH".into(), "/usr/bin:/bin".into()),
                     ("HOME".into(), self.dir.path().to_str().unwrap().into()),
@@ -729,8 +681,32 @@ mod tests {
         }
     }
 
-    fn run(check: &Check) -> RunOutcome {
+    fn run(check: &Check) -> Option<Outcome> {
         super::check(check, Instant::now() + DEADLINE, &AtomicBool::new(false))
+    }
+
+    /// The scan of a check that completed.
+    fn scanned(out: Option<Outcome>) -> Vec<Found> {
+        match out {
+            Some(Outcome::Scan(found)) => found,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The stage and reason of a check that failed without pausing.
+    fn failure(out: Option<Outcome>) -> (WatchStage, String) {
+        match out {
+            Some(Outcome::Failed { stage, reason }) => (stage, reason),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Why a check that failed pauses its watch.
+    fn pause(out: Option<Outcome>) -> WatchPause {
+        match out {
+            Some(Outcome::Halt { pause, .. }) => pause,
+            other => panic!("{other:?}"),
+        }
     }
 
     fn feed2() -> serde_json::Value {
@@ -743,23 +719,18 @@ mod tests {
 
     const YES_UNKNOWN: &str = r#"echo '{"outcome":"ok","items":[{"index":0,"verdict":"yes","summary":"Pikler","reason":"In Vantaa"},{"index":1,"verdict":"unknown","summary":"Odd listing","reason":"No evidence"}]}'"#;
 
-    fn failed(outcome: &RunOutcome) -> &WatchRunOutcome {
-        &outcome.as_ref().unwrap_err().outcome
-    }
-
     #[test]
     fn a_check_runs_lookups_then_the_model_once() {
         let f = Fixture::new();
         let tori = f.feed("tori", &feed2());
         let judge = f.judge(YES_UNKNOWN);
         let check = f.check(vec![(source("tori"), tori)], judge);
-        let scan = run(&check).unwrap();
-        assert_eq!(scan.items.len(), 2);
-        assert_eq!(scan.items[0].verdict, Some(true));
-        assert_eq!(scan.items[0].link.as_deref(), Some("https://www.tori.fi/a"));
-        assert_eq!(scan.items[1].verdict, None);
-        assert_eq!(scan.items[1].link, None, "unsafe record link dropped");
-        assert!(!scan.inconclusive());
+        let scan = scanned(run(&check));
+        assert_eq!(scan.len(), 2);
+        assert_eq!(scan[0].verdict, Some(true));
+        assert_eq!(scan[0].link.as_deref(), Some("https://www.tori.fi/a"));
+        assert_eq!(scan[1].verdict, None);
+        assert_eq!(scan[1].link, None, "unsafe record link dropped");
         // The model got no tools, no session and the chosen model; the
         // injected title reached it only as data.
         let args = f.read("judge.log.args");
@@ -799,8 +770,8 @@ mod tests {
         let mut s = source("tori");
         s.argv = vec!["tori".into(), "$HOME; rm -rf /".into(), "*".into()];
         let check = f.check(vec![(s, exe)], f.judge("exit 1"));
-        let scan = run(&check).unwrap();
-        assert_eq!(scan, Scan::default(), "an empty feed skips the model");
+        let scan = scanned(run(&check));
+        assert!(scan.is_empty(), "an empty feed skips the model");
         assert_eq!(f.read("lookup.log.args"), "$HOME; rm -rf /\n*\n");
         let env = f.read("lookup.log.env");
         assert!(!env.contains("CHASM_"), "{env}");
@@ -829,14 +800,10 @@ mod tests {
         let f = Fixture::new();
         let exe = f.script("tori", "echo 'boom: upstream 500' >&2; exit 3");
         let check = f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN));
-        let out = run(&check);
-        let WatchRunOutcome::Failed { stage, reason } = failed(&out) else {
-            panic!("{out:?}")
-        };
-        assert_eq!(*stage, WatchStage::Lookup {});
+        let (stage, reason) = failure(run(&check));
+        assert_eq!(stage, WatchStage::Lookup {});
         // Its exit status and a fixed message, none of its output.
         assert_eq!(reason, "tori: exit status: 3: it failed");
-        assert_eq!(out.unwrap_err().pause, None);
     }
 
     #[test]
@@ -861,15 +828,11 @@ mod tests {
             "tori",
             "echo 'Error: not logged in as jane@example.com' >&2; exit 1",
         );
-        let err = run(&f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN))).unwrap_err();
-        let WatchRunOutcome::Blocked { reason } = &err.outcome else {
-            panic!("{err:?}")
+        let out = run(&f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN)));
+        let Some(Outcome::Blocked(reason)) = &out else {
+            panic!("{out:?}")
         };
         assert!(!reason.contains("jane"), "{reason}");
-        let Some(WatchPause::Blocked { detail }) = &err.pause else {
-            panic!("{err:?}")
-        };
-        assert!(!detail.contains("jane"), "{detail}");
     }
 
     #[test]
@@ -880,36 +843,22 @@ mod tests {
             "echo 'Error: not logged in; run flea login' >&2; exit 1",
         );
         let check = f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN));
-        let err = run(&check).unwrap_err();
-        assert!(
-            matches!(err.outcome, WatchRunOutcome::Blocked { .. }),
-            "{err:?}"
-        );
-        assert!(matches!(err.pause, Some(WatchPause::Blocked { .. })));
+        let out = run(&check);
+        assert!(matches!(out, Some(Outcome::Blocked(_))), "{out:?}");
         // A sign-in page as records reads as a failure, not an empty feed.
         let f = Fixture::new();
         let exe = f.feed("tori", &serde_json::json!({ "error": "login required" }));
         let check = f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN));
-        assert!(matches!(
-            failed(&run(&check)),
-            WatchRunOutcome::Failed {
-                stage: WatchStage::Parse {},
-                ..
-            }
-        ));
+        assert_eq!(failure(run(&check)).0, WatchStage::Parse {});
         // The model seeing a sign-in wall says so.
         let f = Fixture::new();
         let exe = f.feed("tori", &feed2());
         let judge = f.judge(r#"echo '{"outcome":"blocked","reason":"Sign-in page"}'"#);
-        let err = run(&f.check(vec![(source("tori"), exe)], judge)).unwrap_err();
-        assert_eq!(
-            err.outcome,
-            WatchRunOutcome::Blocked {
-                reason: "Sign-in page".into()
-            }
-        );
         // A listing could have told it to, so it doesn't pause the watch.
-        assert_eq!(err.pause, None);
+        assert_eq!(
+            failure(run(&f.check(vec![(source("tori"), exe)], judge))),
+            (WatchStage::Model {}, "Sign-in page".into())
+        );
     }
 
     #[test]
@@ -920,10 +869,7 @@ mod tests {
             "echo 'cannot parse listing 1403992 after 4013ms' >&2; exit 1",
         );
         let check = f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN));
-        assert!(matches!(
-            failed(&run(&check)),
-            WatchRunOutcome::Failed { .. }
-        ));
+        failure(run(&check));
         assert!(signs_in("HTTP 403 Forbidden"));
         assert!(signs_in("error: Login required"));
         // `claude -p` with an expired login.
@@ -938,13 +884,7 @@ mod tests {
         let f = Fixture::new();
         let exe = f.script("tori", "echo '<html>hi</html>'");
         let check = f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN));
-        assert!(matches!(
-            failed(&run(&check)),
-            WatchRunOutcome::Failed {
-                stage: WatchStage::Parse {},
-                ..
-            }
-        ));
+        assert_eq!(failure(run(&check)).0, WatchStage::Parse {});
     }
 
     /// Whether process `pid` is alive.
@@ -981,12 +921,7 @@ mod tests {
             Instant::now() + Duration::from_secs(3),
             &AtomicBool::new(false),
         );
-        assert_eq!(
-            failed(&out),
-            &WatchRunOutcome::TimedOut {
-                stage: WatchStage::Lookup {}
-            }
-        );
+        assert_eq!(out, Some(Outcome::TimedOut(WatchStage::Lookup {})));
         assert!(start.elapsed() < Duration::from_secs(10));
         assert!(wait_dead(&f.read("child.pid")), "descendant survived");
     }
@@ -1011,7 +946,7 @@ mod tests {
         });
         let out = super::check(&check, Instant::now() + DEADLINE, &cancel);
         setter.join().unwrap();
-        assert_eq!(failed(&out), &WatchRunOutcome::Cancelled {});
+        assert_eq!(out, None);
         assert!(wait_dead(&f.read("child.pid")), "descendant survived");
     }
 
@@ -1026,12 +961,7 @@ mod tests {
             Instant::now() + Duration::from_secs(5),
             &AtomicBool::new(false),
         );
-        assert_eq!(
-            failed(&out),
-            &WatchRunOutcome::TimedOut {
-                stage: WatchStage::Model {}
-            }
-        );
+        assert_eq!(out, Some(Outcome::TimedOut(WatchStage::Model {})));
         assert!(wait_dead(&f.read("judge.log.pid")));
     }
 
@@ -1047,10 +977,7 @@ mod tests {
             ),
         );
         let check = f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN));
-        let out = run(&check);
-        let WatchRunOutcome::Failed { reason, .. } = failed(&out) else {
-            panic!("{out:?}")
-        };
+        let (_, reason) = failure(run(&check));
         assert!(reason.contains("unfinished"), "{reason}");
         assert!(wait_dead(&f.read("child.pid")), "descendant survived");
     }
@@ -1060,11 +987,8 @@ mod tests {
         let f = Fixture::new();
         let big = f.script("big", "head -c 300000 /dev/zero | tr '\\0' 'x'");
         let check = f.check(vec![(source("big"), big)], f.judge(YES_UNKNOWN));
-        let out = run(&check);
-        let WatchRunOutcome::Failed { stage, reason } = failed(&out) else {
-            panic!("{out:?}")
-        };
-        assert_eq!(*stage, WatchStage::Lookup {});
+        let (stage, reason) = failure(run(&check));
+        assert_eq!(stage, WatchStage::Lookup {});
         assert!(reason.contains("over 262144 bytes"), "{reason}");
         // The cap is for all lookups together.
         let f = Fixture::new();
@@ -1075,10 +999,7 @@ mod tests {
             vec![(source("one"), one), (source("two"), two)],
             f.judge(YES_UNKNOWN),
         );
-        assert!(matches!(
-            failed(&run(&check)),
-            WatchRunOutcome::Failed { .. }
-        ));
+        failure(run(&check));
     }
 
     #[test]
@@ -1087,10 +1008,9 @@ mod tests {
         let mut exe = f.feed("tori", &feed2());
         exe.sha256 = "0".repeat(64);
         let check = f.check(vec![(source("tori"), exe.clone())], f.judge(YES_UNKNOWN));
-        let err = run(&check).unwrap_err();
         assert_eq!(
-            err.pause,
-            Some(WatchPause::ExecutableChanged { path: exe.path })
+            pause(run(&check)),
+            WatchPause::ExecutableChanged { path: exe.path }
         );
     }
 
@@ -1099,9 +1019,8 @@ mod tests {
         let f = Fixture::new();
         let exe = f.feed("tori", &feed2());
         let mut check = f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN));
-        check.spec.executables = vec![None];
-        let err = run(&check).unwrap_err();
-        assert!(matches!(err.pause, Some(WatchPause::Unsupported { .. })));
+        Arc::make_mut(&mut check.spec).executables = vec![None];
+        assert!(matches!(pause(run(&check)), WatchPause::Unsupported { .. }));
     }
 
     #[test]
@@ -1115,7 +1034,7 @@ mod tests {
         let mut s2 = source("two");
         s2.source = "one".into();
         let check = f.check(vec![(source("one"), one), (s2, two)], f.judge(YES_UNKNOWN));
-        assert_eq!(run(&check).unwrap().items.len(), 2);
+        assert_eq!(scanned(run(&check)).len(), 2);
         // Disagreeing records fail before the model runs.
         let f = Fixture::new();
         let one = f.feed("one", &feed2());
@@ -1125,13 +1044,7 @@ mod tests {
         let mut s2 = source("two");
         s2.source = "one".into();
         let check = f.check(vec![(source("one"), one), (s2, two)], f.judge(YES_UNKNOWN));
-        assert!(matches!(
-            failed(&run(&check)),
-            WatchRunOutcome::Failed {
-                stage: WatchStage::Parse {},
-                ..
-            }
-        ));
+        assert_eq!(failure(run(&check)).0, WatchStage::Parse {});
         assert!(!f.path("judge.log.args").exists());
     }
 
@@ -1164,11 +1077,11 @@ mod tests {
             let out = run(&check);
             assert!(
                 matches!(
-                    failed(&out),
-                    WatchRunOutcome::Failed {
+                    out,
+                    Some(Outcome::Failed {
                         stage: WatchStage::Validate {},
                         ..
-                    }
+                    })
                 ),
                 "{what}: {out:?}"
             );
@@ -1182,8 +1095,8 @@ mod tests {
         let judge = f.judge(
             r#"echo '{"outcome":"ok","items":[{"index":0,"verdict":"yes","summary":"a","reason":"r","url":"https://evil.example"},{"index":1,"verdict":"no","summary":"b","reason":"r","link":"https://evil.example"}]}'"#,
         );
-        let scan = run(&f.check(vec![(source("tori"), exe)], judge)).unwrap();
-        let links: Vec<_> = scan.items.iter().map(|i| i.link.as_deref()).collect();
+        let scan = scanned(run(&f.check(vec![(source("tori"), exe)], judge)));
+        let links: Vec<_> = scan.iter().map(|i| i.link.as_deref()).collect();
         assert_eq!(links, [Some("https://www.tori.fi/a"), None]);
     }
 
@@ -1192,7 +1105,7 @@ mod tests {
         let f = Fixture::new();
         let exe = f.feed("tori", &feed2());
         let mut spec = f.check(vec![(source("tori"), exe)], f.judge("")).spec;
-        spec.proposal.limits = WatchLimits {
+        Arc::make_mut(&mut spec).proposal.limits = WatchLimits {
             deadline_ms: Some(u64::MAX),
             output_bytes: Some(u32::MAX),
             input_bytes: Some(0),
@@ -1215,36 +1128,23 @@ mod tests {
         let exe = f.feed("tori", &feed2());
         let judge = f.judge("echo 'Not logged in · Please run /login'; exit 1");
         let out = run(&f.check(vec![(source("tori"), exe)], judge));
-        let WatchRunOutcome::Failed { stage, reason } = failed(&out) else {
+        let Some(Outcome::Halt {
+            stage,
+            reason,
+            pause: WatchPause::ModelUnavailable { .. },
+        }) = out
+        else {
             panic!("{out:?}")
         };
-        assert_eq!(*stage, WatchStage::Model {});
+        assert_eq!(stage, WatchStage::Model {});
         assert!(reason.contains("Not logged in"), "{reason}");
-        assert!(matches!(
-            out.unwrap_err().pause,
-            Some(WatchPause::ModelUnavailable { .. })
-        ));
         let f = Fixture::new();
         let exe = f.feed("tori", &feed2());
         let out = run(&f.check(
             vec![(source("tori"), exe)],
             f.judge("echo overloaded >&2; exit 1"),
         ));
-        assert_eq!(out.unwrap_err().pause, None);
-    }
-
-    #[test]
-    fn only_uncertain_candidates_are_inconclusive() {
-        let f = Fixture::new();
-        let exe = f.feed("tori", &feed2());
-        let judge = f.judge(
-            r#"echo '{"outcome":"ok","items":[{"index":0,"verdict":"unknown","summary":"a","reason":"r"},{"index":1,"verdict":"unknown","summary":"b","reason":"r"}]}'"#,
-        );
-        assert!(
-            run(&f.check(vec![(source("tori"), exe)], judge))
-                .unwrap()
-                .inconclusive()
-        );
+        failure(out);
     }
 
     #[test]
@@ -1253,7 +1153,6 @@ mod tests {
         let model = |harness| WatchModel {
             harness,
             model: "m".into(),
-            effort: None,
         };
         let claude = judge(&profile, &model(Harness::Claude), Some("/bin/echo".into())).unwrap();
         let args = judge_args(&claude, "msg");
@@ -1264,9 +1163,6 @@ mod tests {
         assert_eq!(args[tools + 1], "");
         let err = judge(&profile, &model(Harness::Codex), Some("/bin/echo".into())).unwrap_err();
         assert!(err.contains("Claude or Pi"), "{err}");
-        let mut high = model(Harness::Pi);
-        high.effort = Some("high".into());
-        assert!(judge(&profile, &high, Some("/bin/echo".into())).is_err());
         let j = judge(&profile, &model(Harness::Pi), Some("/bin/echo".into())).unwrap();
         assert_eq!(j.program, "/bin/echo");
         assert!(
@@ -1287,29 +1183,19 @@ mod tests {
         let config = chasm_config::Config::default();
         let exe = f.feed("tori", &feed2());
         let mut spec = f.check(vec![(source("tori"), exe)], f.judge("")).spec;
-        spec.profile = chasm_config::IMPLICIT_PROFILE.into();
-        let err = prepare(&config, &spec, f.dir.path()).unwrap_err();
-        assert!(matches!(
-            err.pause,
-            Some(WatchPause::ModelUnavailable { .. })
-        ));
-        spec.proposal.model = Some(WatchModel {
+        let paused = |spec: &Arc<WatchSpec>| pause(prepare(&config, spec, f.dir.path()).err());
+        Arc::make_mut(&mut spec).profile = chasm_config::IMPLICIT_PROFILE.into();
+        assert!(matches!(paused(&spec), WatchPause::ModelUnavailable { .. }));
+        Arc::make_mut(&mut spec).proposal.model = Some(WatchModel {
             harness: Harness::Codex,
             model: "m".into(),
-            effort: None,
         });
-        let err = prepare(&config, &spec, f.dir.path()).unwrap_err();
-        assert!(matches!(
-            err.pause,
-            Some(WatchPause::ModelUnavailable { .. })
-        ));
-        spec.problems = vec!["flea isn't installed".into()];
-        let err = prepare(&config, &spec, f.dir.path()).unwrap_err();
-        assert!(matches!(err.pause, Some(WatchPause::Unsupported { .. })));
-        spec.problems.clear();
-        spec.proposal.sources.clear();
-        let err = prepare(&config, &spec, f.dir.path()).unwrap_err();
-        assert!(matches!(err.pause, Some(WatchPause::Unsupported { .. })));
+        assert!(matches!(paused(&spec), WatchPause::ModelUnavailable { .. }));
+        Arc::make_mut(&mut spec).problems = vec!["flea isn't installed".into()];
+        assert!(matches!(paused(&spec), WatchPause::Unsupported { .. }));
+        Arc::make_mut(&mut spec).problems.clear();
+        Arc::make_mut(&mut spec).proposal.sources.clear();
+        assert!(matches!(paused(&spec), WatchPause::Unsupported { .. }));
         if watch_bin().is_none() {
             assert!(!f.path(DIR).exists());
         }
@@ -1328,7 +1214,7 @@ mod tests {
         let before = (count("sessions"), count("prompts"));
         let exe = f.feed("tori", &feed2());
         let check = f.check(vec![(source("tori"), exe)], f.judge(YES_UNKNOWN));
-        run(&check).unwrap();
+        scanned(run(&check));
         assert_eq!((count("sessions"), count("prompts")), before);
         assert_eq!(before, (0, 0));
         // Nothing was left where the lookups and the model ran, nor in the

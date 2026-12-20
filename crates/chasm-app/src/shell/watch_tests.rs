@@ -206,7 +206,6 @@ fn the_header_counts_watches_and_its_popover_controls_them(cx: &mut TestAppConte
     let mut checked = detail(&active, vec![]);
     checked.runs = vec![chasm_protocol::WatchRun {
         id: chasm_protocol::WatchRunId(1),
-        rev: WatchRev(1),
         started_ms: 0,
         ended_ms: Some(1),
         outcome: Some(chasm_protocol::WatchRunOutcome::Failed {

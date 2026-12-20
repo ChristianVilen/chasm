@@ -215,17 +215,13 @@ pub(crate) fn model_name(model: &WatchModel, options: &[ModelOption]) -> String 
     crate::subagents::model_name_in(&model.model, model.harness, options)
 }
 
-/// "Claude Code · Haiku 5.5 · low".
+/// "Claude Code · Haiku 5.5".
 pub(crate) fn model_text(model: &WatchModel, options: &[ModelOption]) -> String {
-    let mut text = format!(
+    format!(
         "{} · {}",
         model.harness.display_name(),
         model_name(model, options)
-    );
-    if let Some(effort) = &model.effort {
-        text.push_str(&format!(" · {effort}"));
-    }
-    text
+    )
 }
 
 /// What alerts under `proposal`'s rule, as a sentence built from its
@@ -280,9 +276,6 @@ pub(crate) fn pause_text(reason: &WatchPause) -> String {
         WatchPause::ExecutableChanged { path } => {
             format!("Paused: {path} changed since it was reviewed")
         }
-        WatchPause::PermissionRequested { detail } => {
-            format!("Paused: the checking model asked for a permission ({detail})")
-        }
         WatchPause::ModelUnavailable { detail } => {
             format!("Paused: the checking model isn't available ({detail})")
         }
@@ -302,9 +295,6 @@ pub(crate) fn pause_brief(reason: &WatchPause) -> String {
         WatchPause::Unsupported { .. } => "Paused: a source isn't supported".into(),
         WatchPause::ExecutableChanged { path } => {
             format!("Paused: {} changed since it was reviewed", file_name(path))
-        }
-        WatchPause::PermissionRequested { .. } => {
-            "Paused: the checking model asked for a permission".into()
         }
         WatchPause::ModelUnavailable { .. } => "Paused: the checking model isn't available".into(),
         WatchPause::Other { detail } => format!("Paused: {}", short_paths(detail)),
@@ -554,7 +544,6 @@ impl ChatView {
         let what = FetchReq::Watch {
             session: self.session,
             watch: id.clone(),
-            rev: None,
         };
         let me = cx.entity().downgrade();
         self.hub.update(cx, |hub, _| {
@@ -1005,7 +994,6 @@ impl ChatView {
             let model = WatchModel {
                 harness,
                 model: id.to_owned(),
-                effort: None,
             };
             MenuItem::action(name.to_owned(), model.clone())
                 .checked(current == Some(&model))
@@ -1537,7 +1525,6 @@ pub(crate) mod tests {
             model: Some(WatchModel {
                 harness: Harness::Claude,
                 model: "haiku".into(),
-                effort: None,
             }),
             created_ms: 0,
             next_ms: None,
@@ -1746,7 +1733,6 @@ pub(crate) mod tests {
         let haiku = WatchModel {
             harness: Harness::Claude,
             model: "haiku".into(),
-            effort: None,
         };
         assert_eq!(model_name(&haiku, &[]), "Haiku 5.5");
         assert_eq!(model_text(&haiku, &[]), "Claude Code · Haiku 5.5");
@@ -1756,7 +1742,7 @@ pub(crate) mod tests {
     fn start_is_blocked_by_a_problem() {
         let s = summary("w1", WatchState::Draft {});
         assert_eq!(start_blocked(&detail(&s, vec![]).spec), None);
-        let problem = "checks run without an effort setting".to_owned();
+        let problem = "tori: flea not found".to_owned();
         assert_eq!(
             start_blocked(&detail(&s, vec![problem.clone()]).spec),
             Some(problem)
@@ -1781,7 +1767,6 @@ pub(crate) mod tests {
     fn outcomes_read_with_their_counts_and_reasons() {
         let run = |outcome| WatchRun {
             id: chasm_protocol::WatchRunId(1),
-            rev: WatchRev(1),
             started_ms: 0,
             ended_ms: Some(1),
             outcome: Some(outcome),

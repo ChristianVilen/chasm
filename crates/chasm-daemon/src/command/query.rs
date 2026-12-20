@@ -99,7 +99,7 @@ fn unread_at(row: &rusqlite::Row<'_>) -> rusqlite::Result<UnreadFinding> {
             .and_then(|c| c.items.first())
             .map(|i| i.summary.clone())
             .unwrap_or_default(),
-        items: card.as_ref().map_or(0, |c| c.items.len() as u32 + c.more),
+        items: card.as_ref().map_or(0, |c| c.items.len() as u32),
         title: card.map(|c| c.title).unwrap_or_default(),
     })
 }
@@ -139,7 +139,7 @@ fn live_findings(
     findings.truncate(LIVE_FINDINGS as usize);
     for f in &mut findings {
         if f.items.len() > LIVE_FINDING_ITEMS {
-            f.more += (f.items.len() - LIVE_FINDING_ITEMS) as u32;
+            f.more = (f.items.len() - LIVE_FINDING_ITEMS) as u32;
             f.items.truncate(LIVE_FINDING_ITEMS);
         }
     }

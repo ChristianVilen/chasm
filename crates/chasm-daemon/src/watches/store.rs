@@ -21,12 +21,9 @@
 //! Item memory lives for the life of the watch: ending one deletes it.
 //! Finding batches stay with the session. A watch keeps its latest
 //! [`KEEP_RUNS`] run summaries.
-#![cfg_attr(
-    not(test),
-    allow(dead_code, reason = "claims and finishes are driven by the scheduler")
-)]
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use chasm_protocol::{
     FindingId, FindingItem, WatchEnd, WatchKey, WatchPause, WatchRunOutcome, WatchSpec, WatchStage,
@@ -34,14 +31,14 @@ use chasm_protocol::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use super::rule::{self, Memory, Observation, Rule, Trigger};
+use super::rule::{self, Memory, Observation, Rule};
 use crate::schedule::next_slot;
 
 /// The most item keys a watch remembers. One more pauses it.
 pub(crate) const MAX_KEYS: u32 = 50_000;
 
 /// How many run summaries a watch keeps.
-pub(crate) const KEEP_RUNS: i64 = 20;
+const KEEP_RUNS: i64 = 20;
 
 /// Checks in a row that failed, or complete scans in a row that were
 /// inconclusive (failed checks between them don't break the run), before a
@@ -72,18 +69,13 @@ fn next(spec: &WatchSpec, anchor: i64, after: i64, expires: Option<i64>) -> i64 
 pub(crate) struct Card {
     pub title: String,
     pub items: Vec<FindingItem>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub more: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
-/// One record of a complete, validated scan, newest first.
-#[derive(Clone, Debug)]
+/// One record of a complete, validated scan, in the order its sources gave
+/// them. A scan holds each key once.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Found {
     pub key: WatchKey,
     /// The checking agent's verdict, `None` for an explicit unknown.
@@ -94,8 +86,9 @@ pub(crate) struct Found {
     pub link: Option<String>,
 }
 
-/// What a check came to.
-#[derive(Clone, Debug)]
+/// What a check came to: what [`super::runner::check`] returns and
+/// [`finish`] commits.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// A complete, validated scan.
     Scan(Vec<Found>),
@@ -121,9 +114,8 @@ pub(crate) struct Claim {
     pub run: i64,
     pub generation: i64,
     pub session: String,
-    pub profile: String,
-    /// The stored `WatchSpec` JSON.
-    pub spec: String,
+    /// The watch's spec, which can't change while the claim holds.
+    pub spec: Arc<WatchSpec>,
 }
 
 /// The result of [`claim`].
@@ -447,8 +439,7 @@ pub(crate) fn claim(db: &mut Connection, now: i64, busy: &[String]) -> rusqlite:
             run,
             generation,
             session,
-            profile: spec.profile,
-            spec: text,
+            spec: Arc::new(spec),
         });
         break;
     }
@@ -511,9 +502,9 @@ pub(crate) fn finish(
     now: i64,
 ) -> rusqlite::Result<Finished> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some((text, anchor, expires, attempts, failures, inconclusive, baseline_done)) = tx
+    let Some((anchor, expires, attempts, failures, inconclusive, baseline_done)) = tx
         .query_row(
-            "SELECT w.spec, w.anchor_ms, w.expires_ms, w.attempts, w.failures, \
+            "SELECT w.anchor_ms, w.expires_ms, w.attempts, w.failures, \
                w.inconclusive, w.baseline_done FROM watches w \
              JOIN watch_runs r ON r.watch = w.id \
              WHERE w.id = ?1 AND r.id = ?2 AND r.generation = ?3 AND r.ended_ms IS NULL \
@@ -521,13 +512,12 @@ pub(crate) fn finish(
             params![claim.watch, claim.run, claim.generation],
             |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(0)?,
                     r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, u32>(2)?,
                     r.get::<_, u32>(3)?,
                     r.get::<_, u32>(4)?,
-                    r.get::<_, u32>(5)?,
-                    r.get::<_, bool>(6)?,
+                    r.get::<_, bool>(5)?,
                 ))
             },
         )
@@ -535,47 +525,21 @@ pub(crate) fn finish(
     else {
         return Ok(Finished::Stale);
     };
-    let spec = match parse_spec(&text) {
-        Ok(spec) => spec,
-        Err(detail) => {
-            close_claim(
-                &tx,
-                &claim.watch,
-                &WatchRunOutcome::Failed {
-                    stage: WatchStage::Commit {},
-                    reason: detail.clone(),
-                },
-                now,
-            )?;
-            pause(&tx, &claim.watch, &WatchPause::Other { detail }, now)?;
-            tx.commit()?;
-            return Ok(Finished::Committed {
-                session: claim.session.clone(),
-                batch_id: None,
-            });
-        }
-    };
+    let spec = &*claim.spec;
     let anchor = anchor.unwrap_or(now);
-    let slot = next(&spec, anchor, now, expires);
+    let slot = next(spec, anchor, now, expires);
 
     let mut applied = None;
     let (mut result, next) = match outcome {
-        Outcome::Scan(found) => match scan(&tx, claim, &spec, baseline_done, &found)? {
-            Err(reason) => (
-                WatchRunOutcome::Failed {
-                    stage: WatchStage::Validate {},
-                    reason: reason.clone(),
-                },
-                backoff(&spec, anchor, now, expires, failures + 1, reason),
-            ),
-            Ok((_, counts)) if counts.stored + counts.new_keys > MAX_KEYS as usize => (
+        Outcome::Scan(found) => match scan(&tx, claim, baseline_done, &found)? {
+            (_, counts) if counts.stored + counts.new_keys > MAX_KEYS as usize => (
                 WatchRunOutcome::Failed {
                     stage: WatchStage::Commit {},
                     reason: format!("more than {MAX_KEYS} items to remember"),
                 },
                 Next::Pause(WatchPause::KeyLimit { limit: MAX_KEYS }),
             ),
-            Ok((a, c)) if c.records > 0 && c.yes == 0 && c.no == 0 => {
+            (a, c) if c.records > 0 && c.yes == 0 && c.no == 0 => {
                 applied = Some(a);
                 let count = inconclusive + 1;
                 (
@@ -590,7 +554,7 @@ pub(crate) fn finish(
                     },
                 )
             }
-            Ok((a, c)) => {
+            (a, c) => {
                 let result = WatchRunOutcome::Ok {
                     records: c.records,
                     yes: c.yes,
@@ -615,18 +579,11 @@ pub(crate) fn finish(
                 stage,
                 reason: reason.clone(),
             },
-            backoff(&spec, anchor, now, expires, failures + 1, reason),
+            backoff(spec, anchor, now, expires, failures + 1, reason),
         ),
         Outcome::TimedOut(stage) => (
             WatchRunOutcome::TimedOut { stage },
-            backoff(
-                &spec,
-                anchor,
-                now,
-                expires,
-                failures + 1,
-                "timed out".into(),
-            ),
+            backoff(spec, anchor, now, expires, failures + 1, "timed out".into()),
         ),
         Outcome::Halt {
             stage,
@@ -672,7 +629,6 @@ pub(crate) fn finish(
             let card = Card {
                 title: spec.proposal.title.clone(),
                 items: a.items,
-                more: 0,
                 ended: matched || out_of_runs,
             };
             tx.execute(
@@ -794,29 +750,28 @@ struct Counts {
     stored: usize,
 }
 
-/// Reconciles a complete scan against the watch's memory of its keys, or
-/// says why it must not commit.
+/// Reconciles a complete scan against the watch's memory of its keys.
 fn scan(
     tx: &Connection,
     claim: &Claim,
-    spec: &WatchSpec,
     baseline_done: bool,
     found: &[Found],
-) -> rusqlite::Result<Result<(Applied, Counts), String>> {
+) -> rusqlite::Result<(Applied, Counts)> {
+    let spec = &claim.spec.proposal;
     let keys: Vec<String> = found.iter().map(|f| item_key(&f.key)).collect();
-    let ignored: HashSet<String> = spec.proposal.ignore.iter().map(item_key).collect();
-    // Each distinct key with its merged verdict, a definite one winning.
-    let mut verdicts: HashMap<&str, Option<bool>> = HashMap::new();
-    for (key, f) in keys.iter().zip(found) {
-        if !ignored.contains(key) {
-            let v = verdicts.entry(key).or_insert(None);
-            *v = v.or(f.verdict);
-        }
-    }
+    debug_assert_eq!(
+        keys.iter().collect::<HashSet<_>>().len(),
+        keys.len(),
+        "a validated scan holds each key once"
+    );
+    let ignored: HashSet<String> = spec.ignore.iter().map(item_key).collect();
+    let watched: Vec<usize> = (0..found.len())
+        .filter(|&i| !ignored.contains(&keys[i]))
+        .collect();
     let mut previous = HashMap::new();
-    for &key in verdicts.keys() {
-        if let Some(m) = read_item(tx, &claim.watch, key)? {
-            previous.insert(key.to_owned(), m);
+    for &i in &watched {
+        if let Some(m) = read_item(tx, &claim.watch, &keys[i])? {
+            previous.insert(keys[i].clone(), m);
         }
     }
     let observations: Vec<Observation<'_>> = keys
@@ -827,18 +782,9 @@ fn scan(
             verdict: f.verdict,
         })
         .collect();
-    let rule = Rule::from(&spec.proposal);
-    let reconciled = match rule::reconcile(rule, baseline_done, &ignored, &previous, &observations)
-    {
-        Ok(r) => r,
-        Err(rule::ScanError::Contradictory(..)) => {
-            return Ok(Err("contradictory verdicts for one item".into()));
-        }
-    };
-    let new_keys = verdicts
-        .keys()
-        .filter(|k| !previous.contains_key(**k))
-        .count();
+    let rule = Rule::from(spec);
+    let reconciled = rule::reconcile(rule, baseline_done, &ignored, &previous, &observations);
+    let new_keys = watched.len() - previous.len();
     let stored = if new_keys == 0 {
         0
     } else {
@@ -848,14 +794,11 @@ fn scan(
             |r| r.get(0),
         )?
     };
-    // A hit's evidence is that of an entry of its key that said yes.
     let items = reconciled
         .hits
         .iter()
         .map(|&i| {
-            let f = (i..found.len())
-                .find(|&j| keys[j] == keys[i] && found[j].verdict == Some(true))
-                .map_or(&found[i], |j| &found[j]);
+            let f = &found[i];
             FindingItem {
                 key: f.key.clone(),
                 summary: f.summary.clone(),
@@ -864,13 +807,17 @@ fn scan(
             }
         })
         .collect();
-    let count = |want: Option<bool>| verdicts.values().filter(|&&v| v == want).count() as u32;
+    let count = |want: Option<bool>| {
+        (watched.iter())
+            .filter(|&&i| found[i].verdict == want)
+            .count() as u32
+    };
     let counts = Counts {
-        records: verdicts.len() as u32,
+        records: watched.len() as u32,
         yes: count(Some(true)),
         no: count(Some(false)),
         unknown: count(None),
-        baseline: !baseline_done && rule.trigger != Trigger::FirstQualifying,
+        baseline: !baseline_done && rule.silent_init(),
         new_keys,
         stored,
     };
@@ -883,7 +830,7 @@ fn scan(
         items,
         matched: reconciled.ended,
     };
-    Ok(Ok((applied, counts)))
+    Ok((applied, counts))
 }
 
 #[cfg(test)]
@@ -1012,7 +959,6 @@ mod tests {
         assert_eq!(next_due(&db, &[]).unwrap(), Some(T0));
         let c = take(&mut db, T0);
         assert_eq!((c.watch.as_str(), c.session.as_str()), ("w", S));
-        assert_eq!(c.profile, "default");
         assert_eq!(c.generation, 1);
         assert!(claim(&mut db, T0 + 10 * MIN, &[]).unwrap().claim.is_none());
         assert_eq!(next_due(&db, &[]).unwrap(), None);
@@ -1525,24 +1471,6 @@ mod tests {
     }
 
     #[test]
-    fn a_contradictory_scan_changes_no_memory() {
-        let (_dir, mut db) = open();
-        start(&db, "w", &spec("FirstQualifying", "Ongoing", json!({})), T0);
-        let c = take(&mut db, T0);
-        committed(finish(&mut db, &c, scan(&[("a", YES), ("a", NO)]), T0).unwrap());
-        assert_eq!(count(&db, "SELECT count(*) FROM watch_items"), 0);
-        assert_eq!(count(&db, "SELECT baseline_done FROM watches"), 0);
-        assert!(matches!(
-            results(&db, "w")[0],
-            WatchRunOutcome::Failed {
-                stage: WatchStage::Validate {},
-                ..
-            }
-        ));
-        assert_eq!(state(&db, "w").2, Some(T0 + 2 * MIN));
-    }
-
-    #[test]
     fn a_watch_keeps_its_latest_run_summaries() {
         let (_dir, mut db) = open();
         start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
@@ -1621,7 +1549,7 @@ mod tests {
         drop(db);
         let db = reopen(&dir);
         let card = &cards(&db, "w")[0];
-        assert_eq!((card.items.len(), card.more), (25, 0));
+        assert_eq!(card.items.len(), 25);
         assert_eq!(card.items[24].key.id, "i24");
     }
 
@@ -1662,7 +1590,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_are_of_distinct_watched_keys() {
+    fn counts_are_of_watched_keys() {
         let (_dir, mut db) = open();
         let spec = spec(
             "New",
@@ -1671,13 +1599,7 @@ mod tests {
         );
         start(&db, "w", &spec, T0);
         let c = take(&mut db, T0);
-        finish(
-            &mut db,
-            &c,
-            scan(&[("sold", YES), ("a", None), ("a", None)]),
-            T0,
-        )
-        .unwrap();
+        finish(&mut db, &c, scan(&[("sold", YES), ("a", None)]), T0).unwrap();
         assert_eq!(
             results(&db, "w")[0],
             WatchRunOutcome::Inconclusive {
@@ -1688,13 +1610,7 @@ mod tests {
         assert_eq!(count(&db, "SELECT inconclusive FROM watches"), 1);
         assert_eq!(count(&db, "SELECT failures FROM watches"), 0);
         let c = take(&mut db, T0 + MIN);
-        finish(
-            &mut db,
-            &c,
-            scan(&[("a", YES), ("a", YES), ("b", NO)]),
-            T0 + MIN,
-        )
-        .unwrap();
+        finish(&mut db, &c, scan(&[("a", YES), ("b", NO)]), T0 + MIN).unwrap();
         assert!(matches!(
             results(&db, "w")[1],
             WatchRunOutcome::Ok {
@@ -1705,19 +1621,6 @@ mod tests {
             }
         ));
         assert_eq!(count(&db, "SELECT inconclusive FROM watches"), 0);
-    }
-
-    #[test]
-    fn a_merged_hit_carries_the_evidence_that_said_yes() {
-        let (_dir, mut db) = open();
-        start(&db, "w", &spec("FirstQualifying", "Ongoing", json!({})), T0);
-        let c = take(&mut db, T0);
-        let mut unsure = found("a", None);
-        unsure.reason = "availability unclear".into();
-        let mut sure = found("a", YES);
-        sure.reason = "seller confirms".into();
-        finish(&mut db, &c, Outcome::Scan(vec![unsure, sure]), T0).unwrap();
-        assert_eq!(cards(&db, "w")[0].items[0].reason, "seller confirms");
     }
 
     #[test]

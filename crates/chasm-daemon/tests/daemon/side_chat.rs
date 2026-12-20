@@ -1151,7 +1151,6 @@ fn deleting_a_side_chat_stops_its_watch_check_at_once() {
         model: Some(chasm_protocol::WatchModel {
             harness: Harness::Claude,
             model: "haiku".into(),
-            effort: None,
         }),
         ignore: vec![],
         seeds: vec![],
