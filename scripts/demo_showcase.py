@@ -1119,11 +1119,26 @@ def wait_blocked(sid, what, timeout=30):
         time.sleep(0.1)
 
 
+def profiles():
+    """Adds a Personal profile owning ~/code, shown on startup, and an
+    empty Work profile, so the sidebar shows its profile button. Every
+    harness directory exists, as a configured profile needs."""
+    for d in (".claude", ".codex", ".pi/agent", "work/.claude", "work/.codex", "work/.pi"):
+        (HOME / d).mkdir(parents=True, exist_ok=True)
+    config = HOME / ".config/chasm/config.yaml"
+    config.write_text(config.read_text() + (
+        "profiles:\n"
+        "  personal:\n    roots: [~/code]\n    default: true\n"
+        "  work:\n    roots: [~/work]\n    claude_dir: ~/work/.claude\n"
+        "    codex_dir: ~/work/.codex\n    pi_dir: ~/work/.pi\n"))
+
+
 def main():
     for d in DIRS.values():
         d.mkdir(parents=True, exist_ok=True)
     set_clock(NOW - 90 * DAY)
     home_config(HOME, SHELL)
+    profiles()
     terminals()
     lumen, ferrite, handbook, w = repositories()
     fake_gh()
