@@ -32,6 +32,9 @@ pub enum FocusOp {
     MarkRead,
     /// Marks its findings seen through the one its row shows.
     AckFindings(FindingId),
+    /// Marks its findings seen through the one its row shows, then its
+    /// latest, completed turn, which may be unread beneath them.
+    ReadAll(FindingId),
     /// Stops its idle agent's process to free its memory: that of the
     /// run given, if one is, as the user saw it idle.
     StopAgent(Option<RunSeq>),
@@ -60,7 +63,9 @@ impl FocusOp {
                 session,
                 turn: None,
             },
-            Self::AckFindings(through) => Action::AckFindings { session, through },
+            Self::AckFindings(through) | Self::ReadAll(through) => {
+                Action::AckFindings { session, through }
+            }
             Self::StopAgent(expected_run) => Action::StopAgent {
                 session,
                 expected_run,
@@ -72,7 +77,10 @@ impl FocusOp {
 
     /// Whether it marks the session read, of whatever its row shows.
     pub fn marks_read(self) -> bool {
-        matches!(self, Self::MarkRead | Self::AckFindings(_))
+        matches!(
+            self,
+            Self::MarkRead | Self::AckFindings(_) | Self::ReadAll(_)
+        )
     }
 
     /// Whether it waits for the draft to be saved.
@@ -87,7 +95,7 @@ impl FocusOp {
             Self::Archive => "archive",
             Self::Restore => "restore",
             Self::MarkUnread => "mark unread",
-            Self::MarkRead | Self::AckFindings(_) => "mark read",
+            Self::MarkRead | Self::AckFindings(_) | Self::ReadAll(_) => "mark read",
             Self::StopAgent(_) => "stop the agent of",
             Self::Undo(_) => "undo",
         }
@@ -364,6 +372,10 @@ impl FocusActions {
             (FocusOp::Wake | FocusOp::Restore, ActResult::Done { .. }) => {
                 self.forget_undo(session, None);
             }
+            // Its findings seen, its turn goes next.
+            (FocusOp::ReadAll(_), ActResult::Done { .. }) => {
+                self.start(session, title, FocusOp::MarkRead);
+            }
             (
                 FocusOp::MarkUnread
                 | FocusOp::MarkRead
@@ -543,6 +555,36 @@ mod tests {
             f.acked(sent.last(), &done(), later);
             assert!(f.undo_offer().is_none());
         }
+    }
+
+    #[test]
+    fn reading_all_marks_the_findings_then_the_turn_beneath() {
+        let mut f = FocusActions::default();
+        let mut sent = Sent::default();
+        let now = Instant::now();
+        f.start(sid(1), "a".into(), FocusOp::ReadAll(FindingId(7)));
+        advance(&mut f, &mut sent, Readiness::Ready);
+        f.acked(sent.last(), &done(), now);
+        advance(&mut f, &mut sent, Readiness::Ready);
+        let sent: Vec<_> = sent.0.into_iter().map(|(_, a)| a).collect();
+        assert!(matches!(
+            sent.as_slice(),
+            [
+                Action::AckFindings {
+                    through: FindingId(7),
+                    ..
+                },
+                Action::MarkSeen { turn: None, .. },
+            ]
+        ));
+        // A refused ack marks nothing more.
+        let mut f = FocusActions::default();
+        let mut sent = Sent::default();
+        f.start(sid(1), "a".into(), FocusOp::ReadAll(FindingId(7)));
+        advance(&mut f, &mut sent, Readiness::Ready);
+        f.acked(sent.last(), &rejected(Rejection::NotFound {}), now);
+        advance(&mut f, &mut sent, Readiness::Ready);
+        assert_eq!(sent.0.len(), 1);
     }
 
     #[test]

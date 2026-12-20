@@ -236,7 +236,8 @@ pub fn archive_why(row: &AgentRow, cx: MenuCtx) -> Option<&'static str> {
 
 /// What marking `row` read or unread does now, as its menu offers it:
 /// read while its finished turn or a watch's finding is unread, through
-/// the finding it shows, and unread once it is read.
+/// the finding it shows and the completed turn a finding may hide, and
+/// unread once it is read.
 pub fn read_op(row: &AgentRow) -> Option<FocusOp> {
     // Not for one set aside: its finish shows when it is back.
     if row.disposition.is_some() {
@@ -246,7 +247,11 @@ pub fn read_op(row: &AgentRow) -> Option<FocusOp> {
     if let Some(AttentionReason::WatchFound { finding, .. }) =
         row.effective.as_ref().map(|e| &e.reason)
     {
-        Some(FocusOp::AckFindings(*finding))
+        // Its row shows the finding over a turn that may be unread too.
+        Some(match row.completed {
+            true => FocusOp::ReadAll(*finding),
+            false => FocusOp::AckFindings(*finding),
+        })
     } else if unread {
         Some(FocusOp::MarkRead)
     } else if row.completed && row.effective.is_none() {
@@ -2639,6 +2644,16 @@ pub(crate) mod tests {
         assert_eq!(item.label.as_ref(), "Mark as read");
         let ack = FocusOp::AckFindings(chasm_protocol::FindingId(7));
         assert_eq!(item.action, Some(Pick::Act(found.id, ack)));
+        // Over a completed turn, which may be unread too, it marks both.
+        let over_turn = AgentRow {
+            completed: true,
+            ..found.clone()
+        };
+        let both = FocusOp::ReadAll(chasm_protocol::FindingId(7));
+        assert_eq!(
+            first(&over_turn).action,
+            Some(Pick::Act(over_turn.id, both))
+        );
         // Not while it works, waits on the user or is set aside.
         let neither = |row: &AgentRow| {
             !shown(&session_menu(
