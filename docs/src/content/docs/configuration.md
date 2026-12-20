@@ -10,6 +10,8 @@ Chasm uses two YAML configuration files:
 
 You can adjust most personal settings from the in-app **Settings** view (which writes directly back to `config.yaml`), or edit the YAML file by hand. Chasm watches `config.yaml` and reloads changes automatically as soon as you save.
 
+![In-app Settings view for configuring agents, appearance, terminal, and other personal defaults](../../assets/screenshots/settings.png)
+
 ## Starter `config.yaml`
 
 Here is a practical example covering the settings most people customize:

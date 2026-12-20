@@ -91,7 +91,7 @@ Each result shows the session title, harness, project and branch (or directory p
 - **Restore it** if it was archived in Chasm
 - **Continue it in Chasm** if it came from an external CLI, resuming the conversation in its original directory (or opening it read-only if that directory no longer exists)
 
-![Quick Search overlay filtering past sessions with matching snippets](../../assets/screenshots/palette.png)
+![Quick search overlay filtering past sessions with matching snippets](../../assets/screenshots/quick-search.png)
 
 ### History browser
 

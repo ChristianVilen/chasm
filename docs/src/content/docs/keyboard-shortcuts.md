@@ -13,6 +13,8 @@ You never have to memorize everything up front:
 - **Prefix help card:** Press `<prefix> ?` while the prefix is armed to see every prefix key (actions that don't apply to the current pane are dimmed).
 - **Command palette:** Press `⇧⌘P` (macOS), `Ctrl+Shift+P` (Linux/Windows), or `<prefix> :` to fuzzy-search every action and configured popup, with its shortcut shown right beside it.
 
+![Command palette filtering worktree actions with shortcuts shown beside each entry](../../assets/screenshots/command-palette.png)
+
 ## How the prefix key works
 
 The default prefix key is:
@@ -21,6 +23,8 @@ The default prefix key is:
 - **Linux & Windows:** `Ctrl+Shift+Space`
 
 Press and release the prefix key, then press the command key. Press the prefix key **twice** to send it through to the active terminal or editor (for example, `⌃F ⌃F` moves forward a character in an editor or sends `Ctrl+F` to a terminal app).
+
+![Prefix help card showing available prefix keys with inapplicable actions dimmed](../../assets/screenshots/prefix-help.png)
 
 ### Two-key sequences and sticky modes
 

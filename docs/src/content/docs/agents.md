@@ -26,6 +26,10 @@ The composer supports a few shortcuts that work consistently across harnesses:
 - **Slash commands:** type `/` at the start of a prompt to access harness commands, skills, and Chasm's built-in commands like `/clear`, `/new`, `/compact`, `/merge`, `/rebase`, `/pr`, `/worktree`, and `/coordinator`.
 - **Notifications:** Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input.
 
+## Approvals
+
+When an agent wants to run a shell command or edit files outside its current permission mode, Chasm pauses the turn and shows an inline approval card right above the composer. You can approve or deny the action directly from the card (or adjust the session's permission mode in the composer footer to grant more autonomy).
+
 ![Agent chat showing an inline command approval prompt and composer controls](../../assets/screenshots/approval.png)
 
 ## Session tools

@@ -27,6 +27,8 @@ You can freely mix terminal panes and [agent chats](/agents/) in the same layout
 
 All layout actions work through tmux-style prefix keys (`Ctrl+F` by default), direct shortcuts, or the command palette. See [Keyboard Shortcuts](/keyboard-shortcuts/) for the full list.
 
+![Mixed split layout with an agent chat on the left and stacked terminal panes on the right](../../assets/screenshots/terminals-splits.png)
+
 ## Overlay popups
 
 Popups float over your current workspace without disturbing your tabs or split ratios.
@@ -36,6 +38,8 @@ Popups float over your current workspace without disturbing your tabs or split r
 Press `Ctrl+F p` (or run **Popup shell** from the command palette) to toggle a floating scratch terminal over your current view. Press `Ctrl+F p` again, or click outside the popup, to hide it while keeping your shell running in the background.
 
 By default, each worktree gets its own popup shell. If you prefer a single shared scratch terminal across every project and worktree in your profile, set `terminal.popup_scope: global` in [Configuration](/configuration/).
+
+![Floating popup shell overlay above a dimmed workspace](../../assets/screenshots/popup-shell.png)
 
 ### Custom command popups
 
