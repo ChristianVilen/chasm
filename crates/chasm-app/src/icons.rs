@@ -140,8 +140,10 @@ pub fn icon(icon: Icon, size: Rems) -> Svg {
 }
 
 /// `glyph` beside text of `ty` in a row that centres its children, moved
-/// down from the line's middle to the middle of the text's lowercase
-/// letters, where an icon beside words looks centred.
+/// down from the line's middle to the middle of the text's capitals. An
+/// icon there overhangs the cap height and the baseline equally, so it
+/// looks centred on the words; one centred on the lowercase letters hangs
+/// below the baseline.
 pub fn beside_text(
     glyph: impl IntoElement,
     ty: chasm_ui::tokens::ty::Type,
@@ -151,7 +153,7 @@ pub fn beside_text(
         .flex_none()
         .flex()
         .relative()
-        .top(ty.x_middle(cx))
+        .top(ty.cap_middle(cx))
         .child(glyph)
 }
 

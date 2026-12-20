@@ -672,6 +672,16 @@ pub mod ty {
             Rems(self.baseline(cx).0 - self.size.0 * f32::from(x_height) / 2.)
         }
 
+        /// How far the middle of the role's capitals sits below the middle
+        /// of its line: where an icon beside them centres, overhanging the
+        /// cap height and the baseline equally, as a box centred on the
+        /// line moved down by this.
+        pub fn cap_middle(self, cx: &App) -> Rems {
+            let text = cx.text_system();
+            let cap_height = text.cap_height(text.resolve_font(&self.font()), px(1.));
+            Rems(self.baseline(cx).0 - self.size.0 * f32::from(cap_height) / 2.)
+        }
+
         fn font(self) -> gpui::Font {
             gpui::Font {
                 features: self.features(),
