@@ -29,6 +29,8 @@ mod prompts;
 pub mod session;
 mod trees;
 mod watches;
+#[allow(unused_imports, reason = "called by the watch scheduler")]
+pub(crate) use watches::{publish_changed, publish_committed};
 
 use chasm_core::ipc::{IpcListener, IpcStream};
 use std::collections::HashMap;
@@ -46,9 +48,9 @@ use chasm_model::{
 };
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
-    ActResult, AttentionReason, ClientKind, ClientMsg, EffectiveAttention, FetchBody, FetchError,
-    FetchId, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg, SessionStatus, SubId,
-    SubagentSummary, Topic, TurnClock, wire,
+    ActResult, AttentionRank, AttentionReason, ClientKind, ClientMsg, EffectiveAttention,
+    FetchBody, FetchError, FetchId, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg,
+    SessionStatus, SubId, SubagentSummary, Topic, TurnClock, wire,
 };
 
 use self::global::GlobalMsg;
@@ -318,6 +320,18 @@ impl SessionFacts {
                     AttentionReason::TurnCompleted {} | AttentionReason::TurnFailed { .. }
                 )
             });
+        }
+        if let Some(found) = &control.unread_finding {
+            self.unseen = true;
+            let cause = finding_cause(session, found);
+            // Among unread completions, the newest first.
+            let at = (self.causes.iter())
+                .position(|c| {
+                    c.attention.rank == AttentionRank::FinishedUnread
+                        && c.attention.cause_ms < cause.attention.cause_ms
+                })
+                .unwrap_or(self.causes.len());
+            self.causes.insert(at, cause);
         }
         let open = open_questions(live, control);
         if open.len() < live.pending_questions.len() {
@@ -619,6 +633,27 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
     }));
     causes.extend(completion);
     causes
+}
+
+/// The cause of attention of `session`'s latest unread finding: one per
+/// batch, previewing the finding itself.
+fn finding_cause(session: &SessionId, found: &crate::command::UnreadFinding) -> Cause {
+    let reason = AttentionReason::WatchFound {
+        watch: found.watch.clone(),
+        finding: found.id,
+        title: bounded(&found.title),
+        preview: bounded(&found.preview),
+        items: found.items,
+    };
+    Cause {
+        attention: EffectiveAttention {
+            rank: reason.rank(),
+            reason,
+            cause_id: format!("watch-finding:{session}:{}", found.id.0),
+            cause_ms: found.at_ms,
+        },
+        until_ms: None,
+    }
 }
 
 /// Whether the session's latest turn, `last`, is after the latest the
@@ -1936,6 +1971,109 @@ mod tests {
             SessionFacts::from_live(&s, &live, 0).with_control(&s, &live, &control(Some(turn(1))));
         assert!(seen.last_turn_failed);
         assert!(seen.effective_at(0).is_none());
+    }
+
+    fn unread(id: i64, at_ms: i64) -> crate::command::UnreadFinding {
+        crate::command::UnreadFinding {
+            id: chasm_protocol::FindingId(id),
+            watch: chasm_protocol::WatchId("w1".into()),
+            at_ms,
+            title: "Pikler triangles".into(),
+            preview: "€70 · Vantaa · Pikler triangle with slide".into(),
+            items: 2,
+        }
+    }
+
+    fn with_finding(
+        live: &LiveState,
+        seen: Option<TurnId>,
+        found: crate::command::UnreadFinding,
+    ) -> SessionFacts {
+        let control = Control {
+            unread_finding: Some(found),
+            ..control(seen)
+        };
+        SessionFacts::from_live(&session(), live, 0).with_control(&session(), live, &control)
+    }
+
+    /// An unread finding draws attention as an unread completion of its
+    /// own batch, previewing the finding, not the agent's last reply.
+    #[test]
+    fn an_unread_finding_draws_attention_with_its_own_preview() {
+        let s = session();
+        // The user has seen the turn: only the finding is unread.
+        let live = ended(TurnOutcome::Completed {});
+        let facts = with_finding(&live, Some(turn(1)), unread(7, 300));
+        assert!(facts.unseen);
+        let found = facts.effective_at(0).unwrap();
+        assert_eq!(found.rank, AttentionRank::FinishedUnread);
+        assert_eq!(found.cause_id, format!("watch-finding:{s}:7"));
+        assert_eq!(found.cause_ms, 300);
+        assert_eq!(
+            found.reason,
+            AttentionReason::WatchFound {
+                watch: chasm_protocol::WatchId("w1".into()),
+                finding: chasm_protocol::FindingId(7),
+                title: "Pikler triangles".into(),
+                preview: "€70 · Vantaa · Pikler triangle with slide".into(),
+                items: 2,
+            }
+        );
+        // A later batch is a new cause.
+        let next = with_finding(&live, Some(turn(1)), unread(9, 400));
+        assert_eq!(
+            next.effective_at(0).unwrap().cause_id,
+            format!("watch-finding:{s}:9")
+        );
+        // Without one, nothing is unread.
+        let none =
+            SessionFacts::from_live(&s, &live, 0).with_control(&s, &live, &control(Some(turn(1))));
+        assert!(!none.unseen && none.effective_at(0).is_none());
+    }
+
+    /// A finding ranks with an unread completion, the newer first, below
+    /// anything that needs the user, and outlasts a turn starting.
+    #[test]
+    fn a_finding_ranks_as_an_unread_completion() {
+        let s = session();
+        let live = ended(TurnOutcome::Completed {});
+        // The turn ended at 100.
+        let ids = |facts: &SessionFacts| {
+            facts
+                .in_force_at(0)
+                .map(|a| a.cause_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let newer = with_finding(&live, None, unread(7, 300));
+        assert_eq!(
+            ids(&newer),
+            [format!("watch-finding:{s}:7"), format!("turn:{s}:1:1")]
+        );
+        let older = with_finding(&live, None, unread(7, 50));
+        assert_eq!(
+            ids(&older),
+            [format!("turn:{s}:1:1"), format!("watch-finding:{s}:7")]
+        );
+
+        let mut blocked = live.clone();
+        blocked.open_requests = vec![request("perm-1", 200)];
+        let facts = with_finding(&blocked, None, unread(7, 300));
+        assert_eq!(facts.effective_at(0).unwrap().rank, AttentionRank::NeedsYou);
+
+        // A turn running keeps the finding unread.
+        let mut running = live.clone();
+        running.turn = TurnState::Running {
+            turn: turn(2),
+            since_ms: 500,
+            cause: chasm_model::TurnCause::Resume {},
+            work: WorkClock::Running {
+                since_ms: 500,
+                prior_ms: 0,
+            },
+        };
+        running.last_turn = Some(turn(2));
+        let facts = with_finding(&running, Some(turn(1)), unread(7, 600));
+        assert_eq!(ids(&facts), [format!("watch-finding:{s}:7")]);
     }
 
     #[test]

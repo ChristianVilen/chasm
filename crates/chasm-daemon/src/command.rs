@@ -93,14 +93,16 @@ mod watch;
 mod worker;
 
 pub(crate) use attention::interrupt_payload;
+#[cfg(test)]
+pub(crate) use attention::tests as finding_fixtures;
 use composer::*;
 pub(crate) use composer::{
     Prompt, SystemPrompt, draft_prepend, draft_unprepend, queue, queue_system_prompt,
 };
 use query::*;
 pub use query::{
-    Control, Sent, Titles, control, index_controls, queued_actions, seen, title_over, titles,
-    turn_key,
+    Control, LIVE_FINDING_ITEMS, LIVE_FINDINGS, Sent, Titles, UnreadFinding, control,
+    index_controls, queued_actions, seen, title_over, titles, turn_key,
 };
 pub(crate) use query::{draft, shown_title};
 use routing::{

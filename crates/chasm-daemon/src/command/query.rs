@@ -30,6 +30,18 @@ pub struct Control {
     /// The session's heartbeats ([`crate::schedule::recent`]).
     pub heartbeats: Vec<chasm_protocol::Heartbeat>,
     pub ci_notices: Vec<(i64, i64, String)>,
+    /// The newest finding the user has seen (`sessions.seen_finding_id`),
+    /// 0 for none.
+    pub findings_seen: i64,
+    /// The session's latest finding, while the user hasn't seen it.
+    pub unread_finding: Option<UnreadFinding>,
+    /// The session's watches, as its live snapshot lists them.
+    pub watches: Vec<chasm_protocol::WatchSummary>,
+    /// The session's latest findings, oldest first, each cut to its first
+    /// few items ([`LIVE_FINDINGS`], [`LIVE_FINDING_ITEMS`]).
+    pub findings: Vec<chasm_protocol::WatchFinding>,
+    /// Older findings than those in `findings` remain.
+    pub findings_older: bool,
     /// The ended runs queued prompts ask to resume from.
     pub resuming: Vec<chasm_model::RunSeq>,
     /// The session's current run (`sessions.current_run`): the run chasmd
@@ -40,6 +52,99 @@ pub struct Control {
     /// The setup of the new worktree it was made in, once that stopped
     /// short and holds its prompts.
     pub setup_stopped: Option<SetupStopped>,
+}
+
+/// How many of a session's latest findings its live snapshot carries.
+pub const LIVE_FINDINGS: u32 = 20;
+
+/// How many items of each finding its live snapshot carries.
+pub const LIVE_FINDING_ITEMS: usize = 3;
+
+/// A session's latest finding the user hasn't seen: what draws attention
+/// to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnreadFinding {
+    pub id: chasm_protocol::FindingId,
+    pub watch: chasm_protocol::WatchId,
+    pub at_ms: i64,
+    /// The watch's title when it was found.
+    pub title: String,
+    /// Its first item's summary.
+    pub preview: String,
+    pub items: u32,
+}
+
+/// Each session's latest finding the user hasn't seen, as `session`,
+/// `id`, `watch`, `at_ms` and `body`: the latest of its watches' latest,
+/// read through the `watch_cards` index. Its caller groups it by session.
+const UNREAD_FINDINGS: &str = "SELECT w.session, MAX(f.id), f.watch, f.at_ms, f.body \
+     FROM watches w JOIN sessions s ON s.session_id = w.session \
+     JOIN watch_findings f ON f.id = \
+       (SELECT MAX(f2.id) FROM watch_findings f2 WHERE f2.watch = w.id) \
+     WHERE f.id > s.seen_finding_id";
+
+/// The [`UnreadFinding`] of a row of [`UNREAD_FINDINGS`]. One whose body
+/// can't be read still draws attention, without a preview.
+fn unread_at(row: &rusqlite::Row<'_>) -> rusqlite::Result<UnreadFinding> {
+    let id: i64 = row.get(1)?;
+    let body: String = row.get(4)?;
+    let card = serde_json::from_str::<crate::watches::store::Card>(&body)
+        .inspect_err(|e| eprintln!("chasmd: cannot read finding {id}: {e}"))
+        .ok();
+    Ok(UnreadFinding {
+        id: chasm_protocol::FindingId(id),
+        watch: chasm_protocol::WatchId(row.get(2)?),
+        at_ms: row.get(3)?,
+        preview: (card.as_ref())
+            .and_then(|c| c.items.first())
+            .map(|i| i.summary.clone())
+            .unwrap_or_default(),
+        items: card.as_ref().map_or(0, |c| c.items.len() as u32 + c.more),
+        title: card.map(|c| c.title).unwrap_or_default(),
+    })
+}
+
+/// The session's latest finding, if the user hasn't seen it.
+fn unread_finding(db: &Connection, session: &str) -> rusqlite::Result<Option<UnreadFinding>> {
+    db.prepare_cached(&format!(
+        "{UNREAD_FINDINGS} AND w.session = ?1 GROUP BY w.session"
+    ))?
+    .query_row([session], unread_at)
+    .optional()
+}
+
+/// The newest finding of `session` the user has seen, 0 for none.
+fn findings_seen(db: &Connection, session: &str) -> rusqlite::Result<i64> {
+    Ok(db
+        .query_row(
+            "SELECT seen_finding_id FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// The session's latest [`LIVE_FINDINGS`] findings, oldest first, each
+/// cut to [`LIVE_FINDING_ITEMS`] items, and whether older ones remain.
+fn live_findings(
+    db: &Connection,
+    session: &str,
+) -> rusqlite::Result<(Vec<chasm_protocol::WatchFinding>, bool)> {
+    let Ok(session) = session.parse::<SessionId>() else {
+        return Ok((Vec::new(), false));
+    };
+    let mut findings = crate::watches::view::findings(db, session, None, None, LIVE_FINDINGS + 1)?;
+    let older = findings.len() > LIVE_FINDINGS as usize;
+    findings.truncate(LIVE_FINDINGS as usize);
+    for f in &mut findings {
+        if f.items.len() > LIVE_FINDING_ITEMS {
+            f.more += (f.items.len() - LIVE_FINDING_ITEMS) as u32;
+            f.items.truncate(LIVE_FINDING_ITEMS);
+        }
+    }
+    findings.reverse();
+    Ok((findings, older))
 }
 
 /// A prompt sent to start a turn ([`Control::sent`]).
@@ -236,6 +341,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         "{SENT} AND p.session_id = ?1 ORDER BY o.seq DESC LIMIT 1"
     ))?;
     let sent = stmt.query_row([session], sent_at).optional()?.flatten();
+    let (findings, findings_older) = live_findings(db, session)?;
     Ok(Control {
         speed: speed_selection(db, session)?,
         draft,
@@ -255,6 +361,17 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
             )?
             .query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?,
+        findings_seen: findings_seen(db, session)?,
+        unread_finding: unread_finding(db, session)?,
+        watches: match session.parse::<SessionId>() {
+            Ok(id) => crate::watches::view::summaries(
+                db,
+                &chasm_protocol::WatchScope::Session { session: id },
+            )?,
+            Err(_) => Vec::new(),
+        },
+        findings,
+        findings_older,
         resuming: resuming(db, session)?,
         current_run: current_run(db, session)?,
         titles: titles(db, session)?,
@@ -289,12 +406,13 @@ pub(super) fn queued_at(
 }
 
 /// Every stored session's [`control`] as the Index reads it, each table
-/// read once: without the stash and heartbeats, which only a session's own
-/// topics show. Read in a transaction, they are of one state.
+/// read once: without the stash, heartbeats, CI notices, watches and
+/// findings, which only a session's own topics show. Read in a transaction, they are of one state.
 pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Control>> {
     let mut controls: HashMap<String, Control> = HashMap::new();
     let mut stmt = db.prepare(
-        "SELECT session_id, renamed, generated_title, title_claimed, current_run FROM sessions",
+        "SELECT session_id, renamed, generated_title, title_claimed, current_run, \
+         seen_finding_id FROM sessions",
     )?;
     for row in stmt.query_map([], |r| {
         let current_run: Option<String> = r.get(4)?;
@@ -302,14 +420,16 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
             r.get::<_, String>(0)?,
             titles_at(r, 1)?,
             current_run.as_deref().and_then(crate::source::parse_run),
+            r.get(5)?,
         ))
     })? {
-        let (session, titles, current_run) = row?;
+        let (session, titles, current_run, findings_seen) = row?;
         controls.insert(
             session,
             Control {
                 titles,
                 current_run,
+                findings_seen,
                 ..Control::default()
             },
         );
@@ -370,6 +490,13 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
         &mut |c, r| {
             c.stopped
                 .extend(crate::source::parse_run(&r.get::<_, String>(1)?));
+            Ok(())
+        },
+    )?;
+    each(
+        &format!("{UNREAD_FINDINGS} GROUP BY w.session"),
+        &mut |c, r| {
+            c.unread_finding = Some(unread_at(r)?);
             Ok(())
         },
     )?;
