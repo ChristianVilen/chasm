@@ -24,7 +24,7 @@ It's built to replace tmux without breaking muscle memory. There are prefix-base
 - Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel (uncommitted, branch, and turn diffs) with inline review comments.
 - Opens localhost browser previews in a split beside your chat, where you can annotate regions directly for the agent or let the agent inspect and drive the page.
 - Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, sidebar, and live usage meters.
-- Gives agents a `chasm` CLI to start workers in new worktrees, message each other, watch CI, and open terminals or browser previews.
+- Scriptable like tmux via the `chasm` CLI: automate worktrees, tabs, splits, terminals, and browser previews, and let agents start workers, message each other, and watch CI.
 
 ## Install
 
