@@ -21,8 +21,8 @@
 use std::sync::MutexGuard;
 
 use chasm_protocol::{
-    WatchEnd, WatchExecutable, WatchId, WatchKeyRule, WatchOutput, WatchPause, WatchProposal,
-    WatchRev, WatchSpec, WatchTrigger,
+    WatchEnd, WatchExecutable, WatchId, WatchKey, WatchKeyRule, WatchOutput, WatchPause,
+    WatchProposal, WatchRev, WatchSource, WatchSpec, WatchTrigger,
 };
 
 use super::*;
@@ -868,6 +868,59 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
             format!("{name}'s coverage is empty")
         })?;
     }
+    // A constant key is a source's only item. Ignored, it never alerts.
+    let constant = |s: &WatchSource| match &s.key {
+        WatchKeyRule::Constant { key } => Some(WatchKey {
+            source: s.source.clone(),
+            id: key.clone(),
+        }),
+        WatchKeyRule::Pointer { .. } => None,
+    };
+    check(
+        p.sources
+            .iter()
+            .any(|s| constant(s).is_none_or(|k| !p.ignore.contains(&k))),
+        || "every source's constant key is ignored".into(),
+    )?;
+    // Under `New`, a seeded constant key is never new, nor one a text
+    // source has in the first scan, recorded silently unless complete seeds
+    // stand for it. Only constant keys, fewer than a watch remembers, so
+    // none is forgotten. A JSON source may be empty at first.
+    let in_first_scan = |k: &WatchKey| {
+        !p.seeds_complete
+            && p.sources
+                .iter()
+                .any(|s| s.output == (WatchOutput::Text {}) && constant(s).as_ref() == Some(k))
+    };
+    check(
+        p.trigger != (WatchTrigger::New {})
+            || p.sources.iter().any(|s| {
+                constant(s).is_none_or(|k| {
+                    !p.ignore.contains(&k)
+                        && !p.seeds.iter().any(|seed| seed.key == k)
+                        && !in_first_scan(&k)
+                })
+            }),
+        || {
+            "under New, no source can bring a new item: each constant key is seeded, or a text \
+             source's, seen on the silent first scan; use Changed or FirstQualifying, or drop \
+             the seed"
+                .into()
+        },
+    )?;
+    // `Changed` compares content without the link, so content that is only
+    // the link never changes.
+    check(
+        p.trigger != (WatchTrigger::Changed {})
+            || p.sources.iter().any(|s| {
+                s.fields.is_empty() || s.fields.iter().any(|f| Some(f) != s.link.as_ref())
+            }),
+        || {
+            "Changed ignores the link, and every source's fields are only its link: name the \
+             fields that change, or omit fields to compare whole records"
+                .into()
+        },
+    )?;
     if let Some(model) = &p.model {
         text("the model", &model.model, MODEL_MAX)?;
     }
@@ -888,6 +941,23 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
         }
     }
     check(p.max_runs != Some(0), || "max_runs is 0".into())?;
+    // One run is one scan, which alerts only on what earlier knowledge
+    // allows: no earlier content for `Changed`, a no for `Crossing` only
+    // from a seed, and a silent first scan for `New` unless complete seeds
+    // stand for it.
+    check(
+        p.max_runs != Some(1)
+            || match p.trigger {
+                WatchTrigger::FirstQualifying {} => true,
+                WatchTrigger::New {} => p.seeds_complete,
+                WatchTrigger::Crossing {} => p.seeds.iter().any(|s| s.last == Some(false)),
+                WatchTrigger::Changed {} => false,
+            },
+        || {
+            "its one run can't alert under this trigger: allow more runs, or use FirstQualifying"
+                .into()
+        },
+    )?;
     check(
         p.expires_in_ms
             .is_none_or(|ms| ms > 0 && i64::try_from(ms).is_ok()),
@@ -1688,6 +1758,148 @@ mod tests {
             );
         }
         assert!(is_pointer("") && is_pointer("/a~0b~1c") && !is_pointer("/a~"));
+    }
+
+    #[test]
+    fn a_watch_that_can_never_alert_is_refused() {
+        let f = fixture();
+        let refused = |p: WatchProposal| {
+            let result = f.act(
+                Action::ProposeWatch {
+                    session: f.session,
+                    proposal: Box::new(p),
+                    replaces: None,
+                    from: None,
+                },
+                false,
+            );
+            match rejection(result) {
+                Rejection::BadWatch { reason } => reason,
+                other => panic!("{other:?}"),
+            }
+        };
+        let accepted = |p: WatchProposal| {
+            let (watch, _) = f.propose(p);
+            assert!(f.spec(&watch).problems.is_empty());
+        };
+        let unjudged = |trigger| {
+            let mut p = proposal(&f.feed());
+            p.matches.clear();
+            p.model = None;
+            p.trigger = trigger;
+            p
+        };
+
+        // Under New, a text source's one item is in the silent first scan,
+        // with or without a model.
+        for mut p in [unjudged(WatchTrigger::New {}), proposal(&f.feed())] {
+            p.sources = vec![text_source(&f.feed())];
+            assert!(refused(p).contains("no source can bring"));
+        }
+        // Complete seeds stand for the first scan, so its item can be new.
+        let mut p = unjudged(WatchTrigger::New {});
+        p.sources = vec![text_source(&f.feed())];
+        p.seeds_complete = true;
+        accepted(p.clone());
+        // Unless it is seeded.
+        let page = WatchKey {
+            source: "status".into(),
+            id: "page".into(),
+        };
+        p.seeds = vec![WatchSeed {
+            key: page.clone(),
+            last: None,
+        }];
+        assert!(refused(p).contains("no source can bring"));
+        // Another source can still bring new items.
+        let mut p = unjudged(WatchTrigger::New {});
+        p.sources.push(text_source(&f.feed()));
+        accepted(p);
+        // A constant-key JSON source may be empty first and have its item
+        // later.
+        let mut p = unjudged(WatchTrigger::New {});
+        p.sources[0].key = WatchKeyRule::Constant { key: "pr".into() };
+        accepted(p.clone());
+        // Not seeded, nor the key a text source has in the first scan.
+        let mut seeded = p.clone();
+        seeded.seeds = vec![WatchSeed {
+            key: WatchKey {
+                source: "issues".into(),
+                id: "pr".into(),
+            },
+            last: None,
+        }];
+        assert!(refused(seeded).contains("no source can bring"));
+        p.sources[0].source = "status".into();
+        p.sources[0].key = WatchKeyRule::Constant { key: "page".into() };
+        p.sources.push(text_source(&f.feed()));
+        assert!(refused(p).contains("no source can bring"));
+        // An ignored constant key never alerts, whatever the trigger.
+        let mut p = unjudged(WatchTrigger::FirstQualifying {});
+        p.sources = vec![text_source(&f.feed())];
+        p.ignore = vec![page.clone()];
+        assert!(refused(p.clone()).contains("ignored"));
+        p.ignore[0].id = "other".into();
+        accepted(p);
+        // Changed reads text, which has no link.
+        let mut p = unjudged(WatchTrigger::Changed {});
+        p.sources = vec![text_source(&f.feed())];
+        accepted(p);
+
+        // Changed ignores the link, so fields that are only the link never
+        // change, with or without a model.
+        for mut p in [unjudged(WatchTrigger::Changed {}), proposal(&f.feed())] {
+            p.trigger = WatchTrigger::Changed {};
+            p.sources[0].fields = vec!["/url".into(), "/url".into()];
+            assert!(refused(p).contains("only its link"));
+        }
+        // Any other field may change.
+        let mut p = unjudged(WatchTrigger::Changed {});
+        p.sources[0].fields = vec!["/url".into(), "/state".into()];
+        accepted(p);
+        // As may another source's.
+        let mut p = unjudged(WatchTrigger::Changed {});
+        p.sources[0].fields = vec!["/url".into()];
+        let mut other = p.sources[0].clone();
+        other.source = "prs".into();
+        other.fields.clear();
+        p.sources.push(other);
+        accepted(p);
+        // Other triggers alert on the link field alone.
+        let mut p = unjudged(WatchTrigger::FirstQualifying {});
+        p.sources[0].fields = vec!["/url".into()];
+        accepted(p);
+
+        // One run is one scan, with nothing earlier to compare.
+        for trigger in [
+            WatchTrigger::New {},
+            WatchTrigger::Changed {},
+            WatchTrigger::Crossing {},
+        ] {
+            let mut p = proposal(&f.feed());
+            p.trigger = trigger;
+            p.max_runs = Some(1);
+            assert!(refused(p.clone()).contains("one run"), "{trigger:?}");
+            p.max_runs = Some(2);
+            accepted(p);
+        }
+        // Unless seeds stand for an earlier scan.
+        let mut p = proposal(&f.feed());
+        p.max_runs = Some(1);
+        p.seeds_complete = true;
+        accepted(p.clone());
+        p.trigger = WatchTrigger::Crossing {};
+        p.seeds = vec![WatchSeed {
+            key: WatchKey {
+                source: "issues".into(),
+                id: "1".into(),
+            },
+            last: Some(false),
+        }];
+        accepted(p);
+        let mut p = unjudged(WatchTrigger::FirstQualifying {});
+        p.max_runs = Some(1);
+        accepted(p);
     }
 
     fn text_source(program: &str) -> WatchSource {
