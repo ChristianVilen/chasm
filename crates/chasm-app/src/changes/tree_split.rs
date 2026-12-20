@@ -261,7 +261,7 @@ impl ChangesView {
         if room <= px(0.) {
             return;
         }
-        let content = content_height(self.rows.len(), self.hide_tests);
+        let content = content_height(self.tree_shown.len(), self.hide_tests);
         let height = clamp_height(press.height + (y - press.y), content, room, rem);
         let share = Some(height / room);
         if self.tree_split.dragged != share {

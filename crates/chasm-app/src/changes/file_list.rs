@@ -19,7 +19,7 @@ impl ChangesView {
         if !self.tree_open {
             return div().into_any_element();
         }
-        let count = self.rows.len();
+        let count = self.tree_shown.len();
         let share = self.tree_share(cx);
         let content = tree_split::content_height(count, self.hide_tests);
         div()
@@ -97,12 +97,59 @@ impl ChangesView {
             .pr(style::space::S12)
             .ty(style::ty::LABEL)
             .whitespace_nowrap();
-        match &self.rows[i] {
-            TreeRow::Dir { name, depth } => base
-                .pl(indent(*depth))
-                .text_color(style::muted())
-                .child(format!("{name}/"))
-                .into_any_element(),
+        let Some(&at) = self.tree_shown.get(i) else {
+            return base.into_any_element();
+        };
+        match &self.rows[at] {
+            TreeRow::Dir { name, path, depth } => {
+                let collapsed = self.collapsed.contains(path);
+                let path = path.clone();
+                base.debug_selector(|| format!("changes-dir-{path}"))
+                    .pl(indent(*depth))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(style::hover()))
+                    .child(
+                        crate::icons::icon(
+                            if collapsed {
+                                crate::icons::Icon::ChevronRight
+                            } else {
+                                crate::icons::Icon::ChevronDown
+                            },
+                            style::icon::I11,
+                        )
+                        .flex_none()
+                        .text_color(style::faint()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(style::muted())
+                            .child(format!("{name}/")),
+                    )
+                    .when(collapsed, |d| {
+                        // What it hides, so nothing is out of sight unsaid.
+                        let files = self.files();
+                        let under: Vec<usize> = tree::files_under(&self.rows, at).collect();
+                        let lines = (under.iter())
+                            .filter_map(|&f| files.get(f)?.lines)
+                            .reduce(|(a, d), (a2, d2)| (a + a2, d + d2));
+                        d.child(
+                            div()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::faint())
+                                .child(plural(under.len(), "file", "files")),
+                        )
+                        .children(lines.map(counts))
+                    })
+                    .children(crate::dev_control::maybe_target(|| {
+                        format!("tree-dir-{path}")
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_dir(&path, cx)))
+                    .into_any_element()
+            }
             TreeRow::File { index, depth } => {
                 let index = *index;
                 let file = &self.files()[index];

@@ -364,6 +364,12 @@ pub struct ChangesView {
     /// The recipient's turns in the worktree, the latest first.
     turns: Vec<TurnSummary>,
     rows: Vec<TreeRow>,
+    /// The rows of `rows` the tree shows, by index: those not under a
+    /// collapsed directory.
+    tree_shown: Vec<usize>,
+    /// The tree's directories collapsed, by path. Kept across listings
+    /// and scopes of the worktree, forgotten for another worktree.
+    collapsed: HashSet<String>,
     /// The selected file, by its index in the listing.
     selected: Option<usize>,
     /// Every file in one scroll, rather than the selected one.
@@ -560,6 +566,8 @@ impl ChangesView {
             listing_dirty: false,
             turns: Vec::new(),
             rows: Vec::new(),
+            tree_shown: Vec::new(),
+            collapsed: HashSet::new(),
             selected: None,
             all_files: prefs.all_files,
             folded: HashSet::new(),
@@ -729,6 +737,7 @@ impl ChangesView {
             self.turns.clear();
         }
         if moved {
+            self.collapsed.clear();
             self.outcome = None;
             self.moved = None;
             self.unwatch(cx);
@@ -849,6 +858,7 @@ impl ChangesView {
     fn clear(&mut self) {
         self.listing = Listing::Loading;
         self.rows.clear();
+        self.tree_shown.clear();
         self.selected = None;
         self.patches.clear();
         self.compares.clear();
@@ -913,6 +923,7 @@ impl ChangesView {
             self.listing = Listing::Failed("No worktree is selected.".into());
             self.turns.clear();
             self.rows.clear();
+            self.tree_shown.clear();
             self.selected = None;
             self.patches.clear();
             self.relist();
@@ -1103,6 +1114,17 @@ impl ChangesView {
         };
         self.selected = self.selected.filter(kept).or(first);
         self.rows = rows;
+        self.tree_shown = tree::visible(&self.rows, &self.collapsed);
+    }
+
+    /// Collapses the tree's directory at `path`, hiding what is under it
+    /// in the tree, or expands it. The diff still shows its files.
+    fn toggle_dir(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(path) {
+            self.collapsed.insert(path.to_owned());
+        }
+        self.tree_shown = tree::visible(&self.rows, &self.collapsed);
+        cx.notify();
     }
 
     /// The test files listed, by index.
@@ -3243,6 +3265,62 @@ mod tests {
             assert!(matches!(view.listing, Listing::Failed(_)));
             assert!(view.items.is_empty() && view.rows.is_empty());
         });
+    }
+
+    /// A click on a directory in the tree collapses it, hiding what is
+    /// under it in the tree but not in the diff, until another click; a
+    /// new listing keeps it collapsed, another worktree forgets it.
+    #[gpui::test]
+    fn a_directory_in_the_tree_collapses(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+            view.set_all_files(true, cx);
+        });
+        let paths = ["src/a.rs", "src/ui/b.rs", "README"];
+        listed_files(&view, &paths, cx);
+        let shown =
+            |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.tree_shown.len());
+        let headers = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                (view.items.iter())
+                    .filter(|i| matches!(i, Item::Header(_)))
+                    .count()
+            })
+        };
+        let click = |row: &'static str, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(row).expect("the directory's row").center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        // README, src/, a.rs, ui/, b.rs.
+        assert_eq!(shown(cx), 5);
+        click("changes-dir-src/ui", cx);
+        assert_eq!(shown(cx), 4);
+        click("changes-dir-src", cx);
+        assert_eq!(shown(cx), 2);
+        assert_eq!(headers(cx), 3, "the diff still shows every file");
+        click("changes-dir-src", cx);
+        assert_eq!(shown(cx), 4, "ui/ inside stays collapsed");
+
+        view.update(cx, |view, cx| view.refresh(cx));
+        listed_files(&view, &paths, cx);
+        assert_eq!(shown(cx), 4);
+
+        let other = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/other".into(),
+        };
+        view.update(cx, |view, cx| {
+            view.set_target(Some(other), Some(recipient(false)), cx);
+        });
+        listed_files(&view, &paths, cx);
+        assert_eq!(shown(cx), 5);
     }
 
     /// A panel on the worktree at `dir`, its uncommitted changes listed
