@@ -41,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0023_project_renamed.sql"),
     include_str!("../migrations/0024_agent_answers.sql"),
     include_str!("../migrations/0025_heartbeat_reports.sql"),
+    include_str!("../migrations/0026_watches.sql"),
 ];
 
 #[derive(Debug)]
@@ -262,6 +263,10 @@ mod tests {
                 "terminals",
                 "turn_checkpoints",
                 "ui_state",
+                "watch_findings",
+                "watch_items",
+                "watch_runs",
+                "watches",
                 "workspace_selection",
                 "worktree_layouts",
                 "worktree_ops",
@@ -748,5 +753,54 @@ mod tests {
             .unwrap();
         assert_eq!(name, "master");
         assert_eq!(renamed, None);
+    }
+
+    #[test]
+    fn a_v25_database_upgrades_with_its_heartbeats_and_no_watches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let mut conn = Connection::open(&path).unwrap();
+        for (version, migration) in MIGRATIONS.iter().enumerate().take(25) {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(migration).unwrap();
+            tx.pragma_update(None, "user_version", version + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO sessions (session_id, profile_id, cwd, created_at) \
+             VALUES ('s', 'default', '/repo', 1); \
+             INSERT INTO schedules (id, kind, session_id, prompt, cadence, created_ms, \
+               anchor_ms, next_ms, armed_in) \
+             VALUES ('h', 'heartbeat', 's', 'check CI', '{\"Every\":{\"every_ms\":60000}}', \
+               1, 1, 60001, 's:r.1'); \
+             INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
+               VALUES ('a', 's', 'hi', 'queue', 'queued', 1);",
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open(&path).unwrap();
+        assert_eq!(version(&path), MIGRATIONS.len() as u32);
+        let beat: (String, String, i64, String) = conn
+            .query_row(
+                "SELECT session_id, prompt, next_ms, armed_in FROM schedules WHERE id = 'h'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(beat, ("s".into(), "check CI".into(), 60001, "s:r.1".into()));
+        let seen: i64 = conn
+            .query_row("SELECT seen_finding_id FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seen, 0);
+        let cutoff: Option<i64> = conn
+            .query_row("SELECT finding_cutoff FROM prompts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cutoff, None);
+        for table in ["watches", "watch_items", "watch_runs", "watch_findings"] {
+            let n: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
     }
 }

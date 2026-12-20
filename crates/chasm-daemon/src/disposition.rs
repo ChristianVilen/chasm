@@ -162,6 +162,7 @@ pub fn archive(
 ) -> rusqlite::Result<()> {
     crate::schedule::end_session(tx, session, now)?;
     crate::ci::stop(tx, session, None)?;
+    crate::watches::store::end_session(tx, session, now)?;
     tx.execute(
         "INSERT INTO dispositions \
            (session_id, generation, kind, since_ms, until_ms, baseline, action_id) \

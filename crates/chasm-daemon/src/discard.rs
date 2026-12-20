@@ -64,6 +64,7 @@ pub(crate) fn untouched(tx: &Connection, session: &str) -> rusqlite::Result<bool
              AND NOT EXISTS (SELECT 1 FROM session_handovers WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM worktree_ops WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.side_chat_of = ?1) \
+             AND NOT EXISTS (SELECT 1 FROM watches WHERE session = ?1) \
              FROM sessions s WHERE s.session_id = ?1",
             [session],
             |r| r.get(0),

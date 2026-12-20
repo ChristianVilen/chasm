@@ -386,9 +386,13 @@ impl Daemon {
         #[cfg(target_os = "linux")]
         lock.record_runtime(&runtime_lock, runtime_dir)
             .map_err(|e| other("cannot record the runtime directory", &e))?;
-        let conn = db::open(&paths.data_dir.join(db::DB_FILE))
+        let mut conn = db::open(&paths.data_dir.join(db::DB_FILE))
             .map_err(|e| other("cannot open the database", &e))?;
         let epoch = db::bump_epoch(&conn).map_err(|e| other("cannot raise the epoch", &e))?;
+        // No check can be running yet: a claim still open is a previous
+        // chasmd's.
+        watches::store::recover(&mut conn, now_ms())
+            .map_err(|e| other("cannot recover watch checks", &e))?;
         let socket = SocketGuard::publish(&paths, &lock)
             .map_err(|e| other("cannot publish chasmd.sock", &e))?;
         let source = Arc::new(RunSource::new(paths.clone()));

@@ -311,6 +311,7 @@ fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
             [session],
         )?;
     }
+    crate::watches::store::delete_session(tx, session)?;
     tx.execute("DELETE FROM sessions WHERE session_id = ?1", [session])?;
     Ok(true)
 }
@@ -694,7 +695,21 @@ mod tests {
         session(&db, B, None, false);
         db.execute("INSERT INTO checkout_origins VALUES (?1,'p','/gone')", [A])
             .unwrap();
+        db.execute_batch(&format!(
+            "INSERT INTO watches (id, session, spec, state, created_ms) \
+               VALUES ('w', '{A}', '{{}}', 'ended', 0); \
+             INSERT INTO watch_items (watch, item_key) VALUES ('w', 'k'); \
+             INSERT INTO watch_runs (watch, generation, started_ms) VALUES ('w', 1, 0); \
+             INSERT INTO watch_findings (watch, run_id, at_ms, body) VALUES ('w', 1, 0, '{{}}');"
+        ))
+        .unwrap();
         assert!(purge(&db, A).unwrap());
+        for table in ["watches", "watch_items", "watch_runs", "watch_findings"] {
+            let n: i64 = db
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
         for table in ROWS.iter().chain(&["sessions"]) {
             let n: i64 = db
                 .query_row(
