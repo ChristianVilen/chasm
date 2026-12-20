@@ -1,106 +1,48 @@
 ---
 title: Install
-description: Install Chasm on macOS, Linux, or Windows, open your first project, and keep it up to date.
+description: Install Chasm on your computer and open your first project in the app.
 ---
 
-Chasm releases are on [GitHub](https://github.com/raine/chasm/releases) for Apple silicon Macs, x86-64 Linux, and [x64 Windows](#windows). Install the CLI for each agent you use (`claude`, `codex`, `agy`, `pi`, or `opencode` 2.x); Chasm runs them and does not bundle them.
+Install and sign in to at least one [supported agent](/agents/) before starting a chat. Chasm uses your existing Claude Code, Codex, Antigravity, Pi, or OpenCode 2.x installation; it does not include them. You also need Git to work with repositories and branches.
 
-On macOS and Linux (after installing the [Linux packages](#linux)), run the install script:
+## macOS
+
+Chasm runs on Apple silicon Macs. In Terminal, run:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 ```
 
-It verifies the SHA-256 checksum, installs `Chasm.app` into `~/Applications` (macOS) or `~/.local/lib/chasm` (Linux), links `~/.local/bin/chasm`, and updates an existing install. Override defaults with `CHASM_VERSION=0.1.0`, `CHASM_INSTALL_DIR`, or `CHASM_BIN_DIR`.
-
-## macOS
-
-To install by hand instead of running the script, download the [latest release](https://github.com/raine/chasm/releases/latest), verify its checksum, and extract into `~/Applications` so Chasm can update itself without admin rights:
-
-```sh
-archive=chasm-macos-aarch64.tar.gz
-curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive"
-curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive.sha256"
-shasum -a 256 -c "$archive.sha256" &&
-  mkdir -p ~/Applications &&
-  tar --xattrs -xzf "$archive" -C ~/Applications
-mkdir -p ~/.local/bin
-ln -s ~/Applications/Chasm.app/Contents/MacOS/chasm ~/.local/bin/chasm
-open ~/Applications/Chasm.app
-```
-
-Extract with `--xattrs`: one helper keeps its code signature in extended attributes, and macOS rejects the bundle without them. If `~/Applications/Chasm.app` already exists, run `chasm update` instead of extracting over it.
-
-The app starts `chasmd` automatically and reads your login shell's `PATH` to find agent CLIs (see [Agent CLIs](/overview/#agent-clis)). Run `chasm ctl launch-agent install` if you want `launchd` to start `chasmd` at login.
+Open **Chasm** from the **Applications** folder in your home folder (`~/Applications`). The installer puts the app there so updates do not need administrator access.
 
 ## Linux
 
-Chasm needs x86-64 Linux with glibc 2.35+ (Ubuntu 22.04+), an X11 or Wayland desktop with Vulkan or EGL/OpenGL drivers, Python 3.8+ at `/usr/bin/python3`, and Git 2.36+. On Ubuntu, install the required packages first:
+You need x86-64 Linux with glibc 2.35 or later, an X11 or Wayland desktop with working graphics drivers, Git 2.36 or later, and Python 3.8 or later at `/usr/bin/python3`.
+
+Install the [Linux dependencies](https://github.com/raine/chasm/blob/main/dev/linux-install.md), then run:
 
 ```sh
-sudo apt install bash python3 git ca-certificates libgcc-s1 libfontconfig1 \
-  libfreetype6 libwayland-client0 libwayland-cursor0 libx11-xcb1 \
-  libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
-  fonts-dejavu-core
+curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 ```
 
-For the optional browser pane, also install WebKitGTK 2.52+ (`libwebkit2gtk-4.1-0` and `libgtk-3-bin`, as in Ubuntu 24.04). Then run the install script above and make sure `~/.local/bin` is on your `PATH`.
-
-To install by hand:
-
-```sh
-archive=chasm-linux-x86_64.tar.gz
-curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive"
-curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive.sha256"
-sha256sum -c "$archive.sha256" &&
-  dest=$(mktemp -d) &&
-  tar -xzf "$archive" -C "$dest" &&
-  (cd "$dest/chasm-linux" && sha256sum -c SHA256SUMS && ./install)
-```
+Open **chasm** from your desktop's applications menu. The embedded web preview needs the optional WebKitGTK packages described in the dependency guide; you can use the rest of the app without them.
 
 ## Windows
 
-Chasm requires x64 Windows 10 version 1809 or later, Git for Windows, and your agent CLIs. In a regular x64 PowerShell window, run:
+You need x64 Windows 10 version 1809 or later and Git for Windows. In a regular x64 PowerShell window, run:
 
 ```powershell
 irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
 ```
 
-This verifies the SHA-256 checksum and installs into `%LOCALAPPDATA%\Programs\Chasm` without administrator rights (set `$env:CHASM_INSTALL_DIR` or `$env:CHASM_VERSION` to override). Open Chasm from the Start menu, or run `chasm open` in a new terminal.
+Open **Chasm** from the Start menu. Installation does not need administrator access.
 
-Platform caveats on Windows:
+Windows may warn about or block the unsigned app. The Windows preview does not include embedded web previews or native notifications.
 
-- Executables are not Authenticode-signed, so Windows may warn about or block them. Updates are still verified against Chasm's signed manifest.
-- Terminal panes default to PowerShell 7 (`pwsh.exe`) when on `PATH`, then fall back to `cmd.exe`.
-- The Windows preview omits the embedded browser, native notifications, and `chasm pane replace`. Use `chasm pane new --new-agent --focus` to open a chat in a new tab.
+## Open a project
 
-To uninstall without touching your settings or conversations, finish running sessions, quit Chasm, run `chasm ctl stop`, and run (with the same `CHASM_INSTALL_DIR` if set):
+Click the folder-plus button at the top of the sidebar, choose **Open folder…**, and select your repository or folder. Follow [your first session](/overview/) to start a chat.
 
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1))) -Uninstall
-```
+Only open projects you trust. Project settings can run setup commands without asking for approval.
 
-## Open your first project
-
-Click the folder-plus button at the top of the sidebar or choose **File → Open Project…**. Choose **Open folder…** (or type a path like `~/src/app` with `⇥` completion) to open any repo or folder, or choose **Add project root…** to list every git repo directly inside a folder and save it to `project_roots` in `config.yaml`. Only direct child repos are listed, so add nested folders like `~/code/clients` as separate roots. Manage roots later in **Settings → Projects and worktrees**.
-
-From a terminal, `chasm open` opens the current folder (or `chasm open ~/src/app`), starting Chasm if needed.
-
-## Check your installation
-
-Run `chasm doctor` to check the channel, daemon connection, config, agent CLIs, tools, and notifications without changing anything. The report omits names, paths, credentials, and raw errors so it is safe to share. Pass `--plain` for uncolored output or `--json` for scripts, and run `chasm config check` for detailed config errors. Tool checks use your CLI's `PATH`, which can differ from the daemon's, and do not verify sign-in.
-
-## Updating
-
-Installed releases check for updates in the background, verify them against the signed manifest, and offer a restart in the status bar while agents and terminals keep running. Set `updates.check: false` in `config.yaml` to turn off automatic checks.
-
-From a terminal:
-
-```sh
-chasm update            # show release notes and install the latest release
-chasm update --yes      # install without asking
-chasm update --check    # exit 0 if a newer release exists, 1 if not
-chasm changelog         # show release notes (use --since 0.1.0 to filter)
-```
-
-For source builds, update with `git pull` and `just install`.
+Chasm checks for updates automatically. When it offers an update, choose **Restart to update** in the app; running agents and terminals stay alive.
