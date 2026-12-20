@@ -1,0 +1,99 @@
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+
+:root {
+  --sl-font: 'Inter Variable';
+  --sl-font-mono: 'JetBrains Mono Variable';
+  --sl-line-height: 1.7;
+  --sl-content-width: 48rem;
+  --sl-sidebar-width: 17rem;
+  --sl-text-code-sm: 0.85em;
+  --sl-color-bg-nav: var(--sl-color-bg);
+  --sl-color-bg-sidebar: var(--sl-color-bg);
+  --sl-color-hairline: var(--sl-color-gray-5);
+  --sl-color-hairline-light: var(--sl-color-gray-5);
+  --sl-color-hairline-shade: var(--sl-color-gray-5);
+  --sl-color-bg-inline-code: var(--sl-color-gray-6);
+  --sl-color-text-accent: var(--sl-color-accent);
+}
+
+:root[data-theme='dark'] {
+  --sl-color-white: #f0f4f7;
+  --sl-color-gray-1: #dce5eb;
+  --sl-color-gray-2: #c1cbd4;
+  --sl-color-gray-3: #98a6b1;
+  --sl-color-gray-4: #586571;
+  --sl-color-gray-5: #2b3038;
+  --sl-color-gray-6: #1c2026;
+  --sl-color-black: #131519;
+  --sl-color-accent-low: #12322b;
+  --sl-color-accent: #50dfaa;
+  --sl-color-accent-high: #97f2cc;
+}
+
+:root[data-theme='light'] {
+  --sl-color-white: #14232e;
+  --sl-color-gray-1: #253540;
+  --sl-color-gray-2: #374651;
+  --sl-color-gray-3: #596c7a;
+  --sl-color-gray-4: #8c9ca6;
+  --sl-color-gray-5: #dce4e9;
+  --sl-color-gray-6: #eef3f6;
+  --sl-color-gray-7: #f6f9fa;
+  --sl-color-black: #fcfdfe;
+  --sl-color-accent-low: #e0f6ee;
+  --sl-color-accent: #007451;
+  --sl-color-accent-high: #00563e;
+}
+
+:focus-visible {
+  outline-color: var(--sl-color-accent);
+}
+
+h1#_top,
+.sl-markdown-content :is(h2, h3, h4) {
+  letter-spacing: -0.035em;
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+.sl-markdown-content :not(pre) > code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  color: var(--sl-color-white);
+  overflow-wrap: anywhere;
+}
+
+.sl-markdown-content a {
+  text-underline-offset: 0.2em;
+  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+
+.sl-markdown-content img {
+  border-radius: 9px;
+  border: 1px solid var(--sl-color-hairline);
+}
+
+.sidebar .group-label .large,
+#starlight__on-this-page {
+  color: var(--sl-color-gray-3);
+  font: 600 0.72rem/1.6 var(--sl-font-mono), monospace;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.sidebar a {
+  border-radius: 6px;
+}
+
+.sidebar [aria-current='page'] {
+  background: var(--sl-color-accent-low);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sl-color-accent) 25%, transparent);
+  color: var(--sl-color-accent-high);
+  font-weight: 500;
+}
+
+.pagination-links a {
+  border-radius: 8px;
+  box-shadow: none;
+}

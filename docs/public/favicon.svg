@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <title>Chasm</title>
+  <g>
+    <path fill="#8196a6" d="M1 33Q1 31 3 29L22 6Q23 4 26 4L62 1 36 42 50 54 36 94 5 80Q1 78 1 74Z"/>
+    <path fill="#bcced9" d="M9 72 24 23 62 1 36 42 50 54Z"/>
+    <path fill="#dce8ee" d="M1 32Q1 31 3 29L22 6Q23 4 26 4L62 1 24 23Z"/>
+    <path fill="#526a7c" d="M9 72 50 54 36 94 5 80Q3 79 2 77Z"/>
+    <path fill="#354d5e" d="M9 72 36 94 5 80Q3 79 2 77Z"/>
+    <path fill="#10b981" d="M49 40 69 5 92 16Q94 17 94 20V73Q94 76 92 78L88 82Q87 83 84 84L39 95 60 54Z"/>
+    <path fill="#83f5c5" d="M49 40 69 5 92 16 73 32Z"/>
+    <path fill="#43dea0" d="M49 40 73 32 65 65 39 95 60 54Z"/>
+    <path fill="#00845d" d="M39 95 65 65 94 49V73Q94 76 92 78L88 82Q87 83 84 84Z"/>
+  </g>
+</svg>

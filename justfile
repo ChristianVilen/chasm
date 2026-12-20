@@ -5,6 +5,11 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
+# Serve the documentation locally
+docs:
+    bun install --cwd docs --frozen-lockfile
+    bun run --cwd docs dev
+
 # Formatting is left to the pre-commit hook.
 # Lint the default members and test the packages this checkout changes
 check:

@@ -3,7 +3,11 @@ title: Overview
 description: What Chasm is and how the desktop app, daemon, shims and CLI fit together.
 ---
 
-Chasm is a workspace for running coding agents and git worktrees side by side. It gives you a desktop app for chats, terminals, diffs and process monitoring, backed by a local daemon and a CLI that both you and your agents can drive.
+Chasm is a desktop workspace for coding agents. Run agents on separate branches, review their diffs and open a terminal beside any chat. Your agents and shells keep running when you close the window.
+
+![Chasm with a project sidebar, an agent chat above a terminal, and a diff on the right](../../../../assets/screenshot.webp)
+
+[Install Chasm](/install/) and the CLI for your agent, then run `chasm open` in a project directory. To work on another branch without switching your checkout, [create a worktree](/worktrees/#creating-worktrees).
 
 ## How Chasm works
 

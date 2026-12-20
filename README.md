@@ -40,7 +40,9 @@ Chasm updates itself after that. See [Install](docs/src/content/docs/install.md)
 
 ## Docs
 
-For now, Chasm ships its full documentation inside the CLI. To look up features, shortcuts, or config options, ask your agent to check `chasm docs`
+Run `chasm docs` for the index, `chasm docs keys` for shortcuts, or `chasm docs --search "worktree"` to search the docs offline.
+
+The [documentation site](docs/) uses the same Markdown files as the CLI. To preview it locally, install [Bun](https://bun.sh/) and Node.js 22.12 or later, then run `just docs`.
 
 ## Performance
 
