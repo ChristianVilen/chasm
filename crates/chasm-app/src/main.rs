@@ -316,7 +316,7 @@ fn open_window(
         display_id: place.display,
         window_min_size: Some(window_state::MIN_SIZE),
         #[cfg(target_os = "linux")]
-        app_id: Some(linux::APP_ID.into()),
+        app_id: Some(paths.channel.desktop_id()),
         #[cfg(target_os = "linux")]
         icon: linux::window_icon(),
         titlebar: Some(gpui::TitlebarOptions {

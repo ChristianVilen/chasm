@@ -116,7 +116,23 @@ impl Channel {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The channel's desktop identity on Linux: the name of its desktop
+    /// entry and icon, its Wayland app ID and X11 WM_CLASS, and the
+    /// notification `desktop-entry` hint. Stable's is [`APP_ID`]; another
+    /// channel's adds its name, so channels' windows never group together.
+    /// `scripts/install-linux` names the files the same way.
+    pub fn desktop_id(&self) -> String {
+        if self.0 == "stable" {
+            APP_ID.to_owned()
+        } else {
+            format!("{APP_ID}.{}", self.0)
+        }
+    }
 }
+
+/// Stable's desktop identity; see [`Channel::desktop_id`].
+pub const APP_ID: &str = "fi.zendit.chasm";
 
 impl fmt::Display for Channel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -642,6 +658,12 @@ mod tests {
         ] {
             assert!(Channel::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn desktop_id_names_only_other_channels() {
+        assert_eq!(channel("stable").desktop_id(), "fi.zendit.chasm");
+        assert_eq!(channel("dev-x_1").desktop_id(), "fi.zendit.chasm.dev-x_1");
     }
 
     #[test]

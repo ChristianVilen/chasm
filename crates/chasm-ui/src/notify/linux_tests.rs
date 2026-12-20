@@ -80,8 +80,8 @@ impl Fake {
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<u32> {
         assert_eq!(
-            (app, icon, summary, timeout),
-            ("Chasm", DESKTOP_ENTRY, "Fix the login redirect", -1)
+            (app, summary, timeout),
+            ("Chasm", "Fix the login redirect", -1)
         );
         if body == "chasm · fix-login\nFinished" {
             return Err(zbus::fdo::Error::AccessDenied("denied".into()));
@@ -89,10 +89,8 @@ impl Fake {
         assert_eq!(body, "chasm · fix-login\nWhich branch?");
         assert_eq!(actions, ["default", "Open"]);
         assert_eq!(hints.len(), 2);
-        assert_eq!(
-            <&str>::try_from(&hints["desktop-entry"]).unwrap(),
-            DESKTOP_ENTRY
-        );
+        assert_eq!(<&str>::try_from(&hints["desktop-entry"]).unwrap(), icon);
+        assert!(["fi.zendit.chasm.a", "fi.zendit.chasm.b"].contains(&icon));
         assert!(bool::try_from(&hints["suppress-sound"]).unwrap());
         self.posts
             .try_send((prior, header.sender().unwrap().to_string()))
@@ -170,6 +168,13 @@ fn opting_out_during_capabilities_cancels_the_post() {
         .await;
         assert!(received.is_empty());
     });
+}
+
+#[test]
+fn the_desktop_entry_is_the_posting_channels() {
+    assert_eq!(desktop_entry("chasm:v1:stable:s"), "fi.zendit.chasm");
+    assert_eq!(desktop_entry("chasm:v1:dev-x:s"), "fi.zendit.chasm.dev-x");
+    assert_eq!(desktop_entry("other"), "fi.zendit.chasm");
 }
 
 #[test]

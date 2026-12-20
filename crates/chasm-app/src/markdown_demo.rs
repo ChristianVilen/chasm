@@ -80,7 +80,7 @@ pub fn run(path: &Path) -> Result<()> {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             #[cfg(target_os = "linux")]
-            app_id: Some(crate::linux::APP_ID.into()),
+            app_id: Some(chasm_core::channel::APP_ID.into()),
             #[cfg(target_os = "linux")]
             icon: crate::linux::window_icon(),
             titlebar: Some(gpui::TitlebarOptions {

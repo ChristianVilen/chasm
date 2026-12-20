@@ -18,7 +18,6 @@ mod tests;
 
 const SERVICE: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
-const DESKTOP_ENTRY: &str = "fi.zendit.chasm";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -174,8 +173,9 @@ impl Desktop {
         } else {
             &[]
         };
+        let entry = desktop_entry(&tag);
         let hints = HashMap::from([
-            ("desktop-entry", Value::from(DESKTOP_ENTRY)),
+            ("desktop-entry", Value::from(entry.as_str())),
             ("suppress-sound", Value::from(true)),
         ]);
         let (summary, text) = texts(&content, has("body"), has("body-markup"));
@@ -189,7 +189,7 @@ impl Desktop {
                 &(
                     "Chasm",
                     prior.unwrap_or_default(),
-                    DESKTOP_ENTRY,
+                    entry.as_str(),
                     summary.as_str(),
                     text.as_str(),
                     actions,
@@ -305,6 +305,15 @@ async fn served(connect: impl AsyncFn() -> Result<Connection>) -> bool {
             false
         }
     }
+}
+
+/// The desktop entry of the channel that posts as `tag`, so the server
+/// shows that channel's icon and settings.
+fn desktop_entry(tag: &str) -> String {
+    let channel = super::Tag::parse(tag)
+        .and_then(|tag| chasm_core::channel::Channel::parse(tag.channel()).ok())
+        .unwrap_or_else(|| chasm_core::channel::Channel::parse("stable").unwrap());
+    channel.desktop_id()
 }
 
 async fn run(

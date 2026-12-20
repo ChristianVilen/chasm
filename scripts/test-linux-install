@@ -127,6 +127,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (app / name).read_bytes() == (tree / name).read_bytes()
     assert f'Exec="{app}/chasm-app" %U\n' in entry.read_text()
     assert "MimeType=x-scheme-handler/chasm-canary;\n" in entry.read_text()
+    # The app's Wayland app ID and X11 WM_CLASS (Channel::desktop_id).
+    assert "StartupWMClass=fi.zendit.chasm.canary\n" in entry.read_text()
     run(channel="other")
     run()
     before = app.stat().st_ino

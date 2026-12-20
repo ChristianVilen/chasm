@@ -20,6 +20,9 @@ import tempfile
 # chasm-app runs the WebKitGTK page helper beside it, and no other.
 HELPER = "chasm-webkit"
 PROGRAMS = ("chasm", "chasm-app", "chasmd", "chasm-shim", "chasm-file-picker", HELPER)
+# Stable's desktop identity. Other channels add their name, as
+# Channel::desktop_id in chasm-core does for the app's Wayland app ID, X11
+# WM_CLASS and notifications.
 APP_ID = "fi.zendit.chasm"
 # License notices, installed beside the programs. An install from a
 # checkout goes without THIRD_PARTY_LICENSES when cargo-about is missing.
@@ -56,7 +59,7 @@ TryExec={plain}
 Icon={identity}
 Terminal=false
 Categories=Development;
-StartupWMClass={APP_ID}
+StartupWMClass={identity}
 MimeType=x-scheme-handler/{url_scheme(channel)};
 """
 

@@ -5,12 +5,9 @@ use std::sync::{Arc, LazyLock};
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{App, AssetSource, GraphicalEnvironment, WindowingModes, WindowingRequest};
 
-/// Wayland app ID and X11 WM_CLASS, shared with the desktop entry and icon.
-pub const APP_ID: &str = "fi.zendit.chasm";
-
 /// The app icon for X11's `_NET_WM_ICON`, which panels and window switchers
 /// show for a window when no desktop entry matches it. Wayland ignores it
-/// and finds the icon through `APP_ID`'s desktop entry.
+/// and finds the icon through the desktop entry its app ID names.
 pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
     static ICON: LazyLock<Option<Arc<image::RgbaImage>>> = LazyLock::new(|| {
         let png = include_bytes!("../../../assets/icon/chasm-128.png");

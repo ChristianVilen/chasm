@@ -30,7 +30,6 @@ use crate::version::parse_version;
 
 /// The tree directory in a release archive.
 pub const ARCHIVE_ROOT: &str = "chasm-linux";
-const APP_ID: &str = "fi.zendit.chasm";
 /// The programs in a release tree whose `--version` must match.
 const BINARIES: [&str; 4] = ["chasm", "chasmd", "chasm-shim", "chasm-app"];
 
@@ -65,15 +64,16 @@ fn tree_target(tree: &Path) -> Result<Target, String> {
         fs::read_to_string(&path).map_err(|e| format!("{name}: {e}"))
     };
     let channel = read(".chasm-channel")?;
-    let channel = channel
+    let parsed = channel
         .strip_suffix('\n')
-        .filter(|c| chasm_core::channel::Channel::parse(c).is_ok())
-        .ok_or("invalid .chasm-channel")?
-        .to_owned();
-    let (name, identity) = if channel == "stable" {
-        ("chasm".to_owned(), APP_ID.to_owned())
+        .and_then(|c| chasm_core::channel::Channel::parse(c).ok())
+        .ok_or("invalid .chasm-channel")?;
+    let identity = parsed.desktop_id();
+    let channel = parsed.as_str().to_owned();
+    let name = if channel == "stable" {
+        "chasm".to_owned()
     } else {
-        (format!("chasm-{channel}"), format!("{APP_ID}.{channel}"))
+        format!("chasm-{channel}")
     };
     if tree.file_name().is_none_or(|n| *n != *name) {
         return Err(format!("the tree of channel {channel} is named {name}"));
@@ -254,6 +254,7 @@ pub(crate) fn check_sums(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chasm_core::channel::APP_ID;
 
     fn tree(dir: &Path, channel: &str, links: &str) -> PathBuf {
         let name = if channel == "stable" {
