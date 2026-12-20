@@ -304,10 +304,38 @@ pub(crate) fn delete_session(tx: &Connection, session: &str) -> rusqlite::Result
         .map(drop)
 }
 
+/// Closes the open claims of runs `runs` as interrupted by a clean stop of
+/// chasmd; how many. Without penalty: the attempt is given back, nothing
+/// counts as failed and the watch stays due, so it checks once when chasmd
+/// is back.
+pub(crate) fn interrupt(db: &mut Connection, runs: &[i64], now: i64) -> rusqlite::Result<usize> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let watches: Vec<String> = tx
+        .prepare(
+            "UPDATE watch_runs SET ended_ms = ?2, result = ?3 \
+             WHERE id IN (SELECT value FROM json_each(?1)) AND ended_ms IS NULL RETURNING watch",
+        )?
+        .query_map(
+            params![json(&runs), now, json(&WatchRunOutcome::Interrupted {})],
+            |r| r.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in &watches {
+        tx.execute(
+            "UPDATE watches SET attempts = max(attempts - 1, 0) WHERE id = ?1",
+            [id],
+        )?;
+        trim_runs(&tx, id)?;
+    }
+    tx.commit()?;
+    Ok(watches.len())
+}
+
 /// Closes the claims a previous chasmd left open as interrupted; how many.
-/// Call before claiming anything. Their attempts stay counted, and an
-/// interrupted check counts as a failed one, so a check that keeps taking
-/// chasmd down pauses its watch.
+/// Call before claiming anything. A clean stop closes its claims
+/// ([`interrupt`]), so these are a crash's: their attempts stay counted,
+/// and each counts as a failed check, so a check that keeps taking chasmd
+/// down pauses its watch.
 pub(crate) fn recover(db: &mut Connection, now: i64) -> rusqlite::Result<usize> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let open: Vec<(String, u32)> = tx

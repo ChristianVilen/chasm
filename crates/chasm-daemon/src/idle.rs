@@ -57,12 +57,18 @@ pub(crate) fn watch(shared: Arc<Shared>, after: Duration, shutdown: Sender<()>) 
 fn stop_if_idle(shared: &Shared) -> bool {
     // A launch records its run as starting under this lock, after checking
     // that chasmd takes work.
-    let db = shared.db();
-    let idle = idle(shared, &db);
-    if idle {
-        shared.stop();
+    // Stopping takes the database's lock again, so it waits for this one.
+    let first = {
+        let db = shared.db();
+        if !idle(shared, &db) {
+            return false;
+        }
+        shared.begin_stop()
+    };
+    if first {
+        shared.finish_stop();
     }
-    idle
+    true
 }
 
 /// No app is connected, no agent but a fake one runs, and no stop is

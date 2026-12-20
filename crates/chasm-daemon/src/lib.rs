@@ -593,7 +593,7 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.shared.stop_jobs();
-        self.shared.watch_checks.close();
+        watches::sched::stop(&*self.shared);
         self.shared.pools.shutdown();
         self.shared.scripts.shutdown();
         self.shared.engine.secrets.shutdown();
@@ -751,7 +751,7 @@ impl Shared {
     /// Finishes the stop side effects after [`Self::begin_stop`].
     pub(crate) fn finish_stop(&self) {
         self.stop_jobs();
-        self.watch_checks.close();
+        watches::sched::stop(self);
         self.engine.secrets.shutdown();
         self.publish(GlobalMsg::Phase);
     }

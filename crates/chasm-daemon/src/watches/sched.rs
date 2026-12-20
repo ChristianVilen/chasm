@@ -80,13 +80,14 @@ impl Running {
     }
 
     /// Starts no more checks and cancels those running, stopping their
-    /// processes. Their claims stay open for [`store::recover`].
-    pub(crate) fn close(&self) {
+    /// processes. Returns their runs.
+    fn close(&self) -> Vec<i64> {
         let mut checks = self.lock();
         checks.closed = true;
         for check in checks.by_run.values() {
             check.cancel.store(true, Ordering::Release);
         }
+        checks.by_run.keys().copied().collect()
     }
 
     /// Waits until no check runs.
@@ -127,6 +128,25 @@ struct Look {
     started: usize,
     /// Every slot is taken.
     full: bool,
+}
+
+/// Stops checking for a clean stop of chasmd: starts no more checks,
+/// cancels those running and closes their claims without penalty
+/// ([`store::interrupt`]), so only a crash leaves a claim for
+/// [`store::recover`] to count as failed. Waits for a look in progress, so
+/// none claims after it, and for a commit in progress, so none commits a
+/// check it cancels. Must not be called with the database's lock held.
+pub(crate) fn stop<H: Host>(host: &H) {
+    let running = host.running();
+    let _looking = running.looking.lock().unwrap_or_else(|e| e.into_inner());
+    let mut db = host.db();
+    let runs = running.close();
+    if runs.is_empty() {
+        return;
+    }
+    if let Err(e) = store::interrupt(&mut db, &runs, crate::now_ms()) {
+        eprintln!("chasmd: cannot close the watch checks running: {e}");
+    }
 }
 
 /// One look at the watches as of now. Returns how long until the next look.
@@ -217,9 +237,8 @@ fn look<H: Host>(host: &Arc<H>, now: Now) -> Result<Look, String> {
         };
         let cancel = {
             let mut checks = running.lock();
-            // Closed since: the check stops at once, its claim left open
-            // for recovery.
-            let cancel = Arc::new(AtomicBool::new(checks.closed));
+            debug_assert!(!checks.closed, "stopping waits for the look");
+            let cancel = Arc::new(AtomicBool::new(false));
             checks.by_run.insert(
                 claim.run,
                 Check {
@@ -297,8 +316,8 @@ fn spawn<H: Host>(host: &Arc<H>, claim: Claim, cancel: Arc<AtomicBool>, now: Now
 }
 
 /// Commits `claim`'s `outcome` and publishes it. A cancelled check commits
-/// nothing: its claim was closed, or chasmd is stopping and
-/// [`store::recover`] closes it.
+/// nothing: its claim was closed, or chasmd is stopping and [`stop`]
+/// closes it.
 fn commit<H: Host>(host: &H, claim: &Claim, outcome: Option<Outcome>, now: Now) {
     let Some(outcome) = outcome else {
         return;
@@ -627,6 +646,14 @@ mod tests {
         let after = Fake::new(&dir);
         let later = T0 + 5 * MIN + 1_000;
         assert_eq!(store::recover(&mut after.db(), later).unwrap(), 1);
+        // A crash counts as a failed check, and its attempt stays counted.
+        let counts: (i64, i64) = after
+            .db()
+            .query_row("SELECT failures, attempts FROM watches", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(counts, (1, 1));
         run_due(&after, later).unwrap();
         assert_eq!(after.started(), ["w"]);
         assert_eq!(next_ms(&after, "w"), Some(T0 + 6 * MIN));
@@ -634,6 +661,43 @@ mod tests {
         before.running.wait_idle();
         assert_eq!(*before.committed.lock().unwrap(), [Finished::Stale]);
         assert_eq!(results(&after, "w"), ["Interrupted", "Ok"]);
+    }
+
+    #[test]
+    fn a_clean_stop_during_a_check_costs_nothing_and_it_runs_once_after() {
+        let (dir, mut fake) = setup();
+        start(&fake, "w", T0);
+        let mut later = T0;
+        // More clean stops in a row than pause a watch for failures.
+        for n in 0..store::PAUSE_AFTER + 1 {
+            fake.hold(true);
+            assert_eq!(fake.look(later).1, 1);
+            fake.wait_started(1);
+            stop(&*fake);
+            let (failures, attempts): (i64, i64) = fake
+                .db()
+                .query_row("SELECT failures, attempts FROM watches", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert_eq!((failures, attempts), (0, 0), "stop {n}");
+            // Still due at its slot: nothing backed it off.
+            assert!(next_ms(&fake, "w").is_some_and(|due| due <= later));
+            fake.hold(false);
+            fake.running.wait_idle();
+            assert_eq!(*fake.committed.lock().unwrap(), [Finished::Stale]);
+
+            fake = Fake::new(&dir);
+            assert_eq!(store::recover(&mut fake.db(), later).unwrap(), 0);
+            later += 5 * MIN + 1_000;
+        }
+        let state: String = fake.query("SELECT state FROM watches");
+        assert_eq!(state, "active");
+        run_due(&fake, later).unwrap();
+        assert_eq!(fake.started(), ["w"]);
+        let interrupted = vec!["Interrupted"; store::PAUSE_AFTER as usize + 1];
+        assert_eq!(results(&fake, "w"), [interrupted, vec!["Ok"]].concat());
+        assert!(next_ms(&fake, "w").is_some_and(|due| due > later));
     }
 
     #[test]
@@ -735,7 +799,7 @@ mod tests {
         fake.look(T0);
         fake.wait_started(1);
         start(&fake, "b", T0);
-        fake.running.close();
+        stop(&*fake);
         assert_eq!(fake.look(T0), (TICK, 0));
         fake.hold(false);
         fake.running.wait_idle();
