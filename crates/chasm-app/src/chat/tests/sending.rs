@@ -33,6 +33,75 @@ fn ci_watch_notices_stay_in_the_transcript(cx: &mut TestAppContext) {
     }));
 }
 
+#[gpui::test]
+fn watch_finding_cards_stay_in_the_transcript(cx: &mut TestAppContext) {
+    use crate::chat::findings::tests::card;
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+    for n in 1..=3 {
+        serve_timeline(
+            cx,
+            n,
+            vec![reply(1, "reply", chasm_model::ItemStatus::Complete)],
+        );
+    }
+    let mut updated = live(2, "");
+    let mut first = card(1, 100, 1);
+    first.items[0].link = Some("https://www.tori.fi/1".into());
+    let mut second = card(2, 200, 3);
+    second.more = 2;
+    updated.findings = vec![first, second];
+    updated.watches = vec![chasm_protocol::WatchSummary {
+        id: chasm_protocol::WatchId("w1".into()),
+        session: session(1),
+        profile: "default".into(),
+        title: "Tori".into(),
+        state: chasm_protocol::WatchState::Active {},
+        rev: chasm_protocol::WatchRev(1),
+        confirmed: Some(chasm_protocol::WatchRev(1)),
+        trigger: chasm_protocol::WatchTrigger::New {},
+        lifetime: chasm_protocol::WatchLifetime::Ongoing {},
+        every_ms: 900_000,
+        model: None,
+        created_ms: 0,
+        next_ms: None,
+        last_attempt_ms: None,
+        last_ok_ms: None,
+        attempts: 0,
+        failures: 0,
+        max_runs: None,
+        expires_ms: None,
+        findings: 2,
+        baselined: true,
+    }];
+    serve_live(cx, vec![(1, updated)], 1);
+    find::tests::frames(cx);
+    let cards = chats[0].read_with(cx, |chat, _| {
+        chat.rows
+            .iter()
+            .filter_map(|row| match &row.key {
+                RowKey::Finding(id) => Some(id.0),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(cards, [1, 2]);
+    assert!(cx.debug_bounds("finding-1").is_some());
+    assert!(!chats[1].read_with(cx, |chat, _| {
+        chat.rows
+            .iter()
+            .any(|r| matches!(r.key, RowKey::Finding(..)))
+    }));
+    // Stop watch stops the card's watch.
+    let stop = cx.debug_bounds("finding-1-stop").unwrap().center();
+    cx.simulate_click(stop, gpui::Modifiers::none());
+    find::tests::frames(cx);
+    assert!(acted(cx).iter().any(|a| matches!(
+        a,
+        chasm_protocol::Action::StopWatch { watch, .. } if watch.0 == "w1"
+    )));
+}
+
 /// Sending from the composer takes a transcript read far up to its
 /// end, with the sent prompt in view; what arrives otherwise leaves
 /// the reader where they are.

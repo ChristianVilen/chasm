@@ -373,6 +373,58 @@ mod tests {
         assert_eq!(banners[0].rank, AttentionRank::NeedsYou);
     }
 
+    fn found(finding: i64) -> AttentionReason {
+        AttentionReason::WatchFound {
+            watch: chasm_protocol::WatchId("w1".into()),
+            finding: chasm_protocol::FindingId(finding),
+            title: "Tori".into(),
+            preview: "€70 · Vantaa".into(),
+            items: 1,
+        }
+    }
+
+    #[test]
+    fn a_finding_posts_once_as_a_finish() {
+        let t0 = Instant::now();
+        let cause = "watch-finding:s:7";
+        let rows = rows([row(id(1), Some((cause, found(7))))]);
+        let mut policy = Policy::default();
+        policy.edge(&raised(id(1), cause), t0);
+        let banners = policy.due(t0 + COALESCE, &rows, HIDDEN);
+        assert_eq!(banners.len(), 1);
+        assert_eq!(banners[0].reason, found(7));
+        assert_eq!(banners[0].rank, AttentionRank::FinishedUnread);
+        // Raised again, as a reconnect brings it back, it isn't news.
+        policy.edge(&raised(id(1), cause), t0 + COALESCE);
+        assert!(policy.due(t0 + COALESCE * 3, &rows, HIDDEN).is_empty());
+        // It doesn't count toward the Dock's badge.
+        assert_eq!(Badge::default().count(rows.values(), HIDDEN), 0);
+    }
+
+    #[test]
+    fn a_newer_finding_takes_over_an_unposted_one() {
+        let t0 = Instant::now();
+        let mut policy = Policy::default();
+        policy.edge(&raised(id(1), "watch-finding:s:7"), t0);
+        // Seen before its burst was due, with a newer batch arriving.
+        policy.edge(&cleared(id(1), "watch-finding:s:7"), t0);
+        policy.edge(&raised(id(1), "watch-finding:s:8"), t0);
+        let rows = rows([row(id(1), Some(("watch-finding:s:8", found(8))))]);
+        let banners = policy.due(t0 + COALESCE, &rows, HIDDEN);
+        assert_eq!(banners.len(), 1);
+        assert_eq!(banners[0].reason, found(8));
+    }
+
+    #[test]
+    fn a_finding_acknowledged_in_its_burst_posts_nothing() {
+        let t0 = Instant::now();
+        let mut policy = Policy::default();
+        policy.edge(&raised(id(1), "watch-finding:s:7"), t0);
+        policy.edge(&cleared(id(1), "watch-finding:s:7"), t0);
+        let rows = rows([row(id(1), None)]);
+        assert!(policy.due(t0 + COALESCE, &rows, HIDDEN).is_empty());
+    }
+
     #[test]
     fn a_raised_edge_posts_once_its_burst_is_due() {
         let t0 = Instant::now();

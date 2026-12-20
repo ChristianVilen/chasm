@@ -60,6 +60,8 @@ pub enum Busy {
     Goal(SessionId),
     /// A side chat of the session asked for, on its way.
     SideChat(SessionId),
+    /// A change to one of the session's watches.
+    Watch(SessionId, chasm_protocol::WatchId),
 }
 
 impl Busy {
@@ -78,7 +80,8 @@ impl Busy {
             | Self::AsyncAnswer(s, _)
             | Self::Stashed(s, _)
             | Self::Goal(s)
-            | Self::SideChat(s) => *s,
+            | Self::SideChat(s)
+            | Self::Watch(s, _) => *s,
         }
     }
 }
@@ -112,6 +115,8 @@ pub struct Actions {
     notices: HashMap<SessionId, String>,
     /// The latest turn marked seen, being marked or refused.
     seen: HashMap<SessionId, TurnId>,
+    /// The latest finding marked seen, being marked or refused.
+    findings_seen: HashMap<SessionId, chasm_protocol::FindingId>,
     /// Saves the next draft that is due.
     timer: Option<Task<()>>,
     /// The window is closing once drafts are saved.
@@ -167,6 +172,7 @@ impl Actions {
                 answered: HashSet::new(),
                 notices: HashMap::new(),
                 seen: HashMap::new(),
+                findings_seen: HashMap::new(),
                 timer: None,
                 closing: false,
                 discarding: None,
@@ -797,6 +803,30 @@ impl Actions {
                 session,
                 turn: Some(turn),
             })
+        });
+        self.busy.insert(id, Busy::Seen(session));
+    }
+
+    /// Marks the session's findings seen through `through`, a card the
+    /// user was shown, once per card. A rejected mark isn't tried again
+    /// for that card.
+    pub fn ack_findings(
+        &mut self,
+        session: SessionId,
+        through: chasm_protocol::FindingId,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .findings_seen
+            .get(&session)
+            .is_some_and(|f| *f >= through)
+            || !self.can_act(cx)
+        {
+            return;
+        }
+        self.findings_seen.insert(session, through);
+        let id = self.hub.update(cx, |hub, _| {
+            hub.act(Action::AckFindings { session, through })
         });
         self.busy.insert(id, Busy::Seen(session));
     }

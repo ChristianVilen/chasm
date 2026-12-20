@@ -35,6 +35,7 @@ mod facts;
 pub(crate) mod file_links;
 pub mod file_mention;
 pub mod find;
+mod findings;
 mod follow;
 mod foot;
 mod glide;
@@ -96,7 +97,7 @@ use chasm_client::{TimelineView, View};
 use chasm_editor::Editor;
 use chasm_markup_view::MarkupStyle;
 use chasm_model::{ItemBody, ItemId, ItemStatus, Request, RequestId, ScopeId, SessionId};
-use chasm_protocol::{ItemRev, LiveSnapshot, Topic};
+use chasm_protocol::{FetchBody, FetchReq, FindingId, ItemRev, LiveSnapshot, Topic};
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
@@ -111,6 +112,7 @@ use crate::icons::{forget_spin_scope, spin_scope};
 use crate::style;
 use crate::sync::{Lease, SyncHub};
 use facts::Facts;
+pub(crate) use findings::matches_label;
 use markdown::MarkdownCache;
 pub(crate) use markdown::PromptDocs;
 use model::{ChatModel, Row, RowKey, Tail, diff};
@@ -279,6 +281,11 @@ pub struct ChatView {
     sent: Vec<Pending>,
     /// Only steers awaiting pickup. A timer hides the clock until it fires.
     steer_clocks: HashMap<ItemId, Option<gpui::Task<()>>>,
+    /// The watches' finding cards shown in the transcript.
+    findings: findings::FindingLog,
+    /// When the transcript's first loaded item was, while older ones
+    /// remain to load: the cards shown begin there.
+    findings_floor: Option<i64>,
     /// What `rows`' status row shows.
     status: Option<model::Status>,
     /// What `rows` holds prompts back for, besides `Live`.
@@ -781,6 +788,8 @@ impl ChatView {
             rows: Vec::new(),
             sent: Vec::new(),
             steer_clocks: HashMap::new(),
+            findings: findings::FindingLog::default(),
+            findings_floor: None,
             status: None,
             gate_shown: Gate::default(),
             list,
@@ -1143,11 +1152,29 @@ impl ChatView {
                     l.ci_notices.clone(),
                 )
             };
-            let new_turn = self.live_shown.as_ref().map(tail) != live.as_ref().map(tail);
+            // Finding cards show in the transcript, with Stop watch while
+            // their watch runs.
+            fn cards(l: &LiveSnapshot) -> (&[chasm_protocol::WatchFinding], bool) {
+                (&l.findings, l.findings_older)
+            }
+            fn running(l: &LiveSnapshot) -> Vec<&chasm_protocol::WatchId> {
+                (l.watches.iter())
+                    .filter(|w| findings::runs(w))
+                    .map(|w| &w.id)
+                    .collect()
+            }
+            let new_cards = self.live_shown.as_ref().map(cards) != live.as_ref().map(cards);
+            let new_running = self.live_shown.as_ref().map(running) != live.as_ref().map(running);
+            let new_turn = new_cards
+                || new_running
+                || self.live_shown.as_ref().map(tail) != live.as_ref().map(tail);
             if self.live_shown.as_ref().map(|l| &l.state.pending_steers)
                 != live.as_ref().map(|l| &l.state.pending_steers)
             {
                 self.sync_steer_clocks(live.as_ref().map_or(&[], |l| &l.state.pending_steers), cx);
+            }
+            if new_cards && let Some(l) = &live {
+                self.findings.apply_live(&l.findings, l.findings_older);
             }
             self.live_shown = live;
             if new_commands {
@@ -1230,15 +1257,27 @@ impl ChatView {
     }
 
     /// Marks the session seen once its latest turn is over while the chat
-    /// is active in the key window.
+    /// is active in the key window, and its findings through the newest
+    /// card in view, whether or not a turn runs or has ended.
     fn mark_seen(&mut self, window: &Window, cx: &mut Context<Self>) {
         let key = window.is_window_active() && window.is_visible();
         let seen = (self.live_ref(cx))
             .and_then(|l| self.mode.seen_turn(key, &l.state.turn, l.state.last_turn));
+        let session = self.session;
         if let Some(turn) = seen {
-            let session = self.session;
             self.actions
                 .update(cx, |a, cx| a.mark_seen(session, turn, cx));
+        }
+        let shown = self.shown.finding.get();
+        let unseen = |through| {
+            (self.live_ref(cx)).is_some_and(|l| l.findings_seen.is_none_or(|s| s < through))
+        };
+        if key
+            && self.mode == Mode::Active
+            && let Some(through) = shown.filter(|t| unseen(*t))
+        {
+            self.actions
+                .update(cx, |a, cx| a.ack_findings(session, through, cx));
         }
     }
 
@@ -1853,22 +1892,36 @@ impl ChatView {
         let hub_ref = hub.read(cx);
         let main = timeline_view(hub_ref, &self.main);
         let mut rows = self.model.project(main, &tail);
-        if let Some(live) = self.live_ref(cx) {
-            for (id, at, text) in &live.ci_notices {
-                let index = rows
-                    .iter()
-                    .position(|row| match &row.key {
-                        RowKey::Item(ScopeId::Main {}, item)
-                        | RowKey::Run(ScopeId::Main {}, item) => main
-                            .and_then(|m| m.get(item))
-                            .is_some_and(|r| r.item.at_ms > *at),
-                        RowKey::Status => true,
-                        _ => false,
-                    })
-                    .unwrap_or(rows.len());
-                rows.insert(index, model::ci_notice(*id, text.clone()));
+        // Notices and cards go by time among the items of the main
+        // transcript, after those of their time. A running turn's latest
+        // call stays with its run.
+        let main_at = |key: &RowKey| match key {
+            RowKey::Item(ScopeId::Main {}, item)
+            | RowKey::Run(ScopeId::Main {}, item)
+            | RowKey::Explored(ScopeId::Main {}, item) => {
+                main.and_then(|m| m.get(item)).map(|r| r.item.at_ms)
             }
-        }
+            _ => None,
+        };
+        let live = self.live_ref(cx);
+        let notices = live.map_or(&[][..], |l| &l.ci_notices[..]);
+        let notices =
+            (notices.iter()).map(|(id, at, text)| (*at, model::ci_notice(*id, text.clone())));
+        findings::place(&mut rows, notices, main_at);
+        // Cards from before the first item loaded show once it is, and
+        // none before the transcript arrives.
+        let floor = match rows.first().map(|r| &r.key) {
+            _ if main.is_none() => Some(i64::MAX),
+            Some(RowKey::Older(ScopeId::Main {})) => rows.iter().find_map(|r| main_at(&r.key)),
+            _ => None,
+        };
+        let watches = live.map_or(&[][..], |l| &l.watches[..]);
+        let cards = self.findings.shown(floor).into_iter().map(|card| {
+            let stop = findings::stoppable(card, watches);
+            (card.at_ms, model::finding_card(card, stop))
+        });
+        findings::place(&mut rows, cards, main_at);
+        self.findings_floor = floor;
         let rows = self.with_subagents(rows, cx);
         self.split_text(rows, cx)
     }
@@ -2034,6 +2087,47 @@ impl ChatView {
         }
     }
 
+    /// Asks for the page of finding cards older than those held while the
+    /// oldest shown is in view and the transcript loaded reaches back past
+    /// it.
+    fn load_older_findings_in_view(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = (self.rows.iter()).position(|r| matches!(r.key, RowKey::Finding(_))) else {
+            return;
+        };
+        let fits = self.list.max_offset_for_scrollbar().y <= px(0.);
+        let in_view = self.list.item_is_above_viewport(ix) == Some(false)
+            && self.list.item_is_below_viewport(ix) == Some(false);
+        if !(fits || in_view) {
+            return;
+        }
+        let Some(before) = self.findings.want_older(self.findings_floor) else {
+            return;
+        };
+        let what = FetchReq::WatchFindings {
+            session: self.session,
+            watch: None,
+            before: Some(before),
+            limit: findings::PAGE,
+        };
+        let me = cx.entity().downgrade();
+        self.hub.update(cx, |hub, _| {
+            hub.fetch_then(what, me, move |chat, _, body, cx| {
+                let paged = match body {
+                    Ok(FetchBody::WatchFindings { findings, more }) => {
+                        chat.findings.apply_page(before, findings, more)
+                    }
+                    _ => {
+                        chat.findings.page_failed(before);
+                        false
+                    }
+                };
+                if paged {
+                    chat.invalidate(cx);
+                }
+            })
+        });
+    }
+
     /// Asks for the main scope's page above its shown rows if the row
     /// standing for it is in view.
     fn load_older_in_view(&mut self, cx: &mut Context<Self>) {
@@ -2055,6 +2149,9 @@ impl ChatView {
     }
 }
 
+/// A row painted: its index, where, and the finding card it is, if one.
+type Painted = (usize, gpui::Bounds<gpui::Pixels>, Option<FindingId>);
+
 /// The transcript's rows in view, from where the list painted them.
 #[derive(Default)]
 struct Shown {
@@ -2065,8 +2162,10 @@ struct Shown {
     new_seen: Cell<bool>,
     /// The first and last rows in view.
     rows: Cell<Option<(usize, usize)>>,
-    /// The rows painted so far this frame, and where.
-    painted: std::cell::RefCell<Vec<(usize, gpui::Bounds<gpui::Pixels>)>>,
+    /// The rows painted so far this frame.
+    painted: std::cell::RefCell<Vec<Painted>>,
+    /// The newest finding card in view.
+    finding: Cell<Option<FindingId>>,
 }
 
 impl Shown {
@@ -2080,21 +2179,24 @@ impl Shown {
     ) -> bool {
         let mut painted = self.painted.borrow_mut();
         let at = |pred: &dyn Fn(&gpui::Bounds<gpui::Pixels>) -> bool| {
-            new.is_some_and(|ix| painted.iter().any(|(i, b)| *i == ix && pred(b)))
+            new.is_some_and(|ix| painted.iter().any(|(i, b, _)| *i == ix && pred(b)))
         };
         let above = at(&|b| b.top() + height <= viewport.top());
         if at(&|b| b.top() + height > viewport.top() && b.top() < viewport.bottom()) {
             self.new_seen.set(true);
         }
+        painted.retain(|(_, b, _)| b.bottom() > viewport.top() && b.top() < viewport.bottom());
+        let finding = painted.iter().filter_map(|(_, _, f)| *f).max();
         let rows = painted
             .drain(..)
-            .filter(|(_, b)| b.bottom() > viewport.top() && b.top() < viewport.bottom())
-            .fold(None, |acc: Option<(usize, usize)>, (ix, _)| {
+            .fold(None, |acc: Option<(usize, usize)>, (ix, _, _)| {
                 Some(acc.map_or((ix, ix), |(a, b)| (a.min(ix), b.max(ix))))
             });
         let above = !self.new_seen.get()
             && (above || new.zip(rows).is_some_and(|(ix, (first, _))| ix < first));
-        (self.rows.replace(rows) != rows) | (self.new_above.replace(above) != above)
+        (self.rows.replace(rows) != rows)
+            | (self.new_above.replace(above) != above)
+            | (self.finding.replace(finding) != finding)
     }
 }
 
@@ -2102,13 +2204,17 @@ impl ChatView {
     /// Row `ix`'s element, noting when it is painted in view.
     fn noting_shown(&self, ix: usize, row: gpui::AnyElement) -> gpui::AnyElement {
         let shown = self.shown.clone();
+        let finding = match self.rows.get(ix).map(|r| &r.key) {
+            Some(RowKey::Finding(id)) => Some(*id),
+            _ => None,
+        };
         div()
             .w_full()
             .relative()
             .child(row)
             .child(
                 gpui::canvas(
-                    move |bounds, _, _| shown.painted.borrow_mut().push((ix, bounds)),
+                    move |bounds, _, _| shown.painted.borrow_mut().push((ix, bounds, finding)),
                     |_, _, _, _| {},
                 )
                 .absolute()

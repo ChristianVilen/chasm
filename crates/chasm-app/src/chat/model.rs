@@ -32,6 +32,8 @@ use chasm_protocol::{TimelinePos, TimelineRow};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RowKey {
     Ci(i64, String),
+    /// A watch's finding card.
+    Finding(chasm_protocol::FindingId),
     /// Where a scope's older items load, above its first shown row.
     Older(ScopeId),
     /// An item on its own row, or the first part of its text.
@@ -1017,6 +1019,16 @@ pub(super) fn ci_notice(id: i64, text: String) -> Row {
     let mut notice = row(RowKey::Ci(id, text), 0, 0);
     notice.gap = Gap::Normal;
     notice
+}
+
+/// The row of a watch's finding card, drawn again when what it lists
+/// changes, as when its full copy pages in, or whether it offers to stop
+/// its watch (`stop`).
+pub(super) fn finding_card(card: &chasm_protocol::WatchFinding, stop: bool) -> Row {
+    let ver = rehash(0, (super::findings::found(card), stop));
+    let mut row = row(RowKey::Finding(card.id), 0, ver);
+    row.gap = Gap::Normal;
+    row
 }
 
 fn row(key: RowKey, depth: u8, ver: u64) -> Row {

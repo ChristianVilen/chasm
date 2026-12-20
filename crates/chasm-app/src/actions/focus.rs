@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use chasm_model::{ActionId, RunSeq, SessionId};
-use chasm_protocol::{ActResult, Action, Created, Rejection, SnoozeUntil};
+use chasm_protocol::{ActResult, Action, Created, FindingId, Rejection, SnoozeUntil};
 
 use super::draft::{Readiness, describe};
 
@@ -30,6 +30,8 @@ pub enum FocusOp {
     MarkUnread,
     /// Marks it seen up to its latest turn.
     MarkRead,
+    /// Marks its findings seen through the one its row shows.
+    AckFindings(FindingId),
     /// Stops its idle agent's process to free its memory: that of the
     /// run given, if one is, as the user saw it idle.
     StopAgent(Option<RunSeq>),
@@ -58,6 +60,7 @@ impl FocusOp {
                 session,
                 turn: None,
             },
+            Self::AckFindings(through) => Action::AckFindings { session, through },
             Self::StopAgent(expected_run) => Action::StopAgent {
                 session,
                 expected_run,
@@ -65,6 +68,11 @@ impl FocusOp {
             Self::Undo(Undo::Snooze(snooze)) => Action::UndoSnooze { session, snooze },
             Self::Undo(Undo::Archive(archive)) => Action::UndoArchive { session, archive },
         }
+    }
+
+    /// Whether it marks the session read, of whatever its row shows.
+    pub fn marks_read(self) -> bool {
+        matches!(self, Self::MarkRead | Self::AckFindings(_))
     }
 
     /// Whether it waits for the draft to be saved.
@@ -79,7 +87,7 @@ impl FocusOp {
             Self::Archive => "archive",
             Self::Restore => "restore",
             Self::MarkUnread => "mark unread",
-            Self::MarkRead => "mark read",
+            Self::MarkRead | Self::AckFindings(_) => "mark read",
             Self::StopAgent(_) => "stop the agent of",
             Self::Undo(_) => "undo",
         }
@@ -357,7 +365,10 @@ impl FocusActions {
                 self.forget_undo(session, None);
             }
             (
-                FocusOp::MarkUnread | FocusOp::MarkRead | FocusOp::StopAgent(_),
+                FocusOp::MarkUnread
+                | FocusOp::MarkRead
+                | FocusOp::AckFindings(_)
+                | FocusOp::StopAgent(_),
                 ActResult::Done { .. },
             ) => {}
             (FocusOp::Undo(undo), ActResult::Rejected { reason }) => {

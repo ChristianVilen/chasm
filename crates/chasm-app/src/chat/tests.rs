@@ -145,7 +145,19 @@ pub(super) fn serve_live(
     lives: Vec<(u8, chasm_protocol::LiveSnapshot)>,
     seq: u64,
 ) {
+    serve_live_on(cx, lives, seq, 0)
+}
+
+/// [`serve_live`] on connection `n` from 0: its snapshots, at `seq` 0,
+/// come on subscriptions of their own, as after a reconnect.
+pub(super) fn serve_live_on(
+    cx: &mut VisualTestContext,
+    lives: Vec<(u8, chasm_protocol::LiveSnapshot)>,
+    seq: u64,
+    n: u32,
+) {
     use chasm_client::{ConnState, Event};
+    let base = n * 1000;
     use chasm_protocol::{DaemonPhase, Op, Row, ServerMsg, SubId, TopicSnapshot};
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let mut events = Vec::new();
@@ -166,12 +178,12 @@ pub(super) fn serve_live(
         let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
         events.push(Event::Resubscribed {
             handle,
-            sub: SubId(99),
+            sub: SubId(base + 99),
         });
         events.push(Event::Topic {
             handle,
             msg: ServerMsg::Snapshot {
-                sub: SubId(99),
+                sub: SubId(base + 99),
                 seq: 0,
                 body: TopicSnapshot::Index { rows: Vec::new() },
             },
@@ -180,12 +192,12 @@ pub(super) fn serve_live(
         let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
         events.push(Event::Resubscribed {
             handle,
-            sub: SubId(98),
+            sub: SubId(base + 98),
         });
         events.push(Event::Topic {
             handle,
             msg: ServerMsg::Snapshot {
-                sub: SubId(98),
+                sub: SubId(base + 98),
                 seq: 0,
                 body: TopicSnapshot::Workspace {
                     sidebar_projects: Vec::new(),
@@ -201,7 +213,7 @@ pub(super) fn serve_live(
     for (n, live) in lives {
         let session = session(n);
         let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Live { session }).unwrap());
-        let sub = SubId(100 + u32::from(n));
+        let sub = SubId(base + 100 + u32::from(n));
         let msg = if seq == 0 {
             events.push(Event::Resubscribed { handle, sub });
             ServerMsg::Snapshot {
@@ -956,6 +968,7 @@ pub(super) const KEY_PICK_TIME: std::time::Duration = std::time::Duration::from_
 
 mod dock_keys;
 mod drafting;
+mod findings;
 mod forms;
 mod history;
 mod lifecycle;

@@ -9,8 +9,8 @@
 
 use chasm_model::{Harness, RunSeq, SessionId};
 use chasm_protocol::{
-    AttentionRank, Disposition, HarnessRow, ProjectId, ProjectKind, RunStop, SessionStatus,
-    SnoozeUntil, StopState, WorktreeRef,
+    AttentionRank, AttentionReason, Disposition, HarnessRow, ProjectId, ProjectKind, RunStop,
+    SessionStatus, SnoozeUntil, StopState, WorktreeRef,
 };
 use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
@@ -27,6 +27,8 @@ pub enum Pick {
     Act(SessionId, FocusOp),
     /// Does that to each session, as one batch that one undo undoes.
     ActAll(Vec<SessionId>, FocusOp),
+    /// Does each its own, as its own menu would: no undo undoes them.
+    ActEach(Vec<(SessionId, FocusOp)>),
     /// Orders the sidebar so.
     Sort(chasm_model::config::SidebarSort),
     /// Opens the session.
@@ -233,14 +235,19 @@ pub fn archive_why(row: &AgentRow, cx: MenuCtx) -> Option<&'static str> {
 }
 
 /// What marking `row` read or unread does now, as its menu offers it:
-/// read while its finished turn is unread, unread once it is read.
+/// read while its finished turn or a watch's finding is unread, through
+/// the finding it shows, and unread once it is read.
 pub fn read_op(row: &AgentRow) -> Option<FocusOp> {
     // Not for one set aside: its finish shows when it is back.
     if row.disposition.is_some() {
         return None;
     }
     let unread = row.effective.as_ref().map(|e| e.rank) == Some(AttentionRank::FinishedUnread);
-    if unread {
+    if let Some(AttentionReason::WatchFound { finding, .. }) =
+        row.effective.as_ref().map(|e| &e.reason)
+    {
+        Some(FocusOp::AckFindings(*finding))
+    } else if unread {
         Some(FocusOp::MarkRead)
     } else if row.completed && row.effective.is_none() {
         Some(FocusOp::MarkUnread)
@@ -396,7 +403,7 @@ pub fn session_menu<Tz: TimeZone>(
     };
     let mut items = Vec::new();
     match read_op(row) {
-        Some(op @ FocusOp::MarkRead) => items.push(entry("Mark as read", None, op)),
+        Some(op) if op.marks_read() => items.push(entry("Mark as read", None, op)),
         Some(op) => items.push(entry("Mark as unread", None, op)),
         None => {}
     }
@@ -541,13 +548,13 @@ pub fn chosen_menu<Tz: TimeZone>(
         true => disabled(label, Some("chasmd isn't available".into()), all(op)),
     };
     let mut items = vec![heading(format!("{n} sessions"))];
-    let unread: Vec<SessionId> = (rows.iter())
-        .filter(|r| ready.contains(&r.id) && read_op(r) == Some(FocusOp::MarkRead))
-        .map(|r| r.id)
+    let unread: Vec<(SessionId, FocusOp)> = (rows.iter())
+        .filter(|r| ready.contains(&r.id))
+        .filter_map(|r| Some((r.id, read_op(r).filter(|op| op.marks_read())?)))
         .collect();
     if !unread.is_empty() {
         let label = format!("Mark {} as read", unread.len());
-        items.push(item(label, None, Pick::ActAll(unread, FocusOp::MarkRead)));
+        items.push(item(label, None, Pick::ActEach(unread)));
         items.push(separator());
     }
     items.push(heading(format!("Snooze {n} until")));
@@ -2535,7 +2542,7 @@ pub(crate) mod tests {
         assert_eq!(items[0].label.as_ref(), "3 sessions");
         assert_eq!(
             items[1].action,
-            Some(Pick::ActAll(vec![id(1)], FocusOp::MarkRead))
+            Some(Pick::ActEach(vec![(id(1), FocusOp::MarkRead)]))
         );
         assert_eq!(items[1].label.as_ref(), "Mark 1 as read");
         assert!(items.iter().any(|i| i.label.as_ref() == "Snooze 3 until"));
@@ -2612,6 +2619,26 @@ pub(crate) mod tests {
         let item = first(&finished);
         assert_eq!(item.label.as_ref(), "Mark as read");
         assert_eq!(item.action, Some(Pick::Act(finished.id, FocusOp::MarkRead)));
+        // A watch's finding is marked read through the batch its row shows.
+        let found = AgentRow {
+            effective: Some(chasm_protocol::EffectiveAttention {
+                rank: AttentionRank::FinishedUnread,
+                reason: chasm_protocol::AttentionReason::WatchFound {
+                    watch: chasm_protocol::WatchId("w1".into()),
+                    finding: chasm_protocol::FindingId(7),
+                    title: "Tori".into(),
+                    preview: "€70".into(),
+                    items: 1,
+                },
+                cause_id: "watch-finding".into(),
+                cause_ms: 0,
+            }),
+            ..row(SessionStatus::Working {})
+        };
+        let item = first(&found);
+        assert_eq!(item.label.as_ref(), "Mark as read");
+        let ack = FocusOp::AckFindings(chasm_protocol::FindingId(7));
+        assert_eq!(item.action, Some(Pick::Act(found.id, ack)));
         // Not while it works, waits on the user or is set aside.
         let neither = |row: &AgentRow| {
             !shown(&session_menu(

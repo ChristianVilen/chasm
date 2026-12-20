@@ -33,6 +33,7 @@ use chasm_markup_view::{MarkupStyle, SelectBody};
 use chasm_ui::inline_text::{Fade, InlineText, Segment};
 use chasm_ui::selectable::Select;
 
+mod finding;
 mod frame;
 mod notice;
 mod prompt;
@@ -154,6 +155,14 @@ impl ChatView {
                     .child(text.clone()),
             )
             .into_any_element(),
+            RowKey::Finding(id) => {
+                // Drawn means measured or near the viewport; older cards
+                // page in once the oldest is in view.
+                if self.findings.may_page() {
+                    cx.defer_in(window, |this, _, cx| this.load_older_findings_in_view(cx));
+                }
+                self.finding_card(*id, cx)
+            }
             RowKey::Status => match self.status {
                 // The question's card says it waits on the user.
                 Some(super::model::Status::Waiting) if !self.asked_rows(cx).is_empty() => {
