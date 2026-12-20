@@ -1,0 +1,34 @@
+{
+  "FetchResult": {
+    "req": 36,
+    "body": {
+      "Ok": {
+        "Transfer": {
+          "body": {
+            "Preview": {
+              "preview": {
+                "token": {
+                  "worktree_top": "/repo",
+                  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "index_tree": "cccccccccccccccccccccccccccccccccccccccc",
+                  "work_tree": "cccccccccccccccccccccccccccccccccccccccc",
+                  "mode": {
+                    "WorkingTree": {}
+                  },
+                  "object_format": "sha1"
+                },
+                "total_bytes": 0,
+                "tracked_changes": 0,
+                "deletions": 0,
+                "untracked_count": 0,
+                "ignored_count": 0,
+                "files": [],
+                "omitted_files": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

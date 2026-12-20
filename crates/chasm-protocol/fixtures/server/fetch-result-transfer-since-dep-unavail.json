@@ -1,0 +1,20 @@
+{
+  "FetchResult": {
+    "req": 36,
+    "body": {
+      "Ok": {
+        "Transfer": {
+          "body": {
+            "SinceDeparture": {
+              "diff": {
+                "Unavailable": {
+                  "reason": "missing"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

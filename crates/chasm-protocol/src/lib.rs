@@ -81,6 +81,7 @@ pub mod secret;
 mod session_info;
 mod status_bar;
 mod topic;
+mod transfer;
 mod watch;
 pub mod wire;
 
@@ -101,6 +102,7 @@ pub use schedule::*;
 pub use session_info::*;
 pub use status_bar::*;
 pub use topic::*;
+pub use transfer::*;
 pub use watch::*;
 
 /// Version of this protocol, exchanged in `Hello` and `Welcome`.

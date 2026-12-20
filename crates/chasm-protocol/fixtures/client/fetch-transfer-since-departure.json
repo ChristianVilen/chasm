@@ -1,0 +1,16 @@
+{
+  "Fetch": {
+    "req": 36,
+    "what": {
+      "Transfer": {
+        "query": {
+          "SinceDeparture": {
+            "project": "p1",
+            "transfer_id": "tx-1",
+            "target_tip": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        }
+      }
+    }
+  }
+}

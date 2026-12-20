@@ -1,0 +1,45 @@
+{
+  "Ack": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA4",
+    "result": {
+      "Done": {
+        "created": {
+          "Transfer": {
+            "result": {
+              "Prepared": {
+                "record": {
+                  "transfer_id": "tx-1",
+                  "direction": {
+                    "Incoming": {}
+                  },
+                  "state": {
+                    "Preparing": {}
+                  },
+                  "project_id": "p1",
+                  "object_format": "sha1",
+                  "expected_bytes": 128,
+                  "received_bytes": 0,
+                  "created_at_ms": 1,
+                  "updated_at_ms": 1,
+                  "is_wip": false
+                },
+                "manifest": {
+                  "transfer_id": "tx-1",
+                  "ref_name": "refs/chasm/outgoing/tx-1",
+                  "tip_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "source_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "tree_oid": "cccccccccccccccccccccccccccccccccccccccc",
+                  "is_wip": false,
+                  "object_format": "sha1",
+                  "bundle_bytes": 128,
+                  "bundle_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                  "is_seed": false
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

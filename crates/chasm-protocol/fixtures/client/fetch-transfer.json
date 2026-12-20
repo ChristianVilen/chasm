@@ -1,0 +1,14 @@
+{
+  "Fetch": {
+    "req": 35,
+    "what": {
+      "Transfer": {
+        "query": {
+          "Status": {
+            "transfer_id": "tx-1"
+          }
+        }
+      }
+    }
+  }
+}

@@ -15,15 +15,14 @@
 //! puts back the checkpoint's index alone. HEAD stays where it is.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 use chasm_catalog::Tools;
 use serde::{Deserialize, Serialize};
 
 use crate::git;
+pub(crate) use crate::private_index::{Scratch, conflicted, diff, text};
 
 pub const PREFIX: &str = "refs/chasm/checkpoints/";
 const FORMAT: &str = "1";
@@ -120,135 +119,6 @@ pub fn top_by(
     }
 }
 
-/// Copies an index with its modification time. git trusts an entry whose
-/// file's size and mtime match it only if the index was written after
-/// that mtime; a copy written now would vouch for a file changed in the
-/// same instant as the index, at the same size.
-fn copy_keeping_mtime(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::copy(from, to)?;
-    let modified = fs::metadata(from)?.modified()?;
-    fs::File::options()
-        .write(true)
-        .open(to)?
-        .set_modified(modified)
-}
-
-/// A copy of a worktree's index, to write trees through without touching
-/// the index itself.
-pub(crate) struct Scratch {
-    _dir: tempfile::TempDir,
-    index: PathBuf,
-    top: PathBuf,
-}
-
-impl Scratch {
-    /// A copy of the index of the worktree at `top`.
-    pub(crate) fn new(tools: &Tools, top: &Path) -> Result<Self, git::Error> {
-        Self::new_by(tools, top, None)
-    }
-
-    /// [`Scratch::new`], its git stopped at `deadline` if given.
-    fn new_by(tools: &Tools, top: &Path, deadline: Option<Instant>) -> Result<Self, git::Error> {
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let index = dir.path().join("index");
-        let git_path = ["rev-parse", "--git-path", "index"];
-        let real = PathBuf::from(git::text_by(tools, top, git_path, deadline)?);
-        let real = if real.is_absolute() {
-            real
-        } else {
-            top.join(real)
-        };
-        match copy_keeping_mtime(&real, &index) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("cannot copy {}: {e}", real.display()).into()),
-        }
-        Ok(Self {
-            _dir: dir,
-            index,
-            top: top.to_owned(),
-        })
-    }
-
-    /// git at the worktree's top, through the copy.
-    pub(crate) fn git(&self, tools: &Tools) -> Command {
-        let mut cmd = git::leased(tools, &self.top);
-        cmd.env("GIT_INDEX_FILE", &self.index);
-        cmd
-    }
-
-    /// The index as a tree, then every file git doesn't ignore as a tree,
-    /// which leaves the copy holding those files.
-    pub(crate) fn trees(&self, tools: &Tools) -> Result<(String, String), git::Error> {
-        self.trees_by(tools, None)
-    }
-
-    /// [`Scratch::trees`], its git stopped at `deadline` if given.
-    fn trees_by(
-        &self,
-        tools: &Tools,
-        deadline: Option<Instant>,
-    ) -> Result<(String, String), git::Error> {
-        let run = |args: &[&str]| git::run_with_by(self.git(tools), args, deadline);
-        let index_tree = text(run(&["write-tree"])?);
-        run(&["add", "-A", "--", "."])?;
-        let work_tree = text(run(&["write-tree"])?);
-        Ok((index_tree, work_tree))
-    }
-
-    /// For a checkout that never finished: HEAD as the index, then the
-    /// files there over HEAD as a tree, so a file never written is no
-    /// change.
-    pub(crate) fn trees_over_head(&self, tools: &Tools) -> Result<OverHead, git::Error> {
-        git::run_with(self.git(tools), ["read-tree", "HEAD"])?;
-        let index_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
-        git::run_with(self.git(tools), ["add", "--ignore-removal", "--", "."])?;
-        let work_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
-        let out = git::run_with(
-            self.git(tools),
-            [
-                "diff-index",
-                "--cached",
-                "--no-renames",
-                "--name-status",
-                "-z",
-                "HEAD",
-            ],
-        )?;
-        let fields: Vec<String> = String::from_utf8_lossy(&out)
-            .split('\0')
-            .map(str::to_owned)
-            .collect();
-        let (mut changed, mut added) = (Vec::new(), Vec::new());
-        for pair in fields.chunks(2).filter(|p| p.len() == 2) {
-            match pair[0].as_str() {
-                "A" => added.push(pair[1].clone()),
-                "" => {}
-                _ => changed.push(pair[1].clone()),
-            }
-        }
-        Ok(OverHead {
-            trees: (index_tree, work_tree),
-            changed,
-            added,
-        })
-    }
-}
-
-/// A worktree's files laid over HEAD.
-pub(crate) struct OverHead {
-    /// HEAD's tree as the index, then the files over it.
-    pub trees: (String, String),
-    /// Paths that differ from HEAD.
-    pub changed: Vec<String>,
-    /// Paths HEAD hasn't.
-    pub added: Vec<String>,
-}
-
-fn text(out: Vec<u8>) -> String {
-    String::from_utf8_lossy(&out).trim().to_owned()
-}
-
 /// The ignored files and directories under `top` that putting `tree` in
 /// place would write over: a checkpoint keeps only what git doesn't
 /// ignore, so they couldn't be put back.
@@ -321,21 +191,6 @@ fn keeps_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<(), Unavailabl
         ),
         cut_short: false,
     })
-}
-
-/// Paths with merge conflicts in the worktree at `top`.
-pub(crate) fn conflicted(
-    tools: &Tools,
-    top: &Path,
-    deadline: Option<Instant>,
-) -> Result<Vec<String>, git::Error> {
-    let args = ["diff", "--name-only", "--diff-filter=U", "-z"];
-    let out = git::run_with_by(git::command(tools, top), args, deadline)?;
-    Ok(String::from_utf8_lossy(&out)
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-        .collect())
 }
 
 /// Checkpoints the worktree `dir` is in as `reference`, a ref under
@@ -620,39 +475,6 @@ fn changed(
         .into_iter()
         .map(|(path, status)| (status, path))
         .collect())
-}
-
-/// The paths that differ from tree `from` to tree `to`, with how: `M`
-/// changed, `D` only in `from`, `A` only in `to`.
-fn diff(
-    tools: &Tools,
-    top: &Path,
-    from: &str,
-    to: &str,
-) -> Result<Vec<(char, String)>, git::Error> {
-    if from == to {
-        return Ok(Vec::new());
-    }
-    let out = git::run(
-        tools,
-        top,
-        [
-            "diff-tree",
-            "-r",
-            "-z",
-            "--no-renames",
-            "--name-status",
-            from,
-            to,
-        ],
-    )?;
-    let out = String::from_utf8_lossy(&out);
-    let mut fields = out.split('\0').filter(|f| !f.is_empty());
-    let mut changed = Vec::new();
-    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
-        changed.push((status.chars().next().unwrap_or('M'), path.to_owned()));
-    }
-    Ok(changed)
 }
 
 /// Puts the files of the worktree `dir` is in back to `checkpoint`,

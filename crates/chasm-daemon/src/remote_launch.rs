@@ -174,16 +174,20 @@ pub(crate) fn cancel(
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        tx.execute(
-            "INSERT INTO launch_requests (request_id, digest, state, created_at, updated_at) \
-             VALUES (?1, NULL, 'canceled', ?2, ?2) \
-             ON CONFLICT(request_id) DO UPDATE SET \
-               state = 'canceled', \
-               updated_at = excluded.updated_at \
-             WHERE launch_requests.state IN ('preparing', 'setting_up')",
-            params![id, now],
-        )
-        .map_err(|e| e.to_string())?;
+        let changed = tx
+            .execute(
+                "INSERT INTO launch_requests (request_id, digest, state, created_at, updated_at) \
+                 VALUES (?1, NULL, 'canceled', ?2, ?2) \
+                 ON CONFLICT(request_id) DO UPDATE SET \
+                   state = 'canceled', \
+                   updated_at = excluded.updated_at \
+                 WHERE launch_requests.state IN ('preparing', 'setting_up')",
+                params![id, now],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed > 0 {
+            crate::transfer::cancel_for_launch(&tx, request_id, now).map_err(|e| e.to_string())?;
+        }
         let status = crate::remote::launch_status(&tx, request_id).map_err(|e| format!("{e:?}"))?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(status)
@@ -343,21 +347,29 @@ fn store_refused(
     {
         return Ok(existing);
     }
-    tx.execute(
-        "INSERT INTO launch_requests \
-         (request_id, digest, state, project_id, error, created_at, updated_at) \
-         VALUES (?1, ?2, 'refused', ?3, ?4, ?5, ?5) \
-         ON CONFLICT(request_id) DO UPDATE SET \
-           state = 'refused', \
-           error = excluded.error, \
-           updated_at = excluded.updated_at \
-         WHERE launch_requests.state IN ('preparing', 'setting_up') \
-           AND launch_requests.digest = excluded.digest",
-        params![id, digest, project.map(|p| p.0.as_str()), reason, now],
-    )
-    .map_err(|e| Rejection::Internal {
-        message: e.to_string(),
-    })?;
+    let updated = tx
+        .execute(
+            "INSERT INTO launch_requests \
+             (request_id, digest, state, project_id, error, created_at, updated_at) \
+             VALUES (?1, ?2, 'refused', ?3, ?4, ?5, ?5) \
+             ON CONFLICT(request_id) DO UPDATE SET \
+               state = 'refused', \
+               error = excluded.error, \
+               updated_at = excluded.updated_at \
+             WHERE launch_requests.state IN ('preparing', 'setting_up') \
+               AND launch_requests.digest = excluded.digest",
+            params![id, digest, project.map(|p| p.0.as_str()), reason, now],
+        )
+        .map_err(|e| Rejection::Internal {
+            message: e.to_string(),
+        })?;
+    if updated > 0 {
+        crate::transfer::fail_for_launch(&tx, request_id, "Internal", &reason, now).map_err(
+            |e| Rejection::Internal {
+                message: e.to_string(),
+            },
+        )?;
+    }
     let status =
         crate::remote::launch_status(&tx, request_id).map_err(|e| Rejection::Internal {
             message: format!("{e:?}"),
@@ -488,6 +500,27 @@ fn run_launch(
                 );
                 match inserted {
                     Ok(_) => {
+                        if let Some(snapshot_id) = launch.snapshot.as_deref()
+                            && let Err(msg) = crate::transfer::claim_for_launch(
+                                &tx,
+                                snapshot_id,
+                                &launch.project,
+                                request_id,
+                                branch.as_deref().unwrap_or_default(),
+                                &worktree_path,
+                                now,
+                            )
+                        {
+                            let _ = tx.rollback();
+                            drop(db);
+                            return store_refused(
+                                shared,
+                                request_id,
+                                digest,
+                                Some(&launch.project),
+                                msg,
+                            );
+                        }
                         tx.commit().map_err(|e| Rejection::Internal {
                             message: e.to_string(),
                         })?;
@@ -569,6 +602,7 @@ fn run_launch(
             {
                 return Ok(cur);
             }
+            let now = now_ms();
             let updated = tx
                 .execute(
                     "UPDATE launch_requests \
@@ -576,7 +610,7 @@ fn run_launch(
                          setup_step = COALESCE(setup_step, 'worktree'), \
                          updated_at = ?2 \
                      WHERE request_id = ?1 AND state IN ('preparing', 'setting_up') AND digest = ?3",
-                    params![id, now_ms(), digest],
+                    params![id, now, digest],
                 )
                 .map_err(|e| Rejection::Internal {
                     message: e.to_string(),
@@ -587,6 +621,13 @@ fn run_launch(
                         message: format!("{e:?}"),
                     }
                 });
+            }
+            if launch.snapshot.is_some() {
+                crate::transfer::setting_up_for_launch(&tx, request_id, "worktree", now).map_err(
+                    |e| Rejection::Internal {
+                        message: e.to_string(),
+                    },
+                )?;
             }
             tx.commit().map_err(|e| Rejection::Internal {
                 message: e.to_string(),
@@ -712,6 +753,45 @@ fn run_launch(
         }
         // Refresh catalog so the new worktree is indexed for tab placement.
         let _ = crate::worktree::refresh(shared, &plan.main_root);
+        // For snapshot-backed launches, verify branch, HEAD, and tracked
+        // cleanliness after trusted setup before committing acceptance.
+        if launch.snapshot.is_some() {
+            let expected_tip = match &plan.source {
+                chasm_worktree::Source::Transfer { tip, .. } => Some(tip.as_str()),
+                _ => None,
+            };
+            if let Some(tip) = expected_tip {
+                match chasm_worktree::transfer::check_post_setup_clean(
+                    &tools,
+                    &plan.path,
+                    &plan.branch,
+                    tip,
+                ) {
+                    Ok(modified) if !modified.is_empty() => {
+                        return store_refused(
+                            shared,
+                            request_id,
+                            digest,
+                            Some(&launch.project),
+                            format!(
+                                "setup modified tracked files before dispatch: {}",
+                                modified.join(", ")
+                            ),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        return store_refused(
+                            shared,
+                            request_id,
+                            digest,
+                            Some(&launch.project),
+                            e.to_string(),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // 4. Atomic acceptance: session + first prompt + launch receipt in ONE transaction.
@@ -752,8 +832,28 @@ fn update_step(
 }
 
 fn validate_new_launch(shared: &Shared, launch: &RemoteLaunch) -> Result<(), String> {
-    if launch.snapshot.is_some() {
-        return Err("snapshot transfers are not supported yet".into());
+    if let Some(snapshot_id) = &launch.snapshot {
+        match &launch.target {
+            LaunchTarget::NewWorktree { start, base, .. } => {
+                if start.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || base.as_deref().is_some_and(|b| !b.trim().is_empty())
+                {
+                    return Err(
+                        "snapshot launches cannot specify a separate start directory or base branch"
+                            .into(),
+                    );
+                }
+            }
+            LaunchTarget::Existing { .. } => {
+                return Err("snapshot launches require a new worktree target".into());
+            }
+        }
+        crate::transfer::validate_for_launch(
+            shared,
+            snapshot_id,
+            &launch.project,
+            launch.request_id,
+        )?;
     }
     if launch
         .attachments
@@ -890,13 +990,44 @@ fn plan_reservation(shared: &Shared, launch: &RemoteLaunch) -> Result<Reservatio
             } else {
                 None
             };
-            let req = CreateRequest {
-                branch: branch_name,
-                generated: generated.as_deref(),
-                base: base_name,
-                start: Some(start_dir),
+            let plan = if let Some(snapshot_id) = &launch.snapshot {
+                let rec = crate::transfer::validate_for_launch(
+                    shared,
+                    snapshot_id,
+                    &launch.project,
+                    launch.request_id,
+                )?;
+                let branch = branch_name
+                    .map(str::to_owned)
+                    .or(generated)
+                    .ok_or_else(|| "snapshot launch requires a branch name".to_owned())?;
+                let ref_name = rec
+                    .ref_name
+                    .ok_or_else(|| "transfer snapshot missing ref_name".to_owned())?;
+                let tip = rec
+                    .transport_tip
+                    .ok_or_else(|| "transfer snapshot missing transport_tip".to_owned())?;
+                create::plan_transfer(
+                    &tools,
+                    &project,
+                    &branch,
+                    snapshot_id,
+                    &ref_name,
+                    &tip,
+                    false,
+                    None,
+                    None,
+                    true,
+                )?
+            } else {
+                let req = CreateRequest {
+                    branch: branch_name,
+                    generated: generated.as_deref(),
+                    base: base_name,
+                    start: Some(start_dir),
+                };
+                create::plan_with_config(&tools, &project, &req, config)?
             };
-            let plan = create::plan_with_config(&tools, &project, &req, config)?;
             Ok(Reservation::NewWorktree {
                 profile_id: profile.id,
                 plan: Box::new(plan),
@@ -1077,6 +1208,21 @@ fn accept(
             })?;
         drop(tx);
         return Ok(cur);
+    }
+    if launch.snapshot.is_some() {
+        let completed =
+            crate::transfer::complete_for_launch(&tx, request_id, branch.as_deref(), &wt_str, now)
+                .map_err(|e| Rejection::Internal {
+                    message: e.to_string(),
+                })?;
+        if completed != 1 {
+            return Err(Rejection::Internal {
+                message: format!(
+                    "bound transfer for launch {} was not active during acceptance",
+                    request_id.0
+                ),
+            });
+        }
     }
     tx.commit().map_err(|e| Rejection::Internal {
         message: e.to_string(),

@@ -1,0 +1,18 @@
+{
+  "FetchResult": {
+    "req": 36,
+    "body": {
+      "Ok": {
+        "Transfer": {
+          "body": {
+            "CommonCommits": {
+              "oids": [
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

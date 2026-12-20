@@ -1,0 +1,14 @@
+{
+  "Act": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA4",
+    "action": {
+      "Transfer": {
+        "action": {
+          "Cancel": {
+            "transfer_id": "tx-1"
+          }
+        }
+      }
+    }
+  }
+}

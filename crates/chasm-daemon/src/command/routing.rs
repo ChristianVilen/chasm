@@ -127,6 +127,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::RecheckHarnesses {}
         | Action::LaunchRemote { .. }
         | Action::CancelLaunch { .. }
+        | Action::Transfer { .. }
         | Action::Layout(_) => ActionTarget::Global,
     }
 }
@@ -219,7 +220,9 @@ pub(super) fn route(action: &Action) -> Route<'_> {
             shared.publish(GlobalMsg::Harnesses);
             Ok(None)
         }),
-        Action::LaunchRemote { .. } | Action::CancelLaunch { .. } => Route::Launch,
+        Action::LaunchRemote { .. } | Action::CancelLaunch { .. } | Action::Transfer { .. } => {
+            Route::Launch
+        }
         Action::Send { .. }
         | Action::AddHeartbeat { .. }
         | Action::RemoveHeartbeat { .. }

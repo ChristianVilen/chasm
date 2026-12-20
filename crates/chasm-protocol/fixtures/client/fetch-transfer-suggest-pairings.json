@@ -1,0 +1,14 @@
+{
+  "Fetch": {
+    "req": 36,
+    "what": {
+      "Transfer": {
+        "query": {
+          "SuggestPairings": {
+            "origin_url": "github.com/org/repo"
+          }
+        }
+      }
+    }
+  }
+}

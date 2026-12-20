@@ -47,6 +47,10 @@ pub struct HostInfo {
     /// implemented on this daemon.
     #[serde(default)]
     pub remote_browse: bool,
+    /// Whether optional file-copy transfers and repository pairings are
+    /// implemented on this daemon.
+    #[serde(default)]
+    pub remote_transfer: bool,
 }
 
 /// Logical identifier for a remote launch request, distinct from the outer

@@ -1,0 +1,19 @@
+{
+  "Act": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA4",
+    "action": {
+      "Transfer": {
+        "action": {
+          "ConfirmPairing": {
+            "source_store_id": "s1",
+            "source_project_id": "p1",
+            "dest_store_id": "s2",
+            "dest_channel": "stable",
+            "dest_project_id": "p2",
+            "dest_main_root": "/srv/repo"
+          }
+        }
+      }
+    }
+  }
+}

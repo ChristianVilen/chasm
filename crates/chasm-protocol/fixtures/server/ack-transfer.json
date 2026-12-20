@@ -1,0 +1,18 @@
+{
+  "Ack": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA4",
+    "result": {
+      "Done": {
+        "created": {
+          "Transfer": {
+            "result": {
+              "Cleaned": {
+                "removed_files": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

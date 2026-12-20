@@ -17,6 +17,7 @@ chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 crc32fast = "1"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha2.workspace = true
 ulid = { workspace = true, features = ["std"] }
 
 [dev-dependencies]

@@ -47,6 +47,26 @@ pub const TAG_PING: u8 = 0x02;
 /// Frame tag for bridge-level heartbeat replies.
 pub const TAG_PONG: u8 = 0x03;
 
+/// Frame tag for bulk transfer resume negotiation (offset + prefix SHA-256).
+pub const TAG_BULK_RESUME: u8 = 0x10;
+/// Frame tag for bulk transfer raw data chunks (`u64 LE offset` + bytes).
+pub const TAG_BULK_CHUNK: u8 = 0x11;
+/// Frame tag for durable bulk transfer progress acknowledgements.
+pub const TAG_BULK_ACK: u8 = 0x12;
+/// Frame tag marking the end of a bulk transfer stream with expected digest.
+pub const TAG_BULK_FINISH: u8 = 0x13;
+/// Frame tag confirming verified, atomically staged bulk transfer completion.
+pub const TAG_BULK_COMPLETE: u8 = 0x14;
+/// Frame tag reporting a structured bulk transfer error.
+pub const TAG_BULK_ERROR: u8 = 0x15;
+
+/// Maximum raw data bytes in a single [`TAG_BULK_CHUNK`] frame (256 KiB).
+pub const MAX_BULK_CHUNK_LEN: usize = 256 << 10;
+/// Default maximum compressed bundle size allowed on the bulk bridge (512 MiB).
+pub const MAX_BULK_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
+/// Interval between durable [`TAG_BULK_ACK`] progress frames (4 MiB).
+pub const BULK_ACK_INTERVAL: u64 = 4 * 1024 * 1024;
+
 /// Default interval between bridge heartbeat pings.
 pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 /// Default idle duration after which the bridge expires and closes IPC.
@@ -82,6 +102,8 @@ impl Default for BridgeTiming {
 pub enum BridgeMode {
     Daemon,
     Terminal,
+    TransferUpload,
+    TransferDownload,
 }
 
 /// First frame emitted on stdout when a bridge session is verified and ready.
@@ -105,6 +127,12 @@ pub struct BridgeReady {
     pub terminal_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     #[serde(default)]
     pub heartbeat_interval_ms: u64,
     #[serde(default)]
@@ -121,6 +149,10 @@ pub enum BridgeErrorCode {
     DaemonUnavailable,
     ChannelUnsafe,
     TerminalNotFound,
+    InvalidTransfer,
+    TransferNotFound,
+    InsufficientSpace,
+    BundleTooLarge,
     Internal,
 }
 
@@ -199,6 +231,208 @@ pub enum BridgeFrame {
     Data(Vec<u8>),
     Ping(u64),
     Pong(u64),
+}
+
+/// Resume offset and prefix SHA-256 reported by the staging side.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkResume {
+    pub offset: u64,
+    pub prefix_sha256: String,
+}
+
+/// Durable contiguous byte count acknowledged by the staging receiver.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkAck {
+    pub received_bytes: u64,
+}
+
+/// End-of-stream marker carrying expected size and lowercase SHA-256 hex digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkFinish {
+    pub total_bytes: u64,
+    pub sha256: String,
+}
+
+/// Final completion confirmation after atomic staging and SHA-256 verification.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkComplete {
+    pub received_bytes: u64,
+    pub sha256: String,
+}
+
+/// Structured failure on the dedicated bulk transfer stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkError {
+    pub code: String,
+    pub message: String,
+    #[serde(default)]
+    pub retryable: bool,
+}
+
+/// Decoded frame on the dedicated off-command-stream bulk transfer bridge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BulkFrame {
+    Resume(BulkResume),
+    Chunk { offset: u64, data: Vec<u8> },
+    Ack(BulkAck),
+    Finish(BulkFinish),
+    Complete(BulkComplete),
+    Error(BulkError),
+    Ping(u64),
+    Pong(u64),
+}
+
+/// Validates a transfer ID for safe use as both a ref component and filename.
+pub fn validate_transfer_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 128 {
+        return Err(format!("invalid transfer_id {id:?}: bad length"));
+    }
+    if id.starts_with('.') || id.ends_with('.') || id.contains("..") {
+        return Err(format!("invalid transfer_id {id:?}: unsafe dot sequence"));
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+    {
+        return Err(format!(
+            "invalid transfer_id {id:?}: contains forbidden characters"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a lowercase/hex SHA-256 digest string.
+pub fn validate_sha256_hex(digest: &str) -> Result<String, String> {
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("invalid SHA-256 digest {digest:?}"));
+    }
+    Ok(digest.to_ascii_lowercase())
+}
+
+/// Encodes a [`BulkFrame`] using the checksummed bridge framing envelope.
+pub fn encode_bulk_frame(frame: &BulkFrame) -> io::Result<Vec<u8>> {
+    let mut payload = Vec::new();
+    match frame {
+        BulkFrame::Resume(v) => {
+            payload.push(TAG_BULK_RESUME);
+            serde_json::to_writer(&mut payload, v)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        BulkFrame::Chunk { offset, data } => {
+            if data.is_empty() || data.len() > MAX_BULK_CHUNK_LEN {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("bulk chunk length {} out of bounds", data.len()),
+                ));
+            }
+            payload.reserve(1 + 8 + data.len());
+            payload.push(TAG_BULK_CHUNK);
+            payload.extend_from_slice(&offset.to_le_bytes());
+            payload.extend_from_slice(data);
+        }
+        BulkFrame::Ack(v) => {
+            payload.push(TAG_BULK_ACK);
+            serde_json::to_writer(&mut payload, v)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        BulkFrame::Finish(v) => {
+            payload.push(TAG_BULK_FINISH);
+            serde_json::to_writer(&mut payload, v)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        BulkFrame::Complete(v) => {
+            payload.push(TAG_BULK_COMPLETE);
+            serde_json::to_writer(&mut payload, v)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        BulkFrame::Error(v) => {
+            payload.push(TAG_BULK_ERROR);
+            serde_json::to_writer(&mut payload, v)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        BulkFrame::Ping(seq) => {
+            payload.push(TAG_PING);
+            payload.extend_from_slice(&seq.to_le_bytes());
+        }
+        BulkFrame::Pong(seq) => {
+            payload.push(TAG_PONG);
+            payload.extend_from_slice(&seq.to_le_bytes());
+        }
+    }
+    encode_bounded_frame(&payload, MAX_BULK_CHUNK_LEN as u32 + 9)
+}
+
+/// Writes a [`BulkFrame`] and flushes `w`.
+pub fn write_bulk_frame(w: &mut impl Write, frame: &BulkFrame) -> io::Result<()> {
+    let encoded = encode_bulk_frame(frame)?;
+    w.write_all(&encoded)?;
+    w.flush()
+}
+
+/// Decodes a checksummed bulk transfer payload.
+pub fn decode_bulk_frame(payload: &[u8]) -> io::Result<BulkFrame> {
+    let (&tag, rest) = payload
+        .split_first()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "empty bulk frame payload"))?;
+    let json_err = |e: serde_json::Error| io::Error::new(io::ErrorKind::InvalidData, e);
+    match tag {
+        TAG_BULK_RESUME => Ok(BulkFrame::Resume(
+            serde_json::from_slice(rest).map_err(json_err)?,
+        )),
+        TAG_BULK_CHUNK => {
+            if rest.len() <= 8 || rest.len() > 8 + MAX_BULK_CHUNK_LEN {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid bulk chunk payload length {}", rest.len()),
+                ));
+            }
+            let offset = u64::from_le_bytes(rest[..8].try_into().expect("8 bytes"));
+            Ok(BulkFrame::Chunk {
+                offset,
+                data: rest[8..].to_vec(),
+            })
+        }
+        TAG_BULK_ACK => Ok(BulkFrame::Ack(
+            serde_json::from_slice(rest).map_err(json_err)?,
+        )),
+        TAG_BULK_FINISH => Ok(BulkFrame::Finish(
+            serde_json::from_slice(rest).map_err(json_err)?,
+        )),
+        TAG_BULK_COMPLETE => Ok(BulkFrame::Complete(
+            serde_json::from_slice(rest).map_err(json_err)?,
+        )),
+        TAG_BULK_ERROR => Ok(BulkFrame::Error(
+            serde_json::from_slice(rest).map_err(json_err)?,
+        )),
+        TAG_PING | TAG_PONG => {
+            let seq = match rest.len() {
+                0 => 0,
+                8 => u64::from_le_bytes(rest.try_into().expect("8 bytes")),
+                n => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("invalid heartbeat payload length {n}"),
+                    ));
+                }
+            };
+            Ok(if tag == TAG_PING {
+                BulkFrame::Ping(seq)
+            } else {
+                BulkFrame::Pong(seq)
+            })
+        }
+        other => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unknown bulk frame tag {other:#04x}"),
+        )),
+    }
+}
+
+/// Reads a single [`BulkFrame`], returning `Ok(None)` on clean EOF.
+pub fn read_bulk_frame(r: &mut impl Read) -> io::Result<Option<BulkFrame>> {
+    read_bounded_payload(r, MAX_BULK_CHUNK_LEN as u32 + 9)?
+        .map(|payload| decode_bulk_frame(&payload))
+        .transpose()
 }
 
 /// Validates an SSH destination token so it cannot inject SSH CLI options.
@@ -664,6 +898,9 @@ mod tests {
             build_seq: Some(42),
             terminal_id: None,
             run_id: None,
+            transfer_id: None,
+            total_bytes: None,
+            sha256: None,
             heartbeat_interval_ms: 5000,
             heartbeat_timeout_ms: 20000,
         });

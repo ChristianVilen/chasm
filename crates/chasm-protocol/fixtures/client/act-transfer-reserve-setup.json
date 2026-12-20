@@ -1,0 +1,17 @@
+{
+  "Act": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA4",
+    "action": {
+      "Transfer": {
+        "action": {
+          "ReserveAndSetup": {
+            "transfer_id": "tx-1",
+            "project": "p1",
+            "branch": "wt-1",
+            "trust_setup": false
+          }
+        }
+      }
+    }
+  }
+}

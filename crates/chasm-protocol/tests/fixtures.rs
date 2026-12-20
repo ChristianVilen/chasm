@@ -496,6 +496,33 @@ fn fixtures_cover_every_variant() {
             variants::<chasm_protocol::CheckoutValidation>(),
         ),
         ("ProjectKind", variants::<chasm_protocol::ProjectKind>()),
+        (
+            "TransferAction",
+            variants::<chasm_protocol::TransferAction>(),
+        ),
+        (
+            "TransferCreated",
+            variants::<chasm_protocol::TransferCreated>(),
+        ),
+        ("TransferFetch", variants::<chasm_protocol::TransferFetch>()),
+        (
+            "TransferFetchBody",
+            variants::<chasm_protocol::TransferFetchBody>(),
+        ),
+        (
+            "TransferDirection",
+            variants::<chasm_protocol::TransferDirection>(),
+        ),
+        ("TransferState", variants::<chasm_protocol::TransferState>()),
+        ("TransferMode", variants::<chasm_protocol::TransferMode>()),
+        (
+            "SinceDepartureDiff",
+            variants::<chasm_protocol::SinceDepartureDiff>(),
+        ),
+        (
+            "TransferErrorCode",
+            variants::<chasm_protocol::TransferErrorCode>(),
+        ),
         ("AnsweredBy", variants::<chasm_protocol::AnsweredBy>()),
         ("Result", &["Ok", "Err"][..]),
     ]);

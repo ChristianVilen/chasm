@@ -15,7 +15,10 @@ use chasm_client::bridge::{
     BridgeReady, BridgeStatus, BridgeTiming, DaemonState, read_bounded_payload, read_bridge_frame,
     read_handshake, write_bridge_frame, write_handshake,
 };
-use chasm_client::ssh::{SshConfig, SshConnector, SshTransport, open_terminal_stream};
+use chasm_client::ssh::{
+    SshConfig, SshConnector, SshTransport, download_transfer_bundle, open_terminal_stream,
+    upload_transfer_bundle,
+};
 use chasm_client::{Client, Config, Event, IdentityMismatch};
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_core::daemon::{self, DaemonLock};
@@ -111,6 +114,10 @@ fn main() {
         (
             "bridge_read_bounded_rejects_truncated_and_corrupt_frames",
             bridge_read_bounded_rejects_truncated_and_corrupt_frames,
+        ),
+        (
+            "bridge_bulk_transfer_upload_resume_download_and_rejections",
+            bridge_bulk_transfer_upload_resume_download_and_rejections,
         ),
     ];
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -587,6 +594,9 @@ fn run_fake_peer(mode: &str) {
             build_seq: Some(1),
             terminal_id: None,
             run_id: None,
+            transfer_id: None,
+            total_bytes: None,
+            sha256: None,
             heartbeat_interval_ms: 50,
             heartbeat_timeout_ms: 2000,
         })
@@ -997,4 +1007,158 @@ fn ssh_connector_probe_wake_disconnects_half_open_peer() {
 fn bridge_read_bounded_rejects_truncated_and_corrupt_frames() {
     let err = read_bounded_payload(&mut &[1u8, 0, 0][..], 1024).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+}
+
+fn bridge_bulk_transfer_upload_resume_download_and_rejections() {
+    use sha2::{Digest, Sha256};
+
+    let chasm = Chasm::start("bridge-bulk", 0);
+    let status: BridgeStatus =
+        serde_json::from_str(&chasm.ok(&["bridge", "--status", "--channel", &chasm.channel]))
+            .unwrap();
+    let store_id = status.store_id.clone().unwrap();
+
+    // Prepare a deterministic local bundle file (~300 KiB so it spans multiple chunks).
+    let tmp = tempfile::tempdir().unwrap();
+    let src_bundle = tmp.path().join("send.bundle");
+    let mut payload = Vec::with_capacity(300 * 1024);
+    for i in 0u32..(300 * 1024) {
+        payload.push((i.wrapping_mul(31).wrapping_add(7)) as u8);
+    }
+    std::fs::write(&src_bundle, &payload).unwrap();
+    let total_bytes = payload.len() as u64;
+    let digest = Sha256::digest(&payload);
+    let sha_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+
+    let uid = std::os::unix::fs::MetadataExt::uid(&chasm.home.path().metadata().unwrap());
+    let paths = ChannelPaths::new(
+        Channel::parse(&chasm.channel).unwrap(),
+        chasm.home.path(),
+        uid,
+    );
+    let mut env = vec![
+        ("HOME".into(), chasm.home.path().display().to_string()),
+        ("CHASM_CHANNEL".into(), chasm.channel.clone()),
+    ];
+    for (k, v) in &chasm.vars {
+        env.push(((*k).to_owned(), v.to_string_lossy().into_owned()));
+    }
+    let cfg = SshConfig::new(
+        SshTransport::Command {
+            program: chasm_bin(),
+            args: Vec::new(),
+            env,
+        },
+        &chasm.channel,
+    )
+    .with_pinned_store_id(&store_id);
+
+    // Wrong store_id fails closed.
+    let bad_store_cfg = cfg.clone().with_pinned_store_id("0000000000000000");
+    assert!(
+        upload_transfer_bundle(
+            &bad_store_cfg,
+            "tx-bad-store",
+            &src_bundle,
+            total_bytes,
+            &sha_hex,
+            10 << 20,
+            |_| {}
+        )
+        .is_err()
+    );
+
+    // Oversized bundle rejected before uploading bytes.
+    assert!(
+        upload_transfer_bundle(
+            &cfg,
+            "tx-too-big",
+            &src_bundle,
+            total_bytes,
+            &sha_hex,
+            1024,
+            |_| {}
+        )
+        .is_err()
+    );
+
+    // Seed a valid partial file (first 64 KiB) to exercise prefix-SHA256 resume.
+    let staging_dir = paths.data_dir.join("transfers").join("staging");
+    std::fs::create_dir_all(&staging_dir).unwrap();
+    let part_path = staging_dir.join("tx-resume.part");
+    std::fs::write(&part_path, &payload[..65536]).unwrap();
+
+    let receipt = upload_transfer_bundle(
+        &cfg,
+        "tx-resume",
+        &src_bundle,
+        total_bytes,
+        &sha_hex,
+        10 << 20,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(receipt.received_bytes, total_bytes);
+    assert_eq!(receipt.sha256, sha_hex);
+    assert_eq!(receipt.resumed_from, 65536);
+    assert!(!part_path.exists());
+    let staged_bundle = staging_dir.join("tx-resume.bundle");
+    assert_eq!(std::fs::read(&staged_bundle).unwrap(), payload);
+
+    // Idempotent re-upload returns Complete immediately.
+    let reupload = upload_transfer_bundle(
+        &cfg,
+        "tx-resume",
+        &src_bundle,
+        total_bytes,
+        &sha_hex,
+        10 << 20,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(reupload.resumed_from, total_bytes);
+
+    // Corrupt partial file triggers clean restart from offset 0.
+    let corrupt_part = staging_dir.join("tx-corrupt-resume.part");
+    std::fs::write(&corrupt_part, vec![0xAAu8; 4096]).unwrap();
+    let restarted = upload_transfer_bundle(
+        &cfg,
+        "tx-corrupt-resume",
+        &src_bundle,
+        total_bytes,
+        &sha_hex,
+        10 << 20,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(restarted.resumed_from, 0);
+    assert_eq!(restarted.received_bytes, total_bytes);
+
+    // Wrong digest fails and deletes partial staging.
+    let bad_sha = "0".repeat(64);
+    assert!(
+        upload_transfer_bundle(
+            &cfg,
+            "tx-bad-sha",
+            &src_bundle,
+            total_bytes,
+            &bad_sha,
+            10 << 20,
+            |_| {}
+        )
+        .is_err()
+    );
+    assert!(!staging_dir.join("tx-bad-sha.part").exists());
+    assert!(!staging_dir.join("tx-bad-sha.bundle").exists());
+
+    // Download round-trip from returns bucket verifies exact bytes & SHA-256.
+    let returns_dir = paths.data_dir.join("transfers").join("returns");
+    std::fs::create_dir_all(&returns_dir).unwrap();
+    std::fs::write(returns_dir.join("tx-ret.bundle"), &payload).unwrap();
+    let dl_dest = tmp.path().join("downloaded.bundle");
+    let dl =
+        download_transfer_bundle(&cfg, "tx-ret", "returns", &dl_dest, 10 << 20, |_| {}).unwrap();
+    assert_eq!(dl.received_bytes, total_bytes);
+    assert_eq!(dl.sha256, sha_hex);
+    assert_eq!(std::fs::read(&dl_dest).unwrap(), payload);
 }

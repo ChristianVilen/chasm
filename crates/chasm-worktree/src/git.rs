@@ -46,6 +46,34 @@ pub fn leased(tools: &Tools, dir: &Path) -> Command {
     cmd
 }
 
+/// [`leased`], additionally disabling Git hooks, replace objects, and
+/// interactive prompts, and stripping inherited repository/index environment
+/// variables. Used for transfer checkouts so untrusted hooks never execute.
+pub fn leased_no_hooks(tools: &Tools, dir: &Path) -> Command {
+    let mut cmd = leased(tools, dir);
+    for key in [
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "transfer.fsckObjects=true",
+            "-c",
+            "fetch.fsckObjects=true",
+        ]);
+    cmd
+}
+
 /// Runs git in `dir`; its stdout, or an error naming the command with git's
 /// stderr.
 pub fn run<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<Vec<u8>, Error>

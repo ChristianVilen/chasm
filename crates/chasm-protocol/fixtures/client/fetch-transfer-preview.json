@@ -1,0 +1,18 @@
+{
+  "Fetch": {
+    "req": 36,
+    "what": {
+      "Transfer": {
+        "query": {
+          "Preview": {
+            "project": "p1",
+            "worktree": "/repo",
+            "mode": {
+              "CommittedOnly": {}
+            }
+          }
+        }
+      }
+    }
+  }
+}

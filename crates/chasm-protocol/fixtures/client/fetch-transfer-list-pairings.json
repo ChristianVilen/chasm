@@ -1,0 +1,12 @@
+{
+  "Fetch": {
+    "req": 36,
+    "what": {
+      "Transfer": {
+        "query": {
+          "ListPairings": {}
+        }
+      }
+    }
+  }
+}

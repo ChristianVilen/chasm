@@ -13,8 +13,10 @@
 //!   terminal run's live PTY shim socket on its own stream.
 
 use std::collections::VecDeque;
-use std::io::{self, BufReader, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -22,10 +24,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_client::bridge::{
-    BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame, BridgeHandshake, BridgeMode,
-    BridgeReady, BridgeStatus, BridgeTiming, DaemonState, MAX_DATA_PAYLOAD_LEN,
-    encode_bridge_frame, encode_ping_frame, encode_pong_frame, read_bounded_payload,
-    validate_store_id, write_handshake,
+    BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BULK_ACK_INTERVAL, BridgeErrorCode, BridgeFrame,
+    BridgeHandshake, BridgeMode, BridgeReady, BridgeStatus, BridgeTiming, BulkAck, BulkComplete,
+    BulkError, BulkFinish, BulkFrame, BulkResume, DaemonState, MAX_BULK_BUNDLE_BYTES,
+    MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, encode_bridge_frame, encode_ping_frame,
+    encode_pong_frame, read_bounded_payload, read_bulk_frame, validate_sha256_hex,
+    validate_store_id, validate_transfer_id, write_bulk_frame, write_handshake,
 };
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_core::daemon::{self, DaemonLock};
@@ -37,6 +41,7 @@ use chasm_run::session_dir::{self, ExitInfo, Intent};
 use chasm_shim_protocol::ShimKind;
 use chasm_shim_protocol::framing::write_frame;
 use clap::Args;
+use sha2::{Digest, Sha256};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const WATCHDOG_TICK: Duration = Duration::from_millis(100);
@@ -63,6 +68,35 @@ pub(crate) struct BridgeCmd {
     /// Run sequence for `--terminal`.
     #[arg(long, requires = "terminal")]
     run: Option<String>,
+    /// Stage an incoming bundle off the command stream into the channel's
+    /// private transfer staging directory.
+    #[arg(
+        long,
+        conflicts_with_all = ["status", "terminal", "run", "transfer_download"],
+        requires_all = ["expected_bytes", "expected_sha256"]
+    )]
+    transfer_upload: Option<String>,
+    /// Stream a staged return/outgoing bundle off the command stream.
+    #[arg(
+        long,
+        conflicts_with_all = ["status", "terminal", "run", "transfer_upload"]
+    )]
+    transfer_download: Option<String>,
+    /// Expected exact bundle byte length for `--transfer-upload`.
+    #[arg(long, requires = "transfer_upload")]
+    expected_bytes: Option<u64>,
+    /// Expected lowercase SHA-256 hex digest for `--transfer-upload`.
+    #[arg(long, requires = "transfer_upload")]
+    expected_sha256: Option<String>,
+    /// Maximum allowed bundle size in bytes for `--transfer-upload`.
+    #[arg(long, default_value_t = MAX_BULK_BUNDLE_BYTES)]
+    max_bytes: u64,
+    /// Starting byte offset for `--transfer-download`.
+    #[arg(long, default_value_t = 0)]
+    offset: u64,
+    /// Bundle bucket for `--transfer-download` (`returns` or `staging`).
+    #[arg(long, default_value = "returns")]
+    transfer_kind: String,
     /// Heartbeat ping interval in milliseconds.
     #[arg(long)]
     heartbeat_ms: Option<u64>,
@@ -121,6 +155,29 @@ pub(crate) fn run(args: BridgeCmd) -> ExitCode {
             None,
         );
         return ExitCode::from(EXIT_HANDSHAKE);
+    }
+
+    if let Some(transfer_id) = &args.transfer_upload {
+        return run_transfer_upload(
+            &paths,
+            args.store_id.as_deref(),
+            transfer_id,
+            args.expected_bytes.expect("clap requires"),
+            args.expected_sha256.as_deref().expect("clap requires"),
+            args.max_bytes,
+            timing,
+        );
+    }
+    if let Some(transfer_id) = &args.transfer_download {
+        return run_transfer_download(
+            &paths,
+            args.store_id.as_deref(),
+            transfer_id,
+            &args.transfer_kind,
+            args.offset,
+            args.max_bytes,
+            timing,
+        );
     }
 
     if let (Some(terminal), Some(run)) = (&args.terminal, &args.run) {
@@ -615,6 +672,9 @@ fn run_daemon(
         build_seq: Some(info.build_seq),
         terminal_id: None,
         run_id: None,
+        transfer_id: None,
+        total_bytes: None,
+        sha256: None,
         heartbeat_interval_ms: timing.heartbeat_interval.as_millis() as u64,
         heartbeat_timeout_ms: timing.heartbeat_timeout.as_millis() as u64,
     });
@@ -883,6 +943,9 @@ fn run_terminal(
         build_seq: Some(chasm_build::BUILD_SEQ),
         terminal_id: Some(terminal_str),
         run_id: Some(run_str),
+        transfer_id: None,
+        total_bytes: None,
+        sha256: None,
         heartbeat_interval_ms: timing.heartbeat_interval.as_millis() as u64,
         heartbeat_timeout_ms: timing.heartbeat_timeout.as_millis() as u64,
     });
@@ -1255,6 +1318,783 @@ fn is_shutdown_for_upgrade(payload: &[u8]) -> bool {
             wire::decode::<ClientMsg>(payload),
             Ok(ClientMsg::ShutdownForUpgrade { .. })
         )
+}
+
+fn run_transfer_upload(
+    paths: &ChannelPaths,
+    expected_store_id: Option<&str>,
+    transfer_id: &str,
+    expected_bytes: u64,
+    expected_sha256: &str,
+    max_bytes: u64,
+    timing: BridgeTiming,
+) -> ExitCode {
+    let channel = paths.channel.to_string();
+    let Some(expected_store_id) = expected_store_id else {
+        emit_error(
+            BridgeErrorCode::StoreMismatch,
+            "--store-id is required for bulk transfer uploads".into(),
+            Some(channel),
+            None,
+            None,
+            None,
+        );
+        return ExitCode::from(EXIT_HANDSHAKE);
+    };
+    if let Err(msg) = validate_transfer_id(transfer_id) {
+        emit_error(
+            BridgeErrorCode::InvalidTransfer,
+            msg,
+            Some(channel),
+            None,
+            None,
+            None,
+        );
+        return ExitCode::from(EXIT_HANDSHAKE);
+    }
+    let expected_sha256 = match validate_sha256_hex(expected_sha256) {
+        Ok(s) => s,
+        Err(msg) => {
+            emit_error(
+                BridgeErrorCode::InvalidTransfer,
+                msg,
+                Some(channel),
+                None,
+                None,
+                None,
+            );
+            return ExitCode::from(EXIT_HANDSHAKE);
+        }
+    };
+    let cap = max_bytes.min(MAX_BULK_BUNDLE_BYTES);
+    if expected_bytes == 0 || expected_bytes > cap {
+        emit_error(
+            BridgeErrorCode::BundleTooLarge,
+            format!("bundle size {expected_bytes} exceeds cap {cap}"),
+            Some(channel),
+            None,
+            None,
+            None,
+        );
+        return ExitCode::from(EXIT_HANDSHAKE);
+    }
+
+    let socket = match verified_daemon_socket(paths) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            emit_error(code, msg, Some(channel), None, None, None);
+            return ExitCode::from(EXIT_HANDSHAKE);
+        }
+    };
+    let info = match verify_daemon_identity(paths, &socket, Some(expected_store_id)) {
+        Ok(info) => info,
+        Err(code) => return code,
+    };
+
+    let staging_dir = paths.data_dir.join("transfers").join("staging");
+    if let Err(e) = ensure_private_dir(&staging_dir) {
+        emit_error(
+            BridgeErrorCode::Internal,
+            format!("cannot prepare staging directory: {e}"),
+            Some(channel),
+            Some(info.store_id),
+            None,
+            None,
+        );
+        return ExitCode::from(EXIT_HANDSHAKE);
+    }
+    let bundle_path = staging_dir.join(format!("{transfer_id}.bundle"));
+    let part_path = staging_dir.join(format!("{transfer_id}.part"));
+    let lock_path = staging_dir.join(format!(".{transfer_id}.lock"));
+    let _upload_lock = match try_lock_transfer(&lock_path) {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            emit_error(
+                BridgeErrorCode::InvalidTransfer,
+                format!("another upload is already active for transfer {transfer_id}"),
+                Some(channel),
+                Some(info.store_id),
+                None,
+                None,
+            );
+            return ExitCode::from(EXIT_HANDSHAKE);
+        }
+        Err(e) => {
+            emit_error(
+                BridgeErrorCode::Internal,
+                format!("cannot acquire upload lock: {e}"),
+                Some(channel),
+                Some(info.store_id),
+                None,
+                None,
+            );
+            return ExitCode::from(EXIT_HANDSHAKE);
+        }
+    };
+
+    // Idempotent completion if the exact verified bundle is already staged.
+    // Refuse to overwrite an existing completed bundle with different bytes/digest.
+    if let Ok(meta) = fs::symlink_metadata(&bundle_path) {
+        if meta.is_file()
+            && meta.len() == expected_bytes
+            && hash_file(&bundle_path, expected_bytes).ok().as_deref()
+                == Some(expected_sha256.as_str())
+        {
+            let ready = BridgeHandshake::Ready(BridgeReady {
+                magic: BRIDGE_READY_MAGIC.into(),
+                bridge_protocol: BRIDGE_PROTOCOL,
+                mode: BridgeMode::TransferUpload,
+                channel,
+                store_id: Some(info.store_id),
+                instance: Some(info.instance),
+                protocol: Some(info.protocol),
+                build_id: Some(info.build_id),
+                build_seq: Some(info.build_seq),
+                terminal_id: None,
+                run_id: None,
+                transfer_id: Some(transfer_id.to_owned()),
+                total_bytes: Some(expected_bytes),
+                sha256: Some(expected_sha256.clone()),
+                heartbeat_interval_ms: timing.heartbeat_interval.as_millis() as u64,
+                heartbeat_timeout_ms: timing.heartbeat_timeout.as_millis() as u64,
+            });
+            let mut stdout = io::stdout().lock();
+            if write_handshake(&mut stdout, &ready).is_err() {
+                return ExitCode::FAILURE;
+            }
+            let _ = write_bulk_frame(
+                &mut stdout,
+                &BulkFrame::Complete(BulkComplete {
+                    received_bytes: expected_bytes,
+                    sha256: expected_sha256,
+                }),
+            );
+            return ExitCode::SUCCESS;
+        }
+        emit_error(
+            BridgeErrorCode::InvalidTransfer,
+            format!(
+                "transfer {transfer_id} already has an immutable staged bundle with different content"
+            ),
+            Some(channel),
+            Some(info.store_id),
+            None,
+            None,
+        );
+        return ExitCode::from(EXIT_HANDSHAKE);
+    }
+
+    // Check existing partial file for resume.
+    let (resume_offset, prefix_sha) = match fs::symlink_metadata(&part_path) {
+        Ok(meta) if meta.is_file() && meta.len() <= expected_bytes => {
+            let len = meta.len();
+            match hash_file(&part_path, len) {
+                Ok(sha) => (len, sha),
+                Err(_) => {
+                    let _ = fs::remove_file(&part_path);
+                    (0, empty_sha256())
+                }
+            }
+        }
+        Ok(_) => {
+            let _ = fs::remove_file(&part_path);
+            (0, empty_sha256())
+        }
+        Err(_) => (0, empty_sha256()),
+    };
+
+    // Free-disk-space check for remaining bytes (plus small headroom).
+    let remaining = expected_bytes.saturating_sub(resume_offset);
+    if let Some(free) = free_bytes(&staging_dir)
+        && free < remaining.saturating_add(4 << 20)
+    {
+        emit_error(
+            BridgeErrorCode::InsufficientSpace,
+            format!(
+                "insufficient disk space in staging directory (need {remaining} bytes, free {free} bytes)"
+            ),
+            Some(channel),
+            Some(info.store_id),
+            None,
+            None,
+        );
+        return ExitCode::from(EXIT_HANDSHAKE);
+    }
+
+    let mut file = match open_part_file(&part_path, resume_offset) {
+        Ok(f) => f,
+        Err(e) => {
+            emit_error(
+                BridgeErrorCode::Internal,
+                format!("cannot open staging file: {e}"),
+                Some(channel),
+                Some(info.store_id),
+                None,
+                None,
+            );
+            return ExitCode::from(EXIT_HANDSHAKE);
+        }
+    };
+
+    let ready = BridgeHandshake::Ready(BridgeReady {
+        magic: BRIDGE_READY_MAGIC.into(),
+        bridge_protocol: BRIDGE_PROTOCOL,
+        mode: BridgeMode::TransferUpload,
+        channel,
+        store_id: Some(info.store_id),
+        instance: Some(info.instance),
+        protocol: Some(info.protocol),
+        build_id: Some(info.build_id),
+        build_seq: Some(info.build_seq),
+        terminal_id: None,
+        run_id: None,
+        transfer_id: Some(transfer_id.to_owned()),
+        total_bytes: Some(expected_bytes),
+        sha256: Some(expected_sha256.clone()),
+        heartbeat_interval_ms: timing.heartbeat_interval.as_millis() as u64,
+        heartbeat_timeout_ms: timing.heartbeat_timeout.as_millis() as u64,
+    });
+    let mut stdout = io::stdout().lock();
+    if write_handshake(&mut stdout, &ready).is_err() {
+        return ExitCode::FAILURE;
+    }
+    if write_bulk_frame(
+        &mut stdout,
+        &BulkFrame::Resume(BulkResume {
+            offset: resume_offset,
+            prefix_sha256: prefix_sha,
+        }),
+    )
+    .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+
+    let mut current_offset = resume_offset;
+    let mut last_ack = resume_offset;
+    let mut hasher = Sha256::new();
+    if resume_offset > 0
+        && let Err(e) = feed_prefix_into_hasher(&part_path, resume_offset, &mut hasher)
+    {
+        let _ = write_bulk_frame(
+            &mut stdout,
+            &BulkFrame::Error(BulkError {
+                code: "io_error".into(),
+                message: e.to_string(),
+                retryable: true,
+            }),
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let mut stdin = io::stdin().lock();
+    loop {
+        let frame = match read_bulk_frame(&mut stdin) {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                // Interrupted upload: leave `.part` intact for future resume.
+                let _ = file.sync_all();
+                return ExitCode::FAILURE;
+            }
+            Err(e) => {
+                let _ = file.sync_all();
+                let _ = write_bulk_frame(
+                    &mut stdout,
+                    &BulkFrame::Error(BulkError {
+                        code: "frame_error".into(),
+                        message: e.to_string(),
+                        retryable: true,
+                    }),
+                );
+                return ExitCode::FAILURE;
+            }
+        };
+        match frame {
+            BulkFrame::Ping(seq) => {
+                if write_bulk_frame(&mut stdout, &BulkFrame::Pong(seq)).is_err() {
+                    return ExitCode::FAILURE;
+                }
+            }
+            BulkFrame::Pong(_) => {}
+            BulkFrame::Chunk { offset, data } => {
+                // Client signals prefix mismatch by restarting at offset 0.
+                if offset == 0 && current_offset > 0 {
+                    if let Err(e) = file.set_len(0).and_then(|()| file.seek(SeekFrom::Start(0))) {
+                        let _ = write_bulk_frame(
+                            &mut stdout,
+                            &BulkFrame::Error(BulkError {
+                                code: "io_error".into(),
+                                message: e.to_string(),
+                                retryable: true,
+                            }),
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                    current_offset = 0;
+                    last_ack = 0;
+                    hasher = Sha256::new();
+                }
+                if offset != current_offset {
+                    let _ = write_bulk_frame(
+                        &mut stdout,
+                        &BulkFrame::Error(BulkError {
+                            code: "offset_mismatch".into(),
+                            message: format!("expected offset {current_offset}, got {offset}"),
+                            retryable: true,
+                        }),
+                    );
+                    return ExitCode::FAILURE;
+                }
+                let next = match current_offset.checked_add(data.len() as u64) {
+                    Some(n) if n <= expected_bytes => n,
+                    _ => {
+                        let _ = write_bulk_frame(
+                            &mut stdout,
+                            &BulkFrame::Error(BulkError {
+                                code: "bundle_too_large".into(),
+                                message: "chunk exceeds expected bundle length".into(),
+                                retryable: false,
+                            }),
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+                if let Err(e) = file.write_all(&data) {
+                    let _ = write_bulk_frame(
+                        &mut stdout,
+                        &BulkFrame::Error(BulkError {
+                            code: "write_error".into(),
+                            message: e.to_string(),
+                            retryable: true,
+                        }),
+                    );
+                    return ExitCode::FAILURE;
+                }
+                hasher.update(&data);
+                current_offset = next;
+                if current_offset.saturating_sub(last_ack) >= BULK_ACK_INTERVAL {
+                    if let Err(e) = file.sync_data() {
+                        let _ = write_bulk_frame(
+                            &mut stdout,
+                            &BulkFrame::Error(BulkError {
+                                code: "sync_error".into(),
+                                message: e.to_string(),
+                                retryable: true,
+                            }),
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                    last_ack = current_offset;
+                    if write_bulk_frame(
+                        &mut stdout,
+                        &BulkFrame::Ack(BulkAck {
+                            received_bytes: current_offset,
+                        }),
+                    )
+                    .is_err()
+                    {
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            BulkFrame::Finish(BulkFinish {
+                total_bytes,
+                sha256,
+            }) => {
+                let actual_sha = hex_lower(&hasher.finalize());
+                let finish_sha = sha256.to_ascii_lowercase();
+                if total_bytes != expected_bytes || current_offset != expected_bytes {
+                    let _ = fs::remove_file(&part_path);
+                    let _ = write_bulk_frame(
+                        &mut stdout,
+                        &BulkFrame::Error(BulkError {
+                            code: "length_mismatch".into(),
+                            message: format!(
+                                "expected {expected_bytes} bytes, received {current_offset} (finish declared {total_bytes})"
+                            ),
+                            retryable: true,
+                        }),
+                    );
+                    return ExitCode::FAILURE;
+                }
+                if actual_sha != expected_sha256 || finish_sha != expected_sha256 {
+                    let _ = fs::remove_file(&part_path);
+                    let _ = write_bulk_frame(
+                        &mut stdout,
+                        &BulkFrame::Error(BulkError {
+                            code: "digest_mismatch".into(),
+                            message: format!(
+                                "expected SHA-256 {expected_sha256}, got {actual_sha}"
+                            ),
+                            retryable: true,
+                        }),
+                    );
+                    return ExitCode::FAILURE;
+                }
+                if let Err(e) = file.sync_all() {
+                    let _ = write_bulk_frame(
+                        &mut stdout,
+                        &BulkFrame::Error(BulkError {
+                            code: "sync_error".into(),
+                            message: e.to_string(),
+                            retryable: true,
+                        }),
+                    );
+                    return ExitCode::FAILURE;
+                }
+                drop(file);
+                if let Err(e) = fs::rename(&part_path, &bundle_path) {
+                    let _ = write_bulk_frame(
+                        &mut stdout,
+                        &BulkFrame::Error(BulkError {
+                            code: "rename_error".into(),
+                            message: e.to_string(),
+                            retryable: true,
+                        }),
+                    );
+                    return ExitCode::FAILURE;
+                }
+                sync_dir(&staging_dir);
+                let _ = write_bulk_frame(
+                    &mut stdout,
+                    &BulkFrame::Complete(BulkComplete {
+                        received_bytes: expected_bytes,
+                        sha256: expected_sha256,
+                    }),
+                );
+                return ExitCode::SUCCESS;
+            }
+            BulkFrame::Error(_)
+            | BulkFrame::Resume(_)
+            | BulkFrame::Ack(_)
+            | BulkFrame::Complete(_) => {
+                let _ = file.sync_all();
+                let _ = write_bulk_frame(
+                    &mut stdout,
+                    &BulkFrame::Error(BulkError {
+                        code: "unexpected_frame".into(),
+                        message: "unexpected bulk frame from uploader".into(),
+                        retryable: false,
+                    }),
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+}
+
+fn run_transfer_download(
+    paths: &ChannelPaths,
+    expected_store_id: Option<&str>,
+    transfer_id: &str,
+    transfer_kind: &str,
+    offset: u64,
+    max_bytes: u64,
+    timing: BridgeTiming,
+) -> ExitCode {
+    let channel = paths.channel.to_string();
+    let Some(expected_store_id) = expected_store_id else {
+        emit_error(
+            BridgeErrorCode::StoreMismatch,
+            "--store-id is required for bulk transfer downloads".into(),
+            Some(channel),
+            None,
+            None,
+            None,
+        );
+        return ExitCode::from(EXIT_HANDSHAKE);
+    };
+    if let Err(msg) = validate_transfer_id(transfer_id) {
+        emit_error(
+            BridgeErrorCode::InvalidTransfer,
+            msg,
+            Some(channel),
+            None,
+            None,
+            None,
+        );
+        return ExitCode::from(EXIT_HANDSHAKE);
+    }
+    let bucket = match transfer_kind {
+        "returns" => "returns",
+        "staging" => "staging",
+        other => {
+            emit_error(
+                BridgeErrorCode::InvalidTransfer,
+                format!("invalid transfer bucket {other:?}"),
+                Some(channel),
+                None,
+                None,
+                None,
+            );
+            return ExitCode::from(EXIT_HANDSHAKE);
+        }
+    };
+    let socket = match verified_daemon_socket(paths) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            emit_error(code, msg, Some(channel), None, None, None);
+            return ExitCode::from(EXIT_HANDSHAKE);
+        }
+    };
+    let info = match verify_daemon_identity(paths, &socket, Some(expected_store_id)) {
+        Ok(info) => info,
+        Err(code) => return code,
+    };
+
+    let bundle_path = paths
+        .data_dir
+        .join("transfers")
+        .join(bucket)
+        .join(format!("{transfer_id}.bundle"));
+    let meta = match fs::symlink_metadata(&bundle_path) {
+        Ok(m) if m.is_file() => m,
+        _ => {
+            emit_error(
+                BridgeErrorCode::TransferNotFound,
+                format!("staged bundle {transfer_id} not found in {bucket}"),
+                Some(channel),
+                Some(info.store_id),
+                None,
+                None,
+            );
+            return ExitCode::from(EXIT_HANDSHAKE);
+        }
+    };
+    let total_bytes = meta.len();
+    let cap = max_bytes.min(MAX_BULK_BUNDLE_BYTES);
+    if total_bytes > cap {
+        emit_error(
+            BridgeErrorCode::BundleTooLarge,
+            format!("bundle size {total_bytes} exceeds cap {cap}"),
+            Some(channel),
+            Some(info.store_id),
+            None,
+            None,
+        );
+        return ExitCode::from(EXIT_HANDSHAKE);
+    }
+    if offset > total_bytes {
+        emit_error(
+            BridgeErrorCode::InvalidTransfer,
+            format!("offset {offset} exceeds bundle length {total_bytes}"),
+            Some(channel),
+            Some(info.store_id),
+            None,
+            None,
+        );
+        return ExitCode::from(EXIT_HANDSHAKE);
+    }
+    let sha256 = match hash_file(&bundle_path, total_bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            emit_error(
+                BridgeErrorCode::Internal,
+                format!("cannot hash bundle: {e}"),
+                Some(channel),
+                Some(info.store_id),
+                None,
+                None,
+            );
+            return ExitCode::from(EXIT_HANDSHAKE);
+        }
+    };
+    let mut file = match File::open(&bundle_path) {
+        Ok(f) => f,
+        Err(e) => {
+            emit_error(
+                BridgeErrorCode::Internal,
+                format!("cannot open bundle: {e}"),
+                Some(channel),
+                Some(info.store_id),
+                None,
+                None,
+            );
+            return ExitCode::from(EXIT_HANDSHAKE);
+        }
+    };
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return ExitCode::FAILURE;
+    }
+
+    let ready = BridgeHandshake::Ready(BridgeReady {
+        magic: BRIDGE_READY_MAGIC.into(),
+        bridge_protocol: BRIDGE_PROTOCOL,
+        mode: BridgeMode::TransferDownload,
+        channel,
+        store_id: Some(info.store_id),
+        instance: Some(info.instance),
+        protocol: Some(info.protocol),
+        build_id: Some(info.build_id),
+        build_seq: Some(info.build_seq),
+        terminal_id: None,
+        run_id: None,
+        transfer_id: Some(transfer_id.to_owned()),
+        total_bytes: Some(total_bytes),
+        sha256: Some(sha256.clone()),
+        heartbeat_interval_ms: timing.heartbeat_interval.as_millis() as u64,
+        heartbeat_timeout_ms: timing.heartbeat_timeout.as_millis() as u64,
+    });
+    let mut stdout = io::stdout().lock();
+    if write_handshake(&mut stdout, &ready).is_err() {
+        return ExitCode::FAILURE;
+    }
+
+    let mut cur = offset;
+    let mut buf = vec![0u8; MAX_BULK_CHUNK_LEN];
+    while cur < total_bytes {
+        let want = ((total_bytes - cur) as usize).min(buf.len());
+        let n = match file.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let _ = write_bulk_frame(
+                    &mut stdout,
+                    &BulkFrame::Error(BulkError {
+                        code: "read_error".into(),
+                        message: e.to_string(),
+                        retryable: true,
+                    }),
+                );
+                return ExitCode::FAILURE;
+            }
+        };
+        if write_bulk_frame(
+            &mut stdout,
+            &BulkFrame::Chunk {
+                offset: cur,
+                data: buf[..n].to_vec(),
+            },
+        )
+        .is_err()
+        {
+            return ExitCode::FAILURE;
+        }
+        cur += n as u64;
+    }
+    if write_bulk_frame(
+        &mut stdout,
+        &BulkFrame::Finish(BulkFinish {
+            total_bytes,
+            sha256,
+        }),
+    )
+    .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn try_lock_transfer(path: &Path) -> io::Result<Option<File>> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: `file.as_raw_fd()` is a valid open file descriptor.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::WouldBlock {
+                return Ok(None);
+            }
+            return Err(err);
+        }
+    }
+    Ok(Some(file))
+}
+
+fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn open_part_file(path: &Path, offset: u64) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.set_len(offset)?;
+    file.seek(SeekFrom::Start(offset))?;
+    Ok(file)
+}
+
+fn hash_file(path: &Path, max_len: u64) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    feed_prefix_into_hasher(path, max_len, &mut hasher)?;
+    Ok(hex_lower(&hasher.finalize()))
+}
+
+fn feed_prefix_into_hasher(path: &Path, max_len: u64, hasher: &mut Sha256) -> io::Result<()> {
+    let mut file = File::open(path)?;
+    let mut remaining = max_len;
+    let mut buf = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let want = (remaining as usize).min(buf.len());
+        let n = file.read(&mut buf[..want])?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+fn empty_sha256() -> String {
+    hex_lower(&Sha256::digest([]))
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn sync_dir(dir: &Path) {
+    if let Ok(f) = File::open(dir) {
+        let _ = f.sync_all();
+    }
+}
+
+fn free_bytes(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        #[allow(clippy::unnecessary_cast)]
+        Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 fn emit_error(

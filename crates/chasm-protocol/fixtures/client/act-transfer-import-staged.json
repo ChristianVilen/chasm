@@ -1,0 +1,28 @@
+{
+  "Act": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA4",
+    "action": {
+      "Transfer": {
+        "action": {
+          "ImportStaged": {
+            "transfer_id": "tx-1",
+            "project": "p1",
+            "expected_ref": "refs/chasm/incoming/tx-1",
+            "manifest": {
+              "transfer_id": "tx-1",
+              "ref_name": "refs/chasm/outgoing/tx-1",
+              "tip_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "source_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "tree_oid": "cccccccccccccccccccccccccccccccccccccccc",
+              "is_wip": false,
+              "object_format": "sha1",
+              "bundle_bytes": 128,
+              "bundle_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "is_seed": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

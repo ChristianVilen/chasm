@@ -124,6 +124,7 @@ pub(crate) mod stop_job;
 pub mod terminal;
 mod test_time;
 pub mod titles;
+pub(crate) mod transfer;
 mod watch;
 pub(crate) mod watches;
 pub mod worktree;
@@ -296,6 +297,8 @@ pub struct Shared {
     pub(crate) logins: Arc<signin::Logins>,
     /// Per-request serialization and cancellation for durable remote launches.
     pub(crate) launches: remote_launch::LaunchGuard,
+    /// Per-transfer serialization and cancellation for durable file transfers.
+    pub(crate) transfers: transfer::TransferGuard,
 }
 
 #[derive(Default)]
@@ -498,6 +501,7 @@ impl Daemon {
             watches: Arc::default(),
             logins: Arc::default(),
             launches: remote_launch::LaunchGuard::default(),
+            transfers: transfer::TransferGuard::default(),
         });
         shared.engine.secrets.start(Arc::downgrade(&shared));
         inboxes
@@ -541,6 +545,7 @@ impl Daemon {
         let _ = chasm_worktree::HALFWAY.set(kill_point);
         worktree::git::recover(&self.shared);
         errors.extend(remote_launch::reconcile(&self.shared));
+        errors.extend(transfer::reconcile(&self.shared));
         // After worktree removals settle: theirs is recorded in snapshots.
         merge_removal::reconcile(&self.shared);
         // After reconciling: an interrupted removal's worktree is in the
@@ -880,6 +885,7 @@ impl Shared {
             scheduler_enabled,
             remote_launch: true,
             remote_browse: true,
+            remote_transfer: true,
         }
     }
 

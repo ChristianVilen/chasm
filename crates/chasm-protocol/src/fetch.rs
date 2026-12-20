@@ -421,6 +421,9 @@ pub enum FetchReq {
     /// Validates a path on the destination host as a Git checkout or folder
     /// project without creating or modifying anything.
     ValidateCheckout { path: String },
+    /// Read-only queries for repository pairings, transfer previews, status,
+    /// prerequisite negotiation, and `Since departure` diffs.
+    Transfer { query: Box<crate::TransferFetch> },
 }
 
 /// What a request asked and what became of it.
@@ -691,6 +694,9 @@ pub enum FetchBody {
     },
     ValidateCheckout {
         result: crate::CheckoutValidation,
+    },
+    Transfer {
+        body: Box<crate::TransferFetchBody>,
     },
 }
 

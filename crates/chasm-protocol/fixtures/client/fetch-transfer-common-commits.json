@@ -1,0 +1,17 @@
+{
+  "Fetch": {
+    "req": 36,
+    "what": {
+      "Transfer": {
+        "query": {
+          "CommonCommits": {
+            "project": "p1",
+            "candidates": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

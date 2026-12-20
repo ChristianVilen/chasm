@@ -1,0 +1,28 @@
+{
+  "Act": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA4",
+    "action": {
+      "Transfer": {
+        "action": {
+          "PrepareOutgoing": {
+            "transfer_id": "tx-1",
+            "project": "p1",
+            "worktree": "/repo",
+            "token": {
+              "worktree_top": "/repo",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "index_tree": "cccccccccccccccccccccccccccccccccccccccc",
+              "work_tree": "cccccccccccccccccccccccccccccccccccccccc",
+              "mode": {
+                "WorkingTree": {}
+              },
+              "object_format": "sha1"
+            },
+            "force_seed": false,
+            "is_return": false
+          }
+        }
+      }
+    }
+  }
+}

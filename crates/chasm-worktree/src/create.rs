@@ -79,6 +79,20 @@ pub enum Source {
         index_tree: String,
         work_tree: String,
     },
+    /// A new branch created strictly at an imported transfer tip
+    /// (`refs/chasm/incoming/<transfer_id>` or `returns/<transfer_id>`).
+    /// Never reuses or resets an existing branch.
+    Transfer {
+        transfer_id: String,
+        ref_name: String,
+        tip: String,
+        #[serde(default)]
+        is_wip: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result_head: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work_tree: Option<String>,
+    },
     /// Pull request `number`'s head branch, fetched from `remote` (added
     /// with `url` if it has one), the local branch tracking it and pushing
     /// to it through `push_remote`; based on `base_ref` of `base_remote`
@@ -497,6 +511,55 @@ pub fn new_branch_note(tools: &Tools, root: &Path, branch: &str) -> Result<Optio
     Ok(None)
 }
 
+/// Plans a brand-new linked worktree for an imported transfer snapshot.
+/// Strictly refuses to reuse, attach to, or reset an existing branch or
+/// non-empty directory. Resolves trusted setup files and `post_create` hooks
+/// against the confirmed destination `project.root`.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_transfer(
+    tools: &Tools,
+    project: &Project,
+    branch: &str,
+    transfer_id: &str,
+    ref_name: &str,
+    tip: &str,
+    is_wip: bool,
+    result_head: Option<String>,
+    work_tree: Option<String>,
+    hooks: bool,
+) -> Result<CreatePlan, String> {
+    let root = &project.root;
+    let branch = branch.trim();
+    git::run(tools, root, ["check-ref-format", "--branch", branch])
+        .map_err(|_| format!("{branch:?} isn't a valid branch name"))?;
+    if git::branch_exists(tools, root, branch)? {
+        return Err(format!(
+            "branch {branch} already exists; choose a unique branch name"
+        ));
+    }
+    let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
+    let cfg = config(tools, project, root)?;
+    let handle = cfg.handle(branch);
+    if handle.is_empty() {
+        return Err(format!("{branch:?} gives an empty worktree name"));
+    }
+    let path = resolved(
+        &cfg.worktree_base(root, &tools.env)
+            .map_err(|e| e.to_string())?,
+    )
+    .join(&handle);
+    check_free(&path, &worktrees)?;
+    let source = Source::Transfer {
+        transfer_id: transfer_id.to_owned(),
+        ref_name: ref_name.to_owned(),
+        tip: tip.to_owned(),
+        is_wip,
+        result_head,
+        work_tree,
+    };
+    Ok(build(project, branch, handle, path, source, &cfg, hooks))
+}
+
 /// The prefix of a temporary branch's name.
 pub const TEMPORARY_PREFIX: &str = "wt-";
 /// The length of a temporary branch name's random suffix.
@@ -613,7 +676,16 @@ pub(crate) fn build(
     hooks: bool,
 ) -> CreatePlan {
     let mut steps = vec![Step::Worktree];
-    if matches!(source, Source::Snapshot { .. }) {
+    if matches!(
+        source,
+        Source::Snapshot { .. }
+            | Source::Transfer {
+                is_wip: true,
+                result_head: Some(_),
+                work_tree: Some(_),
+                ..
+            }
+    ) {
         steps.push(Step::Restore);
     }
     if !config.files.copy.is_empty()
@@ -1017,11 +1089,44 @@ impl CreatePlan {
             }
             self.make_room()?;
         }
+        if let Source::Transfer {
+            transfer_id,
+            tip,
+            is_wip,
+            result_head,
+            ..
+        } = &self.source
+        {
+            let start_commit = if *is_wip && let Some(head) = result_head.as_deref() {
+                head
+            } else {
+                tip.as_str()
+            };
+            (ctx.on_line)(&format!(
+                "creating transfer worktree {transfer_id} on branch {}",
+                self.branch
+            ));
+            let path = self.path.as_os_str();
+            git::run_with(
+                git::leased_no_hooks(tools, root),
+                [
+                    "worktree".as_ref(),
+                    "add".as_ref(),
+                    "--no-track".as_ref(),
+                    "-b".as_ref(),
+                    self.branch.as_ref(),
+                    path,
+                    start_commit.as_ref(),
+                ],
+            )?;
+            return Ok(self.configure(tools)?);
+        }
         let mut behind = None;
         let from = match &self.source {
             Source::NewBranch { base, .. } => Some(base.clone()),
             Source::Snapshot { reference, .. } => Some(reference.clone()),
             Source::RemoteBranch { remote, head_ref } => Some(format!("{remote}/{head_ref}")),
+            Source::Transfer { .. } => unreachable!(),
             Source::PullRequest {
                 remote,
                 head_ref,
@@ -1246,7 +1351,10 @@ impl CreatePlan {
                 }
                 self.record_base(tools, &format!("{base_remote}/{base_ref}"))
             }
-            Source::Existing | Source::Recreate | Source::Snapshot { .. } => Ok(()),
+            Source::Existing
+            | Source::Recreate
+            | Source::Snapshot { .. }
+            | Source::Transfer { .. } => Ok(()),
         }
     }
 
@@ -1354,22 +1462,44 @@ impl CreatePlan {
     /// Writes the snapshot's working files, untracked ones too, then its
     /// index alone, which leaves those untracked again.
     fn restore(&self, ctx: &mut StepCtx<'_>) -> Result<(), String> {
-        let Source::Snapshot {
-            index_tree,
-            work_tree,
-            ..
-        } = &self.source
-        else {
-            return Err("only a snapshot is restored".into());
-        };
-        git::run_leased(
-            ctx.tools,
-            &self.path,
-            ["read-tree", "--reset", "-u", work_tree],
-        )?;
-        git::run_leased(ctx.tools, &self.path, ["read-tree", index_tree])?;
-        (ctx.on_line)("restored the working files and index");
-        Ok(())
+        match &self.source {
+            Source::Snapshot {
+                index_tree,
+                work_tree,
+                ..
+            } => {
+                git::run_leased(
+                    ctx.tools,
+                    &self.path,
+                    ["read-tree", "--reset", "-u", work_tree],
+                )?;
+                git::run_leased(ctx.tools, &self.path, ["read-tree", index_tree])?;
+                (ctx.on_line)("restored the working files and index");
+                Ok(())
+            }
+            Source::Transfer {
+                is_wip: true,
+                result_head: Some(result_head),
+                work_tree: Some(work_tree),
+                ..
+            } => {
+                git::run_with(
+                    git::leased_no_hooks(ctx.tools, &self.path),
+                    ["read-tree", "--reset", "-u", work_tree],
+                )?;
+                git::run_with(
+                    git::leased_no_hooks(ctx.tools, &self.path),
+                    ["read-tree", "--reset", result_head],
+                )?;
+                let _ = git::run_with(
+                    git::leased_no_hooks(ctx.tools, &self.path),
+                    ["update-index", "-q", "--refresh"],
+                );
+                (ctx.on_line)("materialized dirty transfer files over result HEAD");
+                Ok(())
+            }
+            _ => Err("only a snapshot or dirty transfer return is restored".into()),
+        }
     }
 
     /// Copies and links the config's files into the new worktree, as

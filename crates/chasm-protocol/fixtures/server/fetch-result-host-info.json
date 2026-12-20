@@ -18,7 +18,8 @@
             },
             "scheduler_enabled": true,
             "remote_launch": false,
-            "remote_browse": false
+            "remote_browse": false,
+            "remote_transfer": false
           }
         }
       }

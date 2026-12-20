@@ -455,6 +455,7 @@ fn act_launch(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, actio
                 channel,
                 request_id,
             } => crate::remote_launch::cancel(&shared, store_id, channel, *request_id),
+            Action::Transfer { action } => crate::transfer::act(&shared, action),
             _ => unreachable!("routed by its kind"),
         }));
         let (result, cacheable) = match worked {

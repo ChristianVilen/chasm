@@ -15,9 +15,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,12 +30,14 @@ use chasm_core::ipc::IpcStream;
 use chasm_model::{InstanceId, RunSeq, TerminalId};
 use chasm_protocol::{ClientMsg, Refusal, ServerMsg};
 use chasm_shim_protocol::framing::write_frame;
+use sha2::{Digest, Sha256};
 
 use crate::bridge::{
     BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame, BridgeHandshake, BridgeMode,
-    BridgeReady, BridgeStatus, BridgeTiming, MAX_DATA_PAYLOAD_LEN, encode_bridge_frame,
-    encode_ping_frame, encode_pong_frame, sanitize_snippet, validate_destination,
-    validate_store_id,
+    BridgeReady, BridgeStatus, BridgeTiming, BulkFinish, BulkFrame, MAX_BULK_BUNDLE_BYTES,
+    MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, encode_bridge_frame, encode_ping_frame,
+    encode_pong_frame, read_bulk_frame, sanitize_snippet, validate_destination,
+    validate_sha256_hex, validate_store_id, validate_transfer_id, write_bulk_frame,
 };
 use crate::conn::Connector;
 use crate::core::IdentityMismatch;
@@ -492,6 +495,526 @@ pub fn open_terminal_stream(
     })
 }
 
+/// Verified receipt returned by [`upload_transfer_bundle`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferUploadReceipt {
+    pub transfer_id: String,
+    pub received_bytes: u64,
+    pub sha256: String,
+    pub resumed_from: u64,
+}
+
+/// Verified receipt returned by [`download_transfer_bundle`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferDownloadReceipt {
+    pub transfer_id: String,
+    pub received_bytes: u64,
+    pub sha256: String,
+}
+
+/// Uploads a local bundle file over a dedicated `chasm bridge --transfer-upload`
+/// stream, keeping bulk bytes completely off the interactive `chasmd` command
+/// stream. Verifies `store_id`/channel, supports prefix-SHA256 resume, and
+/// waits for atomic staging confirmation.
+pub fn upload_transfer_bundle(
+    config: &SshConfig,
+    transfer_id: &str,
+    local_bundle: &Path,
+    expected_bytes: u64,
+    expected_sha256: &str,
+    max_bytes: u64,
+    mut on_progress: impl FnMut(u64),
+) -> Result<TransferUploadReceipt, SshError> {
+    config.validate().map_err(SshError::InvalidConfig)?;
+    if config.pinned_store_id.is_none() {
+        return Err(SshError::InvalidConfig(
+            "pinned_store_id is required for bulk transfer uploads".into(),
+        ));
+    }
+    validate_transfer_id(transfer_id).map_err(SshError::InvalidConfig)?;
+    let expected_sha256 = validate_sha256_hex(expected_sha256).map_err(SshError::InvalidConfig)?;
+    let cap = max_bytes.min(MAX_BULK_BUNDLE_BYTES);
+    if expected_bytes == 0 || expected_bytes > cap {
+        return Err(SshError::Bridge {
+            code: BridgeErrorCode::BundleTooLarge,
+            message: format!("bundle size {expected_bytes} exceeds cap {cap}"),
+        });
+    }
+    let meta = fs::metadata(local_bundle)?;
+    if meta.len() != expected_bytes {
+        return Err(SshError::InvalidConfig(format!(
+            "local bundle length {} does not match expected {expected_bytes}",
+            meta.len()
+        )));
+    }
+    let store_id = config.pinned_store_id.clone().expect("checked");
+    let args = vec![
+        "bridge".to_owned(),
+        "--channel".to_owned(),
+        config.channel.clone(),
+        "--store-id".to_owned(),
+        store_id,
+        "--transfer-upload".to_owned(),
+        transfer_id.to_owned(),
+        "--expected-bytes".to_owned(),
+        expected_bytes.to_string(),
+        "--expected-sha256".to_owned(),
+        expected_sha256.clone(),
+        "--max-bytes".to_owned(),
+        cap.to_string(),
+    ];
+    let mut cmd = build_command(&config.transport, &args).map_err(SshError::InvalidConfig)?;
+    let mut child = chasm_core::spawn::spawn(
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?;
+    let mut child_stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("missing bridge stdin pipe"))?;
+    let mut child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
+    let child_stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("missing bridge stderr pipe"))?;
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    let _stderr_thread = spawn_stderr_drain(child_stderr, stderr_tail.clone(), None);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let deadline = Instant::now() + config.timing.startup_timeout;
+    let handshake =
+        read_handshake_with_timeout(&child_stdout, deadline, &stop).inspect_err(|_| {
+            stop.store(true, Ordering::Release);
+            terminate_child(&mut child);
+        })?;
+    let ready = validate_handshake(config, BridgeMode::TransferUpload, None, handshake)
+        .inspect_err(|_| {
+            stop.store(true, Ordering::Release);
+            terminate_child(&mut child);
+        })?;
+    if ready.transfer_id.as_deref() != Some(transfer_id)
+        || ready.total_bytes != Some(expected_bytes)
+        || ready
+            .sha256
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+            != Some(expected_sha256.as_str())
+    {
+        stop.store(true, Ordering::Release);
+        terminate_child(&mut child);
+        return Err(SshError::Bridge {
+            code: BridgeErrorCode::InvalidTransfer,
+            message: "bridge ready frame did not match requested transfer identity or digest"
+                .into(),
+        });
+    }
+
+    // First frame is either BulkFrame::Complete (already staged) or Resume.
+    let first = read_bulk_frame(&mut child_stdout)
+        .map_err(SshError::Io)?
+        .ok_or_else(|| {
+            SshError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "bridge closed before resume frame",
+            ))
+        })?;
+    let start_offset = match first {
+        BulkFrame::Complete(done) => {
+            let _ = child.wait();
+            if done.received_bytes != expected_bytes || done.sha256 != expected_sha256 {
+                return Err(SshError::Bridge {
+                    code: BridgeErrorCode::Internal,
+                    message: "bridge returned mismatched completion receipt".into(),
+                });
+            }
+            on_progress(done.received_bytes);
+            return Ok(TransferUploadReceipt {
+                transfer_id: transfer_id.to_owned(),
+                received_bytes: done.received_bytes,
+                sha256: done.sha256,
+                resumed_from: expected_bytes,
+            });
+        }
+        BulkFrame::Resume(resume) => {
+            if resume.offset > 0 && resume.offset <= expected_bytes {
+                let local_prefix = hash_local_prefix(local_bundle, resume.offset)?;
+                if local_prefix == resume.prefix_sha256.to_ascii_lowercase() {
+                    resume.offset
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        }
+        BulkFrame::Error(err) => {
+            terminate_child(&mut child);
+            return Err(SshError::Bridge {
+                code: BridgeErrorCode::Internal,
+                message: format!("{}: {}", err.code, err.message),
+            });
+        }
+        other => {
+            terminate_child(&mut child);
+            return Err(SshError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected bulk frame {other:?}"),
+            )));
+        }
+    };
+
+    let mut file = File::open(local_bundle)?;
+    file.seek(SeekFrom::Start(start_offset))?;
+    let expected_sha_writer = expected_sha256.clone();
+    let max_reported = std::sync::atomic::AtomicU64::new(start_offset);
+    let mut emit_progress = |bytes: u64| {
+        let prev = max_reported.fetch_max(bytes, Ordering::AcqRel);
+        if bytes > prev {
+            on_progress(bytes);
+        }
+    };
+    if start_offset > 0 {
+        emit_progress(start_offset);
+    }
+
+    // Stream chunks on a dedicated writer thread while reading Ack/Ping/Error/
+    // Complete concurrently so early server errors are never masked by BrokenPipe.
+    let writer = thread::spawn(move || -> io::Result<()> {
+        let mut offset = start_offset;
+        let mut buf = vec![0u8; MAX_BULK_CHUNK_LEN];
+        while offset < expected_bytes {
+            let want = ((expected_bytes - offset) as usize).min(buf.len());
+            let n = file.read(&mut buf[..want])?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "local bundle ended early",
+                ));
+            }
+            write_bulk_frame(
+                &mut child_stdin,
+                &BulkFrame::Chunk {
+                    offset,
+                    data: buf[..n].to_vec(),
+                },
+            )?;
+            offset += n as u64;
+        }
+        write_bulk_frame(
+            &mut child_stdin,
+            &BulkFrame::Finish(BulkFinish {
+                total_bytes: expected_bytes,
+                sha256: expected_sha_writer,
+            }),
+        )?;
+        Ok(())
+    });
+
+    let read_res: Result<TransferUploadReceipt, SshError> = loop {
+        let frame = match read_bulk_frame(&mut child_stdout)? {
+            Some(f) => f,
+            None => {
+                let stderr = stderr_tail
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                break Err(SshError::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "bridge closed before completion receipt{}",
+                        format_stderr_suffix(&stderr)
+                    ),
+                )));
+            }
+        };
+        match frame {
+            BulkFrame::Ack(ack) => emit_progress(ack.received_bytes),
+            BulkFrame::Ping(_) | BulkFrame::Pong(_) => {}
+            BulkFrame::Complete(done) => {
+                if done.received_bytes != expected_bytes || done.sha256 != expected_sha256 {
+                    break Err(SshError::Bridge {
+                        code: BridgeErrorCode::Internal,
+                        message: "bridge returned mismatched completion receipt".into(),
+                    });
+                }
+                emit_progress(done.received_bytes);
+                break Ok(TransferUploadReceipt {
+                    transfer_id: transfer_id.to_owned(),
+                    received_bytes: done.received_bytes,
+                    sha256: done.sha256,
+                    resumed_from: start_offset,
+                });
+            }
+            BulkFrame::Error(err) => {
+                break Err(SshError::Bridge {
+                    code: BridgeErrorCode::Internal,
+                    message: format!("{}: {}", err.code, err.message),
+                });
+            }
+            other => {
+                break Err(SshError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unexpected bulk frame {other:?}"),
+                )));
+            }
+        }
+    };
+    let write_res = writer.join();
+    match read_res {
+        Ok(receipt) => {
+            let _ = child.wait();
+            if let Ok(Err(e)) = write_res {
+                return Err(SshError::Io(e));
+            }
+            Ok(receipt)
+        }
+        Err(err) => {
+            terminate_child(&mut child);
+            Err(err)
+        }
+    }
+}
+
+/// Downloads a staged bundle over a dedicated `chasm bridge --transfer-download`
+/// stream, verifying byte length and SHA-256 before atomically renaming into
+/// `dest_path`.
+pub fn download_transfer_bundle(
+    config: &SshConfig,
+    transfer_id: &str,
+    transfer_kind: &str,
+    dest_path: &Path,
+    max_bytes: u64,
+    mut on_progress: impl FnMut(u64),
+) -> Result<TransferDownloadReceipt, SshError> {
+    config.validate().map_err(SshError::InvalidConfig)?;
+    if config.pinned_store_id.is_none() {
+        return Err(SshError::InvalidConfig(
+            "pinned_store_id is required for bulk transfer downloads".into(),
+        ));
+    }
+    validate_transfer_id(transfer_id).map_err(SshError::InvalidConfig)?;
+    let cap = max_bytes.min(MAX_BULK_BUNDLE_BYTES);
+    let part_path = dest_path.with_extension("part");
+    let resume_offset = match fs::symlink_metadata(&part_path) {
+        Ok(m) if m.is_file() && m.len() <= cap => m.len(),
+        Ok(_) => {
+            let _ = fs::remove_file(&part_path);
+            0
+        }
+        Err(_) => 0,
+    };
+    let store_id = config.pinned_store_id.clone().expect("checked");
+    let args = vec![
+        "bridge".to_owned(),
+        "--channel".to_owned(),
+        config.channel.clone(),
+        "--store-id".to_owned(),
+        store_id,
+        "--transfer-download".to_owned(),
+        transfer_id.to_owned(),
+        "--transfer-kind".to_owned(),
+        transfer_kind.to_owned(),
+        "--offset".to_owned(),
+        resume_offset.to_string(),
+        "--max-bytes".to_owned(),
+        cap.to_string(),
+    ];
+    let mut cmd = build_command(&config.transport, &args).map_err(SshError::InvalidConfig)?;
+    let mut child = chasm_core::spawn::spawn(
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?;
+    let _child_stdin = child.stdin.take();
+    let mut child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
+    let child_stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("missing bridge stderr pipe"))?;
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    let _stderr_thread = spawn_stderr_drain(child_stderr, stderr_tail.clone(), None);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let deadline = Instant::now() + config.timing.startup_timeout;
+    let handshake =
+        read_handshake_with_timeout(&child_stdout, deadline, &stop).inspect_err(|_| {
+            stop.store(true, Ordering::Release);
+            terminate_child(&mut child);
+        })?;
+    let ready = validate_handshake(config, BridgeMode::TransferDownload, None, handshake)
+        .inspect_err(|_| {
+            stop.store(true, Ordering::Release);
+            terminate_child(&mut child);
+        })?;
+    if ready.transfer_id.as_deref() != Some(transfer_id) {
+        terminate_child(&mut child);
+        return Err(SshError::Bridge {
+            code: BridgeErrorCode::InvalidTransfer,
+            message: "download ready frame did not match requested transfer_id".into(),
+        });
+    }
+    let total_bytes = ready.total_bytes.ok_or_else(|| {
+        terminate_child(&mut child);
+        SshError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "download ready frame omitted total_bytes",
+        ))
+    })?;
+    let expected_sha = ready
+        .sha256
+        .as_deref()
+        .ok_or_else(|| {
+            terminate_child(&mut child);
+            SshError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "download ready frame omitted sha256",
+            ))
+        })?
+        .to_ascii_lowercase();
+    let cap = max_bytes.min(MAX_BULK_BUNDLE_BYTES);
+    if total_bytes > cap {
+        terminate_child(&mut child);
+        return Err(SshError::Bridge {
+            code: BridgeErrorCode::BundleTooLarge,
+            message: format!("download bundle size {total_bytes} exceeds cap {cap}"),
+        });
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut hasher = Sha256::new();
+    let (mut file, mut received) = if resume_offset > 0 && resume_offset <= total_bytes {
+        let mut f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&part_path)?;
+        let mut remaining = resume_offset;
+        let mut buf = [0u8; 64 * 1024];
+        while remaining > 0 {
+            let want = (remaining as usize).min(buf.len());
+            let n = f.read(&mut buf[..want])?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            remaining -= n as u64;
+        }
+        f.seek(SeekFrom::Start(resume_offset))?;
+        (f, resume_offset)
+    } else {
+        (File::create(&part_path)?, 0u64)
+    };
+    loop {
+        let frame = match read_bulk_frame(&mut child_stdout)? {
+            Some(f) => f,
+            None => {
+                // Keep partial file on transport interruption so retry can resume.
+                let _ = file.sync_all();
+                terminate_child(&mut child);
+                return Err(SshError::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "download stream ended before Finish frame",
+                )));
+            }
+        };
+        match frame {
+            BulkFrame::Chunk { offset, data } => {
+                if offset != received || received.saturating_add(data.len() as u64) > total_bytes {
+                    let _ = fs::remove_file(&part_path);
+                    terminate_child(&mut child);
+                    return Err(SshError::Io(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "download chunk offset or length mismatch",
+                    )));
+                }
+                file.write_all(&data)?;
+                hasher.update(&data);
+                received += data.len() as u64;
+                on_progress(received);
+            }
+            BulkFrame::Finish(fin) => {
+                let actual_sha = hex_lower_ssh(&hasher.finalize());
+                if received != total_bytes
+                    || fin.total_bytes != total_bytes
+                    || actual_sha != expected_sha
+                    || fin.sha256.to_ascii_lowercase() != expected_sha
+                {
+                    let _ = fs::remove_file(&part_path);
+                    terminate_child(&mut child);
+                    return Err(SshError::Bridge {
+                        code: BridgeErrorCode::Internal,
+                        message: "downloaded bundle failed length or SHA-256 verification".into(),
+                    });
+                }
+                file.sync_all()?;
+                drop(file);
+                fs::rename(&part_path, dest_path)?;
+                let _ = child.wait();
+                return Ok(TransferDownloadReceipt {
+                    transfer_id: transfer_id.to_owned(),
+                    received_bytes: received,
+                    sha256: actual_sha,
+                });
+            }
+            BulkFrame::Error(err) => {
+                let _ = fs::remove_file(&part_path);
+                terminate_child(&mut child);
+                return Err(SshError::Bridge {
+                    code: BridgeErrorCode::Internal,
+                    message: format!("{}: {}", err.code, err.message),
+                });
+            }
+            BulkFrame::Ping(_) | BulkFrame::Pong(_) => {}
+            other => {
+                let _ = fs::remove_file(&part_path);
+                terminate_child(&mut child);
+                return Err(SshError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unexpected download frame {other:?}"),
+                )));
+            }
+        }
+    }
+}
+
+fn hash_local_prefix(path: &Path, len: u64) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut remaining = len;
+    let mut buf = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let want = (remaining as usize).min(buf.len());
+        let n = file.read(&mut buf[..want])?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "local bundle shorter than resume offset",
+            ));
+        }
+        hasher.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    Ok(hex_lower_ssh(&hasher.finalize()))
+}
+
+fn hex_lower_ssh(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
 /// Runs read-only `chasm bridge --status` over the configured transport and
 /// decodes the returned [`BridgeStatus`] JSON.
 pub fn fetch_status(config: &SshConfig) -> Result<BridgeStatus, SshError> {
@@ -914,7 +1437,11 @@ fn validate_handshake(
                 }));
             }
             match (mode, &config.pinned_store_id, &ready.store_id) {
-                (BridgeMode::Daemon, _, None) => {
+                (
+                    BridgeMode::Daemon | BridgeMode::TransferUpload | BridgeMode::TransferDownload,
+                    _,
+                    None,
+                ) => {
                     return Err(SshError::Identity(IdentityMismatch::MissingStoreId));
                 }
                 (BridgeMode::Daemon, _, Some(actual)) if actual.is_empty() => {
@@ -1488,6 +2015,9 @@ mod tests {
             build_seq: Some(1),
             terminal_id: None,
             run_id: None,
+            transfer_id: None,
+            total_bytes: None,
+            sha256: None,
             heartbeat_interval_ms: 5000,
             heartbeat_timeout_ms: 20000,
         });
@@ -1508,6 +2038,9 @@ mod tests {
             build_seq: Some(1),
             terminal_id: None,
             run_id: None,
+            transfer_id: None,
+            total_bytes: None,
+            sha256: None,
             heartbeat_interval_ms: 5000,
             heartbeat_timeout_ms: 20000,
         });

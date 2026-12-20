@@ -1,0 +1,17 @@
+{
+  "FetchResult": {
+    "req": 36,
+    "body": {
+      "Ok": {
+        "Transfer": {
+          "body": {
+            "Suggestions": {
+              "suggestions": [],
+              "ambiguous": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

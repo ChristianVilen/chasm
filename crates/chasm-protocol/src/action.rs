@@ -1258,6 +1258,9 @@ pub enum Action {
         channel: String,
         request_id: crate::LaunchRequestId,
     },
+    /// Optional file copy, repository pairing, staging, import, reservation,
+    /// and reverse-return operations.
+    Transfer { action: Box<crate::TransferAction> },
 }
 
 /// When a snooze ends by itself.
@@ -1472,6 +1475,10 @@ pub enum Created {
     Launch {
         request_id: crate::LaunchRequestId,
         status: Box<crate::LaunchStatus>,
+    },
+    /// Result of an [`Action::Transfer`] operation.
+    Transfer {
+        result: Box<crate::TransferCreated>,
     },
 }
 

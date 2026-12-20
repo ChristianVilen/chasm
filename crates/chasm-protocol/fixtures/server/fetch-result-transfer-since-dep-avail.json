@@ -1,0 +1,22 @@
+{
+  "FetchResult": {
+    "req": 36,
+    "body": {
+      "Ok": {
+        "Transfer": {
+          "body": {
+            "SinceDeparture": {
+              "diff": {
+                "Available": {
+                  "departure_tip": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "target_tip": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "files": []
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1826,6 +1826,16 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 },
             );
         }
+        FetchReq::Transfer { query } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || crate::transfer::fetch(&job_shared, &query),
+            );
+        }
         FetchReq::Repos {} => {
             // Each listing opens chasm.sqlite and history.sqlite. SQLite
             // can keep both descriptors for reuse after the readers close.

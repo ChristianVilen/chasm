@@ -221,6 +221,7 @@ fn remote_types_round_trip_and_unknown_variants_fail() {
             scheduler_enabled: true,
             remote_launch: false,
             remote_browse: false,
+            remote_transfer: false,
         },
     };
     assert_eq!(

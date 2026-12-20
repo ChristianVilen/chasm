@@ -1546,7 +1546,8 @@ fn decide(
         | Action::MoveProjectProfile { .. }
         | Action::AssignPlaceProfile { .. }
         | Action::LaunchRemote { .. }
-        | Action::CancelLaunch { .. } => {
+        | Action::CancelLaunch { .. }
+        | Action::Transfer { .. } => {
             unreachable!("{action:?} is not transactional")
         }
         Action::Layout(layout) => {
