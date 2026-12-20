@@ -142,7 +142,7 @@ Hooks run in `bash -c` by default (customizable via `worktree.hook_shell`) with 
 | `CHASM_BRANCH` | Current branch name (in `pre_merge` hooks) |
 | `CHASM_TARGET_BRANCH` | Target branch being merged into (in `pre_merge` hooks) |
 
-See [Configuration](/configuration/#project-configuration-chasmyaml) for the full list of `.chasm.yaml` options and how they combine with your personal defaults.
+See [Configuration](/configuration/#project-configuration-chasmyaml) for the full list of `.chasm.yaml` options and how they combine with your `config.yaml` defaults.
 
 ### Migrating from `.workmux.yaml`
 
@@ -151,4 +151,4 @@ Chasm does not read `.workmux.yaml` directly. Existing Workmux files stay inacti
 - Wrap `main_branch`, `base_branch`, `files`, `panes`, and hooks under a top-level `worktree:` key, with `post_create`, `pre_merge`, and `pre_remove` nested under `worktree.hooks:`.
 - Replace Workmux pane splits (`horizontal` / `vertical`) with `right` / `down`, `percentage` with `percent`, and agent panes with `kind: agent` (terminal panes use `kind: terminal`).
 - Rename Workmux hook variables to Chasm's equivalents: `WM_HANDLE` / `WORKMUX_HANDLE` → `CHASM_HANDLE`, `WM_WORKTREE_PATH` → `CHASM_WORKTREE`, `WM_PROJECT_ROOT` → `CHASM_PROJECT_ROOT`, `WM_CONFIG_DIR` → `CHASM_CONFIG_DIR`, `WM_BRANCH` → `CHASM_BRANCH`, and `WM_TARGET_BRANCH` → `CHASM_TARGET_BRANCH`.
-- Personal path and naming preferences (`worktree_dir`, `worktree_naming`, `worktree_prefix`, `hook_shell`) belong in your personal `~/.config/chasm/config.yaml` rather than the repo's `.chasm.yaml`.
+- Machine-local path and naming preferences (`worktree_dir`, `worktree_naming`, `worktree_prefix`, `hook_shell`) belong in `~/.config/chasm/config.yaml` rather than the repo's `.chasm.yaml`.

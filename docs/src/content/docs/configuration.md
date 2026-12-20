@@ -5,14 +5,14 @@ description: Customize Chasm's appearance, keyboard shortcuts, terminal, agents,
 
 Chasm uses two YAML configuration files:
 
-- **Personal settings** in `~/.config/chasm/config.yaml` (or `$XDG_CONFIG_HOME/chasm/config.yaml`, or the path in `CHASM_CONFIG`).
+- **User settings** in `~/.config/chasm/config.yaml` (or `$XDG_CONFIG_HOME/chasm/config.yaml`, or the path in `CHASM_CONFIG`).
 - **Project settings** in `.chasm.yaml` inside a git repository.
 
-You can adjust most personal settings from the in-app **Settings** view (which writes directly back to `config.yaml`), or edit the YAML file by hand. Chasm watches `config.yaml` and reloads changes automatically as soon as you save.
+You can adjust most settings from the in-app **Settings** view (which writes directly back to `config.yaml`), or edit the YAML file by hand. Chasm watches `config.yaml` and reloads changes automatically as soon as you save.
 
-![In-app Settings view for configuring agents, appearance, terminal, and other personal defaults](../../assets/screenshots/settings.png)
+![In-app Settings view for configuring agents, appearance, terminal, and other user defaults](../../assets/screenshots/settings.png)
 
-<p class="media-caption">Adjust personal defaults in Settings, which writes straight back to config.yaml.</p>
+<p class="media-caption">Change settings in the Settings view, which writes straight back to config.yaml.</p>
 
 ## Starter `config.yaml`
 
@@ -182,7 +182,7 @@ If you need separate accounts or credentials for work and personal repositories,
 
 ## Worktree defaults
 
-Your personal `config.yaml` can set defaults that apply across all repositories (individual repos can override branch, file, hook, and pane settings in `.chasm.yaml`):
+`config.yaml` can set defaults that apply across all repositories (individual repos can override branch, file, hook, and pane settings in `.chasm.yaml`):
 
 ```yaml
 worktree:
@@ -205,7 +205,7 @@ worktree:
 
 ## Project configuration (`.chasm.yaml`)
 
-Place a `.chasm.yaml` file at the root of a repository (or inside a monorepo package) to share worktree setup with your team. Settings in `.chasm.yaml` override your personal `worktree:` defaults for that repository.
+Place a `.chasm.yaml` file at the root of a repository (or inside a monorepo package) to share worktree setup with your team. Settings in `.chasm.yaml` override the `worktree:` defaults from `config.yaml` for that repository.
 
 ```yaml
 worktree:
