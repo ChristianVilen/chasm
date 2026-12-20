@@ -30,7 +30,7 @@ const ITEM_BYTES: usize = MAX_SUMMARY + MAX_REASON + 80;
 /// The longest link kept, in bytes.
 const MAX_LINK: usize = 2048;
 /// The longest key, in bytes.
-const MAX_KEY: usize = 512;
+pub(crate) const MAX_KEY: usize = 512;
 
 /// The system prompt of the checking model.
 pub(crate) const INSTRUCTIONS: &str = "You check search results for a saved watch. \

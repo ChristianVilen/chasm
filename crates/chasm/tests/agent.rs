@@ -1792,3 +1792,56 @@ fn a_new_agent_takes_the_calling_session_s_harness_and_the_harness_s_own_model_a
     assert!(text(&out).contains("chasm can't run pi"), "{}", text(&out));
     assert!(!text(&out).contains("pass --harness"), "{}", text(&out));
 }
+
+/// An agent's proposed watch is a draft it can't start itself; it can stop
+/// it, and stopping it again changes nothing.
+#[test]
+fn a_proposed_watch_waits_for_the_user_and_can_be_stopped() {
+    let chasm = Chasm::start("watch", 0);
+    let new: serde_json::Value =
+        serde_json::from_str(&chasm.ok(&["ctl", "act", "new-session", "--cwd", "."])).unwrap();
+    let id = new["result"]["Done"]["created"]["Session"]["session"]
+        .as_str()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("watch.json");
+    let proposal = |argv: &str| {
+        format!(
+            r#"{{"title":"Tori","brief":"Only in Uusimaa.","matches":"New listings",
+                "trigger":{{"New":{{}}}},"lifetime":{{"Ongoing":{{}}}},"every_ms":900000,
+                "model":{{"harness":"Claude","model":"haiku"}},
+                "sources":[{{"source":"tori","argv":{argv},"records":"/data",
+                  "key":{{"Pointer":{{"pointer":"/id"}}}},"coverage":"newest 30"}}]}}"#
+        )
+    };
+    let file_arg = file.to_str().unwrap();
+    let propose = [
+        "agent", "watch", "propose", "--agent", id, "--file", file_arg,
+    ];
+
+    std::fs::write(&file, proposal(r#"["sh","-c","echo {}"]"#)).unwrap();
+    let out = chasm.run(&propose);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("runs sh"), "{}", text(&out));
+
+    std::fs::write(&file, proposal(r#"["/bin/echo","{}"]"#)).unwrap();
+    let out = chasm.ok(&propose);
+    let watch = out
+        .strip_prefix("watch ")
+        .and_then(|rest| rest.split(':').next())
+        .unwrap_or_else(|| panic!("{out}"))
+        .to_owned();
+    assert!(out.contains("start in the app"), "{out}");
+
+    for (verb, says) in [("pause", "hasn't started"), ("resume", "in the app")] {
+        let out = chasm.run(&["agent", "watch", verb, &watch, "--agent", id]);
+        assert!(!out.status.success(), "{verb}");
+        assert!(text(&out).contains(says), "{verb}: {}", text(&out));
+    }
+    let other = chasm.run(&["agent", "watch", "stop", "nosuch", "--agent", id]);
+    assert!(text(&other).contains("not found"), "{}", text(&other));
+    for _ in 0..2 {
+        let out = chasm.ok(&["agent", "watch", "stop", &watch, "--agent", id]);
+        assert_eq!(out, format!("stopped {watch}\n"));
+    }
+}

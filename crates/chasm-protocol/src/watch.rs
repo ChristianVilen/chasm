@@ -79,8 +79,10 @@ pub struct WatchSource {
     /// The namespace of its keys, such as `tori`. Sources may share one,
     /// which merges their records by key.
     pub source: String,
-    /// The program and its arguments. chasmd resolves the program to an
-    /// absolute path when it makes a revision.
+    /// The program and its arguments, as proposed. chasmd resolves the
+    /// program, a name on the profile's `PATH` or an absolute path, when it
+    /// makes a revision, and a check runs the pinned program
+    /// ([`WatchSpec::executables`]) with the rest of these arguments.
     pub argv: Vec<String>,
     /// A JSON pointer to the array of records, or to the one record, an
     /// object, of a source with a single target.
@@ -203,6 +205,10 @@ pub struct WatchSpec {
     /// not found; empty when it can.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// The watch of the same session that starting this one ends, as
+    /// `Replaced`. Every revision of a draft keeps its first's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<WatchId>,
 }
 
 /// Why a watch is paused.
@@ -525,6 +531,7 @@ mod tests {
                 sha256: "ab".repeat(32),
             })],
             problems: vec![],
+            replaces: None,
         });
     }
 

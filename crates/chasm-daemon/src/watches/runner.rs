@@ -227,7 +227,7 @@ pub(crate) fn lookup_env(profile: &Profile) -> Result<BTreeMap<String, String>, 
 /// The checking model `model` in `profile`: `bin` if set, else its
 /// harness's program, for a harness in [`VERIFIED`]. It runs with its
 /// harness's login and no `CHASM_*` variable.
-fn judge(
+pub(crate) fn judge(
     profile: &Profile,
     model: &WatchModel,
     bin: Option<std::ffi::OsString>,
@@ -649,6 +649,7 @@ mod tests {
                     },
                     executables,
                     problems: vec![],
+                    replaces: None,
                 },
                 env: BTreeMap::from([
                     ("PATH".into(), "/usr/bin:/bin".into()),

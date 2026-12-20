@@ -24,6 +24,7 @@ pub mod address;
 mod create;
 pub mod digest;
 mod heartbeat;
+mod watch;
 #[derive(clap::Subcommand)]
 pub enum Ci {
     /// Watch CI for this worktree's open PR, else for the commit its branch
@@ -322,6 +323,13 @@ enum Command {
     Heartbeat {
         #[command(subcommand)]
         command: heartbeat::HeartbeatCmd,
+    },
+    /// Propose a background watch for the user to start in the app: chasm
+    /// runs reviewed lookups on a clock and a cheap agent judges the
+    /// results, and only a match shows in this chat
+    Watch {
+        #[command(subcommand)]
+        command: watch::WatchCmd,
     },
     /// Continue an ended session: an agent, or a past session of any
     /// harness by the `<harness>:<id>` ref `chasm history search` prints
@@ -691,6 +699,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             }
         }
         Command::Heartbeat { command } => heartbeat::run(&mut ctx, command)?,
+        Command::Watch { command } => watch::run(&mut ctx, command)?,
         Command::Approve {
             agent,
             always,

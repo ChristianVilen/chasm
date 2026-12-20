@@ -52,7 +52,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         Route::Detached(work) => return act_detached(shared, conn, action_id, action, work),
         Route::Transactional => {}
     }
-    let (result, fx) = execute(shared, action_id, action);
+    let (result, fx) = execute(shared, conn.is_app(), action_id, action);
     // A pane closed, or a popup replaced, closes terminals: a replaced
     // popup's row goes before its replacement's, so a worktree never
     // shows two.
@@ -257,7 +257,7 @@ pub(crate) fn stop_task(
     task: chasm_model::TaskId,
 ) -> ActResult {
     let action = Action::StopTask { session, run, task };
-    let (result, fx) = execute(shared, ActionId(ulid::Ulid::generate()), &action);
+    let (result, fx) = execute(shared, false, ActionId(ulid::Ulid::generate()), &action);
     if let Some((session, run)) = &fx.kick {
         shared.engine().control_changed(session);
         crate::live::kick(shared, &(session.clone(), run.clone()));
