@@ -1,47 +1,21 @@
 ---
 title: Install
-description: Install a Chasm release on macOS, Linux or Windows and keep it up to date.
+description: Install Chasm on macOS, Linux, or Windows, open your first project, and keep it up to date.
 ---
 
-Chasm releases are published on [GitHub](https://github.com/raine/chasm/releases) for Apple silicon Macs, x86-64 Linux and [x64 Windows](#windows). Each release has an archive per platform, its SHA-256 checksum and the release notes.
+Chasm releases are on [GitHub](https://github.com/raine/chasm/releases) for Apple silicon Macs, x86-64 Linux, and [x64 Windows](#windows). Install the CLI for each agent you use (`claude`, `codex`, `agy`, `pi`, or `opencode` 2.x); Chasm runs them and does not bundle them.
 
-Install the CLI of each agent you use (`claude`, `codex`, `agy`, `pi`, `opencode` 2.x) as well; Chasm runs them but doesn't ship them.
-
-## Windows
-
-Chasm requires x64 Windows 10 version 1809 or later. Install Git for Windows and the agent CLIs you use. In a regular x64 PowerShell window, run:
-
-```powershell
-irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
-```
-
-The [installer](https://github.com/raine/chasm/blob/main/install.ps1) checks the archive's SHA-256 checksum and installs into `%LOCALAPPDATA%\Programs\Chasm` without administrator rights. Open Chasm from the Start menu, or run `chasm open` in a new terminal to open the app with the current folder as a project. Set `$env:CHASM_INSTALL_DIR` to choose another folder or `$env:CHASM_VERSION` to select a release.
-
-Windows may warn about or block the executables because they have no Authenticode signature. The app and CLI verify updates against Chasm's signed manifest.
-
-Terminal panes default to PowerShell 7 (`pwsh.exe`) when available on PATH, then fall back to the system command shell (usually `cmd.exe`). The Windows preview lacks the embedded browser, native notifications and `chasm pane replace`. To start a chat in a new tab, use `chasm pane new --new-agent --focus`.
-
-To uninstall, finish running sessions, quit the app and run `chasm ctl stop`. Run the following in PowerShell, with the same `CHASM_INSTALL_DIR` if you set one. This keeps your settings and conversations.
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1))) -Uninstall
-```
-
-## Install script for macOS and Linux
+On macOS and Linux (after installing the [Linux packages](#linux)), run the install script:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 ```
 
-The script downloads the latest release for your platform and checks its SHA-256 checksum. On macOS it installs `Chasm.app` into `~/Applications`; on Linux it runs the release's installer (below), which installs into `~/.local/lib/chasm`. Either way it links the CLI as `~/.local/bin/chasm` and says how to open Chasm. On Linux, install the [packages](#linux) first. Run on an existing installation, the script updates it.
-
-`CHASM_VERSION=0.1.0` installs that version rather than the latest. `CHASM_INSTALL_DIR` replaces `~/Applications` on macOS or `~/.local/lib` on Linux, and `CHASM_BIN_DIR` replaces `~/.local/bin`, for example `curl ... | CHASM_BIN_DIR=~/bin bash`.
-
-The sections below install a release by hand.
+It verifies the SHA-256 checksum, installs `Chasm.app` into `~/Applications` (macOS) or `~/.local/lib/chasm` (Linux), links `~/.local/bin/chasm`, and updates an existing install. Override defaults with `CHASM_VERSION=0.1.0`, `CHASM_INSTALL_DIR`, or `CHASM_BIN_DIR`.
 
 ## macOS
 
-The macOS release is `Chasm.app`, signed with Chasm's Developer ID and notarized by Apple. Install it into `~/Applications`, so it can update itself without administrator rights. These commands download the [latest release](https://github.com/raine/chasm/releases/latest):
+To install by hand instead of running the script, download the [latest release](https://github.com/raine/chasm/releases/latest), verify its checksum, and extract into `~/Applications` so Chasm can update itself without admin rights:
 
 ```sh
 archive=chasm-macos-aarch64.tar.gz
@@ -50,23 +24,18 @@ curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive.sha2
 shasum -a 256 -c "$archive.sha256" &&
   mkdir -p ~/Applications &&
   tar --xattrs -xzf "$archive" -C ~/Applications
-```
-
-Extract with `--xattrs`: one of the bundle's helpers keeps its code signature in extended attributes, and without them macOS rejects the bundle's signature. If `~/Applications/Chasm.app` already exists, run `chasm update` instead of extracting over it.
-
-Link the CLI onto your PATH and open the app:
-
-```sh
 mkdir -p ~/.local/bin
 ln -s ~/Applications/Chasm.app/Contents/MacOS/chasm ~/.local/bin/chasm
 open ~/Applications/Chasm.app
 ```
 
-The app starts `chasmd` when it needs it, and `chasmd` finds your agent CLIs on your login shell's `PATH`, even when the app was opened from Finder (see [Agent CLIs](/overview/#agent-clis)). To have `launchd` start `chasmd` at login and restart it after a crash, run `chasm ctl launch-agent install` (see [macOS LaunchAgent](/overview/#macos-launchagent)).
+Extract with `--xattrs`: one helper keeps its code signature in extended attributes, and macOS rejects the bundle without them. If `~/Applications/Chasm.app` already exists, run `chasm update` instead of extracting over it.
+
+The app starts `chasmd` automatically and reads your login shell's `PATH` to find agent CLIs (see [Agent CLIs](/overview/#agent-clis)). Run `chasm ctl launch-agent install` if you want `launchd` to start `chasmd` at login.
 
 ## Linux
 
-The Linux release is a self-contained tree for x86-64 with glibc 2.35 or later (Ubuntu 22.04 and newer). It needs an X11 or Wayland desktop with a working Vulkan or EGL/OpenGL driver, Python 3.8 or later at `/usr/bin/python3`, and Git 2.36 or later. On Ubuntu, the libraries are:
+Chasm needs x86-64 Linux with glibc 2.35+ (Ubuntu 22.04+), an X11 or Wayland desktop with Vulkan or EGL/OpenGL drivers, Python 3.8+ at `/usr/bin/python3`, and Git 2.36+. On Ubuntu, install the required packages first:
 
 ```sh
 sudo apt install bash python3 git ca-certificates libgcc-s1 libfontconfig1 \
@@ -75,9 +44,9 @@ sudo apt install bash python3 git ca-certificates libgcc-s1 libfontconfig1 \
   fonts-dejavu-core
 ```
 
-The browser pane is optional. It needs WebKitGTK 2.52 or later (`libwebkit2gtk-4.1-0` and `libgtk-3-bin`, as in Ubuntu 24.04), and you can install them before or after Chasm.
+For the optional browser pane, also install WebKitGTK 2.52+ (`libwebkit2gtk-4.1-0` and `libgtk-3-bin`, as in Ubuntu 24.04). Then run the install script above and make sure `~/.local/bin` is on your `PATH`.
 
-Download the archive, check it, and run its installer as your regular user:
+To install by hand:
 
 ```sh
 archive=chasm-linux-x86_64.tar.gz
@@ -89,53 +58,49 @@ sha256sum -c "$archive.sha256" &&
   (cd "$dest/chasm-linux" && sha256sum -c SHA256SUMS && ./install)
 ```
 
-The installer puts Chasm in `~/.local/lib/chasm`, links the CLI as `~/.local/bin/chasm` and adds **chasm** to the applications menu. Add `~/.local/bin` to your PATH if it isn't there. The archive's `README.md` covers the requirements, other install locations and channels, and removal in detail.
+## Windows
+
+Chasm requires x64 Windows 10 version 1809 or later, Git for Windows, and your agent CLIs. In a regular x64 PowerShell window, run:
+
+```powershell
+irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
+```
+
+This verifies the SHA-256 checksum and installs into `%LOCALAPPDATA%\Programs\Chasm` without administrator rights (set `$env:CHASM_INSTALL_DIR` or `$env:CHASM_VERSION` to override). Open Chasm from the Start menu, or run `chasm open` in a new terminal.
+
+Platform caveats on Windows:
+
+- Executables are not Authenticode-signed, so Windows may warn about or block them. Updates are still verified against Chasm's signed manifest.
+- Terminal panes default to PowerShell 7 (`pwsh.exe`) when on `PATH`, then fall back to `cmd.exe`.
+- The Windows preview omits the embedded browser, native notifications, and `chasm pane replace`. Use `chasm pane new --new-agent --focus` to open a chat in a new tab.
+
+To uninstall without touching your settings or conversations, finish running sessions, quit Chasm, run `chasm ctl stop`, and run (with the same `CHASM_INSTALL_DIR` if set):
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1))) -Uninstall
+```
 
 ## Open your first project
 
-Click the folder-plus button at the top of the sidebar or choose **File → Open Project…**. The picker lists Home and the Git repositories directly inside your project roots. There are no project roots until you add one, so at first it lists only Home and explains how to add more:
+Click the folder-plus button at the top of the sidebar or choose **File → Open Project…**. Choose **Open folder…** (or type a path like `~/src/app` with `⇥` completion) to open any repo or folder, or choose **Add project root…** to list every git repo directly inside a folder and save it to `project_roots` in `config.yaml`. Only direct child repos are listed, so add nested folders like `~/code/clients` as separate roots. Manage roots later in **Settings → Projects and worktrees**.
 
-- **Open folder…** opens any repository or folder you choose. You can also type a path such as `~/src/app`; `⇥` completes it.
-- **Add project root…** makes Chasm list every repository directly inside a folder. It shows what the folder holds before you add it, and writes it to `project_roots` in `config.yaml`.
-
-Only a root's direct children count: with `~/code` as a root, `~/code/app` is listed but `~/code/clients/app` isn't. Add `~/code/clients` as a root too, or open the repository by its path.
-
-The picker also suggests repositories your agent sessions have run in and common folders, such as `~/code`, that hold repositories. Manage the roots later in **Settings → Projects and worktrees**.
-
-From a terminal, `chasm open` opens the current folder as a project, and `chasm open ~/src/app` opens that one, with a shell in it if nothing is open there yet. It starts Chasm if it isn't running and brings it to the front if it is.
+From a terminal, `chasm open` opens the current folder (or `chasm open ~/src/app`), starting Chasm if needed.
 
 ## Check your installation
 
-Run `chasm doctor` to check the current channel, daemon connection,
-configuration, agent CLIs, command-line tools and notifications. It leaves
-the daemon and settings unchanged. If the daemon is offline, local checks
-still run. Open Chasm and run the command again to check the connection.
-
-The report uses profile numbers and omits names, paths, credentials and raw
-errors so you can share it. For detailed local config errors, run
-`chasm config check` separately. Tool checks use the CLI's PATH, which can
-differ from the daemon's. They don't verify sign-in or permissions.
-
-Use `chasm doctor --plain` for uncolored text. Piping the report, setting
-`NO_COLOR` or setting `TERM=dumb` also disables color. For scripts,
-`chasm doctor --json` prints one object with the overall `severity` and a
-`findings` array. All formats exit with 0 for no errors (including warnings),
-1 for failed checks or 2 for incorrect usage or an internal error.
+Run `chasm doctor` to check the channel, daemon connection, config, agent CLIs, tools, and notifications without changing anything. The report omits names, paths, credentials, and raw errors so it is safe to share. Pass `--plain` for uncolored output or `--json` for scripts, and run `chasm config check` for detailed config errors. Tool checks use your CLI's `PATH`, which can differ from the daemon's, and do not verify sign-in.
 
 ## Updating
 
-An installed release updates itself. The app checks for a new release in the background, downloads and verifies it, and offers it in the status bar with its release notes. It installs when you restart to update. Agents and terminals keep running through the restart. To stop the app from checking on its own, set `updates.check: false` in `config.yaml`.
+Installed releases check for updates in the background, verify them against the signed manifest, and offer a restart in the status bar while agents and terminals keep running. Set `updates.check: false` in `config.yaml` to turn off automatic checks.
 
-From a shell:
+From a terminal:
 
 ```sh
-chasm update            # show the release notes of every newer release, then install the latest
+chasm update            # show release notes and install the latest release
 chasm update --yes      # install without asking
-chasm update --check    # only say whether a newer release exists (exit 0 if one does, 1 if not)
-chasm changelog         # the release notes of this Chasm and the releases before it
-chasm changelog --since 0.1.0
+chasm update --check    # exit 0 if a newer release exists, 1 if not
+chasm changelog         # show release notes (use --since 0.1.0 to filter)
 ```
 
-`chasm update` checks the release's signature and checksums before installing and restarts `chasmd` into the new build. If the app is open, restart it to use the new version.
-
-A Chasm built from source doesn't check for updates on its own: update the checkout with `git pull` and run `just install`.
+For source builds, update with `git pull` and `just install`.
