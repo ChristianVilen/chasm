@@ -5,7 +5,9 @@
 -- the watch leaves `draft`. `generation` grows on every pause, resume and
 -- end, so a check claimed before one can't commit after it. `reason` is
 -- JSON of why it is paused (`WatchPause`) or ended (`WatchEnd`), since
--- `state_ms`. `expires_ms` is fixed when it starts.
+-- `state_ms`. `expires_ms` is fixed when it starts. `failures` counts
+-- checks in a row that failed, `inconclusive` complete scans in a row that
+-- found only uncertain candidates.
 CREATE TABLE watches (
   id TEXT PRIMARY KEY,
   session TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
@@ -20,6 +22,7 @@ CREATE TABLE watches (
   baseline_done INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 0,
   failures INTEGER NOT NULL DEFAULT 0,
+  inconclusive INTEGER NOT NULL DEFAULT 0,
   last_ok_ms INTEGER,
   reason TEXT
 );

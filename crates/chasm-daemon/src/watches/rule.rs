@@ -9,6 +9,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use chasm_protocol::{WatchLifetime, WatchProposal, WatchTrigger};
+
 /// What makes an item alert.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Trigger {
@@ -40,6 +42,34 @@ pub(crate) enum Lifetime {
 pub(crate) struct Rule {
     pub trigger: Trigger,
     pub lifetime: Lifetime,
+}
+
+impl From<WatchTrigger> for Trigger {
+    fn from(t: WatchTrigger) -> Self {
+        match t {
+            WatchTrigger::New {} => Trigger::New,
+            WatchTrigger::FirstQualifying {} => Trigger::FirstQualifying,
+            WatchTrigger::Crossing {} => Trigger::Crossing,
+        }
+    }
+}
+
+impl From<WatchLifetime> for Lifetime {
+    fn from(l: WatchLifetime) -> Self {
+        match l {
+            WatchLifetime::Ongoing {} => Lifetime::Ongoing,
+            WatchLifetime::Once {} => Lifetime::Once,
+        }
+    }
+}
+
+impl From<&WatchProposal> for Rule {
+    fn from(p: &WatchProposal) -> Self {
+        Rule {
+            trigger: p.trigger.into(),
+            lifetime: p.lifetime.into(),
+        }
+    }
 }
 
 /// What a watch remembers about one key.

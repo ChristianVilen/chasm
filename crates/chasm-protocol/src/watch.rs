@@ -213,7 +213,8 @@ pub enum WatchPause {
     /// `count` checks in a row failed; `last` says how the latest did,
     /// bounded.
     Failures { count: u32, last: String },
-    /// `count` checks in a row found only uncertain candidates.
+    /// `count` complete scans in a row found only uncertain candidates;
+    /// failed checks between them don't break the run.
     Inconclusive { count: u32 },
     /// A source needs a sign-in or refused the request. Bounded.
     Blocked { detail: String },
@@ -365,7 +366,7 @@ pub struct WatchSummary {
     /// Checks started, failed ones too.
     #[serde(default)]
     pub attempts: u32,
-    /// Checks in a row that failed or were inconclusive.
+    /// Checks in a row that failed.
     #[serde(default)]
     pub failures: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
