@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use chasm_protocol::{
     Action, LaunchAgent, LaunchRequestId, LaunchTarget, MAX_TRANSFER_BUNDLE_BYTES,
     PairingSuggestion, ProjectId, RemoteLaunch, RepoPairing, TransferAction, TransferDirection,
-    TransferFetch, TransferId, TransferManifest, TransferMode, TransferPreview, TransferRecord,
-    WorktreeRef,
+    TransferFetch, TransferId, TransferManifest, TransferMode, TransferPreview,
+    TransferPreviewToken, TransferRecord, WorktreeRef,
 };
 
 use crate::hosts::{HostId, ServerId};
@@ -117,6 +117,91 @@ pub(crate) fn unique_branch_name(base: &str, suffix: &str, existing: &[String]) 
     format!("{candidate}-new")
 }
 
+/// Shared destination branch input, loaded branch list, and derived validation
+/// error used by both `UseCurrentFilesMachine` and `BringBackMachine`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BranchSelection {
+    pub name: String,
+    pub error: Option<String>,
+    pub existing: Load<Vec<String>>,
+}
+
+impl BranchSelection {
+    pub(crate) fn new(name: String, existing: Load<Vec<String>>) -> Self {
+        let error = match &existing {
+            Load::Ready(list) => validate_destination_branch(&name, list),
+            _ => None,
+        };
+        Self {
+            name,
+            error,
+            existing,
+        }
+    }
+
+    pub(crate) fn from_cached(
+        existing_name: Option<String>,
+        base: &str,
+        suffix: &str,
+        cached: Option<&[String]>,
+    ) -> (Self, bool) {
+        let name = existing_name
+            .unwrap_or_else(|| unique_branch_name(base, suffix, cached.unwrap_or(&[])));
+        match cached {
+            Some(list) => (Self::new(name, Load::Ready(list.to_vec())), false),
+            None => (
+                Self {
+                    name,
+                    error: None,
+                    existing: Load::Loading,
+                },
+                true,
+            ),
+        }
+    }
+
+    pub(crate) fn set_name(&mut self, next: String) {
+        let list = match &self.existing {
+            Load::Ready(list) => list.as_slice(),
+            _ => &[],
+        };
+        self.error = validate_destination_branch(&next, list);
+        self.name = next;
+    }
+
+    /// Updates the existing branch list, automatically deduplicating `self.name`
+    /// if it collides with one of the loaded branches. Returns a copy of the
+    /// loaded branch list on success for optional caching.
+    pub(crate) fn apply_existing(
+        &mut self,
+        result: Result<Vec<String>, String>,
+        base: &str,
+        suffix: &str,
+    ) -> Option<Vec<String>> {
+        match result {
+            Ok(branches) => {
+                if branches.iter().any(|b| b == &self.name) {
+                    self.name = unique_branch_name(base, suffix, &branches);
+                }
+                self.error = validate_destination_branch(&self.name, &branches);
+                let cached = branches.clone();
+                self.existing = Load::Ready(branches);
+                Some(cached)
+            }
+            Err(e) => {
+                self.existing = Load::Failed(e);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn is_ready_valid(&self) -> bool {
+        matches!(self.existing, Load::Ready(_))
+            && self.error.is_none()
+            && !self.name.trim().is_empty()
+    }
+}
+
 /// A local Git project offered by **Copy from This Mac…**.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LocalGitProject {
@@ -133,6 +218,357 @@ pub(crate) enum Load<T> {
     Loading,
     Ready(T),
     Failed(String),
+}
+
+/// Explicit intent attached to every dispatched `ActLocal` / `ActRemote` effect
+/// so replies are routed without inspecting action payloads or current stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionPurpose {
+    ConfirmLocalPairing,
+    ConfirmRemotePairing,
+    Prepare,
+    Stage,
+    Import,
+    Finalize,
+    CreateReview,
+    DeletePairing,
+}
+
+/// Typed failure surfaced at the runner boundary so state machines never match
+/// raw error substrings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TransferFailure {
+    PreviewChanged(String),
+    Rejected(String),
+    Transport(String),
+}
+
+impl TransferFailure {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::PreviewChanged(msg) | Self::Rejected(msg) | Self::Transport(msg) => msg,
+        }
+    }
+}
+
+/// Normalized result payload of a dispatched transfer action.
+#[derive(Clone, Debug)]
+pub(crate) enum ActionOutcome {
+    Pairing(RepoPairing),
+    Prepared {
+        record: Box<TransferRecord>,
+        manifest: TransferManifest,
+    },
+    Updated(Box<TransferRecord>),
+    Empty,
+}
+
+/// Result callback payload for asynchronous operations routed through
+/// [`crate::transfer::runner::run_effects`].
+#[derive(Clone, Debug)]
+pub(crate) enum RunnerReply {
+    Preview {
+        op_gen: u64,
+        result: Result<TransferPreview, String>,
+    },
+    RepoSize {
+        op_gen: u64,
+        bytes: u64,
+    },
+    Pairings {
+        op_gen: u64,
+        result: Result<Vec<RepoPairing>, String>,
+    },
+    Suggestions {
+        op_gen: u64,
+        result: Result<(Vec<PairingSuggestion>, bool), String>,
+    },
+    CandidateCommits {
+        op_gen: u64,
+        candidates: Vec<String>,
+    },
+    CommonCommits {
+        op_gen: u64,
+        result: Result<Vec<String>, String>,
+    },
+    Branches {
+        op_gen: u64,
+        result: Result<Vec<String>, String>,
+    },
+    ActionCompleted {
+        op_gen: u64,
+        purpose: ActionPurpose,
+        result: Result<ActionOutcome, TransferFailure>,
+    },
+    BundleProgress {
+        op_gen: u64,
+        bytes: u64,
+    },
+    BundleFinished {
+        op_gen: u64,
+        result: Result<(), TransferFailure>,
+    },
+}
+
+fn expect_pairing(result: Result<ActionOutcome, TransferFailure>) -> Result<RepoPairing, String> {
+    match result {
+        Ok(ActionOutcome::Pairing(pairing)) => Ok(pairing),
+        Ok(other) => Err(format!("Unexpected pairing response: {other:?}")),
+        Err(err) => Err(err.into_message()),
+    }
+}
+
+fn expect_prepared(
+    result: Result<ActionOutcome, TransferFailure>,
+) -> Result<(Box<TransferRecord>, TransferManifest), TransferFailure> {
+    match result {
+        Ok(ActionOutcome::Prepared { record, manifest }) => Ok((record, manifest)),
+        Ok(other) => Err(TransferFailure::Transport(format!(
+            "Unexpected prepare response: {other:?}"
+        ))),
+        Err(err) => Err(err),
+    }
+}
+
+fn expect_updated(
+    result: Result<ActionOutcome, TransferFailure>,
+) -> Result<Box<TransferRecord>, String> {
+    match result {
+        Ok(ActionOutcome::Updated(record)) => Ok(record),
+        Ok(other) => Err(format!("Unexpected transfer update response: {other:?}")),
+        Err(err) => Err(err.into_message()),
+    }
+}
+
+/// Target host for a state-machine action effect.
+#[derive(Clone, Debug)]
+pub(crate) enum HostTarget {
+    Local,
+    Remote(ServerId),
+}
+
+impl HostTarget {
+    fn act(self, op_gen: u64, purpose: ActionPurpose, action: Action) -> Effect {
+        match self {
+            Self::Local => Effect::ActLocal {
+                op_gen,
+                purpose,
+                action,
+            },
+            Self::Remote(server_id) => Effect::ActRemote {
+                op_gen,
+                server_id,
+                purpose,
+                action,
+            },
+        }
+    }
+}
+
+/// Direction of a [`BundleTransfer`] byte copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BundleDirection {
+    Upload,
+    Download,
+}
+
+/// Valid transport states shared by seed, send, and reverse-return flows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BundlePhase {
+    Preparing,
+    Staging {
+        manifest: TransferManifest,
+    },
+    Copying {
+        manifest: TransferManifest,
+        bytes_moved: u64,
+        total_bytes: u64,
+    },
+    Importing {
+        manifest: TransferManifest,
+        total_bytes: u64,
+    },
+}
+
+/// Shared bundle transport state machine (`Preparing -> Staging -> Copying ->
+/// Importing`). Flow-specific steps (seed destination pairing/finalizing, send
+/// base negotiation/launch, return review-worktree creation) stay in the
+/// owning machine outside this type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BundleTransfer {
+    pub transfer_id: TransferId,
+    pub direction: BundleDirection,
+    pub phase: BundlePhase,
+}
+
+impl BundleTransfer {
+    pub(crate) fn start_prepare(
+        transfer_id: TransferId,
+        direction: BundleDirection,
+        op_gen: u64,
+        source: HostTarget,
+        action: TransferAction,
+    ) -> (Self, Effect) {
+        let this = Self {
+            transfer_id,
+            direction,
+            phase: BundlePhase::Preparing,
+        };
+        let effect = source.act(
+            op_gen,
+            ActionPurpose::Prepare,
+            Action::Transfer {
+                action: Box::new(action),
+            },
+        );
+        (this, effect)
+    }
+
+    /// Transitions `Preparing -> Staging` once `PrepareOutgoing` succeeds.
+    pub(crate) fn mark_staging(&mut self, manifest: TransferManifest) -> bool {
+        if !matches!(self.phase, BundlePhase::Preparing) {
+            return false;
+        }
+        self.phase = BundlePhase::Staging { manifest };
+        true
+    }
+
+    /// Emits `StageBegin` for the manifest held in `Staging`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stage_effect(
+        &self,
+        op_gen: u64,
+        dest: HostTarget,
+        direction: TransferDirection,
+        project: ProjectId,
+        pairing_id: Option<String>,
+        departure_transfer_id: Option<TransferId>,
+        departure_tip: Option<String>,
+    ) -> Option<Effect> {
+        let BundlePhase::Staging { manifest } = &self.phase else {
+            return None;
+        };
+        Some(dest.act(
+            op_gen,
+            ActionPurpose::Stage,
+            Action::Transfer {
+                action: Box::new(TransferAction::StageBegin {
+                    transfer_id: self.transfer_id.clone(),
+                    direction,
+                    project,
+                    pairing_id,
+                    manifest: manifest.clone(),
+                    departure_transfer_id,
+                    departure_tip,
+                }),
+            },
+        ))
+    }
+
+    /// Transitions `Staging -> Copying` and emits the upload or download effect.
+    pub(crate) fn advance_to_copying(
+        &mut self,
+        op_gen: u64,
+        server_id: ServerId,
+        transfer_kind: &str,
+    ) -> Option<Effect> {
+        let BundlePhase::Staging { manifest } = &self.phase else {
+            return None;
+        };
+        let manifest = manifest.clone();
+        let total_bytes = manifest.bundle_bytes;
+        let effect = match self.direction {
+            BundleDirection::Upload => Effect::UploadBundle {
+                op_gen,
+                server_id,
+                transfer_id: self.transfer_id.clone(),
+                expected_bytes: manifest.bundle_bytes,
+                expected_sha256: manifest.bundle_sha256.clone(),
+                max_bytes: MAX_TRANSFER_BUNDLE_BYTES,
+            },
+            BundleDirection::Download => Effect::DownloadBundle {
+                op_gen,
+                server_id,
+                transfer_id: self.transfer_id.clone(),
+                transfer_kind: transfer_kind.to_owned(),
+                max_bytes: MAX_TRANSFER_BUNDLE_BYTES,
+            },
+        };
+        self.phase = BundlePhase::Copying {
+            manifest,
+            bytes_moved: 0,
+            total_bytes,
+        };
+        Some(effect)
+    }
+
+    pub(crate) fn record_progress(&mut self, bytes: u64) {
+        if let BundlePhase::Copying { bytes_moved, .. } = &mut self.phase {
+            *bytes_moved = (*bytes_moved).max(bytes);
+        }
+    }
+
+    /// Transitions `Copying -> Importing` and emits `ImportStaged`.
+    pub(crate) fn advance_to_importing(
+        &mut self,
+        op_gen: u64,
+        dest: HostTarget,
+        project: ProjectId,
+        ref_prefix: &str,
+    ) -> Option<Effect> {
+        let BundlePhase::Copying {
+            manifest,
+            total_bytes,
+            ..
+        } = &self.phase
+        else {
+            return None;
+        };
+        let manifest = manifest.clone();
+        let total_bytes = *total_bytes;
+        let expected_ref = format!("{ref_prefix}{}", self.transfer_id.0);
+        let effect = dest.act(
+            op_gen,
+            ActionPurpose::Import,
+            Action::Transfer {
+                action: Box::new(TransferAction::ImportStaged {
+                    transfer_id: self.transfer_id.clone(),
+                    project,
+                    expected_ref,
+                    manifest: manifest.clone(),
+                }),
+            },
+        );
+        self.phase = BundlePhase::Importing {
+            manifest,
+            total_bytes,
+        };
+        Some(effect)
+    }
+
+    pub(crate) fn manifest(&self) -> Option<&TransferManifest> {
+        match &self.phase {
+            BundlePhase::Preparing => None,
+            BundlePhase::Staging { manifest }
+            | BundlePhase::Copying { manifest, .. }
+            | BundlePhase::Importing { manifest, .. } => Some(manifest),
+        }
+    }
+
+    pub(crate) fn take_manifest(&self) -> Option<TransferManifest> {
+        self.manifest().cloned()
+    }
+
+    pub(crate) fn progress(&self) -> Option<(u64, u64)> {
+        match &self.phase {
+            BundlePhase::Copying {
+                bytes_moved,
+                total_bytes,
+                ..
+            } if *total_bytes > 0 => Some((*bytes_moved, *total_bytes)),
+            _ => None,
+        }
+    }
 }
 
 /// Side effects emitted by pure state machines and executed by
@@ -168,11 +604,13 @@ pub(crate) enum Effect {
     },
     ActLocal {
         op_gen: u64,
+        purpose: ActionPurpose,
         action: Action,
     },
     ActRemote {
         op_gen: u64,
         server_id: ServerId,
+        purpose: ActionPurpose,
         action: Action,
     },
     UploadBundle {
@@ -220,15 +658,6 @@ pub(crate) enum Effect {
     Close,
 }
 
-/// Shared reply status for checking if a daemon error indicates preview drift.
-pub(crate) fn is_preview_changed_error(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    lower.contains("previewchanged")
-        || lower.contains("changed since preview")
-        || lower.contains("working tree changed")
-        || lower.contains("head changed")
-}
-
 /// Shortens a full commit OID for compact display.
 pub(crate) fn short_oid(oid: &str) -> &str {
     &oid[..oid.len().min(8)]
@@ -256,6 +685,21 @@ pub(crate) fn validate_remote_dest(path: &str) -> Option<String> {
         return Some("Choose a new subfolder, not /.".to_owned());
     }
     None
+}
+
+fn filter_projects<'a>(projects: &'a [LocalGitProject], filter: &str) -> Vec<&'a LocalGitProject> {
+    let filter = filter.trim();
+    if filter.is_empty() {
+        return projects.iter().collect();
+    }
+    let needle = filter.to_ascii_lowercase();
+    projects
+        .iter()
+        .filter(|p| {
+            p.name.to_ascii_lowercase().contains(&needle)
+                || p.main_root.to_ascii_lowercase().contains(&needle)
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -305,6 +749,57 @@ impl SeedStage {
     }
 }
 
+/// Active execution phase for [`SeedMachine`].
+///
+/// Couples each step's exact data to its phase so placeholder pairing IDs and
+/// manifests cannot exist in invalid combinations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SeedPhase {
+    /// Preparing the local seed bundle, or running `Staging -> Copying -> Importing`
+    /// with an optional remote placeholder pairing owned until `ImportStaged`
+    /// returns the real project.
+    Transfer {
+        transfer: BundleTransfer,
+        pairing_id: Option<String>,
+    },
+    /// Registering the destination folder as a remote placeholder pairing after
+    /// the local bundle is prepared and before staging on the server.
+    RegisteringDestination { transfer: BundleTransfer },
+    /// Running `ReserveAndSetup` against the real registered remote project.
+    Finalizing {
+        remote_project: ProjectId,
+        manifest: TransferManifest,
+    },
+    /// Confirming the final pairing on the local daemon.
+    ConfirmingLocalPairing {
+        remote_project: ProjectId,
+        manifest: Option<TransferManifest>,
+    },
+}
+
+impl SeedPhase {
+    pub(crate) fn stage(&self) -> SeedStage {
+        match self {
+            Self::Transfer { transfer, .. } => match transfer.phase {
+                BundlePhase::Preparing => SeedStage::PreparingBundle,
+                BundlePhase::Staging { .. } => SeedStage::StagingRemote,
+                BundlePhase::Copying { .. } => SeedStage::Uploading,
+                BundlePhase::Importing { .. } => SeedStage::Importing,
+            },
+            Self::RegisteringDestination { .. } => SeedStage::RegisteringDestination,
+            Self::Finalizing { .. } => SeedStage::Finalizing,
+            Self::ConfirmingLocalPairing { .. } => SeedStage::ConfirmingLocalPairing,
+        }
+    }
+
+    pub(crate) fn progress(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::Transfer { transfer, .. } => transfer.progress(),
+            _ => None,
+        }
+    }
+}
+
 /// Placeholder destination project ID used while seeding a brand-new server
 /// repository before `ImportStaged` opens and registers the real project.
 pub(crate) fn seed_placeholder_project(transfer_id: &TransferId) -> ProjectId {
@@ -330,13 +825,8 @@ pub(crate) enum SeedState {
         repo: LocalGitProject,
         dest_path: String,
         transfer_id: TransferId,
-        stage: SeedStage,
         placeholder_project: ProjectId,
-        remote_project: Option<ProjectId>,
-        pairing_id: Option<String>,
-        manifest: Option<TransferManifest>,
-        bytes_sent: u64,
-        total_bytes: u64,
+        phase: SeedPhase,
     },
     Failed {
         repo: LocalGitProject,
@@ -382,7 +872,7 @@ pub(crate) enum SeedEvent {
     },
     BundlePrepared {
         op_gen: u64,
-        result: Result<(Box<TransferRecord>, TransferManifest), String>,
+        result: Result<(Box<TransferRecord>, TransferManifest), TransferFailure>,
     },
     RemotePairingConfirmed {
         op_gen: u64,
@@ -427,11 +917,59 @@ impl SeedMachine {
         }
     }
 
+    pub(crate) fn handle_reply(&mut self, reply: RunnerReply) -> Vec<Effect> {
+        let event = match reply {
+            RunnerReply::Preview { op_gen, result } => SeedEvent::PreviewReady { op_gen, result },
+            RunnerReply::RepoSize { op_gen, bytes } => SeedEvent::RepoSizeReady { op_gen, bytes },
+            RunnerReply::ActionCompleted {
+                op_gen,
+                purpose,
+                result,
+            } => match purpose {
+                ActionPurpose::Prepare => SeedEvent::BundlePrepared {
+                    op_gen,
+                    result: expect_prepared(result),
+                },
+                ActionPurpose::ConfirmRemotePairing => SeedEvent::RemotePairingConfirmed {
+                    op_gen,
+                    result: expect_pairing(result),
+                },
+                ActionPurpose::Stage => SeedEvent::StageBegan {
+                    op_gen,
+                    result: expect_updated(result).map(|_| ()),
+                },
+                ActionPurpose::Import => SeedEvent::Imported {
+                    op_gen,
+                    result: expect_updated(result),
+                },
+                ActionPurpose::Finalize => SeedEvent::Finalized {
+                    op_gen,
+                    result: expect_updated(result).map(|_| ()),
+                },
+                ActionPurpose::ConfirmLocalPairing => SeedEvent::LocalPairingConfirmed {
+                    op_gen,
+                    result: expect_pairing(result),
+                },
+                ActionPurpose::CreateReview | ActionPurpose::DeletePairing => return Vec::new(),
+            },
+            RunnerReply::BundleProgress { op_gen, bytes } => {
+                SeedEvent::UploadProgress { op_gen, bytes }
+            }
+            RunnerReply::BundleFinished { op_gen, result } => SeedEvent::UploadFinished {
+                op_gen,
+                result: result.map_err(TransferFailure::into_message),
+            },
+            _ => return Vec::new(),
+        };
+        self.apply(event)
+    }
+
     fn delete_placeholder_pairing_effect(&self, pairing_id: Option<&str>) -> Option<Effect> {
         let pairing_id = pairing_id?.to_owned();
         Some(Effect::ActRemote {
             op_gen: self.op_gen,
             server_id: self.ctx.server_id.clone(),
+            purpose: ActionPurpose::DeletePairing,
             action: Action::Transfer {
                 action: Box::new(TransferAction::DeletePairing { pairing_id }),
             },
@@ -460,21 +998,10 @@ impl SeedMachine {
     /// Returns filtered local Git projects; empty filter lists all.
     pub(crate) fn filtered_projects(&self) -> Vec<&LocalGitProject> {
         let filter = match &self.state {
-            SeedState::PickingLocalRepo { filter } => filter.trim(),
+            SeedState::PickingLocalRepo { filter } => filter.as_str(),
             _ => "",
         };
-        if filter.is_empty() {
-            return self.ctx.local_projects.iter().collect();
-        }
-        let needle = filter.to_ascii_lowercase();
-        self.ctx
-            .local_projects
-            .iter()
-            .filter(|p| {
-                p.name.to_ascii_lowercase().contains(&needle)
-                    || p.main_root.to_ascii_lowercase().contains(&needle)
-            })
-            .collect()
+        filter_projects(&self.ctx.local_projects, filter)
     }
 
     pub(crate) fn apply(&mut self, event: SeedEvent) -> Vec<Effect> {
@@ -587,33 +1114,33 @@ impl SeedMachine {
                 // the reviewed preview token. Never invoke Action::CreateProject
                 // (which creates an unrelated empty initial commit); the remote
                 // daemon seeds `dest_path` directly in `ImportStaged`.
-                self.state = SeedState::Running {
-                    repo: repo.clone(),
-                    dest_path: dest_path.trim().to_owned(),
-                    transfer_id: transfer_id.clone(),
-                    stage: SeedStage::PreparingBundle,
-                    placeholder_project,
-                    remote_project: None,
-                    pairing_id: None,
-                    manifest: None,
-                    bytes_sent: 0,
-                    total_bytes: 0,
-                };
-                vec![Effect::ActLocal {
-                    op_gen: self.op_gen,
-                    action: Action::Transfer {
-                        action: Box::new(TransferAction::PrepareOutgoing {
-                            transfer_id,
-                            project: repo.project,
-                            worktree: repo.main_root,
-                            token: preview.token,
-                            force_seed: true,
-                            candidate_bases: Vec::new(),
-                            departure_transfer_id: None,
-                            is_return: false,
-                        }),
+                let (transfer, effect) = BundleTransfer::start_prepare(
+                    transfer_id.clone(),
+                    BundleDirection::Upload,
+                    self.op_gen,
+                    HostTarget::Local,
+                    TransferAction::PrepareOutgoing {
+                        transfer_id: transfer_id.clone(),
+                        project: repo.project.clone(),
+                        worktree: repo.main_root.clone(),
+                        token: preview.token,
+                        force_seed: true,
+                        candidate_bases: Vec::new(),
+                        departure_transfer_id: None,
+                        is_return: false,
                     },
-                }]
+                );
+                self.state = SeedState::Running {
+                    repo,
+                    dest_path: dest_path.trim().to_owned(),
+                    transfer_id,
+                    placeholder_project,
+                    phase: SeedPhase::Transfer {
+                        transfer,
+                        pairing_id: None,
+                    },
+                };
+                vec![effect]
             }
             SeedEvent::BundlePrepared { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -624,8 +1151,7 @@ impl SeedMachine {
                     dest_path,
                     transfer_id,
                     placeholder_project,
-                    stage: SeedStage::PreparingBundle,
-                    ..
+                    phase: SeedPhase::Transfer { mut transfer, .. },
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -641,28 +1167,26 @@ impl SeedMachine {
                             remote_project: None,
                             pairing_id: None,
                             manifest: None,
-                            error,
+                            error: error.into_message(),
                         };
                         return Vec::new();
                     }
                 };
+                if !transfer.mark_staging(manifest) {
+                    return Vec::new();
+                }
                 self.op_gen += 1;
-                let total_bytes = manifest.bundle_bytes;
                 self.state = SeedState::Running {
                     repo: repo.clone(),
                     dest_path: dest_path.clone(),
                     transfer_id,
-                    stage: SeedStage::RegisteringDestination,
                     placeholder_project: placeholder_project.clone(),
-                    remote_project: None,
-                    pairing_id: None,
-                    manifest: Some(manifest),
-                    bytes_sent: 0,
-                    total_bytes,
+                    phase: SeedPhase::RegisteringDestination { transfer },
                 };
                 vec![Effect::ActRemote {
                     op_gen: self.op_gen,
                     server_id: self.ctx.server_id.clone(),
+                    purpose: ActionPurpose::ConfirmRemotePairing,
                     action: Action::Transfer {
                         action: Box::new(TransferAction::ConfirmPairing {
                             source_store_id: self.ctx.source_store_id.clone(),
@@ -685,9 +1209,7 @@ impl SeedMachine {
                     dest_path,
                     transfer_id,
                     placeholder_project,
-                    manifest: Some(manifest),
-                    stage: SeedStage::RegisteringDestination,
-                    ..
+                    phase: SeedPhase::RegisteringDestination { transfer },
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -702,42 +1224,36 @@ impl SeedMachine {
                             stage: SeedStage::RegisteringDestination,
                             remote_project: None,
                             pairing_id: None,
-                            manifest: Some(manifest),
+                            manifest: transfer.take_manifest(),
                             error,
                         };
                         return Vec::new();
                     }
                 };
                 self.op_gen += 1;
-                let total_bytes = manifest.bundle_bytes;
                 let pairing_id = pairing.pairing_id;
+                let Some(effect) = transfer.stage_effect(
+                    self.op_gen,
+                    HostTarget::Remote(self.ctx.server_id.clone()),
+                    TransferDirection::Seed {},
+                    placeholder_project.clone(),
+                    Some(pairing_id.clone()),
+                    None,
+                    None,
+                ) else {
+                    return Vec::new();
+                };
                 self.state = SeedState::Running {
                     repo,
                     dest_path,
-                    transfer_id: transfer_id.clone(),
-                    stage: SeedStage::StagingRemote,
-                    placeholder_project: placeholder_project.clone(),
-                    remote_project: None,
-                    pairing_id: Some(pairing_id.clone()),
-                    manifest: Some(manifest.clone()),
-                    bytes_sent: 0,
-                    total_bytes,
-                };
-                vec![Effect::ActRemote {
-                    op_gen: self.op_gen,
-                    server_id: self.ctx.server_id.clone(),
-                    action: Action::Transfer {
-                        action: Box::new(TransferAction::StageBegin {
-                            transfer_id,
-                            direction: TransferDirection::Seed {},
-                            project: placeholder_project,
-                            pairing_id: Some(pairing_id),
-                            manifest,
-                            departure_transfer_id: None,
-                            departure_tip: None,
-                        }),
+                    transfer_id,
+                    placeholder_project,
+                    phase: SeedPhase::Transfer {
+                        transfer,
+                        pairing_id: Some(pairing_id),
                     },
-                }]
+                };
+                vec![effect]
             }
             SeedEvent::StageBegan { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -748,9 +1264,11 @@ impl SeedMachine {
                     dest_path,
                     transfer_id,
                     placeholder_project,
-                    pairing_id,
-                    manifest: Some(manifest),
-                    ..
+                    phase:
+                        SeedPhase::Transfer {
+                            mut transfer,
+                            pairing_id,
+                        },
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -764,39 +1282,39 @@ impl SeedMachine {
                         stage: SeedStage::StagingRemote,
                         remote_project: None,
                         pairing_id: None,
-                        manifest: Some(manifest),
+                        manifest: transfer.take_manifest(),
                         error,
                     };
                     return cleanup.into_iter().collect();
                 }
                 self.op_gen += 1;
+                let Some(effect) =
+                    transfer.advance_to_copying(self.op_gen, self.ctx.server_id.clone(), "")
+                else {
+                    return Vec::new();
+                };
                 self.state = SeedState::Running {
                     repo,
                     dest_path,
-                    transfer_id: transfer_id.clone(),
-                    stage: SeedStage::Uploading,
-                    placeholder_project,
-                    remote_project: None,
-                    pairing_id,
-                    manifest: Some(manifest.clone()),
-                    bytes_sent: 0,
-                    total_bytes: manifest.bundle_bytes,
-                };
-                vec![Effect::UploadBundle {
-                    op_gen: self.op_gen,
-                    server_id: self.ctx.server_id.clone(),
                     transfer_id,
-                    expected_bytes: manifest.bundle_bytes,
-                    expected_sha256: manifest.bundle_sha256,
-                    max_bytes: MAX_TRANSFER_BUNDLE_BYTES,
-                }]
+                    placeholder_project,
+                    phase: SeedPhase::Transfer {
+                        transfer,
+                        pairing_id,
+                    },
+                };
+                vec![effect]
             }
             SeedEvent::UploadProgress { op_gen, bytes } => {
                 if op_gen != self.op_gen {
                     return Vec::new();
                 }
-                if let SeedState::Running { bytes_sent, .. } = &mut self.state {
-                    *bytes_sent = (*bytes_sent).max(bytes);
+                if let SeedState::Running {
+                    phase: SeedPhase::Transfer { transfer, .. },
+                    ..
+                } = &mut self.state
+                {
+                    transfer.record_progress(bytes);
                 }
                 Vec::new()
             }
@@ -809,10 +1327,11 @@ impl SeedMachine {
                     dest_path,
                     transfer_id,
                     placeholder_project,
-                    pairing_id,
-                    manifest: Some(manifest),
-                    total_bytes,
-                    ..
+                    phase:
+                        SeedPhase::Transfer {
+                            mut transfer,
+                            pairing_id,
+                        },
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -826,37 +1345,31 @@ impl SeedMachine {
                         stage: SeedStage::Uploading,
                         remote_project: None,
                         pairing_id: None,
-                        manifest: Some(manifest),
+                        manifest: transfer.take_manifest(),
                         error,
                     };
                     return cleanup.into_iter().collect();
                 }
                 self.op_gen += 1;
-                let expected_ref = format!("{INCOMING_REF_PREFIX}{}", transfer_id.0);
+                let Some(effect) = transfer.advance_to_importing(
+                    self.op_gen,
+                    HostTarget::Remote(self.ctx.server_id.clone()),
+                    placeholder_project.clone(),
+                    INCOMING_REF_PREFIX,
+                ) else {
+                    return Vec::new();
+                };
                 self.state = SeedState::Running {
                     repo,
                     dest_path,
-                    transfer_id: transfer_id.clone(),
-                    stage: SeedStage::Importing,
-                    placeholder_project: placeholder_project.clone(),
-                    remote_project: None,
-                    pairing_id,
-                    manifest: Some(manifest.clone()),
-                    bytes_sent: total_bytes,
-                    total_bytes,
-                };
-                vec![Effect::ActRemote {
-                    op_gen: self.op_gen,
-                    server_id: self.ctx.server_id.clone(),
-                    action: Action::Transfer {
-                        action: Box::new(TransferAction::ImportStaged {
-                            transfer_id,
-                            project: placeholder_project,
-                            expected_ref,
-                            manifest,
-                        }),
+                    transfer_id,
+                    placeholder_project,
+                    phase: SeedPhase::Transfer {
+                        transfer,
+                        pairing_id,
                     },
-                }]
+                };
+                vec![effect]
             }
             SeedEvent::Imported { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -867,14 +1380,16 @@ impl SeedMachine {
                     dest_path,
                     transfer_id,
                     placeholder_project,
-                    pairing_id,
-                    manifest: Some(manifest),
-                    total_bytes,
-                    ..
+                    phase:
+                        SeedPhase::Transfer {
+                            transfer,
+                            pairing_id,
+                        },
                 } = self.state.clone()
                 else {
                     return Vec::new();
                 };
+                let manifest = transfer.take_manifest();
                 let rec = match result {
                     Ok(rec) => rec,
                     Err(error) => {
@@ -886,11 +1401,14 @@ impl SeedMachine {
                             stage: SeedStage::Importing,
                             remote_project: None,
                             pairing_id: None,
-                            manifest: Some(manifest),
+                            manifest,
                             error,
                         };
                         return cleanup.into_iter().collect();
                     }
+                };
+                let Some(manifest) = manifest else {
+                    return Vec::new();
                 };
                 let remote_project = rec.project_id;
                 let dest_path = rec
@@ -913,17 +1431,16 @@ impl SeedMachine {
                     repo,
                     dest_path,
                     transfer_id: transfer_id.clone(),
-                    stage: SeedStage::Finalizing,
                     placeholder_project,
-                    remote_project: Some(remote_project.clone()),
-                    pairing_id: None,
-                    manifest: Some(manifest),
-                    bytes_sent: total_bytes,
-                    total_bytes,
+                    phase: SeedPhase::Finalizing {
+                        remote_project: remote_project.clone(),
+                        manifest,
+                    },
                 };
                 vec![Effect::ActRemote {
                     op_gen: self.op_gen,
                     server_id: self.ctx.server_id.clone(),
+                    purpose: ActionPurpose::Finalize,
                     action: Action::Transfer {
                         action: Box::new(TransferAction::ReserveAndSetup {
                             transfer_id,
@@ -943,10 +1460,11 @@ impl SeedMachine {
                     dest_path,
                     transfer_id,
                     placeholder_project,
-                    remote_project: Some(remote_project),
-                    manifest,
-                    total_bytes,
-                    ..
+                    phase:
+                        SeedPhase::Finalizing {
+                            remote_project,
+                            manifest,
+                        },
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -959,7 +1477,7 @@ impl SeedMachine {
                         stage: SeedStage::Finalizing,
                         remote_project: Some(remote_project),
                         pairing_id: None,
-                        manifest,
+                        manifest: Some(manifest),
                         error,
                     };
                     return Vec::new();
@@ -974,16 +1492,15 @@ impl SeedMachine {
                     repo,
                     dest_path,
                     transfer_id,
-                    stage: SeedStage::ConfirmingLocalPairing,
                     placeholder_project,
-                    remote_project: Some(remote_project),
-                    pairing_id: None,
-                    manifest,
-                    bytes_sent: total_bytes,
-                    total_bytes,
+                    phase: SeedPhase::ConfirmingLocalPairing {
+                        remote_project,
+                        manifest: Some(manifest),
+                    },
                 };
                 vec![Effect::ActLocal {
                     op_gen: self.op_gen,
+                    purpose: ActionPurpose::ConfirmLocalPairing,
                     action: pairing,
                 }]
             }
@@ -995,9 +1512,11 @@ impl SeedMachine {
                     repo,
                     dest_path,
                     transfer_id,
-                    remote_project: Some(remote_project),
-                    manifest,
-                    stage: SeedStage::ConfirmingLocalPairing,
+                    phase:
+                        SeedPhase::ConfirmingLocalPairing {
+                            remote_project,
+                            manifest,
+                        },
                     ..
                 } = self.state.clone()
                 else {
@@ -1065,16 +1584,15 @@ impl SeedMachine {
                     repo,
                     dest_path,
                     transfer_id,
-                    stage: SeedStage::ConfirmingLocalPairing,
                     placeholder_project,
-                    remote_project: Some(remote_project),
-                    pairing_id: None,
-                    manifest,
-                    bytes_sent: 0,
-                    total_bytes: 0,
+                    phase: SeedPhase::ConfirmingLocalPairing {
+                        remote_project,
+                        manifest,
+                    },
                 };
                 vec![Effect::ActLocal {
                     op_gen: self.op_gen,
+                    purpose: ActionPurpose::ConfirmLocalPairing,
                     action: pairing,
                 }]
             }
@@ -1083,12 +1601,26 @@ impl SeedMachine {
                 let mut effects = Vec::new();
                 match &self.state {
                     SeedState::Running {
-                        transfer_id,
-                        remote_project,
-                        pairing_id,
-                        ..
+                        transfer_id, phase, ..
+                    } => {
+                        if let SeedPhase::Transfer { pairing_id, .. } = phase {
+                            if let Some(del) =
+                                self.delete_placeholder_pairing_effect(pairing_id.as_deref())
+                            {
+                                effects.push(del);
+                            }
+                            effects.push(Effect::CancelTransfer {
+                                host: HostId::Remote(self.ctx.server_id.clone()),
+                                transfer_id: transfer_id.clone(),
+                            });
+                        } else if matches!(phase, SeedPhase::RegisteringDestination { .. }) {
+                            effects.push(Effect::CancelTransfer {
+                                host: HostId::Remote(self.ctx.server_id.clone()),
+                                transfer_id: transfer_id.clone(),
+                            });
+                        }
                     }
-                    | SeedState::Failed {
+                    SeedState::Failed {
                         transfer_id,
                         remote_project,
                         pairing_id,
@@ -1170,6 +1702,36 @@ impl SendStage {
     }
 }
 
+/// Active send phase for [`UseCurrentFilesMachine`]. Keeps `preview_token`
+/// strictly inside `NegotiatingBase` and `manifest`/progress strictly inside
+/// [`BundleTransfer`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SendPhase {
+    NegotiatingBase { preview_token: TransferPreviewToken },
+    Transfer(BundleTransfer),
+}
+
+impl SendPhase {
+    pub(crate) fn stage(&self) -> SendStage {
+        match self {
+            Self::NegotiatingBase { .. } => SendStage::NegotiatingBase,
+            Self::Transfer(transfer) => match transfer.phase {
+                BundlePhase::Preparing => SendStage::PreparingBundle,
+                BundlePhase::Staging { .. } => SendStage::StagingRemote,
+                BundlePhase::Copying { .. } => SendStage::Uploading,
+                BundlePhase::Importing { .. } => SendStage::Importing,
+            },
+        }
+    }
+
+    pub(crate) fn progress(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::NegotiatingBase { .. } => None,
+            Self::Transfer(transfer) => transfer.progress(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UseCurrentFilesState {
     ResolvingPairing {
@@ -1182,9 +1744,7 @@ pub(crate) enum UseCurrentFilesState {
         dest_root: String,
         mode: TransferMode,
         preview: Load<TransferPreview>,
-        branch: String,
-        branch_error: Option<String>,
-        remote_branches: Load<Vec<String>>,
+        branch: BranchSelection,
         prompt: String,
         /// Explicit user consent to run project setup hooks on the server for
         /// this snapshot. Always defaults to `false`.
@@ -1202,12 +1762,8 @@ pub(crate) enum UseCurrentFilesState {
         trust_setup: bool,
         transfer_id: TransferId,
         request_id: LaunchRequestId,
-        stage: SendStage,
-        preview_token: Option<chasm_protocol::TransferPreviewToken>,
-        manifest: Option<TransferManifest>,
         local_head: String,
-        bytes_sent: u64,
-        total_bytes: u64,
+        phase: SendPhase,
     },
     HandedOff {
         request_id: LaunchRequestId,
@@ -1260,7 +1816,7 @@ pub(crate) enum UseCurrentFilesEvent {
     },
     BundlePrepared {
         op_gen: u64,
-        result: Result<(Box<TransferRecord>, TransferManifest), String>,
+        result: Result<(Box<TransferRecord>, TransferManifest), TransferFailure>,
     },
     StageBegan {
         op_gen: u64,
@@ -1308,21 +1864,78 @@ impl UseCurrentFilesMachine {
         (this, vec![Effect::FetchLocal { op_gen: 1, query }])
     }
 
+    pub(crate) fn handle_reply(&mut self, reply: RunnerReply) -> Vec<Effect> {
+        let event = match reply {
+            RunnerReply::Pairings { op_gen, result } => {
+                UseCurrentFilesEvent::PairingsLoaded { op_gen, result }
+            }
+            RunnerReply::Suggestions { op_gen, result } => {
+                UseCurrentFilesEvent::SuggestionsLoaded { op_gen, result }
+            }
+            RunnerReply::Preview { op_gen, result } => {
+                UseCurrentFilesEvent::PreviewReady { op_gen, result }
+            }
+            RunnerReply::Branches { op_gen, result } => {
+                UseCurrentFilesEvent::RemoteBranchesReady { op_gen, result }
+            }
+            RunnerReply::CandidateCommits { op_gen, candidates } => {
+                UseCurrentFilesEvent::CandidateCommitsReady { op_gen, candidates }
+            }
+            RunnerReply::CommonCommits { op_gen, result } => {
+                UseCurrentFilesEvent::CommonCommitsReady { op_gen, result }
+            }
+            RunnerReply::ActionCompleted {
+                op_gen,
+                purpose,
+                result,
+            } => match purpose {
+                ActionPurpose::ConfirmLocalPairing => UseCurrentFilesEvent::PairingConfirmed {
+                    op_gen,
+                    result: expect_pairing(result),
+                },
+                ActionPurpose::Prepare => UseCurrentFilesEvent::BundlePrepared {
+                    op_gen,
+                    result: expect_prepared(result),
+                },
+                ActionPurpose::Stage => UseCurrentFilesEvent::StageBegan {
+                    op_gen,
+                    result: expect_updated(result).map(|_| ()),
+                },
+                ActionPurpose::Import => UseCurrentFilesEvent::Imported {
+                    op_gen,
+                    result: expect_updated(result).map(|_| ()),
+                },
+                ActionPurpose::ConfirmRemotePairing
+                | ActionPurpose::Finalize
+                | ActionPurpose::CreateReview
+                | ActionPurpose::DeletePairing => return Vec::new(),
+            },
+            RunnerReply::BundleProgress { op_gen, bytes } => {
+                UseCurrentFilesEvent::UploadProgress { op_gen, bytes }
+            }
+            RunnerReply::BundleFinished { op_gen, result } => {
+                UseCurrentFilesEvent::UploadFinished {
+                    op_gen,
+                    result: result.map_err(TransferFailure::into_message),
+                }
+            }
+            _ => return Vec::new(),
+        };
+        self.apply(event)
+    }
+
     /// Returns whether the Send button should be enabled right now.
     pub(crate) fn can_send(&self) -> bool {
         let UseCurrentFilesState::Previewing {
             preview: Load::Ready(p),
             branch,
-            branch_error,
-            remote_branches: Load::Ready(_),
             prompt,
             ..
         } = &self.state
         else {
             return false;
         };
-        branch_error.is_none()
-            && !branch.trim().is_empty()
+        branch.is_ready_valid()
             && !prompt.trim().is_empty()
             && p.total_bytes <= MAX_TRANSFER_BUNDLE_BYTES
     }
@@ -1339,21 +1952,13 @@ impl UseCurrentFilesMachine {
         existing_branch: Option<String>,
     ) -> Vec<Effect> {
         self.op_gen += 1;
-        let branch = existing_branch.unwrap_or_else(|| {
-            unique_branch_name(
-                self.ctx.local_branch.as_deref().unwrap_or("task"),
-                "remote",
-                self.cached_remote_branches.as_deref().unwrap_or(&[]),
-            )
-        });
+        let (branch, need_branches) = BranchSelection::from_cached(
+            existing_branch,
+            self.ctx.local_branch.as_deref().unwrap_or("task"),
+            "remote",
+            self.cached_remote_branches.as_deref(),
+        );
         let prompt = self.ctx.prompt.clone();
-        let (remote_branches, branch_error, need_branches) =
-            if let Some(list) = self.cached_remote_branches.clone() {
-                let err = validate_destination_branch(&branch, &list);
-                (Load::Ready(list), err, false)
-            } else {
-                (Load::Loading, None, true)
-            };
         self.state = UseCurrentFilesState::Previewing {
             pairing_id,
             dest_project: dest_project.clone(),
@@ -1361,8 +1966,6 @@ impl UseCurrentFilesMachine {
             mode,
             preview: Load::Loading,
             branch,
-            branch_error,
-            remote_branches,
             prompt,
             trust_setup,
             stale_error,
@@ -1420,32 +2023,33 @@ impl UseCurrentFilesMachine {
     fn prepare_outgoing(&mut self, candidate_bases: Vec<String>) -> Vec<Effect> {
         let UseCurrentFilesState::Sending {
             transfer_id,
-            stage: SendStage::NegotiatingBase,
-            preview_token: Some(token),
+            phase: SendPhase::NegotiatingBase { preview_token },
             ..
         } = self.state.clone()
         else {
             return Vec::new();
         };
         self.op_gen += 1;
-        if let UseCurrentFilesState::Sending { stage, .. } = &mut self.state {
-            *stage = SendStage::PreparingBundle;
-        }
-        vec![Effect::ActLocal {
-            op_gen: self.op_gen,
-            action: Action::Transfer {
-                action: Box::new(TransferAction::PrepareOutgoing {
-                    transfer_id,
-                    project: self.ctx.local_project.clone(),
-                    worktree: self.ctx.local_worktree.path.clone(),
-                    token,
-                    force_seed: false,
-                    candidate_bases,
-                    departure_transfer_id: None,
-                    is_return: false,
-                }),
+        let (transfer, effect) = BundleTransfer::start_prepare(
+            transfer_id.clone(),
+            BundleDirection::Upload,
+            self.op_gen,
+            HostTarget::Local,
+            TransferAction::PrepareOutgoing {
+                transfer_id,
+                project: self.ctx.local_project.clone(),
+                worktree: self.ctx.local_worktree.path.clone(),
+                token: preview_token,
+                force_seed: false,
+                candidate_bases,
+                departure_transfer_id: None,
+                is_return: false,
             },
-        }]
+        );
+        if let UseCurrentFilesState::Sending { phase, .. } = &mut self.state {
+            *phase = SendPhase::Transfer(transfer);
+        }
+        vec![effect]
     }
 
     pub(crate) fn apply(&mut self, event: UseCurrentFilesEvent) -> Vec<Effect> {
@@ -1536,6 +2140,7 @@ impl UseCurrentFilesMachine {
                 self.op_gen += 1;
                 vec![Effect::ActLocal {
                     op_gen: self.op_gen,
+                    purpose: ActionPurpose::ConfirmLocalPairing,
                     action: Action::Transfer {
                         action: Box::new(TransferAction::ConfirmPairing {
                             source_store_id: self.ctx.source_store_id.clone(),
@@ -1599,7 +2204,7 @@ impl UseCurrentFilesMachine {
                     next_mode,
                     trust_setup,
                     None,
-                    Some(branch),
+                    Some(branch.name),
                 )
             }
             UseCurrentFilesEvent::ToggleTrustSetup(next) => {
@@ -1630,7 +2235,7 @@ impl UseCurrentFilesMachine {
                     mode,
                     trust_setup,
                     None,
-                    Some(branch),
+                    Some(branch.name),
                 )
             }
             UseCurrentFilesEvent::PreviewReady { op_gen, result } => {
@@ -1649,48 +2254,17 @@ impl UseCurrentFilesMachine {
                 if op_gen != self.op_gen {
                     return Vec::new();
                 }
-                if let UseCurrentFilesState::Previewing {
-                    remote_branches,
-                    branch,
-                    branch_error,
-                    ..
-                } = &mut self.state
-                {
-                    match result {
-                        Ok(branches) => {
-                            if branches.iter().any(|b| b == branch) {
-                                *branch = unique_branch_name(
-                                    self.ctx.local_branch.as_deref().unwrap_or("task"),
-                                    "remote",
-                                    &branches,
-                                );
-                            }
-                            *branch_error = validate_destination_branch(branch, &branches);
-                            self.cached_remote_branches = Some(branches.clone());
-                            *remote_branches = Load::Ready(branches);
-                        }
-                        Err(e) => {
-                            *remote_branches = Load::Failed(e);
-                        }
+                if let UseCurrentFilesState::Previewing { branch, .. } = &mut self.state {
+                    let base = self.ctx.local_branch.as_deref().unwrap_or("task");
+                    if let Some(cached) = branch.apply_existing(result, base, "remote") {
+                        self.cached_remote_branches = Some(cached);
                     }
                 }
                 Vec::new()
             }
             UseCurrentFilesEvent::SetBranch(next) => {
-                if let UseCurrentFilesState::Previewing {
-                    branch,
-                    branch_error,
-                    remote_branches,
-                    error,
-                    ..
-                } = &mut self.state
-                {
-                    let existing = match remote_branches {
-                        Load::Ready(list) => list.as_slice(),
-                        _ => &[],
-                    };
-                    *branch_error = validate_destination_branch(&next, existing);
-                    *branch = next;
+                if let UseCurrentFilesState::Previewing { branch, error, .. } = &mut self.state {
+                    branch.set_name(next);
                     *error = None;
                 }
                 Vec::new()
@@ -1714,7 +2288,6 @@ impl UseCurrentFilesMachine {
                     mode,
                     preview: Load::Ready(preview),
                     branch,
-                    branch_error,
                     prompt,
                     trust_setup,
                     ..
@@ -1722,7 +2295,7 @@ impl UseCurrentFilesMachine {
                 else {
                     return Vec::new();
                 };
-                if branch_error.is_some() || branch.trim().is_empty() {
+                if branch.error.is_some() || branch.name.trim().is_empty() {
                     return Vec::new();
                 }
                 if prompt.trim().is_empty() {
@@ -1743,8 +2316,6 @@ impl UseCurrentFilesMachine {
                 }
                 self.op_gen += 1;
                 let local_head = preview.token.head.clone();
-                let total_bytes = preview.total_bytes;
-                let preview_token = preview.token;
                 // Negotiate shared history via CommonCommits before preparing
                 // the bundle so paired checkouts produce incremental bundles
                 // instead of always sending full history.
@@ -1753,17 +2324,15 @@ impl UseCurrentFilesMachine {
                     dest_project,
                     dest_root,
                     mode,
-                    branch: branch.trim().to_owned(),
+                    branch: branch.name.trim().to_owned(),
                     prompt,
                     trust_setup,
                     transfer_id,
                     request_id,
-                    stage: SendStage::NegotiatingBase,
-                    preview_token: Some(preview_token),
-                    manifest: None,
                     local_head: local_head.clone(),
-                    bytes_sent: 0,
-                    total_bytes,
+                    phase: SendPhase::NegotiatingBase {
+                        preview_token: preview.token,
+                    },
                 };
                 vec![Effect::ListLocalCandidateCommits {
                     op_gen: self.op_gen,
@@ -1777,8 +2346,7 @@ impl UseCurrentFilesMachine {
                 }
                 let UseCurrentFilesState::Sending {
                     dest_project,
-                    stage: SendStage::NegotiatingBase,
-                    preview_token: Some(_),
+                    phase: SendPhase::NegotiatingBase { .. },
                     ..
                 } = self.state.clone()
                 else {
@@ -1805,7 +2373,7 @@ impl UseCurrentFilesMachine {
                 // negotiation fails or finds no shared commits.
                 self.prepare_outgoing(result.unwrap_or_default())
             }
-            UseCurrentFilesEvent::BundlePrepared { op_gen, result, .. } => {
+            UseCurrentFilesEvent::BundlePrepared { op_gen, result } => {
                 if op_gen != self.op_gen {
                     return Vec::new();
                 }
@@ -1819,6 +2387,7 @@ impl UseCurrentFilesMachine {
                     trust_setup,
                     transfer_id,
                     request_id,
+                    phase: SendPhase::Transfer(mut transfer),
                     ..
                 } = self.state.clone()
                 else {
@@ -1826,17 +2395,16 @@ impl UseCurrentFilesMachine {
                 };
                 let (_rec, manifest) = match result {
                     Ok(pair) => pair,
-                    Err(error) => {
-                        let (stale, err) = if is_preview_changed_error(&error) {
-                            (
+                    Err(failure) => {
+                        let (stale, err) = match failure {
+                            TransferFailure::PreviewChanged(_) => (
                                 Some(
                                     "Local files changed since preview. Review the refreshed snapshot and retry."
                                         .to_owned(),
                                 ),
                                 None,
-                            )
-                        } else {
-                            (None, Some(error))
+                            ),
+                            other => (None, Some(other.into_message())),
                         };
                         return self.bounce_to_preview(
                             pairing_id,
@@ -1851,43 +2419,38 @@ impl UseCurrentFilesMachine {
                         );
                     }
                 };
-                self.op_gen += 1;
-                let total_bytes = manifest.bundle_bytes;
                 let departure_tip = manifest.tip_oid.clone();
                 let local_head = manifest.source_head.clone();
+                if !transfer.mark_staging(manifest) {
+                    return Vec::new();
+                }
+                self.op_gen += 1;
+                let Some(effect) = transfer.stage_effect(
+                    self.op_gen,
+                    HostTarget::Remote(self.ctx.server_id.clone()),
+                    TransferDirection::Incoming {},
+                    dest_project.clone(),
+                    // Local pairings live on the Mac daemon, not the destination.
+                    None,
+                    None,
+                    Some(departure_tip),
+                ) else {
+                    return Vec::new();
+                };
                 self.state = UseCurrentFilesState::Sending {
-                    pairing_id: pairing_id.clone(),
-                    dest_project: dest_project.clone(),
+                    pairing_id,
+                    dest_project,
                     dest_root,
                     mode,
                     branch,
                     prompt,
                     trust_setup,
-                    transfer_id: transfer_id.clone(),
+                    transfer_id,
                     request_id,
-                    stage: SendStage::StagingRemote,
-                    preview_token: None,
-                    manifest: Some(manifest.clone()),
                     local_head,
-                    bytes_sent: 0,
-                    total_bytes,
+                    phase: SendPhase::Transfer(transfer),
                 };
-                vec![Effect::ActRemote {
-                    op_gen: self.op_gen,
-                    server_id: self.ctx.server_id.clone(),
-                    action: Action::Transfer {
-                        action: Box::new(TransferAction::StageBegin {
-                            transfer_id,
-                            direction: TransferDirection::Incoming {},
-                            project: dest_project,
-                            // Local pairings live on the Mac daemon, not the destination.
-                            pairing_id: None,
-                            manifest,
-                            departure_transfer_id: None,
-                            departure_tip: Some(departure_tip),
-                        }),
-                    },
-                }]
+                vec![effect]
             }
             UseCurrentFilesEvent::StageBegan { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -1903,9 +2466,8 @@ impl UseCurrentFilesMachine {
                     trust_setup,
                     transfer_id,
                     request_id,
-                    manifest: Some(manifest),
                     local_head,
-                    ..
+                    phase: SendPhase::Transfer(mut transfer),
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -1924,6 +2486,11 @@ impl UseCurrentFilesMachine {
                     );
                 }
                 self.op_gen += 1;
+                let Some(effect) =
+                    transfer.advance_to_copying(self.op_gen, self.ctx.server_id.clone(), "")
+                else {
+                    return Vec::new();
+                };
                 self.state = UseCurrentFilesState::Sending {
                     pairing_id,
                     dest_project,
@@ -1932,34 +2499,27 @@ impl UseCurrentFilesMachine {
                     branch,
                     prompt,
                     trust_setup,
-                    transfer_id: transfer_id.clone(),
-                    request_id,
-                    stage: SendStage::Uploading,
-                    preview_token: None,
-                    manifest: Some(manifest.clone()),
-                    local_head,
-                    bytes_sent: 0,
-                    total_bytes: manifest.bundle_bytes,
-                };
-                vec![Effect::UploadBundle {
-                    op_gen: self.op_gen,
-                    server_id: self.ctx.server_id.clone(),
                     transfer_id,
-                    expected_bytes: manifest.bundle_bytes,
-                    expected_sha256: manifest.bundle_sha256,
-                    max_bytes: MAX_TRANSFER_BUNDLE_BYTES,
-                }]
+                    request_id,
+                    local_head,
+                    phase: SendPhase::Transfer(transfer),
+                };
+                vec![effect]
             }
             UseCurrentFilesEvent::UploadProgress { op_gen, bytes } => {
                 if op_gen != self.op_gen {
                     return Vec::new();
                 }
-                if let UseCurrentFilesState::Sending { bytes_sent, .. } = &mut self.state {
-                    *bytes_sent = (*bytes_sent).max(bytes);
+                if let UseCurrentFilesState::Sending {
+                    phase: SendPhase::Transfer(transfer),
+                    ..
+                } = &mut self.state
+                {
+                    transfer.record_progress(bytes);
                 }
                 Vec::new()
             }
-            UseCurrentFilesEvent::UploadFinished { op_gen, result, .. } => {
+            UseCurrentFilesEvent::UploadFinished { op_gen, result } => {
                 if op_gen != self.op_gen {
                     return Vec::new();
                 }
@@ -1973,10 +2533,8 @@ impl UseCurrentFilesMachine {
                     trust_setup,
                     transfer_id,
                     request_id,
-                    manifest: Some(manifest),
                     local_head,
-                    total_bytes,
-                    ..
+                    phase: SendPhase::Transfer(mut transfer),
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -1995,36 +2553,28 @@ impl UseCurrentFilesMachine {
                     );
                 }
                 self.op_gen += 1;
-                let expected_ref = format!("{INCOMING_REF_PREFIX}{}", transfer_id.0);
+                let Some(effect) = transfer.advance_to_importing(
+                    self.op_gen,
+                    HostTarget::Remote(self.ctx.server_id.clone()),
+                    dest_project.clone(),
+                    INCOMING_REF_PREFIX,
+                ) else {
+                    return Vec::new();
+                };
                 self.state = UseCurrentFilesState::Sending {
                     pairing_id,
-                    dest_project: dest_project.clone(),
+                    dest_project,
                     dest_root,
                     mode,
                     branch,
                     prompt,
                     trust_setup,
-                    transfer_id: transfer_id.clone(),
+                    transfer_id,
                     request_id,
-                    stage: SendStage::Importing,
-                    preview_token: None,
-                    manifest: Some(manifest.clone()),
                     local_head,
-                    bytes_sent: total_bytes,
-                    total_bytes,
+                    phase: SendPhase::Transfer(transfer),
                 };
-                vec![Effect::ActRemote {
-                    op_gen: self.op_gen,
-                    server_id: self.ctx.server_id.clone(),
-                    action: Action::Transfer {
-                        action: Box::new(TransferAction::ImportStaged {
-                            transfer_id,
-                            project: dest_project,
-                            expected_ref,
-                            manifest,
-                        }),
-                    },
-                }]
+                vec![effect]
             }
             UseCurrentFilesEvent::Imported { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -2040,9 +2590,8 @@ impl UseCurrentFilesMachine {
                     trust_setup,
                     transfer_id,
                     request_id,
-                    manifest: Some(manifest),
                     local_head,
-                    ..
+                    phase: SendPhase::Transfer(transfer),
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -2060,6 +2609,9 @@ impl UseCurrentFilesMachine {
                         Some(error),
                     );
                 }
+                let Some(manifest) = transfer.take_manifest() else {
+                    return Vec::new();
+                };
                 self.op_gen += 1;
                 let launch = RemoteLaunch {
                     request_id,
@@ -2167,6 +2719,34 @@ impl ReturnStage {
     }
 }
 
+/// Active return phase for [`BringBackMachine`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReturnPhase {
+    Transfer(BundleTransfer),
+    CreatingWorktree { manifest: TransferManifest },
+}
+
+impl ReturnPhase {
+    pub(crate) fn stage(&self) -> ReturnStage {
+        match self {
+            Self::Transfer(transfer) => match transfer.phase {
+                BundlePhase::Preparing => ReturnStage::PreparingRemote,
+                BundlePhase::Staging { .. } => ReturnStage::StagingLocal,
+                BundlePhase::Copying { .. } => ReturnStage::Downloading,
+                BundlePhase::Importing { .. } => ReturnStage::ImportingLocal,
+            },
+            Self::CreatingWorktree { .. } => ReturnStage::CreatingWorktree,
+        }
+    }
+
+    pub(crate) fn progress(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::Transfer(transfer) => transfer.progress(),
+            Self::CreatingWorktree { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BringBackState {
     /// Explicit local-repository picker shown when a remote worktree has no
@@ -2179,19 +2759,14 @@ pub(crate) enum BringBackState {
     Inspecting {
         mode: TransferMode,
         preview: Load<TransferPreview>,
-        branch: String,
-        branch_error: Option<String>,
-        local_branches: Load<Vec<String>>,
+        branch: BranchSelection,
         error: Option<String>,
     },
     Returning {
         mode: TransferMode,
         branch: String,
         transfer_id: TransferId,
-        stage: ReturnStage,
-        manifest: Option<TransferManifest>,
-        bytes_received: u64,
-        total_bytes: u64,
+        phase: ReturnPhase,
     },
     Done {
         local_worktree: WorktreeRef,
@@ -2224,7 +2799,7 @@ pub(crate) enum BringBackEvent {
     },
     Prepared {
         op_gen: u64,
-        result: Result<(Box<TransferRecord>, TransferManifest), String>,
+        result: Result<(Box<TransferRecord>, TransferManifest), TransferFailure>,
     },
     StageBegan {
         op_gen: u64,
@@ -2301,23 +2876,61 @@ impl BringBackMachine {
         (this, effects)
     }
 
+    pub(crate) fn handle_reply(&mut self, reply: RunnerReply) -> Vec<Effect> {
+        let event = match reply {
+            RunnerReply::Pairings { op_gen, result } => {
+                BringBackEvent::PairingsLoaded { op_gen, result }
+            }
+            RunnerReply::Preview { op_gen, result } => {
+                BringBackEvent::PreviewReady { op_gen, result }
+            }
+            RunnerReply::Branches { op_gen, result } => {
+                BringBackEvent::LocalBranchesReady { op_gen, result }
+            }
+            RunnerReply::ActionCompleted {
+                op_gen,
+                purpose,
+                result,
+            } => match purpose {
+                ActionPurpose::Prepare => BringBackEvent::Prepared {
+                    op_gen,
+                    result: expect_prepared(result),
+                },
+                ActionPurpose::Stage => BringBackEvent::StageBegan {
+                    op_gen,
+                    result: expect_updated(result).map(|_| ()),
+                },
+                ActionPurpose::Import => BringBackEvent::Imported {
+                    op_gen,
+                    result: expect_updated(result).map(|_| ()),
+                },
+                ActionPurpose::CreateReview => BringBackEvent::WorktreeCreated {
+                    op_gen,
+                    result: expect_updated(result).map(|b| *b),
+                },
+                ActionPurpose::ConfirmLocalPairing
+                | ActionPurpose::ConfirmRemotePairing
+                | ActionPurpose::Finalize
+                | ActionPurpose::DeletePairing => return Vec::new(),
+            },
+            RunnerReply::BundleProgress { op_gen, bytes } => {
+                BringBackEvent::DownloadProgress { op_gen, bytes }
+            }
+            RunnerReply::BundleFinished { op_gen, result } => BringBackEvent::DownloadFinished {
+                op_gen,
+                result: result.map_err(TransferFailure::into_message),
+            },
+            _ => return Vec::new(),
+        };
+        self.apply(event)
+    }
+
     pub(crate) fn filtered_projects(&self) -> Vec<&LocalGitProject> {
         let filter = match &self.state {
-            BringBackState::PickingLocalRepo { filter, .. } => filter.trim(),
+            BringBackState::PickingLocalRepo { filter, .. } => filter.as_str(),
             _ => "",
         };
-        if filter.is_empty() {
-            return self.ctx.local_projects.iter().collect();
-        }
-        let needle = filter.to_ascii_lowercase();
-        self.ctx
-            .local_projects
-            .iter()
-            .filter(|p| {
-                p.name.to_ascii_lowercase().contains(&needle)
-                    || p.main_root.to_ascii_lowercase().contains(&needle)
-            })
-            .collect()
+        filter_projects(&self.ctx.local_projects, filter)
     }
 
     fn local_project_id(&self) -> Option<&ProjectId> {
@@ -2348,10 +2961,8 @@ impl BringBackMachine {
                 BringBackState::Inspecting {
                     preview: Load::Ready(_),
                     branch,
-                    branch_error: None,
-                    local_branches: Load::Ready(_),
                     ..
-                } if !branch.trim().is_empty()
+                } if branch.is_ready_valid()
             )
     }
 
@@ -2370,12 +2981,16 @@ impl BringBackMachine {
             return Vec::new();
         };
         self.op_gen += 1;
+        let (branch, _) = BranchSelection::from_cached(
+            Some(branch),
+            self.ctx.remote_branch.as_deref().unwrap_or("remote"),
+            "review",
+            None,
+        );
         self.state = BringBackState::Inspecting {
             mode,
             preview: Load::Loading,
             branch,
-            branch_error: None,
-            local_branches: Load::Loading,
             error,
         };
         vec![
@@ -2479,7 +3094,7 @@ impl BringBackMachine {
                 } else {
                     TransferMode::CommittedOnly {}
                 };
-                self.reload_preview(mode, branch, None)
+                self.reload_preview(mode, branch.name, None)
             }
             BringBackEvent::PreviewReady { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -2503,47 +3118,15 @@ impl BringBackMachine {
                 if op_gen != self.op_gen {
                     return Vec::new();
                 }
-                if let BringBackState::Inspecting {
-                    local_branches,
-                    branch,
-                    branch_error,
-                    ..
-                } = &mut self.state
-                {
-                    match result {
-                        Ok(branches) => {
-                            if branches.iter().any(|b| b == branch) {
-                                *branch = unique_branch_name(
-                                    self.ctx.remote_branch.as_deref().unwrap_or("remote"),
-                                    "review",
-                                    &branches,
-                                );
-                            }
-                            *branch_error = validate_destination_branch(branch, &branches);
-                            *local_branches = Load::Ready(branches);
-                        }
-                        Err(e) => {
-                            *local_branches = Load::Failed(e);
-                        }
-                    }
+                if let BringBackState::Inspecting { branch, .. } = &mut self.state {
+                    let base = self.ctx.remote_branch.as_deref().unwrap_or("remote");
+                    branch.apply_existing(result, base, "review");
                 }
                 Vec::new()
             }
             BringBackEvent::SetBranch(next) => {
-                if let BringBackState::Inspecting {
-                    branch,
-                    branch_error,
-                    local_branches,
-                    error,
-                    ..
-                } = &mut self.state
-                {
-                    let existing = match local_branches {
-                        Load::Ready(list) => list.as_slice(),
-                        _ => &[],
-                    };
-                    *branch_error = validate_destination_branch(&next, existing);
-                    *branch = next;
+                if let BringBackState::Inspecting { branch, error, .. } = &mut self.state {
+                    branch.set_name(next);
                     *error = None;
                 }
                 Vec::new()
@@ -2553,13 +3136,12 @@ impl BringBackMachine {
                     mode,
                     preview: Load::Ready(preview),
                     branch,
-                    branch_error: None,
                     ..
                 } = self.state.clone()
                 else {
                     return Vec::new();
                 };
-                if branch.trim().is_empty() {
+                if branch.error.is_some() || branch.name.trim().is_empty() {
                     return Vec::new();
                 }
                 self.op_gen += 1;
@@ -2571,31 +3153,29 @@ impl BringBackMachine {
                     .and_then(|o| o.departure_tip.clone())
                     .into_iter()
                     .collect();
+                let (transfer, effect) = BundleTransfer::start_prepare(
+                    transfer_id.clone(),
+                    BundleDirection::Download,
+                    self.op_gen,
+                    HostTarget::Remote(self.ctx.server_id.clone()),
+                    TransferAction::PrepareOutgoing {
+                        transfer_id: transfer_id.clone(),
+                        project: self.ctx.remote_project.clone(),
+                        worktree: self.ctx.remote_worktree.path.clone(),
+                        token: preview.token,
+                        force_seed: false,
+                        candidate_bases,
+                        departure_transfer_id,
+                        is_return: true,
+                    },
+                );
                 self.state = BringBackState::Returning {
                     mode,
-                    branch: branch.trim().to_owned(),
-                    transfer_id: transfer_id.clone(),
-                    stage: ReturnStage::PreparingRemote,
-                    manifest: None,
-                    bytes_received: 0,
-                    total_bytes: preview.total_bytes,
+                    branch: branch.name.trim().to_owned(),
+                    transfer_id,
+                    phase: ReturnPhase::Transfer(transfer),
                 };
-                vec![Effect::ActRemote {
-                    op_gen: self.op_gen,
-                    server_id: self.ctx.server_id.clone(),
-                    action: Action::Transfer {
-                        action: Box::new(TransferAction::PrepareOutgoing {
-                            transfer_id,
-                            project: self.ctx.remote_project.clone(),
-                            worktree: self.ctx.remote_worktree.path.clone(),
-                            token: preview.token,
-                            force_seed: false,
-                            candidate_bases,
-                            departure_transfer_id,
-                            is_return: true,
-                        }),
-                    },
-                }]
+                vec![effect]
             }
             BringBackEvent::Prepared { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -2605,57 +3185,55 @@ impl BringBackMachine {
                     mode,
                     branch,
                     transfer_id,
-                    ..
+                    phase: ReturnPhase::Transfer(mut transfer),
                 } = self.state.clone()
                 else {
                     return Vec::new();
                 };
                 let (_rec, manifest) = match result {
                     Ok(pair) => pair,
-                    Err(error) => {
-                        let msg = if is_preview_changed_error(&error) {
-                            "Remote files changed since preview. Review the refreshed snapshot or choose the last committed revision."
-                                .to_owned()
-                        } else {
-                            error
+                    Err(failure) => {
+                        let msg = match failure {
+                            TransferFailure::PreviewChanged(_) => {
+                                "Remote files changed since preview. Review the refreshed snapshot or choose the last committed revision."
+                                    .to_owned()
+                            }
+                            other => other.into_message(),
                         };
                         return self.reload_preview(mode, branch, Some(msg));
                     }
                 };
+                let Some(local_project) = self.local_project_id().cloned() else {
+                    return Vec::new();
+                };
+                if !transfer.mark_staging(manifest) {
+                    return Vec::new();
+                }
                 self.op_gen += 1;
-                let total_bytes = manifest.bundle_bytes;
                 let departure_transfer_id = self.ctx.origin.as_ref().map(|o| o.transfer_id.clone());
                 let departure_tip = self
                     .ctx
                     .origin
                     .as_ref()
                     .and_then(|o| o.departure_tip.clone());
+                let Some(effect) = transfer.stage_effect(
+                    self.op_gen,
+                    HostTarget::Local,
+                    TransferDirection::Return {},
+                    local_project,
+                    None,
+                    departure_transfer_id,
+                    departure_tip,
+                ) else {
+                    return Vec::new();
+                };
                 self.state = BringBackState::Returning {
                     mode,
                     branch,
-                    transfer_id: transfer_id.clone(),
-                    stage: ReturnStage::StagingLocal,
-                    manifest: Some(manifest.clone()),
-                    bytes_received: 0,
-                    total_bytes,
+                    transfer_id,
+                    phase: ReturnPhase::Transfer(transfer),
                 };
-                let Some(local_project) = self.local_project_id().cloned() else {
-                    return Vec::new();
-                };
-                vec![Effect::ActLocal {
-                    op_gen: self.op_gen,
-                    action: Action::Transfer {
-                        action: Box::new(TransferAction::StageBegin {
-                            transfer_id,
-                            direction: TransferDirection::Return {},
-                            project: local_project,
-                            pairing_id: None,
-                            manifest,
-                            departure_transfer_id,
-                            departure_tip,
-                        }),
-                    },
-                }]
+                vec![effect]
             }
             BringBackEvent::StageBegan { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -2665,8 +3243,7 @@ impl BringBackMachine {
                     mode,
                     branch,
                     transfer_id,
-                    manifest: Some(manifest),
-                    ..
+                    phase: ReturnPhase::Transfer(mut transfer),
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -2675,29 +3252,29 @@ impl BringBackMachine {
                     return self.reload_preview(mode, branch, Some(error));
                 }
                 self.op_gen += 1;
+                let Some(effect) =
+                    transfer.advance_to_copying(self.op_gen, self.ctx.server_id.clone(), "returns")
+                else {
+                    return Vec::new();
+                };
                 self.state = BringBackState::Returning {
                     mode,
                     branch,
-                    transfer_id: transfer_id.clone(),
-                    stage: ReturnStage::Downloading,
-                    manifest: Some(manifest.clone()),
-                    bytes_received: 0,
-                    total_bytes: manifest.bundle_bytes,
-                };
-                vec![Effect::DownloadBundle {
-                    op_gen: self.op_gen,
-                    server_id: self.ctx.server_id.clone(),
                     transfer_id,
-                    transfer_kind: "returns".to_owned(),
-                    max_bytes: MAX_TRANSFER_BUNDLE_BYTES,
-                }]
+                    phase: ReturnPhase::Transfer(transfer),
+                };
+                vec![effect]
             }
             BringBackEvent::DownloadProgress { op_gen, bytes } => {
                 if op_gen != self.op_gen {
                     return Vec::new();
                 }
-                if let BringBackState::Returning { bytes_received, .. } = &mut self.state {
-                    *bytes_received = (*bytes_received).max(bytes);
+                if let BringBackState::Returning {
+                    phase: ReturnPhase::Transfer(transfer),
+                    ..
+                } = &mut self.state
+                {
+                    transfer.record_progress(bytes);
                 }
                 Vec::new()
             }
@@ -2709,9 +3286,7 @@ impl BringBackMachine {
                     mode,
                     branch,
                     transfer_id,
-                    manifest: Some(manifest),
-                    total_bytes,
-                    ..
+                    phase: ReturnPhase::Transfer(mut transfer),
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -2719,31 +3294,25 @@ impl BringBackMachine {
                 if let Err(error) = result {
                     return self.reload_preview(mode, branch, Some(error));
                 }
-                self.op_gen += 1;
-                let expected_ref = format!("{RETURNS_REF_PREFIX}{}", transfer_id.0);
-                self.state = BringBackState::Returning {
-                    mode,
-                    branch,
-                    transfer_id: transfer_id.clone(),
-                    stage: ReturnStage::ImportingLocal,
-                    manifest: Some(manifest.clone()),
-                    bytes_received: total_bytes,
-                    total_bytes,
-                };
                 let Some(local_project) = self.local_project_id().cloned() else {
                     return Vec::new();
                 };
-                vec![Effect::ActLocal {
-                    op_gen: self.op_gen,
-                    action: Action::Transfer {
-                        action: Box::new(TransferAction::ImportStaged {
-                            transfer_id,
-                            project: local_project,
-                            expected_ref,
-                            manifest,
-                        }),
-                    },
-                }]
+                self.op_gen += 1;
+                let Some(effect) = transfer.advance_to_importing(
+                    self.op_gen,
+                    HostTarget::Local,
+                    local_project,
+                    RETURNS_REF_PREFIX,
+                ) else {
+                    return Vec::new();
+                };
+                self.state = BringBackState::Returning {
+                    mode,
+                    branch,
+                    transfer_id,
+                    phase: ReturnPhase::Transfer(transfer),
+                };
+                vec![effect]
             }
             BringBackEvent::Imported { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -2753,9 +3322,7 @@ impl BringBackMachine {
                     mode,
                     branch,
                     transfer_id,
-                    manifest,
-                    total_bytes,
-                    ..
+                    phase: ReturnPhase::Transfer(transfer),
                 } = self.state.clone()
                 else {
                     return Vec::new();
@@ -2763,21 +3330,22 @@ impl BringBackMachine {
                 if let Err(error) = result {
                     return self.reload_preview(mode, branch, Some(error));
                 }
+                let Some(manifest) = transfer.take_manifest() else {
+                    return Vec::new();
+                };
+                let Some(local_project) = self.local_project_id().cloned() else {
+                    return Vec::new();
+                };
                 self.op_gen += 1;
                 self.state = BringBackState::Returning {
                     mode,
                     branch: branch.clone(),
                     transfer_id: transfer_id.clone(),
-                    stage: ReturnStage::CreatingWorktree,
-                    manifest,
-                    bytes_received: total_bytes,
-                    total_bytes,
-                };
-                let Some(local_project) = self.local_project_id().cloned() else {
-                    return Vec::new();
+                    phase: ReturnPhase::CreatingWorktree { manifest },
                 };
                 vec![Effect::ActLocal {
                     op_gen: self.op_gen,
+                    purpose: ActionPurpose::CreateReview,
                     action: Action::Transfer {
                         action: Box::new(TransferAction::CreateReturnWorktree {
                             transfer_id,

@@ -12,28 +12,30 @@
 //! - `chasm bridge --terminal <id> --run <seq>` attaches to the verified
 //!   terminal run's live PTY shim socket on its own stream.
 
-use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_client::bridge::{
     BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BULK_ACK_INTERVAL, BridgeErrorCode, BridgeFrame,
     BridgeHandshake, BridgeMode, BridgeReady, BridgeStatus, BridgeTiming, BulkAck, BulkComplete,
-    BulkError, BulkFinish, BulkFrame, BulkResume, DaemonState, MAX_BULK_BUNDLE_BYTES,
-    MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, encode_bridge_frame, encode_ping_frame,
-    encode_pong_frame, read_bounded_payload, validate_sha256_hex, validate_store_id,
-    validate_transfer_id, write_bulk_frame, write_handshake,
+    BulkError, BulkFinish, BulkFrame, BulkResume, DaemonState, HeartbeatState,
+    MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, Outbox, QueueLimits,
+    ShutdownMode, encode_bridge_frame, encode_pong_frame, feed_file_prefix_into_hasher,
+    hash_file_prefix, hex_lower, is_shutdown_for_upgrade, read_bounded_payload, run_outbox_writer,
+    validate_sha256_hex, validate_store_id, validate_transfer_id, write_bulk_frame,
+    write_handshake,
 };
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_core::daemon::{self, DaemonLock};
 use chasm_core::ipc::IpcStream;
+use chasm_core::remote::{hostname, platform};
 use chasm_model::{RunSeq, TerminalId};
 use chasm_protocol::ctl::{self, Phase as CtlPhase};
 use chasm_protocol::{ClientKind, ClientMsg, FetchId, PROTOCOL, Refusal, ServerMsg, wire};
@@ -45,11 +47,36 @@ use sha2::{Digest, Sha256};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const WATCHDOG_TICK: Duration = Duration::from_millis(100);
-const MAX_OUT_FRAMES: usize = 1024;
-const MAX_OUT_BYTES: usize = 32 << 20;
 const EXIT_HANDSHAKE: u8 = 2;
 const EXIT_HEARTBEAT_TIMEOUT: u8 = 3;
 const EXIT_PEER_STALLED: u8 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransferBucket {
+    Returns,
+    Staging,
+}
+
+impl TransferBucket {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "returns" => Ok(Self::Returns),
+            "staging" => Ok(Self::Staging),
+            other => Err(format!("invalid transfer bucket {other:?}")),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Returns => "returns",
+            Self::Staging => "staging",
+        }
+    }
+
+    fn dir(self, paths: &ChannelPaths) -> std::path::PathBuf {
+        paths.data_dir.join("transfers").join(self.as_str())
+    }
+}
 
 #[derive(Args)]
 pub(crate) struct BridgeCmd {
@@ -340,32 +367,26 @@ fn probe_daemon(paths: &ChannelPaths, socket: &std::path::Path) -> DaemonProbe {
     }
 }
 
+fn base_status(
+    channel: String,
+    daemon_state: DaemonState,
+    service_state: Option<String>,
+) -> BridgeStatus {
+    let mut status = BridgeStatus::unavailable(channel, daemon_state, PROTOCOL);
+    status.service_state = service_state;
+    status.hostname = hostname();
+    status.platform = Some(platform());
+    status
+}
+
 fn run_status(args: &BridgeCmd) -> ExitCode {
     let channel_label = args.channel.clone().unwrap_or_default();
     let paths = match resolve_paths(args.channel.as_deref()) {
         Ok(paths) => paths,
         Err(err) => {
-            print_status(&BridgeStatus {
-                bridge_protocol: BRIDGE_PROTOCOL,
-                channel: channel_label,
-                daemon_state: DaemonState::UnsafeChannel,
-                compatible: false,
-                client_protocol: PROTOCOL,
-                daemon_protocol: None,
-                protocol_min: None,
-                protocol_max: None,
-                store_id: None,
-                instance: None,
-                build_id: None,
-                build_seq: None,
-                phase: None,
-                scheduler_enabled: None,
-                refusal: None,
-                service_state: None,
-                error: Some(err),
-                hostname: hostname(),
-                platform: Some(platform()),
-            });
+            let mut status = base_status(channel_label, DaemonState::UnsafeChannel, None);
+            status.error = Some(err);
+            print_status(&status);
             return ExitCode::SUCCESS;
         }
     };
@@ -374,51 +395,15 @@ fn run_status(args: &BridgeCmd) -> ExitCode {
     let socket = match verified_daemon_socket(&paths) {
         Ok(socket) => socket,
         Err((BridgeErrorCode::DaemonUnavailable, msg)) => {
-            print_status(&BridgeStatus {
-                bridge_protocol: BRIDGE_PROTOCOL,
-                channel,
-                daemon_state: DaemonState::NotRunning,
-                compatible: false,
-                client_protocol: PROTOCOL,
-                daemon_protocol: None,
-                protocol_min: None,
-                protocol_max: None,
-                store_id: None,
-                instance: None,
-                build_id: None,
-                build_seq: None,
-                phase: None,
-                scheduler_enabled: None,
-                refusal: None,
-                service_state,
-                error: Some(msg),
-                hostname: hostname(),
-                platform: Some(platform()),
-            });
+            let mut status = base_status(channel, DaemonState::NotRunning, service_state);
+            status.error = Some(msg);
+            print_status(&status);
             return ExitCode::SUCCESS;
         }
         Err((_, msg)) => {
-            print_status(&BridgeStatus {
-                bridge_protocol: BRIDGE_PROTOCOL,
-                channel,
-                daemon_state: DaemonState::UnsafeChannel,
-                compatible: false,
-                client_protocol: PROTOCOL,
-                daemon_protocol: None,
-                protocol_min: None,
-                protocol_max: None,
-                store_id: None,
-                instance: None,
-                build_id: None,
-                build_seq: None,
-                phase: None,
-                scheduler_enabled: None,
-                refusal: None,
-                service_state,
-                error: Some(msg),
-                hostname: hostname(),
-                platform: Some(platform()),
-            });
+            let mut status = base_status(channel, DaemonState::UnsafeChannel, service_state);
+            status.error = Some(msg);
+            print_status(&status);
             return ExitCode::SUCCESS;
         }
     };
@@ -473,119 +458,51 @@ fn run_status(args: &BridgeCmd) -> ExitCode {
                 }
             }
             let _ = stream.shutdown(Shutdown::Both);
-            BridgeStatus {
-                bridge_protocol: BRIDGE_PROTOCOL,
-                channel,
-                daemon_state: DaemonState::Running,
-                compatible: info.protocol == PROTOCOL,
-                client_protocol: PROTOCOL,
-                daemon_protocol: Some(info.protocol),
-                protocol_min: Some(info.protocol),
-                protocol_max: Some(info.protocol),
-                store_id,
-                instance,
-                build_id,
-                build_seq,
-                phase,
-                scheduler_enabled,
-                refusal: None,
-                service_state,
-                error: None,
-                hostname: hostname(),
-                platform: Some(platform()),
-            }
+            let mut status = base_status(channel, DaemonState::Running, service_state);
+            status.compatible = info.protocol == PROTOCOL;
+            status.daemon_protocol = Some(info.protocol);
+            status.protocol_min = Some(info.protocol);
+            status.protocol_max = Some(info.protocol);
+            status.store_id = store_id;
+            status.instance = instance;
+            status.build_id = build_id;
+            status.build_seq = build_seq;
+            status.phase = phase;
+            status.scheduler_enabled = scheduler_enabled;
+            status
         }
         DaemonProbe::ProtocolMismatch {
             min,
             max,
             build_id,
             build_seq,
-        } => BridgeStatus {
-            bridge_protocol: BRIDGE_PROTOCOL,
-            channel,
-            daemon_state: DaemonState::ProtocolMismatch,
-            compatible: false,
-            client_protocol: PROTOCOL,
-            daemon_protocol: (min == max).then_some(min),
-            protocol_min: Some(min),
-            protocol_max: Some(max),
-            store_id: None,
-            instance: None,
-            build_id: Some(build_id),
-            build_seq: Some(build_seq),
-            phase: None,
-            scheduler_enabled: None,
-            refusal: Some(format!(
+        } => {
+            let mut status = base_status(channel, DaemonState::ProtocolMismatch, service_state);
+            status.daemon_protocol = (min == max).then_some(min);
+            status.protocol_min = Some(min);
+            status.protocol_max = Some(max);
+            status.build_id = Some(build_id);
+            status.build_seq = Some(build_seq);
+            status.refusal = Some(format!(
                 "daemon speaks protocol {min}..={max}, client speaks {PROTOCOL}"
-            )),
-            service_state,
-            error: None,
-            hostname: hostname(),
-            platform: Some(platform()),
-        },
-        DaemonProbe::WrongChannel { channel: actual } => BridgeStatus {
-            bridge_protocol: BRIDGE_PROTOCOL,
-            channel,
-            daemon_state: DaemonState::WrongChannel,
-            compatible: false,
-            client_protocol: PROTOCOL,
-            daemon_protocol: None,
-            protocol_min: None,
-            protocol_max: None,
-            store_id: None,
-            instance: None,
-            build_id: None,
-            build_seq: None,
-            phase: None,
-            scheduler_enabled: None,
-            refusal: Some(format!("daemon serves channel {actual}")),
-            service_state,
-            error: None,
-            hostname: hostname(),
-            platform: Some(platform()),
-        },
-        DaemonProbe::Refused(reason) => BridgeStatus {
-            bridge_protocol: BRIDGE_PROTOCOL,
-            channel,
-            daemon_state: DaemonState::Unreachable,
-            compatible: false,
-            client_protocol: PROTOCOL,
-            daemon_protocol: None,
-            protocol_min: None,
-            protocol_max: None,
-            store_id: None,
-            instance: None,
-            build_id: None,
-            build_seq: None,
-            phase: None,
-            scheduler_enabled: None,
-            refusal: Some(format!("{reason:?}")),
-            service_state,
-            error: None,
-            hostname: hostname(),
-            platform: Some(platform()),
-        },
-        DaemonProbe::Unavailable(msg) => BridgeStatus {
-            bridge_protocol: BRIDGE_PROTOCOL,
-            channel,
-            daemon_state: DaemonState::Unreachable,
-            compatible: false,
-            client_protocol: PROTOCOL,
-            daemon_protocol: None,
-            protocol_min: None,
-            protocol_max: None,
-            store_id: None,
-            instance: None,
-            build_id: None,
-            build_seq: None,
-            phase: None,
-            scheduler_enabled: None,
-            refusal: None,
-            service_state,
-            error: Some(msg),
-            hostname: hostname(),
-            platform: Some(platform()),
-        },
+            ));
+            status
+        }
+        DaemonProbe::WrongChannel { channel: actual } => {
+            let mut status = base_status(channel, DaemonState::WrongChannel, service_state);
+            status.refusal = Some(format!("daemon serves channel {actual}"));
+            status
+        }
+        DaemonProbe::Refused(reason) => {
+            let mut status = base_status(channel, DaemonState::Unreachable, service_state);
+            status.refusal = Some(format!("{reason:?}"));
+            status
+        }
+        DaemonProbe::Unavailable(msg) => {
+            let mut status = base_status(channel, DaemonState::Unreachable, service_state);
+            status.error = Some(msg);
+            status
+        }
     };
     print_status(&status);
     ExitCode::SUCCESS
@@ -608,21 +525,35 @@ fn print_status(status: &BridgeStatus) {
     }
 }
 
+struct VerifiedEndpoint {
+    socket: std::path::PathBuf,
+    info: ProbedWelcome,
+}
+
+fn verify_endpoint(
+    paths: &ChannelPaths,
+    expected_store_id: Option<&str>,
+) -> Result<VerifiedEndpoint, ExitCode> {
+    let channel = paths.channel.to_string();
+    let socket = match verified_daemon_socket(paths) {
+        Ok(socket) => socket,
+        Err((code, msg)) => {
+            emit_error(code, msg, Some(channel), None, None, None);
+            return Err(ExitCode::from(EXIT_HANDSHAKE));
+        }
+    };
+    let info = verify_daemon_identity(paths, &socket, expected_store_id)?;
+    Ok(VerifiedEndpoint { socket, info })
+}
+
 fn run_daemon(
     paths: &ChannelPaths,
     expected_store_id: Option<&str>,
     timing: BridgeTiming,
 ) -> ExitCode {
     let channel = paths.channel.to_string();
-    let socket = match verified_daemon_socket(paths) {
-        Ok(socket) => socket,
-        Err((code, msg)) => {
-            emit_error(code, msg, Some(channel), None, None, None);
-            return ExitCode::from(EXIT_HANDSHAKE);
-        }
-    };
-    let info = match verify_daemon_identity(paths, &socket, expected_store_id) {
-        Ok(info) => info,
+    let endpoint = match verify_endpoint(paths, expected_store_id) {
+        Ok(endpoint) => endpoint,
         Err(code) => return code,
     };
 
@@ -634,7 +565,7 @@ fn run_daemon(
             return ExitCode::from(EXIT_HANDSHAKE);
         }
     };
-    if forward_socket != socket {
+    if forward_socket != endpoint.socket {
         emit_error(
             BridgeErrorCode::ChannelUnsafe,
             "daemon runtime socket changed during bridge startup".into(),
@@ -660,6 +591,7 @@ fn run_daemon(
         }
     };
 
+    let info = endpoint.info;
     let ready = BridgeHandshake::Ready(BridgeReady {
         magic: BRIDGE_READY_MAGIC.into(),
         bridge_protocol: BRIDGE_PROTOCOL,
@@ -819,15 +751,8 @@ fn run_terminal(
 
     let mut verified_store_id = None;
     if let Some(expected) = expected_store_id {
-        let socket = match verified_daemon_socket(paths) {
-            Ok(s) => s,
-            Err((code, msg)) => {
-                emit_error(code, msg, Some(channel), None, None, None);
-                return ExitCode::from(EXIT_HANDSHAKE);
-            }
-        };
-        match verify_daemon_identity(paths, &socket, Some(expected)) {
-            Ok(info) => verified_store_id = Some(info.store_id),
+        match verify_endpoint(paths, Some(expected)) {
+            Ok(endpoint) => verified_store_id = Some(endpoint.info.store_id),
             Err(code) => return code,
         }
     }
@@ -957,84 +882,43 @@ fn run_terminal(
     run_forward_loop(ipc, BridgeMode::Terminal, None, timing)
 }
 
-struct OutQueue {
-    frames: VecDeque<Vec<u8>>,
-    bytes: usize,
-    closed: bool,
-}
-
 struct RelayState {
     stop: AtomicBool,
     writer_done: AtomicBool,
-    started: Instant,
-    last_client_ms: AtomicU64,
-    write_started_ms: AtomicU64,
-    next_ping_seq: AtomicU64,
-    out: Mutex<OutQueue>,
-    out_wake: Condvar,
+    heartbeat: HeartbeatState,
+    outbox: Outbox,
     ipc_ctl: IpcStream,
 }
 
 impl RelayState {
-    fn now_ms(&self) -> u64 {
-        self.started.elapsed().as_millis().max(1) as u64
-    }
-
     fn note_client_activity(&self) {
-        self.last_client_ms.store(self.now_ms(), Ordering::Release);
+        self.heartbeat.note_peer_activity();
     }
 
     fn client_deadline(&self, timeout: Duration) -> Instant {
-        let now = self.now_ms();
-        let last = self.last_client_ms.load(Ordering::Acquire);
-        let due = last.saturating_add(timeout.as_millis().max(1) as u64);
-        if due <= now {
-            Instant::now()
-        } else {
-            Instant::now() + Duration::from_millis(due - now)
-        }
+        self.heartbeat.deadline(timeout)
     }
 
     fn heartbeat_expired(&self, timeout: Duration) -> bool {
-        let last = self.last_client_ms.load(Ordering::Acquire);
-        self.now_ms().saturating_sub(last) >= timeout.as_millis().max(1) as u64
+        self.heartbeat.heartbeat_expired(timeout)
     }
 
     fn write_stalled(&self, timeout: Duration) -> bool {
-        let started = self.write_started_ms.load(Ordering::Acquire);
-        started != 0 && self.now_ms().saturating_sub(started) >= timeout.as_millis().max(1) as u64
+        self.heartbeat.write_stalled(timeout)
     }
 
     fn enqueue_control(&self, frame: Vec<u8>) -> bool {
-        let mut q = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        if q.closed {
-            return false;
-        }
-        q.bytes += frame.len();
-        q.frames.push_front(frame);
-        self.out_wake.notify_all();
-        true
+        self.outbox.enqueue_control(frame)
     }
 
     fn enqueue_data(&self, frame: Vec<u8>) -> bool {
-        let mut q = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        if q.closed || q.frames.len() >= MAX_OUT_FRAMES || q.bytes + frame.len() > MAX_OUT_BYTES {
-            return false;
-        }
-        q.bytes += frame.len();
-        q.frames.push_back(frame);
-        self.out_wake.notify_all();
-        true
+        self.outbox.enqueue_data(frame)
     }
 
     fn stop_and_close_ipc(&self) {
         self.stop.store(true, Ordering::Release);
         let _ = self.ipc_ctl.shutdown(Shutdown::Both);
-        let mut q = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        q.closed = true;
-        q.frames.clear();
-        q.bytes = 0;
-        self.out_wake.notify_all();
+        self.outbox.close(ShutdownMode::Abort);
     }
 }
 
@@ -1052,74 +936,33 @@ fn run_forward_loop(
     };
     let mut ipc_writer = ipc;
     let _ = ipc_writer.set_write_timeout(Some(timing.write_timeout));
-    let _ = ipc_reader.set_read_timeout(Some(Duration::from_millis(200)));
+    // Keep the IPC reader blocking so partial frames are never dropped on a
+    // read timeout; every shutdown path closes `ipc_ctl` to unblock reads.
+    let _ = ipc_reader.set_read_timeout(None);
 
     let state = Arc::new(RelayState {
         stop: AtomicBool::new(false),
         writer_done: AtomicBool::new(false),
-        started: Instant::now(),
-        last_client_ms: AtomicU64::new(1),
-        write_started_ms: AtomicU64::new(0),
-        next_ping_seq: AtomicU64::new(0),
-        out: Mutex::new(OutQueue {
-            frames: VecDeque::new(),
-            bytes: 0,
-            closed: false,
-        }),
-        out_wake: Condvar::new(),
+        heartbeat: HeartbeatState::new(),
+        outbox: Outbox::new(QueueLimits::default()),
         ipc_ctl,
     });
 
-    // Dedicated stdout writer thread: sends queued data frames, pongs, and
-    // periodic pings. `write_started_ms` lets the watchdog detect stalled
-    // peers and hard-exit to immediately release the IPC socket.
+    // Dedicated stdout writer thread: sends queued control/data frames and
+    // periodic pings. The watchdog detects stalled writes and hard-exits to
+    // immediately release the IPC socket.
     let writer_state = state.clone();
     let hb_interval = timing.heartbeat_interval.max(Duration::from_millis(25));
     let stdout_writer = thread::spawn(move || {
-        let mut stdout = io::stdout();
-        let mut last_ping = Instant::now();
-        loop {
-            let next = {
-                let mut q = writer_state.out.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    if let Some(frame) = q.frames.pop_front() {
-                        q.bytes -= frame.len();
-                        break Some(frame);
-                    }
-                    if q.closed || writer_state.stop.load(Ordering::Acquire) {
-                        writer_state.writer_done.store(true, Ordering::Release);
-                        return;
-                    }
-                    let wait = hb_interval.saturating_sub(last_ping.elapsed());
-                    if wait.is_zero() {
-                        break None;
-                    }
-                    q = writer_state
-                        .out_wake
-                        .wait_timeout(q, wait)
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0;
-                }
-            };
-            let frame = match next {
-                Some(frame) => frame,
-                None => {
-                    last_ping = Instant::now();
-                    let seq = writer_state.next_ping_seq.fetch_add(1, Ordering::AcqRel) + 1;
-                    encode_ping_frame(seq)
-                }
-            };
-            writer_state
-                .write_started_ms
-                .store(writer_state.now_ms(), Ordering::Release);
-            let res = stdout.write_all(&frame).and_then(|()| stdout.flush());
-            writer_state.write_started_ms.store(0, Ordering::Release);
-            if res.is_err() {
-                writer_state.stop_and_close_ipc();
-                writer_state.writer_done.store(true, Ordering::Release);
-                return;
-            }
-        }
+        run_outbox_writer(
+            io::stdout(),
+            &writer_state.outbox,
+            &writer_state.heartbeat,
+            &writer_state.stop,
+            hb_interval,
+            || writer_state.stop_and_close_ipc(),
+        );
+        writer_state.writer_done.store(true, Ordering::Release);
     });
 
     // Watchdog thread: enforces heartbeat expiration and stalled stdout writes
@@ -1152,16 +995,7 @@ fn run_forward_loop(
         while !down_state.stop.load(Ordering::Acquire) {
             let payload = match read_bounded_payload(&mut reader, MAX_DATA_PAYLOAD_LEN) {
                 Ok(Some(payload)) => payload,
-                Ok(None) => break,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    continue;
-                }
-                Err(_) => break,
+                Ok(None) | Err(_) => break,
             };
             if !welcome_verified {
                 match verify_daemon_welcome(&payload, down_expected_store.as_deref()) {
@@ -1184,9 +1018,9 @@ fn run_forward_loop(
             }
         }
         // Allow queued final frames (e.g. Exited or Refused) to flush on clean
-        // IPC EOF without clearing the queue first.
+        // IPC EOF without discarding them.
         down_state.stop.store(true, Ordering::Release);
-        down_state.out_wake.notify_all();
+        down_state.outbox.close(ShutdownMode::Drain);
         ExitCode::SUCCESS
     });
 
@@ -1194,8 +1028,8 @@ fn run_forward_loop(
     let exit_code = read_stdin_loop(&state, &mut ipc_writer, mode, hb_timeout);
     state.stop.store(true, Ordering::Release);
     let _ = state.ipc_ctl.shutdown(Shutdown::Both);
-    state.out_wake.notify_all();
     let down_exit = ipc_to_stdout.join().unwrap_or(ExitCode::FAILURE);
+    state.outbox.close(ShutdownMode::Drain);
     let _ = stdout_writer.join();
     if exit_code != ExitCode::SUCCESS {
         exit_code
@@ -1276,6 +1110,7 @@ fn dispatch_client_frame(
         BridgeFrame::Data(payload) => {
             if mode == BridgeMode::Daemon && is_shutdown_for_upgrade(&payload) {
                 eprintln!("chasm bridge: refusing ShutdownForUpgrade on bridge stream");
+                state.stop_and_close_ipc();
                 return false;
             }
             write_frame(ipc_writer, &payload).is_ok()
@@ -1310,14 +1145,6 @@ fn verify_daemon_welcome(payload: &[u8], expected_store_id: Option<&str>) -> Wel
         ServerMsg::Refused { .. } => WelcomeCheck::Refusal,
         _ => WelcomeCheck::Reject("unexpected message before Welcome".into()),
     }
-}
-
-fn is_shutdown_for_upgrade(payload: &[u8]) -> bool {
-    (payload.windows(18).any(|w| w == b"ShutdownForUpgrade") || payload.contains(&b'\\'))
-        && matches!(
-            wire::decode::<ClientMsg>(payload),
-            Ok(ClientMsg::ShutdownForUpgrade { .. })
-        )
 }
 
 fn run_transfer_upload(
@@ -1379,19 +1206,13 @@ fn run_transfer_upload(
         return ExitCode::from(EXIT_HANDSHAKE);
     }
 
-    let socket = match verified_daemon_socket(paths) {
-        Ok(s) => s,
-        Err((code, msg)) => {
-            emit_error(code, msg, Some(channel), None, None, None);
-            return ExitCode::from(EXIT_HANDSHAKE);
-        }
-    };
-    let info = match verify_daemon_identity(paths, &socket, Some(expected_store_id)) {
-        Ok(info) => info,
+    let endpoint = match verify_endpoint(paths, Some(expected_store_id)) {
+        Ok(endpoint) => endpoint,
         Err(code) => return code,
     };
+    let info = endpoint.info;
 
-    let staging_dir = paths.data_dir.join("transfers").join("staging");
+    let staging_dir = TransferBucket::Staging.dir(paths);
     if let Err(e) = ensure_private_dir(&staging_dir) {
         emit_error(
             BridgeErrorCode::Internal,
@@ -1437,7 +1258,9 @@ fn run_transfer_upload(
     if let Ok(meta) = fs::symlink_metadata(&bundle_path) {
         if meta.is_file()
             && meta.len() == expected_bytes
-            && hash_file(&bundle_path, expected_bytes).ok().as_deref()
+            && hash_file_prefix(&bundle_path, expected_bytes)
+                .ok()
+                .as_deref()
                 == Some(expected_sha256.as_str())
         {
             let ready = BridgeHandshake::Ready(BridgeReady {
@@ -1488,7 +1311,7 @@ fn run_transfer_upload(
     let (resume_offset, prefix_sha) = match fs::symlink_metadata(&part_path) {
         Ok(meta) if meta.is_file() && meta.len() <= expected_bytes => {
             let len = meta.len();
-            match hash_file(&part_path, len) {
+            match hash_file_prefix(&part_path, len) {
                 Ok(sha) => (len, sha),
                 Err(_) => {
                     let _ = fs::remove_file(&part_path);
@@ -1574,7 +1397,7 @@ fn run_transfer_upload(
     let mut last_ack = resume_offset;
     let mut hasher = Sha256::new();
     if resume_offset > 0
-        && let Err(e) = feed_prefix_into_hasher(&part_path, resume_offset, &mut hasher)
+        && let Err(e) = feed_file_prefix_into_hasher(&part_path, resume_offset, &mut hasher)
     {
         let _ = write_bulk_frame(
             &mut stdout,
@@ -1842,13 +1665,12 @@ fn run_transfer_download(
         );
         return ExitCode::from(EXIT_HANDSHAKE);
     }
-    let bucket = match transfer_kind {
-        "returns" => "returns",
-        "staging" => "staging",
-        other => {
+    let bucket = match TransferBucket::parse(transfer_kind) {
+        Ok(bucket) => bucket,
+        Err(msg) => {
             emit_error(
                 BridgeErrorCode::InvalidTransfer,
-                format!("invalid transfer bucket {other:?}"),
+                msg,
                 Some(channel),
                 None,
                 None,
@@ -1857,29 +1679,22 @@ fn run_transfer_download(
             return ExitCode::from(EXIT_HANDSHAKE);
         }
     };
-    let socket = match verified_daemon_socket(paths) {
-        Ok(s) => s,
-        Err((code, msg)) => {
-            emit_error(code, msg, Some(channel), None, None, None);
-            return ExitCode::from(EXIT_HANDSHAKE);
-        }
-    };
-    let info = match verify_daemon_identity(paths, &socket, Some(expected_store_id)) {
-        Ok(info) => info,
+    let endpoint = match verify_endpoint(paths, Some(expected_store_id)) {
+        Ok(endpoint) => endpoint,
         Err(code) => return code,
     };
+    let info = endpoint.info;
 
-    let bundle_path = paths
-        .data_dir
-        .join("transfers")
-        .join(bucket)
-        .join(format!("{transfer_id}.bundle"));
+    let bundle_path = bucket.dir(paths).join(format!("{transfer_id}.bundle"));
     let meta = match fs::symlink_metadata(&bundle_path) {
         Ok(m) if m.is_file() => m,
         _ => {
             emit_error(
                 BridgeErrorCode::TransferNotFound,
-                format!("staged bundle {transfer_id} not found in {bucket}"),
+                format!(
+                    "staged bundle {transfer_id} not found in {}",
+                    bucket.as_str()
+                ),
                 Some(channel),
                 Some(info.store_id),
                 None,
@@ -1912,7 +1727,7 @@ fn run_transfer_download(
         );
         return ExitCode::from(EXIT_HANDSHAKE);
     }
-    let sha256 = match hash_file(&bundle_path, total_bytes) {
+    let sha256 = match hash_file_prefix(&bundle_path, total_bytes) {
         Ok(s) => s,
         Err(e) => {
             emit_error(
@@ -2063,39 +1878,8 @@ fn open_part_file(path: &Path, offset: u64) -> io::Result<File> {
     Ok(file)
 }
 
-fn hash_file(path: &Path, max_len: u64) -> io::Result<String> {
-    let mut hasher = Sha256::new();
-    feed_prefix_into_hasher(path, max_len, &mut hasher)?;
-    Ok(hex_lower(&hasher.finalize()))
-}
-
-fn feed_prefix_into_hasher(path: &Path, max_len: u64, hasher: &mut Sha256) -> io::Result<()> {
-    let mut file = File::open(path)?;
-    let mut remaining = max_len;
-    let mut buf = [0u8; 64 * 1024];
-    while remaining > 0 {
-        let want = (remaining as usize).min(buf.len());
-        let n = file.read(&mut buf[..want])?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        remaining -= n as u64;
-    }
-    Ok(())
-}
-
 fn empty_sha256() -> String {
     hex_lower(&Sha256::digest([]))
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
 }
 
 fn sync_dir(dir: &Path) {
@@ -2142,29 +1926,6 @@ fn emit_error(
         build_seq,
     };
     let _ = write_handshake(&mut io::stdout().lock(), &hs);
-}
-
-fn hostname() -> Option<String> {
-    #[cfg(unix)]
-    {
-        let mut buf = [0u8; 256];
-        // SAFETY: `gethostname` writes at most `buf.len()` bytes into `buf`.
-        let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-        if rc != 0 {
-            return None;
-        }
-        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        let name = std::str::from_utf8(&buf[..end]).ok()?.trim();
-        (!name.is_empty()).then(|| name.to_owned())
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
-}
-
-fn platform() -> String {
-    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
 fn probe_service_state(channel: &str) -> Option<String> {

@@ -19,73 +19,47 @@
 //!   checkouts) and `Since departure` endpoint-tree diff queries.
 //! - Abandoned staging cleanup and startup reconciliation.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
-use chasm_model::ActionId;
 use chasm_protocol::{
-    ActResult, Created, FetchBody, FetchError, LaunchRequestId, MAX_TRANSFER_BUNDLE_BYTES,
-    MAX_TRANSFER_PREVIEW_FILES, PairingSuggestion, ProjectId, Rejection, RepoPairing,
-    SinceDepartureDiff, TransferAction, TransferCreated, TransferDirection, TransferErrorCode,
-    TransferFetch, TransferFetchBody, TransferFileEntry, TransferId, TransferManifest,
-    TransferMode, TransferPreview, TransferPreviewToken, TransferRecord, TransferState,
+    ActResult, Created, FetchBody, FetchError, MAX_TRANSFER_BUNDLE_BYTES,
+    MAX_TRANSFER_PREVIEW_FILES, ProjectId, Rejection, SinceDepartureDiff, TransferAction,
+    TransferCreated, TransferDirection, TransferFetch, TransferFetchBody, TransferFileEntry,
+    TransferId, TransferManifest, TransferMode, TransferPreview, TransferPreviewToken,
+    TransferRecord, TransferState,
 };
-use chasm_worktree::transfer::{
-    self as wt, BundleManifest, INCOMING_PREFIX, RETURNS_PREFIX, SinceDepartureResult,
-    TransferError,
-};
+use chasm_worktree::transfer::{self as wt, INCOMING_PREFIX, RETURNS_PREFIX, SinceDepartureResult};
 use chasm_worktree::{CreatePlan, FailKind, Step, StepCtx, create};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::command::{internal, rejected};
 use crate::{Shared, now_ms};
 
-/// Per-daemon registry serializing concurrent operations on the same
-/// `transfer_id` and propagating cancellation flags to active setup runners.
-#[derive(Default)]
-pub(crate) struct TransferGuard {
-    entries: Mutex<HashMap<String, Arc<TransferEntry>>>,
-}
+mod guard;
+mod manifest;
+mod store;
 
-struct TransferEntry {
-    exec: Mutex<()>,
-    stop: Arc<AtomicBool>,
-}
-
-impl TransferGuard {
-    fn entry(&self, transfer_id: &str) -> Arc<TransferEntry> {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(transfer_id.to_owned())
-            .or_insert_with(|| {
-                Arc::new(TransferEntry {
-                    exec: Mutex::new(()),
-                    stop: Arc::new(AtomicBool::new(false)),
-                })
-            })
-            .clone()
-    }
-
-    pub(crate) fn signal_cancel(&self, transfer_id: &str) {
-        let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = map.get(transfer_id) {
-            entry.stop.store(true, Ordering::Release);
-        }
-    }
-
-    fn remove_if_idle(&self, transfer_id: &str) {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = map.get(transfer_id)
-            && Arc::strong_count(entry) == 2
-        {
-            map.remove(transfer_id);
-        }
-    }
-}
+pub(crate) use self::guard::TransferGuard;
+#[cfg(test)]
+use self::manifest::sha256_hex;
+use self::manifest::{
+    direction_to_sql, encode_manifest, to_wire_manifest, to_wt_manifest, transfer_error_code,
+};
+pub(crate) use self::store::{
+    cancel_for_launch, claim_for_launch, complete_for_launch, fail_for_launch, path_reserved,
+    setting_up_for_launch, validate_for_launch,
+};
+use self::store::{
+    confirm_pairing, list_pairings, load_record, suggest_pairings, validate_pairing_for_dest,
+};
+#[cfg(test)]
+use chasm_protocol::{LaunchRequestId, TransferErrorCode};
+#[cfg(test)]
+use chasm_worktree::transfer::BundleManifest;
 
 /// Headroom kept free in addition to the bundle size when admitting staging.
 const FREE_SPACE_HEADROOM: u64 = 4 << 20;
@@ -242,206 +216,6 @@ pub(crate) fn reconcile(shared: &Shared) -> Vec<String> {
     errors
 }
 
-/// Checks if any active transfer in `reserved` or `setting_up` holds `path`
-/// or an overlapping parent/child directory.
-pub(crate) fn path_reserved(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
-    let mut stmt = db.prepare_cached(
-        "SELECT worktree_path FROM transfers \
-         WHERE state IN ('reserved', 'setting_up') \
-           AND launch_request_id IS NULL \
-           AND worktree_path IS NOT NULL",
-    )?;
-    let rows = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows.iter().any(|p| {
-        let reserved = Path::new(p);
-        reserved.starts_with(path) || path.starts_with(reserved)
-    }))
-}
-
-/// Validates and loads a verified incoming transfer ready to be bound to a
-/// [`crate::remote_launch`] request (or already bound to `request_id`).
-pub(crate) fn validate_for_launch(
-    shared: &Shared,
-    transfer_id: &str,
-    project: &ProjectId,
-    request_id: LaunchRequestId,
-) -> Result<TransferRecord, String> {
-    wt::validate_transfer_id(transfer_id).map_err(|e| e.to_string())?;
-    let db = shared.db();
-    let rec = load_record(&db, transfer_id)
-        .map_err(|e| format!("cannot read transfer {transfer_id}: {e}"))?
-        .ok_or_else(|| format!("transfer snapshot {transfer_id:?} not found"))?;
-    if !matches!(
-        rec.direction,
-        TransferDirection::Incoming {} | TransferDirection::Seed {}
-    ) {
-        return Err(format!(
-            "transfer {transfer_id} is not an incoming snapshot"
-        ));
-    }
-    if rec.project_id != *project {
-        return Err(format!(
-            "transfer {transfer_id} belongs to project {}, not {}",
-            rec.project_id.0, project.0
-        ));
-    }
-    if let Some(bound) = rec.launch_request_id {
-        if bound != request_id {
-            return Err(format!(
-                "transfer {transfer_id} is already bound to launch request {}",
-                bound.0
-            ));
-        }
-        return Ok(rec);
-    }
-    if !matches!(rec.state, TransferState::Imported {}) {
-        return Err(format!(
-            "transfer {transfer_id} is not imported and ready (state={:?})",
-            rec.state
-        ));
-    }
-    if rec.ref_name.is_none() || rec.transport_tip.is_none() {
-        return Err(format!(
-            "transfer {transfer_id} is missing imported ref metadata"
-        ));
-    }
-    Ok(rec)
-}
-
-/// Atomically claims an `imported` transfer for `request_id` inside the
-/// caller's `IMMEDIATE` launch reservation transaction.
-pub(crate) fn claim_for_launch(
-    tx: &Connection,
-    transfer_id: &str,
-    project: &ProjectId,
-    request_id: LaunchRequestId,
-    branch: &str,
-    worktree_path: &str,
-    now: i64,
-) -> Result<(), String> {
-    let changed = tx
-        .execute(
-            "UPDATE transfers \
-             SET launch_request_id = ?2, \
-                 state = 'reserved', \
-                 branch = ?3, \
-                 worktree_path = ?4, \
-                 updated_at = ?5 \
-             WHERE transfer_id = ?1 \
-               AND direction IN ('incoming', 'seed') \
-               AND project_id = ?6 \
-               AND state = 'imported' \
-               AND launch_request_id IS NULL",
-            params![
-                transfer_id,
-                request_id.0.to_string(),
-                branch,
-                worktree_path,
-                now,
-                project.0
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-    if changed != 1 {
-        let already_mine: bool = tx
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM transfers \
-                 WHERE transfer_id = ?1 AND launch_request_id = ?2)",
-                params![transfer_id, request_id.0.to_string()],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        if !already_mine {
-            return Err(format!(
-                "transfer {transfer_id} could not be claimed (already bound or not imported)"
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Transitions a transfer bound to `request_id` to `setting_up` inside the
-/// launch setup transition transaction.
-pub(crate) fn setting_up_for_launch(
-    tx: &Connection,
-    request_id: LaunchRequestId,
-    step: &str,
-    now: i64,
-) -> rusqlite::Result<usize> {
-    tx.execute(
-        "UPDATE transfers \
-         SET state = 'setting_up', \
-             setup_step = COALESCE(setup_step, ?2), \
-             updated_at = ?3 \
-         WHERE launch_request_id = ?1 \
-           AND state IN ('reserved', 'setting_up')",
-        params![request_id.0.to_string(), step, now],
-    )
-}
-
-/// Transitions a transfer bound to `request_id` to `completed` inside the
-/// launch acceptance transaction.
-pub(crate) fn complete_for_launch(
-    tx: &Connection,
-    request_id: LaunchRequestId,
-    branch: Option<&str>,
-    worktree_path: &str,
-    now: i64,
-) -> rusqlite::Result<usize> {
-    tx.execute(
-        "UPDATE transfers \
-         SET state = 'completed', \
-             branch = COALESCE(?2, branch), \
-             worktree_path = ?3, \
-             setup_step = 'accepted', \
-             updated_at = ?4 \
-         WHERE launch_request_id = ?1 \
-           AND state IN ('reserved', 'setting_up')",
-        params![request_id.0.to_string(), branch, worktree_path, now],
-    )
-}
-
-/// Transitions a transfer bound to `request_id` to `failed` inside the
-/// launch refusal transaction, releasing active reservation indexes while
-/// preserving diagnostic details.
-pub(crate) fn fail_for_launch(
-    tx: &Connection,
-    request_id: LaunchRequestId,
-    code: &str,
-    error: &str,
-    now: i64,
-) -> rusqlite::Result<usize> {
-    tx.execute(
-        "UPDATE transfers \
-         SET state = 'failed', \
-             error_code = ?2, \
-             error = ?3, \
-             updated_at = ?4 \
-         WHERE launch_request_id = ?1 \
-           AND state IN ('reserved', 'setting_up')",
-        params![request_id.0.to_string(), code, error, now],
-    )
-}
-
-/// Transitions a transfer bound to `request_id` to `canceled` inside the
-/// launch cancellation transaction, releasing active reservation indexes.
-pub(crate) fn cancel_for_launch(
-    tx: &Connection,
-    request_id: LaunchRequestId,
-    now: i64,
-) -> rusqlite::Result<usize> {
-    tx.execute(
-        "UPDATE transfers \
-         SET state = 'canceled', \
-             updated_at = ?2 \
-         WHERE launch_request_id = ?1 \
-           AND state IN ('reserved', 'setting_up')",
-        params![request_id.0.to_string(), now],
-    )
-}
-
 /// Verifies `worktree` is a directory belonging to `project`'s repository
 /// (matching its `common_git_dir`).
 fn verify_worktree_belongs_to_project(
@@ -465,51 +239,6 @@ fn verify_worktree_belongs_to_project(
         ));
     }
     Ok(real)
-}
-
-fn validate_pairing_for_dest(
-    db: &Connection,
-    shared: &Shared,
-    pairing_id: &str,
-    project: &ProjectId,
-) -> Result<(), Rejection> {
-    let row: Option<(String, String, String, String)> = db
-        .query_row(
-            "SELECT dest_store_id, dest_channel, dest_project_id, dest_common_git_dir \
-             FROM repo_pairings WHERE pairing_id = ?1",
-            [pairing_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .map_err(err_internal)?;
-    let Some((dest_store_id, dest_channel, dest_project_id, dest_common_git_dir)) = row else {
-        return Err(Rejection::Internal {
-            message: format!("unknown pairing_id {pairing_id:?}"),
-        });
-    };
-    if dest_store_id != shared.store_id
-        || dest_channel != shared.paths.channel.to_string()
-        || dest_project_id != project.0
-    {
-        return Err(Rejection::PayloadMismatch {});
-    }
-    if !dest_common_git_dir.is_empty() {
-        let proj_git_dir: Option<String> = db
-            .query_row(
-                "SELECT common_git_dir FROM projects WHERE project_id = ?1",
-                [&project.0],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(err_internal)?
-            .flatten();
-        if let Some(actual) = proj_git_dir
-            && actual != dest_common_git_dir
-        {
-            return Err(Rejection::PayloadMismatch {});
-        }
-    }
-    Ok(())
 }
 
 /// Handles [`chasm_protocol::Action::Transfer`]. Returns `(result, cacheable)`.
@@ -747,8 +476,8 @@ pub(crate) fn fetch(shared: &Shared, query: &TransferFetch) -> Result<FetchBody,
             TransferFetchBody::Pairings { pairings }
         }
         TransferFetch::SuggestPairings { origin_url } => {
-            let normalized =
-                wt::normalize_origin_url(origin_url).unwrap_or_else(|| origin_url.clone());
+            let normalized = chasm_core::remote::normalize_origin_wire(origin_url)
+                .unwrap_or_else(|| origin_url.clone());
             let suggestions = suggest_pairings(shared, &normalized).map_err(fetch_internal)?;
             let ambiguous = suggestions.len() > 1;
             TransferFetchBody::Suggestions {
@@ -896,146 +625,23 @@ pub(crate) fn fetch(shared: &Shared, query: &TransferFetch) -> Result<FetchBody,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn confirm_pairing(
-    shared: &Shared,
-    source_store_id: &str,
-    source_project_id: &ProjectId,
-    dest_store_id: &str,
-    dest_channel: &str,
-    dest_project_id: &ProjectId,
-    dest_main_root: &str,
-    origin_url: Option<&str>,
-) -> Result<RepoPairing, Rejection> {
-    if source_store_id.is_empty()
-        || dest_store_id.is_empty()
-        || dest_channel.is_empty()
-        || dest_main_root.is_empty()
-    {
-        return Err(Rejection::Internal {
-            message: "pairing fields must be non-empty".into(),
-        });
-    }
-    let normalized = origin_url.and_then(wt::normalize_origin_url);
-    let now = now_ms();
-    let candidate_id = ActionId(ulid::Ulid::generate()).to_string();
-    // Resolve `dest_common_git_dir` before opening the write statement so we
-    // never hold `shared.db()` across `Catalog::load`.
-    let dest_common_git_dir: String =
-        if dest_store_id == shared.store_id && dest_channel == shared.paths.channel.to_string() {
-            let from_db = shared
-                .with_db(|db| {
-                    db.query_row(
-                        "SELECT COALESCE(common_git_dir, '') FROM projects WHERE project_id = ?1",
-                        [&dest_project_id.0],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()
-                })
-                .map_err(|e| Rejection::Internal {
-                    message: e.to_string(),
-                })?
-                .unwrap_or_default();
-            if !from_db.is_empty() {
-                from_db
-            } else {
-                let tools = crate::worktree::tools(shared)
-                    .unwrap_or_else(|_| chasm_catalog::Tools::inherit());
-                chasm_catalog::Catalog::load(&tools, Path::new(dest_main_root))
-                    .ok()
-                    .map(|c| c.project.git_dir.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            }
-        } else {
-            String::new()
-        };
-    let db = shared.db();
-    let row = db
-        .query_row(
-            "INSERT INTO repo_pairings \
-             (pairing_id, source_store_id, source_project_id, dest_store_id, dest_channel, \
-              dest_project_id, dest_main_root, dest_common_git_dir, origin_url, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10) \
-             ON CONFLICT(source_store_id, source_project_id, dest_store_id, dest_channel, dest_project_id) \
-             DO UPDATE SET dest_main_root = excluded.dest_main_root, \
-                           dest_common_git_dir = CASE WHEN excluded.dest_common_git_dir <> '' THEN excluded.dest_common_git_dir ELSE repo_pairings.dest_common_git_dir END, \
-                           origin_url = COALESCE(excluded.origin_url, repo_pairings.origin_url), \
-                           updated_at = excluded.updated_at \
-             RETURNING pairing_id, source_store_id, source_project_id, dest_store_id, dest_channel, \
-                       dest_project_id, dest_main_root, dest_common_git_dir, origin_url, created_at, updated_at",
-            params![
-                candidate_id,
-                source_store_id,
-                source_project_id.0,
-                dest_store_id,
-                dest_channel,
-                dest_project_id.0,
-                dest_main_root,
-                dest_common_git_dir,
-                normalized,
-                now
-            ],
-            row_to_pairing,
-        )
-        .map_err(|e| Rejection::Internal {
-            message: e.to_string(),
-        })?;
-    Ok(row)
-}
-
-fn list_pairings(
-    db: &Connection,
-    source_project: Option<&ProjectId>,
-    dest_store_id: Option<&str>,
-    dest_channel: Option<&str>,
-) -> rusqlite::Result<Vec<RepoPairing>> {
-    let mut stmt = db.prepare(
-        "SELECT pairing_id, source_store_id, source_project_id, dest_store_id, dest_channel, \
-                dest_project_id, dest_main_root, dest_common_git_dir, origin_url, created_at, updated_at \
-         FROM repo_pairings \
-         WHERE (?1 IS NULL OR source_project_id = ?1) \
-           AND (?2 IS NULL OR dest_store_id = ?2) \
-           AND (?3 IS NULL OR dest_channel = ?3) \
-         ORDER BY updated_at DESC",
-    )?;
-    let rows = stmt
-        .query_map(
-            params![
-                source_project.map(|p| p.0.as_str()),
-                dest_store_id,
-                dest_channel
-            ],
-            row_to_pairing,
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
-}
-
-fn suggest_pairings(
-    shared: &Shared,
-    normalized_origin: &str,
-) -> Result<Vec<PairingSuggestion>, String> {
-    let projects: Vec<(String, String)> = shared
-        .with_db(|db| {
-            db.prepare("SELECT project_id, root FROM projects WHERE common_git_dir IS NOT NULL")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .map_err(|e| e.to_string())?;
-    let tools = crate::worktree::tools(shared).unwrap_or_else(|_| chasm_catalog::Tools::inherit());
-    let mut out = Vec::new();
-    for (project_id, root) in projects {
-        if let Some(origin) = wt::origin_url(&tools, Path::new(&root))
-            && origin == normalized_origin
-        {
-            out.push(PairingSuggestion {
-                project_id: ProjectId(project_id),
-                root,
-                origin_url: Some(origin),
-            });
-        }
-    }
-    Ok(out)
+fn replay_matches(
+    existing: &TransferRecord,
+    manifest: &TransferManifest,
+    token: &TransferPreviewToken,
+    force_seed: bool,
+    departure_transfer_id: Option<&TransferId>,
+    is_return: bool,
+) -> bool {
+    // When `force_seed` is false, a natural full-seed fallback (no common
+    // ancestor existed) produces `manifest.is_seed == true`; accept it on
+    // replay while still rejecting incremental bundles when `force_seed` is true.
+    manifest.source_head == token.head
+        && manifest.tree_oid == token.work_tree
+        && manifest.object_format == token.object_format
+        && (!force_seed || manifest.is_seed)
+        && matches!(existing.direction, TransferDirection::Return {}) == is_return
+        && existing.departure_transfer_id.as_ref() == departure_transfer_id
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1115,8 +721,14 @@ fn prepare_outgoing_locked(
         ) {
             if let Some(mj) = manifest_json
                 && let Ok(m) = serde_json::from_str::<TransferManifest>(&mj)
-                && m.source_head == token.head
-                && m.is_seed == force_seed
+                && replay_matches(
+                    &existing,
+                    &m,
+                    token,
+                    force_seed,
+                    departure_transfer_id,
+                    is_return,
+                )
             {
                 return Ok((existing, m));
             }
@@ -1177,8 +789,7 @@ fn prepare_outgoing_locked(
         "outgoing"
     };
     let manifest_wire = to_wire_manifest(&manifest);
-    let manifest_json = serde_json::to_string(&manifest_wire).map_err(err_internal)?;
-    let manifest_digest = sha256_hex(manifest_json.as_bytes());
+    let (manifest_json, manifest_digest) = encode_manifest(&manifest_wire)?;
     let departure_tip = if is_return {
         departure_transfer_id.and_then(|dep_id| {
             load_record(&shared.db(), &dep_id.0)
@@ -1272,8 +883,7 @@ fn stage_begin(
         });
     }
     let bundle_path = dir.join(format!("{}.bundle", transfer_id.0));
-    let manifest_json = serde_json::to_string(manifest).map_err(err_internal)?;
-    let manifest_digest = sha256_hex(manifest_json.as_bytes());
+    let (manifest_json, manifest_digest) = encode_manifest(manifest)?;
     let dir_str = direction_to_sql(direction);
     let now = now_ms();
     let db = shared.db();
@@ -1383,8 +993,7 @@ fn import_staged_locked(
         return Err(Rejection::PayloadMismatch {});
     }
     let bundle_path = staging_dir(shared).join(format!("{}.bundle", transfer_id.0));
-    let manifest_json = serde_json::to_string(manifest).map_err(err_internal)?;
-    let manifest_digest = sha256_hex(manifest_json.as_bytes());
+    let (manifest_json, manifest_digest) = encode_manifest(manifest)?;
     let now = now_ms();
 
     let existing_proj = crate::worktree::project_of(shared, project).map_err(err_internal)?;
@@ -1443,19 +1052,7 @@ fn import_staged_locked(
         }
     };
 
-    let wt_manifest = BundleManifest {
-        transfer_id: manifest.transfer_id.0.clone(),
-        ref_name: manifest.ref_name.clone(),
-        tip_oid: manifest.tip_oid.clone(),
-        source_head: manifest.source_head.clone(),
-        tree_oid: manifest.tree_oid.clone(),
-        is_wip: manifest.is_wip,
-        object_format: manifest.object_format.clone(),
-        prerequisites: manifest.prerequisites.clone(),
-        is_seed: manifest.is_seed,
-        bundle_bytes: manifest.bundle_bytes,
-        bundle_sha256: manifest.bundle_sha256.clone(),
-    };
+    let wt_manifest = to_wt_manifest(manifest);
 
     // Seed a brand-new destination repository directly from a verified Seed
     // bundle without creating a fake empty initial commit.
@@ -2486,163 +2083,6 @@ pub(crate) fn cleanup_abandoned_staging_at(
     Ok(removed)
 }
 
-fn load_record(db: &Connection, transfer_id: &str) -> rusqlite::Result<Option<TransferRecord>> {
-    db.query_row(
-        "SELECT transfer_id, direction, state, project_id, pairing_id, branch, worktree_path, \
-                departure_transfer_id, departure_tip, source_head, transport_tip, result_head, \
-                is_wip, object_format, expected_sha256, expected_bytes, received_bytes, \
-                ref_name, setup_step, launch_request_id, error_code, error, created_at, updated_at \
-         FROM transfers WHERE transfer_id = ?1",
-        [transfer_id],
-        row_to_record,
-    )
-    .optional()
-}
-
-fn row_to_pairing(r: &rusqlite::Row<'_>) -> rusqlite::Result<RepoPairing> {
-    let common_git: String = r.get(7)?;
-    Ok(RepoPairing {
-        pairing_id: r.get(0)?,
-        source_store_id: r.get(1)?,
-        source_project_id: ProjectId(r.get(2)?),
-        dest_store_id: r.get(3)?,
-        dest_channel: r.get(4)?,
-        dest_project_id: ProjectId(r.get(5)?),
-        dest_main_root: r.get(6)?,
-        dest_common_git_dir: (!common_git.is_empty()).then_some(common_git),
-        origin_url: r.get(8)?,
-        created_at_ms: r.get(9)?,
-        updated_at_ms: r.get(10)?,
-    })
-}
-
-fn row_to_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<TransferRecord> {
-    let dir_str: String = r.get(1)?;
-    let state_str: String = r.get(2)?;
-    let is_wip: i64 = r.get(12)?;
-    let launch_id: Option<String> = r.get(19)?;
-    let err_code: Option<String> = r.get(20)?;
-    Ok(TransferRecord {
-        transfer_id: TransferId(r.get(0)?),
-        direction: match dir_str.as_str() {
-            "outgoing" => TransferDirection::Outgoing {},
-            "seed" => TransferDirection::Seed {},
-            "return" => TransferDirection::Return {},
-            _ => TransferDirection::Incoming {},
-        },
-        state: match state_str.as_str() {
-            "preparing" => TransferState::Preparing {},
-            "receiving" => TransferState::Receiving {},
-            "staged" => TransferState::Staged {},
-            "importing" => TransferState::Importing {},
-            "imported" => TransferState::Imported {},
-            "reserved" => TransferState::Reserved {},
-            "setting_up" => TransferState::SettingUp {},
-            "completed" => TransferState::Completed {},
-            "failed" => TransferState::Failed {},
-            _ => TransferState::Canceled {},
-        },
-        project_id: ProjectId(r.get(3)?),
-        pairing_id: r.get(4)?,
-        branch: r.get(5)?,
-        worktree_path: r.get(6)?,
-        departure_transfer_id: r.get::<_, Option<String>>(7)?.map(TransferId),
-        departure_tip: r.get(8)?,
-        source_head: r.get(9)?,
-        transport_tip: r.get(10)?,
-        result_head: r.get(11)?,
-        is_wip: is_wip != 0,
-        object_format: r.get(13)?,
-        expected_sha256: r.get(14)?,
-        expected_bytes: r.get::<_, i64>(15)?.max(0) as u64,
-        received_bytes: r.get::<_, i64>(16)?.max(0) as u64,
-        ref_name: r.get(17)?,
-        setup_step: r.get(18)?,
-        launch_request_id: launch_id.and_then(|s| s.parse().ok()).map(LaunchRequestId),
-        error_code: err_code.as_deref().and_then(parse_error_code),
-        error: r.get(21)?,
-        created_at_ms: r.get(22)?,
-        updated_at_ms: r.get(23)?,
-    })
-}
-
-fn direction_to_sql(d: TransferDirection) -> &'static str {
-    match d {
-        TransferDirection::Incoming {} => "incoming",
-        TransferDirection::Outgoing {} => "outgoing",
-        TransferDirection::Seed {} => "seed",
-        TransferDirection::Return {} => "return",
-    }
-}
-
-fn transfer_error_code(err: &TransferError) -> &'static str {
-    match err {
-        TransferError::NotGit => "NotGit",
-        TransferError::UnbornHead => "UnbornHead",
-        TransferError::Conflicted { .. } => "Conflicted",
-        TransferError::UnsupportedSparseCheckout => "UnsupportedSparseCheckout",
-        TransferError::NestedRepo { .. } => "NestedRepo",
-        TransferError::UnsupportedSubmodule { .. } => "UnsupportedSubmodule",
-        TransferError::MissingLfsContent { .. } => "MissingLfsContent",
-        TransferError::HeadChanged { .. } | TransferError::WorktreeChanged => "PreviewChanged",
-        TransferError::ObjectFormatMismatch { .. } => "ObjectFormatMismatch",
-        TransferError::BundleTooLarge { .. } => "BundleTooLarge",
-        TransferError::DigestMismatch { .. } => "DigestMismatch",
-        TransferError::LengthMismatch { .. } => "LengthMismatch",
-        TransferError::UnexpectedRef { .. } => "UnexpectedRef",
-        TransferError::MissingPrerequisites { .. } => "MissingPrerequisites",
-        TransferError::InvalidBundle { .. } => "InvalidBundle",
-        TransferError::RefAlreadyExists { .. } | TransferError::BranchAlreadyExists { .. } => {
-            "BranchCollision"
-        }
-        TransferError::BaselineUnavailable { .. } => "BaselineUnavailable",
-        TransferError::InvalidTransferId { .. } | TransferError::Failed { .. } => "Internal",
-    }
-}
-
-fn parse_error_code(code: &str) -> Option<TransferErrorCode> {
-    Some(match code {
-        "NotGit" => TransferErrorCode::NotGit {},
-        "UnbornHead" => TransferErrorCode::UnbornHead {},
-        "Conflicted" => TransferErrorCode::Conflicted {},
-        "UnsupportedSparseCheckout" => TransferErrorCode::UnsupportedSparseCheckout {},
-        "NestedRepo" => TransferErrorCode::NestedRepo {},
-        "UnsupportedSubmodule" => TransferErrorCode::UnsupportedSubmodule {},
-        "MissingLfsContent" => TransferErrorCode::MissingLfsContent {},
-        "PreviewChanged" => TransferErrorCode::PreviewChanged {},
-        "ObjectFormatMismatch" => TransferErrorCode::ObjectFormatMismatch {},
-        "BundleTooLarge" => TransferErrorCode::BundleTooLarge {},
-        "InsufficientSpace" => TransferErrorCode::InsufficientSpace {},
-        "DigestMismatch" => TransferErrorCode::DigestMismatch {},
-        "LengthMismatch" => TransferErrorCode::LengthMismatch {},
-        "UnexpectedRef" => TransferErrorCode::UnexpectedRef {},
-        "MissingPrerequisites" => TransferErrorCode::MissingPrerequisites {},
-        "InvalidBundle" => TransferErrorCode::InvalidBundle {},
-        "AlreadyBound" => TransferErrorCode::AlreadyBound {},
-        "BranchCollision" => TransferErrorCode::BranchCollision {},
-        "SetupUncertain" => TransferErrorCode::SetupUncertain {},
-        "SetupModifiedFiles" => TransferErrorCode::SetupModifiedFiles {},
-        "BaselineUnavailable" => TransferErrorCode::BaselineUnavailable {},
-        _ => TransferErrorCode::Internal {},
-    })
-}
-
-fn to_wire_manifest(m: &BundleManifest) -> TransferManifest {
-    TransferManifest {
-        transfer_id: TransferId(m.transfer_id.clone()),
-        ref_name: m.ref_name.clone(),
-        tip_oid: m.tip_oid.clone(),
-        source_head: m.source_head.clone(),
-        tree_oid: m.tree_oid.clone(),
-        is_wip: m.is_wip,
-        object_format: m.object_format.clone(),
-        prerequisites: m.prerequisites.clone(),
-        is_seed: m.is_seed,
-        bundle_bytes: m.bundle_bytes,
-        bundle_sha256: m.bundle_sha256.clone(),
-    }
-}
-
 fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -2673,17 +2113,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let hash = Sha256::digest(bytes);
-    let mut out = String::with_capacity(hash.len() * 2);
-    for b in hash {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
-fn err_internal(e: impl std::fmt::Display) -> Rejection {
+pub(super) fn err_internal(e: impl std::fmt::Display) -> Rejection {
     Rejection::Internal {
         message: e.to_string(),
     }
@@ -2692,6 +2122,119 @@ fn err_internal(e: impl std::fmt::Display) -> Rejection {
 fn fetch_internal(e: impl std::fmt::Display) -> FetchError {
     FetchError::Internal {
         message: e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    use chasm_core::channel::{Channel, ChannelPaths};
+
+    #[test]
+    fn prepare_outgoing_replay_allows_natural_seed_fallback() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = Channel::parse(&format!("test-tx-replay-{}", std::process::id())).unwrap();
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let paths = ChannelPaths::new(channel, home.path(), uid);
+        let _guard = chasm_run::procs::ChannelGuard::new(paths.clone());
+        let daemon = crate::Daemon::start(paths).unwrap();
+        let shared = daemon.shared();
+        let repo = home.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "T")
+                .env("GIT_AUTHOR_EMAIL", "t@e")
+                .env("GIT_COMMITTER_NAME", "T")
+                .env("GIT_COMMITTER_EMAIL", "t@e")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        fs::write(repo.join("f.txt"), "hello\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        let real = chasm_core::os::canonicalize(&repo).unwrap();
+        let project = ProjectId("proj-replay".into());
+        shared.with_db(|db| {
+            db.execute(
+                "INSERT INTO projects (project_id, common_git_dir, root, name, kind, created_at) \
+                 VALUES (?1, ?2, ?3, 'repo', 'git', 1)",
+                params![
+                    project.0,
+                    real.join(".git").to_string_lossy(),
+                    real.to_string_lossy()
+                ],
+            )
+            .unwrap();
+        });
+
+        let FetchBody::Transfer { body } = fetch(
+            shared,
+            &TransferFetch::Preview {
+                project: project.clone(),
+                worktree: real.to_string_lossy().into_owned(),
+                mode: TransferMode::CommittedOnly {},
+            },
+        )
+        .unwrap() else {
+            panic!("expected transfer fetch");
+        };
+        let TransferFetchBody::Preview { preview } = *body else {
+            panic!("expected preview");
+        };
+
+        let tid = TransferId("tx-natural-seed".into());
+        // `force_seed: false` with no matching ancestor produces `is_seed: true`.
+        let (rec1, m1) = prepare_outgoing(
+            shared,
+            &tid,
+            &project,
+            &real.to_string_lossy(),
+            &preview.token,
+            false,
+            &["deadbeef".repeat(5)],
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(m1.is_seed, "expected natural seed fallback");
+
+        // Replaying the exact same request with `force_seed: false` must succeed.
+        let (rec2, m2) = prepare_outgoing(
+            shared,
+            &tid,
+            &project,
+            &real.to_string_lossy(),
+            &preview.token,
+            false,
+            &["deadbeef".repeat(5)],
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(rec1.transfer_id, rec2.transfer_id);
+        assert_eq!(m1, m2);
+
+        // Changing request identity (e.g. `is_return: true`) must still reject.
+        let err = prepare_outgoing(
+            shared,
+            &tid,
+            &project,
+            &real.to_string_lossy(),
+            &preview.token,
+            false,
+            &["deadbeef".repeat(5)],
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(err, Rejection::PayloadMismatch {});
     }
 }
 

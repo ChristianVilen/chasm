@@ -693,7 +693,7 @@ impl ChatView {
             }
             let tables = style::table_tools(self.tables.clone(), self.zoom);
             let allow_url: Rc<dyn Fn(&str) -> bool> =
-                Rc::new(|u| !crate::shell::terminal_links::is_local_only_url(u));
+                Rc::new(|u| !crate::shell::link_policy::is_local_only_url(u));
             let remote_style = |mut markup: MarkupStyle| {
                 markup.allow_url = Some(allow_url.clone());
                 Rc::new(markup)

@@ -310,7 +310,7 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
     // set_base clears strict chasm-parent-branch so explicit re-targeting works.
     create::set_base(&repo.tools, &repo.root, "worker-c", "main").unwrap();
     assert_eq!(
-        land::strict_target(&repo.tools, &catalog.project, wt_c, None).unwrap(),
+        land::target_by(&repo.tools, &catalog.project, wt_c, None, None).unwrap(),
         Some("main".to_owned())
     );
 }

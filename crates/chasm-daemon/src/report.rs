@@ -632,8 +632,7 @@ pub(crate) fn enroll_turn_obligation(
     action_id: ActionId,
     now_ms: i64,
 ) -> rusqlite::Result<()> {
-    let is_remote = crate::remote::remote_root(tx, sender)?.is_some()
-        || crate::remote::remote_root(tx, worker)?.is_some();
+    let is_remote = crate::remote::belongs_to_remote_tree(tx, sender, worker)?;
     if !is_remote {
         return Ok(());
     }
@@ -1006,9 +1005,7 @@ fn enroll_merge(
     worktree: &str,
     now: i64,
 ) -> rusqlite::Result<()> {
-    if !(crate::remote::remote_root(tx, parent)?.is_some()
-        || crate::remote::remote_root(tx, worker)?.is_some())
-    {
+    if !crate::remote::belongs_to_remote_tree(tx, parent, worker)? {
         return Ok(());
     }
     if !remove {
@@ -1031,14 +1028,14 @@ fn enroll_merge(
     }
     crate::remote::record_activity(
         tx,
-        obligation_id,
-        chasm_protocol::RemoteActivityKind::WorkerMerged {},
-        worker,
-        Some(parent),
-        Some(worktree),
-        None,
-        Some(&payload.merged),
-        now,
+        crate::remote::Activity::Merged {
+            cause: obligation_id,
+            session: worker,
+            parent,
+            worktree,
+            summary: &payload.merged,
+            at_ms: now,
+        },
     )?;
     Ok(())
 }
@@ -1493,7 +1490,7 @@ pub(crate) fn reconcile_obligations(shared: &Arc<Shared>) {
                 if !snapshot.owes.contains(&(action, parent)) {
                     continue;
                 }
-                let Some(end) = snapshot.live.last_turn_end else {
+                let Some(end) = snapshot.live.last_turn_end.clone() else {
                     continue;
                 };
                 let name = Path::new(&cwd)
@@ -1639,22 +1636,19 @@ fn send_one(
             (false, true)
         };
         if let Some((cause, worktree)) = completed
-            && (crate::remote::remote_root(&tx, session)
-                .map_err(sql)?
-                .is_some()
-                || crate::remote::remote_root(&tx, to).map_err(sql)?.is_some())
+            && crate::remote::belongs_to_remote_tree(&tx, session, to).map_err(sql)?
         {
-            let _ = crate::remote::record_activity(
+            crate::remote::record_activity(
                 &tx,
-                cause,
-                chasm_protocol::RemoteActivityKind::WorkerCompleted {},
-                session,
-                Some(to),
-                Some(worktree),
-                None,
-                None,
-                now,
-            );
+                crate::remote::Activity::Completed {
+                    cause,
+                    session,
+                    parent: to,
+                    worktree,
+                    at_ms: now,
+                },
+            )
+            .map_err(sql)?;
         }
         if settle {
             for obligation_id in obligations {
@@ -2876,5 +2870,90 @@ mod tests {
         .unwrap();
         assert_eq!(prune_obligations(&db, 150).unwrap(), 0);
         assert_eq!(prune_obligations(&db, 250).unwrap(), 1);
+
+        // enroll_merge records obligation + activity atomically for remote trees,
+        // skips local pairs, and surfaces SQL errors instead of swallowing them.
+        let payload = MergeObligation {
+            name: "w".into(),
+            merged: "w merged into main at abc1234 (1 commit)".into(),
+            subjects: vec!["feat".into()],
+        };
+        enroll_merge(
+            &db,
+            "merge:local",
+            local_worker,
+            local,
+            action(3),
+            &payload,
+            false,
+            "/wt/l",
+            300,
+        )
+        .unwrap();
+        let local_count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM report_obligations WHERE obligation_id = 'merge:local'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(local_count, 0);
+
+        enroll_merge(
+            &db,
+            "merge:remote",
+            worker,
+            remote_root_id,
+            action(4),
+            &payload,
+            false,
+            "/wt/w",
+            300,
+        )
+        .unwrap();
+        // One that removes the worktree is activity alone.
+        enroll_merge(
+            &db,
+            "merge:removes",
+            worker,
+            remote_root_id,
+            action(5),
+            &payload,
+            true,
+            "/wt/w",
+            300,
+        )
+        .unwrap();
+        let ob_count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM report_obligations WHERE kind = 'merge'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let act_count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM remote_activity WHERE kind = 'worker_merged'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((ob_count, act_count), (1, 2));
+
+        let empty_db = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(
+            enroll_merge(
+                &empty_db,
+                "merge:err",
+                worker,
+                remote_root_id,
+                action(5),
+                &payload,
+                false,
+                "/wt/w",
+                300,
+            )
+            .is_err()
+        );
     }
 }

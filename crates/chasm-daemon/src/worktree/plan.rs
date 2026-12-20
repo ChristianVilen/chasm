@@ -284,14 +284,7 @@ pub(super) fn plan(
                     }
                 }
                 let explicit_base = base.as_deref().map(str::trim).filter(|b| !b.is_empty());
-                let inherited_parent = if explicit_base.is_none()
-                    && let Some(from_session) = *from
-                {
-                    resolve_inherited_parent(shared, &tools, &project, from_session, name)
-                        .map_err(fail)?
-                } else {
-                    None
-                };
+                let from_session = *from;
                 let req = CreateRequest {
                     branch: (!name.is_empty()).then_some(name),
                     generated: generated.as_deref(),
@@ -299,13 +292,14 @@ pub(super) fn plan(
                     start: Some(start),
                 };
                 Plan::Create(Box::new(
-                    create::plan_with_config_and_parent(
-                        &tools,
-                        &project,
-                        &req,
-                        config,
-                        inherited_parent.as_deref(),
-                    )
+                    create::plan_with_parent_resolver(&tools, &project, &req, config, || {
+                        match from_session {
+                            Some(from_session) => {
+                                resolve_inherited_parent(shared, &tools, &project, from_session)
+                            }
+                            None => Ok(None),
+                        }
+                    })
                     .map_err(fail)?,
                 ))
             }
@@ -520,7 +514,6 @@ fn resolve_inherited_parent(
     tools: &Tools,
     project: &Project,
     from: SessionId,
-    name: &str,
 ) -> Result<Option<String>, String> {
     let parent_cwd: Option<String> = {
         let db = shared.db();
@@ -538,9 +531,6 @@ fn resolve_inherited_parent(
         .optional()
         .map_err(|e| e.to_string())?
     };
-    if !name.is_empty() && create::branch_exists(tools, &project.root, name)? {
-        return Ok(None);
-    }
     let Some(parent_cwd) = parent_cwd.filter(|c| !c.trim().is_empty()) else {
         return Err(
             "remote parent session has no checkout directory; pass --base explicitly".into(),
@@ -635,18 +625,16 @@ mod tests {
             }
         });
 
-        let err1 = resolve_inherited_parent(shared, &tools, &project, missing_parent, "worker")
-            .unwrap_err();
+        let err1 = resolve_inherited_parent(shared, &tools, &project, missing_parent).unwrap_err();
         assert!(err1.contains("missing"), "unexpected error: {err1}");
 
-        let err2 = resolve_inherited_parent(shared, &tools, &project, corrupt_parent, "worker")
-            .unwrap_err();
+        let err2 = resolve_inherited_parent(shared, &tools, &project, corrupt_parent).unwrap_err();
         assert!(
             err2.contains("cannot read remote parent checkout"),
             "unexpected error: {err2}"
         );
 
-        // Existing branch does not need parent inheritance even if parent checkout is missing.
+        // Existing branch does not invoke the parent resolver even if parent checkout is missing.
         let out = std::process::Command::new("git")
             .current_dir(&repo)
             .args(["commit", "--allow-empty", "-q", "-m", "init"])
@@ -657,9 +645,24 @@ mod tests {
             .status()
             .unwrap();
         assert!(out.success());
-        assert_eq!(
-            resolve_inherited_parent(shared, &tools, &project, missing_parent, "main").unwrap(),
-            None
-        );
+        let cfg = create::config(&tools, &project, &project.root).unwrap();
+        let req = CreateRequest {
+            branch: Some("main"),
+            generated: None,
+            base: None,
+            start: Some(&project.root),
+        };
+        // Detach HEAD in main repo so checking out existing branch `main` is allowed.
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["checkout", "--detach", "HEAD"])
+            .status()
+            .unwrap();
+        assert!(out.success());
+        let plan = create::plan_with_parent_resolver(&tools, &project, &req, cfg, || {
+            resolve_inherited_parent(shared, &tools, &project, missing_parent)
+        })
+        .unwrap();
+        assert_eq!(plan.source, chasm_worktree::Source::Existing);
     }
 }

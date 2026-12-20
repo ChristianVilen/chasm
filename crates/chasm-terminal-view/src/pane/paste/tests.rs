@@ -138,7 +138,7 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
                 TerminalEndpoint::local(paths.clone()),
                 id,
                 run,
-                viewer,
+                Some(viewer),
                 gpui::Task::ready(()),
                 window,
                 cx,

@@ -166,6 +166,21 @@ struct GlobalLaunchCoordinator(Entity<RemoteLaunchCoordinator>);
 
 impl Global for GlobalLaunchCoordinator {}
 
+/// Outcome passed to [`RemoteLaunchCoordinator::settle`] when a launch reaches
+/// a terminal server decision.
+enum LaunchOutcome {
+    Accepted {
+        session: SessionId,
+        prompt: ActionId,
+        worktree: WorktreeRef,
+        branch: Option<String>,
+    },
+    Refused {
+        reason: String,
+    },
+    Canceled,
+}
+
 /// Coordinates durable remote agent launches and reconnect recovery across all
 /// registered servers.
 pub struct RemoteLaunchCoordinator {
@@ -173,6 +188,7 @@ pub struct RemoteLaunchCoordinator {
     launches: HashMap<LaunchRequestId, TrackedLaunch>,
     polls: HashMap<LaunchRequestId, gpui::Task<()>>,
     next_gen: u64,
+    rev: u64,
     _registry_sub: Subscription,
     hub_subs: BTreeMap<ServerId, Subscription>,
 }
@@ -198,11 +214,23 @@ impl RemoteLaunchCoordinator {
             launches: HashMap::new(),
             polls: HashMap::new(),
             next_gen: 1,
+            rev: 0,
             _registry_sub: registry_sub,
             hub_subs: BTreeMap::new(),
         };
         this.restore_all_from_registry(cx);
         this
+    }
+
+    /// Monotonic revision bumped whenever tracked launches or their phases
+    /// change, allowing sidebar caches to invalidate on phase transitions even
+    /// when the pending count is unchanged.
+    pub fn revision(&self) -> u64 {
+        self.rev
+    }
+
+    fn bump_rev(&mut self) {
+        self.rev = self.rev.wrapping_add(1);
     }
 
     fn bump_gen(&mut self) -> u64 {
@@ -247,6 +275,7 @@ impl RemoteLaunchCoordinator {
             .is_some_and(|l| l.phase.is_terminal())
         {
             self.launches.remove(&request_id);
+            self.bump_rev();
             cx.emit(LaunchEvent::Updated(request_id));
             cx.notify();
         }
@@ -405,6 +434,7 @@ impl RemoteLaunchCoordinator {
                         generation,
                     },
                 );
+                self.bump_rev();
                 if ready {
                     self.reconcile_one(&server_id, item.request_id, cx);
                 }
@@ -516,6 +546,7 @@ impl RemoteLaunchCoordinator {
             },
         );
         self.dispatch_launch(request_id, handle, launch, generation, cx);
+        self.bump_rev();
         cx.emit(LaunchEvent::Updated(request_id));
         cx.notify();
         Ok(request_id)
@@ -586,7 +617,6 @@ impl RemoteLaunchCoordinator {
                     // persisted launch ID; query authoritative status instead.
                     Rejection::InProgress {} => {
                         self.check_status(&server_id, request_id, cx);
-                        return;
                     }
                     Rejection::Internal { .. } | Rejection::NotReady { .. } => {
                         if let Some(entry) = self.launches.get_mut(&request_id) {
@@ -594,24 +624,17 @@ impl RemoteLaunchCoordinator {
                             entry.needs_reconcile = true;
                             entry.phase = RemoteLaunchPhase::Uncertain { reason: msg };
                         }
+                        self.bump_rev();
+                        cx.emit(LaunchEvent::Updated(request_id));
+                        cx.notify();
                     }
                     _ => {
-                        if let Err(err) = self.resolve_persisted(&server_id, request_id, cx) {
-                            if let Some(entry) = self.launches.get_mut(&request_id) {
-                                entry.in_flight_check = None;
-                                entry.phase = RemoteLaunchPhase::Uncertain {
-                                    reason: format!("{msg} (couldn't update servers.json: {err})"),
-                                };
-                            }
-                        } else if let Some(entry) = self.launches.get_mut(&request_id) {
-                            entry.in_flight_check = None;
-                            entry.phase = RemoteLaunchPhase::NeedsSetup { reason: msg };
-                        }
-                        self.polls.remove(&request_id);
+                        self.settle(request_id, LaunchOutcome::Refused { reason: msg }, cx);
+                        self.bump_rev();
+                        cx.emit(LaunchEvent::Updated(request_id));
+                        cx.notify();
                     }
                 }
-                cx.emit(LaunchEvent::Updated(request_id));
-                cx.notify();
             }
         }
     }
@@ -642,6 +665,7 @@ impl RemoteLaunchCoordinator {
                 };
             }
             cx.emit(LaunchEvent::Updated(request_id));
+            self.bump_rev();
             cx.notify();
             return;
         }
@@ -651,6 +675,7 @@ impl RemoteLaunchCoordinator {
         }
         self.polls.remove(&request_id);
         self.dispatch_cancel_if_ready(server_id, request_id, cx);
+        self.bump_rev();
         cx.emit(LaunchEvent::Updated(request_id));
         cx.notify();
     }
@@ -715,6 +740,7 @@ impl RemoteLaunchCoordinator {
                         reason: format!("Couldn't cancel launch: {}", describe_rejection(&reason)),
                     };
                 }
+                self.bump_rev();
                 cx.emit(LaunchEvent::Updated(request_id));
                 cx.notify();
             }
@@ -745,6 +771,7 @@ impl RemoteLaunchCoordinator {
             {
                 if let Some(entry) = self.launches.get_mut(&request_id) {
                     entry.phase = RemoteLaunchPhase::Uncertain { reason: err };
+                    self.bump_rev();
                     cx.emit(LaunchEvent::Updated(request_id));
                     cx.notify();
                 }
@@ -757,6 +784,7 @@ impl RemoteLaunchCoordinator {
                 entry.phase = RemoteLaunchPhase::Uncertain {
                     reason: format!("Reconnecting to {}…", entry.host_name),
                 };
+                self.bump_rev();
                 cx.emit(LaunchEvent::Updated(request_id));
                 cx.notify();
             }
@@ -821,6 +849,7 @@ impl RemoteLaunchCoordinator {
             entry.needs_reconcile = false;
             entry.phase = RemoteLaunchPhase::Checking;
         }
+        self.bump_rev();
         cx.emit(LaunchEvent::Updated(request_id));
         cx.notify();
     }
@@ -855,6 +884,7 @@ impl RemoteLaunchCoordinator {
                 entry.phase = RemoteLaunchPhase::Uncertain {
                     reason: format!("Unexpected status reply from {host_name}."),
                 };
+                self.bump_rev();
                 cx.emit(LaunchEvent::Updated(request_id));
                 cx.notify();
             }
@@ -863,9 +893,98 @@ impl RemoteLaunchCoordinator {
                 entry.phase = RemoteLaunchPhase::Uncertain {
                     reason: format!("Couldn't check launch on {host_name}: {err:?}"),
                 };
+                self.bump_rev();
                 cx.emit(LaunchEvent::Updated(request_id));
                 cx.notify();
             }
+        }
+    }
+
+    fn settle(
+        &mut self,
+        request_id: LaunchRequestId,
+        outcome: LaunchOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(existing) = self.launches.get(&request_id) else {
+            return;
+        };
+        if existing.phase.is_terminal() {
+            return;
+        }
+        let server_id = existing.server_id.clone();
+        let host_name = existing.host_name.clone();
+        let origin_host = existing.origin_host.clone();
+        let origin_session = existing.origin_session;
+
+        let persist_err = self.resolve_persisted(&server_id, request_id, cx).err();
+        self.polls.remove(&request_id);
+        let settled_event = match outcome {
+            LaunchOutcome::Accepted {
+                session,
+                prompt,
+                worktree,
+                branch,
+            } => {
+                if let Some(entry) = self.launches.get_mut(&request_id) {
+                    entry.in_flight_check = None;
+                    entry.needs_reconcile = false;
+                    if branch.is_some() {
+                        entry.branch = branch.clone();
+                    }
+                    entry.phase = match persist_err {
+                        Some(err) => RemoteLaunchPhase::Uncertain {
+                            reason: format!(
+                                "Accepted by {host_name}, but couldn't update servers.json: {err}"
+                            ),
+                        },
+                        None => RemoteLaunchPhase::Accepted {
+                            session,
+                            prompt,
+                            worktree: worktree.clone(),
+                            branch,
+                        },
+                    };
+                }
+                self.refresh_running_state(&server_id, request_id, cx);
+                Some(LaunchEvent::Settled {
+                    server_id,
+                    request_id,
+                    session,
+                    worktree,
+                    origin_host,
+                    origin_session,
+                })
+            }
+            LaunchOutcome::Refused { reason } => {
+                if let Some(entry) = self.launches.get_mut(&request_id) {
+                    entry.in_flight_check = None;
+                    entry.needs_reconcile = false;
+                    entry.phase = match persist_err {
+                        Some(err) => RemoteLaunchPhase::Uncertain {
+                            reason: format!("{reason} (couldn't update servers.json: {err})"),
+                        },
+                        None => RemoteLaunchPhase::NeedsSetup { reason },
+                    };
+                }
+                None
+            }
+            LaunchOutcome::Canceled => {
+                if let Some(entry) = self.launches.get_mut(&request_id) {
+                    entry.in_flight_check = None;
+                    entry.needs_reconcile = false;
+                    entry.phase = match persist_err {
+                        Some(err) => RemoteLaunchPhase::Uncertain {
+                            reason: format!("Canceled, but couldn't update servers.json: {err}"),
+                        },
+                        None => RemoteLaunchPhase::Canceled,
+                    };
+                }
+                None
+            }
+        };
+        if let Some(event) = settled_event {
+            cx.emit(event);
         }
     }
 
@@ -884,9 +1003,6 @@ impl RemoteLaunchCoordinator {
         let server_id = existing.server_id.clone();
         let host_name = existing.host_name.clone();
         let cancel_requested = existing.cancel_requested;
-        let origin_host = existing.origin_host.clone();
-        let origin_session = existing.origin_session;
-
         let generation = existing.generation;
         match status {
             LaunchStatus::Missing {} => {
@@ -953,68 +1069,25 @@ impl RemoteLaunchCoordinator {
                 worktree,
                 branch,
             } => {
-                let persist_err = self.resolve_persisted(&server_id, request_id, cx).err();
-                self.polls.remove(&request_id);
-                if let Some(entry) = self.launches.get_mut(&request_id) {
-                    entry.in_flight_check = None;
-                    entry.needs_reconcile = false;
-                    if branch.is_some() {
-                        entry.branch = branch.clone();
-                    }
-                    entry.phase = if let Some(err) = persist_err {
-                        RemoteLaunchPhase::Uncertain {
-                            reason: format!(
-                                "Accepted by {host_name}, but couldn't update servers.json: {err}"
-                            ),
-                        }
-                    } else {
-                        RemoteLaunchPhase::Accepted {
-                            session,
-                            prompt,
-                            worktree: worktree.clone(),
-                            branch,
-                        }
-                    };
-                }
-                self.refresh_running_state(&server_id, request_id, cx);
-                cx.emit(LaunchEvent::Settled {
-                    server_id,
+                self.settle(
                     request_id,
-                    session,
-                    worktree,
-                    origin_host,
-                    origin_session,
-                });
+                    LaunchOutcome::Accepted {
+                        session,
+                        prompt,
+                        worktree,
+                        branch,
+                    },
+                    cx,
+                );
             }
             LaunchStatus::Refused { reason } => {
-                let persist_err = self.resolve_persisted(&server_id, request_id, cx).err();
-                self.polls.remove(&request_id);
-                if let Some(entry) = self.launches.get_mut(&request_id) {
-                    entry.in_flight_check = None;
-                    entry.needs_reconcile = false;
-                    entry.phase = match persist_err {
-                        Some(err) => RemoteLaunchPhase::Uncertain {
-                            reason: format!("{reason} (couldn't update servers.json: {err})"),
-                        },
-                        None => RemoteLaunchPhase::NeedsSetup { reason },
-                    };
-                }
+                self.settle(request_id, LaunchOutcome::Refused { reason }, cx);
             }
             LaunchStatus::Canceled {} => {
-                let persist_err = self.resolve_persisted(&server_id, request_id, cx).err();
-                self.polls.remove(&request_id);
-                if let Some(entry) = self.launches.get_mut(&request_id) {
-                    entry.in_flight_check = None;
-                    entry.needs_reconcile = false;
-                    entry.phase = match persist_err {
-                        Some(err) => RemoteLaunchPhase::Uncertain {
-                            reason: format!("Canceled, but couldn't update servers.json: {err}"),
-                        },
-                        None => RemoteLaunchPhase::Canceled,
-                    };
-                }
+                self.settle(request_id, LaunchOutcome::Canceled, cx);
             }
         }
+        self.bump_rev();
         cx.emit(LaunchEvent::Updated(request_id));
         cx.notify();
     }
@@ -1178,6 +1251,7 @@ impl RemoteLaunchCoordinator {
             }
         }
         if changed {
+            self.bump_rev();
             cx.notify();
         }
     }
@@ -1192,31 +1266,49 @@ impl RemoteLaunchCoordinator {
             HostChange::Added(HostId::Remote(server_id))
             | HostChange::Replaced(HostId::Remote(server_id)) => {
                 self.hub_subs.remove(server_id);
-                // When a server is force re-paired (`Abandon & Re-pair`),
-                // `pending_launches` no longer includes abandoned launches from
-                // the superseded store. Drop them from memory and origin store
-                // so originating drafts become usable again and abandoned IDs
-                // are never reconciled against the new store.
+                // When a server is re-paired, invalidate ALL launches (including
+                // accepted/terminal ones) whose pinned `(store_id, channel)` no
+                // longer matches the new host identity so an Open click can
+                // never collide with a session on the new store. Also drop
+                // in-flight launches removed from `pending_launches`.
                 if matches!(event, HostChange::Replaced(_)) {
-                    let live_ids: HashSet<LaunchRequestId> = self
+                    let (new_identity, live_ids): (
+                        Option<(String, String)>,
+                        HashSet<LaunchRequestId>,
+                    ) = self
                         .registry
                         .read(cx)
                         .entry(&HostId::Remote(server_id.clone()))
                         .and_then(|e| e.record())
-                        .map(|r| r.pending_launches.iter().map(|p| p.request_id).collect())
-                        .unwrap_or_default();
+                        .map(|r| {
+                            (
+                                Some((r.store_id.clone(), r.channel.clone())),
+                                r.pending_launches.iter().map(|p| p.request_id).collect(),
+                            )
+                        })
+                        .unwrap_or((None, HashSet::new()));
                     let mut dropped = Vec::new();
                     self.launches.retain(|id, l| {
-                        if &l.server_id == server_id
-                            && l.phase.is_in_flight()
-                            && !live_ids.contains(id)
-                        {
+                        if &l.server_id != server_id {
+                            return true;
+                        }
+                        let identity_mismatch = match &new_identity {
+                            Some((store_id, channel)) => {
+                                l.pinned_store_id != *store_id || l.channel != *channel
+                            }
+                            None => true,
+                        };
+                        let abandoned_in_flight = l.phase.is_in_flight() && !live_ids.contains(id);
+                        if identity_mismatch || abandoned_in_flight {
                             dropped.push(*id);
                             false
                         } else {
                             true
                         }
                     });
+                    for id in &dropped {
+                        self.polls.remove(id);
+                    }
                     if !dropped.is_empty() {
                         crate::transfer::TransferOriginStore::update_if_present(cx, |store| {
                             for id in &dropped {
@@ -1229,6 +1321,7 @@ impl RemoteLaunchCoordinator {
                     }
                 }
                 self.restore_all_from_registry(cx);
+                self.bump_rev();
                 cx.notify();
             }
             HostChange::Removed(HostId::Remote(server_id)) => {
@@ -1242,6 +1335,9 @@ impl RemoteLaunchCoordinator {
                         true
                     }
                 });
+                for id in &dropped {
+                    self.polls.remove(id);
+                }
                 if !dropped.is_empty() {
                     crate::transfer::TransferOriginStore::update_if_present(cx, |store| {
                         for id in &dropped {
@@ -1252,6 +1348,7 @@ impl RemoteLaunchCoordinator {
                         cx.emit(LaunchEvent::Updated(id));
                     }
                 }
+                self.bump_rev();
                 cx.notify();
             }
             HostChange::Reconnected {
@@ -1767,5 +1864,78 @@ mod tests {
             c.for_origin(&HostId::Local, origin_session).is_none()
         }));
         assert!(coord.read_with(cx, |c, _| c.get(req_id).is_none()));
+    }
+
+    #[gpui::test]
+    fn re_pair_invalidates_accepted_launches_from_old_store(cx: &mut gpui::TestAppContext) {
+        let srv_id = ServerId::parse("srv-repair").unwrap();
+        let remote_host = HostId::Remote(srv_id.clone());
+        let req_id = LaunchRequestId(chasm_client::new_action_id());
+        let session_id: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T901".parse().unwrap();
+        let prompt_id = chasm_client::new_action_id();
+
+        let reg = cx.update(HostRegistry::init_offline);
+        let rec = ServerRecord::new(srv_id.clone(), "build", "dev@build", "store-old", "stable");
+        reg.update(cx, |r, cx| {
+            r.attach_remote_offline(rec, cx).unwrap();
+        });
+        bring_ready(&reg, &remote_host, "store-old", cx);
+        let remote_hub = reg.read_with(cx, |r, _| {
+            r.entry(&remote_host).unwrap().handle().hub().clone()
+        });
+        let coord = cx.update(|cx| RemoteLaunchCoordinator::init(reg.clone(), cx));
+        coord
+            .update(cx, |c, cx| {
+                c.submit(
+                    srv_id.clone(),
+                    make_payload(req_id, "store-old", "stable"),
+                    None,
+                    Some("accepted-old".into()),
+                    cx,
+                )
+            })
+            .unwrap();
+        let act_id = coord.read_with(cx, |c, _| c.get(req_id).unwrap().action_id.unwrap());
+        remote_hub.update(cx, |h, cx| {
+            h.apply_events(
+                vec![Event::Ack {
+                    action_id: act_id,
+                    result: ActResult::Done {
+                        created: Some(Created::Launch {
+                            request_id: req_id,
+                            status: Box::new(LaunchStatus::Accepted {
+                                session: session_id,
+                                prompt: prompt_id,
+                                worktree: WorktreeRef {
+                                    project: ProjectId("proj-1".into()),
+                                    path: "/srv/repo".into(),
+                                },
+                                branch: Some("fix-csv".into()),
+                            }),
+                        }),
+                        draft_rev: None,
+                    },
+                }],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(matches!(
+            coord.read_with(cx, |c, _| c.get(req_id).map(|l| l.phase.clone())),
+            Some(RemoteLaunchPhase::Accepted { session, .. }) if session == session_id
+        ));
+
+        let rev_before = coord.read_with(cx, |c, _| c.revision());
+        reg.update(cx, |r, cx| {
+            r.re_pair_remote_force(&srv_id, "store-new".into(), None, cx)
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(
+            coord.read_with(cx, |c, _| c.get(req_id).is_none()),
+            "accepted launch from old store must be invalidated on re-pair"
+        );
+        assert!(coord.read_with(cx, |c, _| c.launches_for(&srv_id).is_empty()));
+        assert!(coord.read_with(cx, |c, _| c.revision() > rev_before));
     }
 }

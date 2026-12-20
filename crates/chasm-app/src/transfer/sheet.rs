@@ -243,7 +243,7 @@ impl TransferSheet {
                 (PrimaryInputKind::ReturnFilter, filter.clone())
             }
             BringBackState::Inspecting { branch, .. } => {
-                (PrimaryInputKind::ReturnBranch, branch.clone())
+                (PrimaryInputKind::ReturnBranch, branch.name.clone())
             }
             _ => (PrimaryInputKind::None, String::new()),
         };
@@ -347,7 +347,7 @@ impl TransferSheet {
             },
             ActiveFlow::UseCurrentFiles(m) => match &m.state {
                 UseCurrentFilesState::Previewing { branch, .. } => {
-                    (PrimaryInputKind::LaunchBranch, branch.clone())
+                    (PrimaryInputKind::LaunchBranch, branch.name.clone())
                 }
                 _ => (PrimaryInputKind::None, String::new()),
             },
@@ -356,7 +356,7 @@ impl TransferSheet {
                     (PrimaryInputKind::ReturnFilter, filter.clone())
                 }
                 BringBackState::Inspecting { branch, .. } => {
-                    (PrimaryInputKind::ReturnBranch, branch.clone())
+                    (PrimaryInputKind::ReturnBranch, branch.name.clone())
                 }
                 _ => (PrimaryInputKind::None, String::new()),
             },
@@ -395,147 +395,9 @@ impl TransferSheet {
 
     fn on_runner_reply(&mut self, reply: RunnerReply, cx: &mut Context<Self>) {
         let effects = match &mut self.flow {
-            ActiveFlow::Seed(m) => match reply {
-                RunnerReply::Preview { op_gen, result } => {
-                    m.apply(SeedEvent::PreviewReady { op_gen, result })
-                }
-                RunnerReply::RepoSize { op_gen, bytes } => {
-                    m.apply(SeedEvent::RepoSizeReady { op_gen, bytes })
-                }
-                RunnerReply::PairingConfirmed { op_gen, result } => match &m.state {
-                    SeedState::Running {
-                        stage: SeedStage::ConfirmingLocalPairing,
-                        ..
-                    } => m.apply(SeedEvent::LocalPairingConfirmed { op_gen, result }),
-                    _ => m.apply(SeedEvent::RemotePairingConfirmed { op_gen, result }),
-                },
-                RunnerReply::Prepared { op_gen, result } => {
-                    m.apply(SeedEvent::BundlePrepared { op_gen, result })
-                }
-                RunnerReply::Updated { op_gen, result } => match &m.state {
-                    SeedState::Running {
-                        stage: SeedStage::StagingRemote,
-                        ..
-                    } => m.apply(SeedEvent::StageBegan {
-                        op_gen,
-                        result: result.map(|_| ()),
-                    }),
-                    SeedState::Running {
-                        stage: SeedStage::Importing,
-                        ..
-                    } => m.apply(SeedEvent::Imported { op_gen, result }),
-                    SeedState::Running {
-                        stage: SeedStage::Finalizing,
-                        ..
-                    } => m.apply(SeedEvent::Finalized {
-                        op_gen,
-                        result: result.map(|_| ()),
-                    }),
-                    _ => Vec::new(),
-                },
-                RunnerReply::BundleProgress { op_gen, bytes } => {
-                    m.apply(SeedEvent::UploadProgress { op_gen, bytes })
-                }
-                RunnerReply::BundleFinished { op_gen, result } => {
-                    m.apply(SeedEvent::UploadFinished { op_gen, result })
-                }
-                _ => Vec::new(),
-            },
-            ActiveFlow::UseCurrentFiles(m) => match reply {
-                RunnerReply::Pairings { op_gen, result } => {
-                    m.apply(UseCurrentFilesEvent::PairingsLoaded { op_gen, result })
-                }
-                RunnerReply::Suggestions { op_gen, result } => {
-                    m.apply(UseCurrentFilesEvent::SuggestionsLoaded { op_gen, result })
-                }
-                RunnerReply::PairingConfirmed { op_gen, result } => {
-                    m.apply(UseCurrentFilesEvent::PairingConfirmed { op_gen, result })
-                }
-                RunnerReply::Preview { op_gen, result } => {
-                    m.apply(UseCurrentFilesEvent::PreviewReady { op_gen, result })
-                }
-                RunnerReply::Branches { op_gen, result } => {
-                    m.apply(UseCurrentFilesEvent::RemoteBranchesReady { op_gen, result })
-                }
-                RunnerReply::CandidateCommits { op_gen, candidates } => {
-                    m.apply(UseCurrentFilesEvent::CandidateCommitsReady { op_gen, candidates })
-                }
-                RunnerReply::CommonCommits { op_gen, result } => {
-                    m.apply(UseCurrentFilesEvent::CommonCommitsReady { op_gen, result })
-                }
-                RunnerReply::Prepared { op_gen, result } => {
-                    m.apply(UseCurrentFilesEvent::BundlePrepared { op_gen, result })
-                }
-                RunnerReply::Updated { op_gen, result } => match &m.state {
-                    UseCurrentFilesState::Sending {
-                        stage: crate::transfer::machine::SendStage::StagingRemote,
-                        ..
-                    } => m.apply(UseCurrentFilesEvent::StageBegan {
-                        op_gen,
-                        result: result.map(|_| ()),
-                    }),
-                    UseCurrentFilesState::Sending {
-                        stage: crate::transfer::machine::SendStage::Importing,
-                        ..
-                    } => m.apply(UseCurrentFilesEvent::Imported {
-                        op_gen,
-                        result: result.map(|_| ()),
-                    }),
-                    _ => Vec::new(),
-                },
-                RunnerReply::BundleProgress { op_gen, bytes } => {
-                    m.apply(UseCurrentFilesEvent::UploadProgress { op_gen, bytes })
-                }
-                RunnerReply::BundleFinished { op_gen, result } => {
-                    m.apply(UseCurrentFilesEvent::UploadFinished { op_gen, result })
-                }
-                _ => Vec::new(),
-            },
-            ActiveFlow::BringBack(m) => match reply {
-                RunnerReply::Pairings { op_gen, result } => {
-                    m.apply(BringBackEvent::PairingsLoaded { op_gen, result })
-                }
-                RunnerReply::Preview { op_gen, result } => {
-                    m.apply(BringBackEvent::PreviewReady { op_gen, result })
-                }
-                RunnerReply::Branches { op_gen, result } => {
-                    m.apply(BringBackEvent::LocalBranchesReady { op_gen, result })
-                }
-                RunnerReply::Prepared { op_gen, result } => {
-                    m.apply(BringBackEvent::Prepared { op_gen, result })
-                }
-                RunnerReply::Updated { op_gen, result } => match &m.state {
-                    BringBackState::Returning {
-                        stage: crate::transfer::machine::ReturnStage::StagingLocal,
-                        ..
-                    } => m.apply(BringBackEvent::StageBegan {
-                        op_gen,
-                        result: result.map(|_| ()),
-                    }),
-                    BringBackState::Returning {
-                        stage: crate::transfer::machine::ReturnStage::ImportingLocal,
-                        ..
-                    } => m.apply(BringBackEvent::Imported {
-                        op_gen,
-                        result: result.map(|_| ()),
-                    }),
-                    BringBackState::Returning {
-                        stage: crate::transfer::machine::ReturnStage::CreatingWorktree,
-                        ..
-                    } => m.apply(BringBackEvent::WorktreeCreated {
-                        op_gen,
-                        result: result.map(|b| *b),
-                    }),
-                    _ => Vec::new(),
-                },
-                RunnerReply::BundleProgress { op_gen, bytes } => {
-                    m.apply(BringBackEvent::DownloadProgress { op_gen, bytes })
-                }
-                RunnerReply::BundleFinished { op_gen, result } => {
-                    m.apply(BringBackEvent::DownloadFinished { op_gen, result })
-                }
-                _ => Vec::new(),
-            },
+            ActiveFlow::Seed(m) => m.handle_reply(reply),
+            ActiveFlow::UseCurrentFiles(m) => m.handle_reply(reply),
+            ActiveFlow::BringBack(m) => m.handle_reply(reply),
         };
         self.sync_inputs(cx);
         self.dispatch(effects, cx);
@@ -802,18 +664,14 @@ impl TransferSheet {
                     )
                     .into_any_element()
             }
-            SeedState::Running {
-                stage,
-                bytes_sent,
-                total_bytes,
-                ..
-            } => {
-                let label = if matches!(stage, SeedStage::Uploading) && *total_bytes > 0 {
+            SeedState::Running { phase, .. } => {
+                let stage = phase.stage();
+                let label = if let Some((bytes_sent, total_bytes)) = phase.progress() {
                     format!(
                         "{} ({} / {})",
                         stage.label(&host),
-                        format_bytes(*bytes_sent),
-                        format_bytes(*total_bytes)
+                        format_bytes(bytes_sent),
+                        format_bytes(total_bytes)
                     )
                 } else {
                     stage.label(&host)
@@ -1156,12 +1014,13 @@ impl TransferSheet {
                 dest_root,
                 mode,
                 preview,
-                branch_error,
+                branch,
                 trust_setup,
                 stale_error,
                 error,
                 ..
             } => {
+                let branch_error = branch.error.as_deref();
                 let committed_only = matches!(mode, TransferMode::CommittedOnly {});
                 let trust_setup = *trust_setup;
                 let can_send = m.can_send();
@@ -1238,7 +1097,7 @@ impl TransferSheet {
                             .child(
                                 text_field(self.primary_input.clone()),
                             )
-                            .children(branch_error.as_deref().map(sheet::inline_error)),
+                            .children(branch_error.map(sheet::inline_error)),
                     )
                     .child(
                         div()
@@ -1330,20 +1189,14 @@ impl TransferSheet {
                     )
                     .into_any_element()
             }
-            UseCurrentFilesState::Sending {
-                stage,
-                bytes_sent,
-                total_bytes,
-                ..
-            } => {
-                let label = if matches!(stage, crate::transfer::machine::SendStage::Uploading)
-                    && *total_bytes > 0
-                {
+            UseCurrentFilesState::Sending { phase, .. } => {
+                let stage = phase.stage();
+                let label = if let Some((bytes_sent, total_bytes)) = phase.progress() {
                     format!(
                         "{} ({} / {})",
                         stage.label(&host),
-                        format_bytes(*bytes_sent),
-                        format_bytes(*total_bytes)
+                        format_bytes(bytes_sent),
+                        format_bytes(total_bytes)
                     )
                 } else {
                     stage.label(&host)
@@ -1479,10 +1332,11 @@ impl TransferSheet {
             BringBackState::Inspecting {
                 mode,
                 preview,
-                branch_error,
+                branch,
                 error,
                 ..
             } => {
+                let branch_error = branch.error.as_deref();
                 let include_uncommitted = matches!(mode, TransferMode::WorkingTree {});
                 let show_uncommitted_toggle =
                     m.had_uncommitted || m.ctx.remote_agent_working || !include_uncommitted;
@@ -1550,7 +1404,7 @@ impl TransferSheet {
                             .child(
                                 text_field(self.primary_input.clone()),
                             )
-                            .children(branch_error.as_deref().map(sheet::inline_error)),
+                            .children(branch_error.map(sheet::inline_error)),
                     )
                     .children(error.as_deref().map(sheet::inline_error))
                     .child(
@@ -1587,20 +1441,14 @@ impl TransferSheet {
                     )
                     .into_any_element()
             }
-            BringBackState::Returning {
-                stage,
-                bytes_received,
-                total_bytes,
-                ..
-            } => {
-                let label = if matches!(stage, crate::transfer::machine::ReturnStage::Downloading)
-                    && *total_bytes > 0
-                {
+            BringBackState::Returning { phase, .. } => {
+                let stage = phase.stage();
+                let label = if let Some((bytes_received, total_bytes)) = phase.progress() {
                     format!(
                         "{} ({} / {})",
                         stage.label(&host),
-                        format_bytes(*bytes_received),
-                        format_bytes(*total_bytes)
+                        format_bytes(bytes_received),
+                        format_bytes(total_bytes)
                     )
                 } else {
                     stage.label(&host)

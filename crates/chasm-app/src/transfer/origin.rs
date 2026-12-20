@@ -305,43 +305,7 @@ impl TransferOriginStore {
     }
 }
 
-/// Normalizes a Git remote URL for pairing suggestions, stripping embedded
-/// credentials (`user[:pass]@`) and trailing `.git` suffixes before any URL
-/// crosses the host boundary. Matches `chasm_worktree::transfer::normalize_origin_url`.
-pub(crate) fn normalize_origin_url(url: &str) -> Option<String> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if !trimmed.contains("://")
-        && let Some((left, path)) = trimmed.split_once(':')
-        && !left.contains('/')
-        && !path.is_empty()
-    {
-        let host = left.rsplit_once('@').map_or(left, |(_, h)| h);
-        let path = path.trim_start_matches('/').trim_end_matches('/');
-        let path = path.strip_suffix(".git").unwrap_or(path);
-        if !host.is_empty() && !path.is_empty() {
-            return Some(format!("{}/{}", host.to_ascii_lowercase(), path));
-        }
-        return None;
-    }
-    if let Some((scheme, rest)) = trimmed.split_once("://") {
-        if scheme.eq_ignore_ascii_case("file") {
-            let path = rest.trim_end_matches('/');
-            let path = path.strip_suffix(".git").unwrap_or(path);
-            return (!path.is_empty()).then(|| format!("file://{path}"));
-        }
-        let (authority, path) = rest.split_once('/')?;
-        let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        let path = path.trim_end_matches('/');
-        let path = path.strip_suffix(".git").unwrap_or(path);
-        if !host_port.is_empty() && !path.is_empty() {
-            return Some(format!("{}/{}", host_port.to_ascii_lowercase(), path));
-        }
-    }
-    None
-}
+pub(crate) use chasm_core::remote::normalize_origin_url;
 
 /// Reads and normalizes `[remote "origin"] url = ...` directly from the local
 /// repository's git config without spawning a subprocess, handling linked

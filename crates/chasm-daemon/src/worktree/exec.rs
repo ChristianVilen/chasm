@@ -808,14 +808,13 @@ pub(super) fn reopen(
             {
                 crate::remote::record_activity(
                     &tx,
-                    &format!("start:{session}"),
-                    chasm_protocol::RemoteActivityKind::WorkerStarted {},
-                    *session,
-                    Some(parent),
-                    Some(cwd),
-                    owner.as_ref().map(|o| &o.project),
-                    None,
-                    now,
+                    crate::remote::Activity::Started {
+                        session: *session,
+                        parent,
+                        worktree: Some(cwd),
+                        project: owner.as_ref().map(|o| &o.project),
+                        at_ms: now,
+                    },
                 )
                 .map_err(internal)?;
             }
@@ -1023,14 +1022,13 @@ pub(super) fn attach(
         {
             crate::remote::record_activity(
                 &tx,
-                &format!("start:{session}"),
-                chasm_protocol::RemoteActivityKind::WorkerStarted {},
-                session,
-                Some(parent),
-                Some(&cwd),
-                owner.as_ref().map(|o| &o.project),
-                None,
-                now,
+                crate::remote::Activity::Started {
+                    session,
+                    parent,
+                    worktree: Some(&cwd),
+                    project: owner.as_ref().map(|o| &o.project),
+                    at_ms: now,
+                },
             )?;
         }
         command::start_mode(&tx, session, harness, false, mode)?;

@@ -1740,18 +1740,20 @@ impl Actor {
                 .live_since(recovered(&self.setup.shared))
                 .is_some()
         {
-            let is_remote = crate::remote::remote_root(&self.setup.db, id)
-                .ok()
-                .flatten()
-                .is_some();
-            self.attention.reconcile_open(
-                id,
-                &entry.facts,
-                is_remote,
-                quiet,
-                now,
-                recovered(&self.setup.shared),
-            );
+            match crate::remote::remote_root(&self.setup.db, id) {
+                Ok(root) => {
+                    self.attention.reconcile_open(
+                        id,
+                        &entry.facts,
+                        root.is_some(),
+                        quiet,
+                        now,
+                        recovered(&self.setup.shared),
+                    );
+                }
+                // Keep the session retryable when the SQL lookup fails.
+                Err(e) => eprintln!("chasmd: cannot check remote lineage for {id}: {e}"),
+            }
         }
         self.attention
             .schedule(id, &entry.facts, entry.disposition.snooze.as_ref(), now);
@@ -1931,28 +1933,16 @@ impl Actor {
         let phase = self.phase();
         if matches!(phase, DaemonPhase::Ready {}) {
             let now = now_ms();
-            let ids: Vec<SessionId> = self
-                .sessions
-                .keys()
-                .copied()
-                .filter(|id| !self.attention.is_open_reconciled(*id))
-                .collect();
-            for id in ids {
-                let is_remote = crate::remote::remote_root(&self.setup.db, id)
-                    .ok()
-                    .flatten()
-                    .is_some();
-                let entry = &self.sessions[&id];
+            let pending = self.sessions.iter().map(|(id, entry)| {
                 let quiet = entry.disposition.set_aside() || entry.side_chat_of.is_some();
-                self.attention.reconcile_open(
-                    id,
-                    &entry.facts,
-                    is_remote,
-                    quiet,
-                    now,
-                    recovered(&self.setup.shared),
-                );
-            }
+                (*id, &entry.facts, quiet)
+            });
+            self.attention.reconcile_pending(
+                &self.setup.db,
+                pending,
+                now,
+                recovered(&self.setup.shared),
+            );
             for edge in self.attention.take_edges() {
                 self.broadcast(edge);
             }

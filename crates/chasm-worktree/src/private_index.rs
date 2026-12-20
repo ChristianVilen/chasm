@@ -28,53 +28,60 @@ pub(crate) fn copy_keeping_mtime(from: &Path, to: &Path) -> std::io::Result<()> 
         .set_modified(modified)
 }
 
+/// Git execution policy for private-index operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IndexPolicy {
+    /// Local rewind checkpoints and removal inspection.
+    Checkpoint,
+    /// Untrusted transfer capture/inspection: hooks, replace objects, and
+    /// ambient `GIT_*` repository/index environment variables disabled.
+    Transfer,
+}
+
+impl IndexPolicy {
+    fn command(self, tools: &Tools, dir: &Path) -> Command {
+        match self {
+            Self::Checkpoint => git::command(tools, dir),
+            Self::Transfer => git::no_hooks(tools, dir),
+        }
+    }
+
+    fn scratch_command(self, tools: &Tools, dir: &Path) -> Command {
+        match self {
+            Self::Checkpoint => git::leased(tools, dir),
+            Self::Transfer => git::no_hooks(tools, dir),
+        }
+    }
+}
+
 /// A copy of a worktree's index, to write trees through without touching
 /// the index itself.
 pub(crate) struct Scratch {
     _dir: tempfile::TempDir,
     index: PathBuf,
     top: PathBuf,
+    policy: IndexPolicy,
 }
 
 impl Scratch {
-    /// A copy of the index of the worktree at `top`.
+    /// A copy of the index of the worktree at `top` under
+    /// [`IndexPolicy::Checkpoint`].
     pub(crate) fn new(tools: &Tools, top: &Path) -> Result<Self, git::Error> {
-        Self::new_by(tools, top, None)
+        Self::new_by(tools, top, None, IndexPolicy::Checkpoint)
     }
 
-    /// [`Scratch::new`], its git stopped at `deadline` if given.
+    /// A copy of the index of the worktree at `top` using `policy`, its git
+    /// stopped at `deadline` if given.
     pub(crate) fn new_by(
         tools: &Tools,
         top: &Path,
         deadline: Option<Instant>,
-    ) -> Result<Self, git::Error> {
-        Self::new_inner(tools, top, deadline, false)
-    }
-
-    /// Like [`Scratch::new_by`], running Git with hooks disabled and ambient
-    /// `GIT_*` repository/index environment variables stripped.
-    pub(crate) fn new_no_hooks_by(
-        tools: &Tools,
-        top: &Path,
-        deadline: Option<Instant>,
-    ) -> Result<Self, git::Error> {
-        Self::new_inner(tools, top, deadline, true)
-    }
-
-    fn new_inner(
-        tools: &Tools,
-        top: &Path,
-        deadline: Option<Instant>,
-        no_hooks: bool,
+        policy: IndexPolicy,
     ) -> Result<Self, git::Error> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let index = dir.path().join("index");
         let git_path = ["rev-parse", "--git-path", "index"];
-        let base_cmd = if no_hooks {
-            crate::transfer::git_no_hooks(tools, top)
-        } else {
-            git::command(tools, top)
-        };
+        let base_cmd = policy.command(tools, top);
         let real = PathBuf::from(text(git::run_with_by(base_cmd, git_path, deadline)?));
         let real = if real.is_absolute() {
             real
@@ -90,20 +97,13 @@ impl Scratch {
             _dir: dir,
             index,
             top: top.to_owned(),
+            policy,
         })
     }
 
-    /// git at the worktree's top, through the copy.
+    /// git at the worktree's top, through the copy, under `self.policy`.
     pub(crate) fn git(&self, tools: &Tools) -> Command {
-        let mut cmd = git::leased(tools, &self.top);
-        cmd.env("GIT_INDEX_FILE", &self.index);
-        cmd
-    }
-
-    /// git at the worktree's top, through the copy, with hooks disabled and
-    /// inherited repository/index environment variables stripped.
-    pub(crate) fn git_no_hooks(&self, tools: &Tools) -> Command {
-        let mut cmd = crate::transfer::git_no_hooks(tools, &self.top);
+        let mut cmd = self.policy.scratch_command(tools, &self.top);
         cmd.env("GIT_INDEX_FILE", &self.index);
         cmd
     }
@@ -121,19 +121,6 @@ impl Scratch {
         deadline: Option<Instant>,
     ) -> Result<(String, String), git::Error> {
         let run = |args: &[&str]| git::run_with_by(self.git(tools), args, deadline);
-        let index_tree = text(run(&["write-tree"])?);
-        run(&["add", "-A", "--", "."])?;
-        let work_tree = text(run(&["write-tree"])?);
-        Ok((index_tree, work_tree))
-    }
-
-    /// Like [`Scratch::trees_by`], running Git with hooks disabled.
-    pub(crate) fn trees_no_hooks_by(
-        &self,
-        tools: &Tools,
-        deadline: Option<Instant>,
-    ) -> Result<(String, String), git::Error> {
-        let run = |args: &[&str]| git::run_with_by(self.git_no_hooks(tools), args, deadline);
         let index_tree = text(run(&["write-tree"])?);
         run(&["add", "-A", "--", "."])?;
         let work_tree = text(run(&["write-tree"])?);
@@ -198,20 +185,10 @@ pub(crate) fn conflicted(
     tools: &Tools,
     top: &Path,
     deadline: Option<Instant>,
+    policy: IndexPolicy,
 ) -> Result<Vec<String>, git::Error> {
     let args = ["diff", "--name-only", "--diff-filter=U", "-z"];
-    let out = git::run_with_by(git::command(tools, top), args, deadline)?;
-    Ok(String::from_utf8_lossy(&out)
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-        .collect())
-}
-
-/// Like [`conflicted`], with hooks disabled and ambient `GIT_*` stripped.
-pub(crate) fn conflicted_no_hooks(tools: &Tools, top: &Path) -> Result<Vec<String>, git::Error> {
-    let args = ["diff", "--name-only", "--diff-filter=U", "-z"];
-    let out = git::run_with_by(crate::transfer::git_no_hooks(tools, top), args, None)?;
+    let out = git::run_with_by(policy.command(tools, top), args, deadline)?;
     Ok(String::from_utf8_lossy(&out)
         .split('\0')
         .filter(|p| !p.is_empty())
@@ -226,26 +203,13 @@ pub(crate) fn diff(
     top: &Path,
     from: &str,
     to: &str,
+    policy: IndexPolicy,
 ) -> Result<Vec<(char, String)>, git::Error> {
-    diff_with(git::command(tools, top), from, to)
-}
-
-/// Like [`diff`], with hooks disabled and ambient `GIT_*` stripped.
-pub(crate) fn diff_no_hooks(
-    tools: &Tools,
-    top: &Path,
-    from: &str,
-    to: &str,
-) -> Result<Vec<(char, String)>, git::Error> {
-    diff_with(crate::transfer::git_no_hooks(tools, top), from, to)
-}
-
-fn diff_with(cmd: Command, from: &str, to: &str) -> Result<Vec<(char, String)>, git::Error> {
     if from == to {
         return Ok(Vec::new());
     }
     let out = git::run_with(
-        cmd,
+        policy.command(tools, top),
         [
             "diff-tree",
             "-r",

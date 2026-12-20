@@ -546,7 +546,6 @@ impl HostHandle {
 
     /// Returns `true` after a remote host entry has been removed from the
     /// registry so stale async callbacks can drop without mutating anything.
-    #[allow(dead_code)]
     pub fn is_revoked(&self) -> bool {
         self.revoked.load(Ordering::Acquire)
     }
@@ -598,9 +597,9 @@ impl HostStatus {
 }
 
 /// One registered host daemon and all application-lifetime resources it owns.
-#[allow(dead_code)]
 pub struct HostEntry {
     handle: HostHandle,
+    #[allow(dead_code)]
     channel: String,
     record: Option<ServerRecord>,
     ssh: Option<SshHandle>,
@@ -610,12 +609,12 @@ pub struct HostEntry {
     _subs: Vec<Subscription>,
 }
 
-#[allow(dead_code)]
 impl HostEntry {
     pub fn handle(&self) -> HostHandle {
         self.handle.clone()
     }
 
+    #[allow(dead_code)]
     pub fn id(&self) -> &HostId {
         &self.handle.id
     }
@@ -624,10 +623,12 @@ impl HostEntry {
         &self.handle.hub
     }
 
+    #[allow(dead_code)]
     pub fn actions(&self) -> &Entity<Actions> {
         &self.handle.actions
     }
 
+    #[allow(dead_code)]
     pub fn channel(&self) -> &str {
         &self.channel
     }
@@ -636,10 +637,12 @@ impl HostEntry {
         self.record.as_ref()
     }
 
+    #[allow(dead_code)]
     pub fn ssh_handle(&self) -> Option<&SshHandle> {
         self.ssh.as_ref()
     }
 
+    #[allow(dead_code)]
     pub fn config_error(&self) -> Option<&str> {
         self.config_error.as_deref()
     }
@@ -909,21 +912,10 @@ impl HostRegistry {
     /// Updates the persisted `last_activity_seq` without emitting a
     /// `HostChange::Updated` redraw storm when only the cursor advanced.
     pub fn set_activity_cursor_quiet(&mut self, id: &ServerId, seq: u64) -> Result<(), String> {
-        if !self.remotes.contains_key(id) {
-            return Err(format!("unknown server {id}"));
-        }
-        let candidate = self.candidate_records(
-            |_| true,
-            |rid, rec| {
-                if rid == id {
-                    rec.last_activity_seq = seq;
-                }
-            },
-        );
-        self.persist_records(&candidate)?;
-        if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut()) {
-            record.last_activity_seq = seq;
-        }
+        self.update_record(id, |rec| {
+            rec.last_activity_seq = seq;
+            Ok(true)
+        })?;
         Ok(())
     }
 
@@ -1347,29 +1339,21 @@ impl HostRegistry {
 
     /// Explicitly disconnects a remote server and persists the choice so it
     /// stays offline across sleep, network changes, and restarts.
-    #[allow(dead_code)]
     pub fn disconnect_remote(
         &mut self,
         id: &ServerId,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if !self.remotes.contains_key(id) {
-            return Err(format!("unknown server {id}"));
-        }
-        let candidate = self.candidate_records(
-            |_| true,
-            |rid, rec| {
-                if rid == id {
-                    rec.explicitly_disconnected = true;
-                }
-            },
-        );
-        self.persist_records(&candidate)?;
-        let entry = self.remotes.get_mut(id).expect("checked contains_key");
-        if let Some(record) = &mut entry.record {
-            record.explicitly_disconnected = true;
-        }
-        let hub = entry.hub().clone();
+        self.update_record(id, |rec| {
+            rec.explicitly_disconnected = true;
+            Ok(true)
+        })?;
+        let hub = self
+            .remotes
+            .get(id)
+            .expect("checked by update_record")
+            .hub()
+            .clone();
         hub.update(cx, |h, cx| {
             h.set_explicitly_disconnected(true, cx);
             h.pause();
@@ -1382,35 +1366,24 @@ impl HostRegistry {
     /// Clears an explicit disconnect on a remote server and resumes connecting,
     /// or interrupts reconnect backoff immediately when the host dropped
     /// unexpectedly.
-    #[allow(dead_code)]
     pub fn reconnect_remote(
         &mut self,
         id: &ServerId,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(entry) = self.remotes.get(id) else {
-            return Err(format!("unknown server {id}"));
-        };
-        let was_explicit = entry
-            .record
-            .as_ref()
-            .is_some_and(|r| r.explicitly_disconnected);
-        if was_explicit {
-            let candidate = self.candidate_records(
-                |_| true,
-                |rid, rec| {
-                    if rid == id {
-                        rec.explicitly_disconnected = false;
-                    }
-                },
-            );
-            self.persist_records(&candidate)?;
-        }
-        let entry = self.remotes.get_mut(id).expect("checked contains_key");
-        if let Some(record) = &mut entry.record {
-            record.explicitly_disconnected = false;
-        }
-        let hub = entry.hub().clone();
+        let was_explicit = self.update_record(id, |rec| {
+            if !rec.explicitly_disconnected {
+                return Ok(false);
+            }
+            rec.explicitly_disconnected = false;
+            Ok(true)
+        })?;
+        let hub = self
+            .remotes
+            .get(id)
+            .expect("checked by update_record")
+            .hub()
+            .clone();
         hub.update(cx, |h, cx| {
             h.set_explicitly_disconnected(false, cx);
             if was_explicit {
@@ -1424,140 +1397,47 @@ impl HostRegistry {
         Ok(())
     }
 
-    /// Updates the persisted last-synced timestamp for a remote server.
-    #[allow(dead_code)]
-    pub fn record_synced(
-        &mut self,
-        id: &ServerId,
-        timestamp_ms: i64,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if !self.remotes.contains_key(id) {
-            return Err(format!("unknown server {id}"));
-        }
-        let candidate = self.candidate_records(
-            |_| true,
-            |rid, rec| {
-                if rid == id {
-                    rec.last_synced_ms = Some(timestamp_ms);
-                }
-            },
-        );
-        self.persist_records(&candidate)?;
-        if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut()) {
-            record.last_synced_ms = Some(timestamp_ms);
-        }
-        cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
-        cx.notify();
-        Ok(())
-    }
-
-    /// Updates the persisted per-client activity cursor for a remote server.
-    #[allow(dead_code)]
-    pub fn set_activity_cursor(
-        &mut self,
-        id: &ServerId,
-        seq: u64,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if !self.remotes.contains_key(id) {
-            return Err(format!("unknown server {id}"));
-        }
-        let candidate = self.candidate_records(
-            |_| true,
-            |rid, rec| {
-                if rid == id {
-                    rec.last_activity_seq = seq;
-                }
-            },
-        );
-        self.persist_records(&candidate)?;
-        if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut()) {
-            record.last_activity_seq = seq;
-        }
-        cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
-        cx.notify();
-        Ok(())
-    }
-
     /// Persists a pending remote launch ID before sending the launch request.
-    #[allow(dead_code)]
     pub fn record_pending_launch(
         &mut self,
         id: &ServerId,
         launch: PendingLaunch,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(entry) = self.remotes.get(id) else {
-            return Err(format!("unknown server {id}"));
-        };
-        let Some(record) = &entry.record else {
-            return Err(format!("missing registration record for {id}"));
-        };
-        if record
-            .pending_launches
-            .iter()
-            .any(|l| l.request_id == launch.request_id)
-        {
-            return Err(format!(
-                "pending launch {} already recorded",
-                launch.request_id.0
-            ));
-        }
-        let candidate = self.candidate_records(
-            |_| true,
-            |rid, rec| {
-                if rid == id {
-                    rec.pending_launches.push(launch.clone());
-                }
-            },
-        );
-        self.persist_records(&candidate)?;
-        if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut()) {
-            record.pending_launches.push(launch);
-        }
+        self.update_record(id, |rec| {
+            if rec
+                .pending_launches
+                .iter()
+                .any(|l| l.request_id == launch.request_id)
+            {
+                return Err(format!(
+                    "pending launch {} already recorded",
+                    launch.request_id.0
+                ));
+            }
+            rec.pending_launches.push(launch);
+            Ok(true)
+        })?;
         cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
         cx.notify();
         Ok(())
     }
 
     /// Removes a resolved pending remote launch ID and persists the update.
-    #[allow(dead_code)]
     pub fn resolve_pending_launch(
         &mut self,
         id: &ServerId,
         request_id: LaunchRequestId,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(entry) = self.remotes.get(id) else {
-            return Err(format!("unknown server {id}"));
-        };
-        let Some(record) = &entry.record else {
-            return Err(format!("missing registration record for {id}"));
-        };
-        if !record
-            .pending_launches
-            .iter()
-            .any(|l| l.request_id == request_id)
-        {
-            return Ok(());
+        if self.update_record(id, |rec| {
+            let before = rec.pending_launches.len();
+            rec.pending_launches.retain(|l| l.request_id != request_id);
+            Ok(rec.pending_launches.len() != before)
+        })? {
+            cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
+            cx.notify();
         }
-        let candidate = self.candidate_records(
-            |_| true,
-            |rid, rec| {
-                if rid == id {
-                    rec.pending_launches.retain(|l| l.request_id != request_id);
-                }
-            },
-        );
-        self.persist_records(&candidate)?;
-        if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut()) {
-            record
-                .pending_launches
-                .retain(|l| l.request_id != request_id);
-        }
-        cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
-        cx.notify();
         Ok(())
     }
 
@@ -1569,43 +1449,23 @@ impl HostRegistry {
         request_id: LaunchRequestId,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(record) = self.remotes.get(id).and_then(|e| e.record.as_ref()) else {
-            return Err(format!("unknown server {id}"));
-        };
-        let Some(existing) = record
-            .pending_launches
-            .iter()
-            .find(|l| l.request_id == request_id)
-        else {
-            return Ok(());
-        };
-        if existing.cancel_requested {
-            return Ok(());
-        }
-        let candidate = self.candidate_records(
-            |_| true,
-            |rid, rec| {
-                if rid == id
-                    && let Some(l) = rec
-                        .pending_launches
-                        .iter_mut()
-                        .find(|l| l.request_id == request_id)
-                {
-                    l.cancel_requested = true;
-                }
-            },
-        );
-        self.persist_records(&candidate)?;
-        if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut())
-            && let Some(l) = record
+        if self.update_record(id, |rec| {
+            let Some(existing) = rec
                 .pending_launches
                 .iter_mut()
                 .find(|l| l.request_id == request_id)
-        {
-            l.cancel_requested = true;
+            else {
+                return Ok(false);
+            };
+            if existing.cancel_requested {
+                return Ok(false);
+            }
+            existing.cancel_requested = true;
+            Ok(true)
+        })? {
+            cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
+            cx.notify();
         }
-        cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
-        cx.notify();
         Ok(())
     }
 
@@ -1882,6 +1742,43 @@ impl HostRegistry {
         false
     }
 
+    /// Transactionally edits one remote server's persisted record: clones once,
+    /// applies `edit`, persists the resulting candidate set if `edit` returns
+    /// `Ok(true)`, and commits that exact persisted record into `self.remotes`.
+    /// Leaves live state untouched if persistence fails or `edit` returns
+    /// `Ok(false)` / `Err(_)`.
+    fn update_record(
+        &mut self,
+        id: &ServerId,
+        edit: impl FnOnce(&mut ServerRecord) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let Some(entry) = self.remotes.get(id) else {
+            return Err(format!("unknown server {id}"));
+        };
+        let Some(mut updated) = entry.record.clone() else {
+            return Err(format!("missing registration record for {id}"));
+        };
+        if !edit(&mut updated)? {
+            return Ok(false);
+        }
+        let candidate: Vec<ServerRecord> = self
+            .remotes
+            .iter()
+            .filter_map(|(rid, e)| {
+                if rid == id {
+                    Some(updated.clone())
+                } else {
+                    e.record.clone()
+                }
+            })
+            .collect();
+        self.persist_records(&candidate)?;
+        if let Some(entry) = self.remotes.get_mut(id) {
+            entry.record = Some(updated);
+        }
+        Ok(true)
+    }
+
     fn candidate_records(
         &self,
         keep: impl Fn(&ServerRecord) -> bool,
@@ -2142,7 +2039,7 @@ mod tests {
 
         reg.update(cx, |r, cx| {
             assert!(r.disconnect_remote(&srv_id, cx).is_err());
-            assert!(r.set_activity_cursor(&srv_id, 99, cx).is_err());
+            assert!(r.set_activity_cursor_quiet(&srv_id, 99).is_err());
             assert!(r.remove_remote(&srv_id, cx).is_err());
         });
         assert!(!handle.is_revoked());

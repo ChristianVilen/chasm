@@ -317,6 +317,24 @@ pub fn plan_with_config_and_parent(
     config: Config,
     inherited_parent: Option<&str>,
 ) -> Result<CreatePlan, String> {
+    plan_with_parent_resolver(tools, project, request, config, || {
+        Ok(inherited_parent.map(str::to_owned))
+    })
+}
+
+/// Like [`plan_with_config`], calling `resolve_parent` lazily only when
+/// creating a new branch with no explicit `request.base`. Existing-branch
+/// checkouts never invoke `resolve_parent`.
+pub fn plan_with_parent_resolver<F>(
+    tools: &Tools,
+    project: &Project,
+    request: &CreateRequest<'_>,
+    config: Config,
+    resolve_parent: F,
+) -> Result<CreatePlan, String>
+where
+    F: FnOnce() -> Result<Option<String>, String>,
+{
     let root = &project.root;
     let start = request.start.unwrap_or(root);
     let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
@@ -386,10 +404,10 @@ pub fn plan_with_config_and_parent(
     } else {
         let base = match request.base {
             Some(base) => base.to_owned(),
-            None => match inherited_parent {
+            None => match resolve_parent()? {
                 Some(parent) => {
-                    parent_branch = Some(parent.to_owned());
-                    parent.to_owned()
+                    parent_branch = Some(parent.clone());
+                    parent
                 }
                 None => default_base(tools, start, &config)?,
             },

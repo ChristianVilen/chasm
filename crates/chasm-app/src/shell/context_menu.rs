@@ -559,7 +559,7 @@ impl Shell {
                         }
                         menu::Pick::OpenUrl(url) => {
                             if !this.host.id().is_local()
-                                && crate::shell::terminal_links::is_local_only_url(&url)
+                                && crate::shell::link_policy::is_local_only_url(&url)
                             {
                                 this.toast(format!("Copied {url} (remote loopback)"), None, cx);
                                 if !crate::dev_control::enabled() {

@@ -1,0 +1,476 @@
+use std::sync::{Arc, Mutex};
+
+use chasm_client::bridge::{BridgeStatus, DaemonState};
+
+use super::*;
+use crate::hosts::{HostRegistry, ServerId};
+
+fn status(daemon_protocol: u16, store_id: &str) -> BridgeStatus {
+    BridgeStatus {
+        bridge_protocol: chasm_client::bridge::BRIDGE_PROTOCOL,
+        channel: "stable".into(),
+        daemon_state: DaemonState::Running,
+        compatible: true,
+        client_protocol: daemon_protocol,
+        daemon_protocol: Some(daemon_protocol),
+        protocol_min: Some(daemon_protocol),
+        protocol_max: Some(daemon_protocol),
+        store_id: Some(store_id.into()),
+        instance: Some("inst-1".into()),
+        build_id: Some("build-1".into()),
+        build_seq: Some(1),
+        phase: Some("ready".into()),
+        scheduler_enabled: Some(true),
+        refusal: None,
+        service_state: Some("active".into()),
+        error: None,
+        hostname: Some("build".into()),
+        platform: Some("linux-x86_64".into()),
+    }
+}
+
+fn base_preflight(dest: &str, installation: InstallationStatus) -> Preflight {
+    Preflight {
+        destination: dest.into(),
+        channel: "stable".into(),
+        account: "dev".into(),
+        platform: Some("linux-x86_64".into()),
+        remote_bin: None,
+        installation,
+        systemd_user: CheckResult::Ok,
+        linger: CheckResult::Ok,
+        git: CheckResult::Ok,
+    }
+}
+
+struct FakeRunner {
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    fail_step2: bool,
+}
+
+impl FakeRunner {
+    fn new(fail_step2: bool) -> (Arc<Self>, Arc<Mutex<Vec<&'static str>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let runner = Arc::new(Self {
+            calls: calls.clone(),
+            fail_step2,
+        });
+        (runner, calls)
+    }
+}
+
+impl ServerRunner for FakeRunner {
+    fn preflight(&self, target: &SetupTarget) -> Result<Preflight, SetupError> {
+        self.calls.lock().unwrap().push("preflight");
+        Ok(base_preflight(
+            &target.destination,
+            InstallationStatus::Missing,
+        ))
+    }
+
+    fn copy_binaries(
+        &self,
+        target: &SetupTarget,
+        _is_update: bool,
+    ) -> Result<InstallReceipt, SetupError> {
+        self.calls.lock().unwrap().push("copy_binaries");
+        Ok(InstallReceipt {
+            target: target.clone(),
+            staging_dir: "/tmp/chasm-stage".into(),
+            is_update: false,
+            installer_path: "/tmp/chasm-stage/chasm-linux/install".into(),
+        })
+    }
+
+    fn start_service(&self, _receipt: &InstallReceipt) -> Result<(), SetupError> {
+        self.calls.lock().unwrap().push("start_service");
+        if self.fail_step2 {
+            Err(SetupError::new("systemd start failed"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn verify_service(&self, receipt: &InstallReceipt) -> Result<VerifiedServer, SetupError> {
+        self.calls.lock().unwrap().push("verify_service");
+        Ok(VerifiedServer {
+            destination: receipt.target.destination.clone(),
+            channel: receipt.target.channel.clone(),
+            store_id: "store-installed-123".into(),
+            remote_bin: Some("/home/dev/.local/bin/chasm".into()),
+            display_name: "build".into(),
+            hostname: Some("build".into()),
+        })
+    }
+
+    fn rollback(&self, _receipt: &InstallReceipt) -> Result<(), String> {
+        self.calls.lock().unwrap().push("rollback");
+        Ok(())
+    }
+}
+
+#[test]
+fn missing_chasm_prompts_install_and_cancel_returns_to_destination() {
+    let mut machine = SetupMachine::new("stable");
+    let effects = machine.transition(SetupEvent::Connect {
+        destination: "dev@build".into(),
+    });
+    assert!(matches!(
+        effects.as_slice(),
+        [SetupEffect::RunPreflight(t)] if t.destination == "dev@build"
+    ));
+    let effects = machine.transition(SetupEvent::PreflightDone(Ok(base_preflight(
+        "dev@build",
+        InstallationStatus::Missing,
+    ))));
+    assert!(effects.is_empty());
+    assert_eq!(machine.phase.heading(), "Install Chasm on build?");
+    assert!(matches!(
+        machine.phase,
+        SetupPhase::ConfirmInstall {
+            details_open: false,
+            manual_open: false,
+            ..
+        }
+    ));
+    machine.transition(SetupEvent::ToggleDetails);
+    machine.transition(SetupEvent::ToggleManual);
+    assert!(matches!(
+        machine.phase,
+        SetupPhase::ConfirmInstall {
+            details_open: true,
+            manual_open: true,
+            ..
+        }
+    ));
+    let effects = machine.transition(SetupEvent::Cancel);
+    assert!(effects.is_empty());
+    assert!(matches!(
+        machine.phase,
+        SetupPhase::Destination { destination, error: None } if destination == "dev@build"
+    ));
+}
+
+#[test]
+fn guided_install_shows_all_three_steps_and_stays_open_until_done() {
+    let mut machine = SetupMachine::new("stable");
+    machine.transition(SetupEvent::Connect {
+        destination: "dev@build".into(),
+    });
+    machine.transition(SetupEvent::PreflightDone(Ok(base_preflight(
+        "dev@build",
+        InstallationStatus::Missing,
+    ))));
+    let effects = machine.transition(SetupEvent::StartInstall);
+    assert!(matches!(
+        effects.as_slice(),
+        [SetupEffect::RunCopyBinaries {
+            is_update: false,
+            ..
+        }]
+    ));
+    let SetupPhase::Installing { steps, .. } = &machine.phase else {
+        panic!("expected Installing");
+    };
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0].state, StepState::Running);
+    assert_eq!(steps[1].state, StepState::Pending);
+    assert_eq!(steps[2].state, StepState::Pending);
+
+    let receipt = InstallReceipt {
+        target: SetupTarget::new("dev@build", "stable"),
+        staging_dir: "/tmp/s".into(),
+        is_update: false,
+        installer_path: "/tmp/s/install".into(),
+    };
+    let effects = machine.transition(SetupEvent::Step1Done(Ok(receipt)));
+    assert!(matches!(
+        effects.as_slice(),
+        [SetupEffect::RunStartService(_)]
+    ));
+
+    let effects = machine.transition(SetupEvent::Step2Done(Ok(())));
+    assert!(matches!(
+        effects.as_slice(),
+        [SetupEffect::RunVerifyService(_)]
+    ));
+
+    let verified = VerifiedServer {
+        destination: "dev@build".into(),
+        channel: "stable".into(),
+        store_id: "store-abc".into(),
+        remote_bin: Some("/home/dev/.local/bin/chasm".into()),
+        display_name: "build".into(),
+        hostname: Some("build".into()),
+    };
+    let effects = machine.transition(SetupEvent::Step3Done(Ok(verified)));
+    assert!(matches!(
+        effects.as_slice(),
+        [SetupEffect::RegisterInstalled(_)]
+    ));
+    assert!(!machine.phase.is_installed());
+
+    let id = ServerId::parse("srv-build").unwrap();
+    let effects = machine.transition(SetupEvent::Registered(Ok(id.clone())));
+    assert!(
+        matches!(effects.as_slice(), [SetupEffect::CleanupStaging(_)]),
+        "must clean up staging after registration without auto-closing, got {effects:?}"
+    );
+    assert!(machine.phase.is_installed());
+    assert!(!machine.phase.can_dismiss_with_escape());
+    assert_eq!(machine.phase.heading(), "Chasm installed on build");
+    if let SetupPhase::Installing { steps, .. } = &machine.phase {
+        assert!(
+            steps
+                .iter()
+                .all(|s| matches!(s.state, StepState::Passed { .. }))
+        );
+    }
+    // Cancel must be ignored once installed.
+    assert!(machine.transition(SetupEvent::Cancel).is_empty());
+    assert!(machine.phase.is_installed());
+
+    // ONLY Done closes and switches to the server.
+    let effects = machine.transition(SetupEvent::Done);
+    assert_eq!(effects, vec![SetupEffect::CompleteAndSwitch(id)]);
+}
+
+#[test]
+fn failed_install_step_rolls_back_before_registration() {
+    let mut machine = SetupMachine::new("stable");
+    machine.transition(SetupEvent::Connect {
+        destination: "build".into(),
+    });
+    machine.transition(SetupEvent::PreflightDone(Ok(base_preflight(
+        "build",
+        InstallationStatus::Missing,
+    ))));
+    machine.transition(SetupEvent::StartInstall);
+    let receipt = InstallReceipt {
+        target: SetupTarget::new("build", "stable"),
+        staging_dir: "/tmp/s".into(),
+        is_update: false,
+        installer_path: "/tmp/s/install".into(),
+    };
+    machine.transition(SetupEvent::Step1Done(Ok(receipt)));
+    let effects = machine.transition(SetupEvent::Step2Done(Err(SetupError::new("boom"))));
+    assert!(matches!(effects.as_slice(), [SetupEffect::Rollback(_)]));
+    assert!(!machine.phase.is_installed());
+    assert!(!machine.phase.can_dismiss_with_escape());
+    machine.transition(SetupEvent::RollbackFinished(Ok(())));
+    assert!(matches!(
+        machine.phase,
+        SetupPhase::Installing {
+            rolling_back: false,
+            rolled_back: true,
+            rollback_error: None,
+            registered_id: None,
+            ..
+        }
+    ));
+    assert!(machine.phase.can_dismiss_with_escape());
+}
+
+#[test]
+fn preflight_blocks_when_linger_disabled_or_git_missing() {
+    let mut linger_pf = base_preflight("dev@build", InstallationStatus::Missing);
+    linger_pf.linger = CheckResult::Failed {
+        detail: "disabled".into(),
+    };
+    let mut machine = SetupMachine::new("stable");
+    machine.transition(SetupEvent::Connect {
+        destination: "dev@build".into(),
+    });
+    machine.transition(SetupEvent::PreflightDone(Ok(linger_pf)));
+    match &machine.phase {
+        SetupPhase::PreflightBlocked { issue, .. } => {
+            assert!(issue.contains("Agents would stop when you disconnect"));
+            assert!(issue.contains("loginctl enable-linger dev"));
+        }
+        other => panic!("expected PreflightBlocked, got {other:?}"),
+    }
+
+    let mut git_pf = base_preflight("dev@build", InstallationStatus::Missing);
+    git_pf.git = CheckResult::Failed {
+        detail: "missing".into(),
+    };
+    let mut machine = SetupMachine::new("stable");
+    machine.transition(SetupEvent::Connect {
+        destination: "dev@build".into(),
+    });
+    machine.transition(SetupEvent::PreflightDone(Ok(git_pf)));
+    match &machine.phase {
+        SetupPhase::PreflightBlocked { issue, .. } => {
+            assert!(issue.contains("Git isn't installed on build"));
+        }
+        other => panic!("expected PreflightBlocked, got {other:?}"),
+    }
+}
+
+#[test]
+fn protocol_skew_compares_desktop_protocol_not_remote_cli_flag() {
+    let current = chasm_protocol::PROTOCOL;
+    if current > 1 {
+        let older = status(current - 1, "store-1");
+        assert_eq!(classify_protocol_skew(&older), Some(SkewKind::ServerOlder));
+        let mut machine = SetupMachine::new("stable");
+        machine.transition(SetupEvent::Connect {
+            destination: "build".into(),
+        });
+        machine.transition(SetupEvent::PreflightDone(Ok(base_preflight(
+            "build",
+            InstallationStatus::Compatible(Box::new(older)),
+        ))));
+        assert!(matches!(
+            machine.phase,
+            SetupPhase::ProtocolSkew {
+                kind: SkewKind::ServerOlder,
+                ..
+            }
+        ));
+        let effects = machine.transition(SetupEvent::StartUpdate);
+        assert!(matches!(
+            effects.as_slice(),
+            [SetupEffect::RunCopyBinaries {
+                is_update: true,
+                ..
+            }]
+        ));
+    }
+
+    let newer = status(current + 1, "store-1");
+    assert_eq!(classify_protocol_skew(&newer), Some(SkewKind::DesktopOlder));
+    let mut machine = SetupMachine::new("stable");
+    machine.transition(SetupEvent::Connect {
+        destination: "build".into(),
+    });
+    machine.transition(SetupEvent::PreflightDone(Ok(base_preflight(
+        "build",
+        InstallationStatus::Compatible(Box::new(newer)),
+    ))));
+    assert!(matches!(
+        machine.phase,
+        SetupPhase::ProtocolSkew {
+            kind: SkewKind::DesktopOlder,
+            ..
+        }
+    ));
+    assert!(machine.transition(SetupEvent::StartUpdate).is_empty());
+}
+
+#[test]
+fn identity_mismatch_requires_explicit_repair_confirmation() {
+    let mut machine = SetupMachine::new("stable");
+    machine.transition(SetupEvent::Connect {
+        destination: "dev@build".into(),
+    });
+    let existing_id = ServerId::parse("srv-1").unwrap();
+    let effects = machine.transition(SetupEvent::IdentityMismatchDetected {
+        existing_id: existing_id.clone(),
+        display_name: "build".into(),
+        expected_store_id: "store-old".into(),
+        actual_store_id: "store-new".into(),
+        remote_bin: Some("/usr/local/bin/chasm".into()),
+        pending_launches: 0,
+    });
+    assert!(effects.is_empty());
+    assert!(matches!(machine.phase, SetupPhase::IdentityMismatch { .. }));
+    let effects = machine.transition(SetupEvent::ConfirmRePair);
+    assert_eq!(
+        effects,
+        vec![SetupEffect::RePairExisting {
+            id: existing_id.clone(),
+            store_id: "store-new".into(),
+            remote_bin: Some("/usr/local/bin/chasm".into()),
+            abandon_pending_launches: false,
+        }]
+    );
+    let abandon = machine.transition(SetupEvent::ConfirmAbandonAndRePair);
+    assert_eq!(
+        abandon,
+        vec![SetupEffect::RePairExisting {
+            id: existing_id,
+            store_id: "store-new".into(),
+            remote_bin: Some("/usr/local/bin/chasm".into()),
+            abandon_pending_launches: true,
+        }]
+    );
+}
+
+#[gpui::test]
+fn modal_runs_fake_runner_and_waits_for_done(cx: &mut gpui::TestAppContext) {
+    let (runner, calls) = FakeRunner::new(false);
+    let reg = cx.update(HostRegistry::init_offline);
+    let completed = Arc::new(Mutex::new(None));
+    let completed_sub = completed.clone();
+    let (modal, cx) = cx.add_window_view(|window, cx| {
+        let mut modal =
+            ServerSetupModal::new("stable".into(), runner, Some(reg.clone()), window, cx);
+        modal.offline_registration = true;
+        modal
+    });
+    cx.update(|_, cx| {
+        cx.subscribe(&modal, move |_, event: &SetupModalEvent, _| {
+            if let SetupModalEvent::Completed(id) = event {
+                *completed_sub.lock().unwrap() = Some(id.clone());
+            }
+        })
+        .detach();
+    });
+    modal.update(cx, |m, cx| {
+        m.dispatch(
+            SetupEvent::Connect {
+                destination: "dev@build".into(),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    modal.read_with(cx, |m, _| {
+        assert_eq!(m.phase().heading(), "Install Chasm on build?");
+    });
+    modal.update(cx, |m, cx| m.dispatch(SetupEvent::StartInstall, cx));
+    cx.run_until_parked();
+    modal.read_with(cx, |m, _| {
+        assert!(m.phase().is_installed());
+        assert_eq!(m.phase().heading(), "Chasm installed on build");
+    });
+    assert!(completed.lock().unwrap().is_none(), "must wait for Done");
+    modal.update(cx, |m, cx| m.dispatch(SetupEvent::Done, cx));
+    cx.run_until_parked();
+    assert!(completed.lock().unwrap().is_some());
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![
+            "preflight",
+            "copy_binaries",
+            "start_service",
+            "verify_service"
+        ]
+    );
+}
+
+#[gpui::test]
+fn modal_rolls_back_failed_install_without_registering(cx: &mut gpui::TestAppContext) {
+    let (runner, calls) = FakeRunner::new(true);
+    let reg = cx.update(HostRegistry::init_offline);
+    let (modal, cx) = cx.add_window_view(|window, cx| {
+        ServerSetupModal::new("stable".into(), runner, Some(reg.clone()), window, cx)
+    });
+    modal.update(cx, |m, cx| {
+        m.dispatch(
+            SetupEvent::Connect {
+                destination: "dev@build".into(),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    modal.update(cx, |m, cx| m.dispatch(SetupEvent::StartInstall, cx));
+    cx.run_until_parked();
+    assert_eq!(reg.read_with(cx, |r, _| r.remote_count()), 0);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec!["preflight", "copy_binaries", "start_service", "rollback"]
+    );
+}

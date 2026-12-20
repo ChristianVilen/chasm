@@ -943,6 +943,140 @@ impl Drop for Events {
     }
 }
 
+/// Outcome of a single connection attempt driven by [`run`].
+enum AttemptOutcome {
+    /// The client or consumer stopped while serving the connection.
+    Stopped,
+    /// `Welcome` was received and the connection later closed.
+    Welcomed {
+        healthy: bool,
+        failure: Option<String>,
+        identity_mismatch: Option<IdentityMismatch>,
+    },
+    /// `chasmd` refused with `Refusal::UiLocked` inside the retry window.
+    UiLocked,
+    /// Transient or non-fatal failure before `Welcome`.
+    Retryable { failure: Option<String> },
+    /// The connector stopped starting `chasmd` after repeated exits.
+    CrashLoop { failure: Option<String> },
+    /// Remote host or store identity changed; hold pending actions.
+    IdentityMismatch {
+        mismatch: IdentityMismatch,
+        failure: Option<String>,
+    },
+}
+
+/// Tracks reconnect backoff and the bounded `Refusal::UiLocked` retry window
+/// across connection attempts.
+struct RetryPolicy {
+    min: Duration,
+    max: Duration,
+    healthy_after: Duration,
+    ui_lock_window: Option<Duration>,
+    delay: Duration,
+    ui_lock_since: Option<Instant>,
+    /// The last attempt found chasmd starting.
+    starting: bool,
+}
+
+impl RetryPolicy {
+    fn new(
+        min: Duration,
+        max: Duration,
+        healthy_after: Duration,
+        ui_lock_window: Option<Duration>,
+    ) -> Self {
+        Self {
+            min,
+            max,
+            healthy_after,
+            ui_lock_window,
+            delay: min,
+            ui_lock_since: None,
+            starting: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.delay = self.min;
+        self.ui_lock_since = None;
+    }
+
+    fn clear_ui_lock(&mut self) {
+        self.ui_lock_since = None;
+    }
+
+    fn classify(&mut self, inner: &Inner, connector: &mut impl Connector) -> AttemptOutcome {
+        self.starting = false;
+        match connector.connect() {
+            Ok(stream) => match serve(inner, stream, self.ui_lock_window, self.ui_lock_since) {
+                Some(Served::Welcomed { uptime, error }) => {
+                    self.clear_ui_lock();
+                    let healthy = uptime >= self.healthy_after;
+                    let failure = (!healthy).then(|| error.unwrap_or(Client::EARLY_CLOSE.into()));
+                    AttemptOutcome::Welcomed {
+                        healthy,
+                        failure,
+                        identity_mismatch: connector.identity_mismatch(),
+                    }
+                }
+                Some(Served::UiLocked) => {
+                    self.ui_lock_since.get_or_insert_with(Instant::now);
+                    AttemptOutcome::UiLocked
+                }
+                Some(Served::NotWelcomed) => self.non_welcomed(None, connector.identity_mismatch()),
+                Some(Served::Unreadable(error)) => {
+                    self.non_welcomed(Some(error), connector.identity_mismatch())
+                }
+                None => AttemptOutcome::Stopped,
+            },
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                self.starting = true;
+                AttemptOutcome::Retryable { failure: None }
+            }
+            Err(e) => {
+                let failure = Some(e.to_string());
+                if let Some(mismatch) = connector.identity_mismatch() {
+                    AttemptOutcome::IdentityMismatch { mismatch, failure }
+                } else if connector.is_crash_loop() {
+                    AttemptOutcome::CrashLoop { failure }
+                } else {
+                    AttemptOutcome::Retryable { failure }
+                }
+            }
+        }
+    }
+
+    fn non_welcomed(
+        &self,
+        failure: Option<String>,
+        mismatch: Option<IdentityMismatch>,
+    ) -> AttemptOutcome {
+        match mismatch {
+            Some(mismatch) => AttemptOutcome::IdentityMismatch { mismatch, failure },
+            None => AttemptOutcome::Retryable { failure },
+        }
+    }
+
+    fn wait_duration(&self, is_ui_lock: bool) -> Duration {
+        if self.starting {
+            STARTING_RETRY.min(self.min)
+        } else if is_ui_lock && let (Some(window), Some(since)) = (self.ui_lock_window, self.ui_lock_since)
+        {
+            let left = window.saturating_sub(since.elapsed());
+            self.delay.min(left)
+        } else {
+            self.delay
+        }
+    }
+
+    fn advance(&mut self) {
+        if !self.starting {
+            self.delay = (self.delay * 2).min(self.max);
+        }
+    }
+}
+
 fn run(
     inner: &Inner,
     mut connector: impl Connector,
@@ -950,12 +1084,9 @@ fn run(
     max: Duration,
     healthy_after: Duration,
 ) {
-    let mut delay = min;
+    let mut policy = RetryPolicy::new(min, max, healthy_after, connector.ui_lock_retry_window());
     let mut last_error: Option<String> = None;
-    let mut starting = false;
-    let mut ui_lock_since: Option<Instant> = None;
     let mut was_paused = false;
-    let ui_lock_window = connector.ui_lock_retry_window();
     loop {
         let mut shared = inner.lock();
         while !shared.stopped && (shared.paused || (!shared.retry && shared.core.is_blocked())) {
@@ -965,15 +1096,14 @@ fn run(
             shared = inner.wake.wait(shared).unwrap_or_else(|e| e.into_inner());
         }
         if std::mem::take(&mut was_paused) {
-            ui_lock_since = None;
+            policy.clear_ui_lock();
         }
         let retried = std::mem::take(&mut shared.retry);
         if retried {
             drop(shared);
             connector.reset();
-            delay = min;
+            policy.reset();
             last_error = None;
-            ui_lock_since = None;
             shared = inner.lock();
         }
         // Each attempt adds events: wait for the consumer like the socket
@@ -989,54 +1119,30 @@ fn run(
 
         // A welcome that does not last is a failure: backing off must not
         // restart from the minimum each time.
-        let was_starting = std::mem::take(&mut starting);
-        let mut saw_ui_lock = false;
-        let (welcomed, healthy, failure, crash_loop, identity_mismatch) = match connector.connect()
+        let was_starting = policy.starting;
+        let outcome = policy.classify(inner, &mut connector);
+        let starting = policy.starting;
+        let (welcomed, healthy, is_ui_lock, failure, crash_loop, identity_mismatch) = match outcome
         {
-            Ok(stream) => match serve(inner, stream, ui_lock_window, ui_lock_since) {
-                Some(Served::Welcomed { uptime, error }) => {
-                    ui_lock_since = None;
-                    let healthy = uptime >= healthy_after;
-                    let failure = (!healthy).then(|| error.unwrap_or(Client::EARLY_CLOSE.into()));
-                    (true, healthy, failure, false, connector.identity_mismatch())
-                }
-                Some(Served::UiLocked) => {
-                    saw_ui_lock = true;
-                    ui_lock_since.get_or_insert_with(Instant::now);
-                    (
-                        false,
-                        false,
-                        Some(
-                            "remote UI lock is held; waiting for previous connection to expire"
-                                .into(),
-                        ),
-                        false,
-                        None,
-                    )
-                }
-                Some(Served::NotWelcomed) => {
-                    (false, false, None, false, connector.identity_mismatch())
-                }
-                Some(Served::Unreadable(error)) => (
-                    false,
-                    false,
-                    Some(error),
-                    false,
-                    connector.identity_mismatch(),
-                ),
-                None => return,
-            },
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                starting = true;
-                (false, false, None, false, None)
-            }
-            Err(e) => (
+            AttemptOutcome::Stopped => return,
+            AttemptOutcome::Welcomed {
+                healthy,
+                failure,
+                identity_mismatch,
+            } => (true, healthy, false, failure, false, identity_mismatch),
+            AttemptOutcome::UiLocked => (
                 false,
                 false,
-                Some(e.to_string()),
-                connector.is_crash_loop(),
-                connector.identity_mismatch(),
+                true,
+                Some("remote UI lock is held; waiting for previous connection to expire".into()),
+                false,
+                None,
             ),
+            AttemptOutcome::Retryable { failure } => (false, false, false, failure, false, None),
+            AttemptOutcome::CrashLoop { failure } => (false, false, false, failure, true, None),
+            AttemptOutcome::IdentityMismatch { mismatch, failure } => {
+                (false, false, false, failure, false, Some(mismatch))
+            }
         };
         let failure = failure.or_else(|| identity_mismatch.as_ref().map(ToString::to_string));
         if let Some(error) = &failure
@@ -1061,7 +1167,7 @@ fn run(
             inner.apply(&mut shared, fx);
         }
         if healthy {
-            delay = min;
+            policy.delay = policy.min;
         }
         if welcomed {
             // A retry asked for while connecting is moot once welcomed.
@@ -1070,7 +1176,7 @@ fn run(
         // A welcome, refusal, or identity change ends the failure: the next one is new.
         if healthy || shared.core.is_blocked() {
             last_error = None;
-            ui_lock_since = None;
+            policy.clear_ui_lock();
         }
         if let ConnState::Incompatible(Incompatible::Refused(refusal @ Refusal::Protocol { .. })) =
             shared.core.state()
@@ -1083,21 +1189,12 @@ fn run(
             if upgraded {
                 let fx = shared.core.retry();
                 inner.apply(&mut shared, fx);
-                delay = min;
+                policy.delay = policy.min;
             }
             // After the refusal it answers is over, if it is.
             inner.push(&mut shared, Event::Replacing(false));
         }
-        let wait = if starting {
-            STARTING_RETRY.min(min)
-        } else if saw_ui_lock
-            && let (Some(window), Some(since)) = (ui_lock_window, ui_lock_since)
-        {
-            let left = window.saturating_sub(since.elapsed());
-            delay.min(left)
-        } else {
-            delay
-        };
+        let wait = policy.wait_duration(is_ui_lock);
         let deadline = Instant::now() + wait;
         while !shared.stopped && !shared.retry && !shared.paused {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1113,9 +1210,7 @@ fn run(
         if shared.stopped {
             return;
         }
-        if !starting {
-            delay = (delay * 2).min(max);
-        }
+        policy.advance();
     }
 }
 

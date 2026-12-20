@@ -13,15 +13,15 @@
 //! while `store_id` stays pinned) reconnects cleanly. Automatic
 //! `ShutdownForUpgrade` and local daemon startup are never attempted.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,10 +34,12 @@ use sha2::{Digest, Sha256};
 
 use crate::bridge::{
     BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame, BridgeHandshake, BridgeMode,
-    BridgeReady, BridgeStatus, BridgeTiming, BulkFinish, BulkFrame, MAX_BULK_BUNDLE_BYTES,
-    MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, encode_bridge_frame, encode_ping_frame,
-    encode_pong_frame, sanitize_snippet, validate_destination, validate_sha256_hex,
-    validate_store_id, validate_transfer_id, write_bulk_frame,
+    BridgeReady, BridgeStatus, BridgeTiming, BulkFinish, BulkFrame, HeartbeatState,
+    MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, Outbox, QueueLimits,
+    ShutdownMode, encode_bridge_frame, encode_ping_frame, encode_pong_frame,
+    feed_file_prefix_into_hasher, hex_lower, is_shutdown_for_upgrade, run_outbox_writer,
+    sanitize_snippet, validate_destination, validate_sha256_hex, validate_store_id,
+    validate_transfer_id, write_bulk_frame,
 };
 use crate::conn::Connector;
 use crate::core::IdentityMismatch;
@@ -45,10 +47,6 @@ use crate::terminal::{ShimConnector, Target as TerminalTarget};
 
 /// Maximum bytes retained from remote stderr for diagnostics.
 const MAX_STDERR_TAIL: usize = 16 << 10;
-/// Maximum queued frames waiting to write onto the bridge transport stdin.
-const MAX_BRIDGE_OUT_FRAMES: usize = 1024;
-/// Maximum queued bytes waiting to write onto the bridge transport stdin.
-const MAX_BRIDGE_OUT_BYTES: usize = 32 << 20;
 /// Bounded wait for a wake-probe pong before tearing down a half-open stream.
 const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Grace wait for a bridge child to exit on clean EOF before SIGKILL.
@@ -110,24 +108,6 @@ impl AliasRegistry {
     pub fn is_empty(&self) -> bool {
         self.by_identity.is_empty()
     }
-}
-
-/// Deduplicates `(alias, identity)` pairs, keeping the first alias for each
-/// distinct `(store_id, channel)`.
-pub fn deduplicate_aliases(
-    entries: impl IntoIterator<Item = (String, HostIdentity)>,
-) -> Vec<(String, HostIdentity)> {
-    let mut registry = AliasRegistry::new();
-    let mut out = Vec::new();
-    for (alias, identity) in entries {
-        if matches!(
-            registry.register(alias.clone(), identity.clone()),
-            AliasOutcome::Added
-        ) {
-            out.push((alias, identity));
-        }
-    }
-    out
 }
 
 /// OpenSSH transport options for [`SshTransport::Ssh`].
@@ -271,7 +251,7 @@ impl From<io::Error> for SshError {
 
 /// Shared state between [`SshConnector`], its [`SshHandle`], and the active
 /// bridge proxy.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct SharedState {
     identity_mismatch: Option<IdentityMismatch>,
     observed_identity: Option<HostIdentity>,
@@ -466,14 +446,16 @@ impl ShimConnector for RemoteTerminalConnector {
             .parse()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid run sequence"))?;
         let run = RunSeq(run_num);
-        let remote = open_terminal_stream(&self.config, terminal, run).map_err(|e| match e {
-            SshError::Identity(_) => io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()),
-            SshError::InvalidConfig(_) => {
-                io::Error::new(io::ErrorKind::InvalidInput, e.to_string())
-            }
-            other => io::Error::other(other.to_string()),
-        })?;
-        *self.handle.lock() = remote.handle.lock().clone();
+        let remote = open_terminal_with_handle(&self.config, terminal, run, self.handle.clone())
+            .map_err(|e| match e {
+                SshError::Identity(_) => {
+                    io::Error::new(io::ErrorKind::PermissionDenied, e.to_string())
+                }
+                SshError::InvalidConfig(_) => {
+                    io::Error::new(io::ErrorKind::InvalidInput, e.to_string())
+                }
+                other => io::Error::other(other.to_string()),
+            })?;
         Ok(remote.stream)
     }
 
@@ -492,8 +474,16 @@ pub fn open_terminal_stream(
     terminal: TerminalId,
     run: RunSeq,
 ) -> Result<RemoteTerminalStream, SshError> {
+    open_terminal_with_handle(config, terminal, run, SshHandle::default())
+}
+
+fn open_terminal_with_handle(
+    config: &SshConfig,
+    terminal: TerminalId,
+    run: RunSeq,
+    handle: SshHandle,
+) -> Result<RemoteTerminalStream, SshError> {
     config.validate().map_err(SshError::InvalidConfig)?;
-    let handle = SshHandle::default();
     let (stream, ready) = open_bridge(
         config,
         BridgeMode::Terminal,
@@ -612,28 +602,15 @@ pub fn upload_transfer_bundle_with_cancel(
         "--max-bytes".to_owned(),
         cap.to_string(),
     ];
-    let mut cmd = build_command(&config.transport, &args).map_err(SshError::InvalidConfig)?;
-    let mut child = chasm_core::spawn::spawn(
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    )?;
-    let mut child_stdin = child
-        .stdin
-        .take()
+    let mut proc = BridgeProcess::spawn(config, &args, None)?;
+    let mut child_stdin = proc
+        .take_stdin()
         .ok_or_else(|| io::Error::other("missing bridge stdin pipe"))?;
     #[cfg_attr(unix, allow(unused_mut))]
-    let mut child_stdout = child
-        .stdout
-        .take()
+    let mut child_stdout = proc
+        .take_stdout()
         .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
-    let child_stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| io::Error::other("missing bridge stderr pipe"))?;
-    let mut child = ChildGuard::new(child);
-    let stderr_tail = Arc::new(Mutex::new(String::new()));
-    let _stderr_thread = spawn_stderr_drain(child_stderr, stderr_tail.clone(), None);
+    let stderr_tail = proc.stderr_tail.clone();
 
     let stop = Arc::new(AtomicBool::new(false));
     let hb_timeout = config.timing.heartbeat_timeout;
@@ -727,7 +704,7 @@ pub fn upload_transfer_bundle_with_cancel(
     };
     let start_offset = match first {
         BulkFrame::Complete(done) => {
-            child.wait_disarm();
+            proc.wait_disarm();
             if done.received_bytes != expected_bytes || done.sha256 != expected_sha256 {
                 return Err(SshError::Bridge {
                     code: BridgeErrorCode::Internal,
@@ -916,7 +893,7 @@ pub fn upload_transfer_bundle_with_cancel(
             // Do not set `stop` on success so a finishing writer thread never
             // produces a spurious `Interrupted` error after server verification.
             let write_res = writer.join();
-            child.wait_disarm();
+            proc.wait_disarm();
             if let Ok(Err(e)) = write_res {
                 return Err(SshError::Io(e));
             }
@@ -926,7 +903,7 @@ pub fn upload_transfer_bundle_with_cancel(
             // Kill the child before joining the writer so a stalled remote peer
             // that stopped reading stdin cannot deadlock `writer.join()`.
             stop.store(true, Ordering::Release);
-            child.terminate();
+            proc.terminate();
             let _ = writer.join();
             Err(err)
         }
@@ -1022,25 +999,12 @@ pub fn download_transfer_bundle_with_cancel(
             "--max-bytes".to_owned(),
             cap.to_string(),
         ];
-        let mut cmd = build_command(&config.transport, &args).map_err(SshError::InvalidConfig)?;
-        let mut child = chasm_core::spawn::spawn(
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped()),
-        )?;
-        let _child_stdin = child.stdin.take();
+        let mut proc = BridgeProcess::spawn(config, &args, None)?;
+        let _child_stdin = proc.take_stdin();
         #[cfg_attr(unix, allow(unused_mut))]
-        let mut child_stdout = child
-            .stdout
-            .take()
+        let mut child_stdout = proc
+            .take_stdout()
             .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
-        let child_stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| io::Error::other("missing bridge stderr pipe"))?;
-        let mut child = ChildGuard::new(child);
-        let stderr_tail = Arc::new(Mutex::new(String::new()));
-        let _stderr_thread = spawn_stderr_drain(child_stderr, stderr_tail.clone(), None);
 
         let stop = Arc::new(AtomicBool::new(false));
         let hb_timeout = config.timing.heartbeat_timeout;
@@ -1087,7 +1051,7 @@ pub fn download_transfer_bundle_with_cancel(
                 ..
             }) if attempt == 0 && resume_offset > 0 => {
                 stop.store(true, Ordering::Release);
-                child.terminate();
+                proc.terminate();
                 let _ = fs::remove_file(&part_path);
                 continue;
             }
@@ -1110,7 +1074,7 @@ pub fn download_transfer_bundle_with_cancel(
         })?;
         if attempt == 0 && resume_offset > total_bytes {
             stop.store(true, Ordering::Release);
-            child.terminate();
+            proc.terminate();
             let _ = fs::remove_file(&part_path);
             continue;
         }
@@ -1124,7 +1088,6 @@ pub fn download_transfer_bundle_with_cancel(
                 ))
             })?
             .to_ascii_lowercase();
-        let cap = max_bytes.min(MAX_BULK_BUNDLE_BYTES);
         if total_bytes > cap {
             return Err(SshError::Bridge {
                 code: BridgeErrorCode::BundleTooLarge,
@@ -1137,21 +1100,11 @@ pub fn download_transfer_bundle_with_cancel(
         }
         let mut hasher = Sha256::new();
         let (mut file, mut received) = if resume_offset > 0 && resume_offset <= total_bytes {
+            feed_file_prefix_into_hasher(&part_path, resume_offset, &mut hasher)?;
             let mut f = fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .open(&part_path)?;
-            let mut remaining = resume_offset;
-            let mut buf = [0u8; 64 * 1024];
-            while remaining > 0 {
-                let want = (remaining as usize).min(buf.len());
-                let n = f.read(&mut buf[..want])?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-                remaining -= n as u64;
-            }
             f.seek(SeekFrom::Start(resume_offset))?;
             (f, resume_offset)
         } else {
@@ -1214,7 +1167,7 @@ pub fn download_transfer_bundle_with_cancel(
                     on_progress(received);
                 }
                 BulkFrame::Finish(fin) => {
-                    let actual_sha = hex_lower_ssh(&hasher.finalize());
+                    let actual_sha = hex_lower(&hasher.finalize());
                     if received != total_bytes
                         || fin.total_bytes != total_bytes
                         || actual_sha != expected_sha
@@ -1230,7 +1183,7 @@ pub fn download_transfer_bundle_with_cancel(
                     file.sync_all()?;
                     drop(file);
                     fs::rename(&part_path, dest_path)?;
-                    child.wait_disarm();
+                    proc.wait_disarm();
                     return Ok(TransferDownloadReceipt {
                         transfer_id: transfer_id.to_owned(),
                         received_bytes: received,
@@ -1262,32 +1215,15 @@ pub fn download_transfer_bundle_with_cancel(
 }
 
 fn hash_local_prefix(path: &Path, len: u64) -> io::Result<String> {
-    let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut remaining = len;
-    let mut buf = [0u8; 64 * 1024];
-    while remaining > 0 {
-        let want = (remaining as usize).min(buf.len());
-        let n = file.read(&mut buf[..want])?;
-        if n == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "local bundle shorter than resume offset",
-            ));
-        }
-        hasher.update(&buf[..n]);
-        remaining -= n as u64;
+    let read = feed_file_prefix_into_hasher(path, len, &mut hasher)?;
+    if read < len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "local bundle shorter than resume offset",
+        ));
     }
-    Ok(hex_lower_ssh(&hasher.finalize()))
-}
-
-fn hex_lower_ssh(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    Ok(hex_lower(&hasher.finalize()))
 }
 
 /// Runs read-only `chasm bridge --status` over the configured transport and
@@ -1532,43 +1468,22 @@ fn open_bridge(
     handle: Option<SshHandle>,
 ) -> Result<(IpcStream, BridgeReady), SshError> {
     let args = bridge_args(config, mode, terminal);
-    let mut cmd = build_command(&config.transport, &args).map_err(SshError::InvalidConfig)?;
-    let mut child = chasm_core::spawn::spawn(
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    )?;
-    let child_stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| io::Error::other("missing bridge stdin pipe"))?;
-    let child_stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
-    let child_stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| io::Error::other("missing bridge stderr pipe"))?;
-
-    let stderr_tail = Arc::new(Mutex::new(String::new()));
-    let stderr_thread = spawn_stderr_drain(child_stderr, stderr_tail.clone(), handle.clone());
+    let mut proc = BridgeProcess::spawn(config, &args, handle.clone())?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let deadline = Instant::now() + config.timing.startup_timeout;
-    let handshake = match read_handshake_with_timeout(&child_stdout, deadline, &stop) {
+    let handshake = match proc
+        .stdout
+        .as_ref()
+        .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))
+        .and_then(|stdout| read_handshake_with_timeout(stdout, deadline, &stop))
+    {
         Ok(hs) => hs,
         Err(err) => {
             stop.store(true, Ordering::Release);
-            drop(child_stdin);
-            drop(child_stdout);
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stderr_thread.join();
-            let stderr = stderr_tail
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            proc.terminate();
+            proc.wait_stderr();
+            let stderr = proc.stderr_snapshot();
             if let Some(detail) = detect_host_key_mismatch(&stderr) {
                 return Err(SshError::Identity(IdentityMismatch::HostKeyChanged {
                     destination: config.destination_label(),
@@ -1582,17 +1497,12 @@ fn open_bridge(
         }
     };
 
-    let ready = match validate_handshake(config, mode, terminal, handshake) {
-        Ok(ready) => ready,
-        Err(err) => {
-            stop.store(true, Ordering::Release);
-            drop(child_stdin);
-            drop(child_stdout);
-            terminate_child(&mut child);
-            return Err(err);
-        }
-    };
+    let ready = validate_handshake(config, mode, terminal, handshake).inspect_err(|_| {
+        stop.store(true, Ordering::Release);
+        proc.terminate();
+    })?;
 
+    let (client_stream, proxy_stream) = IpcStream::pair()?;
     let expected_store_id = ready.store_id.clone();
     if let Some(h) = &handle {
         let mut st = h.lock();
@@ -1607,8 +1517,8 @@ fn open_bridge(
         }
     }
 
-    let (client_stream, proxy_stream) = IpcStream::pair()?;
-    let active = start_proxy(
+    let (child, child_stdin, child_stdout) = proc.into_proxy_parts()?;
+    start_proxy(
         child,
         child_stdin,
         child_stdout,
@@ -1621,7 +1531,6 @@ fn open_bridge(
         },
         handle,
     )?;
-    let _ = active;
     Ok((client_stream, ready))
 }
 
@@ -1759,140 +1668,78 @@ struct ProxyConfig {
     timing: BridgeTiming,
 }
 
-struct OutQueue {
-    frames: VecDeque<Vec<u8>>,
-    bytes: usize,
-    closed: bool,
-}
-
 struct ActiveProxy {
     stop: AtomicBool,
-    started: Instant,
-    last_peer_ms: AtomicU64,
-    next_ping_seq: AtomicU64,
-    wake_seq: AtomicU64,
-    wake_deadline_ms: AtomicU64,
-    write_started_ms: AtomicU64,
-    out: Mutex<OutQueue>,
-    out_wake: Condvar,
+    heartbeat: HeartbeatState,
+    outbox: Outbox,
     local_ctl: IpcStream,
 }
 
 impl ActiveProxy {
-    fn now_ms(&self) -> u64 {
-        self.started.elapsed().as_millis().max(1) as u64
-    }
-
     fn note_peer_activity(&self) {
-        self.last_peer_ms.store(self.now_ms(), Ordering::Release);
+        self.heartbeat.note_peer_activity();
     }
 
     fn note_pong(&self, seq: u64) {
-        let waiting = self.wake_seq.load(Ordering::Acquire);
-        if waiting != 0 && seq >= waiting {
-            self.wake_deadline_ms.store(0, Ordering::Release);
-        }
+        self.heartbeat.note_pong(seq);
     }
 
     fn probe_wake(&self) -> bool {
         if self.stop.load(Ordering::Acquire) {
             return false;
         }
-        let seq = self.next_ping_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let deadline = self
-            .now_ms()
-            .saturating_add(WAKE_PROBE_TIMEOUT.as_millis() as u64);
-        self.wake_seq.store(seq, Ordering::Release);
-        self.wake_deadline_ms.store(deadline, Ordering::Release);
-        self.enqueue_control(encode_ping_frame(seq))
+        let seq = self.heartbeat.arm_wake_probe(WAKE_PROBE_TIMEOUT);
+        self.outbox.enqueue_control(encode_ping_frame(seq))
     }
 
     fn enqueue_control(&self, frame: Vec<u8>) -> bool {
-        let mut q = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        if q.closed {
-            return false;
-        }
-        q.bytes += frame.len();
-        q.frames.push_front(frame);
-        self.out_wake.notify_all();
-        true
+        self.outbox.enqueue_control(frame)
     }
 
     fn enqueue_data(&self, frame: Vec<u8>) -> bool {
-        let mut q = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        if q.closed
-            || q.frames.len() >= MAX_BRIDGE_OUT_FRAMES
-            || q.bytes + frame.len() > MAX_BRIDGE_OUT_BYTES
-        {
-            return false;
-        }
-        q.bytes += frame.len();
-        q.frames.push_back(frame);
-        self.out_wake.notify_all();
-        true
+        self.outbox.enqueue_data(frame)
     }
 
     fn close(&self) {
         self.stop.store(true, Ordering::Release);
         let _ = self.local_ctl.shutdown(Shutdown::Both);
-        let mut q = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        q.closed = true;
-        q.frames.clear();
-        q.bytes = 0;
-        self.out_wake.notify_all();
+        self.outbox.close(ShutdownMode::Abort);
     }
 
     fn deadline(&self, timeout: Duration) -> Instant {
-        let now = self.now_ms();
-        let last = self.last_peer_ms.load(Ordering::Acquire);
-        let hb_due = last.saturating_add(timeout.as_millis().max(1) as u64);
-        let wake_due = self.wake_deadline_ms.load(Ordering::Acquire);
-        let due = if wake_due != 0 {
-            hb_due.min(wake_due)
-        } else {
-            hb_due
-        };
-        if due <= now {
-            Instant::now()
-        } else {
-            Instant::now() + Duration::from_millis(due - now)
-        }
+        self.heartbeat.deadline(timeout)
     }
 
     fn write_stalled(&self, write_timeout: Duration) -> bool {
-        let started = self.write_started_ms.load(Ordering::Acquire);
-        started != 0
-            && self.now_ms().saturating_sub(started) >= write_timeout.as_millis().max(1) as u64
+        self.heartbeat.write_stalled(write_timeout)
+    }
+}
+
+fn clear_active_if_same(handle: &Option<SshHandle>, proxy: &Arc<ActiveProxy>) {
+    if let Some(h) = handle {
+        let mut st = h.lock();
+        if st.active.as_ref().is_some_and(|a| Arc::ptr_eq(a, proxy)) {
+            st.active = None;
+        }
     }
 }
 
 fn start_proxy(
-    mut child: Child,
-    mut child_stdin: std::process::ChildStdin,
+    mut child: ChildGuard,
+    child_stdin: std::process::ChildStdin,
     child_stdout: std::process::ChildStdout,
     local: IpcStream,
     cfg: ProxyConfig,
     handle: Option<SshHandle>,
-) -> io::Result<Arc<ActiveProxy>> {
+) -> io::Result<()> {
     let local_ctl = local.try_clone()?;
     let local_reader = local.try_clone()?;
     let mut local_writer = local;
 
-    let started = Instant::now();
     let proxy = Arc::new(ActiveProxy {
         stop: AtomicBool::new(false),
-        started,
-        last_peer_ms: AtomicU64::new(1),
-        next_ping_seq: AtomicU64::new(0),
-        wake_seq: AtomicU64::new(0),
-        wake_deadline_ms: AtomicU64::new(0),
-        write_started_ms: AtomicU64::new(0),
-        out: Mutex::new(OutQueue {
-            frames: VecDeque::new(),
-            bytes: 0,
-            closed: false,
-        }),
-        out_wake: Condvar::new(),
+        heartbeat: HeartbeatState::new(),
+        outbox: Outbox::new(QueueLimits::default()),
         local_ctl,
     });
 
@@ -1903,58 +1750,28 @@ fn start_proxy(
     // Thread 1: write queued frames and periodic heartbeat pings to bridge stdin.
     let writer_proxy = proxy.clone();
     let hb_interval = cfg.timing.heartbeat_interval.max(Duration::from_millis(25));
-    let _writer = thread::Builder::new()
+    if let Err(err) = thread::Builder::new()
         .name("chasm-ssh-writer".into())
         .spawn(move || {
-            let mut last_ping = Instant::now();
-            loop {
-                let next_frame = {
-                    let mut q = writer_proxy.out.lock().unwrap_or_else(|e| e.into_inner());
-                    loop {
-                        if q.closed || writer_proxy.stop.load(Ordering::Acquire) {
-                            return;
-                        }
-                        if let Some(frame) = q.frames.pop_front() {
-                            q.bytes -= frame.len();
-                            break Some(frame);
-                        }
-                        let wait = hb_interval.saturating_sub(last_ping.elapsed());
-                        if wait.is_zero() {
-                            break None;
-                        }
-                        q = writer_proxy
-                            .out_wake
-                            .wait_timeout(q, wait)
-                            .unwrap_or_else(|e| e.into_inner())
-                            .0;
-                    }
-                };
-                let frame = match next_frame {
-                    Some(frame) => frame,
-                    None => {
-                        last_ping = Instant::now();
-                        let seq = writer_proxy.next_ping_seq.fetch_add(1, Ordering::AcqRel) + 1;
-                        encode_ping_frame(seq)
-                    }
-                };
-                writer_proxy
-                    .write_started_ms
-                    .store(writer_proxy.now_ms(), Ordering::Release);
-                let result = child_stdin
-                    .write_all(&frame)
-                    .and_then(|()| child_stdin.flush());
-                writer_proxy.write_started_ms.store(0, Ordering::Release);
-                if result.is_err() {
-                    writer_proxy.close();
-                    return;
-                }
-            }
-        })?;
+            run_outbox_writer(
+                child_stdin,
+                &writer_proxy.outbox,
+                &writer_proxy.heartbeat,
+                &writer_proxy.stop,
+                hb_interval,
+                || writer_proxy.close(),
+            );
+        })
+    {
+        proxy.close();
+        clear_active_if_same(&handle, &proxy);
+        return Err(err);
+    }
 
     // Thread 2: read IPC frames from local Client/Viewer and enqueue for bridge stdin.
     let up_proxy = proxy.clone();
     let mode = cfg.mode;
-    let _upstream = thread::Builder::new()
+    if let Err(err) = thread::Builder::new()
         .name("chasm-ssh-up".into())
         .spawn(move || {
             let _ = local_reader.set_read_timeout(None);
@@ -1977,13 +1794,19 @@ fn start_proxy(
                 }
             }
             up_proxy.close();
-        })?;
+        })
+    {
+        proxy.close();
+        clear_active_if_same(&handle, &proxy);
+        return Err(err);
+    }
 
     // Thread 3: read tagged frames from bridge stdout, enforce pre-ClientCore
     // Welcome identity verification, handle heartbeat pings/pongs, and reap
     // the child process on exit.
     let down_proxy = proxy.clone();
-    let _downstream = thread::Builder::new()
+    let rollback_handle = handle.clone();
+    if let Err(err) = thread::Builder::new()
         .name("chasm-ssh-down".into())
         .spawn(move || {
             let _ = local_writer.set_write_timeout(Some(cfg.timing.write_timeout));
@@ -2032,20 +1855,16 @@ fn start_proxy(
                 }
             }
             down_proxy.close();
-            if let Some(h) = &handle {
-                let mut st = h.lock();
-                if st
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| Arc::ptr_eq(a, &down_proxy))
-                {
-                    st.active = None;
-                }
-            }
-            terminate_child(&mut child);
-        })?;
+            clear_active_if_same(&handle, &down_proxy);
+            child.terminate();
+        })
+    {
+        proxy.close();
+        clear_active_if_same(&rollback_handle, &proxy);
+        return Err(err);
+    }
 
-    Ok(proxy)
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -2134,15 +1953,6 @@ fn verify_first_server_msg(
     }
 }
 
-fn is_shutdown_for_upgrade(payload: &[u8]) -> bool {
-    // Fast skip before JSON decode for normal traffic; also check escaped JSON.
-    (payload.windows(18).any(|w| w == b"ShutdownForUpgrade") || payload.contains(&b'\\'))
-        && matches!(
-            chasm_protocol::wire::decode::<ClientMsg>(payload),
-            Ok(ClientMsg::ShutdownForUpgrade { .. })
-        )
-}
-
 fn spawn_stderr_drain(
     mut stderr: std::process::ChildStderr,
     tail: Arc<Mutex<String>>,
@@ -2196,6 +2006,103 @@ fn wait_child_timeout(
             ));
         }
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Owns a spawned `chasm bridge` subprocess with an immediate [`ChildGuard`]
+/// and stderr drain thread so any fallible setup step kills and reaps the
+/// child cleanly. Fields are ordered so stdio pipes drop before `child`.
+struct BridgeProcess {
+    stdin: Option<std::process::ChildStdin>,
+    stdout: Option<std::process::ChildStdout>,
+    stderr_tail: Arc<Mutex<String>>,
+    stderr_thread: Option<thread::JoinHandle<()>>,
+    child: ChildGuard,
+}
+
+impl BridgeProcess {
+    fn spawn(
+        config: &SshConfig,
+        args: &[String],
+        handle: Option<SshHandle>,
+    ) -> Result<Self, SshError> {
+        let mut cmd = build_command(&config.transport, args).map_err(SshError::InvalidConfig)?;
+        let mut child = chasm_core::spawn::spawn(
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let guard = ChildGuard::new(child);
+        if stdin.is_none() {
+            return Err(SshError::Io(io::Error::other("missing bridge stdin pipe")));
+        }
+        if stdout.is_none() {
+            return Err(SshError::Io(io::Error::other("missing bridge stdout pipe")));
+        }
+        let stderr = stderr.ok_or_else(|| io::Error::other("missing bridge stderr pipe"))?;
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+        let stderr_thread = Some(spawn_stderr_drain(stderr, stderr_tail.clone(), handle));
+        Ok(Self {
+            stdin,
+            stdout,
+            stderr_tail,
+            stderr_thread,
+            child: guard,
+        })
+    }
+
+    fn take_stdin(&mut self) -> Option<std::process::ChildStdin> {
+        self.stdin.take()
+    }
+
+    fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
+        self.stdout.take()
+    }
+
+    fn wait_stderr(&mut self) {
+        if let Some(t) = self.stderr_thread.take() {
+            let _ = t.join();
+        }
+    }
+
+    fn stderr_snapshot(&self) -> String {
+        self.stderr_tail
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn wait_disarm(&mut self) {
+        self.stdin.take();
+        self.stdout.take();
+        self.child.wait_disarm();
+    }
+
+    fn terminate(&mut self) {
+        self.stdin.take();
+        self.stdout.take();
+        self.child.terminate();
+    }
+
+    fn into_proxy_parts(
+        mut self,
+    ) -> io::Result<(
+        ChildGuard,
+        std::process::ChildStdin,
+        std::process::ChildStdout,
+    )> {
+        let stdin = self
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("missing bridge stdin pipe"))?;
+        let stdout = self
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
+        Ok((self.child, stdin, stdout))
     }
 }
 
@@ -2292,7 +2199,7 @@ mod tests {
     }
 
     #[test]
-    fn alias_deduplication_keeps_first_alias_per_store_and_channel() {
+    fn alias_registry_keeps_first_alias_per_store_and_channel() {
         let id_a = HostIdentity {
             store_id: "store-a".into(),
             channel: "stable".into(),
@@ -2301,15 +2208,24 @@ mod tests {
             store_id: "store-a".into(),
             channel: "nightly".into(),
         };
-        let deduped = deduplicate_aliases([
-            ("build".into(), id_a.clone()),
-            ("build-ip".into(), id_a.clone()),
-            ("build-nightly".into(), id_b.clone()),
-        ]);
+        let mut registry = AliasRegistry::new();
         assert_eq!(
-            deduped,
-            vec![("build".into(), id_a), ("build-nightly".into(), id_b)]
+            registry.register("build", id_a.clone()),
+            AliasOutcome::Added
         );
+        assert_eq!(
+            registry.register("build-ip", id_a.clone()),
+            AliasOutcome::Duplicate {
+                existing_alias: "build".into()
+            }
+        );
+        assert_eq!(
+            registry.register("build-nightly", id_b.clone()),
+            AliasOutcome::Added
+        );
+        assert_eq!(registry.canonical_alias(&id_a), Some("build"));
+        assert_eq!(registry.canonical_alias(&id_b), Some("build-nightly"));
+        assert_eq!(registry.len(), 2);
     }
 
     #[test]
@@ -2393,7 +2309,7 @@ mod tests {
         let bundle = tmp.path().join("big.bundle");
         let payload = vec![0x42u8; 2 * 1024 * 1024];
         fs::write(&bundle, &payload).unwrap();
-        let sha = hex_lower_ssh(&Sha256::digest(&payload));
+        let sha = hex_lower(&Sha256::digest(&payload));
 
         let ready = BridgeHandshake::Ready(BridgeReady {
             magic: BRIDGE_READY_MAGIC.into(),
@@ -2419,7 +2335,7 @@ mod tests {
             &mut server_out,
             &BulkFrame::Resume(crate::bridge::BulkResume {
                 offset: 0,
-                prefix_sha256: hex_lower_ssh(&Sha256::digest([])),
+                prefix_sha256: hex_lower(&Sha256::digest([])),
             }),
         )
         .unwrap();
@@ -2437,7 +2353,7 @@ mod tests {
         let script = write_test_script(
             tmp.path(),
             "fake-bridge.sh",
-            &format!("#!/bin/sh\ncat '{}'\nsleep 30\n", out_file.display()),
+            &format!("#!/bin/sh\ncat '{}'\nexec sleep 30\n", out_file.display()),
         );
         let cfg = SshConfig::new(
             SshTransport::Command {
@@ -2479,7 +2395,7 @@ mod tests {
         let bundle = tmp.path().join("small.bundle");
         let payload = vec![0x55u8; 4096];
         fs::write(&bundle, &payload).unwrap();
-        let sha = hex_lower_ssh(&Sha256::digest(&payload));
+        let sha = hex_lower(&Sha256::digest(&payload));
 
         let ready_up = BridgeHandshake::Ready(BridgeReady {
             magic: BRIDGE_READY_MAGIC.into(),
@@ -2505,7 +2421,7 @@ mod tests {
             &mut up_out,
             &BulkFrame::Resume(crate::bridge::BulkResume {
                 offset: 0,
-                prefix_sha256: hex_lower_ssh(&Sha256::digest([])),
+                prefix_sha256: hex_lower(&Sha256::digest([])),
             }),
         )
         .unwrap();
@@ -2514,7 +2430,7 @@ mod tests {
         let up_script = write_test_script(
             tmp.path(),
             "cancel-up.sh",
-            &format!("#!/bin/sh\ncat '{}'\nsleep 30\n", up_file.display()),
+            &format!("#!/bin/sh\ncat '{}'\nexec sleep 30\n", up_file.display()),
         );
         let up_cfg = SshConfig::new(
             SshTransport::Command {
@@ -2571,7 +2487,7 @@ mod tests {
         let dl_script = write_test_script(
             tmp.path(),
             "cancel-dl.sh",
-            &format!("#!/bin/sh\ncat '{}'\nsleep 30\n", dl_file.display()),
+            &format!("#!/bin/sh\ncat '{}'\nexec sleep 30\n", dl_file.display()),
         );
         let dl_cfg = SshConfig::new(
             SshTransport::Command {
@@ -2608,7 +2524,7 @@ mod tests {
     fn download_retries_from_zero_when_existing_part_exceeds_bundle_size() {
         let tmp = tempfile::tempdir().unwrap();
         let payload = b"clean bundle bytes!".to_vec();
-        let sha = hex_lower_ssh(&Sha256::digest(&payload));
+        let sha = hex_lower(&Sha256::digest(&payload));
 
         let mut err_frame = Vec::new();
         crate::bridge::write_handshake(
@@ -2698,5 +2614,84 @@ mod tests {
         assert_eq!(receipt.sha256, sha);
         assert_eq!(fs::read(&dest).unwrap(), payload);
         assert!(!part.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_terminal_connector_handle_tracks_live_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let term = TerminalId(ulid::Ulid::generate());
+        let run = RunSeq(1);
+        let ready = BridgeHandshake::Ready(BridgeReady {
+            magic: BRIDGE_READY_MAGIC.into(),
+            bridge_protocol: BRIDGE_PROTOCOL,
+            mode: BridgeMode::Terminal,
+            channel: "test-ch".into(),
+            store_id: Some("store-1".into()),
+            instance: None,
+            protocol: Some(chasm_shim_protocol::PROTOCOL),
+            build_id: Some("b".into()),
+            build_seq: Some(1),
+            terminal_id: Some(term.to_string()),
+            run_id: Some(run.to_string()),
+            transfer_id: None,
+            total_bytes: None,
+            sha256: None,
+            heartbeat_interval_ms: 5000,
+            heartbeat_timeout_ms: 20000,
+        });
+        let mut out = Vec::new();
+        crate::bridge::write_handshake(&mut out, &ready).unwrap();
+        let out_file = tmp.path().join("term.out");
+        fs::write(&out_file, &out).unwrap();
+        let flag_file = tmp.path().join("go");
+        // Emit stderr and exit only after `flag_file` appears so both updates
+        // happen strictly after `RemoteTerminalConnector::connect` returns.
+        let script = write_test_script(
+            tmp.path(),
+            "fake-term.sh",
+            &format!(
+                "#!/bin/sh\ncat '{}'\nwhile [ ! -e '{}' ]; do sleep 0.02; done\necho 'late-stderr-line' >&2\nexit 0\n",
+                out_file.display(),
+                flag_file.display()
+            ),
+        );
+        let cfg = SshConfig::new(
+            SshTransport::Command {
+                program: script,
+                args: Vec::new(),
+                env: Vec::new(),
+            },
+            "test-ch",
+        )
+        .with_pinned_store_id("store-1");
+        let mut connector = RemoteTerminalConnector::new(cfg).unwrap();
+        let handle = connector.handle();
+        let target = TerminalTarget {
+            channel: "test-ch".into(),
+            session_id: term.to_string(),
+            run_id: run.to_string(),
+        };
+        let stream = connector.connect(&target).unwrap();
+        assert!(handle.lock().active.is_some());
+
+        fs::write(&flag_file, b"go").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if handle.stderr_tail().contains("late-stderr-line") && handle.lock().active.is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            handle.stderr_tail().contains("late-stderr-line"),
+            "stderr_tail missing live update: {:?}",
+            handle.stderr_tail()
+        );
+        assert!(
+            handle.lock().active.is_none(),
+            "active proxy was not cleared on handle after exit"
+        );
+        drop(stream);
     }
 }

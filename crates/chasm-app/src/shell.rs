@@ -47,6 +47,7 @@ mod last_command_tests;
 mod launch;
 mod launch_logo;
 mod leaving;
+pub(crate) mod link_policy;
 mod marks;
 #[cfg(test)]
 mod menu_bar_tests;
@@ -4103,98 +4104,105 @@ impl Shell {
         cx.notify();
     }
 
+    /// Host-wide remote terminal connectivity decision computed once per sync.
+    fn remote_terminal_host_state(
+        &self,
+        server_id: &crate::hosts::ServerId,
+        cx: &App,
+    ) -> RemoteTerminalState {
+        if self.remote_terminals_suspended(cx) {
+            let explicit = self.remote_explicitly_disconnected(cx);
+            let reconnecting = !explicit
+                && !self.host.is_revoked()
+                && self.hub.read(cx).state().identity_mismatch().is_none();
+            return RemoteTerminalState::Suspended { reconnecting };
+        }
+        let Some(cfg) = HostRegistry::try_global(cx)
+            .and_then(|reg| reg.read(cx).remote_terminal_config(server_id, cx))
+        else {
+            return RemoteTerminalState::Unavailable(
+                "Remote host is not ready to reattach.".to_owned(),
+            );
+        };
+        match chasm_terminal_view::TerminalEndpoint::remote(cfg) {
+            Ok(endpoint) => RemoteTerminalState::Ready(endpoint),
+            Err(err) => RemoteTerminalState::Unavailable(err),
+        }
+    }
+
+    fn sync_remote_terminal_ids(
+        &self,
+        ids: impl IntoIterator<Item = TerminalId>,
+        cx: &mut Context<Self>,
+    ) {
+        let HostId::Remote(server_id) = self.host.id().clone() else {
+            return;
+        };
+        let explicit = self.remote_explicitly_disconnected(cx);
+        let suspended = self.remote_terminals_suspended(cx);
+        let reconnecting = !explicit
+            && !self.host.is_revoked()
+            && self.hub.read(cx).state().identity_mismatch().is_none();
+        // Resolve and validate a fresh endpoint lazily, only when at least one
+        // non-ended pane actually needs attachment.
+        let mut endpoint: Option<RemoteTerminalState> = None;
+        for id in ids {
+            let ended = self.ended(id).is_some();
+            let Some(mounted) = self.terminals.get(&id) else {
+                continue;
+            };
+            let state = if ended {
+                RemoteTerminalState::Ended
+            } else if suspended {
+                RemoteTerminalState::Suspended { reconnecting }
+            } else if mounted.pane.read(cx).needs_reattach() {
+                endpoint
+                    .get_or_insert_with(|| self.remote_terminal_host_state(&server_id, cx))
+                    .clone()
+            } else {
+                RemoteTerminalState::Suspended {
+                    reconnecting: false,
+                }
+            };
+            mounted.pane.update(cx, |pane, cx| match state {
+                RemoteTerminalState::Ended => pane.set_host_ended(true, cx),
+                RemoteTerminalState::Suspended { reconnecting } if suspended => {
+                    pane.set_host_ended(false, cx);
+                    pane.set_suspended(true, cx);
+                    pane.set_waiting_for_host(reconnecting, cx);
+                }
+                RemoteTerminalState::Suspended { .. } => {
+                    pane.set_host_ended(false, cx);
+                    pane.set_waiting_for_host(false, cx);
+                    pane.set_suspended(false, cx);
+                }
+                RemoteTerminalState::Ready(ep) => {
+                    pane.set_host_ended(false, cx);
+                    pane.reconnect_with_endpoint(ep, cx);
+                }
+                RemoteTerminalState::Unavailable(_) => {
+                    pane.set_host_ended(false, cx);
+                    pane.set_suspended(true, cx);
+                    pane.set_waiting_for_host(false, cx);
+                }
+            });
+        }
+    }
+
     /// Synchronizes mounted remote terminal panes with host connection health,
     /// identity mismatch, and daemon-reported exit state. When the host returns
     /// to `Ready`, failed/suspended non-ended panes reattach with a fresh
     /// endpoint.
     fn sync_remote_terminals(&mut self, cx: &mut Context<Self>) {
-        let HostId::Remote(server_id) = self.host.id().clone() else {
+        if !matches!(self.host.id(), HostId::Remote(_)) {
             return;
-        };
-        let explicit = self.remote_explicitly_disconnected(cx);
-        let suspended = self.remote_terminals_suspended(cx);
-        let reconnecting = !explicit
-            && !self.host.is_revoked()
-            && self.hub.read(cx).state().identity_mismatch().is_none();
-        let fresh_endpoint = (!suspended)
-            .then(|| {
-                HostRegistry::try_global(cx)
-                    .and_then(|reg| reg.read(cx).remote_terminal_config(&server_id, cx))
-                    .and_then(|cfg| chasm_terminal_view::TerminalEndpoint::remote(cfg).ok())
-            })
-            .flatten();
-        let ids: Vec<TerminalId> = self.terminals.keys().copied().collect();
-        for id in ids {
-            let ended = self.ended(id).is_some();
-            if let Some(mounted) = self.terminals.get(&id) {
-                Self::apply_remote_terminal_state(
-                    &mounted.pane,
-                    ended,
-                    suspended,
-                    reconnecting,
-                    fresh_endpoint.as_ref(),
-                    cx,
-                );
-            }
         }
+        let ids: Vec<TerminalId> = self.terminals.keys().copied().collect();
+        self.sync_remote_terminal_ids(ids, cx);
     }
 
     fn sync_remote_terminal(&self, id: TerminalId, cx: &mut Context<Self>) {
-        let HostId::Remote(server_id) = self.host.id().clone() else {
-            return;
-        };
-        let Some(mounted) = self.terminals.get(&id) else {
-            return;
-        };
-        let ended = self.ended(id).is_some();
-        let explicit = self.remote_explicitly_disconnected(cx);
-        let suspended = self.remote_terminals_suspended(cx);
-        let reconnecting = !explicit
-            && !self.host.is_revoked()
-            && self.hub.read(cx).state().identity_mismatch().is_none();
-        let fresh_endpoint = (!suspended)
-            .then(|| {
-                HostRegistry::try_global(cx)
-                    .and_then(|reg| reg.read(cx).remote_terminal_config(&server_id, cx))
-                    .and_then(|cfg| chasm_terminal_view::TerminalEndpoint::remote(cfg).ok())
-            })
-            .flatten();
-        Self::apply_remote_terminal_state(
-            &mounted.pane,
-            ended,
-            suspended,
-            reconnecting,
-            fresh_endpoint.as_ref(),
-            cx,
-        );
-    }
-
-    fn apply_remote_terminal_state(
-        pane: &Entity<TerminalPane>,
-        ended: bool,
-        suspended: bool,
-        reconnecting: bool,
-        fresh_endpoint: Option<&chasm_terminal_view::TerminalEndpoint>,
-        cx: &mut App,
-    ) {
-        pane.update(cx, |pane, cx| {
-            let should_reattach = pane.needs_reattach();
-            pane.set_host_ended(ended, cx);
-            if ended {
-                return;
-            }
-            if suspended {
-                pane.set_suspended(true, cx);
-                pane.set_waiting_for_host(reconnecting, cx);
-            } else if should_reattach {
-                if let Some(ep) = fresh_endpoint.cloned() {
-                    pane.reconnect_with_endpoint(ep, cx);
-                }
-            } else {
-                pane.set_waiting_for_host(false, cx);
-                pane.set_suspended(false, cx);
-            }
-        });
+        self.sync_remote_terminal_ids(std::iter::once(id), cx);
     }
 
     fn remote_explicitly_disconnected(&self, cx: &App) -> bool {
@@ -4270,14 +4278,23 @@ impl Shell {
                 };
                 let ended = self.ended(id).is_some();
                 let suspended = self.remote_terminals_suspended(cx);
+                let reconnecting = suspended
+                    && !self.remote_explicitly_disconnected(cx)
+                    && !self.host.is_revoked()
+                    && self.hub.read(cx).state().identity_mismatch().is_none();
                 let router = Self::link_router(id, cx);
                 cx.new(|cx| {
-                    let mut pane = TerminalPane::open_with_endpoint(endpoint, id, run, window, cx)
-                        .expect("validated remote terminal endpoint");
+                    // Mount directly in suspended state when the host isn't
+                    // Ready so we never open an SSH viewer stream while offline.
+                    let mut pane = if suspended {
+                        TerminalPane::open_suspended(endpoint, id, run, reconnecting, window, cx)
+                    } else {
+                        TerminalPane::open_with_endpoint(endpoint, id, run, window, cx)
+                            .expect("validated remote terminal endpoint")
+                    };
                     pane.set_padding(terminal_padding(), cx);
                     pane.set_link_router(router, cx);
                     pane.set_host_ended(ended, cx);
-                    pane.set_suspended(suspended, cx);
                     if !popup {
                         pane.hide_exit_notice();
                     }
@@ -4300,18 +4317,20 @@ impl Shell {
                             });
                         if !ready {
                             reg.update(cx, |r, cx| r.reconnect_remote(&server_id, cx))?;
-                            let Some(_) = reg.read(cx).remote_terminal_config(&server_id, cx)
-                            else {
+                            if reg
+                                .read(cx)
+                                .remote_terminal_config(&server_id, cx)
+                                .is_none()
+                            {
                                 return Err("Remote host is not ready to reattach.".to_owned());
-                            };
-                            // Host reconnect has been initiated; sync_remote_terminals
-                            // will reattach this pane as soon as the host reaches Ready.
-                            return Ok(None);
+                            }
+                            return Ok(chasm_terminal_view::ReconnectOutcome::WaitingForHost);
                         }
                         let Some(cfg) = reg.read(cx).remote_terminal_config(&server_id, cx) else {
                             return Err("Remote host is not ready to reattach.".to_owned());
                         };
-                        chasm_terminal_view::TerminalEndpoint::remote(cfg).map(Some)
+                        chasm_terminal_view::TerminalEndpoint::remote(cfg)
+                            .map(chasm_terminal_view::ReconnectOutcome::Attach)
                     });
                     pane
                 })
@@ -5764,8 +5783,26 @@ impl gpui::EventEmitter<WindowEvent> for Shell {}
 /// pane as a cached view. GPUI renders the root on every frame, so a frame
 /// drawn for something outside the pane, as a spinner's tick or the
 /// sidebar's scroll, renders this and the frame but not the pane.
+/// Connectivity decision for one remote terminal pane.
+#[derive(Clone)]
+enum RemoteTerminalState {
+    Ended,
+    Suspended {
+        reconnecting: bool,
+    },
+    Ready(chasm_terminal_view::TerminalEndpoint),
+    #[allow(dead_code)]
+    Unavailable(String),
+}
+
+/// One mounted host shell paired with its window-event subscription.
+struct MountedHost {
+    shell: Entity<Shell>,
+    _sub: Subscription,
+}
+
 pub struct Root {
-    shells: std::collections::BTreeMap<HostId, Entity<Shell>>,
+    shells: std::collections::BTreeMap<HostId, MountedHost>,
     active_host: HostId,
     /// Remote host to restore when Settings (opened against Local) closes via `esc`.
     settings_return_host: Option<HostId>,
@@ -5775,8 +5812,8 @@ pub struct Root {
     while_away:
         std::collections::BTreeMap<crate::hosts::ServerId, crate::sidebar::hosts::WhileAwaySummary>,
     recovery: crate::reconnect::RecoveryTracker,
+    recovery_rev: u64,
     traversal: Option<(traversal::Key, HostId)>,
-    shell_subs: std::collections::BTreeMap<HostId, Subscription>,
     _local_shell_sub: Option<Subscription>,
     paths: ChannelPaths,
     _registry_sub: Subscription,
@@ -5785,6 +5822,52 @@ pub struct Root {
 }
 
 impl Root {
+    fn build_mounted_host(
+        handle: HostHandle,
+        paths: ChannelPaths,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> MountedHost {
+        let shell = cx.new(|cx| Shell::new_for_host(handle, paths, active, window, cx));
+        let sub = cx.subscribe_in(
+            &shell,
+            window,
+            |this, _, event: &WindowEvent, window, cx| this.handle_window_event(event, window, cx),
+        );
+        MountedHost { shell, _sub: sub }
+    }
+
+    fn mount_host(
+        &mut self,
+        host_id: HostId,
+        handle: HostHandle,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mounted = Self::build_mounted_host(handle, self.paths.clone(), active, window, cx);
+        self.shells.insert(host_id, mounted);
+    }
+
+    fn unmount_host(&mut self, host_id: &HostId, cx: &mut Context<Self>) {
+        self.shells.remove(host_id);
+        self.collapsed_hosts.remove(host_id);
+        if let HostId::Remote(srv_id) = host_id {
+            self.while_away.remove(srv_id);
+            self.recovery.cancel(srv_id);
+            self.recovery_rev = self.recovery_rev.wrapping_add(1);
+        }
+        crate::transfer::TransferOriginStore::update_if_present(cx, |store| {
+            store.remove_host(host_id);
+        });
+        crate::resources::Latest::remove_host(host_id, cx);
+    }
+
+    pub(crate) fn recovery_rev(&self) -> u64 {
+        self.recovery_rev
+    }
+
     pub fn new(paths: ChannelPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
         chasm_ui::theme::sync_window(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| {
@@ -5800,24 +5883,14 @@ impl Root {
         let registry = HostRegistry::global(cx);
         let handles = registry.read(cx).handles();
         let mut shells = std::collections::BTreeMap::new();
-        let mut shell_subs = std::collections::BTreeMap::new();
         for handle in handles {
             let id = handle.id().clone();
             let active = id.is_local();
-            let paths = paths.clone();
-            let shell = cx.new(|cx| Shell::new_for_host(handle, paths, active, window, cx));
-            let sub = cx.subscribe_in(
-                &shell,
-                window,
-                |this, _, event: &WindowEvent, window, cx| {
-                    this.handle_window_event(event, window, cx)
-                },
-            );
-            shell_subs.insert(id.clone(), sub);
-            shells.insert(id, shell);
+            let mounted = Self::build_mounted_host(handle, paths.clone(), active, window, cx);
+            shells.insert(id, mounted);
         }
         let local_shell_sub = shells.get(&HostId::Local).map(|local| {
-            cx.observe(local, |this: &mut Self, _, cx| {
+            cx.observe(&local.shell, |this: &mut Self, _, cx| {
                 if this.shells.len() > 1 && !this.active_host.is_local() {
                     cx.notify();
                 }
@@ -5831,34 +5904,13 @@ impl Root {
                     if !this.shells.contains_key(host_id)
                         && let Some(handle) = registry.read(cx).get(host_id)
                     {
-                        let paths = this.paths.clone();
-                        let shell =
-                            cx.new(|cx| Shell::new_for_host(handle, paths, false, window, cx));
-                        let sub = cx.subscribe_in(
-                            &shell,
-                            window,
-                            |this, _, event: &WindowEvent, window, cx| {
-                                this.handle_window_event(event, window, cx)
-                            },
-                        );
-                        this.shell_subs.insert(host_id.clone(), sub);
-                        this.shells.insert(host_id.clone(), shell);
+                        this.mount_host(host_id.clone(), handle, false, window, cx);
                         cx.notify();
                     }
                 }
                 HostChange::Removed(host_id) => {
                     if !host_id.is_local() {
-                        this.shells.remove(host_id);
-                        this.shell_subs.remove(host_id);
-                        this.collapsed_hosts.remove(host_id);
-                        if let HostId::Remote(srv_id) = host_id {
-                            this.while_away.remove(srv_id);
-                            this.recovery.cancel(srv_id);
-                        }
-                        crate::transfer::TransferOriginStore::update_if_present(cx, |store| {
-                            store.remove_host(host_id);
-                        });
-                        crate::resources::Latest::remove_host(host_id, cx);
+                        this.unmount_host(host_id, cx);
                         if &this.active_host == host_id {
                             this.activate_host(HostId::Local, window, cx);
                         }
@@ -5870,26 +5922,8 @@ impl Root {
                         && let Some(handle) = registry.read(cx).get(host_id)
                     {
                         let was_active = &this.active_host == host_id;
-                        if let HostId::Remote(srv_id) = host_id {
-                            this.while_away.remove(srv_id);
-                            this.recovery.cancel(srv_id);
-                        }
-                        crate::transfer::TransferOriginStore::update_if_present(cx, |store| {
-                            store.remove_host(host_id);
-                        });
-                        crate::resources::Latest::remove_host(host_id, cx);
-                        let paths = this.paths.clone();
-                        let shell =
-                            cx.new(|cx| Shell::new_for_host(handle, paths, was_active, window, cx));
-                        let sub = cx.subscribe_in(
-                            &shell,
-                            window,
-                            |this, _, event: &WindowEvent, window, cx| {
-                                this.handle_window_event(event, window, cx)
-                            },
-                        );
-                        this.shell_subs.insert(host_id.clone(), sub);
-                        this.shells.insert(host_id.clone(), shell);
+                        this.unmount_host(host_id, cx);
+                        this.mount_host(host_id.clone(), handle, was_active, window, cx);
                         cx.notify();
                     }
                 }
@@ -5902,6 +5936,7 @@ impl Root {
                             .is_some_and(|r| r.explicitly_disconnected)
                     {
                         this.recovery.cancel(srv_id);
+                        this.recovery_rev = this.recovery_rev.wrapping_add(1);
                     }
                     cx.notify();
                 }
@@ -5919,14 +5954,20 @@ impl Root {
                 if active && let Some(reg) = HostRegistry::try_global(cx) {
                     reg.read(cx).probe_wake_all();
                 }
-                for shell in this.shells.values().cloned().collect::<Vec<_>>() {
-                    shell.update(cx, |s, cx| s.set_window_active(active, window, cx));
+                for mounted in this.shells.values() {
+                    mounted
+                        .shell
+                        .clone()
+                        .update(cx, |s, cx| s.set_window_active(active, window, cx));
                 }
             }),
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 let visible = crate::dev_control::shown(window);
-                for shell in this.shells.values().cloned().collect::<Vec<_>>() {
-                    shell.update(cx, |s, cx| s.set_window_visible(visible, cx));
+                for mounted in this.shells.values() {
+                    mounted
+                        .shell
+                        .clone()
+                        .update(cx, |s, cx| s.set_window_visible(visible, cx));
                 }
             }),
         ];
@@ -5953,8 +5994,9 @@ impl Root {
                             let stay_put = match (origin_host, origin_session) {
                                 (Some(oh), Some(os)) => {
                                     let still_here = this.active_host == *oh
-                                        && this.shells.get(oh).is_some_and(|s| {
-                                            s.read(cx).selected() == Some(Selection::Agent(*os))
+                                        && this.shells.get(oh).is_some_and(|m| {
+                                            m.shell.read(cx).selected()
+                                                == Some(Selection::Agent(*os))
                                         });
                                     !still_here
                                 }
@@ -5985,8 +6027,8 @@ impl Root {
             pending_scroll_to_host: None,
             while_away: std::collections::BTreeMap::new(),
             recovery: crate::reconnect::RecoveryTracker::default(),
+            recovery_rev: 0,
             traversal: None,
-            shell_subs,
             _local_shell_sub: local_shell_sub,
             paths,
             _registry_sub: registry_sub,
@@ -6022,7 +6064,7 @@ impl Root {
                 self.collapsed_hosts.remove(&host);
                 self.activate_host(host.clone(), window, cx);
                 self.request_scroll_to_host(host.clone(), cx);
-                if let Some(shell) = self.shells.get(&host).cloned() {
+                if let Some(shell) = self.shell_for(&host).cloned() {
                     shell.update(cx, |s, cx| s.open_project(window, cx));
                 }
                 cx.notify();
@@ -6032,14 +6074,14 @@ impl Root {
                 self.collapsed_hosts.remove(&host);
                 self.activate_host(host.clone(), window, cx);
                 self.request_scroll_to_host(host.clone(), cx);
-                if let Some(shell) = self.shells.get(&host).cloned() {
+                if let Some(shell) = self.shell_for(&host).cloned() {
                     let worktree = worktree.clone();
                     shell.update(cx, |s, cx| s.open_in(worktree, Opens::Project, cx));
                 }
                 cx.notify();
             }
             WindowEvent::CopyFromLocal(server_id) => {
-                if let Some(shell) = self.shells.get(&self.active_host).cloned() {
+                if let Some(shell) = self.shell_for(&self.active_host).cloned() {
                     let server_id = server_id.clone();
                     shell.update(cx, |s, cx| {
                         s.pending_sheet = Some(PendingSheet::CopyFromLocal {
@@ -6052,7 +6094,7 @@ impl Root {
             }
             WindowEvent::OpenLocalSession(session) => {
                 self.activate_host(HostId::Local, window, cx);
-                if let Some(local) = self.shells.get(&HostId::Local).cloned() {
+                if let Some(local) = self.shell_for(&HostId::Local).cloned() {
                     local.update(cx, |s, cx| {
                         s.show(Selection::Agent(*session), cx);
                         s.focus_selected = true;
@@ -6062,7 +6104,7 @@ impl Root {
             }
             WindowEvent::OpenLocalWorktree(worktree) => {
                 self.activate_host(HostId::Local, window, cx);
-                if let Some(local) = self.shells.get(&HostId::Local).cloned() {
+                if let Some(local) = self.shell_for(&HostId::Local).cloned() {
                     local.update(cx, |s, cx| {
                         s.select_worktree(worktree.clone(), cx);
                     });
@@ -6129,7 +6171,7 @@ impl Root {
         }
         self.collapsed_hosts.remove(&host);
         self.activate_host(host.clone(), window, cx);
-        if let Some(shell) = self.shells.get(&host).cloned() {
+        if let Some(shell) = self.shell_for(&host).cloned() {
             shell.update(cx, |s, cx| {
                 s.continue_hit(&hit, None, window, cx);
             });
@@ -6137,7 +6179,7 @@ impl Root {
     }
 
     pub(crate) fn all_shells(&self) -> Vec<Entity<Shell>> {
-        self.shells.values().cloned().collect()
+        self.shells.values().map(|m| m.shell.clone()).collect()
     }
 
     pub(crate) fn is_host_collapsed(&self, host: &HostId) -> bool {
@@ -6180,6 +6222,7 @@ impl Root {
             return;
         }
         let (generation, after_seq) = self.recovery.begin(server_id.clone(), connection, cursor);
+        self.recovery_rev = self.recovery_rev.wrapping_add(1);
         self.fetch_recovery_page(server_id, handle, connection, generation, after_seq, cx);
     }
 
@@ -6226,6 +6269,7 @@ impl Root {
         });
         if explicit {
             self.recovery.cancel(&server_id);
+            self.recovery_rev = self.recovery_rev.wrapping_add(1);
             return;
         }
         let (rows, seq, truncated) = match body {
@@ -6266,8 +6310,9 @@ impl Root {
         let Some(pending) = self.recovery.finish(&server_id, generation) else {
             return;
         };
+        self.recovery_rev = self.recovery_rev.wrapping_add(1);
         let host_id = HostId::Remote(server_id.clone());
-        let Some(shell_entity) = self.shells.get(&host_id) else {
+        let Some(shell_entity) = self.shell_for(&host_id) else {
             return;
         };
         let model = shell_entity.read(cx).model.clone();
@@ -6324,7 +6369,7 @@ impl Root {
             HostAction::NewAgent(host) => {
                 self.collapsed_hosts.remove(&host);
                 self.activate_host(host.clone(), window, cx);
-                if let Some(shell) = self.shells.get(&host).cloned() {
+                if let Some(shell) = self.shell_for(&host).cloned() {
                     shell.update(cx, |s, cx| s.new_agent(cx));
                 }
             }
@@ -6433,9 +6478,9 @@ impl Root {
             );
             if switches {
                 self.collapsed_hosts.remove(&host);
-                for (other_host, other_shell) in &self.shells {
+                for (other_host, other_mounted) in &self.shells {
                     if other_host != &host {
-                        other_shell.update(cx, |s, _| s.chosen.clear());
+                        other_mounted.shell.update(cx, |s, _| s.chosen.clear());
                     }
                 }
                 self.activate_host(host.clone(), window, cx);
@@ -6443,7 +6488,7 @@ impl Root {
         }
         if let SidebarEvent::Select(Selection::Agent(id)) = &event {
             self.traversal = None;
-            if let Some(shell) = self.shells.get(&host).cloned() {
+            if let Some(shell) = self.shell_for(&host).cloned() {
                 shell.update(cx, |s, cx| s.allow_mark_seen_for(*id, cx));
             }
         }
@@ -6451,7 +6496,7 @@ impl Root {
             self.open_settings_on_local(SettingsRequest::General, window, cx);
             return;
         }
-        let Some(shell) = self.shells.get(&host).cloned() else {
+        let Some(shell) = self.shell_for(&host).cloned() else {
             return;
         };
         shell.update(cx, |this, cx| match event {
@@ -6512,7 +6557,7 @@ impl Root {
         let per_host: Vec<(HostId, bool, Vec<Selection>)> = host_ids
             .into_iter()
             .filter_map(|id| {
-                let shell = self.shells.get(&id)?;
+                let shell = self.shell_for(&id)?;
                 let collapsed = self.collapsed_hosts.contains(&id);
                 let shown = shell
                     .read(cx)
@@ -6528,7 +6573,7 @@ impl Root {
             let host = hosted.host.clone();
             let sel = hosted.value;
             self.handle_hosted_sidebar_event(host.clone(), SidebarEvent::Select(sel), window, cx);
-            if let Some(shell) = self.shells.get(&host).cloned() {
+            if let Some(shell) = self.shell_for(&host).cloned() {
                 shell.update(cx, |s, cx| s.reveal_line(sel, cx));
             }
         }
@@ -6546,7 +6591,7 @@ impl Root {
         let per_host: Vec<(HostId, bool, Vec<Selection>)> = host_ids
             .into_iter()
             .filter_map(|id| {
-                let shell = self.shells.get(&id)?;
+                let shell = self.shell_for(&id)?;
                 let collapsed = self.collapsed_hosts.contains(&id);
                 let stops = shell
                     .read(cx)
@@ -6591,7 +6636,7 @@ impl Root {
             .unwrap_or_else(|| vec![HostId::Local]);
         let mut candidates: Vec<(traversal::Key, HostId, SessionId)> = Vec::new();
         for host_id in host_ids {
-            let Some(shell) = self.shells.get(&host_id) else {
+            let Some(shell) = self.shell_for(&host_id) else {
                 continue;
             };
             let s = shell.read(cx);
@@ -6641,48 +6686,19 @@ impl Root {
         );
     }
 
-    /// Removes a remote registration locally via `HostRegistry`, surfacing an
-    /// explicit refusal if unresolved `pending_launches` remain. Never stops
-    /// remote work or deletes server data.
-    #[allow(dead_code)]
-    pub(crate) fn forget_server(
-        &mut self,
-        server_id: &crate::hosts::ServerId,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let Some(registry) = HostRegistry::try_global(cx) else {
-            return Err("Host registry unavailable".to_owned());
-        };
-        let result = registry.update(cx, |r, cx| r.remove_remote(server_id, cx));
-        match result {
-            Ok(_) => {
-                self.recovery.cancel(server_id);
-                self.while_away.remove(server_id);
-                cx.notify();
-                Ok(())
-            }
-            Err(err) => {
-                let active = self.active_shell().clone();
-                active.update(cx, |s, cx| {
-                    s.notice = Some(Notice::Failed(err.clone()));
-                    cx.notify();
-                });
-                Err(err)
-            }
-        }
-    }
-
     /// Returns the local host's shell.
     pub fn shell(&self) -> &Entity<Shell> {
-        self.shells
+        &self
+            .shells
             .get(&HostId::Local)
             .expect("local host shell always exists")
+            .shell
     }
 
     /// Returns the shell bound to `host`, if attached.
     #[allow(dead_code)]
     pub fn shell_for(&self, host: &HostId) -> Option<&Entity<Shell>> {
-        self.shells.get(host)
+        self.shells.get(host).map(|m| &m.shell)
     }
 
     /// Switches to `target.host` and shows `target.value` on that host's shell.
@@ -6699,7 +6715,7 @@ impl Root {
             return false;
         }
         self.activate_host(target.host.clone(), window, cx);
-        if let Some(shell) = self.shells.get(&target.host).cloned() {
+        if let Some(shell) = self.shell_for(&target.host).cloned() {
             shell.update(cx, |s, cx| {
                 s.show(target.value, cx);
                 if let Selection::Agent(id) = target.value {
@@ -6722,6 +6738,7 @@ impl Root {
     pub fn active_shell(&self) -> &Entity<Shell> {
         self.shells
             .get(&self.active_host)
+            .map(|m| &m.shell)
             .unwrap_or_else(|| self.shell())
     }
 
@@ -6740,10 +6757,10 @@ impl Root {
         }
         self.settings_return_host = None;
         let prev = std::mem::replace(&mut self.active_host, host.clone());
-        if let Some(old_shell) = self.shells.get(&prev).cloned() {
+        if let Some(old_shell) = self.shell_for(&prev).cloned() {
             old_shell.update(cx, |s, cx| s.set_active_host(false, window, cx));
         }
-        if let Some(new_shell) = self.shells.get(&host).cloned() {
+        if let Some(new_shell) = self.shell_for(&host).cloned() {
             new_shell.update(cx, |s, cx| s.set_active_host(true, window, cx));
         }
         cx.notify();

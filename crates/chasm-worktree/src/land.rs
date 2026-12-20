@@ -513,31 +513,7 @@ pub(crate) fn target_branch(
     branch: &str,
     into: Option<&str>,
 ) -> Result<String, String> {
-    Targets::single(tools, project).branch(config, branch, into, None, false)
-}
-
-/// Resolves the merge target for `worktree`, failing closed if a recorded
-/// `chasm-parent-branch` no longer exists instead of falling back to `main`.
-pub fn strict_target(
-    tools: &Tools,
-    project: &Project,
-    worktree: &Worktree,
-    into: Option<&str>,
-) -> Result<Option<String>, String> {
-    let Some(branch) = worktree.branch_name() else {
-        return Ok(None);
-    };
-    if worktree.path == project.root {
-        return Ok(None);
-    }
-    let readable = !worktree.bare && worktree.prunable.is_none();
-    let dir = if readable {
-        &worktree.path
-    } else {
-        &project.root
-    };
-    let config = crate::config::landing(tools, dir)?;
-    target_branch(tools, project, &config, branch, into).map(Some)
+    Targets::single(tools, project).branch(config, branch, into, None)
 }
 
 /// Target lookups for one refresh of one project's worktrees. Only the
@@ -581,7 +557,6 @@ impl<'a> Targets<'a> {
         branch: &str,
         into: Option<&str>,
         deadline: Option<Instant>,
-        strict: bool,
     ) -> Result<String, String> {
         let root = &self.project.root;
         let tools = self.tools;
@@ -638,12 +613,6 @@ impl<'a> Targets<'a> {
             };
             if let Some(name) = name {
                 return Ok(name);
-            }
-            if strict {
-                return Err(format!(
-                    "recorded base branch {base} for {branch} no longer exists; \
-                     restore it or give --into explicitly"
-                ));
             }
         }
         if let Some(main) = self.mains.get(&config.main_branch) {
@@ -886,8 +855,7 @@ impl Targets<'_> {
             &self.project.root
         };
         let config = crate::config::landing(self.tools, dir)?;
-        self.branch(&config, branch, into, deadline, false)
-            .map(Some)
+        self.branch(&config, branch, into, deadline).map(Some)
     }
 }
 

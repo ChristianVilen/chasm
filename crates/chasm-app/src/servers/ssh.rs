@@ -1,0 +1,436 @@
+//! Real SSH-backed [`ServerRunner`] implementation with bounded I/O and no
+//! shell interpolation of user input.
+
+use std::io::Read as _;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use chasm_client::bridge::{BridgeStatus, DaemonState, validate_destination, validate_store_id};
+use chasm_client::ssh::{SshError, SshOptions, build_ssh_command, fetch_status};
+
+use super::types::{
+    CheckResult, InstallReceipt, InstallationStatus, Preflight, ServerRunner, SetupError,
+    SetupTarget, VerifiedServer, classify_protocol_skew,
+};
+use super::{INSTALL_TIMEOUT, MAX_CMD_OUTPUT, PREFLIGHT_TIMEOUT};
+
+/// Constant remote preflight probe script invoked via `sh -c <SCRIPT> -- <channel>`.
+/// All inputs arrive via positional parameters; no shell interpolation is used.
+const PREFLIGHT_SCRIPT: &str = r#"
+ch="$1"
+name="chasm"
+if [ "$ch" != "stable" ]; then name="chasm-$ch"; fi
+printf 'user=%s\n' "$(id -un 2>/dev/null || echo unknown)"
+printf 'os=%s\n' "$(uname -s 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+printf 'arch=%s\n' "$(uname -m 2>/dev/null)"
+bin="$(command -v "$name" 2>/dev/null || true)"
+if [ -z "$bin" ] && [ -x "$HOME/.local/bin/$name" ]; then
+  bin="$HOME/.local/bin/$name"
+fi
+if [ -n "$bin" ]; then printf 'bin=%s\n' "$bin"; else printf 'bin=\n'; fi
+if command -v git >/dev/null 2>&1; then printf 'git=ok\n'; else printf 'git=missing\n'; fi
+if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+  printf 'systemd=ok\n'
+else
+  printf 'systemd=missing\n'
+fi
+if command -v loginctl >/dev/null 2>&1; then
+  linger="$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null || echo unknown)"
+  printf 'linger=%s\n' "$linger"
+else
+  printf 'linger=unknown\n'
+fi
+"#;
+
+/// Real SSH-backed [`ServerRunner`] using hardened `build_ssh_command` and
+/// read-only `fetch_status`.
+#[derive(Clone, Default)]
+pub struct SshServerRunner;
+
+impl SshServerRunner {
+    fn run_ssh(
+        destination: &str,
+        remote_bin: &str,
+        args: &[String],
+        timeout: Duration,
+    ) -> Result<(i32, String, String), SetupError> {
+        validate_destination(destination).map_err(SetupError::non_retryable)?;
+        let mut opts = SshOptions::new(destination.to_owned());
+        opts.remote_bin = remote_bin.to_owned();
+        let mut cmd = build_ssh_command(&opts, args).map_err(SetupError::non_retryable)?;
+        run_bounded(&mut cmd, Stdio::null(), timeout)
+    }
+}
+
+fn run_bounded(
+    cmd: &mut Command,
+    stdin: Stdio,
+    timeout: Duration,
+) -> Result<(i32, String, String), SetupError> {
+    let mut child = chasm_core::spawn::spawn(
+        cmd.stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|e| SetupError::new(format!("couldn't start ssh: {e}")))?;
+
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let out_t = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.take(MAX_CMD_OUTPUT).read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let err_t = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.take(MAX_CMD_OUTPUT).read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_t.join();
+                let _ = err_t.join();
+                return Err(SetupError::new("SSH command timed out."));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_t.join();
+                let _ = err_t.join();
+                return Err(SetupError::new(format!("failed waiting on ssh: {e}")));
+            }
+        }
+    };
+    let out = out_t.join().unwrap_or_default();
+    let err = err_t.join().unwrap_or_default();
+    Ok((status.code().unwrap_or(-1), out, err))
+}
+
+impl ServerRunner for SshServerRunner {
+    fn preflight(&self, target: &SetupTarget) -> Result<Preflight, SetupError> {
+        let args = vec![
+            "-c".to_owned(),
+            PREFLIGHT_SCRIPT.to_owned(),
+            "--".to_owned(),
+            target.channel.clone(),
+        ];
+        let (code, stdout, stderr) =
+            Self::run_ssh(&target.destination, "sh", &args, PREFLIGHT_TIMEOUT)?;
+        if code != 0 {
+            let msg = if stderr.trim().is_empty() {
+                format!("SSH exited with status {code}.")
+            } else {
+                stderr.trim().to_owned()
+            };
+            return Err(SetupError::new(msg));
+        }
+
+        let mut account = target.account_hint().to_owned();
+        let mut os = String::new();
+        let mut arch = String::new();
+        let mut bin: Option<String> = None;
+        let mut git = CheckResult::Unknown {
+            detail: "not checked".into(),
+        };
+        let mut systemd_user = CheckResult::Unknown {
+            detail: "not checked".into(),
+        };
+        let mut linger = CheckResult::Unknown {
+            detail: "not checked".into(),
+        };
+
+        for line in stdout.lines() {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            match k {
+                "user" if !v.is_empty() => account = v.to_owned(),
+                "os" => os = v.to_owned(),
+                "arch" => arch = v.to_owned(),
+                "bin" if !v.is_empty() => bin = Some(v.to_owned()),
+                "git" => {
+                    git = if v == "ok" {
+                        CheckResult::Ok
+                    } else {
+                        CheckResult::Failed {
+                            detail: "missing".into(),
+                        }
+                    };
+                }
+                "systemd" => {
+                    systemd_user = if v == "ok" {
+                        CheckResult::Ok
+                    } else {
+                        CheckResult::Failed {
+                            detail: "user bus unavailable".into(),
+                        }
+                    };
+                }
+                "linger" => {
+                    linger = match v {
+                        "yes" => CheckResult::Ok,
+                        "no" => CheckResult::Failed {
+                            detail: "disabled".into(),
+                        },
+                        other => CheckResult::Unknown {
+                            detail: other.to_owned(),
+                        },
+                    };
+                }
+                _ => {}
+            }
+        }
+        let platform = (!os.is_empty()).then(|| format!("{os}-{arch}"));
+        let installation = match bin.as_deref() {
+            None => InstallationStatus::Missing,
+            Some(remote_bin) => {
+                let cfg = target.ssh_config(Some(remote_bin));
+                match fetch_status(&cfg) {
+                    Ok(status) => match status.daemon_state {
+                        DaemonState::Running => {
+                            if classify_protocol_skew(&status).is_some() {
+                                InstallationStatus::ProtocolMismatch(Box::new(status))
+                            } else {
+                                InstallationStatus::Compatible(Box::new(status))
+                            }
+                        }
+                        DaemonState::ProtocolMismatch => {
+                            InstallationStatus::ProtocolMismatch(Box::new(status))
+                        }
+                        DaemonState::NotRunning => InstallationStatus::Stopped(Box::new(status)),
+                        other => InstallationStatus::Broken {
+                            detail: format!(
+                                "Chasm on {} reported {other:?}{}.",
+                                target.host_label(),
+                                status
+                                    .error
+                                    .as_deref()
+                                    .map_or(String::new(), |e| format!(": {e}"))
+                            ),
+                        },
+                    },
+                    Err(SshError::ProtocolMismatch {
+                        message, protocol, ..
+                    }) => InstallationStatus::ProtocolMismatch(Box::new(BridgeStatus {
+                        bridge_protocol: chasm_client::bridge::BRIDGE_PROTOCOL,
+                        channel: target.channel.clone(),
+                        daemon_state: DaemonState::ProtocolMismatch,
+                        compatible: false,
+                        client_protocol: chasm_protocol::PROTOCOL,
+                        daemon_protocol: protocol,
+                        protocol_min: protocol,
+                        protocol_max: protocol,
+                        store_id: None,
+                        instance: None,
+                        build_id: None,
+                        build_seq: None,
+                        phase: None,
+                        scheduler_enabled: None,
+                        refusal: Some(message),
+                        service_state: None,
+                        error: None,
+                        hostname: Some(target.host_label().to_owned()),
+                        platform: None,
+                    })),
+                    Err(err) => InstallationStatus::Broken {
+                        detail: format!("Couldn't check Chasm on {}: {err}", target.host_label()),
+                    },
+                }
+            }
+        };
+
+        Ok(Preflight {
+            destination: target.destination.clone(),
+            channel: target.channel.clone(),
+            account,
+            platform,
+            remote_bin: bin,
+            installation,
+            systemd_user,
+            linger,
+            git,
+        })
+    }
+
+    fn copy_binaries(
+        &self,
+        target: &SetupTarget,
+        is_update: bool,
+    ) -> Result<InstallReceipt, SetupError> {
+        let local_archive = resolve_local_headless_archive()?;
+        let args = vec![
+            "-c".to_owned(),
+            "d=$(mktemp -d \"${TMPDIR:-/tmp}/chasm-install.XXXXXX\") && if tar -xzf - -C \"$d\"; then printf '%s\\n' \"$d\"; else rm -rf -- \"$d\"; exit 1; fi".to_owned(),
+        ];
+        let mut opts = SshOptions::new(target.destination.clone());
+        opts.remote_bin = "sh".to_owned();
+        let mut cmd = build_ssh_command(&opts, &args).map_err(SetupError::non_retryable)?;
+        let archive_file = std::fs::File::open(&local_archive).map_err(|e| {
+            SetupError::new(format!("couldn't read {}: {e}", local_archive.display()))
+        })?;
+        let (code, stdout, stderr) =
+            run_bounded(&mut cmd, Stdio::from(archive_file), INSTALL_TIMEOUT)?;
+        if code != 0 {
+            return Err(SetupError::new(format!(
+                "Couldn't copy Chasm binaries to {}: {}",
+                target.host_label(),
+                stderr.trim()
+            )));
+        }
+        let staging_dir = stdout.trim().to_owned();
+        if staging_dir.is_empty() || !staging_dir.starts_with('/') {
+            return Err(SetupError::new("Remote staging directory was invalid."));
+        }
+        let installer_path = format!("{staging_dir}/chasm-linux/install");
+        Ok(InstallReceipt {
+            target: target.clone(),
+            staging_dir,
+            is_update,
+            installer_path,
+        })
+    }
+
+    fn start_service(&self, receipt: &InstallReceipt) -> Result<(), SetupError> {
+        let args = vec![
+            receipt.installer_path.clone(),
+            "--headless".to_owned(),
+            "--channel".to_owned(),
+            receipt.target.channel.clone(),
+        ];
+        let (code, _, stderr) = Self::run_ssh(
+            &receipt.target.destination,
+            "python3",
+            &args,
+            INSTALL_TIMEOUT,
+        )?;
+        if code != 0 {
+            return Err(SetupError::new(format!(
+                "Couldn't start Chasm service on {}: {}",
+                receipt.target.host_label(),
+                stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    fn verify_service(&self, receipt: &InstallReceipt) -> Result<VerifiedServer, SetupError> {
+        let pf = self.preflight(&receipt.target)?;
+        match &pf.linger {
+            CheckResult::Ok => {}
+            CheckResult::Failed { .. } => {
+                return Err(SetupError::new(format!(
+                    "Agents would stop when you disconnect. Enable lingering on {} (loginctl enable-linger {}).",
+                    receipt.target.host_label(),
+                    pf.account
+                )));
+            }
+            CheckResult::Unknown { detail } => {
+                return Err(SetupError::new(format!(
+                    "Couldn't verify that agents survive logout on {} ({detail}). Enable lingering with `loginctl enable-linger {}`, then retry.",
+                    receipt.target.host_label(),
+                    pf.account
+                )));
+            }
+        }
+        let status = match pf.installation {
+            InstallationStatus::Compatible(st) => st,
+            other => {
+                return Err(SetupError::new(format!(
+                    "Service check failed on {}: {other:?}",
+                    receipt.target.host_label()
+                )));
+            }
+        };
+        let store_id = status
+            .store_id
+            .filter(|s| validate_store_id(s).is_ok())
+            .ok_or_else(|| SetupError::new("Server daemon didn't report a valid store ID."))?;
+        // Staging cleanup runs in `cleanup_staging` only after `HostRegistry`
+        // persists the new registration, so a registration failure can still
+        // invoke the staged installer during rollback.
+        Ok(VerifiedServer {
+            destination: receipt.target.destination.clone(),
+            channel: receipt.target.channel.clone(),
+            store_id,
+            remote_bin: pf.remote_bin,
+            display_name: status
+                .hostname
+                .clone()
+                .filter(|h| !h.trim().is_empty())
+                .unwrap_or_else(|| receipt.target.host_label().to_owned()),
+            hostname: status.hostname,
+        })
+    }
+
+    fn cleanup_staging(&self, receipt: &InstallReceipt) {
+        let _ = Self::run_ssh(
+            &receipt.target.destination,
+            "sh",
+            &[
+                "-c".to_owned(),
+                "rm -rf -- \"$1\"".to_owned(),
+                "--".to_owned(),
+                receipt.staging_dir.clone(),
+            ],
+            PREFLIGHT_TIMEOUT,
+        );
+    }
+
+    fn rollback(&self, receipt: &InstallReceipt) -> Result<(), String> {
+        let mut errors = Vec::new();
+        if receipt.is_update {
+            errors.push(format!(
+                "Update rollback on {} requires manual restoration of the previous binaries.",
+                receipt.target.host_label()
+            ));
+        } else {
+            match Self::run_ssh(
+                &receipt.target.destination,
+                "python3",
+                &[
+                    receipt.installer_path.clone(),
+                    "--headless".to_owned(),
+                    "--uninstall".to_owned(),
+                    "--channel".to_owned(),
+                    receipt.target.channel.clone(),
+                ],
+                INSTALL_TIMEOUT,
+            ) {
+                Ok((0, _, _)) => {}
+                Ok((code, _, stderr)) => {
+                    errors.push(format!("uninstall exited {code}: {}", stderr.trim()));
+                }
+                Err(err) => errors.push(err.message),
+            }
+        }
+        self.cleanup_staging(receipt);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+}
+
+fn resolve_local_headless_archive() -> Result<PathBuf, SetupError> {
+    if let Some(path) = std::env::var_os("CHASM_HEADLESS_ARCHIVE") {
+        let p = PathBuf::from(path);
+        if p.is_file() {
+            return Ok(p);
+        }
+        return Err(SetupError::non_retryable(format!(
+            "CHASM_HEADLESS_ARCHIVE points to missing file: {}",
+            p.display()
+        )));
+    }
+    Err(SetupError::non_retryable(
+        "No matching Linux headless archive was found locally. Use the manual installation instructions below or set CHASM_HEADLESS_ARCHIVE.",
+    ))
+}

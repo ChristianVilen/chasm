@@ -130,7 +130,11 @@ impl TerminalPane {
             );
             return;
         };
-        if !matches!(self.viewer.status(), Status::Ready(_)) {
+        if !self
+            .viewer
+            .as_ref()
+            .is_some_and(|v| matches!(v.status(), Status::Ready(_)))
+        {
             self.show_notice("Cannot paste image: terminal not ready".into(), cx);
             return;
         }

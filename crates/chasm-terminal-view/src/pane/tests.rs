@@ -253,7 +253,7 @@ fn terminal_pane_syncs_theme_live_without_resending_on_zoom_or_font(cx: &mut Tes
             TerminalEndpoint::local(paths.clone()),
             id,
             run,
-            viewer.take().unwrap(),
+            Some(viewer.take().unwrap()),
             gpui::Task::ready(()),
             window,
             cx,
@@ -403,7 +403,7 @@ fn terminal_pane_opens_with_preconfigured_theme_and_without_theme_global(cx: &mu
                 TerminalEndpoint::local(paths.clone()),
                 id2,
                 RunSeq(1),
-                viewer.take().unwrap(),
+                Some(viewer.take().unwrap()),
                 gpui::Task::ready(()),
                 window,
                 cx,
@@ -444,7 +444,7 @@ fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
             TerminalEndpoint::local(paths.clone()),
             id,
             run,
-            viewer.take().unwrap(),
+            Some(viewer.take().unwrap()),
             gpui::Task::ready(()),
             window,
             cx,
@@ -599,7 +599,7 @@ fn remote_terminal_blocks_offline_input_keeps_screen_and_reattaches_same_run(
             endpoint,
             id,
             run,
-            viewer.take().unwrap(),
+            Some(viewer.take().unwrap()),
             gpui::Task::ready(()),
             window,
             cx,
@@ -657,7 +657,7 @@ fn remote_terminal_blocks_offline_input_keeps_screen_and_reattaches_same_run(
         .unwrap();
     write_msg(&mut socket2, &Event::Frame(Box::new(frame2))).unwrap();
     pane.update(cx, |pane, cx| {
-        pane.viewer = viewer2;
+        pane.viewer = Some(viewer2);
         pane.suspended = false;
         pane.needs_reattach = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -708,12 +708,12 @@ fn remote_reconnect_while_host_disconnected_waits_and_reattaches_on_ready(cx: &m
             endpoint,
             id,
             run,
-            viewer.take().unwrap(),
+            Some(viewer.take().unwrap()),
             gpui::Task::ready(()),
             window,
             cx,
         );
-        p.set_on_reconnect(|_, _| Ok(None));
+        p.set_on_reconnect(|_, _| Ok(ReconnectOutcome::WaitingForHost));
         p
     });
     cx.run_until_parked();
@@ -778,5 +778,43 @@ fn remote_reconnect_while_host_disconnected_waits_and_reattaches_on_ready(cx: &m
         assert!(!pane.needs_reattach());
         assert!(!pane.waiting_for_host);
         assert!(!pane.takes_input());
+    });
+}
+
+#[gpui::test]
+fn open_suspended_skips_viewer_attach_until_reconnected(cx: &mut TestAppContext) {
+    cx.update(chasm_ui::theme::init);
+    cx.update(crate::bind_keys);
+    let id: TerminalId = format!("{:026}", 101).parse().unwrap();
+    let run = RunSeq(1);
+    let cfg = chasm_client::ssh::SshConfig::new(
+        chasm_client::ssh::SshTransport::Command {
+            program: std::path::PathBuf::from("/bin/false"),
+            args: Vec::new(),
+            env: Vec::new(),
+        },
+        "stable",
+    )
+    .with_pinned_store_id("store-suspended");
+    let endpoint = TerminalEndpoint::remote(cfg.clone()).unwrap();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        TerminalPane::open_suspended(endpoint, id, run, true, window, cx)
+    });
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.viewer.is_none());
+        assert!(pane.suspended);
+        assert!(pane.needs_reattach());
+        assert!(pane.waiting_for_host);
+        assert!(!pane.takes_input());
+    });
+
+    let fresh_endpoint = TerminalEndpoint::remote(cfg).unwrap();
+    pane.update(cx, |pane, cx| {
+        pane.reconnect_with_endpoint(fresh_endpoint, cx);
+        assert!(pane.viewer.is_some());
+        assert!(!pane.suspended);
+        assert!(!pane.needs_reattach());
+        assert!(!pane.waiting_for_host);
+        assert!(matches!(pane.status(), Status::Connecting));
     });
 }

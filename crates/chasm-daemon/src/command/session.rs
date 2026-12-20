@@ -80,14 +80,13 @@ pub(super) fn decide(
                 {
                     crate::remote::record_activity(
                         tx,
-                        &format!("start:{session}"),
-                        chasm_protocol::RemoteActivityKind::WorkerStarted {},
-                        session,
-                        Some(parent),
-                        Some(&cwd),
-                        owner.as_ref().map(|o| &o.project),
-                        None,
-                        now,
+                        crate::remote::Activity::Started {
+                            session,
+                            parent,
+                            worktree: Some(&cwd),
+                            project: owner.as_ref().map(|o| &o.project),
+                            at_ms: now,
+                        },
                     )?;
                 }
                 start_mode(

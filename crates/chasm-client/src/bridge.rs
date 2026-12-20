@@ -19,11 +19,17 @@
 //! daemon or shim IPC socket, neither `chasmd` nor `chasm-shim` changes wire
 //! format and heartbeat timeout enforcement lives strictly on the bridge.
 
+use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::time::Duration;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use chasm_shim_protocol::framing::{HEADER_LEN, MAX_FRAME_LEN};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Version of the `chasm bridge` handshake and tagged framing protocol.
 pub const BRIDGE_PROTOCOL: u16 = 1;
@@ -75,6 +81,15 @@ pub const DEFAULT_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Default timeout for a stalled write on the bridge transport.
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Default maximum queued data frames in a bridge [`Outbox`].
+pub const DEFAULT_MAX_DATA_FRAMES: usize = 1024;
+/// Default maximum queued data bytes in a bridge [`Outbox`].
+pub const DEFAULT_MAX_DATA_BYTES: usize = 32 << 20;
+/// Default maximum queued control frames (pings/pongs) in a bridge [`Outbox`].
+pub const DEFAULT_MAX_CONTROL_FRAMES: usize = 256;
+/// Default maximum queued control bytes in a bridge [`Outbox`].
+pub const DEFAULT_MAX_CONTROL_BYTES: usize = 64 << 10;
 
 /// Timing parameters for the bridge heartbeat and startup handshake.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +240,34 @@ pub struct BridgeStatus {
     pub platform: Option<String>,
 }
 
+impl BridgeStatus {
+    /// Builds a non-compatible status snapshot for channels where no live,
+    /// compatible daemon is reachable.
+    pub fn unavailable(channel: String, daemon_state: DaemonState, client_protocol: u16) -> Self {
+        Self {
+            bridge_protocol: BRIDGE_PROTOCOL,
+            channel,
+            daemon_state,
+            compatible: false,
+            client_protocol,
+            daemon_protocol: None,
+            protocol_min: None,
+            protocol_max: None,
+            store_id: None,
+            instance: None,
+            build_id: None,
+            build_seq: None,
+            phase: None,
+            scheduler_enabled: None,
+            refusal: None,
+            service_state: None,
+            error: None,
+            hostname: None,
+            platform: None,
+        }
+    }
+}
+
 /// Decoded frame on the tagged bridge stream after the ready handshake.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgeFrame {
@@ -284,21 +327,354 @@ pub enum BulkFrame {
 
 /// Validates a transfer ID for safe use as both a ref component and filename.
 pub fn validate_transfer_id(id: &str) -> Result<(), String> {
-    if id.is_empty() || id.len() > 128 {
-        return Err(format!("invalid transfer_id {id:?}: bad length"));
+    chasm_core::remote::validate_transfer_id(id)
+        .map_err(|reason| format!("invalid transfer_id {id:?}: {reason}"))
+}
+
+/// Formats raw bytes as lowercase hexadecimal.
+pub fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
     }
-    if id.starts_with('.') || id.ends_with('.') || id.contains("..") {
-        return Err(format!("invalid transfer_id {id:?}: unsafe dot sequence"));
+    out
+}
+
+/// Feeds up to `max_len` bytes from `path` into `hasher`, returning the number
+/// of bytes read.
+pub fn feed_file_prefix_into_hasher(
+    path: &Path,
+    max_len: u64,
+    hasher: &mut Sha256,
+) -> io::Result<u64> {
+    let mut file = File::open(path)?;
+    let mut read_total = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    while read_total < max_len {
+        let want = ((max_len - read_total) as usize).min(buf.len());
+        let n = file.read(&mut buf[..want])?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        read_total += n as u64;
     }
-    if !id
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
-    {
-        return Err(format!(
-            "invalid transfer_id {id:?}: contains forbidden characters"
-        ));
+    Ok(read_total)
+}
+
+/// Computes the lowercase SHA-256 hex digest of up to the first `max_len`
+/// bytes of `path`.
+pub fn hash_file_prefix(path: &Path, max_len: u64) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    feed_file_prefix_into_hasher(path, max_len, &mut hasher)?;
+    Ok(hex_lower(&hasher.finalize()))
+}
+
+/// Returns whether an inner daemon IPC payload decodes to
+/// [`chasm_protocol::ClientMsg::ShutdownForUpgrade`].
+pub fn is_shutdown_for_upgrade(payload: &[u8]) -> bool {
+    // Fast skip before JSON decode for normal traffic; also check escaped JSON.
+    (payload.windows(18).any(|w| w == b"ShutdownForUpgrade") || payload.contains(&b'\\'))
+        && matches!(
+            chasm_protocol::wire::decode::<chasm_protocol::ClientMsg>(payload),
+            Ok(chasm_protocol::ClientMsg::ShutdownForUpgrade { .. })
+        )
+}
+
+/// Capacity limits for a bridge [`Outbox`], with separate bounds so control
+/// frames have reserved headroom during data bursts yet cannot grow unboundedly
+/// under ping floods.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueLimits {
+    pub max_data_frames: usize,
+    pub max_data_bytes: usize,
+    pub max_control_frames: usize,
+    pub max_control_bytes: usize,
+}
+
+impl Default for QueueLimits {
+    fn default() -> Self {
+        Self {
+            max_data_frames: DEFAULT_MAX_DATA_FRAMES,
+            max_data_bytes: DEFAULT_MAX_DATA_BYTES,
+            max_control_frames: DEFAULT_MAX_CONTROL_FRAMES,
+            max_control_bytes: DEFAULT_MAX_CONTROL_BYTES,
+        }
     }
-    Ok(())
+}
+
+/// How closing an [`Outbox`] handles frames that are already queued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownMode {
+    /// Deliver already-queued frames before stopping the writer.
+    Drain,
+    /// Discard queued frames immediately so the writer exits promptly.
+    Abort,
+}
+
+/// Outbound framed bridge message with control priority over data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outbound {
+    Control(Vec<u8>),
+    Data(Vec<u8>),
+}
+
+struct OutboxState {
+    control: VecDeque<Vec<u8>>,
+    control_bytes: usize,
+    data: VecDeque<Vec<u8>>,
+    data_bytes: usize,
+    closed: bool,
+}
+
+impl OutboxState {
+    fn pop_next(&mut self) -> Option<Vec<u8>> {
+        if let Some(frame) = self.control.pop_front() {
+            self.control_bytes -= frame.len();
+            return Some(frame);
+        }
+        if let Some(frame) = self.data.pop_front() {
+            self.data_bytes -= frame.len();
+            return Some(frame);
+        }
+        None
+    }
+}
+
+enum NextFrame {
+    Frame(Vec<u8>),
+    SendPing,
+    Closed,
+}
+
+/// Shared bounded outbound frame queue used by both `chasm bridge` and
+/// [`crate::ssh::SshConnector`].
+pub struct Outbox {
+    state: Mutex<OutboxState>,
+    wake: Condvar,
+    limits: QueueLimits,
+}
+
+impl Outbox {
+    pub fn new(limits: QueueLimits) -> Self {
+        Self {
+            state: Mutex::new(OutboxState {
+                control: VecDeque::new(),
+                control_bytes: 0,
+                data: VecDeque::new(),
+                data_bytes: 0,
+                closed: false,
+            }),
+            wake: Condvar::new(),
+            limits,
+        }
+    }
+
+    /// Enqueues a control or data frame if the queue is open and within its
+    /// configured limits. Returns `false` if closed or at capacity.
+    pub fn enqueue(&self, item: Outbound) -> bool {
+        let mut q = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if q.closed {
+            return false;
+        }
+        match item {
+            Outbound::Control(frame) => {
+                let Some(next_bytes) = q.control_bytes.checked_add(frame.len()) else {
+                    return false;
+                };
+                if q.control.len() >= self.limits.max_control_frames
+                    || next_bytes > self.limits.max_control_bytes
+                {
+                    return false;
+                }
+                q.control_bytes = next_bytes;
+                q.control.push_back(frame);
+            }
+            Outbound::Data(frame) => {
+                let Some(next_bytes) = q.data_bytes.checked_add(frame.len()) else {
+                    return false;
+                };
+                if q.data.len() >= self.limits.max_data_frames
+                    || next_bytes > self.limits.max_data_bytes
+                {
+                    return false;
+                }
+                q.data_bytes = next_bytes;
+                q.data.push_back(frame);
+            }
+        }
+        self.wake.notify_all();
+        true
+    }
+
+    pub fn enqueue_control(&self, frame: Vec<u8>) -> bool {
+        self.enqueue(Outbound::Control(frame))
+    }
+
+    pub fn enqueue_data(&self, frame: Vec<u8>) -> bool {
+        self.enqueue(Outbound::Data(frame))
+    }
+
+    /// Closes the queue and wakes the writer thread.
+    pub fn close(&self, mode: ShutdownMode) {
+        let mut q = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        q.closed = true;
+        if mode == ShutdownMode::Abort {
+            q.control.clear();
+            q.control_bytes = 0;
+            q.data.clear();
+            q.data_bytes = 0;
+        }
+        self.wake.notify_all();
+    }
+
+    fn wait_next(&self, stop: &AtomicBool, last_ping: Instant, hb_interval: Duration) -> NextFrame {
+        let mut q = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(frame) = q.pop_next() {
+                return NextFrame::Frame(frame);
+            }
+            if q.closed || stop.load(Ordering::Acquire) {
+                return NextFrame::Closed;
+            }
+            let wait = hb_interval.saturating_sub(last_ping.elapsed());
+            if wait.is_zero() {
+                return NextFrame::SendPing;
+            }
+            q = self
+                .wake
+                .wait_timeout(q, wait)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+/// Shared heartbeat, wake-probe, and stalled-write timing state for a bridge
+/// connection.
+pub struct HeartbeatState {
+    started: Instant,
+    last_peer_ms: AtomicU64,
+    write_started_ms: AtomicU64,
+    next_ping_seq: AtomicU64,
+    wake_seq: AtomicU64,
+    wake_deadline_ms: AtomicU64,
+}
+
+impl Default for HeartbeatState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HeartbeatState {
+    pub fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            last_peer_ms: AtomicU64::new(1),
+            write_started_ms: AtomicU64::new(0),
+            next_ping_seq: AtomicU64::new(0),
+            wake_seq: AtomicU64::new(0),
+            wake_deadline_ms: AtomicU64::new(0),
+        }
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis().max(1) as u64
+    }
+
+    pub fn note_peer_activity(&self) {
+        self.last_peer_ms.store(self.now_ms(), Ordering::Release);
+    }
+
+    pub fn note_pong(&self, seq: u64) {
+        let waiting = self.wake_seq.load(Ordering::Acquire);
+        if waiting != 0 && seq >= waiting {
+            self.wake_deadline_ms.store(0, Ordering::Release);
+        }
+    }
+
+    pub fn next_ping_seq(&self) -> u64 {
+        self.next_ping_seq.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Advances the ping sequence counter and arms a bounded pong deadline.
+    pub fn arm_wake_probe(&self, timeout: Duration) -> u64 {
+        let seq = self.next_ping_seq();
+        let deadline = self.now_ms().saturating_add(timeout.as_millis() as u64);
+        self.wake_seq.store(seq, Ordering::Release);
+        self.wake_deadline_ms.store(deadline, Ordering::Release);
+        seq
+    }
+
+    pub fn deadline(&self, timeout: Duration) -> Instant {
+        let now = self.now_ms();
+        let last = self.last_peer_ms.load(Ordering::Acquire);
+        let hb_due = last.saturating_add(timeout.as_millis().max(1) as u64);
+        let wake_due = self.wake_deadline_ms.load(Ordering::Acquire);
+        let due = if wake_due != 0 {
+            hb_due.min(wake_due)
+        } else {
+            hb_due
+        };
+        if due <= now {
+            Instant::now()
+        } else {
+            Instant::now() + Duration::from_millis(due - now)
+        }
+    }
+
+    pub fn heartbeat_expired(&self, timeout: Duration) -> bool {
+        let last = self.last_peer_ms.load(Ordering::Acquire);
+        self.now_ms().saturating_sub(last) >= timeout.as_millis().max(1) as u64
+    }
+
+    pub fn mark_write_start(&self) {
+        self.write_started_ms
+            .store(self.now_ms(), Ordering::Release);
+    }
+
+    pub fn mark_write_end(&self) {
+        self.write_started_ms.store(0, Ordering::Release);
+    }
+
+    pub fn write_stalled(&self, timeout: Duration) -> bool {
+        let started = self.write_started_ms.load(Ordering::Acquire);
+        started != 0 && self.now_ms().saturating_sub(started) >= timeout.as_millis().max(1) as u64
+    }
+}
+
+/// Runs the outbound bridge writer loop, sending queued frames (control before
+/// data) and periodic heartbeat pings until `outbox` drains/aborts or a write
+/// fails. Calls `on_error` when writing or flushing fails.
+pub fn run_outbox_writer<W: Write>(
+    mut writer: W,
+    outbox: &Outbox,
+    heartbeat: &HeartbeatState,
+    stop: &AtomicBool,
+    heartbeat_interval: Duration,
+    on_error: impl FnOnce(),
+) {
+    let hb_interval = heartbeat_interval.max(Duration::from_millis(25));
+    let mut last_ping = Instant::now();
+    loop {
+        let frame = match outbox.wait_next(stop, last_ping, hb_interval) {
+            NextFrame::Frame(frame) => frame,
+            NextFrame::SendPing => {
+                last_ping = Instant::now();
+                encode_ping_frame(heartbeat.next_ping_seq())
+            }
+            NextFrame::Closed => break,
+        };
+        heartbeat.mark_write_start();
+        let res = writer.write_all(&frame).and_then(|()| writer.flush());
+        heartbeat.mark_write_end();
+        if res.is_err() {
+            on_error();
+            break;
+        }
+    }
 }
 
 /// Validates a lowercase/hex SHA-256 digest string.
@@ -976,5 +1352,94 @@ mod tests {
         assert!(validate_store_id("0123456789abcdef").is_ok());
         assert!(validate_store_id("").is_err());
         assert!(validate_store_id("bad id").is_err());
+    }
+
+    #[test]
+    fn outbox_enforces_separate_bounded_control_and_data_queues() {
+        let limits = QueueLimits {
+            max_data_frames: 2,
+            max_data_bytes: 100,
+            max_control_frames: 2,
+            max_control_bytes: 40,
+        };
+        let outbox = Outbox::new(limits);
+
+        // Fill data queue to capacity; third data frame is rejected.
+        assert!(outbox.enqueue_data(vec![1; 10]));
+        assert!(outbox.enqueue_data(vec![2; 10]));
+        assert!(!outbox.enqueue_data(vec![3; 10]));
+
+        // Control frames still have reserved headroom even when data is full,
+        // and are themselves bounded against flooding.
+        assert!(outbox.enqueue_control(vec![9; 10]));
+        assert!(outbox.enqueue_control(vec![8; 10]));
+        assert!(!outbox.enqueue_control(vec![7; 10]));
+
+        // Control frames drain first in FIFO order, followed by data.
+        let stop = AtomicBool::new(false);
+        let far = Duration::from_secs(60);
+        let now = Instant::now();
+        outbox.close(ShutdownMode::Drain);
+        assert!(matches!(
+            outbox.wait_next(&stop, now, far),
+            NextFrame::Frame(v) if v == [9; 10]
+        ));
+        assert!(matches!(
+            outbox.wait_next(&stop, now, far),
+            NextFrame::Frame(v) if v == [8; 10]
+        ));
+        assert!(matches!(
+            outbox.wait_next(&stop, now, far),
+            NextFrame::Frame(v) if v == [1; 10]
+        ));
+        assert!(matches!(
+            outbox.wait_next(&stop, now, far),
+            NextFrame::Frame(v) if v == [2; 10]
+        ));
+        assert!(matches!(
+            outbox.wait_next(&stop, now, far),
+            NextFrame::Closed
+        ));
+
+        // Abort discards queued frames immediately.
+        let outbox = Outbox::new(limits);
+        assert!(outbox.enqueue_data(vec![1; 10]));
+        assert!(outbox.enqueue_control(vec![9; 10]));
+        outbox.close(ShutdownMode::Abort);
+        assert!(matches!(
+            outbox.wait_next(&stop, now, far),
+            NextFrame::Closed
+        ));
+    }
+
+    #[test]
+    fn heartbeat_state_wake_probe_clears_on_matching_or_newer_pong() {
+        let hb = HeartbeatState::new();
+        let seq = hb.arm_wake_probe(Duration::from_millis(500));
+        assert_eq!(seq, 1);
+        let armed = hb.wake_deadline_ms.load(Ordering::Acquire);
+        assert!(armed > 0);
+        // Older pong (0) does not clear it.
+        hb.note_pong(0);
+        assert_eq!(hb.wake_deadline_ms.load(Ordering::Acquire), armed);
+        // Matching pong clears it.
+        hb.note_pong(seq);
+        assert_eq!(hb.wake_deadline_ms.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn shutdown_for_upgrade_detection_handles_plain_and_escaped_json() {
+        let plain = chasm_protocol::wire::encode(&chasm_protocol::ClientMsg::ShutdownForUpgrade {
+            build_seq: 42,
+        })
+        .unwrap();
+        // `wire::encode` prefixes the length/CRC header; pass just the JSON payload.
+        assert!(is_shutdown_for_upgrade(&plain[HEADER_LEN..]));
+
+        let escaped = br#"{"ShutdownFor\u0055pgrade":{"build_seq":42}}"#;
+        assert!(is_shutdown_for_upgrade(escaped));
+
+        let other = br#"{"Unsubscribe":{"sub":1}}"#;
+        assert!(!is_shutdown_for_upgrade(other));
     }
 }

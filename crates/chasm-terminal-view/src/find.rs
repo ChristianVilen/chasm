@@ -391,8 +391,10 @@ impl TerminalPane {
 
     /// An empty query supersedes a sent request even if no edit follows.
     fn cancel_find(&self) {
-        if self.find.as_ref().is_some_and(|bar| bar.pending.is_some()) {
-            let _ = self.viewer.find(FindQuery {
+        if self.find.as_ref().is_some_and(|bar| bar.pending.is_some())
+            && let Some(viewer) = &self.viewer
+        {
+            let _ = viewer.find(FindQuery {
                 id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                 ..FindQuery::default()
             });
@@ -427,8 +429,11 @@ impl TerminalPane {
         let Some(bar) = &mut self.find else {
             return;
         };
+        let Some(viewer) = &self.viewer else {
+            return;
+        };
         bar.delayed = None;
-        let hits = bar.ask(goal, then, seen, &self.viewer, cx);
+        let hits = bar.ask(goal, then, seen, viewer, cx);
         self.view.update(cx, |view, cx| view.set_hits(hits, cx));
         cx.notify();
     }

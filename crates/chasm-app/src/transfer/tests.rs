@@ -11,11 +11,12 @@ use chasm_protocol::{
 };
 
 use super::machine::{
-    BringBackContext, BringBackEvent, BringBackMachine, BringBackState, Effect,
-    INCOMING_REF_PREFIX, LARGE_TRANSFER_BYTES, LocalGitProject, PUBLISHING_NOTICE, PairingStatus,
-    RETURNS_REF_PREFIX, SeedContext, SeedEvent, SeedMachine, SeedStage, SeedState,
-    UseCurrentFilesContext, UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState,
-    is_large_transfer, seed_placeholder_project, unique_branch_name, validate_destination_branch,
+    ActionOutcome, ActionPurpose, BringBackContext, BringBackEvent, BringBackMachine,
+    BringBackState, Effect, INCOMING_REF_PREFIX, LARGE_TRANSFER_BYTES, LocalGitProject,
+    PUBLISHING_NOTICE, PairingStatus, RETURNS_REF_PREFIX, RunnerReply, SeedContext, SeedEvent,
+    SeedMachine, SeedStage, SeedState, TransferFailure, UseCurrentFilesContext,
+    UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer,
+    seed_placeholder_project, unique_branch_name, validate_destination_branch,
 };
 use super::origin::{
     TransferOrigin, TransferOriginStore, normalize_origin_url, read_local_origin_url,
@@ -348,11 +349,8 @@ fn seed_lists_local_projects_with_full_paths_and_never_preselects() {
         result: Ok(Box::new(seeded_rec)),
     });
     assert!(matches!(
-        m.state,
-        SeedState::Running {
-            stage: SeedStage::Finalizing,
-            ..
-        }
+        &m.state,
+        SeedState::Running { phase, .. } if phase.stage() == SeedStage::Finalizing
     ));
     match effects.as_slice() {
         [
@@ -379,11 +377,8 @@ fn seed_lists_local_projects_with_full_paths_and_never_preselects() {
         result: Ok(()),
     });
     assert!(matches!(
-        m.state,
-        SeedState::Running {
-            stage: SeedStage::ConfirmingLocalPairing,
-            ..
-        }
+        &m.state,
+        SeedState::Running { phase, .. } if phase.stage() == SeedStage::ConfirmingLocalPairing
     ));
     assert!(
         !effects
@@ -685,7 +680,9 @@ fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
     let op_gen = m.op_gen;
     let effects = m.apply(UseCurrentFilesEvent::BundlePrepared {
         op_gen,
-        result: Err("PreviewChanged: working tree changed since preview".into()),
+        result: Err(TransferFailure::PreviewChanged(
+            "PreviewChanged: working tree changed since preview".into(),
+        )),
     });
     assert!(matches!(effects.as_slice(), [Effect::FetchLocal { .. }]));
     assert!(matches!(
@@ -902,7 +899,7 @@ fn bring_back_defaults_safely_when_working_and_uses_returns_ref() {
             mode: TransferMode::CommittedOnly {},
             branch,
             ..
-        } if branch == "feat/csv-review"
+        } if branch.name == "feat/csv-review"
     ));
 
     // Colliding local review branch is deduplicated automatically.
@@ -913,7 +910,7 @@ fn bring_back_defaults_safely_when_working_and_uses_returns_ref() {
     });
     assert!(matches!(
         &m.state,
-        BringBackState::Inspecting { branch, .. } if branch == "feat/csv-review-2"
+        BringBackState::Inspecting { branch, .. } if branch.name == "feat/csv-review-2"
     ));
 
     let op_gen = m.op_gen;
@@ -1443,4 +1440,113 @@ fn transfer_sheet_escape_closes_without_reentry_panic(cx: &mut gpui::TestAppCont
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(closed.get());
+}
+
+#[test]
+fn handle_reply_routes_only_matching_action_purpose() {
+    let mut seed = SeedMachine::new(seed_ctx());
+    seed.apply(SeedEvent::SelectRepo {
+        project: ProjectId("p-a".into()),
+    });
+    let op_gen = seed.op_gen;
+    seed.apply(SeedEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview("h1", TransferMode::CommittedOnly {}, 0)),
+    });
+    let tid = TransferId("tr-purpose".into());
+    let effects = seed.apply(SeedEvent::Confirm {
+        transfer_id: tid.clone(),
+    });
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::ActLocal {
+            purpose: ActionPurpose::Prepare,
+            ..
+        }]
+    ));
+    let op_gen = seed.op_gen;
+    // Wrong purpose (e.g. DeletePairing or ConfirmLocalPairing) is ignored.
+    let ignored = seed.handle_reply(RunnerReply::ActionCompleted {
+        op_gen,
+        purpose: ActionPurpose::DeletePairing,
+        result: Ok(ActionOutcome::Empty),
+    });
+    assert!(ignored.is_empty());
+    assert!(matches!(
+        &seed.state,
+        SeedState::Running { phase, .. } if phase.stage() == SeedStage::PreparingBundle
+    ));
+    // Correct purpose advances to RegisteringDestination with ConfirmRemotePairing.
+    let manifest = sample_manifest("tr-purpose", "tip1", "h1", 64);
+    let next = seed.handle_reply(RunnerReply::ActionCompleted {
+        op_gen,
+        purpose: ActionPurpose::Prepare,
+        result: Ok(ActionOutcome::Prepared {
+            record: Box::new(sample_record("tr-purpose", "p-a", None)),
+            manifest,
+        }),
+    });
+    assert!(matches!(
+        next.as_slice(),
+        [Effect::ActRemote {
+            purpose: ActionPurpose::ConfirmRemotePairing,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        &seed.state,
+        SeedState::Running { phase, .. } if phase.stage() == SeedStage::RegisteringDestination
+    ));
+}
+
+#[test]
+fn ordinary_send_cancel_preserves_existing_pairings() {
+    let (mut m, _) = UseCurrentFilesMachine::new(launch_ctx(None, "Fix parser"));
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::PairingsLoaded {
+        op_gen,
+        result: Ok(vec![RepoPairing {
+            pairing_id: "pair-existing".into(),
+            source_store_id: "store-local".into(),
+            source_project_id: ProjectId("p-local".into()),
+            dest_store_id: "store-remote".into(),
+            dest_channel: "stable".into(),
+            dest_project_id: ProjectId("r1".into()),
+            dest_main_root: "/srv/r1".into(),
+            dest_common_git_dir: None,
+            origin_url: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }]),
+    });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview("h1", TransferMode::WorkingTree {}, 100)),
+    });
+    m.apply(UseCurrentFilesEvent::RemoteBranchesReady {
+        op_gen,
+        result: Ok(vec!["main".into()]),
+    });
+    m.apply(UseCurrentFilesEvent::Send {
+        transfer_id: TransferId("tr-cancel-send".into()),
+        request_id: LaunchRequestId(chasm_client::new_action_id()),
+    });
+    let effects = m.apply(UseCurrentFilesEvent::Cancel);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::CancelTransfer { .. }))
+    );
+    assert!(effects.iter().any(|e| matches!(e, Effect::Close)));
+    assert!(!effects.iter().any(|e| matches!(
+        e,
+        Effect::ActLocal {
+            purpose: ActionPurpose::DeletePairing,
+            ..
+        } | Effect::ActRemote {
+            purpose: ActionPurpose::DeletePairing,
+            ..
+        }
+    )));
 }

@@ -116,6 +116,10 @@ fn main() {
             bridge_read_bounded_rejects_truncated_and_corrupt_frames,
         ),
         (
+            "bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses",
+            bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses,
+        ),
+        (
             "bridge_bulk_transfer_upload_resume_download_and_rejections",
             bridge_bulk_transfer_upload_resume_download_and_rejections,
         ),
@@ -1011,6 +1015,129 @@ fn ssh_connector_probe_wake_disconnects_half_open_peer() {
 fn bridge_read_bounded_rejects_truncated_and_corrupt_frames() {
     let err = read_bounded_payload(&mut &[1u8, 0, 0][..], 1024).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+}
+
+fn bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses() {
+    let prepared = Chasm::prepare("bridge-split-ipc", 0);
+    let uid = std::os::unix::fs::MetadataExt::uid(&prepared.home.path().metadata().unwrap());
+    let paths = ChannelPaths::new(
+        Channel::parse(&prepared.channel).unwrap(),
+        prepared.home.path(),
+        uid,
+    );
+    daemon::ensure_data_dir(&paths.data_dir).unwrap();
+    let _lock = DaemonLock::try_acquire(&paths.data_dir).unwrap().unwrap();
+    paths.ensure_runtime_dir().unwrap();
+    let listener = UnixListener::bind(&prepared.socket).unwrap();
+
+    let server = std::thread::spawn(move || {
+        // First connection: bridge identity probe.
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let _hello: ClientMsg = wire::read(&mut reader).unwrap().unwrap();
+        let welcome = ServerMsg::Welcome {
+            protocol: PROTOCOL,
+            instance: "01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+            build_id: chasm_build::BUILD_ID.to_owned(),
+            build_seq: chasm_build::BUILD_SEQ,
+            projection_epoch: 1,
+            phase: chasm_protocol::DaemonPhase::Ready {},
+            store_id: "store-split".into(),
+        };
+        wire::write(&mut writer, &welcome).unwrap();
+        drop(reader);
+        drop(writer);
+
+        // Second connection: forwarded bridge session. Pause >250ms mid-header
+        // and mid-payload on both Welcome and a follow-up frame.
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let _hello: ClientMsg = wire::read(&mut reader).unwrap().unwrap();
+
+        let write_split = |w: &mut std::os::unix::net::UnixStream, msg: &ServerMsg| {
+            let bytes = wire::encode(msg).unwrap();
+            let header_split = 3;
+            let payload_split = 8 + (bytes.len() - 8) / 2;
+            w.write_all(&bytes[..header_split]).unwrap();
+            w.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            w.write_all(&bytes[header_split..payload_split]).unwrap();
+            w.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            w.write_all(&bytes[payload_split..]).unwrap();
+            w.flush().unwrap();
+        };
+
+        write_split(&mut writer, &welcome);
+        let reply = ServerMsg::CtlResult {
+            req: FetchId(7),
+            response: Box::new(chasm_protocol::ctl::Response::BrowserRequested),
+        };
+        write_split(&mut writer, &reply);
+
+        // Wait until client closes stdin/IPC.
+        let _ = wire::read::<ClientMsg>(&mut reader);
+    });
+
+    let mut child = spawn_bridge(
+        &prepared,
+        &[
+            "--channel",
+            &prepared.channel,
+            "--store-id",
+            "store-split",
+            "--heartbeat-ms",
+            "1000",
+            "--heartbeat-timeout-ms",
+            "5000",
+        ],
+    );
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    assert!(matches!(
+        read_handshake(&mut stdout).unwrap(),
+        BridgeHandshake::Ready(_)
+    ));
+
+    let hello_payload = serde_json::to_vec(&hello_msg(&prepared.channel, ClientKind::Ctl)).unwrap();
+    write_bridge_frame(&mut stdin, &BridgeFrame::Data(hello_payload)).unwrap();
+
+    let got_welcome = loop {
+        match read_bridge_frame(&mut stdout).unwrap() {
+            Some(BridgeFrame::Data(bytes)) => break wire::decode::<ServerMsg>(&bytes).unwrap(),
+            Some(BridgeFrame::Ping(seq)) => {
+                write_bridge_frame(&mut stdin, &BridgeFrame::Pong(seq)).unwrap();
+            }
+            other => panic!("unexpected frame before Welcome: {other:?}"),
+        }
+    };
+    assert!(matches!(
+        got_welcome,
+        ServerMsg::Welcome { ref store_id, .. } if store_id == "store-split"
+    ));
+
+    let got_reply = loop {
+        match read_bridge_frame(&mut stdout).unwrap() {
+            Some(BridgeFrame::Data(bytes)) => break wire::decode::<ServerMsg>(&bytes).unwrap(),
+            Some(BridgeFrame::Ping(seq)) => {
+                write_bridge_frame(&mut stdin, &BridgeFrame::Pong(seq)).unwrap();
+            }
+            other => panic!("unexpected frame before CtlResult: {other:?}"),
+        }
+    };
+    assert!(matches!(
+        got_reply,
+        ServerMsg::CtlResult {
+            req: FetchId(7),
+            ..
+        }
+    ));
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    server.join().unwrap();
 }
 
 fn bridge_bulk_transfer_upload_resume_download_and_rejections() {

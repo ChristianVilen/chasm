@@ -1,6 +1,8 @@
 //! Read-only host identity metadata and durable remote launch/activity
 //! queries backed by the tables added in migration `0026_host.sql`.
 
+use std::collections::HashSet;
+
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     CheckoutValidation, DirectoryEntry, FetchBody, FetchError, LaunchRequestId, LaunchStatus,
@@ -9,43 +11,20 @@ use chasm_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+pub(crate) use chasm_core::remote::{hostname, platform};
+
 /// Maximum number of `remote_activity` rows kept across retention passes.
 pub(crate) const MAX_STORED_ACTIVITY: usize = 10_000;
 
-/// The OS hostname reported by `gethostname`, when available and UTF-8.
-pub(crate) fn hostname() -> Option<String> {
-    #[cfg(unix)]
-    {
-        let mut buf = [0u8; 256];
-        // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
-        let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-        if rc != 0 {
-            return None;
-        }
-        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        let name = std::str::from_utf8(&buf[..end]).ok()?.trim();
-        (!name.is_empty()).then(|| name.to_owned())
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
-}
-
-/// The platform string reported in [`HostInfo`](chasm_protocol::HostInfo).
-pub(crate) fn platform() -> String {
-    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
-}
-
-struct LaunchRow {
-    state: String,
-    project_id: Option<String>,
-    branch: Option<String>,
-    worktree_path: Option<String>,
-    setup_step: Option<String>,
-    session_id: Option<String>,
-    prompt_id: Option<String>,
-    error: Option<String>,
+pub(crate) struct LaunchRow {
+    pub(crate) state: String,
+    pub(crate) project_id: Option<String>,
+    pub(crate) branch: Option<String>,
+    pub(crate) worktree_path: Option<String>,
+    pub(crate) setup_step: Option<String>,
+    pub(crate) session_id: Option<String>,
+    pub(crate) prompt_id: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
 /// Reads the durable status of `request_id` from `launch_requests`.
@@ -78,7 +57,20 @@ pub(crate) fn launch_status(
         .optional()
         .map_err(internal)?;
 
-    let Some(LaunchRow {
+    let Some(row) = row else {
+        return Ok(LaunchStatus::Missing {});
+    };
+
+    project_launch_status(request_id, row)
+}
+
+/// Projects a fetched `launch_requests` row into [`LaunchStatus`], returning
+/// [`FetchError::Internal`] on corrupt combinations.
+pub(crate) fn project_launch_status(
+    request_id: LaunchRequestId,
+    row: LaunchRow,
+) -> Result<LaunchStatus, FetchError> {
+    let LaunchRow {
         state,
         project_id,
         branch,
@@ -87,10 +79,7 @@ pub(crate) fn launch_status(
         session_id,
         prompt_id,
         error,
-    }) = row
-    else {
-        return Ok(LaunchStatus::Missing {});
-    };
+    } = row;
 
     match state.as_str() {
         "refused" => Ok(LaunchStatus::Refused {
@@ -285,28 +274,129 @@ pub(crate) fn remote_root(
     Ok(found.and_then(|s| s.parse().ok()))
 }
 
-/// Inserts a durable `remote_activity` row deduplicated by `cause`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn record_activity(
-    tx: &Connection,
-    cause: &str,
-    kind: RemoteActivityKind,
-    session: SessionId,
-    parent: Option<SessionId>,
-    worktree: Option<&str>,
-    project: Option<&ProjectId>,
-    summary: Option<&str>,
-    at_ms: i64,
+/// Returns whether either `a` or `b` belongs to an accepted remote launch
+/// lineage tree.
+pub(crate) fn belongs_to_remote_tree(
+    db: &Connection,
+    a: SessionId,
+    b: SessionId,
 ) -> rusqlite::Result<bool> {
-    let kind_str = match kind {
-        RemoteActivityKind::WorkerStarted {} => "worker_started",
-        RemoteActivityKind::WorkerCompleted {} => "worker_completed",
-        RemoteActivityKind::WorkerMerged {} => "worker_merged",
+    Ok(remote_root(db, a)?.is_some() || remote_root(db, b)?.is_some())
+}
+
+/// Returns every session ID belonging to an accepted remote launch tree
+/// (accepted roots and all descendants along `sessions.parent_session`).
+/// Uses `UNION` so any malformed parent cycle terminates cleanly.
+pub(crate) fn remote_session_ids(db: &Connection) -> rusqlite::Result<HashSet<SessionId>> {
+    let mut stmt = db.prepare_cached(
+        "WITH RECURSIVE tree(session_id) AS ( \
+             SELECT session_id FROM launch_requests \
+             WHERE state = 'accepted' AND session_id IS NOT NULL \
+             UNION \
+             SELECT s.session_id \
+             FROM sessions s \
+             JOIN tree t ON s.parent_session = t.session_id \
+         ) \
+         SELECT session_id FROM tree",
+    )?;
+    let mut ids = HashSet::new();
+    for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        if let Ok(id) = row?.parse::<SessionId>() {
+            ids.insert(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Durable remote-lineage activity event written to `remote_activity`.
+pub(crate) enum Activity<'a> {
+    Started {
+        session: SessionId,
+        parent: SessionId,
+        worktree: Option<&'a str>,
+        project: Option<&'a ProjectId>,
+        at_ms: i64,
+    },
+    Completed {
+        cause: &'a str,
+        session: SessionId,
+        parent: SessionId,
+        worktree: &'a str,
+        at_ms: i64,
+    },
+    Merged {
+        cause: &'a str,
+        session: SessionId,
+        parent: SessionId,
+        worktree: &'a str,
+        summary: &'a str,
+        at_ms: i64,
+    },
+}
+
+/// Inserts a durable `remote_activity` row deduplicated strictly on
+/// `UNIQUE(cause)` so unrelated constraint failures surface.
+pub(crate) fn record_activity(tx: &Connection, activity: Activity<'_>) -> rusqlite::Result<bool> {
+    let start_cause;
+    let (cause, kind_str, session, parent, worktree, project, summary, at_ms) = match activity {
+        Activity::Started {
+            session,
+            parent,
+            worktree,
+            project,
+            at_ms,
+        } => {
+            start_cause = format!("start:{session}");
+            (
+                start_cause.as_str(),
+                "worker_started",
+                session,
+                Some(parent),
+                worktree,
+                project,
+                None,
+                at_ms,
+            )
+        }
+        Activity::Completed {
+            cause,
+            session,
+            parent,
+            worktree,
+            at_ms,
+        } => (
+            cause,
+            "worker_completed",
+            session,
+            Some(parent),
+            Some(worktree),
+            None,
+            None,
+            at_ms,
+        ),
+        Activity::Merged {
+            cause,
+            session,
+            parent,
+            worktree,
+            summary,
+            at_ms,
+        } => (
+            cause,
+            "worker_merged",
+            session,
+            Some(parent),
+            Some(worktree),
+            None,
+            Some(summary),
+            at_ms,
+        ),
     };
     let inserted = tx.execute(
-        "INSERT OR IGNORE INTO remote_activity \
+        "INSERT INTO remote_activity \
          (cause, kind, session_id, parent_session_id, worktree, project_id, summary, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+         ON CONFLICT(cause) DO NOTHING",
         params![
             cause,
             kind_str,
@@ -988,6 +1078,11 @@ mod tests {
         assert_eq!(remote_root(&db, local).unwrap(), None);
         assert_eq!(remote_root(&db, local_child).unwrap(), None);
         assert_eq!(remote_root(&db, cyc_a).unwrap(), None);
+
+        let tree = remote_session_ids(&db).unwrap();
+        assert_eq!(tree, HashSet::from([root, child, grandchild]));
+        assert!(belongs_to_remote_tree(&db, local, grandchild).unwrap());
+        assert!(!belongs_to_remote_tree(&db, local, local_child).unwrap());
     }
 
     #[test]
@@ -1001,14 +1096,13 @@ mod tests {
         assert!(
             record_activity(
                 &db,
-                "start:s1",
-                RemoteActivityKind::WorkerStarted {},
-                s1,
-                Some(p0),
-                Some("/wt/1"),
-                Some(&proj),
-                None,
-                100,
+                Activity::Started {
+                    session: s1,
+                    parent: p0,
+                    worktree: Some("/wt/1"),
+                    project: Some(&proj),
+                    at_ms: 100,
+                },
             )
             .unwrap()
         );
@@ -1016,44 +1110,52 @@ mod tests {
         assert!(
             !record_activity(
                 &db,
-                "start:s1",
-                RemoteActivityKind::WorkerStarted {},
-                s1,
-                Some(p0),
-                Some("/wt/1"),
-                Some(&proj),
-                None,
-                101,
+                Activity::Started {
+                    session: s1,
+                    parent: p0,
+                    worktree: Some("/wt/1"),
+                    project: Some(&proj),
+                    at_ms: 101,
+                },
             )
             .unwrap()
         );
         assert!(
             record_activity(
                 &db,
-                "complete:s1:1.1",
-                RemoteActivityKind::WorkerCompleted {},
-                s1,
-                Some(p0),
-                Some("/wt/1"),
-                Some(&proj),
-                Some("done"),
-                200,
+                Activity::Completed {
+                    cause: "complete:s1:1.1",
+                    session: s1,
+                    parent: p0,
+                    worktree: "/wt/1",
+                    at_ms: 200,
+                },
             )
             .unwrap()
         );
         assert!(
             record_activity(
                 &db,
-                "merge:a1",
-                RemoteActivityKind::WorkerMerged {},
-                s1,
-                Some(p0),
-                Some("/wt/1"),
-                Some(&proj),
-                Some("merged"),
-                300,
+                Activity::Merged {
+                    cause: "merge:a1",
+                    session: s1,
+                    parent: p0,
+                    worktree: "/wt/1",
+                    summary: "merged",
+                    at_ms: 300,
+                },
             )
             .unwrap()
+        );
+
+        // Non-conflict constraint violation (bad CHECK kind) must still surface.
+        assert!(
+            db.execute(
+                "INSERT INTO remote_activity (cause, kind, session_id, created_at) \
+                 VALUES ('bad', 'invalid_kind', ?1, 1)",
+                [s1.to_string()],
+            )
+            .is_err()
         );
 
         assert_eq!(prune_activity(&db, 250).unwrap(), 2);

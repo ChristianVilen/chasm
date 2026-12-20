@@ -153,6 +153,38 @@ fn created(request_id: LaunchRequestId, status: LaunchStatus) -> Option<Created>
     })
 }
 
+/// Borrowed serialization mirror of `Reservation::NewWorktree` so setup
+/// step checkpoints avoid cloning `CreatePlan` twice per step while
+/// emitting byte-identical JSON.
+#[derive(Serialize)]
+enum ReservationRef<'a> {
+    NewWorktree {
+        profile_id: &'a str,
+        plan: &'a CreatePlan,
+        completed_steps: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        in_flight_hook: Option<usize>,
+    },
+}
+
+/// Outcome of a conditional launch step checkpoint write.
+#[must_use]
+enum Transition<T> {
+    Applied(T),
+    Superseded(LaunchStatus),
+}
+
+fn launch_act_result(request_id: LaunchRequestId, status: LaunchStatus) -> (ActResult, bool) {
+    let terminal = is_terminal(&status);
+    (
+        ActResult::Done {
+            created: created(request_id, status),
+            draft_rev: None,
+        },
+        terminal,
+    )
+}
+
 fn is_terminal(status: &LaunchStatus) -> bool {
     matches!(
         status,
@@ -201,14 +233,7 @@ pub(crate) fn cancel(
             if matches!(status, LaunchStatus::Canceled {}) {
                 shared.launches.signal_cancel(request_id);
             }
-            let terminal = is_terminal(&status);
-            (
-                ActResult::Done {
-                    created: created(request_id, status),
-                    draft_rev: None,
-                },
-                terminal,
-            )
+            launch_act_result(request_id, status)
         }
         Err(message) => (rejected(Rejection::Internal { message }), false),
     }
@@ -234,16 +259,7 @@ pub(crate) fn launch(shared: &Arc<Shared>, launch: &RemoteLaunch) -> (ActResult,
     let outcome = run_launch(shared, launch, &digest, &entry.stop);
     shared.launches.remove_if_idle(launch.request_id);
     match outcome {
-        Ok(status) => {
-            let terminal = is_terminal(&status);
-            (
-                ActResult::Done {
-                    created: created(launch.request_id, status),
-                    draft_rev: None,
-                },
-                terminal,
-            )
-        }
+        Ok(status) => launch_act_result(launch.request_id, status),
         Err(reason) => {
             let cacheable = matches!(
                 reason,
@@ -354,30 +370,48 @@ fn load_existing(
     request_id: LaunchRequestId,
     digest: &str,
 ) -> Result<Option<(LaunchStatus, Option<String>)>, Rejection> {
-    let row: Option<(String, Option<String>, Option<String>)> = conn
+    let row: Option<(Option<String>, Option<String>, crate::remote::LaunchRow)> = conn
         .query_row(
-            "SELECT state, digest, reservation_json FROM launch_requests WHERE request_id = ?1",
+            "SELECT digest, reservation_json, state, project_id, branch, worktree_path, \
+                    setup_step, session_id, prompt_action_id, error \
+             FROM launch_requests WHERE request_id = ?1",
             [request_id.0.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    crate::remote::LaunchRow {
+                        state: r.get(2)?,
+                        project_id: r.get(3)?,
+                        branch: r.get(4)?,
+                        worktree_path: r.get(5)?,
+                        setup_step: r.get(6)?,
+                        session_id: r.get(7)?,
+                        prompt_id: r.get(8)?,
+                        error: r.get(9)?,
+                    },
+                ))
+            },
         )
         .optional()
         .map_err(|e| Rejection::Internal {
             message: e.to_string(),
         })?;
-    let Some((state, stored_digest, reservation_json)) = row else {
+    let Some((stored_digest, reservation_json, launch_row)) = row else {
         return Ok(None);
     };
     // A pre-submission cancel tombstone has digest = NULL.
-    if state == "canceled" && stored_digest.is_none() {
+    if launch_row.state == "canceled" && stored_digest.is_none() {
         return Ok(Some((LaunchStatus::Canceled {}, None)));
     }
     if stored_digest.as_deref() != Some(digest) {
         return Err(Rejection::PayloadMismatch {});
     }
-    let status =
-        crate::remote::launch_status(conn, request_id).map_err(|e| Rejection::Internal {
+    let status = crate::remote::project_launch_status(request_id, launch_row).map_err(|e| {
+        Rejection::Internal {
             message: format!("{e:?}"),
-        })?;
+        }
+    })?;
     Ok(Some((status, reservation_json)))
 }
 
@@ -633,15 +667,17 @@ fn run_launch(
         // Refuse to re-run an uncertain hook whose outcome was never confirmed.
         if let Some(hook_idx) = *in_flight_hook {
             let step = format!("hook:{hook_idx}:uncertain");
-            update_step(shared, request_id, digest, &step, None)?;
-            return Ok(LaunchStatus::SettingUp {
-                worktree: Some(WorktreeRef {
-                    project: launch.project.clone(),
-                    path: plan.path.to_string_lossy().into_owned(),
+            return match update_step(shared, request_id, digest, &step, None)? {
+                Transition::Applied(()) => Ok(LaunchStatus::SettingUp {
+                    worktree: Some(WorktreeRef {
+                        project: launch.project.clone(),
+                        path: plan.path.to_string_lossy().into_owned(),
+                    }),
+                    branch: Some(plan.branch.clone()),
+                    step: Some(step),
                 }),
-                branch: Some(plan.branch.clone()),
-                step: Some(step),
-            });
+                Transition::Superseded(status) => Ok(status),
+            };
         }
         // Enter setting_up if still preparing.
         {
@@ -727,26 +763,24 @@ fn run_launch(
             if let Some(hi) = hook_index {
                 *in_flight_hook = Some(hi);
             }
-            let res_snapshot = Reservation::NewWorktree {
-                profile_id: profile_id.clone(),
-                plan: plan.clone(),
+            let running_json = serde_json::to_string(&ReservationRef::NewWorktree {
+                profile_id,
+                plan,
                 completed_steps: *completed_steps,
                 in_flight_hook: *in_flight_hook,
-            };
+            })
+            .map_err(|e| Rejection::Internal {
+                message: e.to_string(),
+            })?;
             let running_label = format!("{step_tag}:running");
-            if !update_step(
+            if let Transition::Superseded(status) = update_step(
                 shared,
                 request_id,
                 digest,
                 &running_label,
-                Some(&res_snapshot),
+                Some(&running_json),
             )? {
-                let db = shared.db();
-                return crate::remote::launch_status(&db, request_id).map_err(|e| {
-                    Rejection::Internal {
-                        message: format!("{e:?}"),
-                    }
-                });
+                return Ok(status);
             }
             let mut on_line = |_line: &str| {};
             let mut on_spawn = |_pid: Option<u32>| {};
@@ -770,15 +804,23 @@ fn run_launch(
                 }
                 if is_hook && matches!(err.kind, FailKind::TimedOut | FailKind::Stopped) {
                     let uncertain = format!("{step_tag}:uncertain");
-                    update_step(shared, request_id, digest, &uncertain, Some(&res_snapshot))?;
-                    return Ok(LaunchStatus::SettingUp {
-                        worktree: Some(WorktreeRef {
-                            project: launch.project.clone(),
-                            path: plan.path.to_string_lossy().into_owned(),
+                    return match update_step(
+                        shared,
+                        request_id,
+                        digest,
+                        &uncertain,
+                        Some(&running_json),
+                    )? {
+                        Transition::Applied(()) => Ok(LaunchStatus::SettingUp {
+                            worktree: Some(WorktreeRef {
+                                project: launch.project.clone(),
+                                path: plan.path.to_string_lossy().into_owned(),
+                            }),
+                            branch: Some(plan.branch.clone()),
+                            step: Some(uncertain),
                         }),
-                        branch: Some(plan.branch.clone()),
-                        step: Some(uncertain),
-                    });
+                        Transition::Superseded(status) => Ok(status),
+                    };
                 }
                 // Known failure before acceptance: refuse terminally while preserving
                 // any created worktree for diagnosis.
@@ -797,13 +839,20 @@ fn run_launch(
             } else {
                 format!("{step_tag}:done")
             };
-            let res_after = Reservation::NewWorktree {
-                profile_id: profile_id.clone(),
-                plan: plan.clone(),
+            let after_json = serde_json::to_string(&ReservationRef::NewWorktree {
+                profile_id,
+                plan,
                 completed_steps: *completed_steps,
                 in_flight_hook: None,
-            };
-            update_step(shared, request_id, digest, &next_label, Some(&res_after))?;
+            })
+            .map_err(|e| Rejection::Internal {
+                message: e.to_string(),
+            })?;
+            if let Transition::Superseded(status) =
+                update_step(shared, request_id, digest, &next_label, Some(&after_json))?
+            {
+                return Ok(status);
+            }
         }
         // Refresh catalog so the new worktree is indexed for tab placement.
         let _ = crate::worktree::refresh(shared, &plan.main_root);
@@ -857,14 +906,11 @@ fn update_step(
     request_id: LaunchRequestId,
     digest: &str,
     setup_step: &str,
-    reservation: Option<&Reservation>,
-) -> Result<bool, Rejection> {
+    reservation_json: Option<&str>,
+) -> Result<Transition<()>, Rejection> {
     let now = now_ms();
     let db = shared.db();
-    let changed = if let Some(res) = reservation {
-        let json = serde_json::to_string(res).map_err(|e| Rejection::Internal {
-            message: e.to_string(),
-        })?;
+    let changed = if let Some(json) = reservation_json {
         db.execute(
             "UPDATE launch_requests \
              SET setup_step = ?2, reservation_json = ?3, updated_at = ?4 \
@@ -882,7 +928,15 @@ fn update_step(
     .map_err(|e| Rejection::Internal {
         message: e.to_string(),
     })?;
-    Ok(changed == 1)
+    if changed == 1 {
+        Ok(Transition::Applied(()))
+    } else {
+        let current =
+            crate::remote::launch_status(&db, request_id).map_err(|e| Rejection::Internal {
+                message: format!("{e:?}"),
+            })?;
+        Ok(Transition::Superseded(current))
+    }
 }
 
 fn validate_new_launch(shared: &Shared, launch: &RemoteLaunch) -> Result<(), String> {
@@ -1435,6 +1489,30 @@ mod tests {
         let paths = ChannelPaths::new(channel, home.path(), uid);
         let guard = chasm_run::procs::ChannelGuard::new(paths.clone());
         let daemon = crate::Daemon::start(paths).unwrap();
+        // Install a disposable fake `claude` on a configured `default` profile's
+        // PATH so unit tests do not depend on a host Claude installation.
+        let fake_bin = home.path().join("bin");
+        std::fs::create_dir(&fake_bin).unwrap();
+        std::fs::create_dir(home.path().join(".claude")).unwrap();
+        let fake_claude = fake_bin.join("claude");
+        std::fs::write(&fake_claude, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path_env = match std::env::var("PATH") {
+            Ok(p) if !p.is_empty() => format!("{}:{p}", fake_bin.display()),
+            _ => fake_bin.display().to_string(),
+        };
+        let yaml = format!(
+            "profiles:\n  default:\n    default: true\n    env:\n      PATH: {:?}\n",
+            path_env
+        );
+        let cfg = chasm_config::parse(&yaml, "stable", home.path())
+            .config
+            .expect("valid test profile config");
+        daemon.shared().settings.set_config(cfg);
         let repo = home.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let git = |args: &[&str]| {
@@ -2093,5 +2171,91 @@ mod tests {
             })
             .unwrap();
         assert_eq!(tx_state, "failed");
+    }
+
+    #[test]
+    fn update_step_returns_superseded_status_when_canceled_concurrently() {
+        let (_home, _guard, daemon, project, _repo) = test_daemon("cancel-race");
+        let shared = daemon.shared();
+        let id = req_id(1);
+        let mut req = sample_launch(id, "race test");
+        req.store_id = shared.store_id.clone();
+        req.channel = shared.paths.channel.to_string();
+        req.project = project.clone();
+        req.target = LaunchTarget::NewWorktree {
+            start: None,
+            base: Some("main".into()),
+            name: Some("race-wt".into()),
+        };
+        let digest = canonical_digest(&req);
+        let mut res = plan_reservation(shared, &req).unwrap();
+        let wt_path = if let Reservation::NewWorktree {
+            plan,
+            in_flight_hook,
+            ..
+        } = &mut res
+        {
+            *in_flight_hook = Some(0);
+            plan.path.to_string_lossy().into_owned()
+        } else {
+            panic!("expected NewWorktree");
+        };
+        let res_json = serde_json::to_string(&res).unwrap();
+        shared.with_db(|db| {
+            db.execute(
+                "INSERT INTO launch_requests \
+                 (request_id, digest, state, project_id, branch, worktree_path, \
+                  request_json, reservation_json, setup_step, created_at, updated_at) \
+                 VALUES (?1, ?2, 'canceled', ?3, 'race-wt', ?4, '{}', ?5, 'hook:0:running', 1, 2)",
+                params![id.0.to_string(), digest, project.0, wt_path, res_json],
+            )
+            .unwrap();
+        });
+
+        match update_step(shared, id, &digest, "hook:0:uncertain", Some(&res_json)).unwrap() {
+            Transition::Superseded(status) => {
+                assert_eq!(status, LaunchStatus::Canceled {});
+            }
+            Transition::Applied(()) => panic!("canceled launch must not accept checkpoint update"),
+        }
+
+        // Calling run_launch on a canceled row with in_flight_hook must return Canceled.
+        let stop = Arc::new(AtomicBool::new(false));
+        let status = run_launch(shared, &req, &digest, &stop).unwrap();
+        assert_eq!(status, LaunchStatus::Canceled {});
+    }
+
+    #[test]
+    fn reservation_ref_serializes_identically_to_reservation() {
+        let (_home, _guard, daemon, project, _repo) = test_daemon("res-ref");
+        let shared = daemon.shared();
+        let mut req = sample_launch(req_id(1), "json test");
+        req.store_id = shared.store_id.clone();
+        req.channel = shared.paths.channel.to_string();
+        req.project = project;
+        req.target = LaunchTarget::NewWorktree {
+            start: None,
+            base: Some("main".into()),
+            name: Some("json-wt".into()),
+        };
+        let res = plan_reservation(shared, &req).unwrap();
+        let Reservation::NewWorktree {
+            profile_id,
+            plan,
+            completed_steps,
+            in_flight_hook,
+        } = &res
+        else {
+            panic!("expected NewWorktree");
+        };
+        let owned = serde_json::to_string(&res).unwrap();
+        let borrowed = serde_json::to_string(&ReservationRef::NewWorktree {
+            profile_id,
+            plan,
+            completed_steps: *completed_steps,
+            in_flight_hook: *in_flight_hook,
+        })
+        .unwrap();
+        assert_eq!(owned, borrowed);
     }
 }

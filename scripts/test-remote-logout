@@ -1746,12 +1746,19 @@ def deploy_into(
         verify_lines.append(
             f"echo '{digests[name]}  {root}/bin/{name}' | sha256sum -c - >/dev/null"
         )
-    for name in ("chasm", "chasmd", "chasm-shim"):
+    expected_version_bins = ("chasm", "chasmd", "chasm-shim")
+    for name in expected_version_bins:
         verify_lines.append(
             f"env -u CHASM_CHANNEL -u CHASM_SESSION {sh_quote(f'{root}/bin/{name}')} --version"
         )
     ver_out = ssh_text(host, known_hosts, "\n".join(verify_lines), timeout=30).strip().splitlines()
     builds = {line.split(" ", 1)[0]: line.split(" ", 1)[1] for line in ver_out if " " in line}
+    if set(builds) != set(expected_version_bins):
+        missing = sorted(set(expected_version_bins) - set(builds))
+        unexpected = sorted(set(builds) - set(expected_version_bins))
+        raise RuntimeError(
+            f"unexpected version-reporting binaries (missing={missing}, unexpected={unexpected}): {builds}"
+        )
     if len(set(builds.values())) != 1:
         raise RuntimeError(f"mismatched binary versions: {builds}")
 

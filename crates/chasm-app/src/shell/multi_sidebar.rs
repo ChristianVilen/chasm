@@ -72,33 +72,36 @@ enum MultiRow {
     },
 }
 
-/// Pure snapshot of one host section for composition and testing.
-#[cfg(test)]
-pub(crate) struct HostSectionInput {
-    pub host: HostId,
-    pub header: HostHeaderState,
-    pub while_away: Option<WhileAwaySummary>,
-    pub item_keys: Vec<ItemKey>,
+/// Descriptor for one host section consumed by [`flatten_section_keys`] so
+/// production rendering and unit tests share one flattening implementation.
+pub(super) struct FlattenedSection<'a> {
+    pub host: &'a HostId,
+    pub collapsed: bool,
+    pub while_away: Option<&'a WhileAwaySummary>,
+    pub launches: &'a [chasm_protocol::LaunchRequestId],
+    pub item_keys: &'a [ItemKey],
 }
 
-/// Flattens host sections into `(MultiRowKey, row_index)` omitting bodies of
-/// collapsed hosts. Used by unit tests.
-#[cfg(test)]
-pub(crate) fn flatten_section_keys(
-    sections: &[HostSectionInput],
+/// Flattens host sections into `(key, section_ix, item_ix)` omitting body rows
+/// of collapsed hosts.
+pub(super) fn flatten_section_keys(
+    sections: &[FlattenedSection<'_>],
 ) -> Vec<(MultiRowKey, usize, Option<usize>)> {
     let mut out = Vec::new();
     for (section_ix, section) in sections.iter().enumerate() {
         out.push((MultiRowKey::Header(section.host.clone()), section_ix, None));
-        if section.header.collapsed {
+        if section.collapsed {
             continue;
         }
-        if let Some(summary) = &section.while_away {
+        if let Some(summary) = section.while_away {
             out.push((
                 MultiRowKey::WhileAway(summary.server_id.clone()),
                 section_ix,
                 None,
             ));
+        }
+        for &req_id in section.launches {
+            out.push((MultiRowKey::Launch(req_id), section_ix, None));
         }
         for (item_ix, key) in section.item_keys.iter().enumerate() {
             out.push((
@@ -164,6 +167,22 @@ pub(crate) fn advance_shortcut_offset(
     }
 }
 
+/// Per-host portion of [`MultiSidebarStamp`] avoiding an O(agents) attention
+/// recount before rendering.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct HostStamp {
+    pub host: HostId,
+    pub shell_id: EntityId,
+    pub name: String,
+    pub health: HostHealth,
+    pub collapsed: bool,
+    pub can_act: bool,
+    pub is_first: bool,
+    pub pending_launches: usize,
+    pub while_away: Option<WhileAwaySummary>,
+    pub inputs: SidebarInputs,
+}
+
 /// What the multi-host sidebar last observed so unchanged frames reuse its
 /// cached drawing.
 #[derive(Clone, Debug, PartialEq)]
@@ -171,12 +190,19 @@ pub(super) struct MultiSidebarStamp {
     pub active_host: HostId,
     pub collapsed: BTreeSet<HostId>,
     pub width: f32,
-    pub per_host: Vec<(
-        HostId,
-        HostHeaderState,
-        Option<WhileAwaySummary>,
-        SidebarInputs,
-    )>,
+    pub launch_rev: u64,
+    pub recovery_rev: u64,
+    pub per_host: Vec<HostStamp>,
+}
+
+/// Cached listing and entity subscriptions for one host, invalidated whenever
+/// either the owning `Shell` or `HoverPeek` entity is replaced under the same
+/// `HostId`.
+struct SectionCache {
+    shell_id: EntityId,
+    peek_id: EntityId,
+    listed: Listed,
+    _subs: [Subscription; 2],
 }
 
 pub(super) struct MultiSidebar {
@@ -184,11 +210,10 @@ pub(super) struct MultiSidebar {
     scope: EntityId,
     color_revision: crate::style::ColorRevision,
     list: ListState,
-    sections: BTreeMap<HostId, Listed>,
+    sections: BTreeMap<HostId, SectionCache>,
     keys: Vec<MultiRowKey>,
     pending_scroll_to_host: Option<HostId>,
     stamp: Option<MultiSidebarStamp>,
-    host_subs: BTreeMap<HostId, [Subscription; 2]>,
     _observe: [Subscription; 2],
 }
 
@@ -226,32 +251,52 @@ impl MultiSidebar {
             keys: Vec::new(),
             pending_scroll_to_host: None,
             stamp: None,
-            host_subs: BTreeMap::new(),
             _observe: observe,
         }
     }
 
-    /// Keeps per-host `Shell` and `HoverPeek` observations in sync so
-    /// updates on inactive hosts and hover peeks redraw the unified sidebar.
-    fn sync_host_subs(
+    /// Ensures the cached section and entity subscriptions for `host_id` match
+    /// the current `(shell_id, peek_id)` pair. Recreates both when a host is
+    /// replaced even if the new shell starts with the same `ListKey`.
+    fn sync_section_cache(
         &mut self,
-        hosts: Vec<(
-            HostId,
-            Entity<Shell>,
-            Entity<crate::sidebar::peek::HoverPeek>,
-        )>,
+        host_id: &HostId,
+        shell_entity: &Entity<Shell>,
+        peek_entity: &Entity<crate::sidebar::peek::HoverPeek>,
+        key: ListKey,
         cx: &mut Context<Self>,
     ) {
-        let alive: BTreeSet<HostId> = hosts.iter().map(|(h, _, _)| h.clone()).collect();
-        self.host_subs.retain(|h, _| alive.contains(h));
-        for (host_id, shell, peek) in hosts {
-            if self.host_subs.contains_key(&host_id) {
-                continue;
-            }
-            let sub_shell = cx.observe(&shell, |_, _, cx| cx.notify());
-            let sub_peek = cx.observe(&peek, |_, _, cx| cx.notify());
-            self.host_subs.insert(host_id, [sub_shell, sub_peek]);
+        let shell_id = shell_entity.entity_id();
+        let peek_id = peek_entity.entity_id();
+        let valid = self.sections.get(host_id).is_some_and(|existing| {
+            existing.shell_id == shell_id
+                && existing.peek_id == peek_id
+                && existing.listed.key == key
+        });
+        if valid {
+            return;
         }
+        let listed = build_listed(key, shell_entity.read(cx), cx);
+        let subs = match self.sections.get(host_id) {
+            Some(existing) if existing.shell_id == shell_id && existing.peek_id == peek_id => {
+                // Entity identities unchanged; reuse existing subscriptions.
+                self.sections.get_mut(host_id).expect("checked").listed = listed;
+                return;
+            }
+            _ => [
+                cx.observe(shell_entity, |_, _, cx| cx.notify()),
+                cx.observe(peek_entity, |_, _, cx| cx.notify()),
+            ],
+        };
+        self.sections.insert(
+            host_id.clone(),
+            SectionCache {
+                shell_id,
+                peek_id,
+                listed,
+                _subs: subs,
+            },
+        );
     }
 
     pub fn scope(&self) -> EntityId {
@@ -275,8 +320,8 @@ impl MultiSidebar {
     #[allow(clippy::type_complexity)]
     fn rebuild_sections(
         &mut self,
-        root: &Root,
-        cx: &App,
+        root_entity: &Entity<Root>,
+        cx: &mut Context<Self>,
     ) -> (
         Vec<HostSectionContext>,
         Vec<MultiRow>,
@@ -286,14 +331,54 @@ impl MultiSidebar {
         bool,
         SidebarSort,
     ) {
-        let registry = HostRegistry::global(cx);
-        let reg = registry.read(cx);
-        let host_ids = reg.host_ids();
-        let active_host = root.active_host().clone();
-        let mut alive = BTreeSet::new();
+        let (host_ids, active_host, targets): (
+            Vec<HostId>,
+            HostId,
+            Vec<(
+                HostId,
+                Entity<Shell>,
+                Entity<crate::sidebar::peek::HoverPeek>,
+                ListKey,
+            )>,
+        ) = {
+            let root = root_entity.read(cx);
+            let reg = HostRegistry::global(cx).read(cx);
+            let host_ids = reg.host_ids();
+            let active_host = root.active_host().clone();
+            let targets = host_ids
+                .iter()
+                .filter_map(|host_id| {
+                    let shell_entity = root.shell_for(host_id)?.clone();
+                    let (peek_entity, key) = {
+                        let sh = shell_entity.read(cx);
+                        (sh.peek.clone(), sh.list_key())
+                    };
+                    Some((host_id.clone(), shell_entity, peek_entity, key))
+                })
+                .collect();
+            (host_ids, active_host, targets)
+        };
+
+        let alive: BTreeSet<HostId> = targets.iter().map(|(h, _, _, _)| h.clone()).collect();
+        for (host_id, shell_entity, peek_entity, key) in &targets {
+            self.sync_section_cache(host_id, shell_entity, peek_entity, key.clone(), cx);
+        }
+        self.sections.retain(|h, _| alive.contains(h));
+
+        let root = root_entity.read(cx);
+        let reg = HostRegistry::global(cx).read(cx);
         let mut contexts = Vec::with_capacity(host_ids.len());
-        let mut rows = Vec::new();
-        let mut new_keys = Vec::new();
+        let mut headers = Vec::with_capacity(host_ids.len());
+        let mut while_aways: Vec<Option<WhileAwaySummary>> = Vec::with_capacity(host_ids.len());
+        let mut launch_lists: Vec<Vec<crate::remote_launch::TrackedLaunch>> =
+            Vec::with_capacity(host_ids.len());
+        let mut launch_id_lists: Vec<Vec<chasm_protocol::LaunchRequestId>> =
+            Vec::with_capacity(host_ids.len());
+        let mut section_hosts = Vec::with_capacity(host_ids.len());
+        let mut section_collapsed = Vec::with_capacity(host_ids.len());
+        let mut section_item_keys: Vec<&[ItemKey]> = Vec::with_capacity(host_ids.len());
+        let mut section_items: Vec<&[Item]> = Vec::with_capacity(host_ids.len());
+        let mut section_ctx_ix: Vec<Option<usize>> = Vec::with_capacity(host_ids.len());
         let mut total_attention = Summary::default();
         let mut combined_archived = crate::sidebar::model::Archived::default();
         let mut active_focused = false;
@@ -304,17 +389,11 @@ impl MultiSidebar {
             let Some(shell_entity) = root.shell_for(host_id) else {
                 continue;
             };
-            alive.insert(host_id.clone());
-            let shell = shell_entity.read(cx);
-            let key: ListKey = shell.list_key();
-            let listed = match self.sections.get(host_id) {
-                Some(existing) if existing.key == key => existing,
-                _ => {
-                    let built = build_listed(key, shell, cx);
-                    self.sections.insert(host_id.clone(), built);
-                    self.sections.get(host_id).expect("just inserted")
-                }
+            let Some(cache) = self.sections.get(host_id) else {
+                continue;
             };
+            let shell = shell_entity.read(cx);
+            let listed = &cache.listed;
             let focus: &FocusModel = listed.listing.borrow_dependent();
             total_attention.needs_you += focus.attention.needs_you;
             total_attention.unread += focus.attention.unread;
@@ -342,7 +421,7 @@ impl MultiSidebar {
                 .and_then(|e| e.record())
                 .map_or(0, |r| r.pending_launches.len());
             let collapsed = root.is_host_collapsed(host_id);
-            let header = HostHeaderState {
+            headers.push(HostHeaderState {
                 host: host_id.clone(),
                 name: host_name.clone(),
                 health: health.clone(),
@@ -351,29 +430,44 @@ impl MultiSidebar {
                 can_act: shell.hub.read(cx).state().can_act(),
                 is_first: ix == 0,
                 pending_launches,
-            };
-            new_keys.push(MultiRowKey::Header(host_id.clone()));
-            rows.push(MultiRow::Header(header));
+            });
+            section_hosts.push(host_id.clone());
+            section_collapsed.push(collapsed);
+
             if collapsed {
+                while_aways.push(None);
+                launch_lists.push(Vec::new());
+                launch_id_lists.push(Vec::new());
+                section_item_keys.push(&[]);
+                section_items.push(&[]);
+                section_ctx_ix.push(None);
                 continue;
             }
-            if let HostId::Remote(server_id) = host_id
-                && let Some(summary) = root.while_away_for(server_id)
-            {
-                new_keys.push(MultiRowKey::WhileAway(server_id.clone()));
-                rows.push(MultiRow::WhileAway {
-                    host: host_id.clone(),
-                    summary: summary.clone(),
-                });
-            }
-            if let HostId::Remote(server_id) = host_id
-                && let Some(coord) = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx)
-            {
-                for launch in coord.read(cx).launches_for(server_id) {
-                    new_keys.push(MultiRowKey::Launch(launch.request_id));
-                    rows.push(MultiRow::Launch(Box::new(launch.clone())));
+            let while_away = match host_id {
+                HostId::Remote(server_id) => root.while_away_for(server_id).cloned(),
+                HostId::Local => None,
+            };
+            let launches: Vec<crate::remote_launch::TrackedLaunch> = match host_id {
+                HostId::Remote(server_id) => {
+                    crate::remote_launch::RemoteLaunchCoordinator::try_global(cx)
+                        .map(|coord| {
+                            coord
+                                .read(cx)
+                                .launches_for(server_id)
+                                .into_iter()
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default()
                 }
-            }
+                HostId::Local => Vec::new(),
+            };
+            let launch_ids: Vec<chasm_protocol::LaunchRequestId> =
+                launches.iter().map(|l| l.request_id).collect();
+            while_aways.push(while_away);
+            launch_lists.push(launches);
+            launch_id_lists.push(launch_ids);
+
             let inputs = shell.sidebar_inputs(cx);
             let peek = shell.peek.read(cx);
             let peek_hooks = peek::Hooks {
@@ -386,7 +480,7 @@ impl MultiSidebar {
                 }),
                 worktree: shell.worktree_hover.downgrade(),
             };
-            let section_ix = contexts.len();
+            let ctx_ix = contexts.len();
             let (section_offset, next_offset) =
                 advance_shortcut_offset(shortcut_offset, false, focus.shown().count());
             shortcut_offset = next_offset;
@@ -401,13 +495,53 @@ impl MultiSidebar {
                 is_active,
                 shortcut_offset: section_offset.unwrap_or(0),
             });
-            for (item_ix, &item) in listed.items.iter().enumerate() {
-                let item_key = listed.keys[item_ix].clone();
-                new_keys.push(MultiRowKey::Item(host_id.clone(), item_key));
-                rows.push(MultiRow::Item { section_ix, item });
-            }
+            section_ctx_ix.push(Some(ctx_ix));
+            section_item_keys.push(&listed.keys);
+            section_items.push(&listed.items);
         }
-        self.sections.retain(|h, _| alive.contains(h));
+
+        let flat_inputs: Vec<FlattenedSection<'_>> = (0..section_hosts.len())
+            .map(|i| FlattenedSection {
+                host: &section_hosts[i],
+                collapsed: section_collapsed[i],
+                while_away: while_aways[i].as_ref(),
+                launches: &launch_id_lists[i],
+                item_keys: section_item_keys[i],
+            })
+            .collect();
+        let flat = flatten_section_keys(&flat_inputs);
+        let mut new_keys = Vec::with_capacity(flat.len());
+        let mut rows = Vec::with_capacity(flat.len());
+        for (key, sec_ix, item_ix) in flat {
+            match &key {
+                MultiRowKey::Header(_) => rows.push(MultiRow::Header(headers[sec_ix].clone())),
+                MultiRowKey::WhileAway(_) => {
+                    if let Some(summary) = &while_aways[sec_ix] {
+                        rows.push(MultiRow::WhileAway {
+                            host: section_hosts[sec_ix].clone(),
+                            summary: summary.clone(),
+                        });
+                    }
+                }
+                MultiRowKey::Launch(req_id) => {
+                    if let Some(launch) = launch_lists[sec_ix]
+                        .iter()
+                        .find(|l| l.request_id == *req_id)
+                    {
+                        rows.push(MultiRow::Launch(Box::new(launch.clone())));
+                    }
+                }
+                MultiRowKey::Item(_, _) => {
+                    if let (Some(ctx_ix), Some(item_ix)) = (section_ctx_ix[sec_ix], item_ix) {
+                        rows.push(MultiRow::Item {
+                            section_ix: ctx_ix,
+                            item: section_items[sec_ix][item_ix],
+                        });
+                    }
+                }
+            }
+            new_keys.push(key);
+        }
         (
             contexts,
             rows,
@@ -467,22 +601,10 @@ impl Render for MultiSidebar {
         let Some(root_entity) = self.root.upgrade() else {
             return div().into_any_element();
         };
-        let (
-            contexts,
-            rows,
-            new_keys,
-            attention,
-            archived,
-            focused,
-            sort,
-            top_info,
-            width,
-            active_shell,
-            sub_targets,
-        ) = {
+        let (contexts, rows, new_keys, attention, archived, focused, sort) =
+            self.rebuild_sections(&root_entity, cx);
+        let (top_info, active_shell) = {
             let root = root_entity.read(cx);
-            let (contexts, rows, new_keys, attention, archived, focused, sort) =
-                self.rebuild_sections(root, cx);
             let active_shell = root.active_shell().clone();
             let shell = active_shell.read(cx);
             let inputs = shell.sidebar_inputs(cx);
@@ -492,33 +614,11 @@ impl Render for MultiSidebar {
                 inputs.can_act,
                 inputs.profile,
                 inputs.actions.undo.clone(),
+                inputs.width,
             );
-            let width = inputs.width;
-            let sub_targets: Vec<_> = HostRegistry::global(cx)
-                .read(cx)
-                .host_ids()
-                .into_iter()
-                .filter_map(|h| {
-                    let sh = root.shell_for(&h)?.clone();
-                    let pk = sh.read(cx).peek.clone();
-                    Some((h, sh, pk))
-                })
-                .collect();
-            (
-                contexts,
-                rows,
-                new_keys,
-                attention,
-                archived,
-                focused,
-                sort,
-                top_info,
-                width,
-                active_shell,
-                sub_targets,
-            )
+            (top_info, active_shell)
         };
-        self.sync_host_subs(sub_targets, cx);
+        let width = top_info.5;
         let undo_el = Shell::undo_toast(&active_shell.downgrade(), top_info.4.as_ref(), cx);
         self.sync_list(new_keys, cx);
         let contexts = Rc::new(contexts);
@@ -845,6 +945,8 @@ pub(super) fn build_stamp(root: &Root, cx: &App) -> MultiSidebarStamp {
     let registry = HostRegistry::global(cx);
     let reg = registry.read(cx);
     let host_ids = reg.host_ids();
+    let launch_rev = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx)
+        .map_or(0, |c| c.read(cx).revision());
     let mut per_host = Vec::with_capacity(host_ids.len());
     for (ix, host_id) in host_ids.iter().enumerate() {
         let Some(shell_entity) = root.shell_for(host_id) else {
@@ -866,41 +968,29 @@ pub(super) fn build_stamp(root: &Root, cx: &App) -> MultiSidebarStamp {
         let pending_launches = entry
             .and_then(|e| e.record())
             .map_or(0, |r| r.pending_launches.len());
-        let needs_you = shell
-            .model
-            .agents()
-            .filter(|a| {
-                a.needs_attention()
-                    && a.effective
-                        .as_ref()
-                        .is_some_and(|e| e.rank == chasm_protocol::AttentionRank::NeedsYou)
-            })
-            .count();
-        let header = HostHeaderState {
-            host: host_id.clone(),
-            name: reg.host_display_name(host_id).to_owned(),
-            health,
-            collapsed: root.is_host_collapsed(host_id),
-            needs_you,
-            can_act: shell.hub.read(cx).state().can_act(),
-            is_first: ix == 0,
-            pending_launches,
-        };
         let while_away = match host_id {
             HostId::Remote(id) => root.while_away_for(id).cloned(),
             HostId::Local => None,
         };
-        per_host.push((
-            host_id.clone(),
-            header,
+        per_host.push(HostStamp {
+            host: host_id.clone(),
+            shell_id: shell_entity.entity_id(),
+            name: reg.host_display_name(host_id).to_owned(),
+            health,
+            collapsed: root.is_host_collapsed(host_id),
+            can_act: shell.hub.read(cx).state().can_act(),
+            is_first: ix == 0,
+            pending_launches,
             while_away,
-            shell.sidebar_inputs(cx),
-        ));
+            inputs: shell.sidebar_inputs(cx),
+        });
     }
     MultiSidebarStamp {
         active_host: root.active_host().clone(),
         collapsed: root.collapsed_hosts().clone(),
         width: root.active_shell().read(cx).sidebar_width,
+        launch_rev,
+        recovery_rev: root.recovery_rev(),
         per_host,
     }
 }
@@ -919,42 +1009,35 @@ mod tests {
         HostId::Remote(ServerId::parse(id).unwrap())
     }
 
-    fn header(host: HostId, name: &str, collapsed: bool, needs_you: usize) -> HostHeaderState {
-        HostHeaderState {
-            host,
-            name: name.into(),
-            health: HostHealth::Connected,
-            collapsed,
-            needs_you,
-            can_act: true,
-            is_first: false,
-            pending_launches: 0,
-        }
-    }
-
     #[test]
-    fn collapsing_a_host_omits_its_body_and_preserves_needs_you_count() {
+    fn collapsing_a_host_omits_its_body_and_launch_rows() {
         let srv = remote("srv-build");
         let proj = ProjectId("same-proj".into());
-        let sections = vec![
-            HostSectionInput {
-                host: HostId::Local,
-                header: header(HostId::Local, "This Mac", false, 0),
+        let local_items = [ItemKey::Heading(proj.clone())];
+        let remote_items = [ItemKey::Heading(proj)];
+        let while_away = WhileAwaySummary {
+            server_id: ServerId::parse("srv-build").unwrap(),
+            headline: "2 workers merged".into(),
+            partial_history: false,
+            links: Vec::new(),
+            seen_activity_seqs: Vec::new(),
+            seen_request_causes: Vec::new(),
+        };
+        let launch_id = chasm_protocol::LaunchRequestId(chasm_client::new_action_id());
+        let sections = [
+            FlattenedSection {
+                host: &HostId::Local,
+                collapsed: false,
                 while_away: None,
-                item_keys: vec![ItemKey::Heading(proj.clone())],
+                launches: &[],
+                item_keys: &local_items,
             },
-            HostSectionInput {
-                host: srv.clone(),
-                header: header(srv.clone(), "build", true, 3),
-                while_away: Some(WhileAwaySummary {
-                    server_id: ServerId::parse("srv-build").unwrap(),
-                    headline: "2 workers merged".into(),
-                    partial_history: false,
-                    links: Vec::new(),
-                    seen_activity_seqs: Vec::new(),
-                    seen_request_causes: Vec::new(),
-                }),
-                item_keys: vec![ItemKey::Heading(proj)],
+            FlattenedSection {
+                host: &srv,
+                collapsed: true,
+                while_away: Some(&while_away),
+                launches: &[launch_id],
+                item_keys: &remote_items,
             },
         ];
         let flat = flatten_section_keys(&sections);
@@ -969,25 +1052,27 @@ mod tests {
                 &MultiRowKey::Header(srv),
             ]
         );
-        assert_eq!(sections[1].header.needs_you, 3);
     }
 
     #[test]
     fn identical_project_keys_stay_distinct_across_hosts() {
         let srv = remote("srv-build");
         let proj = ProjectId("same-proj".into());
-        let sections = vec![
-            HostSectionInput {
-                host: HostId::Local,
-                header: header(HostId::Local, "This Mac", false, 0),
+        let items = [ItemKey::Heading(proj)];
+        let sections = [
+            FlattenedSection {
+                host: &HostId::Local,
+                collapsed: false,
                 while_away: None,
-                item_keys: vec![ItemKey::Heading(proj.clone())],
+                launches: &[],
+                item_keys: &items,
             },
-            HostSectionInput {
-                host: srv.clone(),
-                header: header(srv.clone(), "build", false, 0),
+            FlattenedSection {
+                host: &srv,
+                collapsed: false,
                 while_away: None,
-                item_keys: vec![ItemKey::Heading(proj.clone())],
+                launches: &[],
+                item_keys: &items,
             },
         ];
         let keys: Vec<MultiRowKey> = flatten_section_keys(&sections)
@@ -996,6 +1081,74 @@ mod tests {
             .collect();
         assert_eq!(keys.len(), 4);
         assert_ne!(keys[1], keys[3]);
+    }
+
+    #[gpui::test]
+    fn replacing_host_under_same_id_and_revision_rebuilds_cache_and_subs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let srv_id = ServerId::parse("srv-swap").unwrap();
+        let remote_host = HostId::Remote(srv_id.clone());
+        let reg = cx.update(HostRegistry::init_offline);
+        let rec = crate::hosts::ServerRecord::new(
+            srv_id.clone(),
+            "build",
+            "dev@build",
+            "store-old",
+            "stable",
+        );
+        reg.update(cx, |r, cx| {
+            r.attach_remote_offline(rec, cx).unwrap();
+        });
+        let paths = chasm_core::channel::ChannelPaths::new(
+            chasm_core::channel::Channel::parse("test").unwrap(),
+            dir.path(),
+            u32::MAX,
+        );
+        let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+        let ms = cx.update(|_, cx| cx.new(|cx| MultiSidebar::new(&root, cx)));
+
+        // Capture old shell/peek entity IDs and list key, then populate cache.
+        let (old_shell, old_peek, key) = root.read_with(cx, |r, cx| {
+            let sh = r.shell_for(&remote_host).unwrap().clone();
+            let pk = sh.read(cx).peek.clone();
+            let k = sh.read(cx).list_key();
+            (sh, pk, k)
+        });
+        let old_shell_id = old_shell.entity_id();
+        let old_peek_id = old_peek.entity_id();
+        ms.update(cx, |ms, cx| {
+            ms.sync_section_cache(&remote_host, &old_shell, &old_peek, key.clone(), cx);
+            assert_eq!(
+                ms.sections.get(&remote_host).unwrap().shell_id,
+                old_shell_id
+            );
+            assert_eq!(ms.sections.get(&remote_host).unwrap().peek_id, old_peek_id);
+        });
+
+        // Re-pair host under the exact same HostId and initial revision.
+        reg.update(cx, |r, cx| {
+            r.re_pair_remote_force(&srv_id, "store-new".into(), None, cx)
+                .unwrap();
+        });
+        cx.run_until_parked();
+        let (new_shell, new_peek) = root.read_with(cx, |r, cx| {
+            let sh = r.shell_for(&remote_host).unwrap().clone();
+            let pk = sh.read(cx).peek.clone();
+            (sh, pk)
+        });
+        assert_ne!(new_shell.entity_id(), old_shell_id);
+        assert_ne!(new_peek.entity_id(), old_peek_id);
+
+        // Syncing must replace the cached section & subscriptions even when
+        // passed the exact same ListKey as the old shell.
+        ms.update(cx, |ms, cx| {
+            ms.sync_section_cache(&remote_host, &new_shell, &new_peek, key, cx);
+            let cached = ms.sections.get(&remote_host).unwrap();
+            assert_eq!(cached.shell_id, new_shell.entity_id());
+            assert_eq!(cached.peek_id, new_peek.entity_id());
+        });
     }
 
     #[test]

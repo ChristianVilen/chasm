@@ -46,11 +46,11 @@ pub fn leased(tools: &Tools, dir: &Path) -> Command {
     cmd
 }
 
-/// [`leased`], additionally disabling Git hooks, replace objects, and
-/// interactive prompts, and stripping inherited repository/index environment
-/// variables. Used for transfer checkouts so untrusted hooks never execute.
-pub fn leased_no_hooks(tools: &Tools, dir: &Path) -> Command {
-    let mut cmd = leased(tools, dir);
+/// Builds a Git command with hooks, replace objects, and interactive prompts
+/// disabled, strict fsck enabled, and inherited repository/index environment
+/// variables stripped. Callers keep lease inheritance and protocol settings
+/// explicit.
+fn hardened(mut cmd: Command) -> Command {
     for key in [
         "GIT_DIR",
         "GIT_INDEX_FILE",
@@ -72,6 +72,20 @@ pub fn leased_no_hooks(tools: &Tools, dir: &Path) -> Command {
             "fetch.fsckObjects=true",
         ]);
     cmd
+}
+
+/// Hardened no-hooks git command in `dir` without a lease.
+pub fn no_hooks(tools: &Tools, dir: &Path) -> Command {
+    let mut cmd = hardened(command(tools, dir));
+    cmd.args(["-c", "core.fsmonitor=false", "-c", "gc.auto=0"]);
+    cmd
+}
+
+/// [`leased`], additionally disabling Git hooks, replace objects, and
+/// interactive prompts, and stripping inherited repository/index environment
+/// variables. Used for transfer checkouts so untrusted hooks never execute.
+pub fn leased_no_hooks(tools: &Tools, dir: &Path) -> Command {
+    hardened(leased(tools, dir))
 }
 
 /// Runs git in `dir`; its stdout, or an error naming the command with git's

@@ -19,69 +19,18 @@ use chasm_client::ssh::{
 };
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchReq, ProjectId, Rejection, TransferAction,
-    TransferCreated, TransferFetch, TransferFetchBody, TransferId, TransferManifest,
-    TransferRecord,
+    TransferCreated, TransferFetch, TransferFetchBody, TransferId,
 };
 use gpui::{App, Context, Entity, WeakEntity};
 
 use crate::hosts::{HostId, HostRegistry, ServerId};
 use crate::remote_launch::RemoteLaunchCoordinator;
 use crate::sheet::fetch_error;
-use crate::transfer::machine::{Effect, local_staging_bundle_path};
+pub(crate) use crate::transfer::machine::RunnerReply;
+use crate::transfer::machine::{
+    ActionOutcome, ActionPurpose, Effect, TransferFailure, local_staging_bundle_path,
+};
 use crate::transfer::origin::TransferOriginStore;
-
-/// Result callback payload for asynchronous operations routed through
-/// [`run_effects`].
-pub(crate) enum RunnerReply {
-    Preview {
-        op_gen: u64,
-        result: Result<chasm_protocol::TransferPreview, String>,
-    },
-    RepoSize {
-        op_gen: u64,
-        bytes: u64,
-    },
-    Pairings {
-        op_gen: u64,
-        result: Result<Vec<chasm_protocol::RepoPairing>, String>,
-    },
-    Suggestions {
-        op_gen: u64,
-        result: Result<(Vec<chasm_protocol::PairingSuggestion>, bool), String>,
-    },
-    CandidateCommits {
-        op_gen: u64,
-        candidates: Vec<String>,
-    },
-    CommonCommits {
-        op_gen: u64,
-        result: Result<Vec<String>, String>,
-    },
-    Branches {
-        op_gen: u64,
-        result: Result<Vec<String>, String>,
-    },
-    PairingConfirmed {
-        op_gen: u64,
-        result: Result<chasm_protocol::RepoPairing, String>,
-    },
-    Prepared {
-        op_gen: u64,
-        result: Result<(Box<TransferRecord>, TransferManifest), String>,
-    },
-    Updated {
-        op_gen: u64,
-        result: Result<Box<TransferRecord>, String>,
-    },
-    BundleProgress {
-        op_gen: u64,
-        bytes: u64,
-    },
-    BundleFinished {
-        op_gen: u64,
-        result: Result<(), String>,
-    },
-}
 
 /// Immediate UI effects returned by [`run_effects`] for the caller to emit
 /// without re-entering its own GPUI borrow.
@@ -152,6 +101,25 @@ pub(crate) fn rejection_text(reason: &Rejection) -> String {
         Rejection::Internal { message } => message.clone(),
         other => format!("{other:?}"),
     }
+}
+
+/// Classifies a daemon rejection message into a typed [`TransferFailure`],
+/// isolating legacy preview-drift string matching at the runner boundary.
+pub(crate) fn classify_rejection(reason: &Rejection) -> TransferFailure {
+    let message = rejection_text(reason);
+    if is_preview_changed_message(&message) {
+        TransferFailure::PreviewChanged(message)
+    } else {
+        TransferFailure::Rejected(message)
+    }
+}
+
+fn is_preview_changed_message(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("previewchanged")
+        || lower.contains("changed since preview")
+        || lower.contains("working tree changed")
+        || lower.contains("head changed")
 }
 
 /// Generates a fresh, safe transfer ID matching daemon validation rules.
@@ -260,21 +228,33 @@ pub(crate) fn run_effects<V: 'static>(
             } => {
                 spawn_candidate_commits(path, fallback_head, op_gen, view.clone(), on_reply, cx);
             }
-            Effect::ActLocal { op_gen, action } => {
-                if let Some(reply) =
-                    dispatch_action(HostId::Local, op_gen, action, view.clone(), on_reply, cx)
-                {
+            Effect::ActLocal {
+                op_gen,
+                purpose,
+                action,
+            } => {
+                if let Some(reply) = dispatch_action(
+                    HostId::Local,
+                    op_gen,
+                    purpose,
+                    action,
+                    view.clone(),
+                    on_reply,
+                    cx,
+                ) {
                     immediate.push(UiEffect::Reply(Box::new(reply)));
                 }
             }
             Effect::ActRemote {
                 op_gen,
                 server_id,
+                purpose,
                 action,
             } => {
                 if let Some(reply) = dispatch_action(
                     HostId::Remote(server_id),
                     op_gen,
+                    purpose,
                     action,
                     view.clone(),
                     on_reply,
@@ -296,7 +276,7 @@ pub(crate) fn run_effects<V: 'static>(
                     Err(e) => {
                         immediate.push(UiEffect::Reply(Box::new(RunnerReply::BundleFinished {
                             op_gen,
-                            result: Err(e),
+                            result: Err(TransferFailure::Transport(e)),
                         })));
                         continue;
                     }
@@ -336,7 +316,7 @@ pub(crate) fn run_effects<V: 'static>(
                     Err(e) => {
                         immediate.push(UiEffect::Reply(Box::new(RunnerReply::BundleFinished {
                             op_gen,
-                            result: Err(e),
+                            result: Err(TransferFailure::Transport(e)),
                         })));
                         continue;
                     }
@@ -525,65 +505,55 @@ fn dispatch_branches_fetch<V: 'static>(
 fn dispatch_action<V: 'static>(
     host: HostId,
     op_gen: u64,
+    purpose: ActionPurpose,
     action: Action,
     view: WeakEntity<V>,
     on_reply: fn(&mut V, RunnerReply, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> Option<RunnerReply> {
-    let is_confirm_pairing = matches!(
-        &action,
-        Action::Transfer { action: inner } if matches!(**inner, TransferAction::ConfirmPairing { .. })
-    );
-    let is_prepare = matches!(
-        &action,
-        Action::Transfer { action: inner } if matches!(**inner, TransferAction::PrepareOutgoing { .. })
-    );
-    let mk_err = move |msg: String| {
-        if is_confirm_pairing {
-            RunnerReply::PairingConfirmed {
-                op_gen,
-                result: Err(msg),
-            }
-        } else if is_prepare {
-            RunnerReply::Prepared {
-                op_gen,
-                result: Err(msg),
-            }
-        } else {
-            RunnerReply::Updated {
-                op_gen,
-                result: Err(msg),
-            }
-        }
-    };
     let hub = match host_hub(&host, cx) {
         Ok(h) => h,
-        Err(err) => return Some(mk_err(err)),
+        Err(err) => {
+            return Some(RunnerReply::ActionCompleted {
+                op_gen,
+                purpose,
+                result: Err(TransferFailure::Transport(err)),
+            });
+        }
     };
     hub.update(cx, |h, _| {
         h.act_then(action, view, move |v, _, res, cx| {
-            let reply = match res {
+            let result = match res {
                 ActResult::Done { created, .. } => match created {
                     Some(Created::Transfer { result }) => match *result {
-                        TransferCreated::Pairing { pairing } => RunnerReply::PairingConfirmed {
-                            op_gen,
-                            result: Ok(pairing),
-                        },
-                        TransferCreated::Prepared { record, manifest } => RunnerReply::Prepared {
-                            op_gen,
-                            result: Ok((record, manifest)),
-                        },
-                        TransferCreated::Updated { record, .. } => RunnerReply::Updated {
-                            op_gen,
-                            result: Ok(record),
-                        },
-                        other => mk_err(format!("Unexpected transfer result: {other:?}")),
+                        TransferCreated::Pairing { pairing } => Ok(ActionOutcome::Pairing(pairing)),
+                        TransferCreated::Prepared { record, manifest } => {
+                            Ok(ActionOutcome::Prepared { record, manifest })
+                        }
+                        TransferCreated::Updated { record, .. } => {
+                            Ok(ActionOutcome::Updated(record))
+                        }
+                        _ if purpose == ActionPurpose::DeletePairing => Ok(ActionOutcome::Empty),
+                        other => Err(TransferFailure::Transport(format!(
+                            "Unexpected transfer result: {other:?}"
+                        ))),
                     },
-                    other => mk_err(format!("Unexpected action result: {other:?}")),
+                    None if purpose == ActionPurpose::DeletePairing => Ok(ActionOutcome::Empty),
+                    other => Err(TransferFailure::Transport(format!(
+                        "Unexpected action result: {other:?}"
+                    ))),
                 },
-                ActResult::Rejected { reason } => mk_err(rejection_text(&reason)),
+                ActResult::Rejected { reason } => Err(classify_rejection(&reason)),
             };
-            on_reply(v, reply, cx);
+            on_reply(
+                v,
+                RunnerReply::ActionCompleted {
+                    op_gen,
+                    purpose,
+                    result,
+                },
+                cx,
+            );
         });
     });
     None
@@ -615,7 +585,7 @@ fn spawn_bundle_io<V: 'static>(
                 }
             }
             if work.is_ready() {
-                let result = work.await;
+                let result = work.await.map_err(TransferFailure::Transport);
                 if !cancel.load(Ordering::Acquire) {
                     let _ = view.update(cx, |v, cx| {
                         on_reply(v, RunnerReply::BundleFinished { op_gen, result }, cx);
@@ -829,5 +799,26 @@ mod tests {
         )
         .unwrap_err();
         assert!(dl.to_ascii_lowercase().contains("cancel"), "got: {dl}");
+    }
+
+    #[test]
+    fn classify_rejection_maps_preview_drift_strings_at_runner_boundary() {
+        for msg in [
+            "PreviewChanged: working tree changed since preview",
+            "source files changed since preview",
+            "Working tree changed",
+            "HEAD changed during prepare",
+        ] {
+            assert_eq!(
+                classify_rejection(&Rejection::Internal {
+                    message: msg.to_owned(),
+                }),
+                TransferFailure::PreviewChanged(msg.to_owned())
+            );
+        }
+        assert_eq!(
+            classify_rejection(&Rejection::NotFound {}),
+            TransferFailure::Rejected("Not found on the target host.".to_owned())
+        );
     }
 }

@@ -171,6 +171,43 @@ impl Attention {
         self.open_reconciled.contains(&id)
     }
 
+    /// Reconciles outstanding `NeedsYou` causes for every pending session in
+    /// `sessions` using a single batch `remote_session_ids(db)` query. When the
+    /// query fails, no session is marked in `open_reconciled` so transient SQL
+    /// errors remain retryable.
+    pub fn reconcile_pending<'a>(
+        &mut self,
+        db: &Connection,
+        sessions: impl IntoIterator<Item = (SessionId, &'a SessionFacts, bool)>,
+        now: i64,
+        recovered: impl FnOnce() -> Option<i64>,
+    ) {
+        if self.live_since(recovered).is_none() {
+            return;
+        }
+        let pending: Vec<(SessionId, &'a SessionFacts, bool)> = sessions
+            .into_iter()
+            .filter(|(id, _, _)| !self.open_reconciled.contains(id))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let remote_ids = match crate::remote::remote_session_ids(db) {
+            Ok(ids) => ids,
+            // Do not mark sessions reconciled on transient SQL errors.
+            Err(e) => {
+                eprintln!("chasmd: cannot list remote sessions for attention: {e}");
+                return;
+            }
+        };
+        let live_since = self.live_since;
+        for (id, facts, quiet) in pending {
+            self.reconcile_open(id, facts, remote_ids.contains(&id), quiet, now, || {
+                live_since
+            });
+        }
+    }
+
     /// Reconciles outstanding `NeedsYou` causes already open at startup once
     /// recovery finishes and `id`'s facts are whole, deduplicating by cause ID
     /// against both live tracking and prior reconciliation calls. Non-remote
@@ -401,5 +438,65 @@ mod tests {
         let quiet_facts = facts_with_request(&quiet_s, "p2", 100);
         attn.reconcile_open(quiet_s, &quiet_facts, true, true, 650, recovered);
         assert!(attn.take_edges().is_empty());
+    }
+
+    #[test]
+    fn reconcile_pending_leaves_sessions_retryable_on_sql_error() {
+        let mut attn = Attention::default();
+        let s_remote = session(1);
+        let s_local = session(2);
+        let f_remote = facts_with_request(&s_remote, "p1", 100);
+        let f_local = facts_with_request(&s_local, "p2", 100);
+        let recovered = || Some(500);
+
+        // Missing schema triggers a SQL error: neither session may be marked reconciled.
+        let empty_db = Connection::open_in_memory().unwrap();
+        attn.reconcile_pending(
+            &empty_db,
+            [(s_remote, &f_remote, false), (s_local, &f_local, false)],
+            600,
+            recovered,
+        );
+        assert!(!attn.is_open_reconciled(s_remote));
+        assert!(!attn.is_open_reconciled(s_local));
+        assert!(attn.take_edges().is_empty());
+
+        // Once the DB is readable, retrying reconciles both sessions in one batch.
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        crate::command::insert_session(
+            &db,
+            s_remote,
+            "default",
+            "/tmp",
+            chasm_model::Harness::Claude,
+            false,
+            1,
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO launch_requests \
+             (request_id, digest, state, project_id, worktree_path, \
+              session_id, prompt_action_id, created_at, updated_at) \
+             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FA1', 'd', 'accepted', 'p1', '/wt/r', \
+                     ?1, '01ARZ3NDEKTSV4RRFFQ69G5FA2', 1, 1)",
+            [s_remote.to_string()],
+        )
+        .unwrap();
+
+        attn.reconcile_pending(
+            &db,
+            [(s_remote, &f_remote, false), (s_local, &f_local, false)],
+            600,
+            recovered,
+        );
+        assert!(attn.is_open_reconciled(s_remote));
+        assert!(attn.is_open_reconciled(s_local));
+        let edges = attn.take_edges();
+        assert_eq!(edges.len(), 1);
+        assert!(matches!(
+            &edges[0],
+            ServerMsg::AttentionRaised { session, .. } if *session == s_remote
+        ));
     }
 }

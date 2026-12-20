@@ -699,3 +699,117 @@ fn normalize_origin_strips_credentials_and_git_suffix() {
     );
     assert_eq!(normalize_origin_url(""), None);
 }
+
+#[test]
+fn finalize_bundle_rejects_malformed_and_mismatched_headers_without_publishing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("published.bundle");
+    let snap = OutgoingSnapshot {
+        transfer_id: "tx-bad".into(),
+        ref_name: "refs/chasm/outgoing/tx-bad".into(),
+        source_head: "a".repeat(40),
+        tip_oid: "a".repeat(40),
+        tree_oid: "b".repeat(40),
+        is_wip: false,
+        object_format: "sha1".into(),
+    };
+
+    // Malformed header is rejected and part file is removed without creating dest.
+    let part = tmp.path().join("published.part");
+    fs::write(&part, b"not a git bundle\n\n").unwrap();
+    let err = finalize_bundle(&part, &dest, &snap, false, 18, "0".repeat(64)).unwrap_err();
+    assert!(matches!(err, TransferError::InvalidBundle { .. }));
+    assert!(!part.exists());
+    assert!(!dest.exists());
+
+    // Valid bundle header with wrong ref is rejected without publishing.
+    fs::write(
+        &part,
+        format!(
+            "# v2 git bundle\n{} refs/chasm/outgoing/other\n\n",
+            "a".repeat(40)
+        ),
+    )
+    .unwrap();
+    let err = finalize_bundle(&part, &dest, &snap, false, 64, "0".repeat(64)).unwrap_err();
+    assert!(matches!(err, TransferError::UnexpectedRef { .. }));
+    assert!(!part.exists());
+    assert!(!dest.exists());
+
+    // Forced seed bundle with an unexpected prerequisite is rejected.
+    let prereq = "c".repeat(40);
+    fs::write(
+        &part,
+        format!(
+            "# v2 git bundle\n-{prereq} base\n{} {}\n\n",
+            snap.tip_oid, snap.ref_name
+        ),
+    )
+    .unwrap();
+    let err = finalize_bundle(&part, &dest, &snap, true, 128, "0".repeat(64)).unwrap_err();
+    assert!(matches!(err, TransferError::InvalidBundle { .. }));
+    assert!(!part.exists());
+    assert!(!dest.exists());
+
+    // Non-forced bundle derives normalized prerequisites and is_seed from header.
+    let p1 = "d".repeat(40);
+    let p2 = "c".repeat(40);
+    fs::write(
+        &part,
+        format!(
+            "# v2 git bundle\n-{p1} one\n-{p2} two\n-{p1} dup\n{} {}\n\n",
+            snap.tip_oid, snap.ref_name
+        ),
+    )
+    .unwrap();
+    let manifest = finalize_bundle(&part, &dest, &snap, false, 200, "f".repeat(64)).unwrap();
+    assert!(!manifest.is_seed);
+    assert_eq!(manifest.prerequisites, vec![p2, p1]);
+    assert!(dest.exists());
+    assert!(!part.exists());
+}
+
+#[test]
+fn common_commits_batches_validates_syntax_and_dedups_in_order() {
+    let repo = init_repo();
+    let c1 = git(repo.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    let tree_oid = git(repo.path(), &["rev-parse", "HEAD^{tree}"])
+        .trim()
+        .to_owned();
+    write(repo.path(), "parser.rs", "v2\n");
+    git(repo.path(), &["commit", "-qam", "v2"]);
+    let c2 = git(repo.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    let missing = "e".repeat(40);
+
+    let got = common_commits(
+        &tools(),
+        repo.path(),
+        &[
+            "not-an-oid".into(),
+            c2.clone(),
+            tree_oid,
+            missing,
+            c2.clone(),
+            c1.clone(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(got, vec![c2, c1]);
+}
+
+#[test]
+fn validate_transfer_id_delegates_to_core_preserving_error_variant() {
+    assert_eq!(validate_transfer_id("tx_01-ok.2"), Ok(()));
+    assert_eq!(
+        validate_transfer_id("bad/id"),
+        Err(TransferError::InvalidTransferId {
+            transfer_id: "bad/id".into()
+        })
+    );
+    assert_eq!(
+        validate_transfer_id("a..b"),
+        Err(TransferError::InvalidTransferId {
+            transfer_id: "a..b".into()
+        })
+    );
+}

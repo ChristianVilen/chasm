@@ -546,7 +546,7 @@ pub(super) fn merge(
         }
         let (catalog, found, tools) = located(shared, worktree)?;
         let base =
-            chasm_worktree::land::strict_target(&tools, &catalog.project, &found, options.into)
+            chasm_worktree::land::target_by(&tools, &catalog.project, &found, options.into, None)
                 .map_err(|e| check_failed(e, None))?;
         Ok((catalog, found, tools, base))
     };

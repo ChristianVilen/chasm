@@ -22,7 +22,7 @@ use chasm_catalog::Tools;
 use serde::{Deserialize, Serialize};
 
 use crate::git;
-pub(crate) use crate::private_index::{Scratch, conflicted, diff, text};
+pub(crate) use crate::private_index::{IndexPolicy, Scratch, conflicted, diff, text};
 
 pub const PREFIX: &str = "refs/chasm/checkpoints/";
 const FORMAT: &str = "1";
@@ -227,12 +227,12 @@ pub fn snapshot_in(
     now_ms: i64,
     deadline: Option<Instant>,
 ) -> Result<Checkpoint, Unavailable> {
-    let scratch = Scratch::new_by(tools, top, deadline)?;
+    let scratch = Scratch::new_by(tools, top, deadline, IndexPolicy::Checkpoint)?;
     // Each looks at every file, so neither waits for the other. Looking
     // for conflicts also has git note in the index which files with a new
     // time are unchanged, which spares the next checkpoint reading them.
     let (trees, conflicted) = std::thread::scope(|s| {
-        let conflicted = s.spawn(|| conflicted(tools, top, deadline));
+        let conflicted = s.spawn(|| conflicted(tools, top, deadline, IndexPolicy::Checkpoint));
         let trees = scratch.trees_by(tools, deadline);
         (trees, conflicted.join().expect("git's output is read"))
     });
@@ -406,7 +406,7 @@ pub struct Preview {
 /// or why it can't be restored.
 pub fn preview(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<Preview, Unavailable> {
     let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
-    let paths = conflicted(tools, &top, None)?;
+    let paths = conflicted(tools, &top, None, IndexPolicy::Checkpoint)?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }
@@ -465,10 +465,10 @@ fn changed(
     to: &Checkpoint,
 ) -> Result<Vec<(char, String)>, git::Error> {
     let mut changed: std::collections::BTreeMap<String, char> =
-        (diff(tools, top, from.1, &to.work_tree)?.into_iter())
+        (diff(tools, top, from.1, &to.work_tree, IndexPolicy::Checkpoint)?.into_iter())
             .map(|(status, path)| (path, status))
             .collect();
-    for (_, path) in diff(tools, top, from.0, &to.index_tree)? {
+    for (_, path) in diff(tools, top, from.0, &to.index_tree, IndexPolicy::Checkpoint)? {
         changed.entry(path).or_insert('M');
     }
     Ok(changed
@@ -488,7 +488,7 @@ pub fn restore(
     now_ms: i64,
 ) -> Result<Checkpoint, Unavailable> {
     let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
-    let paths = conflicted(tools, &top, None)?;
+    let paths = conflicted(tools, &top, None, IndexPolicy::Checkpoint)?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }

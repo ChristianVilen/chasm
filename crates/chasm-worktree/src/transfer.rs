@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::git;
-use crate::private_index::{Scratch, conflicted_no_hooks, diff_no_hooks, text};
+use crate::private_index::{IndexPolicy, Scratch, conflicted, diff, text};
 
 /// Private ref namespace for prepared outgoing snapshots.
 pub const OUTGOING_PREFIX: &str = "refs/chasm/outgoing/";
@@ -251,97 +251,23 @@ pub enum SinceDepartureResult {
 /// Validates a transfer identifier so it is safe as both a Git ref component
 /// and a staging filename.
 pub fn validate_transfer_id(id: &str) -> Result<(), TransferError> {
-    let invalid = || TransferError::InvalidTransferId {
+    chasm_core::remote::validate_transfer_id(id).map_err(|_| TransferError::InvalidTransferId {
         transfer_id: id.to_owned(),
-    };
-    if id.is_empty() || id.len() > 128 {
-        return Err(invalid());
-    }
-    if id.starts_with('.') || id.ends_with('.') || id.contains("..") {
-        return Err(invalid());
-    }
-    if !id
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
-    {
-        return Err(invalid());
-    }
-    Ok(())
+    })
 }
 
 /// Normalizes a Git remote URL for pairing suggestions, stripping credentials
 /// and trailing `.git` suffixes.
 pub fn normalize_origin_url(url: &str) -> Option<String> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // SCP-like syntax: [user@]host:path
-    if !trimmed.contains("://")
-        && let Some((left, path)) = trimmed.split_once(':')
-        && !left.contains('/')
-        && !path.is_empty()
-    {
-        let host = left.rsplit_once('@').map_or(left, |(_, h)| h);
-        let path = path.trim_start_matches('/').trim_end_matches('/');
-        let path = path.strip_suffix(".git").unwrap_or(path);
-        if !host.is_empty() && !path.is_empty() {
-            return Some(format!("{}/{}", host.to_ascii_lowercase(), path));
-        }
-        return None;
-    }
-    // Scheme URL: https://[user[:pass]@]host[:port]/path
-    if let Some((scheme, rest)) = trimmed.split_once("://") {
-        if scheme.eq_ignore_ascii_case("file") {
-            let path = rest.trim_end_matches('/');
-            let path = path.strip_suffix(".git").unwrap_or(path);
-            return (!path.is_empty()).then(|| format!("file://{path}"));
-        }
-        let (authority, path) = match rest.split_once('/') {
-            Some((a, p)) => (a, p),
-            None => return None,
-        };
-        let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        let path = path.trim_end_matches('/');
-        let path = path.strip_suffix(".git").unwrap_or(path);
-        if !host_port.is_empty() && !path.is_empty() {
-            return Some(format!("{}/{}", host_port.to_ascii_lowercase(), path));
-        }
-    }
-    None
+    chasm_core::remote::normalize_origin_url(url)
 }
 
 /// Builds a Git [`Command`] with hooks disabled, strict fsck enabled,
 /// replace objects disabled, interactive prompts off, and inherited Git
 /// repository/index environment variables stripped.
 pub(crate) fn git_no_hooks(tools: &Tools, dir: &Path) -> Command {
-    let mut cmd = git::command(tools, dir);
-    for key in [
-        "GIT_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    ] {
-        cmd.env_remove(key);
-    }
-    cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "gc.auto=0",
-            "-c",
-            "transfer.fsckObjects=true",
-            "-c",
-            "fetch.fsckObjects=true",
-            "-c",
-            "protocol.file.allow=always",
-        ]);
+    let mut cmd = git::no_hooks(tools, dir);
+    cmd.args(["-c", "protocol.file.allow=always"]);
     cmd
 }
 
@@ -444,7 +370,7 @@ pub fn preview(
     let mut sensitive_paths = Vec::new();
 
     if mode == TransferMode::WorkingTree && work_tree != head_tree {
-        let diff_entries = diff_no_hooks(tools, &top, &head_tree, &work_tree)?;
+        let diff_entries = diff(tools, &top, &head_tree, &work_tree, IndexPolicy::Transfer)?;
         let size_paths: Vec<String> = diff_entries
             .iter()
             .filter(|(st, _)| *st != 'D')
@@ -719,36 +645,25 @@ pub fn create_bundle(
 
     let mut prerequisites = Vec::new();
     if !force_seed {
-        for cand in candidate_bases {
-            let cand = cand.trim();
-            if cand.is_empty() || !is_hex_oid(cand) {
-                continue;
-            }
-            if cand == snapshot.tip_oid {
-                continue;
-            }
-            let exists = no_hooks_maybe(
-                tools,
-                &top,
-                &["cat-file", "-e", &format!("{cand}^{{commit}}")],
-            )
-            .is_ok_and(|o| o.is_some());
-            if !exists {
-                continue;
-            }
+        let existing = existing_commit_oids(
+            tools,
+            &top,
+            candidate_bases,
+            Some(snapshot.tip_oid.as_str()),
+        )?;
+        for cand in existing {
             // Only exclude commits that are strict ancestors of the outgoing tip.
             let is_anc = no_hooks_maybe(
                 tools,
                 &top,
-                &["merge-base", "--is-ancestor", cand, &snapshot.tip_oid],
+                &["merge-base", "--is-ancestor", &cand, &snapshot.tip_oid],
             )?
             .is_some();
-            if is_anc && !prerequisites.iter().any(|p| p == cand) {
-                prerequisites.push(cand.to_owned());
+            if is_anc {
+                prerequisites.push(cand);
             }
         }
     }
-    let is_seed = prerequisites.is_empty();
 
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent).map_err(|e| TransferError::Failed {
@@ -844,20 +759,53 @@ pub fn create_bundle(
         }
     })?;
     drop(file);
-    fs::rename(&part_path, dest_path).map_err(|e| {
-        let _ = fs::remove_file(&part_path);
+
+    let sha256 = hex_lower(&hasher.finalize());
+    finalize_bundle(&part_path, dest_path, snapshot, force_seed, written, sha256)
+}
+
+/// Validates a finished temporary bundle header before atomically publishing
+/// `part_path` to `dest_path`, deriving `prerequisites` and `is_seed` from the
+/// actual bundle header. Cleans up `part_path` on any error.
+fn finalize_bundle(
+    part_path: &Path,
+    dest_path: &Path,
+    snapshot: &OutgoingSnapshot,
+    force_seed: bool,
+    written: u64,
+    sha256: String,
+) -> Result<BundleManifest, TransferError> {
+    let header = match parse_bundle_header(part_path) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = fs::remove_file(part_path);
+            return Err(e);
+        }
+    };
+    if let Err(e) = validate_header_ref(&header, &snapshot.ref_name, &snapshot.tip_oid) {
+        let _ = fs::remove_file(part_path);
+        return Err(e);
+    }
+    let mut actual_prereqs = header.prerequisites;
+    actual_prereqs.sort();
+    actual_prereqs.dedup();
+    if force_seed && !actual_prereqs.is_empty() {
+        let _ = fs::remove_file(part_path);
+        return Err(TransferError::InvalidBundle {
+            message: format!(
+                "forced seed bundle unexpectedly contains prerequisites: {actual_prereqs:?}"
+            ),
+        });
+    }
+    let is_seed = actual_prereqs.is_empty();
+
+    fs::rename(part_path, dest_path).map_err(|e| {
+        let _ = fs::remove_file(part_path);
         TransferError::Failed {
             message: format!("cannot rename bundle to {}: {e}", dest_path.display()),
         }
     })?;
     sync_parent_dir(dest_path);
-
-    let sha256 = hex_lower(&hasher.finalize());
-    // Git may write only the actually required boundary prerequisites into the
-    // bundle header; parse them so the manifest matches the bundle exactly.
-    let actual_prereqs = parse_bundle_header(dest_path)
-        .map(|h| h.prerequisites)
-        .unwrap_or(prerequisites);
 
     Ok(BundleManifest {
         transfer_id: snapshot.transfer_id.clone(),
@@ -926,52 +874,70 @@ pub fn verify_bundle_file(
     Ok(())
 }
 
-/// Verifies bundle length, SHA-256, object format, single advertised ref,
-/// expected OID, prerequisites, and WIP commit invariants, then imports into
-/// `dest_ref` (strictly under [`INCOMING_PREFIX`] or [`RETURNS_PREFIX`]) with
-/// Git hooks disabled. Never touches `refs/heads/*`, `refs/remotes/*`, `HEAD`,
-/// or any checkout.
-pub fn verify_and_import_bundle(
-    tools: &Tools,
-    repo_dir: &Path,
-    bundle_path: &Path,
-    expected: &BundleManifest,
-    dest_ref: &str,
-) -> Result<ImportedTransfer, TransferError> {
-    validate_transfer_id(&expected.transfer_id)?;
-    if !dest_ref.starts_with(INCOMING_PREFIX) && !dest_ref.starts_with(RETURNS_PREFIX) {
-        return Err(TransferError::UnexpectedRef {
-            expected: format!("{INCOMING_PREFIX}<id> or {RETURNS_PREFIX}<id>"),
-            actual: dest_ref.to_owned(),
-        });
-    }
-    verify_bundle_file(bundle_path, expected.bundle_bytes, &expected.bundle_sha256)?;
+/// Whether a bundle is being verified for import into an existing repository
+/// or for seeding a brand-new repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BundleRequirement {
+    ExistingRepository,
+    NewRepository,
+}
 
-    let obj_fmt = object_format(tools, repo_dir)?;
-    if obj_fmt != expected.object_format {
-        return Err(TransferError::ObjectFormatMismatch {
-            expected: expected.object_format.clone(),
-            actual: obj_fmt,
-        });
-    }
-
-    // Parse the bundle header directly to enforce exact single-ref and prereq rules.
-    let header = parse_bundle_header(bundle_path)?;
+fn validate_header_ref(
+    header: &BundleHeader,
+    expected_ref: &str,
+    expected_tip: &str,
+) -> Result<(), TransferError> {
     if header.refs.len() != 1 {
         return Err(TransferError::UnexpectedRef {
-            expected: expected.ref_name.clone(),
+            expected: expected_ref.to_owned(),
             actual: format!("{} refs", header.refs.len()),
         });
     }
     let (ref_oid, advertised_ref) = &header.refs[0];
-    if advertised_ref != &expected.ref_name || ref_oid != &expected.tip_oid {
+    if advertised_ref != expected_ref || ref_oid != expected_tip {
         return Err(TransferError::UnexpectedRef {
-            expected: format!("{} {}", expected.tip_oid, expected.ref_name),
+            expected: format!("{expected_tip} {expected_ref}"),
             actual: format!("{ref_oid} {advertised_ref}"),
         });
     }
+    Ok(())
+}
 
-    // Verify exact normalized prerequisite set and seed consistency against manifest.
+/// Centralizes transfer ID, bundle size/SHA-256, single-ref tip, normalized
+/// prerequisites, and seed consistency checks before unbundling.
+fn verify_bundle(
+    bundle_path: &Path,
+    expected: &BundleManifest,
+    requirement: BundleRequirement,
+) -> Result<BundleHeader, TransferError> {
+    validate_transfer_id(&expected.transfer_id)?;
+    if requirement == BundleRequirement::NewRepository {
+        if !expected.is_seed || !expected.prerequisites.is_empty() {
+            return Err(TransferError::InvalidBundle {
+                message: "seed repository requires a full seed bundle with zero prerequisites"
+                    .into(),
+            });
+        }
+        if expected.is_wip {
+            return Err(TransferError::InvalidBundle {
+                message: "seed repository requires a committed snapshot (WIP commits cannot become the primary branch)".into(),
+            });
+        }
+        if expected.tip_oid != expected.source_head {
+            return Err(TransferError::InvalidBundle {
+                message: "non-WIP seed commit tip must equal source_head".into(),
+            });
+        }
+        if expected.object_format != "sha1" && expected.object_format != "sha256" {
+            return Err(TransferError::InvalidBundle {
+                message: format!("unsupported object format {:?}", expected.object_format),
+            });
+        }
+    }
+    verify_bundle_file(bundle_path, expected.bundle_bytes, &expected.bundle_sha256)?;
+    let header = parse_bundle_header(bundle_path)?;
+    validate_header_ref(&header, &expected.ref_name, &expected.tip_oid)?;
+
     let mut actual_prereqs = header.prerequisites.clone();
     actual_prereqs.sort();
     actual_prereqs.dedup();
@@ -994,20 +960,57 @@ pub fn verify_and_import_bundle(
             ),
         });
     }
+    if requirement == BundleRequirement::NewRepository && !actual_prereqs.is_empty() {
+        return Err(TransferError::InvalidBundle {
+            message: format!(
+                "seed bundle must have zero prerequisites, got {:?}",
+                actual_prereqs
+            ),
+        });
+    }
+    Ok(header)
+}
+
+/// Verifies bundle length, SHA-256, object format, single advertised ref,
+/// expected OID, prerequisites, and WIP commit invariants, then imports into
+/// `dest_ref` (strictly under [`INCOMING_PREFIX`] or [`RETURNS_PREFIX`]) with
+/// Git hooks disabled. Never touches `refs/heads/*`, `refs/remotes/*`, `HEAD`,
+/// or any checkout.
+pub fn verify_and_import_bundle(
+    tools: &Tools,
+    repo_dir: &Path,
+    bundle_path: &Path,
+    expected: &BundleManifest,
+    dest_ref: &str,
+) -> Result<ImportedTransfer, TransferError> {
+    if !dest_ref.starts_with(INCOMING_PREFIX) && !dest_ref.starts_with(RETURNS_PREFIX) {
+        return Err(TransferError::UnexpectedRef {
+            expected: format!("{INCOMING_PREFIX}<id> or {RETURNS_PREFIX}<id>"),
+            actual: dest_ref.to_owned(),
+        });
+    }
+    let header = verify_bundle(bundle_path, expected, BundleRequirement::ExistingRepository)?;
+
+    let obj_fmt = object_format(tools, repo_dir)?;
+    if obj_fmt != expected.object_format {
+        return Err(TransferError::ObjectFormatMismatch {
+            expected: expected.object_format.clone(),
+            actual: obj_fmt,
+        });
+    }
 
     // Ensure every prerequisite advertised by the bundle exists locally.
-    let mut missing = Vec::new();
-    for prereq in &header.prerequisites {
-        let ok = no_hooks_maybe(
-            tools,
-            repo_dir,
-            &["cat-file", "-e", &format!("{prereq}^{{commit}}")],
-        )
-        .is_ok_and(|o| o.is_some());
-        if !ok {
-            missing.push(prereq.clone());
-        }
-    }
+    let existing_prereqs: BTreeSet<String> =
+        existing_commit_oids(tools, repo_dir, &header.prerequisites, None)?
+            .into_iter()
+            .map(|o| o.to_ascii_lowercase())
+            .collect();
+    let missing: Vec<String> = header
+        .prerequisites
+        .iter()
+        .filter(|p| !existing_prereqs.contains(&p.to_ascii_lowercase()))
+        .cloned()
+        .collect();
     if !missing.is_empty() {
         return Err(TransferError::MissingPrerequisites { oids: missing });
     }
@@ -1151,27 +1154,6 @@ pub fn seed_repository_from_bundle(
     bundle_path: &Path,
     expected: &BundleManifest,
 ) -> Result<ImportedTransfer, TransferError> {
-    validate_transfer_id(&expected.transfer_id)?;
-    if !expected.is_seed || !expected.prerequisites.is_empty() {
-        return Err(TransferError::InvalidBundle {
-            message: "seed repository requires a full seed bundle with zero prerequisites".into(),
-        });
-    }
-    if expected.is_wip {
-        return Err(TransferError::InvalidBundle {
-            message: "seed repository requires a committed snapshot (WIP commits cannot become the primary branch)".into(),
-        });
-    }
-    if expected.tip_oid != expected.source_head {
-        return Err(TransferError::InvalidBundle {
-            message: "non-WIP seed commit tip must equal source_head".into(),
-        });
-    }
-    if expected.object_format != "sha1" && expected.object_format != "sha256" {
-        return Err(TransferError::InvalidBundle {
-            message: format!("unsupported object format {:?}", expected.object_format),
-        });
-    }
     if !dest_dir.is_absolute() {
         return Err(TransferError::Failed {
             message: format!("destination path {} must be absolute", dest_dir.display()),
@@ -1187,29 +1169,7 @@ pub fn seed_repository_from_bundle(
         message: format!("destination {} has no parent directory", dest_dir.display()),
     })?;
 
-    verify_bundle_file(bundle_path, expected.bundle_bytes, &expected.bundle_sha256)?;
-    let header = parse_bundle_header(bundle_path)?;
-    if header.refs.len() != 1 {
-        return Err(TransferError::UnexpectedRef {
-            expected: expected.ref_name.clone(),
-            actual: format!("{} refs", header.refs.len()),
-        });
-    }
-    let (ref_oid, advertised_ref) = &header.refs[0];
-    if advertised_ref != &expected.ref_name || ref_oid != &expected.tip_oid {
-        return Err(TransferError::UnexpectedRef {
-            expected: format!("{} {}", expected.tip_oid, expected.ref_name),
-            actual: format!("{ref_oid} {advertised_ref}"),
-        });
-    }
-    if !header.prerequisites.is_empty() {
-        return Err(TransferError::InvalidBundle {
-            message: format!(
-                "seed bundle must have zero prerequisites, got {:?}",
-                header.prerequisites
-            ),
-        });
-    }
+    verify_bundle(bundle_path, expected, BundleRequirement::NewRepository)?;
 
     // Refuse immediately if destination already holds anything or is not a dir.
     match fs::symlink_metadata(dest_dir) {
@@ -1611,26 +1571,86 @@ pub fn check_or_finish_review_worktree(
     }
 }
 
-/// Filters `candidates` to commit OIDs that exist locally in `repo_dir`.
+/// Filters `candidates` to commit OIDs that exist locally in `repo_dir`,
+/// validating OID syntax and deduplicating while preserving input order.
 pub fn common_commits(
     tools: &Tools,
     repo_dir: &Path,
     candidates: &[String],
 ) -> Result<Vec<String>, TransferError> {
-    let mut found = Vec::new();
-    for oid in candidates {
-        let oid = oid.trim();
+    existing_commit_oids(tools, repo_dir, candidates, None)
+}
+
+/// Checks commit existence and type for `candidates` in a single
+/// `git cat-file --batch-check` invocation, validating OID syntax and
+/// deduplicating while preserving input order.
+fn existing_commit_oids(
+    tools: &Tools,
+    repo_dir: &Path,
+    candidates: &[String],
+    exclude: Option<&str>,
+) -> Result<Vec<String>, TransferError> {
+    let mut seen = BTreeSet::new();
+    let mut ordered = Vec::new();
+    for raw in candidates {
+        let oid = raw.trim();
         if !is_hex_oid(oid) {
             continue;
         }
-        let exists = no_hooks_maybe(
-            tools,
-            repo_dir,
-            &["cat-file", "-e", &format!("{oid}^{{commit}}")],
-        )
-        .is_ok_and(|o| o.is_some());
-        if exists && !found.iter().any(|x| x == oid) {
-            found.push(oid.to_owned());
+        if exclude.is_some_and(|ex| oid.eq_ignore_ascii_case(ex)) {
+            continue;
+        }
+        if seen.insert(oid.to_ascii_lowercase()) {
+            ordered.push(oid.to_owned());
+        }
+    }
+    if ordered.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut cmd = git_no_hooks(tools, repo_dir);
+    cmd.args(["cat-file", "--batch-check"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = chasm_core::spawn::spawn(&mut cmd).map_err(|e| TransferError::Failed {
+        message: format!("cannot run git cat-file --batch-check: {e}"),
+    })?;
+    let stdin_bytes: Vec<u8> = ordered
+        .iter()
+        .flat_map(|oid| oid.as_bytes().iter().copied().chain(std::iter::once(b'\n')))
+        .collect();
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let (write_res, out) = std::thread::scope(|s| {
+        let writer = s.spawn(move || stdin.write_all(&stdin_bytes));
+        let out = child.wait_with_output();
+        (writer.join(), out)
+    });
+    let out = out.map_err(|e| TransferError::Failed {
+        message: format!("cannot wait on git cat-file --batch-check: {e}"),
+    })?;
+    if !out.status.success() {
+        return Err(TransferError::Failed {
+            message: format!(
+                "git cat-file --batch-check failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        });
+    }
+    if let Ok(Err(e)) = write_res
+        && e.kind() != io::ErrorKind::BrokenPipe
+    {
+        return Err(TransferError::Failed {
+            message: format!("cannot write OIDs to git cat-file --batch-check: {e}"),
+        });
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut found = Vec::new();
+    for (oid, line) in ordered.iter().zip(stdout.lines()) {
+        let mut parts = line.split_whitespace();
+        if let (Some(resolved), Some("commit")) = (parts.next(), parts.next())
+            && resolved.eq_ignore_ascii_case(oid)
+        {
+            found.push(oid.clone());
         }
     }
     Ok(found)
@@ -1691,7 +1711,7 @@ pub fn since_departure(
             });
         }
     };
-    let files = diff_no_hooks(tools, repo_dir, &dep_tree, &tgt_tree)?;
+    let files = diff(tools, repo_dir, &dep_tree, &tgt_tree, IndexPolicy::Transfer)?;
     Ok(SinceDepartureResult::Available {
         departure_tip: departure_tip.to_owned(),
         target_tip: target_tip.to_owned(),
@@ -1843,7 +1863,7 @@ fn preflight_and_capture(
     top: &Path,
     mode: TransferMode,
 ) -> Result<(String, String), TransferError> {
-    let conflicts = conflicted_no_hooks(tools, top)?;
+    let conflicts = conflicted(tools, top, None, IndexPolicy::Transfer)?;
     if !conflicts.is_empty() {
         return Err(TransferError::Conflicted { paths: conflicts });
     }
@@ -1858,8 +1878,8 @@ fn preflight_and_capture(
         check_lfs_content(tools, top, &head_tree)?;
         return Ok((head_tree.clone(), head_tree));
     }
-    let scratch = Scratch::new_no_hooks_by(tools, top, None)?;
-    let (index_tree, work_tree) = scratch.trees_no_hooks_by(tools, None)?;
+    let scratch = Scratch::new_by(tools, top, None, IndexPolicy::Transfer)?;
+    let (index_tree, work_tree) = scratch.trees_by(tools, None)?;
     // Inspect captured tree for gitlinks (mode 160000) as a second line of defense.
     let gitlinks = tree_gitlinks(tools, top, &work_tree)?;
     if !gitlinks.is_empty() {

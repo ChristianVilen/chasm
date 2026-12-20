@@ -965,6 +965,375 @@ impl ChatView {
             crate::hosts::HostId::Remote(_)
         )
     }
+}
+
+/// One validation problem preventing a destination launch submission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LaunchProblem {
+    pub message: String,
+}
+
+impl LaunchProblem {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+/// Authoritative attachment-ownership rule shared by both local and remote
+/// submission paths. Cross-host submissions must NEVER forward source-host
+/// attachment references, and remote launches do not support video attachments.
+pub(super) fn validate_attachment_origin(
+    source_host: &crate::hosts::HostId,
+    dest_host: &crate::hosts::HostId,
+    attachments: &[chasm_model::Attachment],
+) -> Result<(), LaunchProblem> {
+    if source_host != dest_host && !attachments.is_empty() {
+        let message = if dest_host.is_local() {
+            "Remove remote attachments before switching to This Mac."
+        } else {
+            "Remove local attachments before launching on another host."
+        };
+        return Err(LaunchProblem::new(message));
+    }
+    if !dest_host.is_local()
+        && attachments
+            .iter()
+            .any(|a| matches!(a, chasm_model::Attachment::Video { .. }))
+    {
+        return Err(LaunchProblem::new(
+            "Video attachments are not supported on remote launches.",
+        ));
+    }
+    Ok(())
+}
+
+/// Inputs to the GPUI-independent [`plan_submission`] planner.
+pub(super) struct SubmissionInput<'a> {
+    pub source_host: &'a crate::hosts::HostId,
+    pub dest: &'a CrossHostDestination,
+    pub source_worktree_path: Option<&'a str>,
+    pub prompt: &'a str,
+    pub attachments: &'a [chasm_model::Attachment],
+    pub capability_issues: &'a [String],
+}
+
+/// Pure execution plan produced by [`plan_submission`] for a validated draft
+/// submission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum SubmissionPlan {
+    /// Submit on the active local session directly via `Actions::send`.
+    LocalSameWorktree,
+    /// Create a new local worktree via the local shell's `Actions`.
+    LocalNewWorktreeHere {
+        project: ProjectId,
+        start: Option<String>,
+        base: Option<String>,
+        name: Option<String>,
+        prompt: String,
+        attachments: Vec<chasm_model::Attachment>,
+    },
+    /// Create a new local worktree from a remote draft (no attachments).
+    LocalNewWorktreeSwitch {
+        project: ProjectId,
+        start: Option<String>,
+        base: Option<String>,
+        name: Option<String>,
+        prompt: String,
+    },
+    /// Create a local session in an existing worktree and optionally send the
+    /// prompt.
+    LocalExistingSwitch {
+        path: String,
+        prompt: String,
+        attachments: Vec<chasm_model::Attachment>,
+    },
+    /// Submit a durable remote launch via `RemoteLaunchCoordinator`.
+    RemoteLaunch {
+        server_id: crate::hosts::ServerId,
+        project: ProjectId,
+        target: chasm_protocol::LaunchTarget,
+        prompt: String,
+        attachments: Vec<chasm_model::Attachment>,
+    },
+}
+
+/// Validates prompt presence, host capabilities, and attachment ownership
+/// before producing a [`SubmissionPlan`].
+pub(super) fn plan_submission(
+    input: SubmissionInput<'_>,
+) -> Result<SubmissionPlan, Vec<LaunchProblem>> {
+    let mut problems = Vec::new();
+    let trimmed = input.prompt.trim();
+    if trimmed.is_empty() && input.attachments.is_empty() {
+        problems.push(LaunchProblem::new("Write a prompt to start with."));
+    }
+    for issue in input.capability_issues {
+        problems.push(LaunchProblem::new(issue.clone()));
+    }
+    if let Err(problem) =
+        validate_attachment_origin(input.source_host, &input.dest.host, input.attachments)
+    {
+        problems.push(problem);
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let same_host = input.source_host == &input.dest.host;
+    let forwarded_attachments = if same_host {
+        input.attachments.to_vec()
+    } else {
+        Vec::new()
+    };
+    let prompt = trimmed.to_owned();
+    match &input.dest.host {
+        crate::hosts::HostId::Local => match &input.dest.target {
+            CrossHostTarget::NewWorktree { start, base, name } => {
+                if input.source_host.is_local() {
+                    Ok(SubmissionPlan::LocalNewWorktreeHere {
+                        project: input.dest.project.clone(),
+                        start: start.clone(),
+                        base: base.clone(),
+                        name: name.clone(),
+                        prompt,
+                        attachments: forwarded_attachments,
+                    })
+                } else {
+                    Ok(SubmissionPlan::LocalNewWorktreeSwitch {
+                        project: input.dest.project.clone(),
+                        start: start.clone(),
+                        base: base.clone(),
+                        name: name.clone(),
+                        prompt,
+                    })
+                }
+            }
+            CrossHostTarget::Existing { path, .. } => {
+                if input.source_host.is_local() && input.source_worktree_path == Some(path.as_str())
+                {
+                    Ok(SubmissionPlan::LocalSameWorktree)
+                } else {
+                    Ok(SubmissionPlan::LocalExistingSwitch {
+                        path: path.clone(),
+                        prompt,
+                        attachments: forwarded_attachments,
+                    })
+                }
+            }
+        },
+        crate::hosts::HostId::Remote(server_id) => {
+            let target = match &input.dest.target {
+                CrossHostTarget::Existing { path, .. } => {
+                    chasm_protocol::LaunchTarget::Existing { path: path.clone() }
+                }
+                CrossHostTarget::NewWorktree { start, base, name } => {
+                    chasm_protocol::LaunchTarget::NewWorktree {
+                        start: start.clone(),
+                        base: base.clone(),
+                        name: name.clone(),
+                    }
+                }
+            };
+            Ok(SubmissionPlan::RemoteLaunch {
+                server_id: server_id.clone(),
+                project: input.dest.project.clone(),
+                target,
+                prompt,
+                attachments: forwarded_attachments,
+            })
+        }
+    }
+}
+
+impl ChatView {
+    fn resolve_remote_destination(
+        &self,
+        facts: &super::facts::Facts,
+        cx: &App,
+    ) -> Result<CrossHostDestination, String> {
+        if let Some(dest) = self.launch.destination.clone() {
+            return Ok(dest);
+        }
+        let crate::hosts::HostId::Remote(server_id) = self.host_id(cx) else {
+            return Err("No remote destination selected.".to_owned());
+        };
+        let Some(project) = facts.project.clone() else {
+            return Err("Choose a remote project and starting point first.".to_owned());
+        };
+        let host_name = crate::hosts::HostRegistry::try_global(cx)
+            .map(|r| {
+                r.read(cx)
+                    .host_display_name(&crate::hosts::HostId::Remote(server_id.clone()))
+                    .to_owned()
+            })
+            .unwrap_or_else(|| server_id.to_string());
+        let target = if let Some(new) = &self.launch.new {
+            let typed = new.branch.read(cx).text().trim().to_owned();
+            let base = new.base.read(cx).text().trim().to_owned();
+            CrossHostTarget::NewWorktree {
+                start: facts.worktree.as_ref().map(|(w, _)| w.path.clone()),
+                base: (!base.is_empty()).then_some(base),
+                name: (!typed.is_empty()).then_some(typed),
+            }
+        } else {
+            let path = facts
+                .worktree
+                .as_ref()
+                .map(|(w, _)| w.path.clone())
+                .unwrap_or_else(|| facts.cwd.clone());
+            let branch = facts.worktree.as_ref().and_then(|(_, b)| b.clone());
+            CrossHostTarget::Existing { path, branch }
+        };
+        Ok(CrossHostDestination {
+            host: crate::hosts::HostId::Remote(server_id),
+            host_name,
+            project,
+            project_name: facts.project_name.clone().unwrap_or_default(),
+            target,
+            validation: Vec::new(),
+        })
+    }
+
+    fn execute_local_switch_worktree(
+        &mut self,
+        local_handle: crate::hosts::HostHandle,
+        project: ProjectId,
+        action: Action,
+        submitted_text: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.launch.pending_local_switch {
+            return;
+        }
+        self.launch.pending_local_switch = true;
+        self.launch.remote_error = None;
+        let me = cx.weak_entity();
+        local_handle.hub().update(cx, |hub, _| {
+            hub.act_then(action, me, move |this, _, res, cx| {
+                this.launch.pending_local_switch = false;
+                match res {
+                    chasm_protocol::ActResult::Done {
+                        created: Some(chasm_protocol::Created::Worktree { path, session, .. }),
+                        ..
+                    } => {
+                        this.clear_draft_if_unchanged(&submitted_text, &[], cx);
+                        this.launch.remote_error = None;
+                        this.close_launch_picker();
+                        if let Some(sid) = session {
+                            cx.emit(LocalDraftSwitched::Session(sid));
+                        } else {
+                            cx.emit(LocalDraftSwitched::Worktree(chasm_protocol::WorktreeRef {
+                                project,
+                                path,
+                            }));
+                        }
+                    }
+                    chasm_protocol::ActResult::Done { .. } => {
+                        this.launch.remote_error = Some(
+                            "Local worktree was not created. Your draft is preserved.".to_owned(),
+                        );
+                    }
+                    chasm_protocol::ActResult::Rejected { reason } => {
+                        this.launch.remote_error = Some(crate::actions::draft::describe(&reason));
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn execute_local_existing_switch(
+        &mut self,
+        local_handle: crate::hosts::HostHandle,
+        facts: &super::facts::Facts,
+        path: String,
+        prompt: String,
+        send_attachments: Vec<chasm_model::Attachment>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.launch.pending_local_switch {
+            return;
+        }
+        self.launch.pending_local_switch = true;
+        self.launch.remote_error = None;
+        let submitted_text = prompt.clone();
+        let submitted_attachments = send_attachments.clone();
+        let action = Action::NewSession {
+            parent: None,
+            cwd: path,
+            harness: facts.harness,
+            resume: None,
+            fork: false,
+            ask_approvals: matches!(facts.approvals, chasm_model::ApprovalMode::Ask),
+        };
+        let local_hub = local_handle.hub().clone();
+        let me = cx.weak_entity();
+        let me_send = me.clone();
+        local_handle.hub().update(cx, |hub, _| {
+            hub.act_then(action, me, move |this, _, res, cx| match res {
+                chasm_protocol::ActResult::Done {
+                    created:
+                        Some(chasm_protocol::Created::Session {
+                            session: new_session,
+                        }),
+                    ..
+                } => {
+                    if prompt.is_empty() && send_attachments.is_empty() {
+                        this.launch.pending_local_switch = false;
+                        this.clear_draft_if_unchanged(&submitted_text, &submitted_attachments, cx);
+                        this.launch.remote_error = None;
+                        this.close_launch_picker();
+                        cx.emit(LocalDraftSwitched::Session(new_session));
+                        cx.notify();
+                        return;
+                    }
+                    let send = Action::Send {
+                        session: new_session,
+                        text: prompt,
+                        attachments: send_attachments,
+                        mode: chasm_protocol::SendMode::Queue,
+                        consumes_draft_rev: None,
+                        from: None,
+                        no_report: false,
+                    };
+                    local_hub.update(cx, |hub, _| {
+                        hub.act_then(send, me_send, move |this, _, send_res, cx| {
+                            this.launch.pending_local_switch = false;
+                            match send_res {
+                                chasm_protocol::ActResult::Done { .. } => {
+                                    this.clear_draft_if_unchanged(
+                                        &submitted_text,
+                                        &submitted_attachments,
+                                        cx,
+                                    );
+                                    this.launch.remote_error = None;
+                                    this.close_launch_picker();
+                                    cx.emit(LocalDraftSwitched::Session(new_session));
+                                }
+                                chasm_protocol::ActResult::Rejected { reason } => {
+                                    this.launch.remote_error =
+                                        Some(crate::actions::draft::describe(&reason));
+                                }
+                            }
+                            cx.notify();
+                        });
+                    });
+                }
+                chasm_protocol::ActResult::Done { .. } => {
+                    this.launch.pending_local_switch = false;
+                    this.launch.remote_error =
+                        Some("Local session was not created. Your draft is preserved.".to_owned());
+                    cx.notify();
+                }
+                chasm_protocol::ActResult::Rejected { reason } => {
+                    this.launch.pending_local_switch = false;
+                    this.launch.remote_error = Some(crate::actions::draft::describe(&reason));
+                    cx.notify();
+                }
+            });
+        });
+    }
 
     /// Validates and submits the unsent draft to its explicit destination host.
     /// Always returns `true` once entered so a failed validation or local
@@ -979,408 +1348,214 @@ impl ChatView {
         let Some(facts) = self.facts.clone() else {
             return true;
         };
-        let prompt = self.draft_text(cx).trim().to_owned();
+        let prompt = self.draft_text(cx);
         let attachments = self
             .actions
             .read(cx)
             .draft(self.session)
             .map(|d| d.attachments().to_vec())
             .unwrap_or_default();
-        if prompt.is_empty() && attachments.is_empty() {
-            self.launch.remote_error = Some("Write a prompt to start with.".to_owned());
-            cx.notify();
-            return true;
-        }
-        // Handle local destination explicitly so a remote draft targeting local
-        // (or a cross-project local new-worktree) NEVER dispatches on the
-        // source host.
-        if let Some(dest) = self.launch.destination.clone()
-            && dest.host.is_local()
-        {
-            let issues = validate_destination_for_host(&dest, &facts, &attachments, cx);
-            if !issues.is_empty() {
-                if let Some(slot) = &mut self.launch.destination {
-                    slot.validation = issues.clone();
-                }
-                self.launch.remote_error = Some(issues.join(" "));
-                cx.notify();
-                return true;
-            }
-            if !self.host_id(cx).is_local() && !attachments.is_empty() {
-                self.launch.remote_error =
-                    Some("Remove remote attachments before switching to This Mac.".to_owned());
-                cx.notify();
-                return true;
-            }
-            let Some(local_handle) =
-                crate::hosts::HostRegistry::try_global(cx).map(|r| r.read(cx).local())
-            else {
-                self.launch.remote_error = Some("Local host is unavailable.".to_owned());
-                cx.notify();
-                return true;
-            };
-            match &dest.target {
-                CrossHostTarget::NewWorktree { start, base, name } => {
-                    let submitted_text = prompt.clone();
-                    let submitted_attachments = if self.host_id(cx).is_local() {
-                        attachments.clone()
-                    } else {
-                        Vec::new()
-                    };
-                    let action = Action::CreateWorktree {
-                        start: start.clone(),
-                        project: dest.project.clone(),
-                        name: name.clone().unwrap_or_default(),
-                        base: base.clone(),
-                        pr: None,
-                        prompt: (!prompt.is_empty()).then_some(prompt),
-                        attachments: submitted_attachments.clone(),
-                        agent: true,
-                        harness: facts.harness,
-                        from: None,
-                        model: facts.model.clone(),
-                        effort: facts.effort.clone(),
-                    };
-                    if self.host_id(cx).is_local() {
-                        let id = local_handle
-                            .actions()
-                            .update(cx, |a, cx| a.launch_worktree(self.session, action, cx));
-                        self.set_launch_op(Some(id), cx);
-                        self.launch.remote_error = None;
-                        self.close_launch_picker();
-                    } else {
-                        if self.launch.pending_local_switch {
-                            return true;
-                        }
-                        self.launch.pending_local_switch = true;
-                        self.launch.remote_error = None;
-                        let dest_project = dest.project.clone();
-                        let me = cx.weak_entity();
-                        local_handle.hub().update(cx, |hub, _| {
-                            hub.act_then(action, me, move |this, _, res, cx| {
-                                this.launch.pending_local_switch = false;
-                                match res {
-                                    chasm_protocol::ActResult::Done {
-                                        created:
-                                            Some(chasm_protocol::Created::Worktree {
-                                                path,
-                                                session,
-                                                ..
-                                            }),
-                                        ..
-                                    } => {
-                                        this.clear_draft_if_unchanged(
-                                            &submitted_text,
-                                            &submitted_attachments,
-                                            cx,
-                                        );
-                                        this.launch.remote_error = None;
-                                        this.close_launch_picker();
-                                        if let Some(sid) = session {
-                                            cx.emit(LocalDraftSwitched::Session(sid));
-                                        } else {
-                                            cx.emit(LocalDraftSwitched::Worktree(
-                                                chasm_protocol::WorktreeRef {
-                                                    project: dest_project,
-                                                    path,
-                                                },
-                                            ));
-                                        }
-                                    }
-                                    chasm_protocol::ActResult::Done { .. } => {
-                                        this.launch.remote_error = Some(
-                                            "Local worktree was not created. Your draft is preserved."
-                                                .to_owned(),
-                                        );
-                                    }
-                                    chasm_protocol::ActResult::Rejected { reason } => {
-                                        this.launch.remote_error =
-                                            Some(crate::actions::draft::describe(&reason));
-                                    }
-                                }
-                                cx.notify();
-                            });
-                        });
-                    }
-                }
-                CrossHostTarget::Existing { path, .. } => {
-                    if self.host_id(cx).is_local()
-                        && facts
-                            .worktree
-                            .as_ref()
-                            .is_some_and(|(w, _)| w.path == *path)
-                    {
-                        self.launch.destination = None;
-                        let session = self.session;
-                        self.actions.update(cx, |a, cx| {
-                            a.send(session, chasm_protocol::SendMode::Queue, cx)
-                        });
-                    } else {
-                        if self.launch.pending_local_switch {
-                            return true;
-                        }
-                        self.launch.pending_local_switch = true;
-                        self.launch.remote_error = None;
-                        let submitted_text = prompt.clone();
-                        let send_attachments = if self.host_id(cx).is_local() {
-                            attachments
-                        } else {
-                            Vec::new()
-                        };
-                        let submitted_attachments = send_attachments.clone();
-                        let action = Action::NewSession {
-                            parent: None,
-                            cwd: path.clone(),
-                            harness: facts.harness,
-                            resume: None,
-                            fork: false,
-                            ask_approvals: matches!(
-                                facts.approvals,
-                                chasm_model::ApprovalMode::Ask
-                            ),
-                        };
-                        let local_hub = local_handle.hub().clone();
-                        let me = cx.weak_entity();
-                        let me_send = me.clone();
-                        local_handle.hub().update(cx, |hub, _| {
-                            hub.act_then(action, me, move |this, _, res, cx| match res {
-                                chasm_protocol::ActResult::Done {
-                                    created:
-                                        Some(chasm_protocol::Created::Session {
-                                            session: new_session,
-                                        }),
-                                    ..
-                                } => {
-                                    if prompt.is_empty() && send_attachments.is_empty() {
-                                        this.launch.pending_local_switch = false;
-                                        this.clear_draft_if_unchanged(
-                                            &submitted_text,
-                                            &submitted_attachments,
-                                            cx,
-                                        );
-                                        this.launch.remote_error = None;
-                                        this.close_launch_picker();
-                                        cx.emit(LocalDraftSwitched::Session(new_session));
-                                        cx.notify();
-                                        return;
-                                    }
-                                    let send = Action::Send {
-                                        session: new_session,
-                                        text: prompt,
-                                        attachments: send_attachments,
-                                        mode: chasm_protocol::SendMode::Queue,
-                                        consumes_draft_rev: None,
-                                        from: None,
-                                        no_report: false,
-                                    };
-                                    local_hub.update(cx, |hub, _| {
-                                        hub.act_then(
-                                            send,
-                                            me_send,
-                                            move |this, _, send_res, cx| {
-                                                this.launch.pending_local_switch = false;
-                                                match send_res {
-                                                    chasm_protocol::ActResult::Done { .. } => {
-                                                        this.clear_draft_if_unchanged(
-                                                            &submitted_text,
-                                                            &submitted_attachments,
-                                                            cx,
-                                                        );
-                                                        this.launch.remote_error = None;
-                                                        this.close_launch_picker();
-                                                        cx.emit(LocalDraftSwitched::Session(
-                                                            new_session,
-                                                        ));
-                                                    }
-                                                    chasm_protocol::ActResult::Rejected {
-                                                        reason,
-                                                    } => {
-                                                        this.launch.remote_error =
-                                                            Some(crate::actions::draft::describe(
-                                                                &reason,
-                                                            ));
-                                                    }
-                                                }
-                                                cx.notify();
-                                            },
-                                        );
-                                    });
-                                }
-                                chasm_protocol::ActResult::Done { .. } => {
-                                    this.launch.pending_local_switch = false;
-                                    this.launch.remote_error = Some(
-                                        "Local session was not created. Your draft is preserved."
-                                            .to_owned(),
-                                    );
-                                    cx.notify();
-                                }
-                                chasm_protocol::ActResult::Rejected { reason } => {
-                                    this.launch.pending_local_switch = false;
-                                    this.launch.remote_error =
-                                        Some(crate::actions::draft::describe(&reason));
-                                    cx.notify();
-                                }
-                            });
-                        });
-                    }
-                }
-            }
-            cx.notify();
-            return true;
-        }
-        let Some(coord) = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx) else {
-            self.launch.remote_error =
-                Some("Remote launch coordinator isn't available.".to_owned());
-            cx.notify();
-            return true;
-        };
-
-        let (server_id, dest) = if let Some(dest) = self.launch.destination.clone() {
-            let crate::hosts::HostId::Remote(server_id) = dest.host.clone() else {
-                return false;
-            };
-            (server_id, dest)
-        } else {
-            let crate::hosts::HostId::Remote(server_id) = self.host_id(cx) else {
-                return false;
-            };
-            let Some(project) = facts.project.clone() else {
-                self.launch.remote_error =
-                    Some("Choose a remote project and starting point first.".to_owned());
-                cx.notify();
-                return true;
-            };
-            let host_name = crate::hosts::HostRegistry::try_global(cx)
-                .map(|r| {
-                    r.read(cx)
-                        .host_display_name(&crate::hosts::HostId::Remote(server_id.clone()))
-                        .to_owned()
-                })
-                .unwrap_or_else(|| server_id.to_string());
-            let target = if let Some(new) = &self.launch.new {
-                let typed = new.branch.read(cx).text().trim().to_owned();
-                let base = new.base.read(cx).text().trim().to_owned();
-                CrossHostTarget::NewWorktree {
-                    start: facts.worktree.as_ref().map(|(w, _)| w.path.clone()),
-                    base: (!base.is_empty()).then_some(base),
-                    name: (!typed.is_empty()).then_some(typed),
-                }
-            } else {
-                let path = facts
-                    .worktree
-                    .as_ref()
-                    .map(|(w, _)| w.path.clone())
-                    .unwrap_or_else(|| facts.cwd.clone());
-                let branch = facts.worktree.as_ref().and_then(|(_, b)| b.clone());
-                CrossHostTarget::Existing { path, branch }
-            };
-            let dest = CrossHostDestination {
-                host: crate::hosts::HostId::Remote(server_id.clone()),
-                host_name,
-                project,
-                project_name: facts.project_name.clone().unwrap_or_default(),
-                target,
-                validation: Vec::new(),
-            };
-            (server_id, dest)
-        };
-
-        let issues = validate_destination_for_host(&dest, &facts, &attachments, cx);
-        if !issues.is_empty() {
-            if let Some(slot) = &mut self.launch.destination {
-                slot.validation = issues.clone();
-            }
-            self.launch.remote_error = Some(issues.join(" "));
-            cx.notify();
-            return true;
-        }
-        // Only reject unsupported video/local attachments on remote launches;
-        // cross-host sends must not leak source-host attachment blobs either.
         let source_host = self.host_id(cx);
-        let remote_attachments = if source_host == dest.host {
-            attachments
-        } else if attachments.is_empty() {
-            Vec::new()
-        } else {
-            self.launch.remote_error =
-                Some("Remove local attachments before launching on another host.".to_owned());
-            cx.notify();
-            return true;
-        };
-
-        let (store_id, channel) = {
-            let Some(reg) = crate::hosts::HostRegistry::try_global(cx) else {
-                self.launch.remote_error = Some("Host registry unavailable.".to_owned());
-                cx.notify();
-                return true;
-            };
-            let reg = reg.read(cx);
-            let Some(rec) = reg
-                .entry(&crate::hosts::HostId::Remote(server_id.clone()))
-                .and_then(|e| e.record())
-            else {
-                self.launch.remote_error =
-                    Some(format!("{} is no longer registered.", dest.host_name));
-                cx.notify();
-                return true;
-            };
-            (rec.store_id.clone(), rec.channel.clone())
-        };
-
-        let target = match &dest.target {
-            CrossHostTarget::Existing { path, .. } => {
-                chasm_protocol::LaunchTarget::Existing { path: path.clone() }
-            }
-            CrossHostTarget::NewWorktree { start, base, name } => {
-                chasm_protocol::LaunchTarget::NewWorktree {
-                    start: start.clone(),
-                    base: base.clone(),
-                    name: name.clone(),
-                }
-            }
-        };
-        let request_id = chasm_protocol::LaunchRequestId(chasm_client::new_action_id());
-        let launch = chasm_protocol::RemoteLaunch {
-            request_id,
-            store_id,
-            channel,
-            digest: None,
-            project: dest.project.clone(),
-            target,
-            agent: chasm_protocol::LaunchAgent {
-                harness: facts.harness,
-                profile: None,
-                model: facts.model.clone(),
-                effort: facts.effort.clone(),
-                mode: facts.mode,
-                approvals: Some(facts.approvals),
-                tier: None,
-                confirm_tier: false,
-            },
-            prompt,
-            attachments: remote_attachments,
-            snapshot: None,
-            trust_setup: false,
-        };
-        let label = Some(dest.summary());
-        match coord.update(cx, |c, cx| {
-            c.submit(
-                server_id,
-                launch,
-                Some((source_host, self.session)),
-                label,
-                cx,
-            )
-        }) {
-            Ok(req_id) => {
-                self.launch.active_remote_launch = Some(req_id);
-                self.launch.remote_error = None;
-                self.close_launch_picker();
-                self.editor
-                    .update(cx, |editor, cx| editor.set_read_only(true, cx));
-            }
+        let dest = match self.resolve_remote_destination(&facts, cx) {
+            Ok(dest) => dest,
             Err(err) => {
                 self.launch.remote_error = Some(err);
+                cx.notify();
+                return true;
+            }
+        };
+        let capability_issues = validate_destination_for_host(&dest, &facts, &attachments, cx);
+        let plan = match plan_submission(SubmissionInput {
+            source_host: &source_host,
+            dest: &dest,
+            source_worktree_path: facts.worktree.as_ref().map(|(w, _)| w.path.as_str()),
+            prompt: &prompt,
+            attachments: &attachments,
+            capability_issues: &capability_issues,
+        }) {
+            Ok(plan) => plan,
+            Err(problems) => {
+                let messages: Vec<String> = problems.into_iter().map(|p| p.message).collect();
+                if let Some(slot) = &mut self.launch.destination {
+                    slot.validation = messages.clone();
+                }
+                self.launch.remote_error = Some(messages.join(" "));
+                cx.notify();
+                return true;
+            }
+        };
+
+        match plan {
+            SubmissionPlan::LocalSameWorktree => {
+                self.launch.destination = None;
+                let session = self.session;
+                self.actions.update(cx, |a, cx| {
+                    a.send(session, chasm_protocol::SendMode::Queue, cx)
+                });
+            }
+            SubmissionPlan::LocalNewWorktreeHere {
+                project,
+                start,
+                base,
+                name,
+                prompt,
+                attachments,
+            } => {
+                let Some(local_handle) =
+                    crate::hosts::HostRegistry::try_global(cx).map(|r| r.read(cx).local())
+                else {
+                    self.launch.remote_error = Some("Local host is unavailable.".to_owned());
+                    cx.notify();
+                    return true;
+                };
+                let action = Action::CreateWorktree {
+                    start,
+                    project,
+                    name: name.unwrap_or_default(),
+                    base,
+                    pr: None,
+                    prompt: (!prompt.is_empty()).then_some(prompt),
+                    attachments,
+                    agent: true,
+                    harness: facts.harness,
+                    from: None,
+                    model: facts.model.clone(),
+                    effort: facts.effort.clone(),
+                };
+                let id = local_handle
+                    .actions()
+                    .update(cx, |a, cx| a.launch_worktree(self.session, action, cx));
+                self.set_launch_op(Some(id), cx);
+                self.launch.remote_error = None;
+                self.close_launch_picker();
+            }
+            SubmissionPlan::LocalNewWorktreeSwitch {
+                project,
+                start,
+                base,
+                name,
+                prompt,
+            } => {
+                let Some(local_handle) =
+                    crate::hosts::HostRegistry::try_global(cx).map(|r| r.read(cx).local())
+                else {
+                    self.launch.remote_error = Some("Local host is unavailable.".to_owned());
+                    cx.notify();
+                    return true;
+                };
+                let action = Action::CreateWorktree {
+                    start,
+                    project: project.clone(),
+                    name: name.unwrap_or_default(),
+                    base,
+                    pr: None,
+                    prompt: (!prompt.is_empty()).then_some(prompt.clone()),
+                    attachments: Vec::new(),
+                    agent: true,
+                    harness: facts.harness,
+                    from: None,
+                    model: facts.model.clone(),
+                    effort: facts.effort.clone(),
+                };
+                self.execute_local_switch_worktree(local_handle, project, action, prompt, cx);
+            }
+            SubmissionPlan::LocalExistingSwitch {
+                path,
+                prompt,
+                attachments,
+            } => {
+                let Some(local_handle) =
+                    crate::hosts::HostRegistry::try_global(cx).map(|r| r.read(cx).local())
+                else {
+                    self.launch.remote_error = Some("Local host is unavailable.".to_owned());
+                    cx.notify();
+                    return true;
+                };
+                self.execute_local_existing_switch(
+                    local_handle,
+                    &facts,
+                    path,
+                    prompt,
+                    attachments,
+                    cx,
+                );
+            }
+            SubmissionPlan::RemoteLaunch {
+                server_id,
+                project,
+                target,
+                prompt,
+                attachments,
+            } => {
+                let Some(coord) = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx)
+                else {
+                    self.launch.remote_error =
+                        Some("Remote launch coordinator isn't available.".to_owned());
+                    cx.notify();
+                    return true;
+                };
+                let (store_id, channel) = {
+                    let Some(reg) = crate::hosts::HostRegistry::try_global(cx) else {
+                        self.launch.remote_error = Some("Host registry unavailable.".to_owned());
+                        cx.notify();
+                        return true;
+                    };
+                    let reg = reg.read(cx);
+                    let Some(rec) = reg
+                        .entry(&crate::hosts::HostId::Remote(server_id.clone()))
+                        .and_then(|e| e.record())
+                    else {
+                        self.launch.remote_error =
+                            Some(format!("{} is no longer registered.", dest.host_name));
+                        cx.notify();
+                        return true;
+                    };
+                    (rec.store_id.clone(), rec.channel.clone())
+                };
+                let request_id = chasm_protocol::LaunchRequestId(chasm_client::new_action_id());
+                let launch = chasm_protocol::RemoteLaunch {
+                    request_id,
+                    store_id,
+                    channel,
+                    digest: None,
+                    project,
+                    target,
+                    agent: chasm_protocol::LaunchAgent {
+                        harness: facts.harness,
+                        profile: None,
+                        model: facts.model.clone(),
+                        effort: facts.effort.clone(),
+                        mode: facts.mode,
+                        approvals: Some(facts.approvals),
+                        tier: None,
+                        confirm_tier: false,
+                    },
+                    prompt,
+                    attachments,
+                    snapshot: None,
+                    trust_setup: false,
+                };
+                let label = Some(dest.summary());
+                match coord.update(cx, |c, cx| {
+                    c.submit(
+                        server_id,
+                        launch,
+                        Some((source_host, self.session)),
+                        label,
+                        cx,
+                    )
+                }) {
+                    Ok(req_id) => {
+                        self.launch.active_remote_launch = Some(req_id);
+                        self.launch.remote_error = None;
+                        self.close_launch_picker();
+                        self.editor
+                            .update(cx, |editor, cx| editor.set_read_only(true, cx));
+                    }
+                    Err(err) => {
+                        self.launch.remote_error = Some(err);
+                    }
+                }
             }
         }
         cx.notify();

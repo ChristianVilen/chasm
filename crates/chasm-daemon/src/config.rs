@@ -162,6 +162,11 @@ impl Settings {
         self.current.lock().unwrap().config.clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_config(&self, config: Config) {
+        self.current.lock().unwrap().config = Arc::new(config);
+    }
+
     /// What the app is published.
     pub fn app(&self) -> AppConfig {
         let current = self.current.lock().unwrap();

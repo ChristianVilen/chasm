@@ -7,6 +7,7 @@
 //! matched. Choosing one ends the palette; the shell continues the session
 //! ([`Continue`]).
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use chasm_editor::{Editor, EditorEvent};
@@ -19,6 +20,7 @@ use gpui::{
 use crate::chooser::{self, Confirm, Dismiss, Next, Previous, key_hint, query_style};
 use crate::harness;
 use crate::history_hit;
+use crate::hosts::{HostId, Hosted};
 use crate::icons::Icon;
 use crate::sidebar::{self, SidebarModel};
 use crate::style::Typed as _;
@@ -170,39 +172,167 @@ pub fn missing_directory(hit: &HistoryHit) -> bool {
             .is_some_and(|cwd| !std::path::Path::new(cwd).is_dir())
 }
 
+/// Canonical host-qualified search result row. `directory_missing` is
+/// computed once when a local host response arrives and is always `false` for
+/// remote hits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchRow {
+    pub target: Hosted<HistoryHit>,
+    pub host_name: SharedString,
+    pub directory_missing: bool,
+}
+
+impl SearchRow {
+    fn from_hit(
+        host: HostId,
+        host_name: SharedString,
+        hit: HistoryHit,
+        check_missing: impl Fn(&HistoryHit) -> bool,
+    ) -> Self {
+        let directory_missing = host.is_local() && check_missing(&hit);
+        Self {
+            target: Hosted::new(host, hit),
+            host_name,
+            directory_missing,
+        }
+    }
+
+    fn identity(&self) -> (HostId, Harness, String) {
+        (
+            self.target.host.clone(),
+            self.target.value.harness,
+            self.target.value.native_id.clone(),
+        )
+    }
+}
+
+/// Per-source state collected for one search query generation.
+#[derive(Clone, Debug, Default)]
+struct SourceState {
+    host_name: SharedString,
+    rows: Vec<SearchRow>,
+    indexing: bool,
+    error: Option<String>,
+    answered: bool,
+}
+
+/// Pure accumulator applying one host's response to `sources`, returning
+/// `false` if `query_gen != current_gen` or the error is `Superseded`.
+fn apply_source_response(
+    current_gen: u64,
+    query_gen: u64,
+    host: &HostId,
+    default_host_name: &str,
+    response: Result<FetchBody, FetchError>,
+    sources: &mut BTreeMap<HostId, SourceState>,
+    check_missing: impl Fn(&HistoryHit) -> bool,
+) -> bool {
+    if query_gen != current_gen {
+        return false;
+    }
+    if matches!(response, Err(FetchError::Superseded {})) {
+        return false;
+    }
+    let state = sources.entry(host.clone()).or_insert_with(|| SourceState {
+        host_name: SharedString::from(default_host_name.to_owned()),
+        ..SourceState::default()
+    });
+    if state.host_name.is_empty() && !default_host_name.is_empty() {
+        state.host_name = SharedString::from(default_host_name.to_owned());
+    }
+    match response {
+        Ok(FetchBody::SearchHistory { hits, indexing }) => {
+            let host_name = state.host_name.clone();
+            state.rows = hits
+                .into_iter()
+                .map(|hit| {
+                    SearchRow::from_hit(host.clone(), host_name.clone(), hit, &check_missing)
+                })
+                .collect();
+            state.indexing = indexing;
+            state.error = None;
+        }
+        Ok(other) => {
+            state.rows.clear();
+            state.indexing = false;
+            state.error = Some(format!("unexpected answer {other:?}"));
+        }
+        Err(FetchError::NotFound {}) => {
+            state.rows.clear();
+            state.indexing = false;
+            state.error = Some("chasmd can't search".into());
+        }
+        Err(FetchError::Unsupported {}) => {
+            state.rows.clear();
+            state.indexing = false;
+            state.error = Some("chasmd doesn't support searching".into());
+        }
+        Err(FetchError::InvalidInput { message }) | Err(FetchError::Internal { message }) => {
+            state.rows.clear();
+            state.indexing = false;
+            state.error = Some(message);
+        }
+        Err(FetchError::Superseded {}) => unreachable!("handled above"),
+    }
+    state.answered = true;
+    true
+}
+
+/// Merges canonical [`SearchRow`]s from all sources in descending recency
+/// order with a deterministic `(host, native_id)` tie-breaker without touching
+/// the filesystem.
+fn merge_search_rows(sources: &BTreeMap<HostId, SourceState>) -> Vec<SearchRow> {
+    let mut rows: Vec<SearchRow> = sources
+        .values()
+        .flat_map(|s| s.rows.iter().cloned())
+        .collect();
+    rows.sort_by(|a, b| {
+        b.target
+            .value
+            .last_ms
+            .cmp(&a.target.value.last_ms)
+            .then_with(|| a.target.host.cmp(&b.target.host))
+            .then_with(|| a.target.value.native_id.cmp(&b.target.value.native_id))
+    });
+    rows
+}
+
+/// Summarizes merged error/indexing/answered state without letting one failed
+/// host erase valid rows returned by another host.
+fn summarize_sources(
+    primary: &HostId,
+    sources: &BTreeMap<HostId, SourceState>,
+    rows: &[SearchRow],
+) -> (bool, bool, Option<String>) {
+    let indexing = sources.values().any(|s| s.indexing);
+    let answered = sources.values().any(|s| s.answered);
+    let error = if rows.is_empty() {
+        sources
+            .get(primary)
+            .and_then(|s| s.error.clone())
+            .or_else(|| sources.values().find_map(|s| s.error.clone()))
+    } else {
+        None
+    };
+    (indexing, answered, error)
+}
+
 /// A search hit tagged with its owning host for cross-host search results.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostedSearchHit {
-    pub host: crate::hosts::HostId,
+    pub host: HostId,
     pub host_name: String,
     pub hit: HistoryHit,
 }
 
 /// Returns the host badge label for a search result row when multiple hosts
 /// are registered or the result belongs to a remote server.
-pub fn host_badge_label(
-    host: &crate::hosts::HostId,
-    host_name: &str,
-    multi_host: bool,
-) -> Option<String> {
+pub fn host_badge_label(host: &HostId, host_name: &str, multi_host: bool) -> Option<String> {
     if multi_host || !host.is_local() {
         Some(host_name.to_owned())
     } else {
         None
     }
-}
-
-/// Merges search hits from multiple hosts in descending recency order with a
-/// deterministic `(host, native_id)` tie-breaker.
-pub fn merge_hosted_hits(mut hits: Vec<HostedSearchHit>) -> Vec<HostedSearchHit> {
-    hits.sort_by(|a, b| {
-        b.hit
-            .last_ms
-            .cmp(&a.hit.last_ms)
-            .then_with(|| a.host.cmp(&b.host))
-            .then_with(|| a.hit.native_id.cmp(&b.hit.native_id))
-    });
-    hits
 }
 
 pub enum SearchEvent {
@@ -218,7 +348,7 @@ type FetchFn = Box<dyn Fn(FetchReq, &mut Context<SearchPalette>) -> FetchId>;
 /// multi-host search.
 #[derive(Clone)]
 pub struct SearchSource {
-    pub host: crate::hosts::HostId,
+    pub host: HostId,
     pub host_name: String,
     pub hub: Entity<SyncHub>,
 }
@@ -226,17 +356,17 @@ pub struct SearchSource {
 pub struct SearchPalette {
     fetch: FetchFn,
     /// Owning host of the primary search source.
-    host: crate::hosts::HostId,
+    host: HostId,
     /// Display label for the owning host when multiple hosts exist.
     host_label: Option<String>,
     /// Additional registered hosts queried in parallel in multi-host mode.
     extra_sources: Vec<SearchSource>,
     /// Query generation counter so out-of-order cross-host replies are dropped.
     generation: u64,
-    /// Cached hits keyed by source host for the current generation.
-    hosted_hits: std::collections::BTreeMap<crate::hosts::HostId, Vec<HostedSearchHit>>,
-    /// Merged ordered list of hits for the current generation (multi-host only).
-    merged_hosts: Vec<(crate::hosts::HostId, String)>,
+    /// Per-source state for the current query generation.
+    sources: BTreeMap<HostId, SourceState>,
+    /// Canonical merged, host-qualified rows for the current generation.
+    rows: Vec<SearchRow>,
     /// Where each hit ran, worked out from the sidebar's rows of every
     /// profile when it opened.
     model: Rc<SidebarModel>,
@@ -245,24 +375,20 @@ pub struct SearchPalette {
     /// It searches every profile's sessions.
     everywhere: bool,
     query: Entity<Editor>,
-    /// The search whose answer shows next.
+    /// The primary search whose answer shows next.
     req: Option<FetchId>,
-    hits: Vec<HistoryHit>,
-    /// Which of `hits` ran in a directory that is gone
-    /// ([`missing_directory`]), looked up as their answer came.
-    gone: Vec<bool>,
-    /// `hits` answer the query as it is, not an earlier one.
+    /// `rows` answer the query as it is, not an earlier one.
     current: bool,
     /// Enter pressed before the query's answer came, with the key that
     /// chose: the first hit of that answer is chosen when it does.
     pending: Option<&'static str>,
     /// Asks again while the index is still being built.
     refresh: Option<Task<()>>,
-    /// The index is still reading the history.
+    /// Any source's index is still reading the history.
     indexing: bool,
-    /// Why the last search failed.
+    /// Error shown when no host returned valid rows.
     error: Option<String>,
-    /// A search has been answered.
+    /// At least one source has answered.
     answered: bool,
     selected: usize,
     scroll: ScrollHandle,
@@ -316,15 +442,13 @@ impl SearchPalette {
             host_label,
             extra_sources,
             generation: 0,
-            hosted_hits: std::collections::BTreeMap::new(),
-            merged_hosts: Vec::new(),
+            sources: BTreeMap::new(),
+            rows: Vec::new(),
             model,
             profile,
             everywhere: false,
             query,
             req: None,
-            hits: Vec::new(),
-            gone: Vec::new(),
             current: false,
             pending: None,
             refresh: None,
@@ -358,16 +482,12 @@ impl SearchPalette {
     /// filtered strictly to the owning host when handing results to a
     /// single-host History view.
     pub fn results(&self, selected: &HistoryHit, cx: &App) -> SearchResults {
-        let hits = if self.merged_hosts.is_empty() {
-            self.hits.clone()
-        } else {
-            self.hits
-                .iter()
-                .zip(&self.merged_hosts)
-                .filter(|(_, (host, _))| host == &self.host)
-                .map(|(hit, _)| hit.clone())
-                .collect()
-        };
+        let hits = self
+            .rows
+            .iter()
+            .filter(|row| row.target.host == self.host)
+            .map(|row| row.target.value.clone())
+            .collect();
         SearchResults {
             query: self.query.read(cx).text().to_owned(),
             hits,
@@ -383,13 +503,31 @@ impl SearchPalette {
         self.refresh = None;
     }
 
+    fn host_name_for(&self, host: &HostId) -> SharedString {
+        if host == &self.host {
+            return SharedString::from(self.host_label.clone().unwrap_or_default());
+        }
+        self.extra_sources
+            .iter()
+            .find(|s| &s.host == host)
+            .map(|s| SharedString::from(s.host_name.clone()))
+            .unwrap_or_default()
+    }
+
     /// Asks for the query's hits; while `current`, the answer refreshes
     /// those shown, keeping the selected hit.
     fn ask(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let query_gen = self.generation;
         let query = self.query.read(cx).text().to_owned();
-        self.hosted_hits.clear();
+        self.sources.clear();
+        self.sources.insert(
+            self.host.clone(),
+            SourceState {
+                host_name: self.host_name_for(&self.host),
+                ..SourceState::default()
+            },
+        );
         self.req = Some((self.fetch)(
             FetchReq::SearchHistory {
                 profile: self.profile.clone().filter(|_| !self.everywhere),
@@ -402,158 +540,83 @@ impl SearchPalette {
             if !source.hub.read(cx).state().connected() {
                 continue;
             }
+            self.sources.insert(
+                source.host.clone(),
+                SourceState {
+                    host_name: SharedString::from(source.host_name.clone()),
+                    ..SourceState::default()
+                },
+            );
             let req = FetchReq::SearchHistory {
                 profile: None,
                 query: query.clone(),
                 limit: LIMIT,
             };
             let host = source.host.clone();
-            let host_name = source.host_name.clone();
             let me = cx.weak_entity();
             source.hub.update(cx, |hub, _| {
                 hub.fetch_then(req, me, move |this, _, body, cx| {
-                    this.fetched_extra(query_gen, host, host_name, body, cx);
+                    this.apply_response(query_gen, host, body, cx);
                 });
             });
         }
     }
 
-    fn fetched_extra(
-        &mut self,
-        query_gen: u64,
-        host: crate::hosts::HostId,
-        host_name: String,
-        body: Result<FetchBody, FetchError>,
-        cx: &mut Context<Self>,
-    ) {
-        if query_gen != self.generation {
-            return;
-        }
-        if let Ok(FetchBody::SearchHistory { hits, .. }) = body {
-            let kept = self.selected_identity();
-            self.hosted_hits.insert(
-                host.clone(),
-                hits.into_iter()
-                    .map(|hit| HostedSearchHit {
-                        host: host.clone(),
-                        host_name: host_name.clone(),
-                        hit,
-                    })
-                    .collect(),
-            );
-            self.rebuild_merged();
-            self.restore_selected(kept);
-            self.answered = true;
-            self.current = true;
-            cx.notify();
-        }
+    fn selected_identity(&self) -> Option<(HostId, Harness, String)> {
+        self.rows.get(self.selected).map(SearchRow::identity)
     }
 
-    fn selected_identity(&self) -> Option<(crate::hosts::HostId, Harness, String)> {
-        let hit = self.hits.get(self.selected)?;
-        let host = self
-            .merged_hosts
-            .get(self.selected)
-            .map(|(h, _)| h.clone())
-            .unwrap_or_else(|| self.host.clone());
-        Some((host, hit.harness, hit.native_id.clone()))
-    }
-
-    fn restore_selected(&mut self, kept: Option<(crate::hosts::HostId, Harness, String)>) {
+    fn restore_selected(&mut self, kept: Option<(HostId, Harness, String)>) {
         if let Some((host, harness, native_id)) = kept
-            && let Some(pos) = self.hits.iter().enumerate().position(|(i, h)| {
-                let row_host = self
-                    .merged_hosts
-                    .get(i)
-                    .map(|(rh, _)| rh)
-                    .unwrap_or(&self.host);
-                row_host == &host && h.harness == harness && h.native_id == native_id
+            && let Some(pos) = self.rows.iter().position(|row| {
+                row.target.host == host
+                    && row.target.value.harness == harness
+                    && row.target.value.native_id == native_id
             })
         {
             self.selected = pos;
-        } else if self.hits.is_empty() {
+        } else if self.rows.is_empty() {
             self.selected = 0;
         } else {
-            self.selected = self.selected.min(self.hits.len() - 1);
+            self.selected = self.selected.min(self.rows.len() - 1);
         }
     }
 
-    fn rebuild_merged(&mut self) {
-        if self.extra_sources.is_empty() {
-            self.merged_hosts.clear();
+    fn apply_response(
+        &mut self,
+        query_gen: u64,
+        host: HostId,
+        response: Result<FetchBody, FetchError>,
+        cx: &mut Context<Self>,
+    ) {
+        let kept = self.current.then(|| self.selected_identity()).flatten();
+        let default_name = self.host_name_for(&host).to_string();
+        if !apply_source_response(
+            self.generation,
+            query_gen,
+            &host,
+            &default_name,
+            response,
+            &mut self.sources,
+            missing_directory,
+        ) {
             return;
         }
-        let all: Vec<HostedSearchHit> = self.hosted_hits.values().flatten().cloned().collect();
-        let merged = merge_hosted_hits(all);
-        self.merged_hosts = merged
-            .iter()
-            .map(|h| (h.host.clone(), h.host_name.clone()))
-            .collect();
-        // Never check remote paths against the viewer's local filesystem.
-        self.gone = merged
-            .iter()
-            .map(|h| h.host.is_local() && missing_directory(&h.hit))
-            .collect();
-        self.hits = merged.into_iter().map(|h| h.hit).collect();
-    }
-
-    fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
-        if Some(fetched.req) != self.req {
-            return;
-        }
-        let kept = match self.current {
-            true => self
-                .hits
-                .get(self.selected)
-                .map(|h| (h.harness, h.native_id.clone())),
-            false => None,
+        self.rows = if self.extra_sources.is_empty() {
+            self.sources
+                .get(&self.host)
+                .map(|s| s.rows.clone())
+                .unwrap_or_default()
+        } else {
+            merge_search_rows(&self.sources)
         };
-        match &fetched.body {
-            Ok(FetchBody::SearchHistory { hits, indexing }) => {
-                if self.extra_sources.is_empty() {
-                    self.hits = hits.clone();
-                    self.gone = hits.iter().map(missing_directory).collect();
-                    self.merged_hosts.clear();
-                } else {
-                    let host_name = self.host_label.clone().unwrap_or_default();
-                    self.hosted_hits.insert(
-                        self.host.clone(),
-                        hits.iter()
-                            .cloned()
-                            .map(|hit| HostedSearchHit {
-                                host: self.host.clone(),
-                                host_name: host_name.clone(),
-                                hit,
-                            })
-                            .collect(),
-                    );
-                    self.rebuild_merged();
-                }
-                self.indexing = *indexing;
-                self.error = None;
-            }
-            // A later search is on its way.
-            Err(FetchError::Superseded {}) => return,
-            Ok(other) => self.error = Some(format!("unexpected answer {other:?}")),
-            Err(FetchError::NotFound {}) => self.error = Some("chasmd can't search".into()),
-            Err(FetchError::Unsupported {}) => {
-                self.error = Some("chasmd doesn't support searching".into())
-            }
-            Err(FetchError::InvalidInput { message }) | Err(FetchError::Internal { message }) => {
-                self.error = Some(message.clone())
-            }
-        }
-        if self.error.is_some() {
-            self.hits.clear();
-            self.gone.clear();
-        }
+        let (indexing, answered, error) = summarize_sources(&self.host, &self.sources, &self.rows);
+        self.indexing = indexing;
+        self.answered = answered;
+        self.error = error;
         self.current = true;
-        self.answered = true;
         self.now_ms = sidebar::now_ms();
-        let at = kept.and_then(|(harness, id)| {
-            (self.hits.iter()).position(|h| h.harness == harness && h.native_id == id)
-        });
-        self.selected = at.unwrap_or(0);
+        self.restore_selected(kept);
         self.scroll.scroll_to_item(self.selected);
         if let Some(key) = self.pending.take() {
             self.choose(0, Some(key), cx);
@@ -568,6 +631,15 @@ impl SearchPalette {
         cx.notify();
     }
 
+    fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
+        if Some(fetched.req) != self.req {
+            return;
+        }
+        let query_gen = self.generation;
+        let host = self.host.clone();
+        self.apply_response(query_gen, host, fetched.body.clone(), cx);
+    }
+
     /// Chooses the selected hit, or the first of the query's answer once
     /// it comes: never one an earlier query found.
     fn confirm(&mut self, key: &'static str, cx: &mut Context<Self>) {
@@ -578,7 +650,7 @@ impl SearchPalette {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = self.hits.len();
+        let n = self.rows.len();
         if n == 0 {
             return;
         }
@@ -587,29 +659,27 @@ impl SearchPalette {
         cx.notify();
     }
 
+    fn emit_choice(&self, row: &SearchRow, key: Option<&'static str>, cx: &mut Context<Self>) {
+        let show_host = !self.extra_sources.is_empty()
+            || self.host_label.is_some()
+            || !row.target.host.is_local();
+        if show_host {
+            cx.emit(SearchEvent::ChoseHosted(
+                Box::new(HostedSearchHit {
+                    host: row.target.host.clone(),
+                    host_name: row.host_name.to_string(),
+                    hit: row.target.value.clone(),
+                }),
+                key,
+            ));
+        } else {
+            cx.emit(SearchEvent::Chose(Box::new(row.target.value.clone()), key));
+        }
+    }
+
     fn choose(&mut self, at: usize, key: Option<&'static str>, cx: &mut Context<Self>) {
-        if let Some(hit) = self.hits.get(at) {
-            if let Some((host, host_name)) = self.merged_hosts.get(at) {
-                cx.emit(SearchEvent::ChoseHosted(
-                    Box::new(HostedSearchHit {
-                        host: host.clone(),
-                        host_name: host_name.clone(),
-                        hit: hit.clone(),
-                    }),
-                    key,
-                ));
-            } else if let Some(host_name) = &self.host_label {
-                cx.emit(SearchEvent::ChoseHosted(
-                    Box::new(HostedSearchHit {
-                        host: self.host.clone(),
-                        host_name: host_name.clone(),
-                        hit: hit.clone(),
-                    }),
-                    key,
-                ));
-            } else {
-                cx.emit(SearchEvent::Chose(Box::new(hit.clone()), key));
-            }
+        if let Some(row) = self.rows.get(at) {
+            self.emit_choice(row, key, cx);
         }
     }
 
@@ -618,18 +688,18 @@ impl SearchPalette {
     fn row(
         &self,
         at: usize,
-        hit: &HistoryHit,
+        row: &SearchRow,
         narrow: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let hit = &row.target.value;
         let selected = at == self.selected;
         let place = ran(&self.model, hit.cwd.as_deref());
-        let gone = self.gone.get(at) == Some(&true);
-        let row_host = self.merged_hosts.get(at).cloned().or_else(|| {
-            self.host_label
-                .clone()
-                .map(|name| (self.host.clone(), name))
-        });
+        let gone = row.directory_missing;
+        let badge = (!self.extra_sources.is_empty()
+            || self.host_label.is_some()
+            || !row.target.host.is_local())
+        .then(|| (row.target.host.clone(), row.host_name.clone()));
         div()
             .id(("search-row", at))
             // Previous hits stay painted while the next query is in flight.
@@ -650,21 +720,24 @@ impl SearchPalette {
             .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
             // The hit as drawn, whatever answer has come since.
             .on_mouse_down(MouseButton::Left, {
-                let hit = Box::new(hit.clone());
-                let row_host = row_host.clone();
+                let chosen = row.clone();
+                let show_host = badge.is_some();
                 cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();
-                    if let Some((host, host_name)) = &row_host {
+                    if show_host {
                         cx.emit(SearchEvent::ChoseHosted(
                             Box::new(HostedSearchHit {
-                                host: host.clone(),
-                                host_name: host_name.clone(),
-                                hit: (*hit).clone(),
+                                host: chosen.target.host.clone(),
+                                host_name: chosen.host_name.to_string(),
+                                hit: chosen.target.value.clone(),
                             }),
                             None,
                         ));
                     } else {
-                        cx.emit(SearchEvent::Chose(hit.clone(), None));
+                        cx.emit(SearchEvent::Chose(
+                            Box::new(chosen.target.value.clone()),
+                            None,
+                        ));
                     }
                 })
             })
@@ -713,7 +786,7 @@ impl SearchPalette {
                             .when(hit.session.is_some(), |d| {
                                 d.child("·").child(history_hit::open_in_chasm())
                             })
-                            .when_some(row_host, |d, (host, label)| {
+                            .when_some(badge, |d, (host, label)| {
                                 d.child("·").child(
                                     div()
                                         .flex_none()
@@ -723,7 +796,7 @@ impl SearchPalette {
                                         } else {
                                             style::accent()
                                         })
-                                        .child(SharedString::from(label)),
+                                        .child(label),
                                 )
                             })
                             .when_some(
@@ -784,18 +857,18 @@ impl Render for SearchPalette {
             .to_pixels(window.rem_size())
             .min(window.viewport_size().width - px(48.));
         let narrow = panel_w < style::r(NARROW_BELOW).to_pixels(window.rem_size());
-        let rows: Vec<_> = (self.hits.iter().enumerate())
-            .map(|(at, hit)| {
-                let here = period(hit.last_ms, self.now_ms);
+        let rows: Vec<_> = (self.rows.iter().enumerate())
+            .map(|(at, row)| {
+                let here = period(row.target.value.last_ms, self.now_ms);
                 let first = at
                     .checked_sub(1)
-                    .is_none_or(|p| period(self.hits[p].last_ms, self.now_ms) != here);
+                    .is_none_or(|p| period(self.rows[p].target.value.last_ms, self.now_ms) != here);
                 div()
                     .flex_none()
                     .flex()
                     .flex_col()
                     .when(grouped && first, |d| d.child(section(here)))
-                    .child(self.row(at, hit, narrow, cx))
+                    .child(self.row(at, row, narrow, cx))
             })
             .collect();
         if self.answered && self.error.is_none() && !rows.is_empty() {
@@ -821,7 +894,7 @@ impl Render for SearchPalette {
                 Some("Still reading the history; older sessions may be missing".to_owned())
             }
             (true, false) => {
-                let n = self.hits.len();
+                let n = self.rows.len();
                 let noun = if n == 1 { "session" } else { "sessions" };
                 Some(format!("{n} {noun} · best matches first"))
             }
@@ -829,8 +902,14 @@ impl Render for SearchPalette {
             (false, false) if !rows.is_empty() => None,
             (false, false) => Some("Recent sessions".to_owned()),
         };
-        let gone = self.gone.get(self.selected) == Some(&true);
-        let verb = (self.hits.get(self.selected)).map_or("continue", |hit| enter_verb(hit, gone));
+        let gone = self
+            .rows
+            .get(self.selected)
+            .is_some_and(|r| r.directory_missing);
+        let verb = self
+            .rows
+            .get(self.selected)
+            .map_or("continue", |row| enter_verb(&row.target.value, gone));
         let max_h = window.viewport_size().height * 0.6;
         let placeholder = self.placeholder();
         self.query
@@ -1169,25 +1248,182 @@ mod tests {
         h_remote_newer.last_ms = 300;
         h_remote_newer.native_id = "newer".into();
 
-        let merged = merge_hosted_hits(vec![
-            HostedSearchHit {
-                host: remote.clone(),
-                host_name: "build".into(),
-                hit: h_remote_same,
-            },
-            HostedSearchHit {
-                host: HostId::Local,
-                host_name: "This Mac".into(),
-                hit: h_local,
-            },
-            HostedSearchHit {
-                host: remote.clone(),
-                host_name: "build".into(),
-                hit: h_remote_newer,
-            },
-        ]);
-        assert_eq!(merged[0].hit.native_id, "newer");
-        assert_eq!(merged[1].host, HostId::Local);
-        assert_eq!(merged[2].host, remote);
+        let mut sources = BTreeMap::new();
+        assert!(apply_source_response(
+            1,
+            1,
+            &remote,
+            "build",
+            Ok(FetchBody::SearchHistory {
+                hits: vec![h_remote_same, h_remote_newer],
+                indexing: false,
+            }),
+            &mut sources,
+            |_| true,
+        ));
+        assert!(apply_source_response(
+            1,
+            1,
+            &HostId::Local,
+            "This Mac",
+            Ok(FetchBody::SearchHistory {
+                hits: vec![h_local],
+                indexing: false,
+            }),
+            &mut sources,
+            |_| false,
+        ));
+        let merged = merge_search_rows(&sources);
+        assert_eq!(merged[0].target.value.native_id, "newer");
+        assert!(
+            !merged[0].directory_missing,
+            "remote hits never stat local fs"
+        );
+        assert_eq!(merged[1].target.host, HostId::Local);
+        assert_eq!(merged[2].target.host, remote);
+    }
+
+    #[test]
+    fn search_response_order_permutations_keep_host_selection_and_error_isolation() {
+        use crate::hosts::ServerId;
+        use std::cell::Cell;
+
+        let remote = HostId::Remote(ServerId::parse("srv-build").unwrap());
+        let local = HostId::Local;
+        let mut h_local = hit(Some("/local/only"), Harness::Claude);
+        h_local.native_id = "dup-id".into();
+        h_local.last_ms = 200;
+        let mut h_remote = hit(Some("/remote/only"), Harness::Claude);
+        h_remote.native_id = "dup-id".into();
+        h_remote.last_ms = 200;
+
+        // Duplicate native IDs across hosts keep exact (HostId, Harness, native_id)
+        // regardless of arrival order, and missing_directory runs only once for
+        // local hits (never for remote hits or on merge).
+        for local_first in [true, false] {
+            let calls = Cell::new(0usize);
+            let mut sources = BTreeMap::new();
+            let check = |_: &HistoryHit| {
+                calls.set(calls.get() + 1);
+                true
+            };
+            let order = if local_first {
+                vec![
+                    (local.clone(), "This Mac", h_local.clone()),
+                    (remote.clone(), "build", h_remote.clone()),
+                ]
+            } else {
+                vec![
+                    (remote.clone(), "build", h_remote.clone()),
+                    (local.clone(), "This Mac", h_local.clone()),
+                ]
+            };
+            let mut kept: Option<(HostId, Harness, String)> = None;
+            for (host, name, h) in order {
+                assert!(apply_source_response(
+                    3,
+                    3,
+                    &host,
+                    name,
+                    Ok(FetchBody::SearchHistory {
+                        hits: vec![h],
+                        indexing: false,
+                    }),
+                    &mut sources,
+                    check,
+                ));
+                let rows = merge_search_rows(&sources);
+                if kept.is_none()
+                    && let Some(r) = rows.iter().find(|r| r.target.host == remote)
+                {
+                    kept = Some(r.identity());
+                }
+                if let Some((kh, kharn, kid)) = &kept {
+                    let pos = rows
+                        .iter()
+                        .position(|r| {
+                            &r.target.host == kh
+                                && &r.target.value.harness == kharn
+                                && &r.target.value.native_id == kid
+                        })
+                        .expect("remote identity must remain addressable");
+                    assert_eq!(rows[pos].target.host, remote);
+                }
+            }
+            assert_eq!(
+                calls.get(),
+                1,
+                "missing_directory must run once for local only"
+            );
+            let final_rows = merge_search_rows(&sources);
+            assert_eq!(final_rows.len(), 2);
+            assert_eq!(final_rows[0].target.host, local);
+            assert!(final_rows[0].directory_missing);
+            assert_eq!(final_rows[1].target.host, remote);
+            assert!(!final_rows[1].directory_missing);
+        }
+
+        // Failed primary does NOT clear valid remote results.
+        let mut sources = BTreeMap::new();
+        assert!(apply_source_response(
+            5,
+            5,
+            &remote,
+            "build",
+            Ok(FetchBody::SearchHistory {
+                hits: vec![h_remote.clone()],
+                indexing: false,
+            }),
+            &mut sources,
+            |_| panic!("remote hit must not check local directory"),
+        ));
+        assert!(apply_source_response(
+            5,
+            5,
+            &local,
+            "This Mac",
+            Err(FetchError::Internal {
+                message: "local boom".into(),
+            }),
+            &mut sources,
+            |_| panic!("error must not check local directory"),
+        ));
+        let rows = merge_search_rows(&sources);
+        let (_, answered, err) = summarize_sources(&local, &sources, &rows);
+        assert!(answered);
+        assert!(err.is_none(), "valid remote rows suppress primary error");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target.host, remote);
+
+        // Stale generation is ignored completely.
+        assert!(!apply_source_response(
+            5,
+            4,
+            &remote,
+            "build",
+            Ok(FetchBody::SearchHistory {
+                hits: Vec::new(),
+                indexing: false,
+            }),
+            &mut sources,
+            |_| false,
+        ));
+        assert_eq!(merge_search_rows(&sources).len(), 1);
+
+        // Remote-only primary works and keeps host error when empty.
+        let mut remote_only = BTreeMap::new();
+        assert!(apply_source_response(
+            1,
+            1,
+            &remote,
+            "build",
+            Err(FetchError::Unsupported {}),
+            &mut remote_only,
+            |_| panic!("remote error must not stat local fs"),
+        ));
+        let rows = merge_search_rows(&remote_only);
+        let (_, answered, err) = summarize_sources(&remote, &remote_only, &rows);
+        assert!(answered);
+        assert_eq!(err.as_deref(), Some("chasmd doesn't support searching"));
     }
 }
