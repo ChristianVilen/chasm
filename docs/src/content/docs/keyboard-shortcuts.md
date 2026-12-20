@@ -1,5 +1,5 @@
 ---
-title: Keyboard Shortcuts
+title: Keyboard shortcuts
 description: Navigate Chasm without a mouse using tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and the command palette.
 ---
 

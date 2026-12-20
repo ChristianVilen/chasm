@@ -1,5 +1,5 @@
 ---
-title: Profiles & History
+title: Profiles & history
 description: Isolate work and personal accounts with profiles, track plan usage across accounts, and search past sessions from Chasm and external CLIs.
 ---
 
@@ -81,7 +81,7 @@ Chasm treats sessions as first-class records instead:
 - **Chasm + external CLI sessions**: History indexes both Chasm sessions and conversations started directly in external CLIs (including Claude Code, Codex, Antigravity, Pi, and OpenCode) across your configured profiles.
 - **Scoped to your active profile**: Both Quick Search and the History browser default to the active profile so work and personal history stay separate. Click **All profiles** whenever you want to search across every profile at once.
 
-### Quick Search
+### Quick search
 
 Press `⌘K` (macOS) or `Ctrl+Shift+S` (Linux and Windows) to search past sessions as you type.
 

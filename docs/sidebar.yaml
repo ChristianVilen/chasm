@@ -1,7 +1,7 @@
 # The docs' groups and page order, for `chasm docs` and the docs site. Each
 # slug is a page at src/content/docs/<slug>.md, except `changelog`, which is
 # made from the repository's CHANGELOG.md.
-- group: Getting Started
+- group: Getting started
   pages: [getting-started, keyboard-shortcuts]
 - group: Guides
   pages: [agents, worktrees, terminals, profiles-and-history]

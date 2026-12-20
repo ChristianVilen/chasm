@@ -1,5 +1,5 @@
 ---
-title: Getting Started
+title: Getting started
 description: Install Chasm, open your first project, and start working with agents and terminals.
 ---
 
