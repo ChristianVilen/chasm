@@ -26,6 +26,8 @@ The composer supports a few shortcuts that work consistently across harnesses:
 - **Slash commands:** type `/` at the start of a prompt to access harness commands, skills, and Chasm's built-in commands like `/clear`, `/new`, `/compact`, `/merge`, `/rebase`, `/pr`, `/worktree`, and `/coordinator`.
 - **Notifications:** Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input.
 
+![Agent chat showing an inline command approval prompt and composer controls](../../assets/screenshots/approval.png)
+
 ## Session tools
 
 ### Rewind (including files)
@@ -66,6 +68,8 @@ The panel shows a file tree alongside a syntax-highlighted diff (unified or side
 Clicking a file link in a chat opens that file directly in the panel's read-only viewer at the cited line, and you can toggle straight to its diff if the branch modified it.
 
 To give targeted feedback, click any line in the diff to add an inline comment. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send comments** to deliver all of them to the agent as one structured prompt (queued automatically if the agent is still busy).
+
+![Changes panel showing Branch, Uncommitted, and Turn diff scopes beside an agent chat](../../assets/screenshots/diff-review.png)
 
 ## Browser previews and annotations
 

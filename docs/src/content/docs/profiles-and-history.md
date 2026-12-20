@@ -91,6 +91,8 @@ Each result shows the session title, harness, project and branch (or directory p
 - **Restore it** if it was archived in Chasm
 - **Continue it in Chasm** if it came from an external CLI, resuming the conversation in its original directory (or opening it read-only if that directory no longer exists)
 
+![Quick Search overlay filtering past sessions with matching snippets](../../assets/screenshots/palette.png)
+
 ### History browser
 
 For browsing and filtering, open **History** from the sidebar or press `⌘Y` (macOS) / `Ctrl+Shift+Y` (Linux and Windows).
@@ -103,6 +105,8 @@ The History view pairs a filterable session list with a side-by-side conversatio
 - **Worktree state** (on a branch, or has a pull request)
 
 Right-click any session, or use the actions in the preview, to **Continue**, **Fork** into a fresh branch of the conversation (see [Agents](/agents/)), **Open worktree**, copy its session link, ID, or CLI resume command, **Reveal** its transcript file, or **Delete** it (moving the transcript files to the Trash after confirmation; `⌘⌫` on macOS or `Ctrl+Shift+Backspace` on Linux and Windows).
+
+![History browser showing filterable past sessions and a side-by-side conversation preview](../../assets/screenshots/history.png)
 
 :::tip[Hiding automated tool sessions]
 Sessions started by background tools like `consult-llm` are hidden from History automatically so they don't clutter your chats. If you use other tools that write session logs, you can list them under `history.hidden_sources` in `config.yaml`, and toggle hidden tool sessions back on anytime from the History harness filter.
