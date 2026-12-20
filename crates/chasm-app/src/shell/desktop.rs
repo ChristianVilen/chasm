@@ -24,7 +24,7 @@ fn dispatch(cx: &App, request: impl FnOnce() -> Result<(), String> + Send + 'sta
             eprintln!("chasm-app: {message}");
             if let Some(window) = window {
                 let _ = window.update(cx, |root, _, cx| {
-                    root.shell.update(cx, |shell, cx| {
+                    root.shell().update(cx, |shell, cx| {
                         shell.notice = Some(super::Notice::Failed(message));
                         cx.notify();
                     });

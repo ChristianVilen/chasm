@@ -23,10 +23,11 @@ use chasm_model::{
     ActionId, Attachment, MAX_ATTACHMENTS, OpenRequest, RequestId, SessionId, TaskId, TurnId,
 };
 use chasm_protocol::{ActResult, Action, Draft, Rejection, SendMode};
-use gpui::{App, AppContext as _, Context, Entity, Global, Task, Window};
+use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 
 use crate::chat::attachments;
 use crate::chat::attachments::importing::{self, Files, Imports, Waiting};
+use crate::hosts::{HostId, HostRegistry};
 use crate::sync::{Acked, SyncHub};
 use draft::{DraftMachine, Effect, Goes, Readiness, describe};
 use editing::Edit;
@@ -133,6 +134,7 @@ impl Written {
 }
 
 pub struct Actions {
+    host: HostId,
     hub: Entity<SyncHub>,
     drafts: HashMap<SessionId, DraftMachine>,
     /// The edits of queued prompts, by the `EditQueued` that began each.
@@ -182,14 +184,10 @@ pub struct Actions {
     commits: commit::Commits,
 }
 
-struct GlobalActions(Entity<Actions>);
-
-impl Global for GlobalActions {}
-
 impl Actions {
-    pub fn init(cx: &mut App) {
-        let hub = SyncHub::global(cx);
-        let actions = cx.new(|cx| {
+    /// Creates an [`Actions`] queue bound to `host` and its owning `hub`.
+    pub fn start(host: HostId, hub: Entity<SyncHub>, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
             cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
                 this.acked(acked, cx)
             })
@@ -197,6 +195,7 @@ impl Actions {
             // Reconnected: save what was typed meanwhile.
             cx.observe(&hub, |this, _, cx| this.poll(cx)).detach();
             Self {
+                host,
                 hub: hub.clone(),
                 drafts: HashMap::new(),
                 edits: HashMap::new(),
@@ -221,17 +220,34 @@ impl Actions {
                 stopped_prompts: HashSet::new(),
                 commits: Default::default(),
             }
-        });
-        cx.set_global(GlobalActions(actions));
+        })
     }
 
+    /// Compatibility initializer for tests that call `SyncHub::init_offline`
+    /// followed by `Actions::init`. When [`HostRegistry`] is already present,
+    /// its local entry already owns an [`Actions`] entity.
+    #[cfg(test)]
+    pub fn init(cx: &mut App) {
+        if HostRegistry::try_global(cx).is_none() {
+            let _ = HostRegistry::init_offline(cx);
+        }
+    }
+
+    /// The local daemon's actions. Host-bound views and callbacks must retain
+    /// their captured [`crate::hosts::HostHandle`] instead of calling this.
     pub fn global(cx: &App) -> Entity<Self> {
-        cx.global::<GlobalActions>().0.clone()
+        HostRegistry::global(cx).read(cx).local().actions().clone()
     }
 
-    /// The app global, where there is one.
+    /// The local daemon's actions, where a registry is initialized.
     pub fn try_global(cx: &App) -> Option<Entity<Self>> {
-        cx.try_global::<GlobalActions>().map(|g| g.0.clone())
+        let registry = HostRegistry::try_global(cx)?;
+        Some(registry.read(cx).local().actions().clone())
+    }
+
+    #[allow(dead_code)]
+    pub fn host(&self) -> &HostId {
+        &self.host
     }
 
     fn can_act(&self, cx: &App) -> bool {
@@ -1266,10 +1282,11 @@ impl Actions {
         !self.imports.is_empty()
     }
 
-    /// Saves every draft now, as closing the window does, and resolves to
-    /// how many sessions still have edits chasmd may not have once they are
-    /// saved or [`CLOSE_WAIT`] passes: at once if chasmd isn't connected.
-    pub fn save_drafts(&mut self, cx: &mut Context<Self>) -> Task<usize> {
+    /// Saves every draft on this host now, as closing the window does, and
+    /// resolves to how many sessions still have edits chasmd may not have
+    /// once they are saved or [`CLOSE_WAIT`] passes: at once if chasmd
+    /// isn't connected.
+    pub(crate) fn save_own_drafts(&mut self, cx: &mut Context<Self>) -> Task<usize> {
         self.flush_all(cx);
         if !self.connected(cx) {
             return Task::ready(self.unsaved());
@@ -1295,6 +1312,88 @@ impl Actions {
                     .await;
             }
         })
+    }
+
+    /// Saves every draft across all registered hosts (preserving the single
+    /// entry point used by the updater).
+    pub fn save_drafts(&mut self, cx: &mut Context<Self>) -> Task<usize> {
+        let mut tasks = vec![self.save_own_drafts(cx)];
+        if let Some(registry) = HostRegistry::try_global(cx) {
+            let self_host = self.host.clone();
+            let others: Vec<_> = registry
+                .read(cx)
+                .handles()
+                .into_iter()
+                .filter(|h| h.id() != &self_host)
+                .collect();
+            for other in others {
+                tasks.push(other.actions().update(cx, |a, cx| a.save_own_drafts(cx)));
+            }
+        }
+        cx.spawn(async move |_, _| {
+            let mut total = 0;
+            for task in tasks {
+                total += task.await;
+            }
+            total
+        })
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    pub(crate) fn set_closing(&mut self, closing: bool) {
+        self.closing = closing;
+    }
+
+    pub(crate) fn finish_closing(&mut self) {
+        self.closing = false;
+        self.discarding = None;
+    }
+
+    pub(crate) fn flush_all_drafts(&mut self, cx: &mut Context<Self>) {
+        self.flush_all(cx);
+    }
+
+    pub(crate) fn is_connected(&self, cx: &App) -> bool {
+        self.connected(cx)
+    }
+
+    pub(crate) fn unsaved_count(&self) -> usize {
+        self.unsaved()
+    }
+
+    pub(crate) fn is_settled(&self) -> bool {
+        self.settled() && self.imports.is_empty()
+    }
+
+    pub(crate) fn has_close_hold(&self) -> bool {
+        self.close_held.is_some()
+    }
+
+    pub(crate) fn set_close_hold(&mut self, msg: Option<String>, cx: &mut Context<Self>) {
+        if self.close_held != msg {
+            self.close_held = msg;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn send_discard_untouched(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.connected(cx) {
+            return true;
+        }
+        match self.discarding {
+            Some(Some(_)) => false,
+            Some(None) => true,
+            None => {
+                let id = self
+                    .hub
+                    .update(cx, |hub, _| hub.act(Action::DiscardUntouched {}));
+                self.discarding = Some(Some(id));
+                false
+            }
+        }
     }
 
     /// Where closing the window stands; whether it is done waiting. Once
@@ -1327,13 +1426,19 @@ impl Actions {
         }
     }
 
-    /// Asked before the window closes: saves the drafts first, closing the
-    /// window once they are saved or [`CLOSE_WAIT`] passes. A draft chasmd
-    /// may not have then, whether chasmd is away, the save is slow or a
-    /// conflict or failed save waits on the user, keeps the window open
-    /// the first time, with a notice.
+    /// Asked before the window closes: saves the drafts on all hosts first,
+    /// closing the window once they are saved or [`CLOSE_WAIT`] passes. A
+    /// draft chasmd may not have then keeps the window open the first time,
+    /// with a notice.
     pub fn window_should_close(window: &mut Window, cx: &mut App) -> bool {
-        let actions = Self::global(cx);
+        HostRegistry::window_should_close(window, cx)
+    }
+
+    pub(crate) fn window_should_close_for(
+        actions: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         // Only another process can save them: it takes them up from disk.
         if actions.read(cx).hub.read(cx).state().superseded() {
             let views = crate::shell::typed_in(window, cx);

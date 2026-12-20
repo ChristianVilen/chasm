@@ -636,8 +636,21 @@ impl ChangesView {
         self.web_links = Some(links);
     }
 
+    #[cfg(test)]
     pub fn new(actions: Entity<Actions>, cx: &mut Context<Self>) -> Self {
         let hub = SyncHub::global(cx);
+        Self::new_for_host_parts(hub, actions, cx)
+    }
+
+    pub fn new_for_host(host: crate::hosts::HostHandle, cx: &mut Context<Self>) -> Self {
+        Self::new_for_host_parts(host.hub().clone(), host.actions().clone(), cx)
+    }
+
+    fn new_for_host_parts(
+        hub: Entity<SyncHub>,
+        actions: Entity<Actions>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
         })

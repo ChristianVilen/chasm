@@ -366,6 +366,7 @@ impl Focusable for Cleanup {
 }
 
 impl Cleanup {
+    #[cfg(test)]
     pub fn new(
         scope: Scope,
         names: HashMap<ProjectId, String>,
@@ -373,6 +374,16 @@ impl Cleanup {
         cx: &mut Context<Self>,
     ) -> Self {
         let hub = SyncHub::global(cx);
+        Self::new_for_hub(hub, scope, names, window, cx)
+    }
+
+    pub fn new_for_hub(
+        hub: Entity<SyncHub>,
+        scope: Option<ProjectId>,
+        names: HashMap<ProjectId, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
         })

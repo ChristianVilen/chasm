@@ -596,13 +596,17 @@ fn resources_item(
         .when(!open, |d| {
             d.tooltip_beside(|_, cx| {
                 let shortcut = crate::keymap::shortcut(crate::prefix::Cmd::ShowProcesses, cx);
-                let model = crate::resources::Latest::model(cx);
-                match crate::resources::Latest::get(cx) {
+                // The memory readout is always of this machine.
+                let latest = crate::resources::Latest::for_host(&crate::hosts::HostId::Local, cx);
+                let model = latest.map(|l| l.model.clone()).unwrap_or_default();
+                let snapshot = latest.and_then(|l| l.jobs.clone());
+                let memory = latest.map(|l| l.memory).unwrap_or_default();
+                match snapshot {
                     Some(snapshot) => cx
-                        .new(|cx| crate::resources::view::StatusTip {
+                        .new(|_| crate::resources::view::StatusTip {
                             snapshot,
                             model,
-                            memory: crate::resources::Latest::memory(cx),
+                            memory,
                             shortcut,
                         })
                         .into(),

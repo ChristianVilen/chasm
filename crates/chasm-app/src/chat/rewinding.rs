@@ -77,7 +77,9 @@ impl ChatView {
             self.list.is_following_tail(),
         );
         let (session, agent) = (self.session, self.harness().display_name());
-        let view = cx.new(|cx| Rewind::new(session, agent, prompts, to.as_ref(), window, cx));
+        let hub = self.hub.clone();
+        let view =
+            cx.new(|cx| Rewind::new_for_hub(hub, session, agent, prompts, to.as_ref(), window, cx));
         let subscription = cx.subscribe_in(&view, window, Self::rewind_event);
         self.rewinding = Some(Rewinding {
             view,

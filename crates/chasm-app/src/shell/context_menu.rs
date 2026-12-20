@@ -86,7 +86,7 @@ impl Shell {
                 (!rows.is_empty()).then(|| menu::chosen_menu(&rows, workers, ctx, &menu.opened))
             }
             MenuTarget::Process { pid, start_us } => {
-                let jobs = crate::resources::Latest::get(cx)?;
+                let jobs = crate::resources::Latest::get_for(self.host.id(), cx)?;
                 let job = jobs
                     .jobs
                     .iter()
@@ -101,7 +101,7 @@ impl Shell {
                 ))
             }
             MenuTarget::Jobs(keys) => {
-                let jobs = crate::resources::Latest::get(cx)?;
+                let jobs = crate::resources::Latest::get_for(self.host.id(), cx)?;
                 let listed: Vec<&chasm_protocol::Job> = (keys.iter())
                     .filter_map(|&(pid, start_us)| {
                         jobs.jobs
@@ -703,7 +703,10 @@ impl Shell {
         cx: &App,
     ) -> Option<AnyElement> {
         let offer = offer?.clone();
-        let dismiss = Actions::global(cx);
+        let dismiss = this
+            .upgrade()
+            .map(|s| s.read(cx).actions.clone())
+            .unwrap_or_else(|| Actions::global(cx));
         let (session, offered) = (offer.session(), offer.token());
         let this = this.clone();
         Some(menu::toast(
@@ -720,7 +723,7 @@ impl Shell {
         if matches!(offered, Undo::Archive(_)) {
             self.restoring.insert(session);
         }
-        Actions::global(cx).update(cx, |a, cx| a.undo(offered, cx));
+        self.actions.update(cx, |a, cx| a.undo(offered, cx));
     }
 }
 

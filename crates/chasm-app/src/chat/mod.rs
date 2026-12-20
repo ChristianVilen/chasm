@@ -123,6 +123,7 @@ use gpui::{
 
 use crate::actions::prompts::{Echo, Gate, Pending};
 use crate::actions::{Actions, ChatShown};
+use crate::hosts::HostHandle;
 use crate::icons::{forget_spin_scope, spin_scope};
 use crate::style;
 use crate::sync::{Lease, SyncHub};
@@ -665,14 +666,28 @@ impl ChatView {
     }
 
     /// A chat in `mode`. It leaves focus where it is.
+    #[cfg(test)]
     pub fn new(
         session: SessionId,
         mode: Mode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let hub = SyncHub::global(cx);
-        let actions = Actions::global(cx);
+        let host = crate::hosts::HostRegistry::global(cx).read(cx).local();
+        Self::new_for_host(host, session, mode, window, cx)
+    }
+
+    /// A chat bound to `host` in `mode`. It retains `host`'s hub and actions
+    /// even if focus later switches to another host.
+    pub fn new_for_host(
+        host: HostHandle,
+        session: SessionId,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hub = host.hub().clone();
+        let actions = host.actions().clone();
         if mode != Mode::ReadOnly {
             actions.update(cx, |a, _| a.rearm_seen(session));
         }

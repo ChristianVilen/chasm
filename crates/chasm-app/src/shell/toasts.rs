@@ -160,7 +160,7 @@ impl Shell {
             })
             .last()
             .map(|t| (t.id, t.shown));
-        let focus = (Actions::global(cx).read(cx).focus().undo_offer())
+        let focus = (self.actions.read(cx).focus().undo_offer())
             .filter(|o| o.expires > now)
             .map(|o| (o.session(), o.token(), o.expires - UNDO_WINDOW));
         match (toast, focus) {

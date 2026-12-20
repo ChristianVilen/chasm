@@ -146,6 +146,7 @@ use crate::chooser::Opens;
 use crate::cleanup::{Cleanup, CleanupEvent};
 use crate::close_project::{CloseEvent, CloseProject};
 use crate::history::delete::{DeleteEvent, DeleteHistory};
+use crate::hosts::{HostChange, HostHandle, HostId, HostRegistry, Hosted};
 use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::keymap::Keymap;
 use crate::menu_bar::{Command, SessionCommand};
@@ -398,6 +399,10 @@ struct OpenMenu {
 }
 
 pub struct Shell {
+    host: HostHandle,
+    actions: Entity<Actions>,
+    /// Whether this shell is the host currently shown in the window.
+    active_host: bool,
     browsers: HashMap<SessionId, Entity<browser::Browser>>,
     browser_owner: Option<SessionId>,
     browser_divider: browser::Divider,
@@ -795,8 +800,19 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(paths: ChannelPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let hub = SyncHub::global(cx);
+    /// Creates a host-bound [`Shell`]. Only the primary (local) shell
+    /// installs window-wide input and global-preference observers; activation
+    /// and visibility are forwarded to every shell by [`Root`].
+    pub(crate) fn new_for_host(
+        host: HostHandle,
+        paths: ChannelPaths,
+        active_host: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let is_local = host.id().is_local();
+        let hub = host.hub().clone();
+        let actions = host.actions().clone();
         cx.subscribe_in(
             &hub,
             window,
@@ -838,7 +854,9 @@ impl Shell {
         })
         .detach();
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
+        if is_local && active_host {
+            window.focus(&focus, cx);
+        }
         let (index, workspace, jobs, status_topic) = hub.update(cx, |hub, cx| {
             (
                 hub.acquire(Topic::Index {}, cx),
@@ -858,36 +876,38 @@ impl Shell {
             cx.notify()
         })
         .detach();
-        // A chat's agent pane dragged to another width is stored.
-        cx.observe_global::<chat::PaneWidth>(|this, cx| {
-            let width = *cx.global::<chat::PaneWidth>();
-            if width != this.pane_width {
-                this.pane_width = width;
-                this.display_dirty = true;
-                this.save_display_state(cx);
-            }
-        })
-        .detach();
-        // The changes panel's tree dragged to another height is stored.
-        cx.observe_global::<crate::changes::TreeShare>(|this, cx| {
-            let share = *cx.global::<crate::changes::TreeShare>();
-            if share != this.tree_share {
-                this.tree_share = share;
-                this.display_dirty = true;
-                this.save_display_state(cx);
-            }
-        })
-        .detach();
-        // A choice in the changes panel's toolbar is stored.
-        cx.observe_global::<crate::changes::ChangesPrefs>(|this, cx| {
-            let prefs = *cx.global::<crate::changes::ChangesPrefs>();
-            if prefs != this.changes_prefs {
-                this.changes_prefs = prefs;
-                this.display_dirty = true;
-                this.save_display_state(cx);
-            }
-        })
-        .detach();
+        if is_local {
+            // A chat's agent pane dragged to another width is stored.
+            cx.observe_global::<chat::PaneWidth>(|this, cx| {
+                let width = *cx.global::<chat::PaneWidth>();
+                if width != this.pane_width {
+                    this.pane_width = width;
+                    this.display_dirty = true;
+                    this.save_display_state(cx);
+                }
+            })
+            .detach();
+            // The changes panel's tree dragged to another height is stored.
+            cx.observe_global::<crate::changes::TreeShare>(|this, cx| {
+                let share = *cx.global::<crate::changes::TreeShare>();
+                if share != this.tree_share {
+                    this.tree_share = share;
+                    this.display_dirty = true;
+                    this.save_display_state(cx);
+                }
+            })
+            .detach();
+            // A choice in the changes panel's toolbar is stored.
+            cx.observe_global::<crate::changes::ChangesPrefs>(|this, cx| {
+                let prefs = *cx.global::<crate::changes::ChangesPrefs>();
+                if prefs != this.changes_prefs {
+                    this.changes_prefs = prefs;
+                    this.display_dirty = true;
+                    this.save_display_state(cx);
+                }
+            })
+            .detach();
+        }
         // The sidebar draws the card of an agent's line, and the frame
         // with it; the pane doesn't show it. The shell draws a nested
         // worker's, which tells of its worktree's processes.
@@ -903,7 +923,7 @@ impl Shell {
         cx.on_release(move |_: &mut Self, cx| forget_spin_scope(scope, cx))
             .detach();
         // Typing changes a draft, which only its chat shows.
-        cx.observe(&Actions::global(cx), |this, actions, cx| {
+        cx.observe(&actions, |this, actions, cx| {
             let shown = ActionsShown::of(actions.read(cx));
             if shown != this.actions_shown {
                 this.actions_shown = shown;
@@ -926,9 +946,11 @@ impl Shell {
             this.status_items_changed(cx)
         })
         .detach();
-        // What the app is asked to open is opened in a frame.
-        let queue = crate::open_links::Queue::global(cx);
-        cx.observe(&queue, |_, _, cx| cx.notify()).detach();
+        if is_local {
+            // What the app is asked to open is opened in a frame.
+            let queue = crate::open_links::Queue::global(cx);
+            cx.observe(&queue, |_, _, cx| cx.notify()).detach();
+        }
         let worktree_hover = cx.new(|_| WorktreeHover::new());
         cx.observe(&worktree_hover, |this, _, cx| {
             this.sync_jobs_watch(cx);
@@ -940,7 +962,10 @@ impl Shell {
         cx.on_release(move |this: &mut Self, cx| {
             this.hub.update(cx, |hub, _| {
                 hub.watch_jobs(owner, chasm_client::JobsWatch::default())
-            })
+            });
+            if !this.host.id().is_local() {
+                crate::resources::Latest::remove_host(this.host.id(), cx);
+            }
         })
         .detach();
         // A key the prefix took doesn't repeat into what has focus now,
@@ -949,7 +974,9 @@ impl Shell {
         let this = cx.entity().downgrade();
         let intercept = cx.intercept_keystrokes(move |event, _, cx| {
             let held = this.upgrade().is_some_and(|this| {
-                (this.read(cx).prefix.held.as_ref()).is_some_and(|h| h.is(&event.keystroke.key))
+                let shell = this.read(cx);
+                shell.active_host
+                    && (shell.prefix.held.as_ref()).is_some_and(|h| h.is(&event.keystroke.key))
             });
             if held {
                 cx.stop_propagation();
@@ -958,7 +985,8 @@ impl Shell {
         // The layout can turn a bound key into another character (Shift+1
         // into !). Match repeats against the keystroke that ran the action.
         cx.observe_keystrokes(|this, event, window, _| {
-            if !this.keys_taken()
+            if this.active_host
+                && !this.keys_taken()
                 && let Some(Run(
                     prefix::Cmd::Script(_) | prefix::Cmd::ApproveRequest | prefix::Cmd::DenyRequest,
                 )) = event
@@ -981,44 +1009,18 @@ impl Shell {
             }
         })
         .detach();
-        // The desktop's setting moved the window's own buttons.
-        let shell = cx.entity().downgrade();
-        window
-            .observe_button_layout_changed(move |_, cx| {
-                let _ = shell.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        cx.observe_window_activation(window, |this, window, cx| {
-            let was_active = this.window_active;
-            this.window_active = window.is_window_active();
-            if this.window_active && !was_active {
-                this.hub.update(cx, |hub, _| hub.focused());
-                // A reset passed while the Mac slept, which the timer's
-                // clock didn't count, shows now.
-                this.status_reset = None;
-                this.refresh_status(cx);
-            }
-            if !this.window_active {
-                // Another app's window may cover the heading without the
-                // pointer leaving it.
-                this.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
-                this.cancel_prefix(window, cx);
-                this.prefix.held = None;
-                this.settle_preview(false);
-                cx.stop_active_drag(window);
-            }
-            cx.notify();
-        })
-        .detach();
-        cx.observe_window_visibility(window, |this, _, window, cx| {
-            this.window_visible = crate::dev_control::shown(window);
-            // A hidden window may draw no frame to say so.
-            this.park_hidden(cx);
-            this.sync_jobs_watch(cx);
-            cx.notify();
-        })
-        .detach();
-        let crash = crash_banner::CrashNotice::scan(paths.crashes_dir());
+        if is_local {
+            // The desktop's setting moved the window's own buttons.
+            let shell = cx.entity().downgrade();
+            window
+                .observe_button_layout_changed(move |_, cx| {
+                    let _ = shell.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+        }
+        let crash = is_local
+            .then(|| crash_banner::CrashNotice::scan(paths.crashes_dir()))
+            .flatten();
         let status_bar = cx.new(StatusBar::new);
         cx.subscribe(&status_bar, |this: &mut Self, _, asked, cx| {
             this.status_bar_asked(asked, cx)
@@ -1032,20 +1034,26 @@ impl Shell {
             },
         )
         .detach();
-        cx.subscribe(&status_bar, |_, _, _: &status_bar::OpenUpdate, cx| {
+        if is_local {
+            cx.subscribe(&status_bar, |_, _, _: &status_bar::OpenUpdate, cx| {
+                if let Some(updates) = crate::updates::Updates::try_global(cx) {
+                    updates.update(cx, |u, cx| u.open(cx));
+                }
+            })
+            .detach();
             if let Some(updates) = crate::updates::Updates::try_global(cx) {
-                updates.update(cx, |u, cx| u.open(cx));
+                cx.observe(&updates, |this, _, cx| this.updates_changed(cx))
+                    .detach();
             }
-        })
-        .detach();
-        if let Some(updates) = crate::updates::Updates::try_global(cx) {
-            cx.observe(&updates, |this, _, cx| this.updates_changed(cx))
-                .detach();
         }
         if let Some(relaunch) = crate::relaunch::Relaunch::try_global(cx) {
             cx.observe(&relaunch, |_, _, cx| cx.notify()).detach();
         }
+        let actions_shown = ActionsShown::of(actions.read(cx));
         let mut shell = Self {
+            host,
+            actions,
+            active_host,
             hub,
             paths,
             drag: titlebar::Drag::default(),
@@ -1234,7 +1242,7 @@ impl Shell {
             status_reset: None,
             index_seen: (false, 0),
             archive_revision: 0,
-            actions_shown: ActionsShown::of(Actions::global(cx).read(cx)),
+            actions_shown,
             _intercept: intercept,
         };
         shell.begin_launch(cx);
@@ -1244,8 +1252,84 @@ impl Shell {
         shell.jobs_changed(cx);
         shell.status_items_changed(cx);
         shell.sync_jobs_watch(cx);
-        shell.updates_changed(cx);
+        if is_local {
+            shell.updates_changed(cx);
+        }
         shell
+    }
+
+    /// Whether this host's content is currently shown in a visible window.
+    pub(super) fn host_visible(&self) -> bool {
+        self.active_host && self.window_visible
+    }
+
+    /// Updates whether this shell's host is the one shown in the window.
+    pub(crate) fn set_active_host(
+        &mut self,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_host == active {
+            return;
+        }
+        self.active_host = active;
+        if !active {
+            self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
+            self.cancel_prefix(window, cx);
+            self.prefix.held = None;
+            self.settle_preview(false);
+            cx.stop_active_drag(window);
+        } else {
+            self.focus_selected = true;
+        }
+        self.sync_showing(cx);
+        self.sync_jobs_watch(cx);
+        self.park_hidden(cx);
+        cx.notify();
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn host_id(&self) -> &HostId {
+        self.host.id()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn host_handle(&self) -> HostHandle {
+        self.host.clone()
+    }
+
+    fn set_window_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was_active = self.window_active;
+        self.window_active = active;
+        if self.window_active && !was_active {
+            self.hub.update(cx, |hub, _| hub.focused());
+            // A reset passed while the Mac slept, which the timer's
+            // clock didn't count, shows now.
+            self.status_reset = None;
+            self.refresh_status(cx);
+        }
+        if !self.window_active {
+            // Another app's window may cover the heading without the
+            // pointer leaving it.
+            self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
+            if self.active_host {
+                self.cancel_prefix(window, cx);
+                self.prefix.held = None;
+                self.settle_preview(false);
+                cx.stop_active_drag(window);
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.window_visible = visible;
+        // A hidden window may draw no frame to say so.
+        self.park_hidden(cx);
+        self.sync_jobs_watch(cx);
+        self.sync_showing(cx);
+        cx.notify();
     }
 
     /// Takes what the updater asks of the window: a sheet, a toast, and
@@ -1334,7 +1418,7 @@ impl Shell {
         // Only a change in a view that carried on shows as one: not the
         // first load, nor a fresh snapshot after a reconnect.
         if self.loaded && !fresh_snapshot && !cx.reduce_motion() {
-            crate::status_fade::note_changes(&self.all, &model);
+            crate::status_fade::note_changes_for(self.host.id(), &self.all, &model);
         }
         self.all = Rc::new(model);
         let before = self.model.setups.clone();
@@ -1396,7 +1480,7 @@ impl Shell {
             self.resume_checkout(cx);
             // A restored session needs no pane to be back, so it is shown;
             // one still archived once nothing is on its way wasn't restored.
-            let actions = Actions::global(cx).read(cx);
+            let actions = self.actions.read(cx);
             let (back, keep): (Vec<_>, Vec<_>) = self
                 .restoring
                 .drain()
@@ -1441,18 +1525,18 @@ impl Shell {
         };
         let usage = daemon.map_or(&[][..], |d| d.usage.as_slice());
         let worktree = self.selected_worktree();
-        let jobs = crate::resources::Latest::get(cx);
+        let jobs = crate::resources::Latest::get_for(self.host.id(), cx);
         let state = status_bar::derive(&status_bar::Inputs {
             sync: hub.state(),
             launching: self.unloaded(),
-            channel: self.paths.channel.as_str(),
+            channel: hub.channel(),
             model: self.loaded.then_some(&*self.model),
             worktree: worktree.as_ref(),
             usage,
             plugin_problem: daemon.and_then(|d| d.plugin_problem.as_deref()),
-            resources: jobs
-                .as_deref()
-                .map(|s| crate::resources::Latest::memory(cx).status(s.host.pressure)),
+            resources: jobs.as_deref().map(|s| {
+                crate::resources::Latest::memory_for(self.host.id(), cx).status(s.host.pressure)
+            }),
             processes_open: self.processes.is_some(),
             usage_meters: self.usage_meters,
             update: crate::updates::Updates::try_global(cx).and_then(|u| u.read(cx).item()),
@@ -1520,7 +1604,7 @@ impl Shell {
             self.tab.as_ref().map(|t| &t.window),
             self.loose,
             overlay,
-            self.window_active && self.window_visible,
+            self.window_active && self.host_visible(),
         )
     }
 
@@ -1534,7 +1618,7 @@ impl Shell {
     /// one stops taking frames a while after.
     fn park_hidden(&mut self, cx: &mut Context<Self>) {
         let mut drawn = Vec::new();
-        if self.window_visible {
+        if self.host_visible() {
             if !self.panes_covered() {
                 drawn = self.visible_terminals();
             }
@@ -1827,68 +1911,74 @@ impl Shell {
         self.keep_live_projects(cx);
         self.save_ui_state(cx);
         self.save_display_state(cx);
-        if let Some(colors) = terminal_colors {
-            chasm_ui::theme::set_terminal_colors(colors, cx);
-        }
-        if let Some(themes) = custom_themes {
-            chasm_ui::theme::set_custom_themes(themes, cx);
-        }
-        if let Some((theme, light_theme, dark_theme)) = theme_config {
-            chasm_ui::theme::set_theme_config(theme, light_theme, dark_theme, cx);
-        }
-        if let Some((spinner, spinner_color)) = spinner_config {
-            chasm_ui::theme::set_spinner_config(spinner, spinner_color, cx);
-        }
-        chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
-        chasm_ui::theme::set_terminal_offset(f32::from(self.terminal_size.offset), cx);
-        if cx.try_global::<chat::PaneWidth>() != Some(&self.pane_width) {
-            cx.set_global(self.pane_width);
-        }
-        if cx.try_global::<crate::changes::TreeShare>() != Some(&self.tree_share) {
-            cx.set_global(self.tree_share);
-        }
-        if cx.try_global::<crate::changes::ChangesPrefs>() != Some(&self.changes_prefs) {
-            cx.set_global(self.changes_prefs);
-        }
-        if cx.try_global::<chasm_terminal_view::TerminalSettings>() != Some(&terminal_settings) {
-            cx.set_global(terminal_settings);
-        }
-        if cx.try_global::<style::InactivePaneOpacity>() != Some(&inactive_pane_opacity) {
-            cx.set_global(inactive_pane_opacity);
-            // Chats are cached views: draw the unselected ones anew.
-            let chats = (self.slots.values())
-                .filter_map(|slot| slot.chat.clone())
-                .chain(self.loose_chat.clone());
-            for chat in chats.collect::<Vec<_>>() {
-                chat.update(cx, |_, cx| cx.notify());
+        if self.host.id().is_local() {
+            if let Some(colors) = terminal_colors {
+                chasm_ui::theme::set_terminal_colors(colors, cx);
             }
-        }
-        cx.set_global(idle_stop);
-        if outside_processes != self.outside_processes {
+            if let Some(themes) = custom_themes {
+                chasm_ui::theme::set_custom_themes(themes, cx);
+            }
+            if let Some((theme, light_theme, dark_theme)) = theme_config {
+                chasm_ui::theme::set_theme_config(theme, light_theme, dark_theme, cx);
+            }
+            if let Some((spinner, spinner_color)) = spinner_config {
+                chasm_ui::theme::set_spinner_config(spinner, spinner_color, cx);
+            }
+            chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
+            chasm_ui::theme::set_terminal_offset(f32::from(self.terminal_size.offset), cx);
+            if cx.try_global::<chat::PaneWidth>() != Some(&self.pane_width) {
+                cx.set_global(self.pane_width);
+            }
+            if cx.try_global::<crate::changes::TreeShare>() != Some(&self.tree_share) {
+                cx.set_global(self.tree_share);
+            }
+            if cx.try_global::<crate::changes::ChangesPrefs>() != Some(&self.changes_prefs) {
+                cx.set_global(self.changes_prefs);
+            }
+            if cx.try_global::<chasm_terminal_view::TerminalSettings>() != Some(&terminal_settings)
+            {
+                cx.set_global(terminal_settings);
+            }
+            if cx.try_global::<style::InactivePaneOpacity>() != Some(&inactive_pane_opacity) {
+                cx.set_global(inactive_pane_opacity);
+                // Chats are cached views: draw the unselected ones anew.
+                let chats = (self.slots.values())
+                    .filter_map(|slot| slot.chat.clone())
+                    .chain(self.loose_chat.clone());
+                for chat in chats.collect::<Vec<_>>() {
+                    chat.update(cx, |_, cx| cx.notify());
+                }
+            }
+            cx.set_global(idle_stop);
+            if outside_processes != self.outside_processes {
+                self.outside_processes = outside_processes;
+                self.jobs_changed(cx);
+            }
+            chasm_ui::theme::set_terminal_font(terminal_font, cx);
+            if let Some(interaction) = new_keys {
+                self.keymap = Keymap::new(&interaction);
+                self.interaction = interaction;
+                crate::keymap::apply(&self.keymap, cx);
+                self.refresh_palette(cx);
+                // The keys the armed prefix waits for may be gone or mean
+                // something else now.
+                if self.prefix.is_armed() {
+                    let shell = cx.entity();
+                    cx.defer(move |cx| {
+                        for window in cx.windows() {
+                            let shell = shell.clone();
+                            window
+                                .update(cx, move |_, window, cx| {
+                                    shell.update(cx, |this, cx| this.cancel_prefix(window, cx));
+                                })
+                                .ok();
+                        }
+                    });
+                }
+            }
+        } else if outside_processes != self.outside_processes {
             self.outside_processes = outside_processes;
             self.jobs_changed(cx);
-        }
-        chasm_ui::theme::set_terminal_font(terminal_font, cx);
-        if let Some(interaction) = new_keys {
-            self.keymap = Keymap::new(&interaction);
-            self.interaction = interaction;
-            crate::keymap::apply(&self.keymap, cx);
-            self.refresh_palette(cx);
-            // The keys the armed prefix waits for may be gone or mean
-            // something else now.
-            if self.prefix.is_armed() {
-                let shell = cx.entity();
-                cx.defer(move |cx| {
-                    for window in cx.windows() {
-                        let shell = shell.clone();
-                        window
-                            .update(cx, move |_, window, cx| {
-                                shell.update(cx, |this, cx| this.cancel_prefix(window, cx));
-                            })
-                            .ok();
-                    }
-                });
-            }
         }
         if renamed_gone {
             self.renaming = None;
@@ -1973,7 +2063,7 @@ impl Shell {
             Some((View::Workspace(view), true)) => self.ops.closing(view),
             _ => return,
         };
-        let actions = Actions::global(cx);
+        let actions = self.actions.clone();
         if !closing.is_empty() {
             actions.update(cx, |actions, cx| {
                 for session in closing {
@@ -2546,7 +2636,7 @@ impl Shell {
     /// [`Self::step_text_size`] for the terminals' size, which the UI's
     /// text size leaves alone.
     fn step_terminal_size(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
-        if !self.workspace_loaded {
+        if !self.host.id().is_local() || !self.workspace_loaded {
             return;
         }
         let next = match larger {
@@ -2577,7 +2667,7 @@ impl Shell {
     fn step_text_size(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
         // Until the workspace is in, neither the size to step from nor the
         // state to keep it in is known.
-        if !self.workspace_loaded {
+        if !self.host.id().is_local() || !self.workspace_loaded {
             return;
         }
         let next = match larger {
@@ -2703,7 +2793,11 @@ impl Shell {
     /// share if they changed, one `SetDisplayState` at a time, into the
     /// `display` as last seen so the rest of it stays.
     fn save_display_state(&mut self, cx: &mut Context<Self>) {
-        if !self.display_dirty || self.display_sent.is_some() || !self.workspace_loaded {
+        if !self.host.id().is_local()
+            || !self.display_dirty
+            || self.display_sent.is_some()
+            || !self.workspace_loaded
+        {
             return;
         }
         let hub = self.hub.read(cx);
@@ -2786,7 +2880,8 @@ impl Shell {
         if op == FocusOp::Restore {
             self.restoring.insert(session);
         }
-        Actions::global(cx).update(cx, |a, cx| a.focus_act(session, title, op, cx));
+        self.actions
+            .update(cx, |a, cx| a.focus_act(session, title, op, cx));
     }
 
     /// Does `op` to each session as one batch, which one undo undoes, and
@@ -2797,8 +2892,9 @@ impl Shell {
             .map(|id| (id, sidebar::model::agent_name(self.model.agent(id))))
             .collect();
         let goes = matches!(op, FocusOp::Archive | FocusOp::Snooze(_));
-        Actions::global(cx).update(cx, |a, cx| a.focus_group(sessions, op, cx));
-        let actions = Actions::global(cx).read(cx).focus();
+        self.actions
+            .update(cx, |a, cx| a.focus_group(sessions, op, cx));
+        let actions = self.actions.read(cx).focus();
         let waits = goes && self.chosen.ids().iter().any(|id| actions.is_pending(*id));
         match waits {
             true => self.chosen.let_go_later(),
@@ -3330,8 +3426,10 @@ impl Shell {
                 let merge = merge.then(|| MergeFirst::into(group.and_then(|w| w.base.clone())));
                 // Its opening check runs on the worktree's line, not under a
                 // sheet; the sheet shows only if the check needs the user.
-                let view =
-                    cx.new(|cx| RemoveWorktree::new(worktree.clone(), name, titles, merge, cx));
+                let hub = self.hub.clone();
+                let view = cx.new(|cx| {
+                    RemoveWorktree::new_for_hub(hub, worktree.clone(), name, titles, merge, cx)
+                });
                 let sub = cx.subscribe_in(&view, window, Self::remove_event);
                 let observed = cx.observe(&view, |_, _, cx| cx.notify());
                 self.background_removals
@@ -3340,7 +3438,8 @@ impl Shell {
                 return;
             }
             PendingSheet::DeleteHistory(hit) => {
-                let view = cx.new(|cx| DeleteHistory::new(*hit, window, cx));
+                let hub = self.hub.clone();
+                let view = cx.new(|cx| DeleteHistory::new_for_hub(hub, *hit, window, cx));
                 let sub = cx.subscribe_in(&view, window, |this, _, e: &DeleteEvent, _, cx| {
                     if let DeleteEvent::Deleted { harness, native_id } = e
                         && let Some(open) = &this.history
@@ -3400,7 +3499,8 @@ impl Shell {
                         let names = (self.model.projects.iter())
                             .map(|p| (p.id.clone(), p.name.clone()))
                             .collect();
-                        let view = cx.new(|cx| Cleanup::new(scope, names, window, cx));
+                        let hub = self.hub.clone();
+                        let view = cx.new(|cx| Cleanup::new_for_hub(hub, scope, names, window, cx));
                         let sub = cx.subscribe_in(&view, window, |this, view, e, _, cx| {
                             this.cleanup_event(view, e, cx)
                         });
@@ -3793,6 +3893,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() {
+            // Remote PTY shim attachment lands in a later phase; never open
+            // a local shim socket for a remote terminal ID.
+            return;
+        }
         let paths = self.paths.clone();
         let router = Self::link_router(id, cx);
         let pane = cx.new(|cx| {
@@ -4351,7 +4456,7 @@ impl Shell {
                     .child(button("dismiss-notice", "Dismiss").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             if this.notice.take().is_none() {
-                                Actions::global(cx).update(cx, |a, cx| a.dismiss_focus_notice(cx));
+                                this.actions.update(cx, |a, cx| a.dismiss_focus_notice(cx));
                             }
                             cx.notify();
                         },
@@ -4887,7 +4992,11 @@ pub(crate) fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::
 /// drawn for something outside the pane, as a spinner's tick or the
 /// sidebar's scroll, renders this and the frame but not the pane.
 pub struct Root {
-    shell: Entity<Shell>,
+    shells: std::collections::BTreeMap<HostId, Entity<Shell>>,
+    active_host: HostId,
+    paths: ChannelPaths,
+    _registry_sub: Subscription,
+    _window_subs: Vec<Subscription>,
 }
 
 impl Root {
@@ -4897,12 +5006,138 @@ impl Root {
             chasm_ui::theme::sync_window(window, cx);
         })
         .detach();
-        let shell = cx.new(|cx| Shell::new(paths, window, cx));
-        Self { shell }
+        let registry = HostRegistry::global(cx);
+        let handles = registry.read(cx).handles();
+        let mut shells = std::collections::BTreeMap::new();
+        for handle in handles {
+            let id = handle.id().clone();
+            let active = id.is_local();
+            let paths = paths.clone();
+            let shell = cx.new(|cx| Shell::new_for_host(handle, paths, active, window, cx));
+            shells.insert(id, shell);
+        }
+        let registry_sub = cx.subscribe_in(
+            &registry,
+            window,
+            |this, registry, event: &HostChange, window, cx| match event {
+                HostChange::Added(host_id) => {
+                    if !this.shells.contains_key(host_id)
+                        && let Some(handle) = registry.read(cx).get(host_id)
+                    {
+                        let paths = this.paths.clone();
+                        let shell =
+                            cx.new(|cx| Shell::new_for_host(handle, paths, false, window, cx));
+                        this.shells.insert(host_id.clone(), shell);
+                        cx.notify();
+                    }
+                }
+                HostChange::Removed(host_id) => {
+                    if !host_id.is_local() {
+                        this.shells.remove(host_id);
+                        crate::resources::Latest::remove_host(host_id, cx);
+                        if &this.active_host == host_id {
+                            this.activate_host(HostId::Local, window, cx);
+                        }
+                        cx.notify();
+                    }
+                }
+                HostChange::Updated(_) | HostChange::Reconnected { .. } => cx.notify(),
+            },
+        );
+        let window_subs = vec![
+            cx.observe_window_activation(window, |this, window, cx| {
+                let active = window.is_window_active();
+                if active && let Some(reg) = HostRegistry::try_global(cx) {
+                    reg.read(cx).probe_wake_all();
+                }
+                for shell in this.shells.values().cloned().collect::<Vec<_>>() {
+                    shell.update(cx, |s, cx| s.set_window_active(active, window, cx));
+                }
+            }),
+            cx.observe_window_visibility(window, |this, _, window, cx| {
+                let visible = crate::dev_control::shown(window);
+                for shell in this.shells.values().cloned().collect::<Vec<_>>() {
+                    shell.update(cx, |s, cx| s.set_window_visible(visible, cx));
+                }
+            }),
+        ];
+        Self {
+            shells,
+            active_host: HostId::Local,
+            paths,
+            _registry_sub: registry_sub,
+            _window_subs: window_subs,
+        }
     }
 
+    /// Returns the local host's shell.
     pub fn shell(&self) -> &Entity<Shell> {
-        &self.shell
+        self.shells
+            .get(&HostId::Local)
+            .expect("local host shell always exists")
+    }
+
+    /// Returns the shell bound to `host`, if attached.
+    #[allow(dead_code)]
+    pub fn shell_for(&self, host: &HostId) -> Option<&Entity<Shell>> {
+        self.shells.get(host)
+    }
+
+    /// Returns the currently displayed host.
+    #[allow(dead_code)]
+    pub fn active_host(&self) -> &HostId {
+        &self.active_host
+    }
+
+    /// Returns the shell currently displayed in the main window.
+    pub fn active_shell(&self) -> &Entity<Shell> {
+        self.shells
+            .get(&self.active_host)
+            .unwrap_or_else(|| self.shell())
+    }
+
+    /// Switches the displayed host without tearing down other hosts' shells,
+    /// drafts, or in-flight actions. Syncs `Showing` and `JobsWatch` on both
+    /// hosts immediately.
+    #[allow(dead_code)]
+    pub fn activate_host(
+        &mut self,
+        host: HostId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.active_host == host || !self.shells.contains_key(&host) {
+            return false;
+        }
+        let prev = std::mem::replace(&mut self.active_host, host.clone());
+        if let Some(old_shell) = self.shells.get(&prev).cloned() {
+            old_shell.update(cx, |s, cx| s.set_active_host(false, window, cx));
+        }
+        if let Some(new_shell) = self.shells.get(&host).cloned() {
+            new_shell.update(cx, |s, cx| s.set_active_host(true, window, cx));
+        }
+        cx.notify();
+        true
+    }
+
+    /// Switches to `target.host` and shows `target.value` on that host's shell.
+    #[allow(dead_code)]
+    pub fn open_selection(
+        &mut self,
+        target: Hosted<Selection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.shells.contains_key(&target.host) {
+            return false;
+        }
+        self.activate_host(target.host.clone(), window, cx);
+        if let Some(shell) = self.shells.get(&target.host).cloned() {
+            shell.update(cx, |s, cx| s.show(target.value, cx));
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -4911,7 +5146,10 @@ impl Render for Root {
         // Before anything lays out: the tokens, in rems, follow it.
         window.set_rem_size(chasm_ui::theme::rem(cx));
         chasm_ui::float::begin_frame(window);
-        let content = self.shell.update(cx, |shell, cx| shell.frame(window, cx));
+        let content = self
+            .active_shell()
+            .clone()
+            .update(cx, |shell, cx| shell.frame(window, cx));
         titlebar::frame(content.into_any_element(), window)
     }
 }

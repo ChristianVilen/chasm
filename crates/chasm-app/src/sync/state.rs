@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use chasm_client::{Applied, ConnState, Desync, Event, Incompatible, Store, TopicHandle, View};
+use chasm_client::{
+    Applied, ConnState, Desync, Event, IdentityMismatch, Incompatible, Store, TopicHandle, View,
+};
 use chasm_model::{ActionId, ItemId, SessionId, TerminalId};
 use chasm_protocol::{
     ActResult, DaemonPhase, Disposition, FetchBody, FetchError, FetchId, Key, Op, Refusal, Row,
@@ -44,6 +46,12 @@ pub struct SyncState {
     /// The build of the chasmd that last welcomed the app: its ID and
     /// sequence.
     daemon_build: Option<(String, u64)>,
+    /// Persistent random store ID reported by the daemon's `Welcome`.
+    store_id: Option<String>,
+    /// Active host identity mismatch holding automatic reconnects.
+    identity_mismatch: Option<IdentityMismatch>,
+    /// User explicitly disconnected this host; stays offline until reconnected.
+    explicitly_disconnected: bool,
 }
 
 /// An attention cause arising or going, as chasmd told it, after the
@@ -145,6 +153,9 @@ impl Default for SyncState {
             browser_calls: Vec::new(),
             connection: 0,
             daemon_build: None,
+            store_id: None,
+            identity_mismatch: None,
+            explicitly_disconnected: false,
         }
     }
 }
@@ -220,10 +231,47 @@ impl SyncState {
         }
     }
 
+    #[allow(dead_code)]
+    pub fn store_id(&self) -> Option<&str> {
+        self.store_id.as_deref()
+    }
+
+    pub fn identity_mismatch(&self) -> Option<&IdentityMismatch> {
+        self.identity_mismatch.as_ref()
+    }
+
+    pub fn explicitly_disconnected(&self) -> bool {
+        self.explicitly_disconnected
+    }
+
+    /// Marks this host as explicitly disconnected (or cleared on reconnect).
+    /// Returns whether the flag changed.
+    pub fn set_explicitly_disconnected(&mut self, disconnected: bool) -> bool {
+        if self.explicitly_disconnected == disconnected {
+            return false;
+        }
+        self.explicitly_disconnected = disconnected;
+        self.status_changed = true;
+        true
+    }
+
+    /// Clears a recorded identity mismatch after explicit re-pairing.
+    #[allow(dead_code)]
+    pub fn clear_identity_mismatch(&mut self) -> bool {
+        if self.identity_mismatch.take().is_some() {
+            self.status_changed = true;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Whether actions may be sent: connected, every view but jobs current, and
     /// chasmd done recovering. Otherwise the UI is read-only.
     pub fn can_act(&self) -> bool {
-        self.conn == ConnState::Ready
+        !self.explicitly_disconnected
+            && self.identity_mismatch.is_none()
+            && self.conn == ConnState::Ready
             && self.daemon_ready
             && self
                 .store
@@ -240,7 +288,10 @@ impl SyncState {
     /// Whether chasmd takes actions now, whatever the views. Drafts are
     /// saved against their own revisions, so they need no current view.
     pub fn connected(&self) -> bool {
-        self.conn == ConnState::Ready && self.daemon_ready
+        !self.explicitly_disconnected
+            && self.identity_mismatch.is_none()
+            && self.conn == ConnState::Ready
+            && self.daemon_ready
     }
 
     /// Whether the window is cut off from chasmd, rather than still loading
@@ -432,15 +483,23 @@ impl SyncState {
                 phase,
                 build_id,
                 build_seq,
+                store_id,
                 ..
             } => {
                 self.daemon_build = Some((build_id.clone(), *build_seq));
+                self.store_id = (!store_id.is_empty()).then(|| store_id.clone());
+                self.identity_mismatch = None;
                 self.welcomed = true;
                 self.connection += 1;
                 self.error = None;
                 self.starting = false;
                 self.welcome_phase = Some(phase.clone());
                 self.daemon_ready = matches!(phase, DaemonPhase::Ready {});
+                self.status_changed = true;
+            }
+            Event::IdentityChanged(mismatch) => {
+                self.identity_mismatch = Some(mismatch.clone());
+                self.daemon_ready = false;
                 self.status_changed = true;
             }
             Event::DaemonReady => {

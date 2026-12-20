@@ -388,7 +388,7 @@ impl Shell {
     /// The ports "Open port…" lists, web pages first.
     pub(super) fn port_items(&self, cx: &App) -> Vec<palette::PortItem> {
         use chasm_protocol::JobOwner;
-        let Some(jobs) = crate::resources::Latest::get(cx) else {
+        let Some(jobs) = crate::resources::Latest::get_for(self.host.id(), cx) else {
             return Vec::new();
         };
         (crate::resources::Ports::every(&jobs).into_iter())
@@ -414,7 +414,7 @@ impl Shell {
     pub(super) fn job_items(&self, cx: &App) -> Vec<palette::JobItem> {
         use crate::fmt::bytes;
         use crate::resources::cpu;
-        let Some(s) = crate::resources::Latest::get(cx) else {
+        let Some(s) = crate::resources::Latest::get_for(self.host.id(), cx) else {
             return Vec::new();
         };
         (crate::resources::to_stop(&s).into_iter())
@@ -604,7 +604,7 @@ impl Shell {
                 match event {
                     PaletteEvent::Chose(item, _) => this.run_item(item, window, cx),
                     PaletteEvent::Port(port, ..)
-                        if !crate::resources::Latest::get(cx)
+                        if !crate::resources::Latest::get_for(this.host.id(), cx)
                             .is_some_and(|s| port.target.is_current(&s)) =>
                     {
                         this.toast("Port changed. Choose a port again.", None, cx);
@@ -755,8 +755,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use chasm_client::ctl::{self, Request, Response};
-        let paths = self.paths.clone();
         let name = call.name.clone();
+        if !self.host.id().is_local() {
+            self.notice = Some(super::Notice::Failed(format!(
+                "Script {name} isn't available on a remote host yet."
+            )));
+            cx.notify();
+            return;
+        }
+        let paths = self.paths.clone();
         let result =
             cx.background_spawn(async move { ctl::request(&paths, &Request::RunScript(call)) });
         cx.spawn(async move |this, cx| {

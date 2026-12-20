@@ -200,7 +200,8 @@ impl ChatView {
         if let Some(turn) = link.turn
             && let Some(excerpt) = self.turn_excerpt(turn, cx)
         {
-            Excerpts::tell(link.session, turn, excerpt, cx);
+            let host = self.hub.read(cx).host().clone();
+            Excerpts::tell_for(&host, link.session, turn, excerpt, cx);
         }
         cx.write_to_clipboard(ClipboardItem::new_string(crate::links::session(link)));
         window.dispatch_action(Box::new(MessageLinkCopied), cx);

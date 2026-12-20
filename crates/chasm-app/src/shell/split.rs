@@ -214,12 +214,13 @@ impl Shell {
             self.unmount_chat(old, cx);
         }
         let mode = chat::Mode::of(true, self.overlays_panes());
+        let host = self.host.clone();
         let mut mount = |session, mode, cx: &mut Context<Self>| {
             let departure = self.departures.remove(&session);
             let unread = self.all.agent(session).is_some_and(|a| {
                 (a.unseen && (a.completed || a.last_turn_failed)) || a.open_request.is_some()
             });
-            let chat = Self::new_chat(session, mode, departure, unread, window, cx);
+            let chat = Self::new_chat(host.clone(), session, mode, departure, unread, window, cx);
             if let Some(about) = self.about.get(&session) {
                 chat.update(cx, |chat, _| chat.set_about(about.clone()));
             }
@@ -295,6 +296,7 @@ impl Shell {
     /// A chat of `session`, whose requests for a terminal open one in a
     /// new tab.
     fn new_chat(
+        host: crate::hosts::HostHandle,
         session: chasm_model::SessionId,
         mode: chat::Mode,
         departure: Option<chat::Departure>,
@@ -304,7 +306,7 @@ impl Shell {
     ) -> Entity<ChatView> {
         let links = Self::web_links(super::web_links::LinkFrom::Chat(session), cx);
         let chat = cx.new(|cx| {
-            let mut chat = ChatView::new(session, mode, window, cx);
+            let mut chat = ChatView::new_for_host(host, session, mode, window, cx);
             chat.set_web_links(links);
             chat.resume_transcript(departure, unread);
             chat
@@ -1523,7 +1525,7 @@ impl Shell {
         };
         let tip = agent.and_then(|a| {
             let idle_stop = cx.try_global().copied().unwrap_or_default();
-            let memory = crate::resources::Latest::get(cx).and_then(|s| {
+            let memory = crate::resources::Latest::get_for(self.host.id(), cx).and_then(|s| {
                 crate::resources::runtime(&s, a.id).map(|j| crate::fmt::bytes(j.footprint))
             });
             sidebar::process_tip(a, sidebar::now_ms(), idle_stop, memory.as_deref())

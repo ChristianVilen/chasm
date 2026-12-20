@@ -626,6 +626,20 @@ impl Client {
         Self::with_backoff(config, connector, BACKOFF_MIN, BACKOFF_MAX)
     }
 
+    /// Starts paused without attempting a connection until [`Self::resume`].
+    /// Used for explicitly disconnected remote hosts so startup never opens
+    /// an SSH session before the user reconnects.
+    pub fn start_paused(config: Config, connector: impl Connector) -> (Self, Events) {
+        Self::with_timing_paused(
+            config,
+            connector,
+            BACKOFF_MIN,
+            BACKOFF_MAX,
+            RESYNC_HEALTHY,
+            true,
+        )
+    }
+
     /// Reported when chasmd closes a welcomed connection before it has been
     /// healthy for [`RESYNC_HEALTHY`] and no read error says why.
     pub const EARLY_CLOSE: &'static str = "chasmd closed the connection right after welcoming";
@@ -649,6 +663,17 @@ impl Client {
         max: Duration,
         healthy: Duration,
     ) -> (Self, Events) {
+        Self::with_timing_paused(config, connector, min, max, healthy, false)
+    }
+
+    fn with_timing_paused(
+        config: Config,
+        connector: impl Connector,
+        min: Duration,
+        max: Duration,
+        healthy: Duration,
+        paused: bool,
+    ) -> (Self, Events) {
         let max = max.min(Duration::from_secs(3600));
         let min = min.min(max);
         let inner = Arc::new(Inner {
@@ -659,7 +684,7 @@ impl Client {
                 stream: None,
                 stopped: false,
                 retry: false,
-                paused: false,
+                paused,
             }),
             wake: Condvar::new(),
             room: Condvar::new(),

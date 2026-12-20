@@ -216,7 +216,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Browser> {
-        let browser = cx.new(|cx| Browser::new(id, window, cx));
+        let owner_host = self.host.clone();
+        let browser = cx.new(|cx| Browser::new_for_host(owner_host, id, window, cx));
         cx.subscribe(&browser, move |shell, _, _: &Close, cx| {
             if shell.browser_max.as_ref().is_some_and(|m| m.owner == id) {
                 shell.browser_max = None;
@@ -679,6 +680,7 @@ enum Delivery {
 }
 
 pub(super) struct Browser {
+    owner_host: crate::hosts::HostHandle,
     owner: SessionId,
     split: Direction,
     title: String,
@@ -789,7 +791,18 @@ fn shown_address(url: &str) -> String {
 }
 
 impl Browser {
+    #[cfg(test)]
     fn new(owner: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let owner_host = crate::hosts::HostRegistry::global(cx).read(cx).local();
+        Self::new_for_host(owner_host, owner, window, cx)
+    }
+
+    fn new_for_host(
+        owner_host: crate::hosts::HostHandle,
+        owner: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let host = Host::new(window, cx);
         let focus = cx.focus_handle();
         // GPUI's keys and the page's go together: a page keeping the
@@ -799,7 +812,7 @@ impl Browser {
         cx.on_blur(&focus, window, |b, _, _| b.host.return_focus())
             .detach();
         cx.subscribe_in(
-            &SyncHub::global(cx),
+            owner_host.hub(),
             window,
             |b, _, acked: &Acked, window, cx| {
                 if b.delivery != Delivery::Sending(acked.id) {
@@ -843,6 +856,7 @@ impl Browser {
         })
         .detach();
         Self {
+            owner_host,
             owner,
             split: Direction::Right,
             title: String::new(),
@@ -1542,7 +1556,7 @@ impl Browser {
         if sent.is_empty() {
             return;
         }
-        if !SyncHub::global(cx).read(cx).state().can_act() {
+        if !self.owner_host.hub().read(cx).state().can_act() {
             return self.failed("Try again when connected.".into(), cx);
         }
         let Some(paths) = attachments::paths(cx) else {
@@ -1587,7 +1601,7 @@ impl Browser {
                     Ok(a) => a,
                     Err(error) => return b.failed(error, cx),
                 };
-                let id = Actions::global(cx).update(cx, |a, cx| {
+                let id = b.owner_host.actions().update(cx, |a, cx| {
                     a.send_prompt(
                         Busy::BrowserNote(b.owner),
                         prompt,

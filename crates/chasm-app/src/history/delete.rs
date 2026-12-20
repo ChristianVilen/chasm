@@ -80,8 +80,12 @@ impl Focusable for DeleteHistory {
 }
 
 impl DeleteHistory {
-    pub fn new(hit: HistoryHit, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let hub = SyncHub::global(cx);
+    pub fn new_for_hub(
+        hub: Entity<SyncHub>,
+        hit: HistoryHit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
         })

@@ -15,6 +15,7 @@ use std::{cell::RefCell, collections::HashMap, time::Instant};
 use chasm_model::SessionId;
 use gpui::{AnimationExt as _, AnyElement, ElementId, Rems, Rgba, div, prelude::*};
 
+use crate::hosts::HostId;
 use crate::icons::{Icon, status_icon};
 use crate::sidebar::{SidebarModel, agent_glyph_tone};
 use crate::style::{self, GlyphTone, motion};
@@ -35,7 +36,7 @@ struct Change {
 }
 
 thread_local! {
-    static CHANGES: RefCell<HashMap<SessionId, Change>> = RefCell::new(HashMap::new());
+    static CHANGES: RefCell<HashMap<(HostId, SessionId), Change>> = RefCell::new(HashMap::new());
 }
 
 /// Whether going from `from` to `to` is a working agent arriving somewhere
@@ -49,16 +50,17 @@ fn tints(from: Glyph, to: Glyph) -> bool {
         )
 }
 
-fn record(id: SessionId, from: Glyph, to: Glyph, moved: bool, now: Instant) {
+fn record(host: &HostId, id: SessionId, from: Glyph, to: Glyph, moved: bool, now: Instant) {
+    let key = (host.clone(), id);
     CHANGES.with_borrow_mut(|changes| {
         changes.retain(|_, c| now.saturating_duration_since(c.at) < motion::TINT);
         let kept = changes
-            .get(&id)
+            .get(&key)
             .and_then(|c| c.tint)
             .filter(|(_, at)| now.saturating_duration_since(*at) < motion::TINT);
         let tint = (moved || tints(from, to)).then_some((to.1, now)).or(kept);
         changes.insert(
-            id,
+            key,
             Change {
                 from,
                 to,
@@ -69,9 +71,9 @@ fn record(id: SessionId, from: Glyph, to: Glyph, moved: bool, now: Instant) {
     });
 }
 
-/// Notes the agents whose glyph or worktree differs between `old`, which
-/// the app showed, and `new`.
-pub(crate) fn note_changes(old: &SidebarModel, new: &SidebarModel) {
+/// Notes the agents of `host` whose glyph or worktree differs between
+/// `old`, which the app showed, and `new`.
+pub(crate) fn note_changes_for(host: &HostId, old: &SidebarModel, new: &SidebarModel) {
     let now = Instant::now();
     for row in new.agents() {
         let Some(was) = old.agent(row.id) else {
@@ -80,9 +82,14 @@ pub(crate) fn note_changes(old: &SidebarModel, new: &SidebarModel) {
         let (from, to) = (agent_glyph_tone(Some(was)), agent_glyph_tone(Some(row)));
         let moved = was.worktree.is_some() && was.worktree != row.worktree;
         if from != to || moved {
-            record(row.id, from, to, moved, now);
+            record(host, row.id, from, to, moved, now);
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn note_changes(old: &SidebarModel, new: &SidebarModel) {
+    note_changes_for(&HostId::Local, old, new);
 }
 
 /// Forgets every noted change.
@@ -105,9 +112,20 @@ pub(crate) fn status_glyph(
     size: Rems,
     color: Rgba,
 ) -> AnyElement {
+    status_glyph_for(&HostId::Local, id, scope, glyph, size, color)
+}
+
+pub(crate) fn status_glyph_for(
+    host: &HostId,
+    id: SessionId,
+    scope: &str,
+    glyph: Icon,
+    size: Rems,
+    color: Rgba,
+) -> AnyElement {
     let now = Instant::now();
     let live = CHANGES.with_borrow(|c| {
-        c.get(&id)
+        c.get(&(host.clone(), id))
             .copied()
             .filter(|c| c.to.0 == glyph && c.from != c.to)
             .filter(|c| now.saturating_duration_since(c.at) < motion::GLYPH)
@@ -149,10 +167,10 @@ pub(crate) fn status_glyph(
 
 /// The colour a tint of `id`'s row is, and how much of it shows now, while
 /// one is live.
-pub(crate) fn tint(id: SessionId) -> Option<(Rgba, f32, Instant)> {
+pub(crate) fn tint_for(host: &HostId, id: SessionId) -> Option<(Rgba, f32, Instant)> {
     let now = Instant::now();
     CHANGES.with_borrow(|c| {
-        let (tone, at) = c.get(&id)?.tint?;
+        let (tone, at) = c.get(&(host.clone(), id))?.tint?;
         (now.saturating_duration_since(at) < motion::TINT).then(|| {
             let left = 1. - eased(at, now, motion::TINT);
             (tone.color(), TINT_ALPHA * left, at)
@@ -160,11 +178,20 @@ pub(crate) fn tint(id: SessionId) -> Option<(Rgba, f32, Instant)> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn tint(id: SessionId) -> Option<(Rgba, f32, Instant)> {
+    tint_for(&HostId::Local, id)
+}
+
 /// A layer for a row's frame that tints it, if `id`'s row has a live tint,
 /// asking for frames until it has decayed. Place it first among the
 /// frame's children.
 pub(crate) fn tint_layer(id: SessionId) -> Option<AnyElement> {
-    let (color, alpha, at) = tint(id)?;
+    tint_layer_for(&HostId::Local, id)
+}
+
+pub(crate) fn tint_layer_for(host: &HostId, id: SessionId) -> Option<AnyElement> {
+    let (color, alpha, at) = tint_for(host, id)?;
     let layer = div()
         .absolute()
         .top_0()
@@ -211,12 +238,22 @@ mod tests {
         clear();
         let id = crate::sidebar::model::tests::id(1);
         let now = Instant::now();
-        record(id, run(), done(), false, now);
-        let tinted = CHANGES.with_borrow(|c| c[&id].tint);
+        record(&HostId::Local, id, run(), done(), false, now);
+        let tinted = CHANGES.with_borrow(|c| c[&(HostId::Local, id)].tint);
         assert_eq!(tinted, Some((GlyphTone::Done, now)));
         // The glyph changes again while the tint is live: it stays.
-        record(id, done(), (Icon::StatusIdle, GlyphTone::Muted), false, now);
-        assert_eq!(CHANGES.with_borrow(|c| c[&id].tint), tinted);
+        record(
+            &HostId::Local,
+            id,
+            done(),
+            (Icon::StatusIdle, GlyphTone::Muted),
+            false,
+            now,
+        );
+        assert_eq!(
+            CHANGES.with_borrow(|c| c[&(HostId::Local, id)].tint),
+            tinted
+        );
         clear();
         assert!(tint(id).is_none());
     }
@@ -243,9 +280,9 @@ mod tests {
         rows.reverse();
         let after = SidebarModel::build_placed(&rows);
         note_changes(&before, &after);
-        assert!(CHANGES.with_borrow(|c| c.contains_key(&id(1))));
-        assert!(!CHANGES.with_borrow(|c| c.contains_key(&id(2))));
-        assert!(!CHANGES.with_borrow(|c| c.contains_key(&id(3))));
+        assert!(CHANGES.with_borrow(|c| c.contains_key(&(HostId::Local, id(1)))));
+        assert!(!CHANGES.with_borrow(|c| c.contains_key(&(HostId::Local, id(2)))));
+        assert!(!CHANGES.with_borrow(|c| c.contains_key(&(HostId::Local, id(3)))));
         // One that moved to another worktree is noted as it is.
         let at = |path: &str| {
             let mut row = session(2, path, Some("p"), Working {});
@@ -265,7 +302,8 @@ mod tests {
         };
         clear();
         note_changes(&at("/a"), &at("/b"));
-        assert!(CHANGES.with_borrow(|c| c[&id(2)].tint.is_some() && !c.contains_key(&id(1))));
+        assert!(CHANGES.with_borrow(|c| c[&(HostId::Local, id(2))].tint.is_some()
+            && !c.contains_key(&(HostId::Local, id(1)))));
         // The same model again changes nothing.
         clear();
         note_changes(&after, &after);

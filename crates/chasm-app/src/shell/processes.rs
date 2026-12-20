@@ -98,14 +98,15 @@ impl Shell {
         // Listed parts are measured with the footprint they add up to.
         let parts = self.measure_app_parts(cx);
         let app = parts.flatten().map(|b| b.total);
-        cx.set_global(Latest {
+        let latest = Latest {
             memory: jobs
                 .as_ref()
                 .map(|s| resources::Memory::of(s, app.or_else(resources::app_footprint)))
                 .unwrap_or_default(),
             jobs: jobs.clone(),
             model: self.model.clone(),
-        });
+        };
+        Latest::set_for_host(self.host.id(), latest, cx);
         let peeking = self.peek.read(cx).shown().is_some();
         let carded = self.worktree_hover.read(cx).shown().is_some();
         let mut redraw = chips != self.chips
@@ -142,12 +143,13 @@ impl Shell {
 
     /// Keeps `Latest`'s names current with the index.
     pub(super) fn jobs_model_changed(&mut self, cx: &mut Context<Self>) {
-        let jobs = Latest::get(cx);
-        cx.set_global(Latest {
-            memory: Latest::memory(cx),
+        let jobs = Latest::get_for(self.host.id(), cx);
+        let latest = Latest {
+            memory: Latest::memory_for(self.host.id(), cx),
             jobs,
             model: self.model.clone(),
-        });
+        };
+        Latest::set_for_host(self.host.id(), latest, cx);
     }
 
     /// Asks chasmd to sample often what this window shows the numbers
@@ -156,7 +158,7 @@ impl Shell {
     /// Whether that changed.
     pub(super) fn sync_jobs_watch(&mut self, cx: &mut Context<Self>) -> bool {
         let mut want = chasm_client::JobsWatch::default();
-        if self.window_visible {
+        if self.host_visible() {
             want.ports = true;
             if let Some(open) = &self.processes {
                 match &open.scope {
@@ -196,7 +198,7 @@ impl Shell {
     /// the window is hidden.
     pub(super) fn sync_showing(&mut self, cx: &mut Context<Self>) {
         let mut showing = chasm_client::Showing::default();
-        if self.window_visible {
+        if self.host_visible() {
             if let Some(tab) = &self.tab {
                 showing.worktrees.push(tab.worktree.clone());
                 for (_, binding) in tab.visible() {
@@ -355,7 +357,7 @@ impl Shell {
 
     /// What an agent's menu says of its process.
     pub(super) fn agent_process(&self, row: &AgentRow, cx: &gpui::App) -> AgentProcess {
-        let jobs = Latest::get(cx);
+        let jobs = Latest::get_for(self.host.id(), cx);
         let rt = jobs.as_ref().and_then(|s| resources::runtime(s, row.id));
         AgentProcess {
             frees: rt.map(|j| j.footprint),
@@ -471,7 +473,9 @@ impl Shell {
         if !confirm || !self.hub.read(cx).state().can_act() {
             return;
         }
-        let Some(s) = Latest::get(cx) else { return };
+        let Some(s) = Latest::get_for(self.host.id(), cx) else {
+            return;
+        };
         match pending {
             Pending::Job {
                 pid,
@@ -537,10 +541,11 @@ impl Shell {
             None => (Vec::new(), 0),
         };
         HeadKey {
-            memory: self
-                .processes
-                .as_ref()
-                .and_then(|open| open.scope.is_none().then(|| Latest::memory(cx).summary())),
+            memory: self.processes.as_ref().and_then(|open| {
+                open.scope
+                    .is_none()
+                    .then(|| Latest::memory_for(self.host.id(), cx).summary())
+            }),
             parts: (self.processes.as_ref())
                 .and_then(|open| open.parts)
                 .map(|b| b.map(|b| b.summary())),
@@ -772,7 +777,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        let sample = Latest::get(cx);
+        let sample = Latest::get_for(self.host.id(), cx);
         let rem = window.rem_size();
         let beside = crate::titlebar::content_bounds(window).left()
             + style::r(self.sidebar_width + 8.).to_pixels(rem);
@@ -919,7 +924,7 @@ impl Shell {
             let me = me.clone();
             body.push(
                 res::memory_summary(
-                    Latest::memory(cx).summary(),
+                    Latest::memory_for(self.host.id(), cx).summary(),
                     self.model.multi(),
                     match open.parts {
                         _ if !APP_PARTS => res::AppParts::Unknown,

@@ -66,7 +66,7 @@ type Reply = Result<BrowserReply, String>;
 /// The most an answer holds, well inside what one message to chasmd may.
 const MAX_ANSWER: usize = 1 << 20;
 
-fn reply(call: u64, answer: Reply, cx: &mut App) {
+fn reply(hub: &Entity<SyncHub>, call: u64, answer: Reply, cx: &mut App) {
     let bound = |mut text: String| {
         if text.len() > MAX_ANSWER {
             text.truncate(text.floor_char_boundary(MAX_ANSWER));
@@ -80,7 +80,7 @@ fn reply(call: u64, answer: Reply, cx: &mut App) {
             log: bound(reply.log),
         })
         .map_err(bound);
-    SyncHub::global(cx).update(cx, |hub, _| hub.browser_reply(call, result));
+    hub.update(cx, |hub, _| hub.browser_reply(call, result));
 }
 
 impl Shell {
@@ -95,7 +95,7 @@ impl Shell {
             Some(browser) => {
                 browser.update(cx, |b, cx| b.agent_call(call, request.command, window, cx))
             }
-            None => reply(call, Err(NO_BROWSER.into()), cx),
+            None => reply(&self.hub, call, Err(NO_BROWSER.into()), cx),
         }
     }
 }
@@ -153,8 +153,9 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let hub = self.owner_host.hub().clone();
         if let Err(busy) = self.free_for(&command) {
-            return reply(call, Err(busy.into()), cx);
+            return reply(&hub, call, Err(busy.into()), cx);
         }
         // An address an agent opened waits for its chat to show; a call
         // needs the page now, which loads it out of sight.
@@ -164,7 +165,7 @@ impl Browser {
         if self.page.is_none() {
             let none = "The browser beside this chat shows no page yet. Open one with \
                         `chasm browser open <port or URL>`.";
-            return reply(call, Err(none.into()), cx);
+            return reply(&hub, call, Err(none.into()), cx);
         }
         // Until it is answered, the page's dialogs are the agent's doing.
         self.agent_calls += 1;
@@ -191,7 +192,7 @@ impl Browser {
                     Err(trouble) => told(trouble),
                 }
             }
-            gpui::AsyncApp::update(cx, |cx| reply(call, answer, cx));
+            gpui::AsyncApp::update(cx, |cx| reply(&hub, call, answer, cx));
         })
         .detach();
     }

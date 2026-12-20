@@ -135,7 +135,7 @@ impl Shell {
         if self.project_close.is_some() {
             return self.hint("A project close is waiting for drafts to save.", cx);
         }
-        Actions::global(cx).update(cx, |actions, cx| {
+        self.actions.update(cx, |actions, cx| {
             for session in close_drafts(&plan) {
                 actions.flush(session, cx);
             }
@@ -148,7 +148,7 @@ impl Shell {
         let Some((_, plan)) = &self.project_close else {
             return;
         };
-        let actions = Actions::global(cx).read(cx);
+        let actions = self.actions.read(cx);
         let mut waiting = false;
         let mut blocked = None;
         for session in close_drafts(plan) {

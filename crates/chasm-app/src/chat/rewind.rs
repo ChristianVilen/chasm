@@ -216,6 +216,7 @@ impl Focusable for Rewind {
 impl Rewind {
     /// The dock over `prompts`, which aren't empty, at `to` or now, with
     /// the keys.
+    #[cfg(test)]
     pub fn new(
         session: SessionId,
         agent: &'static str,
@@ -225,6 +226,20 @@ impl Rewind {
         cx: &mut Context<Self>,
     ) -> Self {
         let hub = SyncHub::global(cx);
+        Self::new_for_hub(hub, session, agent, prompts, to, window, cx)
+    }
+
+    /// The dock bound to `hub`, retaining its owning daemon even if focus
+    /// moves to another host.
+    pub fn new_for_hub(
+        hub: Entity<SyncHub>,
+        session: SessionId,
+        agent: &'static str,
+        prompts: Vec<Prompt>,
+        to: Option<&ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
         })

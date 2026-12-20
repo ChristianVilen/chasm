@@ -131,6 +131,9 @@ impl Shell {
     /// Goes on with the queue: finishes the request being opened once it
     /// shows, then starts the next. Waits for the index and the layout.
     pub(super) fn open_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.host.id().is_local() {
+            return;
+        }
         let turned_away = take_turned_away();
         if turned_away > 0 {
             self.hint(

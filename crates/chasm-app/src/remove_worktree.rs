@@ -214,6 +214,7 @@ impl RemoveWorktree {
     /// Starts the opening check out of sight: it emits
     /// [`RemoveEvent::Show`] if it needs the user, else removes the
     /// worktree.
+    #[cfg(test)]
     pub fn new(
         worktree: WorktreeRef,
         name: String,
@@ -222,6 +223,17 @@ impl RemoveWorktree {
         cx: &mut Context<Self>,
     ) -> Self {
         let hub = SyncHub::global(cx);
+        Self::new_for_hub(hub, worktree, name, titles, merge, cx)
+    }
+
+    pub fn new_for_hub(
+        hub: Entity<SyncHub>,
+        worktree: WorktreeRef,
+        name: String,
+        titles: HashMap<SessionId, String>,
+        merge: Option<MergeFirst>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
         })

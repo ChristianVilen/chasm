@@ -514,7 +514,7 @@ impl Browser {
     /// The servers listening in the chat's worktree or started by its
     /// agent, each with the command that runs it.
     fn servers(&self, cx: &Context<Self>) -> Vec<gpui::Stateful<Div>> {
-        let Some(jobs) = crate::resources::Latest::get(cx) else {
+        let Some(jobs) = crate::resources::Latest::get_for(self.owner_host.id(), cx) else {
             return Vec::new();
         };
         let mut seen = HashSet::new();
@@ -586,7 +586,9 @@ impl Browser {
                     )
                     .children(maybe_target(|| id))
                     .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| {
-                        if crate::resources::Latest::get(cx).is_some_and(|s| p.is_current(&s)) {
+                        if crate::resources::Latest::get_for(b.owner_host.id(), cx)
+                            .is_some_and(|s| p.is_current(&s))
+                        {
                             b.load(&url, w, cx);
                         } else {
                             cx.notify();

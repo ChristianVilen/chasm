@@ -3,16 +3,18 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use chasm_client::{ChannelConnector, Client, Config, Event, Events, JobsWatch, TopicHandle, View};
+use chasm_client::{
+    ChannelConnector, Client, Config, Connector, Event, Events, JobsWatch, TopicHandle, View,
+};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
 use chasm_protocol::{
     ActResult, Action, ClientKind, FetchBody, FetchError, FetchId, FetchReq, Repo, RepoRoot,
     Suggestions, Topic, WorktreeRef,
 };
-use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, Task, WeakEntity,
-};
+use gpui::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Task, WeakEntity};
+
+use crate::hosts::{HostId, HostRegistry};
 
 use super::leases::Leases;
 use super::stages::Stages;
@@ -29,6 +31,8 @@ type AckReply = Box<dyn FnOnce(ActResult, &mut App)>;
 type FetchReply = Box<dyn FnOnce(Result<FetchBody, FetchError>, &mut App)>;
 
 pub struct SyncHub {
+    #[allow(dead_code)]
+    host: HostId,
     client: Client,
     /// The replies owed to whoever asked for an action's own result, which
     /// run once it is emitted as [`Acked`].
@@ -132,38 +136,68 @@ impl Drop for Lease {
     }
 }
 
-struct GlobalHub(Entity<SyncHub>);
-
-impl Global for GlobalHub {}
-
 impl SyncHub {
     /// Starts connecting to the channel's chasmd, starting it when its lock
-    /// is free, and makes the hub the app global.
+    /// is free, and registers the local host in [`HostRegistry`].
+    #[allow(dead_code)]
     pub fn init(paths: ChannelPaths, cx: &mut App) -> Entity<Self> {
-        let config = Config {
-            channel: paths.channel.to_string(),
-            kind: ClientKind::App,
-            build_id: chasm_build::BUILD_ID.to_owned(),
-            build_seq: chasm_build::BUILD_SEQ,
-        };
-        let channel = config.channel.clone();
+        let registry = HostRegistry::init(paths, cx);
+        registry.read(cx).local().hub().clone()
+    }
+
+    /// Starts the hub of this machine's chasmd, which the app launches with:
+    /// the launch's stages are logged in the data directory.
+    pub fn start_local(paths: ChannelPaths, cx: &mut App) -> Entity<Self> {
+        let channel = paths.channel.to_string();
         let stages = Stages::new(&paths.data_dir);
         let connector = ChannelConnector::new(paths, true);
         #[cfg(feature = "demo-capture")]
         let connector = crate::launch_demo::Held::new(connector);
-        let (client, events) = Client::start(config, connector);
-        let hub = cx.new(|cx| Self::new(client, Some((events, stages)), channel, cx));
-        cx.set_global(GlobalHub(hub.clone()));
-        hub
+        Self::start(HostId::Local, channel, connector, false, Some(stages), cx)
     }
 
-    /// A hub that never connects, as the app global. It hears nothing from
-    /// its client, so no other thread wakes a test's deterministic
+    /// Starts a hub for `host` using any [`Connector`]. When `paused` is
+    /// true, the client starts without attempting a connection until
+    /// [`Self::resume`].
+    pub fn start_with_connector(
+        host: HostId,
+        channel: String,
+        connector: impl Connector,
+        paused: bool,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        Self::start(host, channel, connector, paused, None, cx)
+    }
+
+    fn start(
+        host: HostId,
+        channel: String,
+        connector: impl Connector,
+        paused: bool,
+        stages: Option<Stages>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let config = Config {
+            channel: channel.clone(),
+            kind: ClientKind::App,
+            build_id: chasm_build::BUILD_ID.to_owned(),
+            build_seq: chasm_build::BUILD_SEQ,
+        };
+        let (client, events) = if paused {
+            Client::start_paused(config, connector)
+        } else {
+            Client::start(config, connector)
+        };
+        cx.new(|cx| Self::new(host, client, Some((events, stages)), channel, cx))
+    }
+
+    /// A hub for `host` that never connects. It hears nothing from its
+    /// client, so no background thread wakes a test's deterministic
     /// scheduler.
     #[cfg(test)]
-    pub fn init_offline(cx: &mut App) -> Entity<Self> {
+    pub fn new_offline(host: HostId, channel: String, cx: &mut App) -> Entity<Self> {
         let config = Config {
-            channel: "test".to_owned(),
+            channel: channel.clone(),
             kind: ClientKind::App,
             build_id: chasm_build::BUILD_ID.to_owned(),
             build_seq: chasm_build::BUILD_SEQ,
@@ -171,24 +205,64 @@ impl SyncHub {
         let connector = || Err(std::io::Error::other("offline"));
         // Dropping the events stops the client.
         let (client, _) = Client::start(config, connector);
-        let hub = cx.new(|cx| Self::new(client, None, "test".to_owned(), cx));
-        cx.set_global(GlobalHub(hub.clone()));
-        hub
+        cx.new(|cx| Self::new(host, client, None, channel, cx))
     }
 
+    /// A hub for `host` that never connects, without requiring a test build.
+    #[cfg(not(test))]
+    pub fn new_offline(host: HostId, channel: String, cx: &mut App) -> Entity<Self> {
+        let config = Config {
+            channel: channel.clone(),
+            kind: ClientKind::App,
+            build_id: chasm_build::BUILD_ID.to_owned(),
+            build_seq: chasm_build::BUILD_SEQ,
+        };
+        let connector = || Err(std::io::Error::other("offline"));
+        let (client, _) = Client::start_paused(config, connector);
+        cx.new(|cx| Self::new(host, client, None, channel, cx))
+    }
+
+    /// A hub that never connects, installed as the local entry in
+    /// [`HostRegistry`].
+    #[cfg(test)]
+    pub fn init_offline(cx: &mut App) -> Entity<Self> {
+        let registry = HostRegistry::init_offline(cx);
+        registry.read(cx).local().hub().clone()
+    }
+
+    /// The local daemon's hub. Host-bound views and callbacks must retain
+    /// their captured [`crate::hosts::HostHandle`] instead of calling this.
     pub fn global(cx: &App) -> Entity<Self> {
-        cx.global::<GlobalHub>().0.clone()
+        HostRegistry::global(cx).read(cx).local().hub().clone()
     }
 
-    /// The app global, where there is one.
+    /// The local daemon's hub, where a registry is initialized.
     pub fn try_global(cx: &App) -> Option<Entity<Self>> {
-        cx.try_global::<GlobalHub>().map(|g| g.0.clone())
+        let registry = HostRegistry::try_global(cx)?;
+        Some(registry.read(cx).local().hub().clone())
+    }
+
+    #[allow(dead_code)]
+    pub fn host(&self) -> &HostId {
+        &self.host
+    }
+
+    #[allow(dead_code)]
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    pub fn set_explicitly_disconnected(&mut self, disconnected: bool, cx: &mut Context<Self>) {
+        if self.state.set_explicitly_disconnected(disconnected) {
+            cx.notify();
+        }
     }
 
     /// A hub applying `events`; without them, it never hears from `client`.
     fn new(
+        host: HostId,
         client: Client,
-        events: Option<(Events, Stages)>,
+        events: Option<(Events, Option<Stages>)>,
         channel: String,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -199,9 +273,11 @@ impl SyncHub {
                 .name("chasm-sync-events".into())
                 .spawn(move || {
                     while let Some(event) = events.recv() {
-                        #[cfg(feature = "demo-capture")]
-                        crate::launch_demo::hold_event(&event);
-                        stages.note(&event);
+                        if let Some(stages) = &mut stages {
+                            #[cfg(feature = "demo-capture")]
+                            crate::launch_demo::hold_event(&event);
+                            stages.note(&event);
+                        }
                         if tx.send_blocking(event).is_err() {
                             break;
                         }
@@ -229,6 +305,7 @@ impl SyncHub {
             }
         });
         Self {
+            host,
             client,
             ack_replies: HashMap::new(),
             fetch_replies: HashMap::new(),

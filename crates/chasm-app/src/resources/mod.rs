@@ -11,7 +11,7 @@
 
 pub mod view;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use chasm_config::OutsideProcesses;
@@ -23,6 +23,7 @@ use chasm_protocol::{
 use gpui::{App, Global};
 
 use crate::fmt::bytes;
+use crate::hosts::HostId;
 use crate::sidebar::SidebarModel;
 use crate::sidebar::model::AgentRow;
 
@@ -50,30 +51,60 @@ fn for_how_long(ms: i64, now_ms: i64) -> Option<String> {
 
 /// The latest snapshot, and the index to name what it lists by, for
 /// what reads them only when it shows: a tooltip, or a menu.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Latest {
     pub jobs: Option<Rc<JobsSnapshot>>,
     pub memory: Memory,
     pub model: Rc<SidebarModel>,
 }
 
+/// Per-host cache of [`Latest`] snapshots so multiple daemons never
+/// overwrite each other's jobs or process metadata.
+#[derive(Default)]
+struct LatestByHost(HashMap<HostId, Latest>);
+
 impl Global for Latest {}
+impl Global for LatestByHost {}
 
 impl Latest {
-    pub fn memory(cx: &App) -> Memory {
-        cx.try_global::<Self>()
+    /// Stores `latest` for `host`. Also updates the legacy local global when
+    /// `host` is [`HostId::Local`].
+    pub fn set_for_host(host: &HostId, latest: Latest, cx: &mut App) {
+        if host.is_local() {
+            cx.set_global(latest.clone());
+        }
+        if !cx.has_global::<LatestByHost>() {
+            cx.set_global(LatestByHost::default());
+        }
+        cx.global_mut::<LatestByHost>()
+            .0
+            .insert(host.clone(), latest);
+    }
+
+    pub fn remove_host(host: &HostId, cx: &mut App) {
+        if cx.has_global::<LatestByHost>() {
+            cx.global_mut::<LatestByHost>().0.remove(host);
+        }
+    }
+
+    pub fn for_host<'a>(host: &HostId, cx: &'a App) -> Option<&'a Latest> {
+        cx.try_global::<LatestByHost>()
+            .and_then(|map| map.0.get(host))
+            .or_else(|| host.is_local().then(|| cx.try_global::<Self>()).flatten())
+    }
+
+    pub fn memory_for(host: &HostId, cx: &App) -> Memory {
+        Self::for_host(host, cx)
             .map(|l| l.memory)
             .unwrap_or_default()
     }
 
-    pub fn get(cx: &App) -> Option<Rc<JobsSnapshot>> {
-        cx.try_global::<Self>().and_then(|l| l.jobs.clone())
+    pub fn get_for(host: &HostId, cx: &App) -> Option<Rc<JobsSnapshot>> {
+        Self::for_host(host, cx).and_then(|l| l.jobs.clone())
     }
 
-    pub fn model(cx: &App) -> Rc<SidebarModel> {
-        cx.try_global::<Self>()
-            .map(|l| l.model.clone())
-            .unwrap_or_default()
+    pub fn get(cx: &App) -> Option<Rc<JobsSnapshot>> {
+        Self::get_for(&HostId::Local, cx)
     }
 }
 

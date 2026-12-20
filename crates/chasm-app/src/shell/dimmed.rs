@@ -183,8 +183,11 @@ pub(super) fn since(from: Instant, over: Duration) -> f32 {
 impl Shell {
     /// Takes up the last run's afterimage, before the first frame: its
     /// theme and sizes, then its rows. A window opened again has the live
-    /// ones.
+    /// ones, and a server's view has none: the afterimage is this machine's.
     pub(super) fn begin_launch(&mut self, cx: &mut Context<Self>) {
+        if !self.host.id().is_local() {
+            return;
+        }
         self.dimmed.stored = Stored::read(&self.paths.data_dir);
         cx.on_app_quit(|this: &mut Self, cx| {
             this.save_afterimage(cx);
@@ -315,6 +318,9 @@ impl Shell {
     /// The live rows and workspace take over once both are in. Later
     /// changes are for the next launch's afterimage.
     pub(super) fn launch_views_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.host.id().is_local() {
+            return;
+        }
         self.forget_gone_sessions(cx);
         if self.unloaded() {
             return;

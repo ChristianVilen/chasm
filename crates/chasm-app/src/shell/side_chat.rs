@@ -142,8 +142,8 @@ impl Shell {
             session: parent,
             question: asked.question.clone(),
         };
-        let sent =
-            Actions::global(cx).update(cx, |a, cx| a.act(Busy::SideChat(parent), action, cx));
+        let actions = self.actions.clone();
+        let sent = actions.update(cx, |a, cx| a.act(Busy::SideChat(parent), action, cx));
         let (draft, chat) = (asked.draft.clone(), chat.downgrade());
         let attachments = asked.attachments.clone();
         let Some(id) = sent else {
@@ -157,7 +157,7 @@ impl Shell {
                 if let ActResult::Rejected { reason } = &result {
                     // The generic wording says nothing of why.
                     if matches!(reason, chasm_protocol::Rejection::NotPlaceable {}) {
-                        Actions::global(cx).update(cx, |a, cx| {
+                        actions.update(cx, |a, cx| {
                             a.set_notice(
                                 parent,
                                 "A side chat needs the session to be in a worktree of a project or Home"
@@ -171,7 +171,7 @@ impl Shell {
                         .is_ok();
                     // Its chat is gone: the draft takes it back.
                     if !restored {
-                        Actions::global(cx).update(cx, |a, cx| {
+                        actions.update(cx, |a, cx| {
                             if a.draft(parent).is_none_or(|d| d.is_blank()) {
                                 a.edited(parent, &draft, cx);
                             }

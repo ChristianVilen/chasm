@@ -17,7 +17,6 @@ use gpui::{
 use super::rebase::BranchBusy;
 use super::toasts::ToastAction;
 use super::{Notice, PendingSheet, Shell};
-use crate::actions::Actions;
 use crate::changes::{ChangesEvent, ChangesView, Recipient};
 use crate::chooser::{self, Chooser, ChooserEvent, Opens, Target};
 use crate::history::{HistoryBrowser, HistoryEvent};
@@ -1140,10 +1139,14 @@ impl Shell {
             return self.close_changes(cx);
         }
         let changes = self.changes.get_or_insert_with(|| {
-            let kept = crate::kept::take_comments(cx);
             let links = Self::web_links(super::web_links::LinkFrom::Changes, cx);
+            let host = self.host.clone();
+            let kept = host
+                .is_local()
+                .then(|| crate::kept::take_comments(cx))
+                .flatten();
             let view = cx.new(|cx| {
-                let mut view = ChangesView::new(Actions::global(cx), cx);
+                let mut view = ChangesView::new_for_host(host, cx);
                 view.set_web_links(links);
                 view.restore_comments(kept.unwrap_or_default());
                 view
@@ -1597,6 +1600,9 @@ impl Shell {
             resume: Some(hit.native_id.clone()),
             fork: true,
             ask_approvals: false,
+            model: None,
+            effort: None,
+            mode: None,
             last_picked: false,
         };
         self.notice = None;

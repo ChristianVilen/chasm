@@ -27,6 +27,7 @@ mod folder_dialog;
 mod harness;
 mod history;
 mod history_hit;
+mod hosts;
 mod icons;
 mod image_clipboard;
 mod image_stage;
@@ -253,8 +254,7 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         browser_engine::warm();
         menu_bar::init(cx);
         chat::attachments::init(paths.clone(), cx);
-        sync::SyncHub::init(paths.clone(), cx);
-        actions::Actions::init(cx);
+        hosts::HostRegistry::init(paths.clone(), cx);
         kept::init(&paths.data_dir, cx);
         updates::Updates::init(&paths.data_dir, cx);
         relaunch::Relaunch::init(relaunch::Setup::for_process(&paths.data_dir), cx);

@@ -135,8 +135,8 @@ pub struct ShowMentionedSession(pub SessionMention);
 /// lists the session's prompts, asked once per session.
 #[derive(Default)]
 pub struct Excerpts {
-    told: HashMap<(SessionId, u32), String>,
-    listed: HashMap<SessionId, Listing>,
+    told: HashMap<(crate::hosts::HostId, SessionId, u32), String>,
+    listed: HashMap<(crate::hosts::HostId, SessionId), Listing>,
 }
 
 enum Listing {
@@ -159,24 +159,44 @@ impl Excerpts {
         store
     }
 
-    /// Notes the start of `turn`'s prompt in `session`.
-    pub fn tell(session: SessionId, turn: u32, excerpt: String, cx: &mut App) {
+    /// Notes the start of `turn`'s prompt in `session` on `host`.
+    pub fn tell_for(
+        host: &crate::hosts::HostId,
+        session: SessionId,
+        turn: u32,
+        excerpt: String,
+        cx: &mut App,
+    ) {
+        let host = host.clone();
         Self::global(cx).update(cx, |e, cx| {
-            e.told.insert((session, turn), excerpt);
+            e.told.insert((host, session, turn), excerpt);
             cx.notify();
         });
     }
 
-    /// The start of `turn`'s prompt in `session`, if known; if not, the
-    /// session's prompts are asked for, once.
+    /// The start of `turn`'s prompt in `session` on the local host, if
+    /// known; if not, the session's prompts are asked for, once.
     pub fn of(session: SessionId, turn: u32, cx: &mut App) -> Option<String> {
+        let hub = SyncHub::try_global(cx)?;
+        Self::of_for(&crate::hosts::HostId::Local, &hub, session, turn, cx)
+    }
+
+    /// The start of `turn`'s prompt in `session` on `host`, if known; if
+    /// not, the session's prompts are asked for from `hub`, once.
+    pub fn of_for(
+        host: &crate::hosts::HostId,
+        hub: &Entity<SyncHub>,
+        session: SessionId,
+        turn: u32,
+        cx: &mut App,
+    ) -> Option<String> {
         let store = Self::global(cx);
-        let known = store.read(cx).known(session, turn);
-        if known.is_some() || store.read(cx).listed.contains_key(&session) {
+        let key = (host.clone(), session);
+        let known = store.read(cx).known(host, session, turn);
+        if known.is_some() || store.read(cx).listed.contains_key(&key) {
             return known;
         }
-        let hub = SyncHub::try_global(cx)?;
-        store.update(cx, |e, _| e.listed.insert(session, Listing::Asked));
+        store.update(cx, |e, _| e.listed.insert(key.clone(), Listing::Asked));
         let what = FetchReq::SessionPrompts {
             session,
             before: TimelinePos(i64::MAX as u64),
@@ -184,17 +204,17 @@ impl Excerpts {
         let weak = store.downgrade();
         hub.update(cx, |hub, _| {
             hub.fetch_then(what, weak, move |e: &mut Self, _, body, cx| {
-                e.listed(session, body.ok(), cx)
+                e.listed(key, body.ok(), cx)
             })
         });
         None
     }
 
-    fn known(&self, session: SessionId, turn: u32) -> Option<String> {
-        if let Some(told) = self.told.get(&(session, turn)) {
+    fn known(&self, host: &crate::hosts::HostId, session: SessionId, turn: u32) -> Option<String> {
+        if let Some(told) = self.told.get(&(host.clone(), session, turn)) {
             return Some(told.clone());
         }
-        match self.listed.get(&session)? {
+        match self.listed.get(&(host.clone(), session))? {
             Listing::Prompts(texts) => texts.get(turn.checked_sub(1)? as usize).cloned(),
             Listing::Asked => None,
         }
@@ -202,15 +222,20 @@ impl Excerpts {
 
     /// Takes `session`'s prompts chasmd listed. A failed ask leaves the
     /// session unlisted, to be asked again.
-    fn listed(&mut self, session: SessionId, body: Option<FetchBody>, cx: &mut Context<Self>) {
+    fn listed(
+        &mut self,
+        key: (crate::hosts::HostId, SessionId),
+        body: Option<FetchBody>,
+        cx: &mut Context<Self>,
+    ) {
         match body {
             Some(FetchBody::SessionPrompts { prompts }) => {
                 let texts = prompts.into_iter().map(|p: PromptSummary| p.text).collect();
-                self.listed.insert(session, Listing::Prompts(texts));
+                self.listed.insert(key, Listing::Prompts(texts));
                 cx.notify();
             }
             _ => {
-                self.listed.remove(&session);
+                self.listed.remove(&key);
             }
         }
     }

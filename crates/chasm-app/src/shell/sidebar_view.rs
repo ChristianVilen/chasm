@@ -841,7 +841,7 @@ impl Shell {
         let peek = self.peek.read(cx).shown().map(|(session, _)| session);
         // The shell draws a nested worker's card, numbers and all.
         let peek_memory = peek.filter(|s| !self.nested(*s)).and_then(|session| {
-            let jobs = crate::resources::Latest::get(cx)?;
+            let jobs = crate::resources::Latest::get_for(self.host.id(), cx)?;
             let total = crate::resources::of_agent(&jobs, session)
                 .map(|job| job.footprint)
                 .reduce(|a, b| a + b)?;
