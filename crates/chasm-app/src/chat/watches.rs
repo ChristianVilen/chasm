@@ -14,8 +14,9 @@ use std::time::Duration;
 use chasm_model::{Harness, ModelOption, file_name, short_paths};
 use chasm_protocol::{
     ActResult, Action, FetchBody, FetchReq, LiveSnapshot, Rejection, WatchDetail, WatchEnd,
-    WatchId, WatchLifetime, WatchModel, WatchOutput, WatchPause, WatchProposal, WatchRev, WatchRun,
-    WatchRunOutcome, WatchSpec, WatchStage, WatchState, WatchSummary, WatchTrigger,
+    WatchId, WatchKeyRule, WatchLifetime, WatchModel, WatchOutput, WatchPause, WatchProposal,
+    WatchRev, WatchRun, WatchRunOutcome, WatchSource, WatchSpec, WatchStage, WatchState,
+    WatchSummary, WatchTrigger,
 };
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
@@ -253,6 +254,55 @@ pub(crate) fn match_sentence(proposal: &WatchProposal) -> String {
     (std::iter::once(what).chain(first).chain([lifetime]))
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// What of each record of `source` reaches the checking model, or with
+/// `skip_link` what a [`WatchTrigger::Changed`] compares, which leaves out
+/// a named link: `None` when that leaves nothing.
+fn record_part(source: &WatchSource, skip_link: bool) -> Option<String> {
+    let link = source.link.as_deref().filter(|_| skip_link);
+    let fields = &source.fields;
+    match source.output {
+        WatchOutput::Text {} => Some("its whole output".into()),
+        WatchOutput::Json {} if fields.is_empty() => Some(match link {
+            Some(_) => "each whole record but its link".into(),
+            None => "each whole record".into(),
+        }),
+        // An empty pointer is the whole record, its link included.
+        WatchOutput::Json {} if fields.iter().any(String::is_empty) => {
+            Some("each whole record".into())
+        }
+        WatchOutput::Json {} => {
+            let kept: Vec<&str> = (fields.iter().map(String::as_str))
+                .filter(|f| Some(*f) != link)
+                .collect();
+            (!kept.is_empty()).then(|| format!("each record's {}", kept.join(", ")))
+        }
+    }
+}
+
+/// What a watch without a model tracks of `source` under `trigger`:
+/// [`WatchTrigger::Changed`] compares each item's content; the others go
+/// by which items appear, told apart by their key. A source of one item
+/// counts only where it is first seen.
+fn tracks(trigger: WatchTrigger, source: &WatchSource) -> String {
+    if trigger == (WatchTrigger::Changed {}) {
+        return match record_part(source, true) {
+            Some(part) => format!("Tracks changes to {part}"),
+            None => "Compares nothing: the only field it names is its link".into(),
+        };
+    }
+    match (source.output, &source.key) {
+        (WatchOutput::Text {}, _) => {
+            "Tracks its output as one item: only its first sighting counts".into()
+        }
+        (WatchOutput::Json {}, WatchKeyRule::Constant { .. }) => {
+            "Tracks its record as one item: only its first sighting counts".into()
+        }
+        (WatchOutput::Json {}, WatchKeyRule::Pointer { pointer }) => {
+            format!("Tracks which records appear, told apart by {pointer}")
+        }
+    }
 }
 
 /// The items `proposal` skips: those it ignores and those an earlier
@@ -728,9 +778,6 @@ impl ChatView {
             }
             None => {}
         }
-        if let Some(spec) = spec {
-            facts.push(format!("profile {}", spec.profile));
-        }
         body = body.child(
             div()
                 .ty(style::ty::LABEL)
@@ -814,17 +861,12 @@ impl ChatView {
             |m| model_name(m, options),
         );
         for (at, source) in proposal.sources.iter().enumerate() {
-            // An empty pointer is the whole record.
-            let fields = source.fields.as_slice();
-            let named = fields.iter().all(|f| !f.is_empty()) && !fields.is_empty();
-            let what = match (source.output, named) {
-                (WatchOutput::Text {}, _) => "its whole output".to_owned(),
-                (WatchOutput::Json {}, true) => format!("each record's {}", fields.join(", ")),
-                (WatchOutput::Json {}, false) => "each whole record".to_owned(),
-            };
             let sends = match judged {
-                true => format!("Sends the brief, match rule and {what} to {to_model}"),
-                false => format!("Sends nothing to a model: what counts is {what}"),
+                true => format!(
+                    "Sends the brief, match rule and {} to {to_model}",
+                    record_part(source, false).unwrap_or_default()
+                ),
+                false => tracks(proposal.trigger, source),
             };
             let block = div()
                 .flex()
@@ -1472,9 +1514,7 @@ impl ChatView {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use chasm_protocol::{
-        WatchExecutable, WatchKeyRule, WatchLimits, WatchProposal, WatchSource, WatchTrigger,
-    };
+    use chasm_protocol::{WatchExecutable, WatchLimits, WatchProposal};
 
     use super::*;
 
@@ -1550,6 +1590,63 @@ pub(crate) mod tests {
             },
             runs: vec![],
         }
+    }
+
+    #[test]
+    fn a_watch_without_a_model_says_what_it_tracks_for_its_trigger() {
+        let s = summary("w1", WatchState::Draft {});
+        let mut source = detail(&s, vec![]).spec.proposal.sources.remove(0);
+        let new = WatchTrigger::New {};
+        let changed = WatchTrigger::Changed {};
+        assert_eq!(
+            tracks(new, &source),
+            "Tracks which records appear, told apart by /number"
+        );
+        assert_eq!(
+            tracks(changed, &source),
+            "Tracks changes to each record's /title, /state"
+        );
+        // Its link isn't compared.
+        source.fields.push("/url".into());
+        assert_eq!(
+            tracks(changed, &source),
+            "Tracks changes to each record's /title, /state"
+        );
+        source.fields = vec!["/url".into()];
+        assert_eq!(
+            tracks(changed, &source),
+            "Compares nothing: the only field it names is its link"
+        );
+        // The whole record by an empty pointer keeps its link.
+        source.fields = vec!["".into(), "/title".into()];
+        assert_eq!(
+            tracks(changed, &source),
+            "Tracks changes to each whole record"
+        );
+        source.fields.clear();
+        assert_eq!(
+            tracks(changed, &source),
+            "Tracks changes to each whole record but its link"
+        );
+        assert_eq!(
+            record_part(&source, false).as_deref(),
+            Some("each whole record")
+        );
+        source.key = WatchKeyRule::Constant { key: "page".into() };
+        assert_eq!(
+            tracks(new, &source),
+            "Tracks its record as one item: only its first sighting counts"
+        );
+        source.output = WatchOutput::Text {};
+        source.link = None;
+        assert_eq!(
+            tracks(changed, &source),
+            "Tracks changes to its whole output"
+        );
+        assert_eq!(
+            tracks(WatchTrigger::FirstQualifying {}, &source),
+            "Tracks its output as one item: only its first sighting counts"
+        );
     }
 
     #[test]
