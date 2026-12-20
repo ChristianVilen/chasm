@@ -20,6 +20,9 @@ use serde_json::Value;
 pub(crate) const INPUT_BYTES: usize = 32 << 10;
 /// The longest reply of the checking model, in bytes.
 pub(crate) const REPLY_BYTES: usize = 16 << 10;
+/// The most fields a check projects from one source's records, all
+/// records' together: far more than its input can hold.
+const MAX_PROJECTED: usize = 1 << 20;
 /// The longest summary of an item, in characters.
 const MAX_SUMMARY: usize = 120;
 /// The longest reason for a verdict or an outcome, in characters.
@@ -83,6 +86,14 @@ pub(crate) fn records(source: &WatchSource, output: &[u8]) -> Result<Vec<Record>
             ));
         }
     };
+    if found.len().saturating_mul(source.fields.len()) > MAX_PROJECTED {
+        return Err(format!(
+            "{} records of {} fields are more than a check reads; narrow the source or its \
+             fields",
+            found.len(),
+            source.fields.len()
+        ));
+    }
     if matches!(source.key, WatchKeyRule::Constant { .. }) && found.len() > 1 {
         return Err(format!(
             "{} records for a single target's constant key",
@@ -477,6 +488,17 @@ mod tests {
         assert_eq!(out[1].key, key("42"));
         assert_eq!(out[1].link, None);
         assert_eq!(out[1].data, json!({ "id": 42, "price": 120 }));
+    }
+
+    #[test]
+    fn many_fields_of_many_records_are_refused_before_projecting() {
+        let mut source = by_id();
+        source.fields = (0..2048).map(|i| format!("/f{i}")).collect();
+        let results: Vec<Value> = (0..1024).map(|i| json!({ "id": i })).collect();
+        let err = read(&source, json!({ "data": { "results": results } })).unwrap_err();
+        assert!(err.contains("more than a check reads"), "{err}");
+        let few: Vec<Value> = (0..10).map(|i| json!({ "id": i })).collect();
+        assert!(read(&source, json!({ "data": { "results": few } })).is_ok());
     }
 
     #[test]

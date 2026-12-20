@@ -7,10 +7,11 @@
 //! keep it from starting. Only the app starts a draft, at the revision it
 //! showed the user, and only while its programs still match their pins and
 //! its session is still in the revision's profile. A started watch is never
-//! revised: resuming runs exactly the revision the user confirmed, after
-//! checking its pins again; a changed recipe is a new draft that replaces
-//! it. A watch is reached only through its own session, so another
-//! session's watch ID is `NotFound`.
+//! revised: resuming runs exactly the revision the user confirmed. An agent
+//! resumes it only while its programs match their pins; the user resuming
+//! it in the app takes its programs as they are now and pins them again. A
+//! changed recipe is a new draft that replaces it. A watch is reached only
+//! through its own session, so another session's watch ID is `NotFound`.
 //!
 //! Each action that finds its watch already as asked (pausing a paused
 //! one, stopping an ended one, confirming or resuming one already running
@@ -25,66 +26,19 @@ use chasm_protocol::{
 use super::*;
 use crate::watches::{pin, store};
 
-/// The longest title, in characters.
+/// The longest title, in characters: every live snapshot lists it.
 const TITLE_MAX: usize = 200;
-/// The longest brief, in bytes.
+/// The longest brief, in bytes, and what matches, in characters: both go
+/// to the checking model within its input budget, with the records.
 const BRIEF_MAX: usize = 8 * 1024;
-/// The longest of a short text: what matches, a source's coverage, a
-/// caveat, in characters.
-const LINE_MAX: usize = 500;
-const SOURCES_MAX: usize = 8;
-const ARGS_MAX: usize = 64;
-/// A source's arguments together, in bytes.
-const ARGV_BYTES_MAX: usize = 4096;
-const FIELDS_MAX: usize = 32;
-const CAVEATS_MAX: usize = 16;
-/// The most drafts a session has waiting for review.
-const DRAFTS_MAX: u32 = 10;
+const MATCHES_MAX: usize = 500;
+/// The longest model name, in characters: every live snapshot lists it.
+const MODEL_MAX: usize = 200;
+/// The longest proposal, as JSON: the watch's detail, with its runs and
+/// findings, is sent in one frame.
+const PROPOSAL_BYTES_MAX: usize = 1 << 20;
 /// The longest interval between checks.
 const EVERY_MAX_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-/// Programs that run other programs or commands, which a source can't
-/// name: what they would run is not what the user reviewed.
-const RUNNERS: &[&str] = &[
-    "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "env", "sudo", "doas", "xargs",
-];
-/// Interpreters, and launchers that run a package or script, which a
-/// source can't name: only the program is pinned, so the script or package
-/// it would run could change unseen. Matched without a version suffix
-/// (`python3.12` is `python`).
-const INTERPRETERS: &[&str] = &[
-    "python",
-    "pypy",
-    "node",
-    "nodejs",
-    "deno",
-    "bun",
-    "bunx",
-    "ts-node",
-    "tsx",
-    "npx",
-    "npm",
-    "pnpm",
-    "yarn",
-    "uv",
-    "uvx",
-    "pipx",
-    "ruby",
-    "perl",
-    "php",
-    "lua",
-    "luajit",
-    "osascript",
-    "rscript",
-    "tclsh",
-    "wish",
-    "pwsh",
-    "powershell",
-    "java",
-    "groovy",
-    "swift",
-    "awk",
-    "gawk",
-];
 
 /// What a watch action looked up before its transaction.
 #[derive(Debug)]
@@ -102,11 +56,11 @@ pub(super) enum Checked {
         spec: String,
         revised: Option<String>,
     },
-    /// The stored spec as it was checked, and whether its programs still
-    /// match their pins.
+    /// The stored spec as it was checked, and its programs pinned as they
+    /// are now ([`pin::repin`]), or why they can't be.
     Pins {
         spec: String,
-        pins: Result<(), String>,
+        pins: Result<Vec<Option<WatchExecutable>>, String>,
     },
     /// Its session or watch wasn't there; deciding reads again.
     Nothing,
@@ -161,7 +115,7 @@ pub(super) fn prepare<'a>(
                             recheck(&db, watch, row.spec, spec, config, judge_bin)?
                         }
                         parsed => Checked::Pins {
-                            pins: parsed.and_then(|spec| pin::verify(&spec)),
+                            pins: parsed.and_then(|spec| pin::repin(&spec)),
                             spec: row.spec,
                         },
                     }
@@ -247,16 +201,18 @@ fn resolve(
     if let Err(reason) = &env {
         problems.push(reason.clone());
     }
+    // Sources often share a program: each is read once.
+    let mut pinned = std::collections::HashMap::new();
     let executables = proposal
         .sources
         .iter()
         .map(|source| {
             let env = env.as_ref().ok()?;
-            pin::resolve(&source.argv[0], env)
-                .and_then(|exe| match runs_others(&exe.path) {
-                    Some(reason) => Err(reason),
-                    None => Ok(exe),
-                })
+            let program = &source.argv[0];
+            pinned
+                .entry(program)
+                .or_insert_with(|| pin::resolve(program, env))
+                .clone()
                 .inspect_err(|reason| problems.push(format!("{}: {reason}", source.source)))
                 .ok()
         })
@@ -401,16 +357,6 @@ fn propose(
             }
             Some(_) => {}
         }
-    }
-    let drafts: u32 = tx.query_row(
-        "SELECT count(*) FROM watches WHERE session = ?1 AND state = 'draft'",
-        [&id],
-        |r| r.get(0),
-    )?;
-    if drafts >= DRAFTS_MAX {
-        return Ok(Err(bad(format!(
-            "it has {drafts} drafts waiting for review: stop one first"
-        ))));
     }
     let spec = WatchSpec {
         rev: WatchRev(1),
@@ -593,20 +539,11 @@ fn resume(
         "draft" => return Ok(Err(bad("it hasn't started: the user starts it in the app"))),
         _ => return Ok(Err(bad("it has ended"))),
     }
-    match row.pause() {
-        Some(WatchPause::KeyLimit { limit }) => {
-            return Ok(Err(bad(format!(
-                "it remembers {limit} items, as many as a watch may: stop it and propose a \
-                 narrower one"
-            ))));
-        }
-        // An agent doesn't undo a pause it can't tell from the user's.
-        Some(WatchPause::User {}) if !from_app => {
-            return Ok(Err(bad(
-                "it was paused by hand: the user resumes it in the app",
-            )));
-        }
-        _ => {}
+    if let Some(WatchPause::KeyLimit { limit }) = row.pause() {
+        return Ok(Err(bad(format!(
+            "it remembers {limit} items, as many as a watch may: stop it and propose a \
+             narrower one"
+        ))));
     }
     let spec = spec_of(&row)?;
     if row.expires_ms.is_some_and(|at| at <= now) {
@@ -622,8 +559,19 @@ fn resume(
     if let Some(reason) = moved(tx, &id, &spec)? {
         return Ok(Err(reason));
     }
-    if let Some(reason) = pins(checked, &row, &spec) {
-        return Ok(Err(reason));
+    let executables = match pins(checked, &row, &spec, from_app) {
+        Ok(executables) => executables,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    if executables != spec.executables {
+        let spec = WatchSpec {
+            executables,
+            ..spec
+        };
+        tx.execute(
+            "UPDATE watches SET spec = ?2 WHERE id = ?1",
+            params![watch.0, json(&spec)],
+        )?;
     }
     store::resume(tx, &watch.0, now)?;
     Ok(Ok(Change::Changed))
@@ -694,28 +642,6 @@ fn profile_of(db: &Connection, session: &str) -> rusqlite::Result<Option<String>
     .optional()
 }
 
-/// Why the program at `path` can't be a source's, if what it links to
-/// is one of [`RUNNERS`] or [`INTERPRETERS`] under another name.
-fn runs_others(path: &str) -> Option<String> {
-    let target = std::fs::canonicalize(path).ok()?;
-    let base = target.file_name()?.to_str()?;
-    (RUNNERS.contains(&base.to_ascii_lowercase().as_str()) || is_interpreter(base)).then(|| {
-        format!(
-            "{path} is {}, which runs other programs: name a directly executable lookup \
-             program",
-            target.display()
-        )
-    })
-}
-
-/// Whether `program`, a file name, is one of [`INTERPRETERS`].
-fn is_interpreter(program: &str) -> bool {
-    let name = program.to_ascii_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
-    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
-    INTERPRETERS.contains(&name)
-}
-
 /// The programs and problems `checked` resolved, if in `profile`.
 fn resolved(
     checked: Checked,
@@ -755,23 +681,42 @@ fn moved(tx: &Connection, session: &str, spec: &WatchSpec) -> rusqlite::Result<O
     })
 }
 
-/// Why `spec`, stored as `row`, can't start on what `checked` found of its
-/// programs, if it can't.
-fn pins(checked: Checked, row: &Owned, spec: &WatchSpec) -> Option<Rejection> {
-    match checked {
-        Checked::Pins {
-            spec: seen,
-            pins: Ok(()),
-        } if seen == row.spec => None,
-        Checked::Pins {
-            spec: seen,
-            pins: Err(reason),
-        } if seen == row.spec => Some(changed(spec.rev, reason)),
-        _ => Some(changed(
+/// The programs `spec`, stored as `row`, resumes with on what `checked`
+/// found of them: as pinned, or for the user, as they are now.
+fn pins(
+    checked: Checked,
+    row: &Owned,
+    spec: &WatchSpec,
+    from_app: bool,
+) -> Result<Vec<Option<WatchExecutable>>, Rejection> {
+    let now = match checked {
+        Checked::Pins { spec: seen, pins } if seen == row.spec => {
+            pins.map_err(|reason| changed(spec.rev, reason))?
+        }
+        _ => {
+            return Err(changed(
+                spec.rev,
+                "it changed while its programs were checked",
+            ));
+        }
+    };
+    let moved = spec
+        .executables
+        .iter()
+        .zip(&now)
+        .find(|(was, is)| was != is);
+    if let Some((Some(exe), _)) = moved
+        && !from_app
+    {
+        return Err(changed(
             spec.rev,
-            "it changed while its programs were checked",
-        )),
+            format!(
+                "{} changed since it was reviewed: the user resumes it in the app",
+                exe.path
+            ),
+        ));
     }
+    Ok(now)
 }
 
 /// A new watch ID: short enough to type, from the random end of a ULID,
@@ -825,21 +770,24 @@ fn text(what: &str, value: &str, max_chars: usize) -> Result<(), String> {
 /// Why chasmd can't take `p` at all, as opposed to the problems a review
 /// can fix.
 fn validate(p: &WatchProposal) -> Result<(), String> {
+    check(
+        chasm_protocol::wire::json_len(p).is_ok_and(|n| n <= PROPOSAL_BYTES_MAX),
+        || format!("it is longer than {PROPOSAL_BYTES_MAX} bytes"),
+    )?;
     text("the title", &p.title, TITLE_MAX)?;
     check(!p.brief.trim().is_empty(), || "the brief is empty".into())?;
     check(p.brief.len() <= BRIEF_MAX, || {
         format!("the brief is longer than {BRIEF_MAX} bytes")
     })?;
-    text("what matches", &p.matches, LINE_MAX)?;
+    text("what matches", &p.matches, MATCHES_MAX)?;
     check((60_000..=EVERY_MAX_MS).contains(&p.every_ms), || {
         "checks are from a minute to 30 days apart".into()
     })?;
     check(!p.sources.is_empty(), || "it has no sources".into())?;
-    check(p.sources.len() <= SOURCES_MAX, || {
-        format!("it has more than {SOURCES_MAX} sources")
-    })?;
     for s in &p.sources {
-        text("a source's name", &s.source, 64)?;
+        check(!s.source.trim().is_empty(), || {
+            "a source's name is empty".into()
+        })?;
         let name = &s.source;
         check(usable_key(name), || {
             format!("the source name {name:?} is unusable")
@@ -847,13 +795,6 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
         let Some(program) = s.argv.first() else {
             return Err(format!("{name} runs no program"));
         };
-        check(s.argv.len() <= ARGS_MAX, || {
-            format!("{name} has more than {ARGS_MAX} arguments")
-        })?;
-        check(
-            s.argv.iter().map(String::len).sum::<usize>() <= ARGV_BYTES_MAX,
-            || format!("{name}'s arguments are longer than {ARGV_BYTES_MAX} bytes"),
-        )?;
         check(!s.argv.iter().any(|a| a.contains('\0')), || {
             format!("{name}'s arguments contain a NUL")
         })?;
@@ -861,20 +802,6 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
             pin::is_bare(program) || std::path::Path::new(program).is_absolute(),
             || format!("{name}'s program {program:?} is neither a name nor an absolute path"),
         )?;
-        let base = std::path::Path::new(program)
-            .file_name()
-            .and_then(|b| b.to_str())
-            .unwrap_or_default();
-        check(
-            !RUNNERS.contains(&base.to_ascii_lowercase().as_str()),
-            || format!("{name} runs {base}, which runs other commands: name the lookup program"),
-        )?;
-        check(!is_interpreter(base), || {
-            format!(
-                "{name} runs {base}, an interpreter whose script isn't pinned: name a directly \
-                 executable lookup program"
-            )
-        })?;
         let mut pointers = vec![("records", &s.records)];
         if let chasm_protocol::WatchKeyRule::Pointer { pointer } = &s.key {
             pointers.push(("key", pointer));
@@ -887,19 +814,24 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
         if let Some(link) = &s.link {
             pointers.push(("link", link));
         }
-        check(s.fields.len() <= FIELDS_MAX, || {
-            format!("{name} has more than {FIELDS_MAX} fields")
-        })?;
+        // A record's fields, named by their pointers, go to the model.
+        let input = crate::watches::observations::INPUT_BYTES;
+        check(
+            s.fields.iter().map(String::len).sum::<usize>() <= input,
+            || format!("{name}'s fields are longer than the model's {input}-byte input"),
+        )?;
         pointers.extend(s.fields.iter().map(|f| ("field", f)));
         for (what, pointer) in pointers {
             check(is_pointer(pointer), || {
                 format!("{name}'s {what} {pointer:?} is not a JSON pointer")
             })?;
         }
-        text(&format!("{name}'s coverage"), &s.coverage, LINE_MAX)?;
+        check(!s.coverage.trim().is_empty(), || {
+            format!("{name}'s coverage is empty")
+        })?;
     }
     if let Some(model) = &p.model {
-        text("the model", &model.model, LINE_MAX)?;
+        text("the model", &model.model, MODEL_MAX)?;
     }
     let max = store::MAX_KEYS as usize;
     check(p.ignore.len() <= max, || {
@@ -956,11 +888,8 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
         l.reply_bytes.map(u64::from),
         crate::watches::observations::REPLY_BYTES as u64,
     )?;
-    check(p.caveats.len() <= CAVEATS_MAX, || {
-        format!("it has more than {CAVEATS_MAX} caveats")
-    })?;
     for caveat in &p.caveats {
-        text("a caveat", caveat, LINE_MAX)?;
+        check(!caveat.trim().is_empty(), || "a caveat is empty".into())?;
     }
     Ok(())
 }
@@ -1219,14 +1148,35 @@ mod tests {
         let rev2 = WatchRev(2);
         assert_eq!(f.confirm(&watch, rev2, true), done());
 
-        // A program that changes while the watch is paused keeps it paused.
+        // A program that changes while the watch is paused keeps it paused
+        // for an agent; the user resuming it pins it again, at the same
+        // revision.
         assert_eq!(f.simple(pause_of, &watch), done());
         program(&f.bin, "flea", "#!/bin/sh\necho again\n");
+        let reason = rejection(f.simple(resume_of, &watch));
+        assert!(
+            matches!(&reason, Rejection::WatchChanged { reason, .. } if reason.contains("the user resumes it")),
+            "{reason:?}"
+        );
+        assert_eq!(f.state(&watch), "paused");
+        assert_eq!(f.by_user(resume_of, &watch), done());
+        assert_eq!(f.state(&watch), "active");
+        let spec = f.spec(&watch);
+        assert_eq!(spec.rev, rev2);
+        assert_eq!(
+            spec.executables[0].as_ref().unwrap().sha256,
+            pin::hash(&f.bin.join("flea")).unwrap()
+        );
+        assert_eq!(pin::repin(&spec), Ok(spec.executables.clone()));
+        // A program gone can't be pinned again.
+        assert_eq!(f.simple(pause_of, &watch), done());
+        std::fs::remove_file(f.bin.join("flea")).unwrap();
         assert!(matches!(
             rejection(f.by_user(resume_of, &watch)),
             Rejection::WatchChanged { .. }
         ));
         assert_eq!(f.state(&watch), "paused");
+        program(&f.bin, "flea", "#!/bin/sh\necho again\n");
         // A started watch isn't revised.
         let revised = f.act(
             Action::ReviseWatch {
@@ -1388,11 +1338,10 @@ mod tests {
             rejection(f.confirm(&watch, rev, true)),
             Rejection::BadWatch { .. }
         ));
-        // A pause by hand is the user's to undo.
-        assert!(matches!(
-            rejection(f.simple(resume_of, &watch)),
-            Rejection::BadWatch { .. }
-        ));
+        // An agent resumes a watch the user paused too.
+        assert_eq!(f.simple(resume_of, &watch), done());
+        assert_eq!(f.state(&watch), "active");
+        assert_eq!(f.simple(pause_of, &watch), done());
         assert_eq!(f.by_user(resume_of, &watch), done());
         assert_eq!(f.by_user(resume_of, &watch), done());
         assert_eq!(f.simple(resume_of, &watch), done());
@@ -1499,24 +1448,6 @@ mod tests {
     }
 
     #[test]
-    fn a_session_has_few_drafts_waiting() {
-        let f = fixture();
-        for _ in 0..DRAFTS_MAX {
-            f.propose(proposal(&f.flea()));
-        }
-        let more = f.act(
-            Action::ProposeWatch {
-                session: f.session,
-                proposal: Box::new(proposal(&f.flea())),
-                replaces: None,
-                from: None,
-            },
-            false,
-        );
-        assert!(matches!(rejection(more), Rejection::BadWatch { .. }));
-    }
-
-    #[test]
     fn an_archived_session_takes_no_new_watch() {
         let f = fixture();
         let (watch, rev) = f.propose(proposal(&f.flea()));
@@ -1554,30 +1485,6 @@ mod tests {
             ("every", Box::new(|p| p.every_ms = 1_000)),
             ("no sources", Box::new(|p| p.sources.clear())),
             (
-                "shell",
-                Box::new(|p| p.sources[0].argv = vec!["sh".into(), "-c".into(), "x".into()]),
-            ),
-            (
-                "env",
-                Box::new(|p| p.sources[0].argv = vec!["/usr/bin/env".into(), "flea".into()]),
-            ),
-            (
-                "case",
-                Box::new(|p| p.sources[0].argv = vec!["/bin/BASH".into()]),
-            ),
-            (
-                "interpreter",
-                Box::new(|p| p.sources[0].argv = vec!["python3".into(), "look.py".into()]),
-            ),
-            (
-                "versioned interpreter",
-                Box::new(|p| p.sources[0].argv = vec!["/usr/bin/python3.12".into()]),
-            ),
-            (
-                "node",
-                Box::new(|p| p.sources[0].argv = vec!["node".into(), "look.js".into()]),
-            ),
-            (
                 "constant key",
                 Box::new(|p| p.sources[0].key = WatchKeyRule::Constant { key: "a\nb".into() }),
             ),
@@ -1592,6 +1499,19 @@ mod tests {
             ),
             ("escape", Box::new(|p| p.sources[0].records = "/a~2".into())),
             ("title", Box::new(|p| p.title = " ".into())),
+            ("long title", Box::new(|p| p.title = "t".repeat(201))),
+            (
+                "long model",
+                Box::new(|p| p.model.as_mut().unwrap().model = "m".repeat(201)),
+            ),
+            (
+                "long fields",
+                Box::new(|p| p.sources[0].fields = vec![format!("/{}", "f".repeat(40_000))]),
+            ),
+            (
+                "huge",
+                Box::new(|p| p.caveats = vec!["c".repeat(1000); 1100]),
+            ),
             ("max runs", Box::new(|p| p.max_runs = Some(0))),
             (
                 "deadline",
@@ -1639,45 +1559,37 @@ mod tests {
     }
 
     #[test]
-    fn an_interpreter_under_another_name_is_a_problem() {
+    fn shells_interpreters_and_runners_are_lookup_programs() {
         let f = fixture();
         let python = f.bin.join("python3");
         program(&f.bin, "python3", "#!/bin/sh\n");
         std::os::unix::fs::symlink(&python, f.bin.join("tori")).unwrap();
-        let mut p = proposal(&f.bin.join("tori").display().to_string());
-        p.sources[0].argv.push("look.py".into());
-        let (watch, _) = f.propose(p);
-        let spec = f.spec(&watch);
-        assert_eq!(spec.executables, vec![None]);
-        assert!(
-            spec.problems
-                .iter()
-                .any(|p| p.contains("runs other programs")),
-            "{:?}",
-            spec.problems
-        );
-    }
-
-    #[test]
-    fn interpreters_are_told_apart_from_lookup_programs() {
-        for name in [
-            "python",
-            "python3",
-            "python3.12",
-            "Node",
-            "osascript",
-            "perl5",
-            "bun",
+        let tori = f.bin.join("tori").display().to_string();
+        for argv in [
+            vec![tori.clone(), "look.py".into()],
+            vec![python.display().to_string(), "look.py".into()],
+            vec!["/bin/sh".into(), "-c".into(), "echo '{}'".into()],
         ] {
-            assert!(is_interpreter(name), "{name}");
+            let mut p = proposal(&argv[0]);
+            p.sources[0].argv = argv;
+            let (watch, _) = f.propose(p);
+            let spec = f.spec(&watch);
+            assert!(spec.executables[0].is_some(), "{:?}", spec.problems);
+            assert!(
+                spec.problems.iter().all(|p| !p.contains("runs")),
+                "{:?}",
+                spec.problems
+            );
         }
-        for name in ["gh", "flea", "tori-cli", "jq", "curl", "nodemon2x"] {
-            assert!(!is_interpreter(name), "{name}");
+        // Many sources, arguments and fields are taken.
+        let mut p = proposal(&f.flea());
+        p.sources = vec![p.sources[0].clone(); 12];
+        for (i, s) in p.sources.iter_mut().enumerate() {
+            s.source = format!("s{i}");
+            s.argv.extend((0..100).map(|i| i.to_string()));
+            s.fields = (0..40).map(|i| format!("/f{i}")).collect();
         }
-        let mut p = proposal("python3");
-        p.sources[0].argv.push("look.py".into());
-        let reason = validate(&p).unwrap_err();
-        assert!(reason.contains("interpreter"), "{reason}");
+        f.propose(p);
     }
 
     #[test]

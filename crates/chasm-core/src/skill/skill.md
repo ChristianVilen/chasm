@@ -279,12 +279,12 @@ chasm agent watch pause k3v9qa      # also resume, stop
   `"trigger": {"FirstQualifying": {}}, "lifetime": {"Once": {}}` and
   maybe `"expires_in_ms": 604800000` to give up after a week.
 - Each source runs one read-only program that prints JSON, by name on
-  your profile's `PATH` or by absolute path, with literal arguments.
-  Shells, `env` and interpreters (`python3`, `node`, `osascript`, ...)
-  are refused: only the program file is pinned for review, not a script it
-  runs, so name a directly executable CLI. Keep credentials out of `argv`.
-  `records` points at the array of results, `key` at each one's stable ID.
-  Say what a scan covers.
+  your profile's `PATH` or by absolute path, with literal arguments and no
+  implicit shell. Prefer a directly executable CLI: only the program file
+  is pinned for review, so with a shell or interpreter (`bash -c`,
+  `python3 look.py`) the script it runs can change unseen. Keep
+  credentials out of `argv`. `records` points at the array of results,
+  `key` at each one's stable ID. Say what a scan covers.
 - Write the brief for an agent that sees only it and the results: the
   user's limits, exclusions and how to tell results apart. Seed the items
   already discussed, `ignore` ones never to report, and list in `caveats`
@@ -294,8 +294,9 @@ chasm agent watch pause k3v9qa      # also resume, stop
   starting.
 - To change a running watch, propose a new one with `--replaces ID`:
   starting it ends the old one. A started watch is never edited. You can
-  pause, resume and stop your watches; one the user paused only they
-  resume.
+  pause, resume and stop your watches. A watch paused because a program
+  changed resumes only from the app, where the user takes the program as
+  it is now.
 - A finding reaches you with the user's next message. Use a heartbeat
   instead when you need to act on the result yourself, or when the check
   needs your judgement, tools or the conversation.

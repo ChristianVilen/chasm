@@ -1,15 +1,17 @@
 //! The programs a watch's sources run: resolved and pinned by path and
 //! contents when a revision is made, and checked against those pins before
-//! the watch starts or resumes; the runner checks them again before each
-//! lookup.
+//! the watch starts or an agent resumes it ([`repin`]); the user resuming
+//! it in the app takes their contents as they are now. The runner checks
+//! them again before each lookup.
 //!
 //! A bare program name is looked up on the `PATH` of the environment the
 //! profile's lookups run with ([`super::runner::lookup_env`]); an absolute
-//! path is taken as it is. The pinned path keeps its symlinks, so a program upgraded behind
-//! the same path no longer matches its pin. Only the program itself is
-//! pinned: a script an interpreter is given can change unseen.
+//! path is taken as it is. The pinned path keeps its symlinks, so a program
+//! upgraded behind the same path no longer matches its pin. Only the
+//! program itself is pinned: a script an interpreter or shell is given can
+//! change unseen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use chasm_protocol::{WatchExecutable, WatchSpec};
@@ -49,13 +51,17 @@ pub(crate) fn hash(path: &Path) -> std::io::Result<String> {
     super::runner::sha256_file(path)
 }
 
-/// Whether each of `spec`'s sources has a program that still matches its
-/// pin; the error names the first that doesn't.
-pub(crate) fn verify(spec: &WatchSpec) -> Result<(), String> {
+/// `spec`'s programs pinned again at the paths they were pinned at, with
+/// their contents as they are now. The error says why one can't be: it is
+/// missing, no longer an executable or unreadable.
+pub(crate) fn repin(spec: &WatchSpec) -> Result<Vec<Option<WatchExecutable>>, String> {
     let sources = &spec.proposal.sources;
     if spec.executables.len() != sources.len() {
         return Err("its programs don't match its sources".into());
     }
+    // Sources often share a program: each is read once.
+    let mut hashes: HashMap<&str, Result<String, String>> = HashMap::new();
+    let mut pins = Vec::with_capacity(sources.len());
     for (source, exe) in sources.iter().zip(&spec.executables) {
         let Some(exe) = exe else {
             return Err(format!("{}'s program wasn't found", source.source));
@@ -64,13 +70,16 @@ pub(crate) fn verify(spec: &WatchSpec) -> Result<(), String> {
         if !path.is_absolute() || !crate::launch::is_executable(path) {
             return Err(format!("{} is no longer an executable", exe.path));
         }
-        match hash(path) {
-            Ok(sha) if sha == exe.sha256 => {}
-            Ok(_) => return Err(format!("{} changed since it was reviewed", exe.path)),
-            Err(e) => return Err(format!("cannot read {}: {e}", exe.path)),
-        }
+        let sha256 = hashes
+            .entry(&exe.path)
+            .or_insert_with(|| hash(path).map_err(|e| format!("cannot read {}: {e}", exe.path)))
+            .clone()?;
+        pins.push(Some(WatchExecutable {
+            path: exe.path.clone(),
+            sha256,
+        }));
     }
-    Ok(())
+    Ok(pins)
 }
 
 #[cfg(all(test, unix))]

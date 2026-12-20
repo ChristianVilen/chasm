@@ -309,10 +309,10 @@ pub(crate) fn pause_warns(reason: &WatchPause) -> bool {
 }
 
 /// What to do instead of Resume when chasmd would refuse it for `watch`,
-/// paused for `reason`, whose spec is `spec`, if fetched: Resume checks
-/// the reviewed programs again, so a changed or missing one needs a new
-/// revision for the user to review, as a watch that remembers all it may
-/// needs a narrower one; an expired watch or one out of checks can't run.
+/// paused for `reason`, whose spec is `spec`, if fetched: Resume takes a
+/// changed program as it is now, but one never found needs a new revision
+/// for the user to review, as a watch that remembers all it may needs a
+/// narrower one; an expired watch or one out of checks can't run.
 pub(crate) fn resume_blocked(
     watch: &WatchSummary,
     reason: &WatchPause,
@@ -324,8 +324,10 @@ pub(crate) fn resume_blocked(
         WatchPause::KeyLimit { .. } => {
             Some("To keep watching, ask the agent to propose a narrower watch to review.")
         }
-        WatchPause::ExecutableChanged { .. } => Some(PROPOSE_AGAIN),
-        _ if unresolved => Some(PROPOSE_AGAIN),
+        _ if unresolved => Some(
+            "Resume needs every program found. Ask the agent to propose the watch again to \
+             review it.",
+        ),
         _ if watch.expires_ms.is_some_and(|at| at <= now) => {
             Some("It has expired. Ask the agent to propose it again to keep watching.")
         }
@@ -335,9 +337,6 @@ pub(crate) fn resume_blocked(
         _ => None,
     }
 }
-
-const PROPOSE_AGAIN: &str =
-    "Resume can't use a changed program. Ask the agent to propose the watch again to review it.";
 
 /// When the next check is, for the popover: "checking now" while one
 /// runs, "due now" once its time has come.
@@ -1370,7 +1369,7 @@ impl ChatView {
         } else if paused {
             Some(control(
                 "Resume",
-                "Checks again now, keeping what it remembers",
+                "Checks again now with its programs as they are, keeping what it remembers",
                 Action::ResumeWatch {
                     session,
                     watch: id.clone(),
@@ -1686,7 +1685,8 @@ pub(crate) mod tests {
             path: "/x/flea".into(),
         };
         let blocked = |w: &WatchSummary, r: &WatchPause, spec| resume_blocked(w, r, spec, 1_000);
-        assert!(blocked(&s, &changed, None).is_some());
+        // Resume pins a changed program again.
+        assert!(blocked(&s, &changed, None).is_none());
         assert!(blocked(&s, &WatchPause::KeyLimit { limit: 10 }, None).is_some());
         assert!(blocked(&s, &WatchPause::User {}, Some(&d.spec)).is_none());
         let failures = WatchPause::Failures {

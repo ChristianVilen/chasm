@@ -231,8 +231,8 @@ pub(crate) fn lookup_env(profile: &Profile) -> Result<BTreeMap<String, String>, 
 }
 
 /// The checking model `model` in `profile`: `bin` if set, else its
-/// harness's program. It runs with its
-/// harness's login and no `CHASM_*` variable.
+/// harness's program. It runs with its harness's login and no `CHASM_*`
+/// variable.
 pub(crate) fn judge(
     profile: &Profile,
     model: &WatchModel,
@@ -578,6 +578,7 @@ fn signs_in(line: &str) -> bool {
         "sign in",
         "signed in",
         "not authenticated",
+        "failed to authenticate",
         "authentication required",
         "please run /login",
     ];
@@ -925,6 +926,10 @@ mod tests {
         ));
         assert!(signs_in("HTTP 403 Forbidden"));
         assert!(signs_in("error: Login required"));
+        // `claude -p` with an expired login.
+        assert!(signs_in(
+            "exit status: 1: Failed to authenticate: OAuth session expired and could not be refreshed"
+        ));
         assert!(!signs_in("no records for loginless.example"));
     }
 

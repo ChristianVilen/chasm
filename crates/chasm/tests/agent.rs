@@ -1819,10 +1819,14 @@ fn a_proposed_watch_waits_for_the_user_and_can_be_stopped() {
         "agent", "watch", "propose", "--agent", id, "--file", file_arg,
     ];
 
-    std::fs::write(&file, proposal(r#"["sh","-c","echo {}"]"#)).unwrap();
+    std::fs::write(&file, proposal(r#"["./flea"]"#)).unwrap();
     let out = chasm.run(&propose);
     assert!(!out.status.success());
-    assert!(text(&out).contains("runs sh"), "{}", text(&out));
+    assert!(
+        text(&out).contains("neither a name nor an absolute path"),
+        "{}",
+        text(&out)
+    );
 
     std::fs::write(&file, proposal(r#"["/bin/echo","{}"]"#)).unwrap();
     let out = chasm.ok(&propose);

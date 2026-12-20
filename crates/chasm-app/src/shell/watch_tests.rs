@@ -247,7 +247,7 @@ fn stop_in_the_popover_stops_the_watch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_changed_program_offers_no_resume_but_says_to_propose_it_again(cx: &mut TestAppContext) {
+fn a_changed_program_resumes_like_one_paused_by_hand(cx: &mut TestAppContext) {
     let (_, cx) = shown(cx);
     let changed = watch(
         0,
@@ -274,13 +274,11 @@ fn a_changed_program_offers_no_resume_but_says_to_propose_it_again(cx: &mut Test
         cx,
         &format!("header-watches-{}", id::<chasm_model::SessionId>(0)),
     );
-    // Resume would be refused: it isn't offered, and the popover says why
-    // and what to do. Stop stays.
-    assert!(drawn(cx, "watch-resume-w1").is_none());
-    assert!(drawn(cx, "watch-no-resume-w1").is_some());
+    // Resume takes the program as it is now.
+    assert!(drawn(cx, "watch-no-resume-w1").is_none());
     assert!(drawn(cx, "watch-stop-w1").is_some());
-    // One paused by hand resumes.
     assert!(drawn(cx, "watch-no-resume-w2").is_none());
+    click(cx, "watch-resume-w1");
     click(cx, "watch-resume-w2");
-    assert_eq!(watch_actions(cx), ["resume w2"]);
+    assert_eq!(watch_actions(cx), ["resume w1", "resume w2"]);
 }
