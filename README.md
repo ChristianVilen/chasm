@@ -36,13 +36,11 @@ curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
 ```
 
-Chasm updates itself after that. See [Install](docs/src/content/docs/install.md) for where files go, the packages Linux needs, manual steps, and why Windows may warn about the executables.
+Chasm updates itself after that. See [Linux requirements](dev/linux-install.md#requirements) for the packages Linux needs.
 
 ## Docs
 
-Start with the [overview](docs/src/content/docs/overview.md), [keyboard shortcuts](docs/src/content/docs/keys.md), or [configuration reference](docs/src/content/docs/configuration.md). You can also ask your agent to look up a feature with `chasm docs`.
-
-The [documentation site](docs/) uses the same Markdown files as the CLI. To preview it locally, install [Bun](https://bun.sh/) and Node.js 22.12 or later, then run `just docs`.
+The [documentation site](docs/) uses the same Markdown files as `chasm docs`. To preview it locally, install [Bun](https://bun.sh/) and Node.js 22.12 or later, then run `just docs`.
 
 ## Performance
 
