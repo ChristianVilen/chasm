@@ -108,6 +108,7 @@ pub mod terminal;
 mod test_time;
 pub mod titles;
 mod watch;
+pub(crate) mod watches;
 pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
