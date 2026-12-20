@@ -1,7 +1,7 @@
 # Watch for something in the background
 
 When the user asks you to keep checking a source for something ("tell me
-when a Pikler triangle under €150 shows up on Tori"), propose a watch
+when someone reports a Windows install bug in cli/cli"), propose a watch
 rather than a heartbeat. Chasm runs your reviewed lookups on a clock, a
 fresh, cheaper agent judges each result against your brief, and only a
 match shows in this chat. The user starts it in the app; you
@@ -9,22 +9,22 @@ can't.
 
 ```json
 {
-  "title": "Pikler triangles · Tori",
-  "brief": "Pikler triangles in Uusimaa under €150. Exclude sold listings and the two we discussed (ids 123, 456).",
-  "matches": "New listings from now on",
+  "title": "Windows install bugs · cli/cli",
+  "brief": "Open issues in cli/cli labeled bug that report trouble installing or upgrading gh on Windows. Exclude the two we already discussed (#9123, #9140).",
+  "matches": "New issues from now on",
   "trigger": {"New": {}},
   "lifetime": {"Ongoing": {}},
   "every_ms": 900000,
   "model": {"harness": "Claude", "model": "haiku"},
   "sources": [{
-    "source": "tori",
-    "argv": ["flea", "--format", "json", "tori", "search", "pikler", "--sort", "newest", "--limit", "30"],
-    "records": "/data/results",
-    "key": {"Pointer": {"pointer": "/listing_id"}},
+    "source": "cli-issues",
+    "argv": ["gh", "issue", "list", "--repo", "cli/cli", "--label", "bug", "--state", "open", "--limit", "30", "--json", "number,title,body,url"],
+    "records": "",
+    "key": {"Pointer": {"pointer": "/number"}},
     "link": "/url",
-    "coverage": "newest 30 results"
+    "coverage": "newest 30 open bugs"
   }],
-  "seeds": [{"key": {"source": "tori", "id": "123"}}, {"key": {"source": "tori", "id": "456"}}]
+  "seeds": [{"key": {"source": "cli-issues", "id": "9123"}}, {"key": {"source": "cli-issues", "id": "9140"}}]
 }
 ```
 
@@ -41,9 +41,9 @@ chasm agent watch pause k3v9qa      # also resume, stop
   current ones included; `Crossing` reports an item going from a definite
   no to yes, such as a price dropping below a limit.
 - `lifetime`: `Ongoing` keeps watching until stopped, `max_runs` or
-  `expires_in_ms`; `Once` ends with its first finding. "Find me one under
-  €150" is `FirstQualifying` and `Once`; "tell me about new listings" is
-  `New` and `Ongoing`, as in the example; for the first, write
+  `expires_in_ms`; `Once` ends with its first finding. "Tell me when
+  a 3.0 release is out" is `FirstQualifying` and `Once`; "tell me about
+  new bugs" is `New` and `Ongoing`, as in the example; for the first, write
   `"trigger": {"FirstQualifying": {}}, "lifetime": {"Once": {}}` and
   maybe `"expires_in_ms": 604800000` to give up after a week.
 - Each source runs one read-only program that prints JSON, by name on
@@ -51,8 +51,9 @@ chasm agent watch pause k3v9qa      # also resume, stop
   implicit shell. Prefer a directly executable CLI: only the program file
   is pinned for review, so with a shell or interpreter (`bash -c`,
   `python3 look.py`) the script it runs can change unseen. Keep
-  credentials out of `argv`. `records` points at the array of results,
-  `key` at each one's stable ID. Say what a scan covers.
+  credentials out of `argv`. `records` points at the array of results
+  (`""` when the output is the array), `key` at each one's stable ID.
+  Say what a scan covers.
 - Write the brief for an agent that sees only it and the results: the
   user's limits, exclusions and how to tell results apart. Seed the items
   already discussed, `ignore` ones never to report, and list in `caveats`
