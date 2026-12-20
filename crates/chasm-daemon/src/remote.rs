@@ -3,10 +3,14 @@
 
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    FetchBody, FetchError, LaunchRequestId, LaunchStatus, MAX_REMOTE_ACTIVITY, ProjectId,
-    RemoteActivity, RemoteActivityKind, WorktreeRef,
+    CheckoutValidation, DirectoryEntry, FetchBody, FetchError, LaunchRequestId, LaunchStatus,
+    MAX_DIRECTORY_ENTRIES, MAX_REMOTE_ACTIVITY, ProjectId, ProjectKind, RemoteActivity,
+    RemoteActivityKind, WorktreeRef,
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+/// Maximum number of `remote_activity` rows kept across retention passes.
+pub(crate) const MAX_STORED_ACTIVITY: usize = 10_000;
 
 /// The OS hostname reported by `gethostname`, when available and UTF-8.
 pub(crate) fn hostname() -> Option<String> {
@@ -249,6 +253,358 @@ pub(crate) fn activity_since(
         rows,
         seq,
         truncated,
+    })
+}
+
+/// Returns the accepted remote launch root session for `session` (itself or
+/// any ancestor along `sessions.parent_session`), or `None` for local sessions.
+/// Uses `UNION` so any malformed parent cycle terminates cleanly.
+pub(crate) fn remote_root(
+    db: &Connection,
+    session: SessionId,
+) -> rusqlite::Result<Option<SessionId>> {
+    let found: Option<String> = db
+        .query_row(
+            "WITH RECURSIVE ancestry(session_id) AS ( \
+                 SELECT ?1 \
+                 UNION \
+                 SELECT s.parent_session \
+                 FROM sessions s \
+                 JOIN ancestry a ON s.session_id = a.session_id \
+                 WHERE s.parent_session IS NOT NULL \
+             ) \
+             SELECT a.session_id \
+             FROM ancestry a \
+             JOIN launch_requests l ON l.session_id = a.session_id \
+             WHERE l.state = 'accepted' \
+             LIMIT 1",
+            [session.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.and_then(|s| s.parse().ok()))
+}
+
+/// Inserts a durable `remote_activity` row deduplicated by `cause`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_activity(
+    tx: &Connection,
+    cause: &str,
+    kind: RemoteActivityKind,
+    session: SessionId,
+    parent: Option<SessionId>,
+    worktree: Option<&str>,
+    project: Option<&ProjectId>,
+    summary: Option<&str>,
+    at_ms: i64,
+) -> rusqlite::Result<bool> {
+    let kind_str = match kind {
+        RemoteActivityKind::WorkerStarted {} => "worker_started",
+        RemoteActivityKind::WorkerCompleted {} => "worker_completed",
+        RemoteActivityKind::WorkerMerged {} => "worker_merged",
+    };
+    let inserted = tx.execute(
+        "INSERT OR IGNORE INTO remote_activity \
+         (cause, kind, session_id, parent_session_id, worktree, project_id, summary, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            cause,
+            kind_str,
+            session.to_string(),
+            parent.map(|p| p.to_string()),
+            worktree,
+            project.map(|p| p.0.as_str()),
+            summary,
+            at_ms,
+        ],
+    )?;
+    Ok(inserted > 0)
+}
+
+/// Prunes a contiguous prefix of `remote_activity` rows older than `cutoff` or
+/// exceeding [`MAX_STORED_ACTIVITY`], advancing `daemon.activity_pruned_through`
+/// in the same transaction so `ActivitySince` accurately reports `truncated`.
+pub(crate) fn prune_activity(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
+    let age_seq: Option<i64> = tx
+        .query_row(
+            "SELECT MAX(seq) FROM remote_activity WHERE created_at < ?1",
+            [cutoff],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let count_seq: Option<i64> = tx
+        .query_row(
+            "SELECT seq FROM remote_activity ORDER BY seq DESC LIMIT 1 OFFSET ?1",
+            [MAX_STORED_ACTIVITY as i64],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let prune_through = match (age_seq, count_seq) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let Some(prune_through) = prune_through else {
+        return Ok(0);
+    };
+    let deleted = tx.execute(
+        "DELETE FROM remote_activity WHERE seq <= ?1",
+        [prune_through],
+    )?;
+    if deleted > 0 {
+        tx.execute(
+            "UPDATE daemon SET activity_pruned_through = max(activity_pruned_through, ?1) \
+             WHERE id = 1",
+            [prune_through],
+        )?;
+    }
+    Ok(deleted)
+}
+
+/// Lists subdirectories of an absolute directory path, bounded by
+/// [`MAX_DIRECTORY_ENTRIES`] and paginated lexicographically with `after`.
+/// Wired to `FetchReq::BrowseDirectory` once `publish/mod.rs` enables it.
+#[allow(dead_code)]
+pub(crate) fn browse_directory(
+    path: &str,
+    after: Option<&str>,
+    limit: u32,
+) -> Result<FetchBody, FetchError> {
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return Err(FetchError::InvalidInput {
+            message: "path must be non-empty and contain no control characters".into(),
+        });
+    }
+    let raw = std::path::Path::new(path);
+    if !raw.is_absolute() {
+        return Err(FetchError::InvalidInput {
+            message: "path must be absolute".into(),
+        });
+    }
+    let dir = match chasm_core::os::canonicalize(raw) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(FetchError::NotFound {}),
+        Err(e) => return Err(internal(e)),
+    };
+    let meta = std::fs::metadata(&dir).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            FetchError::NotFound {}
+        } else {
+            internal(e)
+        }
+    })?;
+    if !meta.is_dir() {
+        return Err(FetchError::InvalidInput {
+            message: format!("{} is not a directory", dir.display()),
+        });
+    }
+    let read = std::fs::read_dir(&dir).map_err(internal)?;
+    let mut dirs: Vec<(String, String)> = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if let Some(cursor) = after
+            && name <= cursor
+        {
+            continue;
+        }
+        let entry_path = entry.path();
+        if !entry_path.is_dir() {
+            continue;
+        }
+        let Some(path_str) = entry_path.to_str() else {
+            continue;
+        };
+        dirs.push((name.to_owned(), path_str.to_owned()));
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let take = limit.min(MAX_DIRECTORY_ENTRIES) as usize;
+    let has_more = take > 0 && dirs.len() > take;
+    dirs.truncate(take);
+    let next = if has_more {
+        dirs.last().map(|(name, _)| name.clone())
+    } else {
+        None
+    };
+    let entries = dirs
+        .into_iter()
+        .map(|(name, path)| DirectoryEntry { name, path })
+        .collect();
+    let parent = dir
+        .parent()
+        .filter(|p| *p != dir.as_path())
+        .map(|p| p.to_string_lossy().into_owned());
+    Ok(FetchBody::BrowseDirectory {
+        path: dir.to_string_lossy().into_owned(),
+        parent,
+        entries,
+        next,
+    })
+}
+
+/// Validates a path on this host as a Git checkout or folder project without
+/// creating or modifying anything.
+/// Wired to `FetchReq::ValidateCheckout` once `publish/mod.rs` enables it.
+#[allow(dead_code)]
+pub(crate) fn validate_checkout(
+    db: &Connection,
+    config: &chasm_config::Config,
+    tools: &chasm_catalog::Tools,
+    path: &str,
+) -> Result<FetchBody, FetchError> {
+    let invalid = |message: String| {
+        Ok(FetchBody::ValidateCheckout {
+            result: CheckoutValidation::Invalid { message },
+        })
+    };
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return invalid("path must be non-empty and contain no control characters".into());
+    }
+    let raw = std::path::Path::new(path);
+    if !raw.is_absolute() {
+        return invalid("path must be absolute".into());
+    }
+    let meta = match std::fs::metadata(raw) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(FetchBody::ValidateCheckout {
+                result: CheckoutValidation::Missing {},
+            });
+        }
+        Err(e) => {
+            return Ok(FetchBody::ValidateCheckout {
+                result: CheckoutValidation::Unreadable {
+                    message: e.to_string(),
+                },
+            });
+        }
+    };
+    if !meta.is_dir() {
+        return Ok(FetchBody::ValidateCheckout {
+            result: CheckoutValidation::NotDirectory {},
+        });
+    }
+    let real = chasm_core::os::canonicalize(raw).unwrap_or_else(|_| raw.to_path_buf());
+    let real_str = real.to_string_lossy().into_owned();
+    let profiles = config.profiles.as_deref().unwrap_or_default();
+    if crate::folder::is_home(&real) {
+        let project: Option<(String, Option<String>)> = db
+            .query_row(
+                "SELECT project_id, profile_id FROM projects \
+                 WHERE root = ?1 AND common_git_dir IS NULL LIMIT 1",
+                [&real_str],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(internal)?;
+        let (project, profile) = match project {
+            Some((id, prof)) => (Some(ProjectId(id)), prof),
+            None => (
+                None,
+                crate::profile::by_roots(profiles, &real)
+                    .flatten()
+                    .map(str::to_owned),
+            ),
+        };
+        return Ok(FetchBody::ValidateCheckout {
+            result: CheckoutValidation::Valid {
+                path: real_str,
+                kind: ProjectKind::Home,
+                project,
+                profile,
+                main: None,
+                branch: None,
+                head: None,
+            },
+        });
+    }
+    match chasm_catalog::Catalog::load(tools, &real) {
+        Ok(catalog) => {
+            let git_dir_str = catalog.project.git_dir.to_string_lossy().into_owned();
+            let main_str = catalog.project.root.to_string_lossy().into_owned();
+            let found_wt = catalog
+                .worktrees
+                .iter()
+                .filter(|w| w.path == real || real.starts_with(&w.path))
+                .max_by_key(|w| w.path.components().count());
+            let branch = found_wt.and_then(|w| w.branch_name().map(str::to_owned));
+            let head = found_wt.and_then(|w| w.head.clone());
+            let project: Option<(String, Option<String>)> = db
+                .query_row(
+                    "SELECT project_id, profile_id FROM projects WHERE common_git_dir = ?1 LIMIT 1",
+                    [&git_dir_str],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(internal)?;
+            let (project, profile) = match project {
+                Some((id, prof)) => (Some(ProjectId(id)), prof),
+                None => (
+                    None,
+                    crate::profile::by_roots(profiles, &catalog.project.root)
+                        .flatten()
+                        .map(str::to_owned),
+                ),
+            };
+            return Ok(FetchBody::ValidateCheckout {
+                result: CheckoutValidation::Valid {
+                    path: real_str,
+                    kind: ProjectKind::Git,
+                    project,
+                    profile,
+                    main: Some(main_str),
+                    branch,
+                    head,
+                },
+            });
+        }
+        Err(e) if real.join(".git").exists() => {
+            return invalid(format!("invalid git repository: {e}"));
+        }
+        Err(_) => {}
+    }
+    if let Err(e) = std::fs::read_dir(&real) {
+        return Ok(FetchBody::ValidateCheckout {
+            result: CheckoutValidation::Unreadable {
+                message: e.to_string(),
+            },
+        });
+    }
+    let project: Option<(String, Option<String>)> = db
+        .query_row(
+            "SELECT project_id, profile_id FROM projects \
+             WHERE root = ?1 AND common_git_dir IS NULL LIMIT 1",
+            [&real_str],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(internal)?;
+    let (project, profile) = match project {
+        Some((id, prof)) => (Some(ProjectId(id)), prof),
+        None => (
+            None,
+            crate::profile::by_roots(profiles, &real)
+                .flatten()
+                .map(str::to_owned),
+        ),
+    };
+    Ok(FetchBody::ValidateCheckout {
+        result: CheckoutValidation::Valid {
+            path: real_str,
+            kind: ProjectKind::Folder,
+            project,
+            profile,
+            main: None,
+            branch: None,
+            head: None,
+        },
     })
 }
 
@@ -586,5 +942,278 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].seq, 3);
         assert_eq!(rows[1].seq, 4);
+    }
+
+    #[test]
+    fn remote_root_walks_ancestry_and_terminates_on_cycles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let root = session(0);
+        let child = session(1);
+        let grandchild = session(2);
+        let local = session(3);
+        let local_child = session(4);
+        let cyc_a = session(5);
+        let cyc_b = session(6);
+
+        for (s, parent) in [
+            (root, None),
+            (child, Some(root)),
+            (grandchild, Some(child)),
+            (local, None),
+            (local_child, Some(local)),
+            (cyc_a, Some(cyc_b)),
+            (cyc_b, Some(cyc_a)),
+        ] {
+            crate::command::insert_session(
+                &db,
+                s,
+                "default",
+                "/tmp",
+                chasm_model::Harness::Claude,
+                false,
+                1,
+            )
+            .unwrap();
+            crate::command::set_parent(&db, s, parent).unwrap();
+        }
+        db.execute(
+            "INSERT INTO launch_requests \
+             (request_id, digest, state, project_id, worktree_path, \
+              session_id, prompt_action_id, created_at, updated_at) \
+             VALUES (?1, 'd', 'accepted', 'p1', '/wt/r', ?2, ?3, 1, 1)",
+            params![id(1).to_string(), root.to_string(), id(2).to_string()],
+        )
+        .unwrap();
+
+        assert_eq!(remote_root(&db, root).unwrap(), Some(root));
+        assert_eq!(remote_root(&db, child).unwrap(), Some(root));
+        assert_eq!(remote_root(&db, grandchild).unwrap(), Some(root));
+        assert_eq!(remote_root(&db, local).unwrap(), None);
+        assert_eq!(remote_root(&db, local_child).unwrap(), None);
+        assert_eq!(remote_root(&db, cyc_a).unwrap(), None);
+    }
+
+    #[test]
+    fn record_and_prune_activity_dedup_and_advance_watermark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let s1 = session(1);
+        let p0 = session(0);
+        let proj = ProjectId("p1".into());
+
+        assert!(
+            record_activity(
+                &db,
+                "start:s1",
+                RemoteActivityKind::WorkerStarted {},
+                s1,
+                Some(p0),
+                Some("/wt/1"),
+                Some(&proj),
+                None,
+                100,
+            )
+            .unwrap()
+        );
+        // Duplicate cause is ignored.
+        assert!(
+            !record_activity(
+                &db,
+                "start:s1",
+                RemoteActivityKind::WorkerStarted {},
+                s1,
+                Some(p0),
+                Some("/wt/1"),
+                Some(&proj),
+                None,
+                101,
+            )
+            .unwrap()
+        );
+        assert!(
+            record_activity(
+                &db,
+                "complete:s1:1.1",
+                RemoteActivityKind::WorkerCompleted {},
+                s1,
+                Some(p0),
+                Some("/wt/1"),
+                Some(&proj),
+                Some("done"),
+                200,
+            )
+            .unwrap()
+        );
+        assert!(
+            record_activity(
+                &db,
+                "merge:a1",
+                RemoteActivityKind::WorkerMerged {},
+                s1,
+                Some(p0),
+                Some("/wt/1"),
+                Some(&proj),
+                Some("merged"),
+                300,
+            )
+            .unwrap()
+        );
+
+        assert_eq!(prune_activity(&db, 250).unwrap(), 2);
+        let FetchBody::ActivitySince {
+            rows,
+            seq,
+            truncated,
+        } = activity_since(&mut db, 0, 10).unwrap()
+        else {
+            panic!("expected ActivitySince");
+        };
+        assert!(truncated);
+        // AUTOINCREMENT seq advances past the ignored duplicate row too.
+        assert_eq!(seq, 4);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, RemoteActivityKind::WorkerMerged {});
+    }
+
+    #[test]
+    fn browse_directory_paginates_filters_and_validates_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for name in ["alpha", "beta", "gamma", ".hidden"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        std::fs::write(root.join("plain-file"), "x").unwrap();
+
+        let FetchBody::BrowseDirectory {
+            parent,
+            entries,
+            next,
+            ..
+        } = browse_directory(root.to_str().unwrap(), None, 2).unwrap()
+        else {
+            panic!("expected BrowseDirectory");
+        };
+        assert!(parent.is_some());
+        assert_eq!(
+            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            vec!["alpha", "beta"]
+        );
+        assert_eq!(next.as_deref(), Some("beta"));
+
+        let FetchBody::BrowseDirectory { entries, next, .. } =
+            browse_directory(root.to_str().unwrap(), next.as_deref(), 2).unwrap()
+        else {
+            panic!("expected BrowseDirectory");
+        };
+        assert_eq!(
+            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            vec!["gamma"]
+        );
+        assert_eq!(next, None);
+
+        assert!(matches!(
+            browse_directory("relative/path", None, 10),
+            Err(FetchError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            browse_directory(root.join("missing").to_str().unwrap(), None, 10),
+            Err(FetchError::NotFound {})
+        ));
+        assert!(matches!(
+            browse_directory(root.join("plain-file").to_str().unwrap(), None, 10),
+            Err(FetchError::InvalidInput { .. })
+        ));
+    }
+
+    #[test]
+    fn validate_checkout_handles_git_folder_missing_file_and_invalid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let config = chasm_config::Config::default();
+        let tools = chasm_catalog::Tools {
+            git: "git".into(),
+            env: Vec::new(),
+            lease: None,
+            worktree: Default::default(),
+        };
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "T")
+                .env("GIT_AUTHOR_EMAIL", "t@e")
+                .env("GIT_COMMITTER_NAME", "T")
+                .env("GIT_COMMITTER_EMAIL", "t@e")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("f"), "hi\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        let FetchBody::ValidateCheckout { result } =
+            validate_checkout(&db, &config, &tools, repo.to_str().unwrap()).unwrap()
+        else {
+            panic!("expected ValidateCheckout");
+        };
+        match result {
+            CheckoutValidation::Valid {
+                kind,
+                main,
+                branch,
+                head,
+                ..
+            } => {
+                assert_eq!(kind, ProjectKind::Git);
+                assert!(main.is_some());
+                assert_eq!(branch.as_deref(), Some("main"));
+                assert!(head.is_some());
+            }
+            other => panic!("expected Valid git, got {other:?}"),
+        }
+
+        let folder = tmp.path().join("plain");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(matches!(
+            validate_checkout(&db, &config, &tools, folder.to_str().unwrap()).unwrap(),
+            FetchBody::ValidateCheckout {
+                result: CheckoutValidation::Valid {
+                    kind: ProjectKind::Folder,
+                    ..
+                }
+            }
+        ));
+
+        let file = tmp.path().join("not-a-dir");
+        std::fs::write(&file, "x").unwrap();
+        assert!(matches!(
+            validate_checkout(&db, &config, &tools, file.to_str().unwrap()).unwrap(),
+            FetchBody::ValidateCheckout {
+                result: CheckoutValidation::NotDirectory {}
+            }
+        ));
+        assert!(matches!(
+            validate_checkout(
+                &db,
+                &config,
+                &tools,
+                tmp.path().join("nope").to_str().unwrap()
+            )
+            .unwrap(),
+            FetchBody::ValidateCheckout {
+                result: CheckoutValidation::Missing {}
+            }
+        ));
+        assert!(matches!(
+            validate_checkout(&db, &config, &tools, "relative").unwrap(),
+            FetchBody::ValidateCheckout {
+                result: CheckoutValidation::Invalid { .. }
+            }
+        ));
     }
 }

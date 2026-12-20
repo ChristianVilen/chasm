@@ -132,6 +132,7 @@ pub(crate) use land::{land, set_base};
 pub(crate) use merged::{agent_done, resume as resume_merged};
 pub(crate) use moving::{going_on, options as move_options, start_waiting, waits_to_move};
 use naming::*;
+pub(crate) use plan::still_in;
 use plan::*;
 pub use reconcile::reconcile;
 pub(crate) use reconcile::sweep_trash;

@@ -45,7 +45,8 @@ pub(crate) fn op_holds(
     Ok(overlaps
         || held(db, path)?
         || leaving_held(db, path)?
-        || crate::rewind::stepping_in(db, path)?)
+        || crate::rewind::stepping_in(db, path)?
+        || crate::remote_launch::path_reserved(db, path)?)
 }
 
 /// Whether the worktree at `path` is one a session is moving out of now, or

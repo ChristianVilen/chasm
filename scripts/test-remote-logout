@@ -1,0 +1,2232 @@
+#!/usr/bin/env python3
+"""Prove unattended remote agent coordination and separate failure modes.
+
+Deploys matching Linux x86-64 binaries (chasm, chasmd, chasm-shim, fake-claude)
+into an isolated temporary directory on a trusted Linux SSH host, runs chasmd
+under a disposable systemd --user service unit (KillMode=process in a dedicated
+slice), and exercises distinct subtests:
+
+  logout    (A.3)  True last-logout survival with a server-side gate released
+                   only after loginctl observes zero qualifying login sessions.
+  cut       (A.4a) Abrupt client SSH kill (SIGKILL) while a worker is live.
+  restart   (A.4b) systemd --user restart of chasmd with a live worker, proving
+                   shim/child survival and reattachment with no duplicate.
+  heartbeat (A.4c) Unattended idle heartbeat firing with zero SSH logins.
+  suspend   (A.4d) Read-only suspend/power policy inspection (separate report).
+
+This script doubles as its own remote runner when uploaded to the target host.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+from typing import Any, Callable
+
+BINARIES = ("chasm", "chasmd", "chasm-shim", "fake-claude")
+ALL_CASES = ("logout", "cut", "restart", "heartbeat", "suspend")
+CASE_DIRS = {"logout": "lo", "cut": "cut", "restart": "rst", "heartbeat": "hb"}
+SENTINEL_NAME = ".chasm-remote-logout-sentinel"
+SOCKET_PATH_MAX = 108  # Linux sun_path including NUL
+QUALIFYING_CLASSES = {"user", "user-early", "user-incomplete"}
+WORKER_MERGE_REPLY = "Done. Everything is in place."
+HEARTBEAT_DELAY_SECS = 15
+
+
+def now_stamp() -> dict[str, Any]:
+    mono_ns = time.monotonic_ns()
+    boot_ns = (
+        time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        if hasattr(time, "CLOCK_BOOTTIME")
+        else mono_ns
+    )
+    utc = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+    return {
+        "monotonic_ns": mono_ns,
+        "boottime_ns": boot_ns,
+        "wall_ms": int(time.time() * 1000),
+        "utc": utc,
+    }
+
+
+def read_boot_id() -> str:
+    path = Path("/proc/sys/kernel/random/boot_id")
+    return path.read_text().strip() if path.exists() else "unknown"
+
+
+def proc_starttime(pid: int) -> str | None:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        after = stat.rsplit(") ", 1)[1].split()
+        # Original field 22 is starttime; after `pid (comm) `, index 0 is field 3.
+        return after[19]
+    except (OSError, IndexError):
+        return None
+
+
+def proc_ppid(pid: int) -> int | None:
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("PPid:"):
+                return int(line.split(":", 1)[1].strip())
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def proc_exe(pid: int) -> str | None:
+    try:
+        return os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return None
+
+
+def require_same_process(
+    before: tuple[int | None, str | None],
+    after: tuple[int | None, str | None],
+    label: str,
+) -> None:
+    if any(v is None for v in (*before, *after)):
+        raise AssertionError(f"missing {label} process identity: before={before} after={after}")
+    if before != after:
+        raise AssertionError(f"{label} process changed: before={before} after={after}")
+
+
+def atomic_write(path: Path, data: str | bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = data.encode() if isinstance(data, str) else data
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        os.write(fd, raw)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def append_event(events_path: Path, case: str, event: str, **extra: Any) -> dict[str, Any]:
+    events_path.parent.mkdir(parents=True, exist_ok=True)
+    rec = {
+        "case": case,
+        "event": event,
+        "boot_id": read_boot_id(),
+        **now_stamp(),
+        **extra,
+    }
+    raw = (json.dumps(rec, sort_keys=True) + "\n").encode()
+    fd = os.open(events_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, raw)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return rec
+
+
+def sh_quote(s: str) -> str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def parse_kv(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Remote runner layout and environment helpers
+# ---------------------------------------------------------------------------
+
+
+class CaseLayout:
+    def __init__(self, root: Path, case: str) -> None:
+        self.root = root
+        self.case = case
+        meta = json.loads((root / "meta.json").read_text())
+        self.run_id: str = meta["run_id"]
+        self.user: str = meta["user"]
+        self.uid: int = meta["uid"]
+        self.timeout_secs: int = int(meta.get("timeout_secs", 60))
+        self.gate_timeout_secs: int = max(self.timeout_secs + 60, 120)
+        self.short = CASE_DIRS[case]
+        self.dir = root / self.short
+        self.bin_dir = root / "bin"
+        self.runner = root / "runner.py"
+        self.chasm = self.bin_dir / "chasm"
+        self.chasmd = self.bin_dir / "chasmd"
+        self.shim = self.bin_dir / "chasm-shim"
+        self.fake_claude = self.bin_dir / "fake-claude"
+        self.claude_wrapper = self.dir / "claude"
+        self.channel = f"rl-{self.run_id}-{self.short}"
+        self.home = self.dir / "h"
+        self.data = self.dir / "d"
+        self.runtime = self.dir / "r"
+        self.config = self.dir / "c"
+        self.cache = self.dir / "k"
+        self.state = self.dir / "s"
+        self.fake = self.dir / "f"
+        self.claude_cfg = self.dir / "cl"
+        self.repo = self.dir / "proj"
+        self.expected_worker_wt = self.dir / "proj__worktrees" / "worker"
+        self.gates = self.dir / "g"
+        self.events = self.dir / "events.jsonl"
+        self.result = self.dir / "result.json"
+        self.sessions_log = self.dir / "sessions.log"
+        self.nonce = meta["nonces"][case]
+        self.unit_prefix = f"chasm-test-{self.run_id}-{self.short}"
+        self.slice_name = f"{self.unit_prefix}.slice"
+        self.daemon_unit = f"{self.unit_prefix}-daemon.service"
+        self.observer_unit = f"{self.unit_prefix}-observer"
+        self.expected_data_dir = self.data / "chasm" / self.channel
+        self.expected_runtime_dir = self.runtime / "chasm" / self.channel
+
+    def ensure_dirs(self) -> None:
+        for path, mode in (
+            (self.dir, 0o700),
+            (self.home, 0o700),
+            (self.data, 0o700),
+            (self.runtime, 0o700),
+            (self.config, 0o700),
+            (self.cache, 0o700),
+            (self.state, 0o700),
+            (self.fake, 0o700),
+            (self.claude_cfg, 0o700),
+            (self.gates, 0o700),
+        ):
+            path.mkdir(parents=True, exist_ok=True)
+            os.chmod(path, mode)
+        longest = self.expected_runtime_dir / f"chasmd.tmp.{0xFFFFFFFF}.sock"
+        length = len(os.fsencode(str(longest)))
+        if length >= SOCKET_PATH_MAX:
+            raise RuntimeError(
+                f"socket path too long ({length} >= {SOCKET_PATH_MAX}): {longest}"
+            )
+
+    def env(self) -> dict[str, str]:
+        return {
+            "HOME": str(self.home),
+            "USER": self.user,
+            "LOGNAME": self.user,
+            "PATH": f"{self.bin_dir}:/usr/local/bin:/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            "SHELL": "/bin/bash",
+            "TMPDIR": "/tmp",
+            "XDG_DATA_HOME": str(self.data),
+            "XDG_CONFIG_HOME": str(self.config),
+            "XDG_CACHE_HOME": str(self.cache),
+            "XDG_STATE_HOME": str(self.state),
+            "XDG_RUNTIME_DIR": str(self.runtime),
+            "CHASM_CHANNEL": self.channel,
+            "CHASM_SHELL_ENV": "0",
+            "CHASMD_BIN": str(self.chasmd),
+            "CHASM_SHIM_BIN": str(self.shim),
+            "CHASM_CLI_BIN": str(self.chasm),
+            "CHASM_CLAUDE_BIN": str(self.claude_wrapper),
+            "CLAUDE_CONFIG_DIR": str(self.claude_cfg),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+
+    def chasm_cmd(self, *args: str, check: bool = True, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+        res = subprocess.run(
+            [str(self.chasm), *args],
+            cwd=self.repo,
+            env=self.env(),
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=timeout,
+        )
+        if check and res.returncode != 0:
+            raise RuntimeError(
+                f"chasm {list(args)} failed ({res.returncode}):\n"
+                f"stdout: {res.stdout}\nstderr: {res.stderr}"
+            )
+        return res
+
+    def git(self, *args: str, check: bool = True, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+        env = {
+            "HOME": str(self.home),
+            "PATH": "/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_AUTHOR_NAME": "test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd or self.repo,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=check,
+            timeout=30,
+        )
+
+
+def systemd_env() -> dict[str, str]:
+    """Return environment suitable for systemctl --user / loginctl / busctl."""
+    env = dict(os.environ)
+    for k in (
+        "CHASM_CHANNEL",
+        "CHASM_SESSION",
+        "CHASM_WORKTREE",
+        "CHASM_CHANNEL_DATA_DIR",
+        "CHASM_CHANNEL_RUNTIME_DIR",
+    ):
+        env.pop(k, None)
+    return env
+
+
+def systemctl_user(*args: str, check: bool = True, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["systemctl", "--user", *args],
+        env=systemd_env(),
+        text=True,
+        capture_output=True,
+        check=check,
+        timeout=timeout,
+    )
+
+
+def _list_user_session_ids(uid: int) -> list[str]:
+    res = subprocess.run(
+        ["loginctl", "show-user", str(uid), "-p", "Sessions", "-p", "State", "-p", "Linger"],
+        env=systemd_env(),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
+    kv = parse_kv(res.stdout)
+    if "Sessions" not in kv:
+        raise RuntimeError(f"loginctl show-user missing Sessions property: {res.stdout!r}")
+    return [s for s in kv["Sessions"].split() if s]
+
+
+def qualifying_sessions(uid: int) -> list[dict[str, Any]]:
+    """Return qualifying login sessions, failing closed on inconclusive lookups."""
+    sids = _list_user_session_ids(uid)
+    out: list[dict[str, Any]] = []
+    for sid in sids:
+        sres = subprocess.run(
+            [
+                "loginctl",
+                "show-session",
+                sid,
+                "-p",
+                "Id",
+                "-p",
+                "User",
+                "-p",
+                "Name",
+                "-p",
+                "Class",
+                "-p",
+                "Service",
+                "-p",
+                "Remote",
+                "-p",
+                "State",
+                "-p",
+                "TimestampMonotonic",
+            ],
+            env=systemd_env(),
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        if sres.returncode != 0:
+            # Re-enumerate to prove the session actually disappeared rather than failing open.
+            current_sids = _list_user_session_ids(uid)
+            if sid in current_sids:
+                raise RuntimeError(
+                    f"loginctl show-session {sid} failed while session is still listed: "
+                    f"rc={sres.returncode} stderr={sres.stderr!r}"
+                )
+            continue
+        skv = parse_kv(sres.stdout)
+        cls = skv.get("Class")
+        if not cls:
+            raise RuntimeError(f"loginctl show-session {sid} missing Class property: {sres.stdout!r}")
+        if cls in QUALIFYING_CLASSES:
+            ts_raw = skv.get("TimestampMonotonic", "")
+            ts_us = int(ts_raw) if ts_raw.isdigit() else None
+            out.append(
+                {
+                    "id": skv.get("Id", sid),
+                    "class": cls,
+                    "service": skv.get("Service", ""),
+                    "remote": skv.get("Remote", ""),
+                    "state": skv.get("State", ""),
+                    "timestamp_monotonic_us": ts_us,
+                }
+            )
+    return out
+
+
+def wait_for_gate(gate: Path, abort: Path, deadline_ns: int, label: str) -> None:
+    while not gate.exists():
+        if abort.exists():
+            raise RuntimeError(f"aborted while waiting for {label}")
+        if time.monotonic_ns() >= deadline_ns:
+            raise TimeoutError(f"timed out waiting for {label}")
+        time.sleep(0.05)
+
+
+def write_claude_wrapper(layout: CaseLayout) -> None:
+    script = textwrap.dedent(
+        f"""\
+        #!/bin/sh
+        st=$(awk '{{sub(/.*\\) /, ""); print $20}}' "/proc/$$/stat" 2>/dev/null || echo "")
+        printf '%s\\t%s\\t%s\\n' "$CHASM_SESSION" "$$" "$st" >> {sh_quote(str(layout.sessions_log))}
+        FAKE_CLAUDE_DIR={sh_quote(str(layout.fake))} exec {sh_quote(str(layout.fake_claude))} "$@"
+        """
+    )
+    atomic_write(layout.claude_wrapper, script, 0o755)
+
+
+def validate_agent_env(layout: CaseLayout, expected_cwd: Path, label: str) -> dict[str, Any]:
+    actual_cwd = Path.cwd().resolve()
+    expected_resolved = expected_cwd.resolve()
+    if actual_cwd != expected_resolved or not actual_cwd.is_relative_to(layout.dir.resolve()):
+        raise RuntimeError(f"unsafe {label} checkout: actual={actual_cwd} expected={expected_resolved}")
+    worktree_env = os.environ.get("CHASM_WORKTREE", "")
+    if not worktree_env or Path(worktree_env).resolve() != actual_cwd:
+        raise RuntimeError(f"{label} CHASM_WORKTREE mismatch: env={worktree_env!r} cwd={actual_cwd}")
+    if os.environ.get("CHASM_CHANNEL") != layout.channel:
+        raise RuntimeError(f"{label} CHASM_CHANNEL mismatch: {os.environ.get('CHASM_CHANNEL')!r}")
+    if os.environ.get("CHASM_CHANNEL_DATA_DIR") != str(layout.expected_data_dir):
+        raise RuntimeError(f"{label} CHASM_CHANNEL_DATA_DIR mismatch: {os.environ.get('CHASM_CHANNEL_DATA_DIR')!r}")
+    if os.environ.get("CHASM_CHANNEL_RUNTIME_DIR") != str(layout.expected_runtime_dir):
+        raise RuntimeError(f"{label} CHASM_CHANNEL_RUNTIME_DIR mismatch: {os.environ.get('CHASM_CHANNEL_RUNTIME_DIR')!r}")
+    top = layout.git("rev-parse", "--show-toplevel", cwd=actual_cwd).stdout.strip()
+    if Path(top).resolve() != actual_cwd:
+        raise RuntimeError(f"{label} git toplevel mismatch: top={top!r} cwd={actual_cwd}")
+    return {
+        "CHASM_SESSION": os.environ.get("CHASM_SESSION", ""),
+        "CHASM_WORKTREE": worktree_env,
+        "CHASM_CHANNEL": os.environ.get("CHASM_CHANNEL", ""),
+        "CHASM_CHANNEL_DATA_DIR": os.environ.get("CHASM_CHANNEL_DATA_DIR", ""),
+        "CHASM_CHANNEL_RUNTIME_DIR": os.environ.get("CHASM_CHANNEL_RUNTIME_DIR", ""),
+        "cwd": str(actual_cwd),
+        "pid": os.getpid(),
+        "starttime": proc_starttime(os.getpid()),
+        **now_stamp(),
+    }
+
+
+def list_agents(layout: CaseLayout, archived: bool = False) -> list[dict[str, Any]]:
+    args = ["agent", "list", "--json"]
+    if archived:
+        args.append("--archived")
+    res = layout.chasm_cmd(*args, check=True)
+    return [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+
+
+def read_agent(layout: CaseLayout, address: str) -> dict[str, Any]:
+    res = layout.chasm_cmd("agent", "read", address, "--turns", "20", "--json", check=True)
+    return json.loads(res.stdout)
+
+
+def session_info(layout: CaseLayout, session_id: str) -> dict[str, Any]:
+    res = layout.chasm_cmd("ctl", "session", "info", session_id, "--json", check=True)
+    return json.loads(res.stdout)
+
+
+def daemon_main_pid(unit: str) -> int:
+    res = systemctl_user("show", unit, "-p", "MainPID", "--value", check=True)
+    return int(res.stdout.strip() or "0")
+
+
+def wait_daemon_ready(layout: CaseLayout, prev_pid: int | None = None, timeout: float = 30.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    last_err = ""
+    while time.monotonic() < deadline:
+        try:
+            active = systemctl_user("is-active", layout.daemon_unit, check=False).stdout.strip()
+            pid = daemon_main_pid(layout.daemon_unit)
+            if active == "active" and pid > 0 and (prev_pid is None or pid != prev_pid):
+                exe = proc_exe(pid)
+                if exe and Path(exe).resolve() == layout.chasmd.resolve():
+                    sock = layout.expected_runtime_dir / "chasmd.sock"
+                    if sock.exists():
+                        st = layout.chasm_cmd("ctl", "status", check=False, timeout=10)
+                        kv = parse_kv(st.stdout)
+                        if st.returncode == 0 and kv.get("pid") == str(pid) and kv.get("phase") == "ready":
+                            return {
+                                "pid": pid,
+                                "starttime": proc_starttime(pid),
+                                "exe": exe,
+                                "socket": str(sock),
+                                "status_output": st.stdout.strip(),
+                            }
+                        last_err = (
+                            f"ctl status not ready: rc={st.returncode} pid={kv.get('pid')} "
+                            f"phase={kv.get('phase')} stderr={st.stderr.strip()}"
+                        )
+                    else:
+                        last_err = f"socket missing: {sock}"
+                else:
+                    last_err = f"unexpected exe for pid {pid}: {exe}"
+            else:
+                last_err = f"active={active} pid={pid} prev_pid={prev_pid}"
+        except Exception as e:
+            last_err = str(e)
+        time.sleep(0.1)
+    raise TimeoutError(f"daemon {layout.daemon_unit} did not become ready: {last_err}")
+
+
+def verify_marker_on_main(layout: CaseLayout) -> bool:
+    res = layout.git("show", "main:worker-marker", check=False)
+    return res.returncode == 0 and res.stdout == f"{layout.nonce}\n"
+
+
+def received_contains(layout: CaseLayout, needle: str) -> bool:
+    for path in layout.fake.glob("received-*"):
+        try:
+            if needle in path.read_text(errors="replace"):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def read_sessions_log(layout: CaseLayout) -> list[dict[str, Any]]:
+    if not layout.sessions_log.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in layout.sessions_log.read_text().splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            rows.append(
+                {
+                    "session_id": parts[0],
+                    "pid": int(parts[1]) if parts[1].isdigit() else None,
+                    "starttime": parts[2] if len(parts) >= 3 else "",
+                }
+            )
+    return rows
+
+
+def check_merge_complete(layout: CaseLayout, worker_id: str, worker_wt: str) -> tuple[bool, str]:
+    if not verify_marker_on_main(layout):
+        return False, "worker-marker not yet on main"
+    if Path(worker_wt).exists():
+        return False, f"worker worktree still exists: {worker_wt}"
+    archived = list_agents(layout, archived=True)
+    worker_rows = [a for a in archived if a.get("session") == worker_id]
+    if not worker_rows or worker_rows[0].get("state") != "archived":
+        return False, f"worker {worker_id} not archived yet: {worker_rows}"
+    parent = read_agent(layout, "proj")
+    if parent.get("agent", {}).get("state") != "idle" or parent.get("queued") != 0:
+        return False, f"parent not idle yet: state={parent.get('agent', {}).get('state')} queued={parent.get('queued')}"
+    turns = parent.get("turns") or []
+    if len(turns) != 2:
+        return False, f"expected 2 parent turns, got {len(turns)}"
+    t2 = turns[1]
+    prompt_text = t2.get("prompt", {}).get("text", "")
+    expected_hdr = f"[Agent worker ({worker_id[:10]}) merged its worktree, sent through chasm.]"
+    if expected_hdr not in prompt_text:
+        return False, f"turn 2 prompt missing expected merge header {expected_hdr!r}: {prompt_text!r}"
+    if t2.get("reply") != WORKER_MERGE_REPLY:
+        return False, f"unexpected turn 2 reply: {t2.get('reply')!r}"
+    return True, "ok"
+
+
+def check_parent_idle_after_turn1(layout: CaseLayout) -> tuple[bool, dict[str, Any]]:
+    parent = read_agent(layout, "proj")
+    turns = parent.get("turns") or []
+    ok = (
+        parent.get("agent", {}).get("state") == "idle"
+        and parent.get("queued") == 0
+        and len(turns) == 1
+    )
+    return ok, parent
+
+
+def find_shim_ancestor(child_pid: int, expected_shim: Path) -> tuple[int, str | None]:
+    expected_resolved = expected_shim.resolve()
+    pid = child_pid
+    visited: set[int] = set()
+    for _ in range(6):
+        ppid = proc_ppid(pid)
+        if not ppid or ppid <= 1 or ppid in visited:
+            break
+        visited.add(ppid)
+        exe = proc_exe(ppid)
+        if exe and Path(exe).resolve() == expected_resolved:
+            return ppid, proc_starttime(ppid)
+        pid = ppid
+    raise RuntimeError(
+        f"could not find shim ancestor ({expected_shim}) for child pid {child_pid}"
+    )
+
+
+def capture_worker_snapshot(layout: CaseLayout, coord_id: str, worker_id: str, worker_wt: str) -> dict[str, Any]:
+    info = session_info(layout, worker_id)
+    currents = [r for r in info.get("runs", []) if r.get("current")]
+    if len(currents) != 1 or currents[0].get("pid") is None:
+        raise RuntimeError(f"worker run not uniquely attached: {info}")
+    current = currents[0]
+    child_pid = int(current["pid"])
+    child_start = proc_starttime(child_pid)
+    shim_pid, shim_start = find_shim_ancestor(child_pid, layout.shim)
+    daemon_pid = daemon_main_pid(layout.daemon_unit)
+    daemon_start = proc_starttime(daemon_pid)
+    if any(x is None for x in (child_start, shim_start, daemon_start)):
+        raise RuntimeError(
+            f"missing process starttime in snapshot: child={child_start} shim={shim_start} daemon={daemon_start}"
+        )
+    return {
+        "coordinator_session_id": coord_id,
+        "worker_session_id": worker_id,
+        "worker_run": current["run"],
+        "worker_worktree": worker_wt,
+        "child_pid": child_pid,
+        "child_starttime": child_start,
+        "shim_pid": shim_pid,
+        "shim_starttime": shim_start,
+        "daemon_pid": daemon_pid,
+        "daemon_starttime": daemon_start,
+        "worker_launch_count": len(
+            [s for s in read_sessions_log(layout) if s["session_id"] == worker_id]
+        ),
+    }
+
+
+def verify_merge_invariants(
+    layout: CaseLayout,
+    coord_id: str,
+    worker_id: str,
+    worker_wt: str,
+) -> dict[str, Any]:
+    all_agents = list_agents(layout, archived=True)
+    coords = [a for a in all_agents if a.get("session") == coord_id]
+    workers = [a for a in all_agents if a.get("session") == worker_id]
+    if len(all_agents) != 2:
+        raise AssertionError(f"expected exactly 2 total sessions, got {all_agents}")
+    if len(coords) != 1 or len(workers) != 1:
+        raise AssertionError(f"session mismatch: coords={coords} workers={workers}")
+    if workers[0].get("state") != "archived":
+        raise AssertionError(f"worker not archived: {workers[0]}")
+    if Path(worker_wt).exists():
+        raise AssertionError(f"worker worktree still exists: {worker_wt}")
+    parent = read_agent(layout, coord_id)
+    worker_read = read_agent(layout, worker_id)
+    if worker_read.get("agent", {}).get("parent") != coord_id:
+        raise AssertionError(f"unexpected worker parent: {worker_read.get('agent')}")
+    turns = parent.get("turns") or []
+    if len(turns) != 2:
+        raise AssertionError(f"expected 2 coordinator turns, got {len(turns)}")
+    merge_reports = sum(
+        1 for t in turns if "merged its worktree" in t.get("prompt", {}).get("text", "")
+    )
+    end_reports = sum(
+        1
+        for t in turns
+        if "finished its turn, sent through chasm.]" in t.get("prompt", {}).get("text", "")
+    )
+    if merge_reports != 1 or end_reports != 0:
+        raise AssertionError(
+            f"expected 1 merge report and 0 turn-end reports, got {merge_reports}/{end_reports}"
+        )
+    if not verify_marker_on_main(layout):
+        raise AssertionError("worker-marker missing or mismatched on main")
+    status = layout.git("status", "--porcelain")
+    if status.stdout.strip():
+        raise AssertionError(f"main checkout dirty: {status.stdout!r}")
+    worker_commit = (layout.dir / "worker-commit.txt").read_text().strip()
+    marker_on_commit = layout.git("show", f"{worker_commit}:worker-marker")
+    if marker_on_commit.stdout != f"{layout.nonce}\n":
+        raise AssertionError(f"worker commit marker mismatch: {marker_on_commit.stdout!r}")
+    anc = layout.git("merge-base", "--is-ancestor", worker_commit, "main", check=False)
+    if anc.returncode != 0:
+        raise AssertionError(f"worker commit {worker_commit} is not an ancestor of main")
+    main_commit = layout.git("rev-parse", "main").stdout.strip()
+    sessions = read_sessions_log(layout)
+    worker_launches = [s for s in sessions if s["session_id"] == worker_id]
+    if len(worker_launches) != 1:
+        raise AssertionError(f"expected 1 worker launch, got {worker_launches}")
+    return {
+        "coordinator_session_id": coord_id,
+        "worker_session_id": worker_id,
+        "worker_worktree": worker_wt,
+        "worker_commit": worker_commit,
+        "main_commit": main_commit,
+        "worker_launches": len(worker_launches),
+        "merge_reports": merge_reports,
+        "end_reports": end_reports,
+    }
+
+
+def remote_daemon(root: Path, case: str) -> None:
+    layout = CaseLayout(root, case)
+    write_claude_wrapper(layout)
+    os.execve(str(layout.chasmd), [str(layout.chasmd)], layout.env())
+
+
+def remote_coordinator(root: Path, case: str) -> None:
+    layout = CaseLayout(root, case)
+    ident = validate_agent_env(layout, layout.repo, "coordinator")
+    atomic_write(layout.dir / "coordinator-identity.json", json.dumps(ident, indent=2) + "\n")
+    atomic_write(layout.gates / "coordinator-ready", json.dumps(now_stamp()) + "\n")
+    deadline = time.monotonic_ns() + layout.gate_timeout_secs * 1_000_000_000
+    wait_for_gate(
+        layout.gates / "coordinator-go",
+        layout.gates / "abort",
+        deadline,
+        "coordinator-go",
+    )
+    res = subprocess.run(
+        [
+            str(layout.chasm),
+            "agent",
+            "new",
+            "--branch",
+            "worker",
+            f"run {layout.runner} worker {case}",
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    atomic_write(
+        layout.dir / "coordinator-spawn.json",
+        json.dumps(
+            {
+                "returncode": res.returncode,
+                "stdout": res.stdout,
+                "stderr": res.stderr,
+                **now_stamp(),
+            },
+            indent=2,
+        )
+        + "\n",
+    )
+    if res.returncode != 0:
+        sys.stderr.write(res.stdout + res.stderr)
+        sys.exit(res.returncode)
+
+
+def remote_worker(root: Path, case: str) -> None:
+    layout = CaseLayout(root, case)
+    ident = validate_agent_env(layout, layout.expected_worker_wt, "worker")
+    atomic_write(layout.dir / "worker-identity.json", json.dumps(ident, indent=2) + "\n")
+    atomic_write(layout.gates / "worker-ready", json.dumps(now_stamp()) + "\n")
+    deadline = time.monotonic_ns() + layout.gate_timeout_secs * 1_000_000_000
+    wait_for_gate(
+        layout.gates / "worker-go",
+        layout.gates / "abort",
+        deadline,
+        "worker-go",
+    )
+    # Re-validate checkout before mutating files or committing.
+    validate_agent_env(layout, layout.expected_worker_wt, "worker")
+    Path("worker-marker").write_text(f"{layout.nonce}\n")
+    layout.git("add", "worker-marker", cwd=Path.cwd())
+    layout.git("commit", "-q", "-m", f"worker {layout.nonce}", cwd=Path.cwd())
+    commit = layout.git("rev-parse", "HEAD", cwd=Path.cwd()).stdout.strip()
+    atomic_write(layout.dir / "worker-commit.txt", commit + "\n")
+    os.execv(str(layout.chasm), [str(layout.chasm), "worktree", "merge", "worker"])
+
+
+def remote_setup_case(root: Path, case: str) -> None:
+    layout = CaseLayout(root, case)
+    layout.ensure_dirs()
+    write_claude_wrapper(layout)
+    atomic_write(layout.fake / "script-default", "### respond\n")
+    layout.repo.mkdir(parents=True, exist_ok=True)
+    layout.git("init", "-q", "-b", "main")
+    layout.git("commit", "-q", "--allow-empty", "-m", "initial")
+
+    # Verify channel resolution BEFORE starting daemon.
+    ch = layout.chasm_cmd("ctl", "channel")
+    kv = parse_kv(ch.stdout)
+    if (
+        kv.get("channel") != layout.channel
+        or kv.get("data_dir") != str(layout.expected_data_dir)
+        or kv.get("runtime_dir") != str(layout.expected_runtime_dir)
+    ):
+        raise RuntimeError(f"unexpected channel resolution: {ch.stdout!r}")
+
+    real_runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    unit_dir = Path(real_runtime) / "systemd/user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    unit_path = unit_dir / layout.daemon_unit
+    unit_body = textwrap.dedent(
+        f"""\
+        [Unit]
+        Description=Chasm remote logout test ({case} {layout.run_id})
+
+        [Service]
+        Type=exec
+        Slice={layout.slice_name}
+        ExecStart=/usr/bin/python3 -I {layout.runner} daemon {case}
+        WorkingDirectory={layout.repo}
+        Restart=no
+        KillMode=process
+        TimeoutStopSec=15s
+        UMask=0077
+        StandardOutput=journal
+        StandardError=journal
+        """
+    )
+    atomic_write(unit_path, unit_body, 0o644)
+    systemctl_user("daemon-reload")
+    systemctl_user("start", layout.daemon_unit)
+    info = wait_daemon_ready(layout)
+
+    ch2 = layout.chasm_cmd("ctl", "channel")
+    kv2 = parse_kv(ch2.stdout)
+    if (
+        kv2.get("channel") != layout.channel
+        or kv2.get("data_dir") != str(layout.expected_data_dir)
+        or kv2.get("runtime_dir") != str(layout.expected_runtime_dir)
+    ):
+        raise RuntimeError(f"post-start channel mismatch: {ch2.stdout!r}")
+    layout.chasm_cmd("ctl", "project", "add", str(layout.repo))
+    info["channel"] = layout.channel
+    info["data_dir"] = str(layout.expected_data_dir)
+    info["runtime_dir"] = str(layout.expected_runtime_dir)
+    info["daemon_unit"] = layout.daemon_unit
+    info["slice"] = layout.slice_name
+    append_event(layout.events, case, "daemon_started", daemon=info)
+    print(json.dumps(info))
+
+
+def remote_start_coord(root: Path, case: str, timeout: int) -> dict[str, Any]:
+    layout = CaseLayout(root, case)
+    layout.chasm_cmd("agent", "new", f"run {layout.runner} coordinator {case}")
+    deadline = time.monotonic_ns() + timeout * 1_000_000_000
+    wait_for_gate(
+        layout.gates / "coordinator-ready",
+        layout.gates / "abort",
+        deadline,
+        "coordinator-ready",
+    )
+    ident = json.loads((layout.dir / "coordinator-identity.json").read_text())
+    coord_id = ident["CHASM_SESSION"]
+    agents = list_agents(layout, archived=True)
+    if len(agents) != 1 or agents[0].get("session") != coord_id:
+        raise RuntimeError(f"expected single coordinator {coord_id}, got {agents}")
+    if verify_marker_on_main(layout):
+        raise RuntimeError("marker already present before logout")
+    return append_event(
+        layout.events,
+        case,
+        "prompt_accepted",
+        coordinator_session_id=coord_id,
+        coordinator_worktree=ident["CHASM_WORKTREE"],
+    )
+
+
+def _prepare_worker_live(layout: CaseLayout, timeout: int) -> dict[str, Any]:
+    remote_start_coord(layout.root, layout.case, timeout)
+    atomic_write(layout.gates / "coordinator-go", "go\n")
+    deadline = time.monotonic_ns() + timeout * 1_000_000_000
+    wait_for_gate(
+        layout.gates / "worker-ready",
+        layout.gates / "abort",
+        deadline,
+        "worker-ready",
+    )
+    coord_ident = json.loads((layout.dir / "coordinator-identity.json").read_text())
+    worker_ident = json.loads((layout.dir / "worker-identity.json").read_text())
+    coord_id = coord_ident["CHASM_SESSION"]
+    worker_id = worker_ident["CHASM_SESSION"]
+    worker_wt = worker_ident["CHASM_WORKTREE"]
+    if worker_ident["CHASM_CHANNEL"] != layout.channel:
+        raise RuntimeError(f"worker channel mismatch: {worker_ident}")
+    if Path(worker_wt).resolve() != layout.expected_worker_wt.resolve():
+        raise RuntimeError(f"unexpected worker worktree: {worker_wt}")
+    while time.monotonic_ns() < deadline:
+        ok, _ = check_parent_idle_after_turn1(layout)
+        if ok:
+            break
+        time.sleep(0.1)
+    else:
+        raise TimeoutError("coordinator did not return to idle after spawning worker")
+    snap = capture_worker_snapshot(layout, coord_id, worker_id, worker_wt)
+    append_event(layout.events, layout.case, "worker_ready_snapshot", snapshot=snap)
+    return snap
+
+
+def remote_run_restart(root: Path, case: str, timeout: int) -> None:
+    layout = CaseLayout(root, case)
+    deadline = time.monotonic_ns() + timeout * 1_000_000_000
+    before = _prepare_worker_live(layout, timeout)
+    coord_id = before["coordinator_session_id"]
+    worker_id = before["worker_session_id"]
+    worker_wt = before["worker_worktree"]
+
+    # Restart ONLY chasmd under systemd --user (KillMode=process).
+    systemctl_user("restart", layout.daemon_unit)
+    after_daemon = wait_daemon_ready(layout, prev_pid=before["daemon_pid"], timeout=30.0)
+    if after_daemon["pid"] == before["daemon_pid"]:
+        raise AssertionError("daemon PID did not change across restart")
+
+    # Poll for worker reattachment until deadline.
+    after: dict[str, Any] | None = None
+    last_err = ""
+    while time.monotonic_ns() < deadline:
+        try:
+            after = capture_worker_snapshot(layout, coord_id, worker_id, worker_wt)
+            break
+        except Exception as exc:
+            last_err = str(exc)
+            time.sleep(0.1)
+    if after is None:
+        raise AssertionError(f"worker not reattached after restart: {last_err}")
+
+    if after["worker_run"] != before["worker_run"]:
+        raise AssertionError(f"worker run ID changed: {before['worker_run']} -> {after['worker_run']}")
+    require_same_process(
+        (before["child_pid"], before["child_starttime"]),
+        (after["child_pid"], after["child_starttime"]),
+        "child",
+    )
+    require_same_process(
+        (before["shim_pid"], before["shim_starttime"]),
+        (after["shim_pid"], after["shim_starttime"]),
+        "shim",
+    )
+    if before["worker_launch_count"] != 1 or after["worker_launch_count"] != 1:
+        raise AssertionError(
+            f"duplicate worker launch: {before['worker_launch_count']} -> {after['worker_launch_count']}"
+        )
+    all_workers = [a for a in list_agents(layout, archived=True) if a.get("session") != coord_id]
+    if len(all_workers) != 1 or all_workers[0].get("session") != worker_id:
+        raise AssertionError(f"unexpected workers after restart: {all_workers}")
+
+    atomic_write(layout.gates / "worker-go", json.dumps(now_stamp()) + "\n")
+    last_reason = ""
+    while time.monotonic_ns() < deadline:
+        ok, last_reason = check_merge_complete(layout, worker_id, worker_wt)
+        if ok:
+            break
+        time.sleep(0.1)
+    else:
+        raise TimeoutError(f"worker did not merge after restart: {last_reason}")
+
+    invariants = verify_merge_invariants(layout, coord_id, worker_id, worker_wt)
+    print(
+        json.dumps(
+            {
+                "status": "pass",
+                "case": case,
+                "before": before,
+                "after": after,
+                "invariants": invariants,
+            }
+        )
+    )
+
+
+def _run_offline_observer(
+    layout: CaseLayout,
+    timeout: int,
+    body: Callable[[str, int, Callable[[], None]], dict[str, Any]],
+) -> None:
+    baseline_boot = read_boot_id()
+    phase = "arming"
+    max_offline_sessions = 0
+    offline_samples = 0
+    watch_started: dict[str, Any] | None = None
+    try:
+        baseline_sessions = qualifying_sessions(layout.uid)
+        if not baseline_sessions:
+            raise RuntimeError(
+                "observer saw zero qualifying login sessions at baseline; cannot prove logout transition"
+            )
+        append_event(
+            layout.events,
+            layout.case,
+            "baseline_login_observed",
+            sessions=baseline_sessions,
+        )
+        atomic_write(layout.gates / "observer-armed", json.dumps(now_stamp()) + "\n")
+
+        deadline = time.monotonic_ns() + timeout * 1_000_000_000
+        phase = "waiting_last_logout"
+        while True:
+            if read_boot_id() != baseline_boot:
+                raise RuntimeError("host rebooted during test")
+            if time.monotonic_ns() >= deadline:
+                raise TimeoutError(
+                    f"timed out waiting for last logout; sessions={qualifying_sessions(layout.uid)}"
+                )
+            if not qualifying_sessions(layout.uid):
+                break
+            time.sleep(0.1)
+        watch_started = append_event(layout.events, layout.case, "last_logout_observed", sessions=[])
+
+        def check_offline() -> None:
+            nonlocal max_offline_sessions, offline_samples
+            if read_boot_id() != baseline_boot:
+                raise RuntimeError("host rebooted during offline window")
+            cur = qualifying_sessions(layout.uid)
+            offline_samples += 1
+            if cur:
+                max_offline_sessions = max(max_offline_sessions, len(cur))
+                raise RuntimeError(f"qualifying login appeared during offline window: {cur}")
+
+        phase = "observing_offline"
+        payload = body(baseline_boot, deadline, check_offline)
+        check_offline()
+        watch_ended = append_event(
+            layout.events,
+            layout.case,
+            "offline_complete",
+            max_sessions_during_offline=max_offline_sessions,
+            offline_samples=offline_samples,
+        )
+        atomic_write(
+            layout.result,
+            json.dumps(
+                {
+                    "status": "offline_complete",
+                    "case": layout.case,
+                    "boot_id": baseline_boot,
+                    "max_sessions_during_offline": max_offline_sessions,
+                    "offline_samples": offline_samples,
+                    "offline_watch_started_utc": watch_started["utc"],
+                    "offline_watch_ended_utc": watch_ended["utc"],
+                    **payload,
+                    **now_stamp(),
+                },
+                indent=2,
+            )
+            + "\n",
+        )
+    except Exception as exc:
+        append_event(layout.events, layout.case, "observer_failed", phase=phase, error=str(exc))
+        atomic_write(layout.gates / "abort", f"{phase}: {exc}\n")
+        atomic_write(
+            layout.result,
+            json.dumps(
+                {
+                    "status": "failed",
+                    "case": layout.case,
+                    "phase": phase,
+                    "error": str(exc),
+                    "boot_id": baseline_boot,
+                    "max_sessions_during_offline": max_offline_sessions,
+                    "offline_samples": offline_samples,
+                    **now_stamp(),
+                },
+                indent=2,
+            )
+            + "\n",
+        )
+        sys.exit(1)
+
+
+def remote_observe_logout(root: Path, case: str, timeout: int) -> None:
+    layout = CaseLayout(root, case)
+
+    def body(_boot: str, deadline: int, check_offline: Callable[[], None]) -> dict[str, Any]:
+        coord_ident = json.loads((layout.dir / "coordinator-identity.json").read_text())
+        coord_id = coord_ident["CHASM_SESSION"]
+
+        if case == "logout":
+            check_offline()
+            append_event(layout.events, case, "gate_released", gate="coordinator-go")
+            atomic_write(layout.gates / "coordinator-go", json.dumps(now_stamp()) + "\n")
+
+            worker_ready = layout.gates / "worker-ready"
+            while not worker_ready.exists():
+                check_offline()
+                if time.monotonic_ns() >= deadline:
+                    raise TimeoutError("timed out waiting for worker-ready")
+                time.sleep(0.05)
+            worker_ident = json.loads((layout.dir / "worker-identity.json").read_text())
+            worker_id = worker_ident["CHASM_SESSION"]
+            worker_wt = worker_ident["CHASM_WORKTREE"]
+            if worker_ident["CHASM_CHANNEL"] != layout.channel:
+                raise RuntimeError(f"worker channel mismatch: {worker_ident}")
+            if Path(worker_wt).resolve() != layout.expected_worker_wt.resolve():
+                raise RuntimeError(f"unexpected worker worktree: {worker_wt}")
+            append_event(
+                layout.events,
+                case,
+                "worker_created",
+                coordinator_session_id=coord_id,
+                worker_session_id=worker_id,
+                worker_worktree=worker_wt,
+            )
+
+            # Wait for coordinator turn 1 to settle before releasing worker so we prove
+            # the merge report wakes an idle coordinator.
+            while True:
+                check_offline()
+                ok, _ = check_parent_idle_after_turn1(layout)
+                if ok:
+                    break
+                if time.monotonic_ns() >= deadline:
+                    raise TimeoutError("timed out waiting for coordinator idle after turn 1")
+                time.sleep(0.1)
+            append_event(layout.events, case, "parent_idle_before_merge", gate="worker-go")
+            atomic_write(layout.gates / "worker-go", json.dumps(now_stamp()) + "\n")
+        elif case == "cut":
+            worker_ident = json.loads((layout.dir / "worker-identity.json").read_text())
+            worker_id = worker_ident["CHASM_SESSION"]
+            worker_wt = worker_ident["CHASM_WORKTREE"]
+            if Path(worker_wt).resolve() != layout.expected_worker_wt.resolve():
+                raise RuntimeError(f"unexpected worker worktree: {worker_wt}")
+            check_offline()
+            append_event(layout.events, case, "gate_released", gate="worker-go")
+            atomic_write(layout.gates / "worker-go", json.dumps(now_stamp()) + "\n")
+        else:
+            raise RuntimeError(f"unsupported observe-logout case: {case}")
+
+        # Watch passive filesystem/git markers without polling chasmd.sock during offline work.
+        merged_recorded = False
+        while True:
+            check_offline()
+            if not merged_recorded and verify_marker_on_main(layout):
+                append_event(
+                    layout.events,
+                    case,
+                    "worker_merged",
+                    coordinator_session_id=coord_id,
+                    worker_session_id=worker_id,
+                )
+                merged_recorded = True
+            if (
+                merged_recorded
+                and not Path(worker_wt).exists()
+                and received_contains(layout, "merged its worktree")
+            ):
+                break
+            if time.monotonic_ns() >= deadline:
+                raise TimeoutError(f"timed out waiting for passive merge/wake; merged={merged_recorded}")
+            time.sleep(0.05)
+
+        # Now query chasmd to confirm final settled state and invariants.
+        last_reason = ""
+        while True:
+            check_offline()
+            ok, last_reason = check_merge_complete(layout, worker_id, worker_wt)
+            if ok:
+                append_event(
+                    layout.events,
+                    case,
+                    "parent_next_turn",
+                    coordinator_session_id=coord_id,
+                    worker_session_id=worker_id,
+                )
+                break
+            if time.monotonic_ns() >= deadline:
+                raise TimeoutError(f"timed out verifying settled merge: {last_reason}")
+            time.sleep(0.1)
+
+        invariants = verify_merge_invariants(layout, coord_id, worker_id, worker_wt)
+        return {"invariants": invariants}
+
+    _run_offline_observer(layout, timeout, body)
+
+
+def remote_observe_heartbeat(root: Path, case: str, timeout: int, expected_prompt: str, scheduled_id: str) -> None:
+    layout = CaseLayout(root, case)
+
+    def body(_boot: str, deadline: int, check_offline: Callable[[], None]) -> dict[str, Any]:
+        # Fail if the heartbeat was already delivered while a login session was active.
+        if received_contains(layout, expected_prompt):
+            raise RuntimeError("heartbeat fired BEFORE last logout was observed")
+
+        while True:
+            check_offline()
+            if received_contains(layout, expected_prompt):
+                break
+            if time.monotonic_ns() >= deadline:
+                raise TimeoutError("timed out waiting for unattended heartbeat delivery")
+            time.sleep(0.2)
+        append_event(layout.events, case, "heartbeat_received", prompt=expected_prompt)
+
+        while True:
+            check_offline()
+            parent = read_agent(layout, "proj")
+            turns = parent.get("turns") or []
+            if (
+                parent.get("agent", {}).get("state") == "idle"
+                and parent.get("queued") == 0
+                and len(turns) == 2
+                and expected_prompt in turns[1].get("prompt", {}).get("text", "")
+            ):
+                break
+            if time.monotonic_ns() >= deadline:
+                raise TimeoutError(f"timed out waiting for heartbeat turn completion: {parent}")
+            time.sleep(0.2)
+        hb_res = layout.chasm_cmd("agent", "heartbeat", "list", "--agent", "proj", "--all", "--json")
+        beats = json.loads(hb_res.stdout) if hb_res.stdout.strip() else []
+        matched = [b for b in beats if b.get("id") == scheduled_id]
+        if len(matched) != 1:
+            raise RuntimeError(f"expected 1 heartbeat with id {scheduled_id!r}, got {beats}")
+        beat = matched[0]
+        ended = beat.get("ended")
+        if beat.get("runs") != 1 or not ended or ended[0] != {"Fired": {}}:
+            raise RuntimeError(f"unexpected heartbeat outcome: {beat}")
+        append_event(
+            layout.events,
+            case,
+            "heartbeat_turn_completed",
+            coordinator_session_id=parent.get("agent", {}).get("session"),
+            heartbeat_id=scheduled_id,
+            heartbeat_fired_ms=ended[1],
+        )
+        return {
+            "coordinator_session_id": parent.get("agent", {}).get("session"),
+            "heartbeat": beat,
+            "turn_count": len(turns),
+        }
+
+    _run_offline_observer(layout, timeout, body)
+
+
+def remote_record_login(root: Path, case: str) -> None:
+    layout = CaseLayout(root, case)
+    sessions = qualifying_sessions(layout.uid)
+    rec = append_event(layout.events, case, "next_login_observed", sessions=sessions)
+    print(json.dumps(rec))
+
+
+def remote_arm_observer(
+    root: Path, case: str, timeout: int, extra: list[str], *, announce: bool = True
+) -> None:
+    layout = CaseLayout(root, case)
+    cmd = [
+        "systemd-run",
+        "--user",
+        "--quiet",
+        f"--unit={layout.observer_unit}",
+        f"--slice={layout.slice_name}",
+        "--collect",
+        "--",
+        "/usr/bin/python3",
+        "-I",
+        str(layout.runner),
+    ]
+    if case == "heartbeat":
+        cmd.extend(["observe-heartbeat", case, str(timeout), extra[0], extra[1]])
+    else:
+        cmd.extend(["observe-logout", case, str(timeout)])
+    subprocess.run(cmd, env=systemd_env(), check=True, timeout=15)
+    deadline = time.monotonic() + 15
+    while not (layout.gates / "observer-armed").exists():
+        if time.monotonic() >= deadline:
+            st = systemctl_user("status", layout.observer_unit, "--no-pager", check=False)
+            raise TimeoutError(
+                f"observer {layout.observer_unit} failed to arm:\n{st.stdout}{st.stderr}"
+            )
+        time.sleep(0.05)
+    if announce:
+        print("ARMED", flush=True)
+
+
+def remote_arm_logout(root: Path, case: str, timeout: int) -> None:
+    remote_start_coord(root, case, timeout)
+    remote_arm_observer(root, case, timeout, [], announce=True)
+
+
+def remote_arm_cut(root: Path, case: str, timeout: int) -> None:
+    layout = CaseLayout(root, case)
+    snap = _prepare_worker_live(layout, timeout)
+    remote_arm_observer(root, case, timeout, [], announce=False)
+    # Revalidate worker liveness immediately before emitting CUT_READY.
+    snap_now = capture_worker_snapshot(
+        layout, snap["coordinator_session_id"], snap["worker_session_id"], snap["worker_worktree"]
+    )
+    require_same_process(
+        (snap["child_pid"], snap["child_starttime"]),
+        (snap_now["child_pid"], snap_now["child_starttime"]),
+        "worker child before cut",
+    )
+    require_same_process(
+        (snap["shim_pid"], snap["shim_starttime"]),
+        (snap_now["shim_pid"], snap_now["shim_starttime"]),
+        "worker shim before cut",
+    )
+    print(json.dumps({"ready": "CUT_READY", "snapshot": snap_now}), flush=True)
+    # Exit as soon as sshd closes stdin or our parent dies so we do not hold
+    # session-*.scope in State=closing after TCP close.
+    orig_ppid = os.getppid()
+    deadline = time.monotonic() + max(timeout, 60)
+    while time.monotonic() < deadline:
+        if os.getppid() != orig_ppid:
+            break
+        rlist, _, _ = select.select([sys.stdin], [], [], 0.2)
+        if rlist:
+            if not os.read(sys.stdin.fileno(), 1):
+                break
+
+
+def remote_arm_heartbeat(root: Path, case: str, timeout: int, delay_secs: int) -> None:
+    layout = CaseLayout(root, case)
+    layout.chasm_cmd("agent", "new", "--wait", "--timeout", "60s", "done init")
+    hb_prompt = f"heartbeat-proof-{layout.nonce}"
+    layout.chasm_cmd(
+        "agent", "heartbeat", "add", "--agent", "proj", "--in", f"{delay_secs}s", "--name", "unattended", hb_prompt
+    )
+    lst = layout.chasm_cmd("agent", "heartbeat", "list", "--agent", "proj", "--json")
+    beats = json.loads(lst.stdout) if lst.stdout.strip() else []
+    if len(beats) != 1:
+        raise RuntimeError(f"expected 1 scheduled heartbeat, got {beats}")
+    append_event(layout.events, case, "heartbeat_scheduled", prompt=hb_prompt, heartbeat=beats[0])
+    remote_arm_observer(root, case, timeout, [hb_prompt, beats[0]["id"]])
+
+
+def remote_suspend_info() -> dict[str, Any]:
+    errors: list[str] = []
+
+    def run_cmd(cmd: list[str]) -> tuple[int, str, str]:
+        try:
+            res = subprocess.run(
+                cmd, env=systemd_env(), text=True, capture_output=True, check=False, timeout=10
+            )
+            return res.returncode, res.stdout.strip(), res.stderr.strip()
+        except Exception as exc:
+            errors.append(f"{cmd[0]}: {exc}")
+            return -1, "", str(exc)
+
+    user = os.environ.get("USER") or str(os.getuid())
+    _, linger, _ = run_cmd(["loginctl", "show-user", user, "-p", "Linger", "--value"])
+    _, virt, _ = run_cmd(["systemd-detect-virt"])
+    bus_rc, bus_out, bus_err = run_cmd(
+        [
+            "busctl",
+            "get-property",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "IdleAction",
+            "IdleActionUSec",
+        ]
+    )
+    logind_idle_action: str | None = None
+    logind_idle_usec: int | None = None
+    if bus_rc == 0:
+        lines = bus_out.splitlines()
+        if lines and lines[0].startswith("s "):
+            logind_idle_action = lines[0].split(" ", 1)[1].strip('"')
+        if len(lines) > 1 and lines[1].startswith("t "):
+            raw = lines[1].split(" ", 1)[1].strip()
+            logind_idle_usec = int(raw) if raw.isdigit() else None
+    else:
+        errors.append(f"busctl IdleAction: rc={bus_rc} {bus_err}")
+
+    sleep_targets = {}
+    for target in (
+        "sleep.target",
+        "suspend.target",
+        "hibernate.target",
+        "hybrid-sleep.target",
+    ):
+        _, out, _ = run_cmd(["systemctl", "is-enabled", target])
+        sleep_targets[target] = out or "unknown"
+
+    r_act_rc, r_act_out, _ = run_cmd(["systemctl", "is-active", "rroute-idle.timer"])
+    r_en_rc, r_en_out, _ = run_cmd(["systemctl", "is-enabled", "rroute-idle.timer"])
+    rroute_timer_active = (r_act_rc == 0 and r_act_out == "active")
+    rroute_timer_enabled = r_en_out if r_en_rc == 0 else (r_en_out or None)
+
+    _, sys_timers, _ = run_cmd(["systemctl", "list-timers", "--all", "--no-pager"])
+    _, user_timers, _ = run_cmd(["systemctl", "--user", "list-timers", "--all", "--no-pager"])
+    _, inhibitors, _ = run_cmd(["systemd-inhibit", "--list", "--no-pager"])
+
+    suspend_actions = {"suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate"}
+    auto_suspend: bool | None
+    if rroute_timer_active or (logind_idle_action in suspend_actions):
+        auto_suspend = True
+    elif logind_idle_action is not None:
+        auto_suspend = False
+    else:
+        auto_suspend = None
+
+    return {
+        "host": run_cmd(["hostname"])[1],
+        "virtualization": virt or "unknown",
+        "linger": linger or "unknown",
+        "logind_idle_action": logind_idle_action,
+        "logind_idle_usec": logind_idle_usec,
+        "sleep_targets": sleep_targets,
+        "rroute_idle_timer_active": rroute_timer_active,
+        "rroute_timer_enabled": rroute_timer_enabled,
+        "idle_inhibitors": inhibitors.splitlines() if inhibitors else [],
+        "system_timers_summary": [
+            line for line in sys_timers.splitlines() if any(k in line.lower() for k in ("idle", "suspend", "sleep", "rroute"))
+        ],
+        "user_timers_summary": [
+            line for line in user_timers.splitlines() if any(k in line.lower() for k in ("idle", "suspend", "sleep", "rroute"))
+        ],
+        "automatic_idle_suspend": auto_suspend,
+        "errors": errors,
+        "note": (
+            "Chasm's Linux idle inhibitor (systemd-inhibit --what=idle) only covers "
+            "working turns; an idle daemon does not block host suspend."
+        ),
+    }
+
+
+def remote_cleanup(root: Path, run_id: str) -> None:
+    sentinel = root / SENTINEL_NAME
+    if not root.exists():
+        print(json.dumps({"cleaned": True, "already_absent": True, "root": str(root)}))
+        return
+    if not sentinel.is_file() or sentinel.read_text().strip() != run_id:
+        raise RuntimeError(f"refusing to clean {root}: sentinel mismatch")
+    if root.is_symlink() or root.stat().st_uid != os.getuid():
+        raise RuntimeError(f"refusing to clean {root}: unsafe ownership or symlink")
+
+    errors: list[str] = []
+    real_runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    unit_dir = Path(real_runtime) / "systemd/user"
+    prefix = f"chasm-test-{run_id}-"
+    parent_slice = f"chasm-test-{run_id}.slice"
+
+    # Signal all gates to abort first.
+    for short in CASE_DIRS.values():
+        g = root / short / "g"
+        if g.is_dir():
+            try:
+                atomic_write(g / "abort", "cleanup\n")
+            except OSError as exc:
+                errors.append(f"abort gate {g}: {exc}")
+
+    # Stop observers, daemons, kill slice cgroups, then stop slices (strictly cgroup-scoped).
+    for short in CASE_DIRS.values():
+        up = f"{prefix}{short}"
+        systemctl_user("stop", f"{up}-observer.service", check=False, timeout=10)
+        systemctl_user("stop", f"{up}-daemon.service", check=False, timeout=15)
+        systemctl_user("kill", "--signal=SIGTERM", f"{up}.slice", check=False, timeout=10)
+    time.sleep(0.3)
+    for short in CASE_DIRS.values():
+        up = f"{prefix}{short}"
+        systemctl_user("kill", "--signal=SIGKILL", f"{up}.slice", check=False, timeout=10)
+        systemctl_user("stop", f"{up}.slice", check=False, timeout=10)
+    systemctl_user("stop", parent_slice, check=False, timeout=10)
+
+    # Remove runtime unit files and reload.
+    if unit_dir.is_dir():
+        for f in unit_dir.glob(f"{prefix}*"):
+            try:
+                f.unlink()
+            except OSError as exc:
+                errors.append(f"unlink {f}: {exc}")
+    systemctl_user("daemon-reload", check=False)
+    for short in CASE_DIRS.values():
+        up = f"{prefix}{short}"
+        systemctl_user("reset-failed", f"{up}-daemon.service", check=False)
+        systemctl_user("reset-failed", f"{up}-observer.service", check=False)
+        systemctl_user("reset-failed", f"{up}.slice", check=False)
+    systemctl_user("reset-failed", parent_slice, check=False)
+
+    shutil.rmtree(root)
+
+    # Verify postconditions: no unit files, no active/loaded units matching this run_id.
+    remaining_unit_files = [str(p) for p in unit_dir.glob(f"{prefix}*")] if unit_dir.is_dir() else []
+    listed = systemctl_user(
+        "list-units", "--all", "--no-legend", "--plain", f"{prefix}*", parent_slice, check=False
+    )
+    emergency_prefix = f"{prefix}emergency-cleanup"
+    remaining_units = [
+        line.split()[0]
+        for line in listed.stdout.splitlines()
+        if line.strip() and not line.split()[0].startswith(emergency_prefix)
+    ]
+    cleaned = (
+        not root.exists()
+        and not remaining_unit_files
+        and not remaining_units
+        and not errors
+    )
+    print(
+        json.dumps(
+            {
+                "cleaned": cleaned,
+                "root": str(root),
+                "remaining_units": remaining_units,
+                "remaining_unit_files": remaining_unit_files,
+                "errors": errors,
+            }
+        )
+    )
+    if not cleaned:
+        sys.exit(1)
+
+
+def runner_main(argv: list[str]) -> None:
+    cmd = argv[0]
+    root = Path(os.path.dirname(os.path.abspath(__file__)))
+    if cmd == "daemon":
+        remote_daemon(root, argv[1])
+    elif cmd == "coordinator":
+        remote_coordinator(root, argv[1])
+    elif cmd == "worker":
+        remote_worker(root, argv[1])
+    elif cmd == "setup-case":
+        remote_setup_case(root, argv[1])
+    elif cmd == "arm-logout":
+        remote_arm_logout(root, argv[1], int(argv[2]))
+    elif cmd == "arm-cut":
+        remote_arm_cut(root, argv[1], int(argv[2]))
+    elif cmd == "arm-heartbeat":
+        remote_arm_heartbeat(root, argv[1], int(argv[2]), int(argv[3]))
+    elif cmd == "run-restart":
+        remote_run_restart(root, argv[1], int(argv[2]))
+    elif cmd == "observe-logout":
+        remote_observe_logout(root, argv[1], int(argv[2]))
+    elif cmd == "observe-heartbeat":
+        remote_observe_heartbeat(root, argv[1], int(argv[2]), argv[3], argv[4])
+    elif cmd == "record-login":
+        remote_record_login(root, argv[1])
+    elif cmd == "suspend-info":
+        print(json.dumps(remote_suspend_info(), indent=2))
+    elif cmd == "cleanup":
+        remote_cleanup(Path(argv[1]), argv[2])
+    else:
+        raise RuntimeError(f"unknown runner command: {cmd}")
+
+
+# ---------------------------------------------------------------------------
+# Local controller
+# ---------------------------------------------------------------------------
+
+
+def validate_host(host: str) -> None:
+    if not host or host.startswith("-"):
+        raise ValueError(f"invalid SSH destination: {host!r}")
+
+
+def validate_known_hosts(known_hosts: str | None) -> str | None:
+    if not known_hosts:
+        return None
+    resolved = Path(known_hosts).expanduser().resolve()
+    forbidden = (Path.home() / ".ssh" / "known_hosts").resolve()
+    if resolved == forbidden:
+        raise ValueError(f"refusing to use default known_hosts file: {resolved}")
+    return str(resolved)
+
+
+def build_ssh_cmd(host: str, known_hosts: str | None) -> list[str]:
+    validate_host(host)
+    cmd = [
+        "ssh",
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "GlobalKnownHostsFile=/dev/null",
+        "-o",
+        "UpdateHostKeys=no",
+        "-o",
+        "ControlMaster=no",
+        "-o",
+        "ControlPath=none",
+        "-o",
+        "ControlPersist=no",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "ConnectTimeout=10",
+    ]
+    if known_hosts:
+        cmd.extend(["-o", f"UserKnownHostsFile={known_hosts}"])
+    cmd.extend(["--", host])
+    return cmd
+
+
+def ssh_run(
+    host: str,
+    known_hosts: str | None,
+    remote_cmd: str,
+    *,
+    input_bytes: bytes | None = None,
+    check: bool = True,
+    timeout: int = 120,
+) -> subprocess.CompletedProcess[bytes]:
+    res = subprocess.run(
+        [*build_ssh_cmd(host, known_hosts), remote_cmd],
+        input=input_bytes,
+        capture_output=True,
+        check=False,
+        timeout=timeout,
+    )
+    if check and res.returncode != 0:
+        raise RuntimeError(
+            f"ssh failed ({res.returncode}): {remote_cmd}\n"
+            f"stdout: {res.stdout.decode(errors='replace')}\n"
+            f"stderr: {res.stderr.decode(errors='replace')}"
+        )
+    return res
+
+
+def ssh_text(
+    host: str,
+    known_hosts: str | None,
+    remote_cmd: str,
+    *,
+    check: bool = True,
+    timeout: int = 120,
+) -> str:
+    return ssh_run(host, known_hosts, remote_cmd, check=check, timeout=timeout).stdout.decode(
+        errors="replace"
+    )
+
+
+def event_map(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for ev in events:
+        out.setdefault(ev["event"], ev)
+    return out
+
+
+def fetch_case_artifacts(
+    host: str, known_hosts: str | None, root: str, short: str
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    script = (
+        f"cat {sh_quote(f'{root}/{short}/result.json')} 2>/dev/null || echo '{{}}'; "
+        f"echo '__EVENTS_SPLIT__'; "
+        f"cat {sh_quote(f'{root}/{short}/events.jsonl')} 2>/dev/null || true"
+    )
+    out = ssh_text(host, known_hosts, script, check=True, timeout=30)
+    res_raw, ev_raw = out.split("__EVENTS_SPLIT__", 1)
+    result = json.loads(res_raw.strip() or "{}")
+    events = [json.loads(line) for line in ev_raw.splitlines() if line.strip()]
+    return result, events
+
+
+def verify_order(events_by_name: dict[str, dict[str, Any]], sequence: list[str]) -> list[str]:
+    missing = [name for name in sequence if name not in events_by_name]
+    if missing:
+        raise AssertionError(f"missing events: {missing}; present={list(events_by_name)}")
+    boot_ids = {events_by_name[name].get("boot_id") for name in sequence}
+    if len(boot_ids) != 1:
+        raise AssertionError(f"boot_id changed across events: {boot_ids}")
+    stamps = [events_by_name[name]["monotonic_ns"] for name in sequence]
+    for i in range(len(sequence) - 1):
+        a, b = sequence[i], sequence[i + 1]
+        ta, tb = stamps[i], stamps[i + 1]
+        if i == len(sequence) - 2 and sequence[-1] == "next_login_observed":
+            if not (ta < tb):
+                raise AssertionError(f"expected {a} ({ta}) < {b} ({tb})")
+        elif not (ta <= tb):
+            raise AssertionError(f"expected {a} ({ta}) <= {b} ({tb})")
+    if sequence[-1] == "next_login_observed":
+        prev_name = sequence[-2]
+        prev_ns = events_by_name[prev_name]["monotonic_ns"]
+        sessions = events_by_name["next_login_observed"].get("sessions") or []
+        if not sessions:
+            raise AssertionError("next_login_observed reported zero qualifying sessions")
+        for sess in sessions:
+            ts_us = sess.get("timestamp_monotonic_us")
+            if ts_us is None:
+                raise AssertionError(f"next login session missing TimestampMonotonic: {sess}")
+            if ts_us * 1000 <= prev_ns:
+                raise AssertionError(
+                    f"next login session {sess} started at {ts_us * 1000}ns <= {prev_name} {prev_ns}ns"
+                )
+    return sequence
+
+
+def upload_bytes(host: str, known_hosts: str | None, remote_path: str, data: bytes, mode: str) -> None:
+    cmd = f"cat >| {sh_quote(remote_path)} && chmod {mode} {sh_quote(remote_path)}"
+    ssh_run(host, known_hosts, cmd, input_bytes=data, check=True, timeout=180)
+
+
+def allocate_remote_root(
+    host: str, known_hosts: str | None, run_id: str
+) -> tuple[str, dict[str, Any]]:
+    pre_script = textwrap.dedent(
+        """\
+        set -euo pipefail
+        /usr/bin/python3 -I - <<'PY'
+        import json, os, subprocess, sys
+        uid = os.getuid()
+        user = subprocess.check_output(["id", "-un"], text=True).strip()
+        arch = os.uname().machine
+        linger = subprocess.check_output(["loginctl", "show-user", str(uid), "-p", "Linger", "--value"], text=True).strip()
+        subprocess.run(["systemctl", "--user", "show-environment"], check=True, stdout=subprocess.DEVNULL)
+        kv = dict(line.split("=", 1) for line in subprocess.check_output(["loginctl", "show-user", str(uid), "-p", "Sessions"], text=True).splitlines() if "=" in line)
+        sids = [s for s in kv.get("Sessions", "").split() if s]
+        qual = []
+        for sid in sids:
+            out = subprocess.check_output(["loginctl", "show-session", sid, "-p", "Class"], text=True)
+            cls = out.split("=", 1)[1].strip() if "=" in out else ""
+            if cls in {"user", "user-early", "user-incomplete"}:
+                qual.append(sid)
+        print(json.dumps({"uid": uid, "user": user, "arch": arch, "linger": linger, "qualifying_sessions": qual}))
+        PY
+        """
+    )
+    pre = json.loads(ssh_text(host, known_hosts, pre_script, timeout=20).strip())
+    if pre["arch"] != "x86_64":
+        raise RuntimeError(f"expected x86_64 host, got {pre['arch']}")
+    if pre["linger"] != "yes":
+        raise RuntimeError(f"systemd lingering is not enabled for {pre['user']}: Linger={pre['linger']}")
+    if len(pre["qualifying_sessions"]) != 1:
+        raise RuntimeError(
+            f"expected exactly 1 qualifying login session for {pre['user']} during preflight, got {pre['qualifying_sessions']}"
+        )
+
+    root = ssh_text(
+        host,
+        known_hosts,
+        f"d=$(mktemp -d /tmp/cr-{run_id[:6]}-XXXX) && chmod 700 \"$d\" && mkdir -p \"$d/bin\" && chmod 700 \"$d/bin\" && printf '%s' \"$d\"",
+        timeout=20,
+    ).strip()
+    upload_bytes(host, known_hosts, f"{root}/{SENTINEL_NAME}", f"{run_id}\n".encode(), "600")
+    upload_bytes(host, known_hosts, f"{root}/runner.py", Path(__file__).read_bytes(), "700")
+    return root, pre
+
+
+def deploy_into(
+    host: str,
+    known_hosts: str | None,
+    root: str,
+    pre: dict[str, Any],
+    binaries_dir: Path,
+    run_id: str,
+    cases: list[str],
+    timeout_secs: int,
+) -> dict[str, Any]:
+    for name in BINARIES:
+        p = binaries_dir / name
+        if not p.is_file() or not os.access(p, os.X_OK):
+            raise RuntimeError(f"missing executable binary: {p}")
+
+    nonces = {c: f"{run_id}-{c}-{secrets.token_hex(4)}" for c in ALL_CASES if c in CASE_DIRS}
+    meta = {
+        "run_id": run_id,
+        "user": pre["user"],
+        "uid": pre["uid"],
+        "nonces": nonces,
+        "cases": cases,
+        "timeout_secs": timeout_secs,
+    }
+    upload_bytes(
+        host, known_hosts, f"{root}/meta.json", (json.dumps(meta, indent=2) + "\n").encode(), "600"
+    )
+
+    digests: dict[str, str] = {}
+    for name in BINARIES:
+        data = (binaries_dir / name).read_bytes()
+        digests[name] = hashlib.sha256(data).hexdigest()
+        upload_bytes(host, known_hosts, f"{root}/bin/{name}", data, "755")
+
+    verify_lines = ["set -euo pipefail"]
+    for name in BINARIES:
+        verify_lines.append(
+            f"echo '{digests[name]}  {root}/bin/{name}' | sha256sum -c - >/dev/null"
+        )
+    for name in ("chasm", "chasmd", "chasm-shim"):
+        verify_lines.append(
+            f"env -u CHASM_CHANNEL -u CHASM_SESSION {sh_quote(f'{root}/bin/{name}')} --version"
+        )
+    ver_out = ssh_text(host, known_hosts, "\n".join(verify_lines), timeout=30).strip().splitlines()
+    builds = {line.split(" ", 1)[0]: line.split(" ", 1)[1] for line in ver_out if " " in line}
+    if len(set(builds.values())) != 1:
+        raise RuntimeError(f"mismatched binary versions: {builds}")
+
+    meta["digests"] = digests
+    meta["build"] = next(iter(builds.values()))
+    meta["preflight"] = pre
+    return meta
+
+
+def arm_emergency_cleanup(host: str, known_hosts: str | None, root: str, run_id: str, delay_secs: int) -> str:
+    unit = f"chasm-test-{run_id}-emergency-cleanup"
+    cmd = (
+        f"systemd-run --user --quiet --on-active={delay_secs}s --unit={unit} -- "
+        f"/usr/bin/python3 -I {sh_quote(f'{root}/runner.py')} cleanup {sh_quote(root)} {run_id}"
+    )
+    ssh_text(host, known_hosts, cmd, timeout=20)
+    return unit
+
+
+def cancel_emergency_cleanup(host: str, known_hosts: str | None, unit: str) -> None:
+    ssh_text(
+        host,
+        known_hosts,
+        f"systemctl --user stop {unit}.timer {unit}.service 2>/dev/null || true; "
+        f"systemctl --user reset-failed {unit}.timer {unit}.service 2>/dev/null || true",
+        check=False,
+        timeout=20,
+    )
+
+
+def collect_offline_case(
+    host: str,
+    known_hosts: str | None,
+    root: str,
+    case: str,
+    daemon: dict[str, Any],
+    order_seq: list[str],
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    short = CASE_DIRS[case]
+    runner = f"{root}/runner.py"
+    next_login = json.loads(
+        ssh_text(host, known_hosts, f"/usr/bin/python3 -I {sh_quote(runner)} record-login {case}", timeout=30)
+    )
+    result, events = fetch_case_artifacts(host, known_hosts, root, short)
+    ev = event_map(events)
+    if result.get("status") != "offline_complete":
+        return {
+            "status": "fail",
+            "case": case,
+            "daemon": daemon,
+            "result": result,
+            "events": events,
+            "error": result.get("error") or f"observer did not complete (status={result.get('status')!r})",
+            **(extra or {}),
+        }
+    if result.get("max_sessions_during_offline", 1) != 0:
+        raise AssertionError(f"sessions seen during offline window: {result}")
+    order = verify_order(ev, order_seq)
+    out = {
+        "status": "pass",
+        "case": case,
+        "daemon": daemon,
+        "ordering": order,
+        "timestamps": {k: {"monotonic_ns": ev[k]["monotonic_ns"], "utc": ev[k]["utc"]} for k in order},
+        "max_sessions_during_offline": result["max_sessions_during_offline"],
+        "offline_samples": result.get("offline_samples"),
+        "offline_watch_started_utc": result.get("offline_watch_started_utc"),
+        "offline_watch_ended_utc": result.get("offline_watch_ended_utc"),
+        "next_login": next_login,
+        **(extra or {}),
+    }
+    if "invariants" in result:
+        out["invariants"] = result["invariants"]
+    if "heartbeat" in result:
+        beat = result["heartbeat"]
+        ended = beat.get("ended")
+        fired_ms = ended[1] if ended and len(ended) == 2 else None
+        logout_wall = ev["last_logout_observed"]["wall_ms"]
+        reconnect_wall = ev["next_login_observed"]["wall_ms"]
+        if fired_ms is None or not (logout_wall < fired_ms < reconnect_wall):
+            raise AssertionError(
+                f"heartbeat fired outside offline window: logout={logout_wall} fired={fired_ms} reconnect={reconnect_wall}"
+            )
+        out["heartbeat"] = beat
+    return out
+
+
+def run_case_logout(
+    host: str, known_hosts: str | None, root: str, timeout: int, offline_wait: int
+) -> dict[str, Any]:
+    case = "logout"
+    runner = f"{root}/runner.py"
+    daemon = json.loads(ssh_text(host, known_hosts, f"/usr/bin/python3 -I {sh_quote(runner)} setup-case {case}", timeout=60))
+    arm_out = ssh_text(host, known_hosts, f"/usr/bin/python3 -I {sh_quote(runner)} arm-logout {case} {timeout}", timeout=timeout + 20)
+    if "ARMED" not in arm_out:
+        raise RuntimeError(f"observer did not arm: {arm_out!r}")
+    time.sleep(offline_wait)
+    return collect_offline_case(
+        host,
+        known_hosts,
+        root,
+        case,
+        daemon,
+        [
+            "prompt_accepted",
+            "last_logout_observed",
+            "gate_released",
+            "worker_created",
+            "worker_merged",
+            "parent_next_turn",
+            "next_login_observed",
+        ],
+    )
+
+
+def run_case_cut(
+    host: str, known_hosts: str | None, root: str, timeout: int, offline_wait: int
+) -> dict[str, Any]:
+    case = "cut"
+    runner = f"{root}/runner.py"
+    daemon = json.loads(ssh_text(host, known_hosts, f"/usr/bin/python3 -I {sh_quote(runner)} setup-case {case}", timeout=60))
+    cut_cmd = f"/usr/bin/python3 -I {sh_quote(runner)} arm-cut {case} {timeout}"
+    proc = subprocess.Popen(
+        [*build_ssh_cmd(host, known_hosts), cut_cmd],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    snap: dict[str, Any] = {}
+    rc: int | None = None
+    try:
+        assert proc.stdout is not None
+        deadline = time.monotonic() + timeout + 20
+        line = ""
+        while time.monotonic() < deadline:
+            rlist, _, _ = select.select([proc.stdout], [], [], 0.5)
+            if rlist:
+                line = proc.stdout.readline().strip()
+                break
+        if not line:
+            raise TimeoutError("timed out waiting for CUT_READY from foreground SSH session")
+        ready = json.loads(line)
+        if ready.get("ready") != "CUT_READY":
+            raise RuntimeError(f"unexpected CUT_READY payload: {ready!r}")
+        snap = ready["snapshot"]
+        proc.kill()
+        rc = proc.wait(timeout=10)
+        if rc != -signal.SIGKILL:
+            raise AssertionError(f"expected ssh killed with SIGKILL (-9), got {rc}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    time.sleep(offline_wait)
+    return collect_offline_case(
+        host,
+        known_hosts,
+        root,
+        case,
+        daemon,
+        [
+            "worker_ready_snapshot",
+            "last_logout_observed",
+            "gate_released",
+            "worker_merged",
+            "parent_next_turn",
+            "next_login_observed",
+        ],
+        extra={
+            "failure_mode_note": "Abrupt local SSH client SIGKILL (TCP close), not a silent blackhole.",
+            "ssh_exit_code": rc,
+            "pre_cut_snapshot": snap,
+        },
+    )
+
+
+def run_case_restart(
+    host: str, known_hosts: str | None, root: str, timeout: int
+) -> dict[str, Any]:
+    case = "restart"
+    runner = f"{root}/runner.py"
+    ssh_text(host, known_hosts, f"/usr/bin/python3 -I {sh_quote(runner)} setup-case {case}", timeout=60)
+    out = ssh_text(host, known_hosts, f"/usr/bin/python3 -I {sh_quote(runner)} run-restart {case} {timeout}", timeout=timeout + 45)
+    return json.loads(out.strip())
+
+
+def run_case_heartbeat(
+    host: str, known_hosts: str | None, root: str, timeout: int, offline_wait: int
+) -> dict[str, Any]:
+    case = "heartbeat"
+    runner = f"{root}/runner.py"
+    daemon = json.loads(ssh_text(host, known_hosts, f"/usr/bin/python3 -I {sh_quote(runner)} setup-case {case}", timeout=60))
+    arm_out = ssh_text(
+        host,
+        known_hosts,
+        f"/usr/bin/python3 -I {sh_quote(runner)} arm-heartbeat {case} {timeout} {HEARTBEAT_DELAY_SECS}",
+        timeout=timeout + 20,
+    )
+    if "ARMED" not in arm_out:
+        raise RuntimeError(f"heartbeat observer did not arm: {arm_out!r}")
+    time.sleep(offline_wait)
+    return collect_offline_case(
+        host,
+        known_hosts,
+        root,
+        case,
+        daemon,
+        [
+            "heartbeat_scheduled",
+            "last_logout_observed",
+            "heartbeat_received",
+            "heartbeat_turn_completed",
+            "next_login_observed",
+        ],
+    )
+
+
+def run_case_suspend(host: str, known_hosts: str | None, extra_hosts: list[str]) -> dict[str, Any]:
+    runner_src = Path(__file__).read_bytes()
+    inner = (
+        "import os, shutil, subprocess, sys, tempfile\n"
+        "d = tempfile.mkdtemp(prefix='cr-susp-')\n"
+        "p = os.path.join(d, 'r.py')\n"
+        "try:\n"
+        "    with open(p, 'wb') as f:\n"
+        "        f.write(sys.stdin.buffer.read())\n"
+        "    rc = subprocess.run(['/usr/bin/python3', '-I', p, 'suspend-info'], check=False).returncode\n"
+        "finally:\n"
+        "    shutil.rmtree(d, ignore_errors=True)\n"
+        "sys.exit(rc)\n"
+    )
+    remote_cmd = f"/usr/bin/python3 -I -c {sh_quote(inner)}"
+    primary = json.loads(
+        ssh_run(host, known_hosts, remote_cmd, input_bytes=runner_src, check=True, timeout=30).stdout.decode()
+    )
+    others: dict[str, Any] = {}
+    for eh in extra_hosts:
+        if eh in ("cachy", "cachy-remote"):
+            # Inspect cachy via ssh without rroute syncing this working tree.
+            rhost = "cachy-remote" if eh == "cachy" else eh
+            res = ssh_run(rhost, None, remote_cmd, input_bytes=runner_src, check=False, timeout=30)
+            if res.returncode == 0:
+                others[eh] = json.loads(res.stdout.decode())
+            else:
+                # Fallback to rroute exec only if direct ssh alias isn't configured.
+                env = dict(os.environ, RROUTE_HOST="cachy-remote", RROUTE="1")
+                rr = subprocess.run(
+                    ["rroute", "exec", "--exclude", "history", "--", "python3", "-I", "scripts/test-remote-logout", "suspend-info"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                    timeout=30,
+                )
+                others[eh] = json.loads(rr.stdout) if rr.returncode == 0 else {"error": rr.stderr.strip() or res.stderr.decode(errors="replace").strip()}
+        else:
+            validate_host(eh)
+            res = ssh_run(eh, known_hosts, remote_cmd, input_bytes=runner_src, check=False, timeout=30)
+            others[eh] = json.loads(res.stdout.decode()) if res.returncode == 0 else {"error": res.stderr.decode(errors="replace").strip()}
+    return {
+        "status": "info",
+        "case": "suspend",
+        "target_host": {host: primary},
+        "additional_hosts": others,
+    }
+
+
+def print_summary(report: dict[str, Any]) -> None:
+    print()
+    for name, res in report["cases"].items():
+        status = res.get("status", "unknown").upper()
+        print(f"{status:5s} {name}")
+        if name == "logout" and status == "PASS":
+            inv = res["invariants"]
+            print(f"      coordinator={inv['coordinator_session_id']} worker={inv['worker_session_id']}")
+            print(f"      max_sessions_during_offline={res['max_sessions_during_offline']} samples={res['offline_samples']}")
+            for k in res["ordering"]:
+                ts = res["timestamps"][k]
+                print(f"      {k:24s} mono_ns={ts['monotonic_ns']} utc={ts['utc']}")
+        elif name == "cut" and status == "PASS":
+            inv = res["invariants"]
+            print(f"      ssh_exit={res['ssh_exit_code']} ({res['failure_mode_note']})")
+            print(f"      coordinator={inv['coordinator_session_id']} worker={inv['worker_session_id']}")
+            print(f"      max_sessions_during_offline={res['max_sessions_during_offline']} samples={res['offline_samples']}")
+        elif name == "restart" and status == "PASS":
+            b, a = res["before"], res["after"]
+            print(f"      daemon_pid: {b['daemon_pid']} -> {a['daemon_pid']} (changed)")
+            print(f"      shim_pid:   {b['shim_pid']} -> {a['shim_pid']} (survived, start={a['shim_starttime']})")
+            print(f"      child_pid:  {b['child_pid']} -> {a['child_pid']} (survived, start={a['child_starttime']})")
+            print(f"      worker_launches={a['worker_launch_count']} worker_run={a['worker_run']}")
+        elif name == "heartbeat" and status == "PASS":
+            hb = res["heartbeat"]
+            print(f"      heartbeat_id={hb.get('id')} ended={hb.get('ended')}")
+            print(f"      max_sessions_during_offline={res['max_sessions_during_offline']} samples={res['offline_samples']}")
+            for k in res["ordering"]:
+                ts = res["timestamps"][k]
+                print(f"      {k:24s} mono_ns={ts['monotonic_ns']} utc={ts['utc']}")
+        elif name == "suspend":
+            for h, info in res.get("target_host", {}).items():
+                print(
+                    f"      {h}: virt={info.get('virtualization')} linger={info.get('linger')} "
+                    f"auto_suspend={info.get('automatic_idle_suspend')} "
+                    f"logind_idle_action={info.get('logind_idle_action')} "
+                    f"rroute_timer_active={info.get('rroute_idle_timer_active')}"
+                )
+            for h, info in res.get("additional_hosts", {}).items():
+                if "error" in info:
+                    print(f"      {h}: error={info['error']}")
+                else:
+                    print(
+                        f"      {h}: virt={info.get('virtualization')} linger={info.get('linger')} "
+                        f"auto_suspend={info.get('automatic_idle_suspend')} "
+                        f"logind_idle_action={info.get('logind_idle_action')} "
+                        f"rroute_timer_active={info.get('rroute_idle_timer_active')}"
+                    )
+        elif status == "FAIL":
+            print(f"      error={res.get('error') or res.get('result', {}).get('error')}")
+    if "cleanup" in report:
+        c = report["cleanup"]
+        cstatus = "PASS" if c.get("cleaned") else "KEEP" if c.get("kept") else "FAIL"
+        print(f"{cstatus:5s} cleanup")
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--host", required=True, help="SSH destination (e.g. dev@5.222.113.109)")
+    p.add_argument("--known-hosts", help="Path to dedicated SSH known_hosts file (must not be ~/.ssh/known_hosts)")
+    p.add_argument("--binaries-dir", type=Path, help="Directory holding Linux x86-64 chasm, chasmd, chasm-shim, fake-claude")
+    p.add_argument("--case", default="all", choices=["all", *ALL_CASES], help="Subtest to run (default: all)")
+    p.add_argument("--suspend-check-host", action="append", default=[], help="Additional host to inspect suspend policy (e.g. cachy)")
+    p.add_argument("--timeout", type=int, default=60, help="Per-case remote behavioral deadline in seconds (default: 60)")
+    p.add_argument("--offline-wait", type=int, default=0, help="Local disconnected sleep in seconds (default: auto from timeout)")
+    p.add_argument("--keep", action="store_true", help="Keep remote temp dir and disposable units on exit")
+    p.add_argument("--json", action="store_true", help="Print full JSON report to stdout")
+    p.add_argument("--json-out", type=Path, help="Write full JSON report to this path")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    runner_cmds = {
+        "daemon",
+        "coordinator",
+        "worker",
+        "setup-case",
+        "arm-logout",
+        "arm-cut",
+        "arm-heartbeat",
+        "run-restart",
+        "observe-logout",
+        "observe-heartbeat",
+        "record-login",
+        "suspend-info",
+        "cleanup",
+    }
+    if argv and argv[0] in runner_cmds:
+        runner_main(argv)
+        return 0
+
+    args = parse_args(argv)
+    validate_host(args.host)
+    known_hosts = validate_known_hosts(args.known_hosts)
+    if args.timeout <= 0:
+        sys.exit("--timeout must be positive")
+    if args.offline_wait < 0:
+        sys.exit("--offline-wait must be non-negative")
+
+    cases = list(ALL_CASES) if args.case == "all" else [args.case]
+    needs_deploy = any(c != "suspend" for c in cases)
+    if needs_deploy and not args.binaries_dir:
+        sys.exit("--binaries-dir is required for behavioral cases")
+    if "heartbeat" in cases and args.timeout <= HEARTBEAT_DELAY_SECS + 10:
+        sys.exit(f"--timeout must exceed {HEARTBEAT_DELAY_SECS + 10}s for heartbeat case")
+
+    offline_wait = args.offline_wait or (args.timeout + 15)
+    hb_wait = args.offline_wait or max(40, HEARTBEAT_DELAY_SECS + 25)
+    if "heartbeat" in cases and hb_wait < HEARTBEAT_DELAY_SECS + 15:
+        sys.exit(f"--offline-wait must be at least {HEARTBEAT_DELAY_SECS + 15}s for heartbeat case")
+
+    run_id = secrets.token_hex(4)
+    report: dict[str, Any] = {"run_id": run_id, "host": args.host, "cases": {}}
+    root: str | None = None
+    emergency_unit: str | None = None
+    failed = False
+
+    def handle_signal(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGINT, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)
+
+    try:
+        if "suspend" in cases:
+            try:
+                report["cases"]["suspend"] = run_case_suspend(
+                    args.host, known_hosts, args.suspend_check_host
+                )
+            except Exception as exc:
+                report["cases"]["suspend"] = {"status": "fail", "case": "suspend", "error": str(exc)}
+                failed = True
+
+        if needs_deploy:
+            root, pre = allocate_remote_root(args.host, known_hosts, run_id)
+            report["remote_root"] = root
+            budget_secs = max(600, len(cases) * (args.timeout + max(offline_wait, hb_wait) + 90))
+            if not args.keep:
+                emergency_unit = arm_emergency_cleanup(
+                    args.host, known_hosts, root, run_id, delay_secs=budget_secs
+                )
+            meta = deploy_into(
+                args.host, known_hosts, root, pre, args.binaries_dir, run_id, cases, args.timeout
+            )
+            report["build"] = meta["build"]
+            report["digests"] = meta["digests"]
+            for case in cases:
+                if case == "suspend":
+                    continue
+                try:
+                    if case == "logout":
+                        res = run_case_logout(args.host, known_hosts, root, args.timeout, offline_wait)
+                    elif case == "cut":
+                        res = run_case_cut(args.host, known_hosts, root, args.timeout, offline_wait)
+                    elif case == "restart":
+                        res = run_case_restart(args.host, known_hosts, root, args.timeout)
+                    elif case == "heartbeat":
+                        res = run_case_heartbeat(args.host, known_hosts, root, args.timeout, hb_wait)
+                    else:
+                        raise RuntimeError(f"unknown case {case}")
+                except Exception as exc:
+                    res = {"status": "fail", "case": case, "error": str(exc)}
+                report["cases"][case] = res
+                if res.get("status") != "pass":
+                    failed = True
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if root is not None:
+            if args.keep:
+                report["cleanup"] = {
+                    "kept": True,
+                    "root": root,
+                    "cleanup_cmd": f"/usr/bin/python3 -I {root}/runner.py cleanup {root} {run_id}",
+                }
+            else:
+                try:
+                    res = ssh_run(
+                        args.host,
+                        known_hosts,
+                        f"/usr/bin/python3 -I {sh_quote(f'{root}/runner.py')} cleanup {sh_quote(root)} {run_id}",
+                        check=False,
+                        timeout=60,
+                    )
+                    out = res.stdout.decode(errors="replace").strip()
+                    report["cleanup"] = json.loads(out.splitlines()[-1]) if out else {"cleaned": False, "error": res.stderr.decode(errors="replace").strip()}
+                    if res.returncode != 0 or not report["cleanup"].get("cleaned"):
+                        failed = True
+                    elif emergency_unit:
+                        # Cancel the guard only after normal cleanup has succeeded.
+                        cancel_emergency_cleanup(args.host, known_hosts, emergency_unit)
+                except Exception as exc:
+                    report["cleanup"] = {"cleaned": False, "error": str(exc)}
+                    failed = True
+
+    if args.json_out:
+        args.json_out.write_text(json.dumps(report, indent=2) + "\n")
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print_summary(report)
+        if args.keep and root:
+            print(f"\nKept remote root: {root}")
+            print(f"Cleanup: /usr/bin/python3 -I {root}/runner.py cleanup {root} {run_id}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

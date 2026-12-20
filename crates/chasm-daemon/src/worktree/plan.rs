@@ -24,7 +24,7 @@ pub(super) struct Owner {
 }
 
 /// Whether `project` is in profile `profile`.
-pub(super) fn still_in(
+pub(crate) fn still_in(
     db: &Connection,
     project: &ProjectId,
     profile: &str,
@@ -283,14 +283,30 @@ pub(super) fn plan(
                         Named::Later(asked) => namer_asked = Some(asked),
                     }
                 }
+                let explicit_base = base.as_deref().map(str::trim).filter(|b| !b.is_empty());
+                let inherited_parent = if explicit_base.is_none()
+                    && let Some(from_session) = *from
+                {
+                    resolve_inherited_parent(shared, &tools, &project, from_session, name)
+                        .map_err(fail)?
+                } else {
+                    None
+                };
                 let req = CreateRequest {
                     branch: (!name.is_empty()).then_some(name),
                     generated: generated.as_deref(),
-                    base: base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
+                    base: explicit_base,
                     start: Some(start),
                 };
                 Plan::Create(Box::new(
-                    create::plan_with_config(&tools, &project, &req, config).map_err(fail)?,
+                    create::plan_with_config_and_parent(
+                        &tools,
+                        &project,
+                        &req,
+                        config,
+                        inherited_parent.as_deref(),
+                    )
+                    .map_err(fail)?,
                 ))
             }
         }
@@ -493,4 +509,50 @@ pub(super) fn admit(
         shared.engine().control_changed(&session);
     }
     Ok(op)
+}
+
+/// For a genuinely new branch requested by an agent in an accepted remote job
+/// (or a descendant of one), returns the immediate parent session's checked-out
+/// local branch after verifying it exists and is clean. Returns `None` for
+/// unrelated local sessions, different projects, or existing branches.
+fn resolve_inherited_parent(
+    shared: &Shared,
+    tools: &Tools,
+    project: &Project,
+    from: SessionId,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let parent_cwd: Option<String> = {
+        let db = shared.db();
+        if crate::remote::remote_root(&db, from)
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        db.query_row(
+            "SELECT cwd FROM sessions WHERE session_id = ?1",
+            [from.to_string()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+    };
+    let Some(parent_cwd) = parent_cwd else {
+        return Ok(None);
+    };
+    let parent_path = Path::new(&parent_cwd);
+    if !parent_path.is_dir() {
+        return Ok(None);
+    }
+    let Ok(parent_catalog) = chasm_catalog::Catalog::load(tools, parent_path) else {
+        return Ok(None);
+    };
+    if parent_catalog.project.git_dir != project.git_dir {
+        return Ok(None);
+    }
+    if !name.is_empty() && create::branch_exists(tools, &project.root, name)? {
+        return Ok(None);
+    }
+    create::parent_branch(tools, &project.root, parent_path).map(Some)
 }

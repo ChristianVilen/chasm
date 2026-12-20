@@ -801,6 +801,24 @@ pub(super) fn reopen(
             command::insert_session(&tx, *session, profile, cwd, harness, false, now)
                 .map_err(internal)?;
             command::set_parent(&tx, *session, from).map_err(internal)?;
+            if let Some(parent) = from
+                && crate::remote::remote_root(&tx, parent)
+                    .map_err(internal)?
+                    .is_some()
+            {
+                crate::remote::record_activity(
+                    &tx,
+                    &format!("start:{session}"),
+                    chasm_protocol::RemoteActivityKind::WorkerStarted {},
+                    *session,
+                    Some(parent),
+                    Some(cwd),
+                    owner.as_ref().map(|o| &o.project),
+                    None,
+                    now,
+                )
+                .map_err(internal)?;
+            }
             command::start_mode(&tx, *session, harness, false, mode).map_err(internal)?;
             command::start_choices(&tx, *session, model, effort, action_id).map_err(internal)?;
             if let Some(owner) = &owner {
@@ -1000,6 +1018,21 @@ pub(super) fn attach(
         let now = now_ms();
         command::insert_session(&tx, session, &profile, &cwd, harness, false, now)?;
         command::set_parent(&tx, session, op.request.from)?;
+        if let Some(parent) = op.request.from
+            && crate::remote::remote_root(&tx, parent)?.is_some()
+        {
+            crate::remote::record_activity(
+                &tx,
+                &format!("start:{session}"),
+                chasm_protocol::RemoteActivityKind::WorkerStarted {},
+                session,
+                Some(parent),
+                Some(&cwd),
+                owner.as_ref().map(|o| &o.project),
+                None,
+                now,
+            )?;
+        }
         command::start_mode(&tx, session, harness, false, mode)?;
         command::start_choices(
             &tx,

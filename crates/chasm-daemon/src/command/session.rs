@@ -75,6 +75,21 @@ pub(super) fn decide(
             Ok(((session, cwd, profile), (fork_tip, earlier))) => {
                 insert_session(tx, session, &profile, &cwd, *harness, *ask_approvals, now)?;
                 set_parent(tx, session, *parent)?;
+                if let Some(parent) = *parent
+                    && crate::remote::remote_root(tx, parent)?.is_some()
+                {
+                    crate::remote::record_activity(
+                        tx,
+                        &format!("start:{session}"),
+                        chasm_protocol::RemoteActivityKind::WorkerStarted {},
+                        session,
+                        Some(parent),
+                        Some(&cwd),
+                        owner.as_ref().map(|o| &o.project),
+                        None,
+                        now,
+                    )?;
+                }
                 start_mode(
                     tx,
                     session,

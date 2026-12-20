@@ -1734,6 +1734,25 @@ impl Actor {
         let quiet = entry.disposition.set_aside() || entry.side_chat_of.is_some();
         self.attention
             .track(id, &entry.facts, quiet, now, recovered(&self.setup.shared));
+        if !self.attention.is_open_reconciled(id)
+            && self
+                .attention
+                .live_since(recovered(&self.setup.shared))
+                .is_some()
+        {
+            let is_remote = crate::remote::remote_root(&self.setup.db, id)
+                .ok()
+                .flatten()
+                .is_some();
+            self.attention.reconcile_open(
+                id,
+                &entry.facts,
+                is_remote,
+                quiet,
+                now,
+                recovered(&self.setup.shared),
+            );
+        }
         self.attention
             .schedule(id, &entry.facts, entry.disposition.snooze.as_ref(), now);
         // Until it runs and its agent reports its own; read each time
@@ -1900,7 +1919,8 @@ impl Actor {
     }
 
     fn update_phase(&mut self) {
-        // Recovery's facts are whole: they may wake snoozes.
+        // Recovery's facts are whole: they may wake snoozes and surface open
+        // requests on remote-lineage sessions that edge-only tracking missed.
         let sessions = &self.sessions;
         let woken = self.attention.recheck(recovered(&self.setup.shared), |id| {
             sessions[&id].snooze().is_some()
@@ -1909,6 +1929,34 @@ impl Actor {
             self.publish_session(id);
         }
         let phase = self.phase();
+        if matches!(phase, DaemonPhase::Ready {}) {
+            let now = now_ms();
+            let ids: Vec<SessionId> = self
+                .sessions
+                .keys()
+                .copied()
+                .filter(|id| !self.attention.is_open_reconciled(*id))
+                .collect();
+            for id in ids {
+                let is_remote = crate::remote::remote_root(&self.setup.db, id)
+                    .ok()
+                    .flatten()
+                    .is_some();
+                let entry = &self.sessions[&id];
+                let quiet = entry.disposition.set_aside() || entry.side_chat_of.is_some();
+                self.attention.reconcile_open(
+                    id,
+                    &entry.facts,
+                    is_remote,
+                    quiet,
+                    now,
+                    recovered(&self.setup.shared),
+                );
+            }
+            for edge in self.attention.take_edges() {
+                self.broadcast(edge);
+            }
+        }
         if self.index.phase.as_ref() == Some(&phase) {
             return;
         }

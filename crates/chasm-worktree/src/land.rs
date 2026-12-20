@@ -261,6 +261,7 @@ impl PreparedLand {
         };
         if let Some(t) = &target_dir {
             ensure_on(tools, t, &target).map_err(fail)?;
+            ensure_clean(tools, t, Some(&target), &format!("{target}'s worktree")).map_err(fail)?;
         }
         // The last look at `stop`: from here the merge completes.
         ctx.check_stop()?;
@@ -501,8 +502,10 @@ pub fn merge(
     })
 }
 
-/// `into`, else the branch the worktree was created from when that is a
-/// local branch (or `origin/<local branch>`), else the main branch.
+/// Resolves the merge target for `branch`: `into`, else a recorded
+/// `chasm-parent-branch` (strict local ref, failing instead of falling back
+/// to `main` if vanished), else `workmux-base` when it resolves to a local
+/// branch, else the main branch.
 pub(crate) fn target_branch(
     tools: &Tools,
     project: &Project,
@@ -510,7 +513,31 @@ pub(crate) fn target_branch(
     branch: &str,
     into: Option<&str>,
 ) -> Result<String, String> {
-    Targets::single(tools, project).branch(config, branch, into, None)
+    Targets::single(tools, project).branch(config, branch, into, None, false)
+}
+
+/// Resolves the merge target for `worktree`, failing closed if a recorded
+/// `chasm-parent-branch` no longer exists instead of falling back to `main`.
+pub fn strict_target(
+    tools: &Tools,
+    project: &Project,
+    worktree: &Worktree,
+    into: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(branch) = worktree.branch_name() else {
+        return Ok(None);
+    };
+    if worktree.path == project.root {
+        return Ok(None);
+    }
+    let readable = !worktree.bare && worktree.prunable.is_none();
+    let dir = if readable {
+        &worktree.path
+    } else {
+        &project.root
+    };
+    let config = crate::config::landing(tools, dir)?;
+    target_branch(tools, project, &config, branch, into).map(Some)
 }
 
 /// Target lookups for one refresh of one project's worktrees. Only the
@@ -519,6 +546,7 @@ pub struct Targets<'a> {
     tools: &'a Tools,
     project: &'a Project,
     recorded: Option<HashMap<String, String>>,
+    parents: Option<HashMap<String, String>>,
     bases: HashMap<String, Option<String>>,
     mains: HashMap<Option<String>, String>,
 }
@@ -529,6 +557,7 @@ impl<'a> Targets<'a> {
             tools,
             project,
             recorded: None,
+            parents: None,
             bases: HashMap::new(),
             mains: HashMap::new(),
         }
@@ -537,8 +566,11 @@ impl<'a> Targets<'a> {
     /// Read all recorded bases together. If the read fails or exceeds
     /// its limit, ask for individual keys as in a single lookup.
     pub fn read(tools: &'a Tools, project: &'a Project, deadline: Instant) -> Self {
+        let (recorded, parents) = recorded_bases(tools, &project.root, deadline)
+            .map_or((None, None), |(r, p)| (Some(r), Some(p)));
         Self {
-            recorded: recorded_bases(tools, &project.root, deadline),
+            recorded,
+            parents,
             ..Self::single(tools, project)
         }
     }
@@ -549,6 +581,7 @@ impl<'a> Targets<'a> {
         branch: &str,
         into: Option<&str>,
         deadline: Option<Instant>,
+        strict: bool,
     ) -> Result<String, String> {
         let root = &self.project.root;
         let tools = self.tools;
@@ -556,6 +589,29 @@ impl<'a> Targets<'a> {
             return match git::branch_exists_by(tools, root, into, deadline)? {
                 true => Ok(into.to_owned()),
                 false => Err(format!("no local branch {into}")),
+            };
+        }
+        let parent = match &self.parents {
+            Some(parents) => parents.get(branch).cloned(),
+            None => git::maybe_by(
+                tools,
+                root,
+                [
+                    "config",
+                    "--local",
+                    "--get",
+                    &format!("branch.{branch}.chasm-parent-branch"),
+                ],
+                deadline,
+            )?,
+        };
+        if let Some(parent) = parent {
+            return match git::branch_exists_by(tools, root, &parent, deadline)? {
+                true => Ok(parent),
+                false => Err(format!(
+                    "recorded parent branch {parent} for {branch} no longer exists; \
+                     restore it or give --into explicitly"
+                )),
             };
         }
         let base = match &self.recorded {
@@ -576,12 +632,18 @@ impl<'a> Targets<'a> {
                 Some(name) => name.clone(),
                 None => {
                     let name = base_branch_by(tools, root, &base, deadline)?;
-                    self.bases.insert(base, name.clone());
+                    self.bases.insert(base.clone(), name.clone());
                     name
                 }
             };
             if let Some(name) = name {
                 return Ok(name);
+            }
+            if strict {
+                return Err(format!(
+                    "recorded base branch {base} for {branch} no longer exists; \
+                     restore it or give --into explicitly"
+                ));
             }
         }
         if let Some(main) = self.mains.get(&config.main_branch) {
@@ -602,7 +664,7 @@ fn recorded_bases(
     tools: &Tools,
     root: &Path,
     deadline: Instant,
-) -> Option<HashMap<String, String>> {
+) -> Option<(HashMap<String, String>, HashMap<String, String>)> {
     let mut cmd = git::command(tools, root);
     cmd.args([
         "config",
@@ -610,7 +672,7 @@ fn recorded_bases(
         "--null",
         "--get-regexp",
         &format!(
-            r"^branch\..*\.({}|{})$",
+            r"^branch\..*\.({}|{}|chasm-parent-branch)$",
             create::BASE_KEY,
             create::WORKMUX_BASE_KEY
         ),
@@ -628,19 +690,21 @@ fn recorded_bases(
     let text = std::str::from_utf8(&run.stdout).ok()?;
     let mut bases = HashMap::new();
     let mut workmux = HashMap::new();
+    let mut parents = HashMap::new();
     for record in text.split_terminator('\0') {
         let (key, value) = record.split_once('\n')?;
         let (branch, name) = key.strip_prefix("branch.")?.rsplit_once('.')?;
         let of = match name {
             create::BASE_KEY => &mut bases,
-            _ => &mut workmux,
+            create::WORKMUX_BASE_KEY => &mut workmux,
+            _ => &mut parents,
         };
         of.insert(branch.to_owned(), value.trim().to_owned());
     }
     for (branch, base) in workmux {
         bases.entry(branch).or_insert(base);
     }
-    Some(bases)
+    Some((bases, parents))
 }
 
 /// The local branch a recorded base `base` stands for: itself if it is one,
@@ -671,12 +735,23 @@ fn base_branch_by(
 /// Fails unless `dir` has no uncommitted changes to tracked files, no
 /// conflicts and no operation under way.
 fn ensure_clean(tools: &Tools, dir: &Path, branch: Option<&str>, what: &str) -> Result<(), String> {
+    check_clean(tools, dir, branch, what, "commit them first")
+}
+
+/// Like [`ensure_clean`], with caller-supplied remediation text.
+pub(crate) fn check_clean(
+    tools: &Tools,
+    dir: &Path,
+    branch: Option<&str>,
+    what: &str,
+    advice: &str,
+) -> Result<(), String> {
     let light = inspect::light(tools, dir, branch, None, false)?;
     let mut dirty = light.changed;
     dirty.extend(light.conflicted);
     if !dirty.is_empty() {
         return Err(format!(
-            "{what} has uncommitted changes ({}); commit them first",
+            "{what} has uncommitted changes ({}); {advice}",
             dirty.join(", ")
         ));
     }
@@ -811,7 +886,8 @@ impl Targets<'_> {
             &self.project.root
         };
         let config = crate::config::landing(self.tools, dir)?;
-        self.branch(&config, branch, into, deadline).map(Some)
+        self.branch(&config, branch, into, deadline, false)
+            .map(Some)
     }
 }
 

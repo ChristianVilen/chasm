@@ -281,6 +281,11 @@ impl Turn {
         self.first
     }
 
+    /// Its last reply so far, as its report would carry it.
+    pub fn reply(&self) -> Option<&str> {
+        self.reply.as_ref().map(|(_, text)| text.as_str())
+    }
+
     pub fn record(&mut self, change: &ItemChange) {
         let ItemChange::Upsert { seq, item } = change else {
             return;
@@ -495,6 +500,7 @@ pub(crate) fn hold_for_wake_up(
 /// what the database says of `turn`, `active_ms`
 /// when its agent was last active; `wakes` whether its harness wakes the
 /// agent for background work that ends.
+#[cfg(test)]
 pub(crate) fn owed(
     session: SessionId,
     live: &LiveState,
@@ -503,6 +509,24 @@ pub(crate) fn owed(
     now_ms: i64,
     active_ms: i64,
     wakes: bool,
+) -> Vec<Owed> {
+    owed_with_obligations(session, live, turn, recorded, now_ms, active_ms, wakes, &[])
+}
+
+/// Like [`owed`], except prompts listed in `enrolled` (unsettled
+/// `report_obligations` for newly enrolled remote work) bypass the
+/// [`RECENT`] window so delayed reports survive outages longer than
+/// ten minutes without waking previously completed local sessions.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn owed_with_obligations(
+    session: SessionId,
+    live: &LiveState,
+    turn: &Turn,
+    recorded: Recorded,
+    now_ms: i64,
+    active_ms: i64,
+    wakes: bool,
+    enrolled: &[(ActionId, SessionId)],
 ) -> Vec<Owed> {
     if live.last_turn_end.is_none() && live.open_requests.is_empty() {
         return Vec::new();
@@ -516,20 +540,26 @@ pub(crate) fn owed(
         };
         (end, wake, latest_ms)
     });
-    if let Some((end, wake, latest_ms)) = ended
-        && now_ms.saturating_sub(latest_ms) < RECENT.as_millis() as i64
-    {
-        return vec![Owed {
-            session,
-            what: What::Ended {
-                turn: end.turn,
-                outcome: with_reset(live, &end.outcome, now_ms),
-                reply: turn.reply.as_ref().map(|(_, text)| text.clone()),
-            },
-            agents_only: end.outcome == (TurnOutcome::Completed {}) && turn.agents_only(session),
-            prompts,
-            wake,
-        }];
+    if let Some((end, wake, latest_ms)) = ended {
+        let recent = now_ms.saturating_sub(latest_ms) < RECENT.as_millis() as i64;
+        let report_prompts: Vec<_> = (prompts.iter())
+            .filter(|p| recent || enrolled.contains(p))
+            .copied()
+            .collect();
+        if recent || !report_prompts.is_empty() {
+            return vec![Owed {
+                session,
+                what: What::Ended {
+                    turn: end.turn,
+                    outcome: with_reset(live, &end.outcome, now_ms),
+                    reply: turn.reply.as_ref().map(|(_, text)| text.clone()),
+                },
+                agents_only: end.outcome == (TurnOutcome::Completed {})
+                    && turn.agents_only(session),
+                prompts: report_prompts,
+                wake,
+            }];
+        }
     }
     let mut owed = Vec::new();
     if matches!(live.turn, TurnState::Running { .. }) && !recorded.user_answered {
@@ -563,6 +593,74 @@ fn with_reset(live: &LiveState, outcome: &TurnOutcome, now_ms: i64) -> TurnOutco
         },
         _ => outcome.clone(),
     }
+}
+/// Returns unsettled `(prompt_action_id, parent_session_id)` pairs enrolled in
+/// `report_obligations` for `worker`. Local sessions have no rows here.
+pub(crate) fn open_turn_prompts(
+    db: &rusqlite::Connection,
+    worker: SessionId,
+) -> Vec<(ActionId, SessionId)> {
+    let Ok(mut stmt) = db.prepare_cached(
+        "SELECT action_id, parent_session_id FROM report_obligations \
+         WHERE worker_session_id = ?1 AND kind = 'turn' AND settled_at IS NULL \
+           AND action_id IS NOT NULL",
+    ) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([worker.to_string()], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    });
+    let Ok(rows) = rows else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok)
+        .filter_map(|(a, p)| Some((a.parse().ok()?, p.parse().ok()?)))
+        .collect()
+}
+
+/// The ID of the obligation to report `worker`'s turn on the prompt `action`.
+fn turn_obligation(worker: SessionId, action: ActionId) -> String {
+    format!("turn:{worker}:{action}")
+}
+
+/// Enrolls a durable `kind = 'turn'` report obligation for newly submitted
+/// remote-lineage agent prompts inside the caller's prompt-insert transaction.
+pub(crate) fn enroll_turn_obligation(
+    tx: &rusqlite::Connection,
+    worker: SessionId,
+    sender: SessionId,
+    action_id: ActionId,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    let is_remote = crate::remote::remote_root(tx, sender)?.is_some()
+        || crate::remote::remote_root(tx, worker)?.is_some();
+    if !is_remote {
+        return Ok(());
+    }
+    let id = turn_obligation(worker, action_id);
+    tx.execute(
+        "INSERT OR IGNORE INTO report_obligations \
+         (obligation_id, worker_session_id, parent_session_id, action_id, kind, \
+          payload, settled_at, created_at) \
+         VALUES (?1, ?2, ?3, ?4, 'turn', NULL, NULL, ?5)",
+        params![
+            id,
+            worker.to_string(),
+            sender.to_string(),
+            action_id.to_string(),
+            now_ms,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Prunes settled `report_obligations` older than `cutoff`. Open obligations
+/// are never pruned.
+pub(crate) fn prune_obligations(tx: &rusqlite::Connection, cutoff: i64) -> rusqlite::Result<usize> {
+    tx.execute(
+        "DELETE FROM report_obligations WHERE settled_at IS NOT NULL AND settled_at < ?1",
+        [cutoff],
+    )
 }
 
 /// What a request asks of the user, in a few words.
@@ -734,13 +832,15 @@ fn landed_text(branch: &str, into: &str, head: &str, commits: Option<u64>, remov
     )
 }
 
-/// A merge that keeps its worktree, to report.
+/// A merge of a worktree, to report.
 pub(crate) struct Merge<'a> {
     pub action: ActionId,
     /// The worktree's.
     pub path: &'a Path,
     /// The agent that asked for it.
     pub from: Option<SessionId>,
+    /// The worktree is removed once the agent is done.
+    pub remove: bool,
     /// The target's commit after a merge done.
     pub head: Option<&'a str>,
     /// The subjects of the commits the target gained, oldest first.
@@ -748,12 +848,14 @@ pub(crate) struct Merge<'a> {
 }
 
 /// Reports `merge`, if `result` says it was done, to the parent of the
-/// agent that asked for it, if it has one.
+/// agent that asked for it, if it has one. One that removes the worktree is
+/// only recorded as remote activity: the agent's turn reports it.
 pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult) {
     let Merge {
         action,
         path,
         from,
+        remove,
         head,
         subjects,
     } = merge;
@@ -788,18 +890,48 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
         ),
         (true, None) => format!("{name} merged into {into} at {at}"),
     };
-    let text = merge_text(&worker.to_string(), &name, &merged, &subjects);
+    let obligation = format!("merge:{action}");
+    let payload = MergeObligation {
+        name,
+        merged,
+        subjects,
+    };
+    let recorded = (|| -> rusqlite::Result<()> {
+        let mut db = shared.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        enroll_merge(
+            &tx,
+            &obligation,
+            worker,
+            parent,
+            action,
+            &payload,
+            remove,
+            &path.to_string_lossy(),
+            crate::now_ms(),
+        )?;
+        tx.commit()
+    })();
+    if let Err(e) = recorded {
+        eprintln!("chasmd: session {worker}: cannot record its merge: {e}");
+    }
+    if remove {
+        return;
+    }
+    let text = payload.text(worker);
     let shared = shared.clone();
     // On a thread of its own, so the action's caller isn't kept waiting.
     let _ = thread::Builder::new()
         .name("chasmd-merge-report".into())
         .spawn(move || {
-            let key = format!("merge:{action}");
+            let keys = [obligation];
             let source = ChasmSource::Report {
                 session: worker,
                 request: None,
             };
-            if let Err(e) = send_one(&shared, worker, parent, &[key], &text, source, None) {
+            if let Err(e) = send_one(
+                &shared, worker, parent, &keys, &keys, &text, None, source, None,
+            ) {
                 eprintln!("chasmd: session {worker}: cannot report its merge: {e}");
             }
         });
@@ -856,6 +988,79 @@ fn merge_text(worker: &str, name: &str, merged: &str, subjects: &[String]) -> St
         }
     }
     text
+}
+
+/// Records inside `tx` that `worker` merged its worktree, when either session
+/// belongs to a remote tree: as activity, and as the obligation to report it.
+/// A merge that `remove`s the worktree has no report of its own, as that of
+/// the worker's turn tells of it.
+#[allow(clippy::too_many_arguments)]
+fn enroll_merge(
+    tx: &rusqlite::Connection,
+    obligation_id: &str,
+    worker: SessionId,
+    parent: SessionId,
+    action: ActionId,
+    payload: &MergeObligation,
+    remove: bool,
+    worktree: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    if !(crate::remote::remote_root(tx, parent)?.is_some()
+        || crate::remote::remote_root(tx, worker)?.is_some())
+    {
+        return Ok(());
+    }
+    if !remove {
+        let payload = serde_json::to_string(payload)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        tx.execute(
+            "INSERT OR IGNORE INTO report_obligations \
+             (obligation_id, worker_session_id, parent_session_id, action_id, kind, \
+              payload, settled_at, created_at) \
+             VALUES (?1, ?2, ?3, ?4, 'merge', ?5, NULL, ?6)",
+            params![
+                obligation_id,
+                worker.to_string(),
+                parent.to_string(),
+                action.to_string(),
+                payload,
+                now,
+            ],
+        )?;
+    }
+    crate::remote::record_activity(
+        tx,
+        obligation_id,
+        chasm_protocol::RemoteActivityKind::WorkerMerged {},
+        worker,
+        Some(parent),
+        Some(worktree),
+        None,
+        Some(&payload.merged),
+        now,
+    )?;
+    Ok(())
+}
+
+/// What the report of a merge says, kept in `report_obligations.payload` so
+/// that a chasmd restarted before it was sent still delivers it.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct MergeObligation {
+    name: String,
+    merged: String,
+    subjects: Vec<String>,
+}
+
+impl MergeObligation {
+    fn text(&self, worker: SessionId) -> String {
+        merge_text(
+            &worker.to_string(),
+            &self.name,
+            &self.merged,
+            &self.subjects,
+        )
+    }
 }
 
 /// The agent that started `session`, if one did.
@@ -1073,12 +1278,14 @@ fn failed(shared: &Shared, owed: &Owed) {
 
 /// Sends each sender `owed` names its report, unless it had it already.
 fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
-    let mut senders: BTreeMap<SessionId, Vec<String>> = BTreeMap::new();
+    let mut senders: BTreeMap<SessionId, (Vec<String>, Vec<String>)> = BTreeMap::new();
+    let settles_turn = matches!(owed.what, What::Ended { .. });
     for (action, from) in &owed.prompts {
-        senders
-            .entry(*from)
-            .or_default()
-            .push(key(&owed.what, *action));
+        let entry = senders.entry(*from).or_default();
+        entry.0.push(key(&owed.what, *action));
+        if settles_turn {
+            entry.1.push(turn_obligation(owed.session, *action));
+        }
     }
     let session = owed.session.to_string();
     let cwd: Option<String> = shared
@@ -1101,9 +1308,21 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
     let Some(text) = text(&owed.what, &name, &session[..10.min(session.len())]) else {
         return Ok(());
     };
+    let completed = match &owed.what {
+        What::Ended {
+            turn,
+            outcome:
+                TurnOutcome::Completed {} | TurnOutcome::Error { .. } | TurnOutcome::SignedOut {},
+            ..
+        } => Some((
+            format!("complete:{}:{}.{}", owed.session, turn.run.0, turn.n),
+            cwd.clone(),
+        )),
+        _ => None,
+    };
     // One recipient's failure doesn't keep the others from their reports.
     let mut failed = Ok(());
-    for (to, keys) in senders {
+    for (to, (keys, obligations)) in senders {
         let finish = owed.quiet_turn();
         let source = ChasmSource::Report {
             session: owed.session,
@@ -1112,7 +1331,17 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
                 What::Ended { .. } => None,
             },
         };
-        if let Err(e) = send_one(shared, owed.session, to, &keys, &text, source, finish) {
+        if let Err(e) = send_one(
+            shared,
+            owed.session,
+            to,
+            &keys,
+            &obligations,
+            &text,
+            completed.as_ref().map(|(c, w)| (c.as_str(), w.as_str())),
+            source,
+            finish,
+        ) {
             failed = Err(e);
         }
     }
@@ -1122,15 +1351,207 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
     failed
 }
 
-/// Records `keys` reported to `to` and queues `text` for it, unless every
-/// key was reported already. `source` is what it tells of, `finish` is the turn it tells of, if that is
-/// for `to` to act on rather than the user ([`crate::finish`]).
+/// Reconciles unsettled `report_obligations` on daemon startup so delayed
+/// remote reports survive outages longer than [`RECENT`] without ever waking
+/// previously completed local sessions.
+pub(crate) fn reconcile_obligations(shared: &Arc<Shared>) {
+    struct Row {
+        id: String,
+        worker: String,
+        parent: String,
+        action: Option<String>,
+        kind: String,
+        payload: Option<String>,
+    }
+    let rows: rusqlite::Result<Vec<Row>> = shared.with_db(|db| {
+        db.prepare(
+            "SELECT obligation_id, worker_session_id, parent_session_id, action_id, \
+                    kind, payload \
+             FROM report_obligations WHERE settled_at IS NULL \
+             ORDER BY created_at ASC",
+        )?
+        .query_map([], |r| {
+            Ok(Row {
+                id: r.get(0)?,
+                worker: r.get(1)?,
+                parent: r.get(2)?,
+                action: r.get(3)?,
+                kind: r.get(4)?,
+                payload: r.get(5)?,
+            })
+        })?
+        .collect()
+    });
+    let rows = match rows {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("chasmd: cannot list open report obligations: {e}");
+            return;
+        }
+    };
+    for row in rows {
+        let (Ok(worker), Ok(parent)) = (
+            row.worker.parse::<SessionId>(),
+            row.parent.parse::<SessionId>(),
+        ) else {
+            let _ = shared.with_db(|db| {
+                db.execute(
+                    "UPDATE report_obligations SET settled_at = ?1 WHERE obligation_id = ?2",
+                    params![crate::now_ms(), row.id],
+                )
+            });
+            continue;
+        };
+        match row.kind.as_str() {
+            "merge" => {
+                let (Some(action), Some(payload)) = (
+                    row.action
+                        .as_deref()
+                        .and_then(|a| a.parse::<ActionId>().ok()),
+                    row.payload.as_deref(),
+                ) else {
+                    continue;
+                };
+                let Ok(m) = serde_json::from_str::<MergeObligation>(payload) else {
+                    continue;
+                };
+                let text = m.text(worker);
+                let key = format!("merge:{action}");
+                let source = ChasmSource::Report {
+                    session: worker,
+                    request: None,
+                };
+                let (keys, open) = ([key], [row.id]);
+                if let Err(e) = send_one(
+                    shared, worker, parent, &keys, &open, &text, None, source, None,
+                ) {
+                    eprintln!("chasmd: cannot reconcile merge obligation: {e}");
+                }
+            }
+            "turn" => {
+                let Some(action) = row
+                    .action
+                    .as_deref()
+                    .and_then(|a| a.parse::<ActionId>().ok())
+                else {
+                    continue;
+                };
+                let meta: Option<(String, Option<String>)> = shared
+                    .with_db(|db| {
+                        let cwd: Option<String> = db
+                            .query_row(
+                                "SELECT cwd FROM sessions WHERE session_id = ?1",
+                                [&row.worker],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        let Some(cwd) = cwd else {
+                            return Ok::<_, rusqlite::Error>(None);
+                        };
+                        let status: Option<String> = db
+                            .query_row(
+                                "SELECT status FROM prompts WHERE action_id = ?1",
+                                [action.to_string()],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        Ok(Some((cwd, status)))
+                    })
+                    .ok()
+                    .flatten();
+                let Some((cwd, prompt_status)) = meta else {
+                    // Worker session no longer exists; settle obligation cleanly.
+                    let _ = shared.with_db(|db| {
+                        db.execute(
+                            "UPDATE report_obligations SET settled_at = ?1 WHERE obligation_id = ?2",
+                            params![crate::now_ms(), row.id],
+                        )
+                    });
+                    continue;
+                };
+                if matches!(prompt_status.as_deref(), Some("queued")) {
+                    continue;
+                }
+                if matches!(prompt_status.as_deref(), Some("failed" | "unsent")) {
+                    let _ = shared.with_db(|db| {
+                        db.execute(
+                            "UPDATE report_obligations SET settled_at = ?1 WHERE obligation_id = ?2",
+                            params![crate::now_ms(), row.id],
+                        )
+                    });
+                    continue;
+                }
+                let Ok(snapshot) = shared.engine().snapshot(&row.worker) else {
+                    continue;
+                };
+                if matches!(snapshot.live.turn, TurnState::Running { .. }) {
+                    continue;
+                }
+                // Only settle from last_turn_end when that turn actually
+                // contains this prompt obligation; otherwise an earlier turn
+                // could prematurely close a newly dispatched prompt.
+                if !snapshot.owes.contains(&(action, parent)) {
+                    continue;
+                }
+                let Some(end) = snapshot.live.last_turn_end else {
+                    continue;
+                };
+                let name = Path::new(&cwd)
+                    .file_name()
+                    .map_or_else(|| row.worker.clone(), |n| n.to_string_lossy().into_owned());
+                let what = What::Ended {
+                    turn: end.turn,
+                    outcome: with_reset(&snapshot.live, &end.outcome, crate::now_ms()),
+                    reply: snapshot.reply,
+                };
+                let report_key = key(&what, action);
+                // An interrupt is not reported: the obligation stays open.
+                let Some(report_text) = text(&what, &name, &row.worker[..10.min(row.worker.len())])
+                else {
+                    continue;
+                };
+                let completed = (!matches!(end.outcome, TurnOutcome::Interrupted {})).then(|| {
+                    (
+                        format!("complete:{worker}:{}.{}", end.turn.run.0, end.turn.n),
+                        cwd,
+                    )
+                });
+                if let Err(e) = send_one(
+                    shared,
+                    worker,
+                    parent,
+                    &[report_key],
+                    &[row.id],
+                    &report_text,
+                    completed.as_ref().map(|(c, w)| (c.as_str(), w.as_str())),
+                    ChasmSource::Report {
+                        session: worker,
+                        request: None,
+                    },
+                    None,
+                ) {
+                    eprintln!("chasmd: cannot reconcile turn obligation: {e}");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Records `keys` reported to `to`, settles `obligations`, optionally records
+/// `completed` remote activity, and queues `text` for `to` unless every key was
+/// reported already, in one `IMMEDIATE` transaction. `source` is what the
+/// report tells of, `finish` the turn it tells of, if that is for `to` to act
+/// on rather than the user ([`crate::finish`]).
+#[allow(clippy::too_many_arguments)]
 fn send_one(
     shared: &Arc<Shared>,
     session: SessionId,
     to: SessionId,
     keys: &[String],
+    obligations: &[String],
     text: &str,
+    completed: Option<(&str, &str)>,
     source: ChasmSource,
     finish: Option<TurnId>,
 ) -> Result<(), String> {
@@ -1156,42 +1577,100 @@ fn send_one(
                 .map_err(sql)?
                 > 0;
         }
-        if !fresh {
-            return Ok(());
-        }
-        let source = PromptSource::Chasm { reason: source };
-        let action = ActionId(ulid::Ulid::generate());
-        let queued = crate::command::queue_system_prompt(
-            &tx,
-            &shared.settings.config(),
-            &shared.paths,
-            &live,
-            now,
-            crate::command::SystemPrompt {
-                session: to,
-                action_id: action,
-                text,
-                source: &source,
-                mode: SendMode::Steer,
-            },
-        )
-        .map_err(sql)?;
-        if let Err(reason) = &queued {
-            // Archived, stopping or unable to run: the report is dropped,
-            // as the user's prompt would be refused.
-            eprintln!("chasmd: session {session}: not reported to {to}: {reason:?}");
-        }
-        if let Some(turn) = finish {
-            match queued {
-                Ok(()) => crate::finish::sent(&tx, session, turn, action, to),
-                Err(_) => {
-                    crate::finish::set(&tx, &session.to_string(), turn, Finish::Failed).map(|_| ())
+        let (queued, settle) = if fresh {
+            let source = PromptSource::Chasm { reason: source };
+            let action = ActionId(ulid::Ulid::generate());
+            let queued = crate::command::queue_system_prompt(
+                &tx,
+                &shared.settings.config(),
+                &shared.paths,
+                &live,
+                now,
+                crate::command::SystemPrompt {
+                    session: to,
+                    action_id: action,
+                    text,
+                    source: &source,
+                    mode: SendMode::Steer,
+                },
+            )
+            .map_err(sql)?;
+            match &queued {
+                Ok(()) => {
+                    if let Some(turn) = finish {
+                        crate::finish::sent(&tx, session, turn, action, to).map_err(sql)?;
+                    }
+                    (true, true)
+                }
+                Err(reason) => {
+                    let permanent =
+                        matches!(reason, Rejection::Archived {} | Rejection::NotFound {});
+                    let mut has_open_obligation = false;
+                    if !permanent && !obligations.is_empty() {
+                        for obligation_id in obligations {
+                            if tx
+                                .query_row(
+                                    "SELECT EXISTS(SELECT 1 FROM report_obligations \
+                                             WHERE obligation_id = ?1 AND settled_at IS NULL)",
+                                    [obligation_id],
+                                    |r| r.get::<_, bool>(0),
+                                )
+                                .map_err(sql)?
+                            {
+                                has_open_obligation = true;
+                                break;
+                            }
+                        }
+                    }
+                    if has_open_obligation {
+                        // Roll back reports keys so a retryable refusal
+                        // leaves enrolled remote obligations intact.
+                        return Err(format!("cannot deliver report to {to}: {reason:?}"));
+                    }
+                    if let Some(turn) = finish {
+                        crate::finish::set(&tx, &session.to_string(), turn, Finish::Failed)
+                            .map_err(sql)?;
+                    }
+                    eprintln!("chasmd: session {session}: not reported to {to}: {reason:?}");
+                    (false, true)
                 }
             }
-            .map_err(sql)?;
+        } else {
+            (false, true)
+        };
+        if let Some((cause, worktree)) = completed
+            && (crate::remote::remote_root(&tx, session)
+                .map_err(sql)?
+                .is_some()
+                || crate::remote::remote_root(&tx, to).map_err(sql)?.is_some())
+        {
+            let _ = crate::remote::record_activity(
+                &tx,
+                cause,
+                chasm_protocol::RemoteActivityKind::WorkerCompleted {},
+                session,
+                Some(to),
+                Some(worktree),
+                None,
+                None,
+                now,
+            );
+        }
+        if settle {
+            for obligation_id in obligations {
+                tx.execute(
+                    "UPDATE report_obligations SET settled_at = ?1 \
+                     WHERE obligation_id = ?2 AND settled_at IS NULL",
+                    params![now, obligation_id],
+                )
+                .map_err(sql)?;
+            }
+        }
+        if !fresh && obligations.is_empty() {
+            return Ok(());
         }
         tx.commit().map_err(sql)?;
-        queued.is_ok()
+        queued
     };
     if queued {
         eprintln!("chasmd: session {session}: reported to {to}");
@@ -2299,5 +2778,103 @@ mod tests {
         let reset = crate::schedule::local(NOW + 1, NOW);
         assert_eq!(message, format!("limit\n\nThe usage limit resets {reset}."));
         assert_eq!(with_reset(&live, &failed, NOW + 1), failed);
+    }
+    #[test]
+    fn turn_obligations_enroll_only_remote_and_bypass_recent_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let remote_root_id: SessionId = "01ARZ3NDEKTSV4RRFFQ69G5FB0".parse().unwrap();
+        let worker: SessionId = "01ARZ3NDEKTSV4RRFFQ69G5FB1".parse().unwrap();
+        let local: SessionId = "01ARZ3NDEKTSV4RRFFQ69G5FB2".parse().unwrap();
+        let local_worker: SessionId = "01ARZ3NDEKTSV4RRFFQ69G5FB3".parse().unwrap();
+        for s in [remote_root_id, worker, local, local_worker] {
+            crate::command::insert_session(
+                &db,
+                s,
+                "default",
+                "/tmp",
+                chasm_model::Harness::Claude,
+                false,
+                1,
+            )
+            .unwrap();
+        }
+        crate::command::set_parent(&db, worker, Some(remote_root_id)).unwrap();
+        crate::command::set_parent(&db, local_worker, Some(local)).unwrap();
+        db.execute(
+            "INSERT INTO launch_requests \
+             (request_id, digest, state, project_id, worktree_path, \
+              session_id, prompt_action_id, created_at, updated_at) \
+             VALUES (?1, 'd', 'accepted', 'p1', '/wt/r', ?2, ?3, 1, 1)",
+            params![
+                action(9).to_string(),
+                remote_root_id.to_string(),
+                action(10).to_string()
+            ],
+        )
+        .unwrap();
+
+        // Local prompt enrolls nothing.
+        enroll_turn_obligation(&db, local_worker, local, action(1), 100).unwrap();
+        assert!(open_turn_prompts(&db, local_worker).is_empty());
+
+        // Remote prompt enrolls once.
+        enroll_turn_obligation(&db, worker, remote_root_id, action(2), 100).unwrap();
+        enroll_turn_obligation(&db, worker, remote_root_id, action(2), 101).unwrap();
+        let open = open_turn_prompts(&db, worker);
+        assert_eq!(open, vec![(action(2), remote_root_id)]);
+
+        // Old turn (>10 min) is suppressed for local sessions, delivered for enrolled remote.
+        let old = NOW - 2 * RECENT.as_millis() as i64;
+        let live = ended(1, old, TurnOutcome::Completed {});
+        let mut group = Turn::default();
+        group.start(turn(1));
+        group.record(&ItemChange::Upsert {
+            seq: ItemSeq(0),
+            item: prompt(
+                2,
+                1,
+                old - 10,
+                Some(PromptSource::Agent {
+                    session: remote_root_id,
+                    no_report: false,
+                }),
+            ),
+        });
+        assert!(
+            owed_with_obligations(
+                worker,
+                &live,
+                &group,
+                Recorded::default(),
+                NOW,
+                old,
+                false,
+                &[]
+            )
+            .is_empty()
+        );
+        let due = owed_with_obligations(
+            worker,
+            &live,
+            &group,
+            Recorded::default(),
+            NOW,
+            old,
+            false,
+            &open,
+        );
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].prompts, open);
+
+        // Pruning never removes unsettled obligations, only old settled ones.
+        assert_eq!(prune_obligations(&db, 9999).unwrap(), 0);
+        db.execute(
+            "UPDATE report_obligations SET settled_at = 200 WHERE worker_session_id = ?1",
+            [worker.to_string()],
+        )
+        .unwrap();
+        assert_eq!(prune_obligations(&db, 150).unwrap(), 0);
+        assert_eq!(prune_obligations(&db, 250).unwrap(), 1);
     }
 }

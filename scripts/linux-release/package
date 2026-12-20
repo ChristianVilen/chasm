@@ -4,33 +4,62 @@ set -euo pipefail
 umask 022
 export LC_ALL=C
 export CARGO_PROFILE_RELEASE_DEBUG=0
+
+headless=0
+while (($#)); do
+  case "$1" in
+    --headless)
+      headless=1
+      shift
+      ;;
+    *)
+      echo "usage: $0 [--headless]" >&2
+      exit 2
+      ;;
+  esac
+done
+
 cargo build --locked --release -p chasm -p chasm-daemon -p chasm-shim
-CHASM_REQUIRE_WEBKIT=1 cargo build --locked --release -p chasm-app
-cargo build --locked --release -p chasm-fake --bin fake-claude
+if (( !headless )); then
+  CHASM_REQUIRE_WEBKIT=1 cargo build --locked --release -p chasm-app
+  cargo build --locked --release -p chasm-fake --bin fake-claude
+fi
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 tree=$stage/chasm-linux
 mkdir "$tree"
-scripts/bundle-files /target/release >"$stage/files"
-while IFS= read -r file; do
-  install -m755 "$file" "$tree/"
-done <"$stage/files"
-# The page helper build.rs made for this chasm-app.
-helper=$(/target/release/chasm-app --print-webkit-helper)
-install -m755 "$helper" "$tree/chasm-webkit"
+if (( headless )); then
+  for name in chasm chasmd chasm-shim; do
+    install -m755 "/target/release/$name" "$tree/"
+  done
+else
+  scripts/bundle-files /target/release >"$stage/files"
+  while IFS= read -r file; do
+    install -m755 "$file" "$tree/"
+  done <"$stage/files"
+  # The page helper build.rs made for this chasm-app.
+  helper=$(/target/release/chasm-app --print-webkit-helper)
+  install -m755 "$helper" "$tree/chasm-webkit"
+  install -m644 assets/icon/chasm-{32,48,64,128,256,512}.png "$tree/"
+fi
 install -m755 scripts/install-linux "$tree/install"
-install -m644 assets/icon/chasm-{32,48,64,128,256,512}.png "$tree/"
 # scripts/release-linux generates THIRD_PARTY_LICENSES outside the builder.
 install -m644 LICENSE /notices/THIRD_PARTY_LICENSES "$tree/"
 install -m644 dev/linux-install.md "$tree/README.md"
 (cd "$tree" && sha256sum ./* >SHA256SUMS)
 
-archive="chasm-$CHASM_BUILD_ID-linux-x86_64.tar.gz"
+if (( headless )); then
+  archive="chasm-$CHASM_BUILD_ID-linux-x86_64-headless.tar.gz"
+else
+  archive="chasm-$CHASM_BUILD_ID-linux-x86_64.tar.gz"
+fi
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
   -C "$stage" -cf - chasm-linux | gzip -n >"$stage/$archive"
 mv "$stage/$archive" /out/
 cd /out
-install -m755 /target/release/fake-claude "$archive.fake-claude"
+if (( !headless )); then
+  install -m755 /target/release/fake-claude "$archive.fake-claude"
+fi
 sha256sum "$archive" >"$archive.sha256"
 echo "target/linux-release/$archive"

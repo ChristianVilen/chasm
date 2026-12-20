@@ -931,6 +931,15 @@ pub(crate) fn queue(tx: &Connection, now: i64, prompt: Prompt<'_>) -> rusqlite::
             from.as_ref().map(crate::prompts::source_text),
         ],
     )?;
+    if let Some(PromptSource::Agent {
+        session: sender,
+        no_report: false,
+    }) = from
+        && let Ok(worker) = session.parse::<SessionId>()
+        && worker != sender
+    {
+        crate::report::enroll_turn_obligation(tx, worker, sender, action_id, now)?;
+    }
     match from {
         Some(_) => Ok(()),
         None => crate::prompts::remember(tx, session, text),

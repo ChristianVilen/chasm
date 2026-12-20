@@ -266,4 +266,138 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert new.exists() and (app / "version").is_file()
             else:
                 raise AssertionError("unexpected exchange error ignored")
+
+    # Headless install, upgrade, failed-setup rollback, lingering warning, and uninstall.
+    htree = home / "headless-dist"
+    htree.mkdir()
+    hdest = home / "hlib"
+    hbin = home / "hbin"
+    hcfg = home / "hcfg"
+    hsys = home / "hsys"
+    hsys.mkdir()
+    hlog = home / "systemctl.log"
+    shutil.copy(script, htree / "install")
+    for name in installer["NOTICES"]:
+        (htree / name).write_text(f"{name} notice\n")
+    for name in installer["HEADLESS_PROGRAMS"]:
+        (htree / name).write_text(f"#!/bin/sh\necho {name} build1\n")
+        (htree / name).chmod(0o755)
+    fake_systemctl = hsys / "systemctl"
+    fake_systemctl.write_text(
+        f'#!/bin/sh\n'
+        f'echo "$@" >> "{hlog}"\n'
+        f'[ -n "${{FAIL_SYSTEMCTL:-}}" ] && [ "$2" = "$FAIL_SYSTEMCTL" ] && '
+        f'echo "mock failure on $2" >&2 && exit 1\n'
+        f'exit 0\n'
+    )
+    fake_systemctl.chmod(0o755)
+    fake_loginctl = hsys / "loginctl"
+    fake_loginctl.write_text('#!/bin/sh\necho "${MOCK_LINGER:-yes}"\n')
+    fake_loginctl.chmod(0o755)
+
+    happ = hdest / "chasm-srv"
+    hcmd = hbin / "chasm-srv"
+    hunit = hcfg / "systemd/user/chasmd-srv.service"
+
+    def hrun(*args, channel="srv", ok=True, why=None, extra_env=None):
+        env = dict(HOME=tmp, PATH=f"{hsys}:/usr/bin:/bin",
+                   XDG_DATA_HOME=str(data), XDG_CONFIG_HOME=str(hcfg))
+        if extra_env:
+            env.update(extra_env)
+        result = subprocess.run(
+            [htree / "install", "--headless", "--channel", channel,
+             "--dest", hdest, "--bin-dir", hbin, *args],
+            env=env, capture_output=True, text=True,
+        )
+        assert (result.returncode == 0) == ok, result
+        if why:
+            assert why in result.stderr, result
+        return result.stdout
+
+    # Fresh install rollback when systemctl enable fails.
+    hrun(ok=False, why="mock failure on enable",
+         extra_env={"FAIL_SYSTEMCTL": "enable"})
+    assert not os.path.lexists(happ)
+    assert not os.path.lexists(hcmd)
+    assert not os.path.lexists(hunit)
+
+    # Mismatched binary version is refused without leaving anything behind.
+    (htree / "chasm-shim").write_text("#!/bin/sh\necho chasm-shim other\n")
+    hrun(ok=False, why="unexpected build for chasm-shim")
+    assert not os.path.lexists(happ)
+    (htree / "chasm-shim").write_text("#!/bin/sh\necho chasm-shim build1\n")
+    (htree / "chasm-shim").chmod(0o755)
+
+    # Successful fresh headless install (with lingering disabled warning).
+    hlog.write_text("")
+    hrun(why="loginctl enable-linger", extra_env={"MOCK_LINGER": "no"})
+    assert hcmd.resolve() == happ / "chasm"
+    assert (happ / ".chasm-headless").is_file()
+    unit_text = hunit.read_text()
+    assert f'ExecStart="{happ}/chasmd"' in unit_text
+    assert "KillMode=process" in unit_text
+    assert "Environment=CHASM_CHANNEL=srv" in unit_text
+    assert "--user daemon-reload" in hlog.read_text()
+    assert "--user enable --now chasmd-srv.service" in hlog.read_text()
+    assert not (happ / "chasm-app").exists()
+    assert not (happ / "chasm.desktop").exists()
+
+    # Refuses to overwrite a headless install with a desktop install.
+    bad_desktop = subprocess.run(
+        [tree / "install", "--channel", "srv", "--dest", hdest, "--bin-dir", hbin],
+        env=dict(HOME=tmp, PATH="/usr/bin:/bin", XDG_DATA_HOME=str(data), XDG_CONFIG_HOME=str(hcfg)),
+        capture_output=True, text=True,
+    )
+    assert bad_desktop.returncode != 0, bad_desktop
+
+    # Upgrade rollback when systemctl restart fails restores previous binaries & unit.
+    for name in installer["HEADLESS_PROGRAMS"]:
+        (htree / name).write_text(f"#!/bin/sh\necho {name} build2\n")
+        (htree / name).chmod(0o755)
+    hlog.write_text("")
+    hrun(ok=False, why="mock failure on restart",
+         extra_env={"FAIL_SYSTEMCTL": "restart"})
+    assert subprocess.check_output([happ / "chasm", "--version"]) == b"chasm build1\n"
+    assert hunit.read_text() == unit_text
+    assert "--user restart chasmd-srv.service" in hlog.read_text()
+
+    # Fallback rollback when renameat2 is unavailable discards displaced tree cleanly.
+    hinstaller = runpy.run_path(str(htree / "install"))
+    hargs = type("Args", (), {
+        "channel": "srv", "dest": hdest, "bin_dir": hbin,
+        "headless": True, "uninstall": False, "from_checkout": False,
+    })()
+    with patch.object(ctypes, "CDLL") as mock_libc, \
+         patch.object(ctypes, "get_errno", return_value=errno.EOPNOTSUPP), \
+         patch.dict(os.environ, {
+             "HOME": tmp, "PATH": f"{hsys}:/usr/bin:/bin",
+             "XDG_DATA_HOME": str(data), "XDG_CONFIG_HOME": str(hcfg),
+             "FAIL_SYSTEMCTL": "restart",
+         }):
+        mock_libc.return_value.renameat2.return_value = -1
+        try:
+            hinstaller["install_headless"](hargs)
+        except ValueError as err:
+            assert "mock failure on restart" in str(err), err
+        else:
+            raise AssertionError("expected restart failure")
+    assert subprocess.check_output([happ / "chasm", "--version"]) == b"chasm build1\n"
+    assert hunit.read_text() == unit_text
+    assert not list(hdest.glob(".chasm-save-*"))
+    assert not list(hdest.glob(".chasm-stage-*"))
+
+    # Successful headless upgrade swaps binaries and restarts the service.
+    hlog.write_text("")
+    hrun()
+    assert subprocess.check_output([happ / "chasm", "--version"]) == b"chasm build2\n"
+    assert "--user daemon-reload" in hlog.read_text()
+    assert "--user restart chasmd-srv.service" in hlog.read_text()
+
+    # Uninstall cleans up unit, symlink, and binaries while keeping config.
+    hlog.write_text("")
+    hrun("--uninstall")
+    assert not any(os.path.lexists(p) for p in (happ, hcmd, hunit))
+    assert "--user disable --now chasmd-srv.service" in hlog.read_text()
+    assert settings.read_text() == "keep"
+
 print("Linux install, upgrade, ownership and rollback checks passed")

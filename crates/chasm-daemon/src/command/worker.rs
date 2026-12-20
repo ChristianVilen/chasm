@@ -40,6 +40,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             );
         }
         Route::Worktree => return crate::worktree::act(shared, conn, action_id, action),
+        Route::Launch => return act_launch(shared, conn, action_id, action),
         Route::DeleteHistory => {
             return crate::history_delete::act(shared, conn, action_id, action);
         }
@@ -405,6 +406,72 @@ pub(crate) fn act_detached(
         // After the receipt is stored, so a replay finds one or the other.
         (shared.detached.lock().unwrap_or_else(|e| e.into_inner()))
             .retain(|(id, ..)| *id != action_id);
+        queue_ack(&shared, &conn, result);
+    });
+}
+
+/// Runs [`Action::LaunchRemote`] or [`Action::CancelLaunch`] on a worker
+/// thread, relying on `launch_requests` as the durable idempotency authority
+/// across restarts and receipt expiration. Only terminal outcomes and
+/// non-mutating rejections (`WrongStore`, `PayloadMismatch`) are cached in
+/// `receipts`; non-terminal `Preparing` / `SettingUp` snapshots never freeze.
+fn act_launch(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
+    let ack = move |conn: &Conn, result| {
+        conn.push_global(ServerMsg::Ack { action_id, result });
+    };
+    let hash = hash(action);
+    match receipt(&shared.db(), action_id, &hash) {
+        Ok(Some(result)) => {
+            let (done, _) = mpsc::channel();
+            shared.publish(GlobalMsg::Ack(Ack {
+                conn: conn.clone(),
+                msg: ServerMsg::Ack { action_id, result },
+                done,
+                disposition: None,
+            }));
+            return;
+        }
+        Ok(None) => {}
+        Err(e) => return ack(conn, internal(e)),
+    }
+    if let Some(reason) = shared.state().rejection() {
+        return ack(conn, rejected(reason));
+    }
+    let queue_ack = move |shared: &Shared, conn: &Arc<Conn>, result| {
+        let (done, _) = mpsc::channel();
+        shared.publish(GlobalMsg::Ack(Ack {
+            conn: conn.clone(),
+            msg: ServerMsg::Ack { action_id, result },
+            done,
+            disposition: None,
+        }));
+    };
+    let (shared, conn, action) = (shared.clone(), conn.clone(), action.clone());
+    thread::spawn(move || {
+        let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &action {
+            Action::LaunchRemote { launch } => crate::remote_launch::launch(&shared, launch),
+            Action::CancelLaunch {
+                store_id,
+                channel,
+                request_id,
+            } => crate::remote_launch::cancel(&shared, store_id, channel, *request_id),
+            _ => unreachable!("routed by its kind"),
+        }));
+        let (result, cacheable) = match worked {
+            Ok(pair) => pair,
+            Err(_) => (internal("the launch action panicked".to_string()), false),
+        };
+        if cacheable && !retryable(&result) {
+            let stored = shared.with_db(|db| {
+                if !has_receipt(db, action_id)? {
+                    store_receipt(db, action_id, &hash, &result)?;
+                }
+                Ok::<_, rusqlite::Error>(())
+            });
+            if let Err(e) = stored {
+                eprintln!("chasmd: cannot store the receipt of {action_id}: {e}");
+            }
+        }
         queue_ack(&shared, &conn, result);
     });
 }

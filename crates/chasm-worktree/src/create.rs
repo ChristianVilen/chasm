@@ -171,6 +171,11 @@ pub struct CreatePlan {
     /// The tab a new session in it opens with, from the config's `panes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panes: Option<PaneLayout>,
+    /// Inherited local parent branch for remote-job workers; stored under
+    /// `branch.<branch>.chasm-parent-branch` so merges fail closed if it
+    /// vanishes instead of falling back to `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_branch: Option<String>,
 }
 
 /// The config `start` sees in `project`.
@@ -236,7 +241,34 @@ pub fn recreate(
         hook_shell: vec![],
         steps: vec![Step::Worktree],
         panes: None,
+        parent_branch: None,
     })
+}
+
+/// Whether local branch `branch` exists in the repository at `root`.
+pub fn branch_exists(tools: &Tools, root: &Path, branch: &str) -> Result<bool, String> {
+    git::branch_exists(tools, root, branch).map_err(String::from)
+}
+
+/// Verifies that the parent worktree at `start` is on an existing local
+/// branch with no uncommitted changes or in-progress git operation, returning
+/// that branch name so a remote coordinator's worker can branch from it.
+pub fn parent_branch(tools: &Tools, root: &Path, start: &Path) -> Result<String, String> {
+    let branch = git::maybe(tools, start, ["symbolic-ref", "--quiet", "--short", "HEAD"])?
+        .ok_or_else(|| {
+            "parent worktree has a detached HEAD; check out a branch or pass --base".to_owned()
+        })?;
+    if !git::branch_exists(tools, root, &branch)? {
+        return Err(format!("parent branch {branch} no longer exists"));
+    }
+    crate::land::check_clean(
+        tools,
+        start,
+        Some(&branch),
+        &format!("parent branch {branch}"),
+        "commit them before sharing with workers",
+    )?;
+    Ok(branch)
 }
 
 /// Resolves `request` in `project` without changing anything.
@@ -256,6 +288,20 @@ pub fn plan_with_config(
     project: &Project,
     request: &CreateRequest<'_>,
     config: Config,
+) -> Result<CreatePlan, String> {
+    plan_with_config_and_parent(tools, project, request, config, None)
+}
+
+/// Like [`plan_with_config`], but when creating a new branch with no explicit
+/// `request.base`, prefers `inherited_parent` (the coordinator's checked-out
+/// local branch) ahead of configured `base_branch` (including `auto`) and
+/// records it strictly under `branch.<branch>.chasm-parent-branch`.
+pub fn plan_with_config_and_parent(
+    tools: &Tools,
+    project: &Project,
+    request: &CreateRequest<'_>,
+    config: Config,
+    inherited_parent: Option<&str>,
 ) -> Result<CreatePlan, String> {
     let root = &project.root;
     let start = request.start.unwrap_or(root);
@@ -281,6 +327,7 @@ pub fn plan_with_config(
     };
     git::run(tools, root, ["check-ref-format", "--branch", branch])
         .map_err(|_| format!("{branch:?} isn't a valid branch name"))?;
+    let mut parent_branch = None;
     let local = !unnamed && git::branch_exists(tools, root, branch)?;
     let fetched = match unnamed || local {
         true => None,
@@ -325,7 +372,13 @@ pub fn plan_with_config(
     } else {
         let base = match request.base {
             Some(base) => base.to_owned(),
-            None => default_base(tools, start, &config)?,
+            None => match inherited_parent {
+                Some(parent) => {
+                    parent_branch = Some(parent.to_owned());
+                    parent.to_owned()
+                }
+                None => default_base(tools, start, &config)?,
+            },
         };
         let commit = git::commit(tools, root, &base)?
             .ok_or_else(|| format!("base {base:?} names no commit"))?;
@@ -343,6 +396,7 @@ pub fn plan_with_config(
     .join(&handle);
     check_free(&path, &worktrees)?;
     let mut plan = build(project, branch, handle, path, source, &config, true);
+    plan.parent_branch = parent_branch;
     if temporary {
         plan.steps.push(Step::Name);
     }
@@ -599,6 +653,7 @@ pub(crate) fn build(
         hook_shell: config.hook_shell.clone(),
         steps,
         panes: crate::panes::native(&config.panes),
+        parent_branch: None,
     }
 }
 
@@ -1135,7 +1190,14 @@ impl CreatePlan {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         match &self.source {
-            Source::NewBranch { base, .. } => self.record_base(tools, base),
+            Source::NewBranch { base, .. } => {
+                self.record_base(tools, base)?;
+                if let Some(parent) = &self.parent_branch {
+                    let key = format!("branch.{}.chasm-parent-branch", self.branch);
+                    git::run(tools, &self.main_root, ["config", "--local", &key, parent])?;
+                }
+                Ok(())
+            }
             Source::RemoteBranch { remote, head_ref } => {
                 let b = &self.branch;
                 for (key, value) in [
@@ -1725,12 +1787,18 @@ pub(crate) const BASE_KEY: &str = "chasm-base";
 /// Read for a branch without [`BASE_KEY`], and never written.
 pub(crate) const WORKMUX_BASE_KEY: &str = "workmux-base";
 
-/// Records `base` as the base of `branch`, in the repository at `root`.
+/// Records `base` as the base of `branch`, in the repository at `root`,
+/// clearing any strict parent-branch override.
 pub fn set_base(tools: &Tools, root: &Path, branch: &str, base: &str) -> Result<(), String> {
     let key = format!("branch.{branch}.{BASE_KEY}");
-    git::run(tools, root, ["config", "--local", &key, base])
-        .map(drop)
-        .map_err(String::from)
+    git::run(tools, root, ["config", "--local", &key, base])?;
+    let parent_key = format!("branch.{branch}.chasm-parent-branch");
+    let _ = git::maybe(
+        tools,
+        root,
+        ["config", "--local", "--unset-all", &parent_key],
+    );
+    Ok(())
 }
 
 #[cfg(test)]

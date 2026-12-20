@@ -145,8 +145,10 @@ pub(crate) struct Snapshot {
     pub shell_activity: Option<crate::idle_stop::ShellActivity>,
     pub missed_steers: Vec<ActionId>,
     pub control: Option<(String, Vec<u8>)>,
-    /// The first turn ID of its latest turn an agent's prompt could start,
-    /// which a steer doesn't change.
+    /// The last reply of its latest turn an agent's prompt could start,
+    /// as its report would carry it.
+    pub reply: Option<String>,
+    /// The first turn ID of that turn, which a steer doesn't change.
     pub turn: Option<chasm_model::TurnId>,
     /// The prompts of other agents that turn reports on: each one's action
     /// and sender.
@@ -1455,7 +1457,8 @@ impl Actor {
         );
         if self.reported.as_ref() != Some(&reported) {
             if let Ok(session) = self.session.parse() {
-                let mut owed = crate::report::owed(
+                let enrolled = crate::report::open_turn_prompts(db, session);
+                let mut owed = crate::report::owed_with_obligations(
                     session,
                     live,
                     turn,
@@ -1463,6 +1466,7 @@ impl Actor {
                     crate::now_ms(),
                     self.projector().last_activity_ms(),
                     self.projector().driver().wakes_for_tasks(),
+                    &enrolled,
                 );
                 if let (Some(first), Some(end)) = (turn.first(), &live.last_turn_end)
                     && !owed.is_empty()
@@ -1586,6 +1590,7 @@ impl Actor {
                         shell_activity: self.projector().shell_activity(),
                         missed_steers: self.projector().missed_steers().to_vec(),
                         control: self.projector().pending_control(),
+                        reply: self.projector().report().reply().map(str::to_owned),
                         turn: self.projector().report().first(),
                         owes: match self.session.parse() {
                             Ok(me) => self.projector().report().owes(me),

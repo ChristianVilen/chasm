@@ -89,6 +89,7 @@ pub mod publish;
 pub(crate) mod queue_edit;
 pub mod recovery;
 mod remote;
+mod remote_launch;
 mod removal;
 mod repos;
 pub mod resume;
@@ -293,6 +294,8 @@ pub struct Shared {
     pub(crate) watches: Arc<watch::Watches>,
     /// Whether each profile's harnesses are signed in.
     pub(crate) logins: Arc<signin::Logins>,
+    /// Per-request serialization and cancellation for durable remote launches.
+    pub(crate) launches: remote_launch::LaunchGuard,
 }
 
 #[derive(Default)]
@@ -494,6 +497,7 @@ impl Daemon {
             merge_removals: merge_removal::State::default(),
             watches: Arc::default(),
             logins: Arc::default(),
+            launches: remote_launch::LaunchGuard::default(),
         });
         shared.engine.secrets.start(Arc::downgrade(&shared));
         inboxes
@@ -536,6 +540,7 @@ impl Daemon {
         errors.extend(worktree::reconcile(&self.shared));
         let _ = chasm_worktree::HALFWAY.set(kill_point);
         worktree::git::recover(&self.shared);
+        errors.extend(remote_launch::reconcile(&self.shared));
         // After worktree removals settle: theirs is recorded in snapshots.
         merge_removal::reconcile(&self.shared);
         // After reconciling: an interrupted removal's worktree is in the
@@ -565,6 +570,7 @@ impl Daemon {
         // Once the runs are recovered: a rewind's step waits for its run
         // to have ended, and checks the other sessions there.
         rewind::recover(&self.shared, steps);
+        report::reconcile_obligations(&self.shared);
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
         prune::spawn(Arc::downgrade(&self.shared));
@@ -872,7 +878,7 @@ impl Shared {
             platform: Some(remote::platform()),
             phase,
             scheduler_enabled,
-            remote_launch: false,
+            remote_launch: true,
             remote_browse: false,
         }
     }

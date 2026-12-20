@@ -66,19 +66,18 @@ pub(crate) fn land(
                 &mut subjects,
             );
             hold.ended = (!hold.canceled).then(|| board::Ended::of(&result, head.as_deref()));
-            if !remove {
-                crate::report::merged(
-                    shared,
-                    crate::report::Merge {
-                        action: action_id,
-                        path: Path::new(&worktree.path),
-                        from: *from,
-                        head: head.as_deref(),
-                        subjects,
-                    },
-                    &result,
-                );
-            }
+            crate::report::merged(
+                shared,
+                crate::report::Merge {
+                    action: action_id,
+                    path: Path::new(&worktree.path),
+                    from: *from,
+                    remove: *remove,
+                    head: head.as_deref(),
+                    subjects,
+                },
+                &result,
+            );
             if let (Some(conn), Some(worker)) = (hold.wait, from) {
                 crate::report::landed(
                     shared,
@@ -546,7 +545,9 @@ pub(super) fn merge(
             agents_busy(shared, path, from)?;
         }
         let (catalog, found, tools) = located(shared, worktree)?;
-        let base = chasm_worktree::land::target(&tools, &catalog.project, &found, options.into);
+        let base =
+            chasm_worktree::land::strict_target(&tools, &catalog.project, &found, options.into)
+                .map_err(|e| check_failed(e, None))?;
         Ok((catalog, found, tools, base))
     };
     let prepare = (|| {

@@ -156,6 +156,8 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     db(&mut |tx| crate::schedule::prune(tx, cutoff))?;
     db(&mut |tx| auto_continues(tx, cutoff))?;
     db(&mut |tx| reports(tx, cutoff))?;
+    db(&mut |tx| crate::remote::prune_activity(tx, cutoff))?;
+    db(&mut |tx| crate::report::prune_obligations(tx, cutoff))?;
     db(&mut |tx| stopped_jobs(tx, cutoff))?;
     db(&mut |tx| blank_wake_prompts(tx, cutoff))?;
     let (copies, bytes) = transcript_copies(shared).map_err(|e| e.to_string())?;

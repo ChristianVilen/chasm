@@ -141,6 +141,8 @@ pub(super) enum Route<'a> {
     Land,
     /// [`crate::worktree::act`].
     Worktree,
+    /// [`crate::remote_launch`]: durable idempotent launch / cancel.
+    Launch,
     /// [`crate::history_delete::act`].
     DeleteHistory,
     OpenProject(&'a str),
@@ -217,9 +219,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
             shared.publish(GlobalMsg::Harnesses);
             Ok(None)
         }),
-        Action::LaunchRemote { .. } | Action::CancelLaunch { .. } => {
-            Route::Detached(|_, _, _| Err(Rejection::Unsupported {}))
-        }
+        Action::LaunchRemote { .. } | Action::CancelLaunch { .. } => Route::Launch,
         Action::Send { .. }
         | Action::AddHeartbeat { .. }
         | Action::RemoveHeartbeat { .. }
