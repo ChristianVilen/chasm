@@ -346,16 +346,11 @@ mod tests {
         base: Option<&str>,
         cx: &mut VisualTestContext,
     ) {
+        // Its opening check runs out of sight, on the worktree's line.
         shell.read_with(cx, |s, cx| {
-            let sheet = s
-                .sheet
-                .as_ref()
-                .unwrap()
-                .0
-                .clone()
-                .downcast::<RemoveWorktree>()
-                .ok()
-                .unwrap();
+            assert!(!s.modal_open());
+            let sheet = &s.background_removals[target].0;
+            assert!(sheet.read(cx).opening());
             assert_eq!(sheet.read(cx).review_labels(), (name, base));
         });
         hub.read_with(cx, |h, _| {
@@ -578,6 +573,93 @@ mod tests {
 
     fn state(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<WorktreeOpState> {
         shell.read_with(cx, |s, cx| s.worktree_ops(cx).get(&w1()).map(|o| o.state))
+    }
+
+    #[gpui::test]
+    fn removing_a_clean_worktree_never_shows_the_sheet(cx: &mut TestAppContext) {
+        cx.update(crate::remove_worktree::init);
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, shared_rows()), cx);
+            hub.apply_events(workspace, cx);
+        });
+        let focused = cx.update(|window, cx| window.focused(cx));
+        let no_sheet = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds("remove-sheet").is_none());
+            shell.read_with(cx, |s, _| assert!(!s.modal_open()));
+            assert_eq!(cx.update(|window, cx| window.focused(cx)), focused);
+        };
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.worktree = Some(w1());
+                s.run(Cmd::RemoveWorktree, window, cx);
+            })
+        });
+        no_sheet(cx);
+        assert_eq!(state(&shell, cx), Some(WorktreeOpState::Removing));
+        // However long the check takes.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
+        no_sheet(cx);
+        // Asked again meanwhile, it still doesn't show.
+        cx.update(|window, cx| shell.update(cx, |s, cx| s.run(Cmd::RemoveWorktree, window, cx)));
+        no_sheet(cx);
+        answer_inspection(&hub, "clean", &[], cx);
+        no_sheet(cx);
+        let removal = hub.read_with(cx, |hub, _| {
+            let removals: Vec<_> = (hub.acted().iter())
+                .filter(
+                    |(_, a)| matches!(a, Action::RemoveWorktree { token, .. } if token == "clean"),
+                )
+                .collect();
+            assert_eq!(removals.len(), 1);
+            removals[0].0
+        });
+        ack(&hub, removal, done(), cx);
+        no_sheet(cx);
+        shell.read_with(cx, |s, _| assert!(s.background_removals.is_empty()));
+    }
+
+    #[gpui::test]
+    fn a_worktree_with_work_only_there_shows_the_sheet_once_checked(cx: &mut TestAppContext) {
+        cx.update(crate::remove_worktree::init);
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, shared_rows()), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.worktree = Some(w1());
+                s.run(Cmd::RemoveWorktree, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |s, _| assert!(!s.modal_open()));
+        answer_inspection(&hub, "dirty", &["notes.txt"], cx);
+        shell.read_with(cx, |s, _| {
+            assert!(s.modal_open());
+            assert!(s.background_removals.is_empty());
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("remove-sheet").is_some());
+        assert!(hub.read_with(cx, |hub, _| {
+            hub.acted()
+                .iter()
+                .all(|(_, a)| !matches!(a, Action::RemoveWorktree { .. }))
+        }));
+        cx.simulate_keystrokes("enter");
+        assert!(hub.read_with(cx, |hub, _| hub.acted().iter().any(
+            |(_, a)| matches!(a, Action::RemoveWorktree { token, .. } if token == "dirty")
+        )));
     }
 
     #[gpui::test]

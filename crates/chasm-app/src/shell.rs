@@ -2833,6 +2833,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Asked again while its opening check runs: it shows by itself if
+        // it needs the user, so it isn't put on screen only to go.
+        if (self.background_removals.get(worktree)).is_some_and(|(v, _)| v.read(cx).opening()) {
+            return true;
+        }
         let Some((view, sub)) = self.background_removals.remove(worktree) else {
             return false;
         };
@@ -2847,7 +2852,7 @@ impl Shell {
         &mut self,
         view: &Entity<RemoveWorktree>,
         event: &RemoveEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let worktree = view.read(cx).worktree().clone();
@@ -2856,6 +2861,14 @@ impl Shell {
             .as_ref()
             .is_some_and(|(v, _)| v.entity_id() == view.entity_id());
         match event {
+            RemoveEvent::Show => {
+                // Under another sheet, its line in the sidebar says it
+                // waits for review.
+                if !shown && !self.modal_open() {
+                    self.show_background_removal(&worktree, window, cx);
+                }
+                return;
+            }
             RemoveEvent::Background => {
                 if shown && let Some((_, sub)) = self.sheet.take() {
                     // Its line in the sidebar follows it.
@@ -2941,10 +2954,16 @@ impl Shell {
                     .map(|a| (a.id, a.title.clone()))
                     .collect();
                 let merge = merge.then(|| MergeFirst::into(group.and_then(|w| w.base.clone())));
+                // Its opening check runs on the worktree's line, not under a
+                // sheet; the sheet shows only if the check needs the user.
                 let view =
-                    cx.new(|cx| RemoveWorktree::new(worktree, name, titles, merge, window, cx));
+                    cx.new(|cx| RemoveWorktree::new(worktree.clone(), name, titles, merge, cx));
                 let sub = cx.subscribe_in(&view, window, Self::remove_event);
-                (view.into(), sub)
+                let observed = cx.observe(&view, |_, _, cx| cx.notify());
+                self.background_removals
+                    .insert(worktree, (view, Subscription::join(sub, observed)));
+                cx.notify();
+                return;
             }
             PendingSheet::DeleteHistory(hit) => {
                 let view = cx.new(|cx| DeleteHistory::new(*hit, window, cx));

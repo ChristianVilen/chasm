@@ -2,6 +2,11 @@
 //! nothing needs review. Otherwise the sheet shows what exists only there
 //! and what runs there before the user confirms.
 //!
+//! The opening check runs out of sight, as a removal on the worktree's
+//! sidebar line, and asks to be shown only once it needs the user, so a
+//! clean worktree never puts the sheet on screen however long the check
+//! takes, and the keys stay where they were meanwhile.
+//!
 //! Opened to merge first, it merges the worktree's branch into its base
 //! when confirmed, as `merge-worktree` does, then inspects it again and
 //! removes it with that inspection, deleting the branch by default. A
@@ -40,12 +45,6 @@ use crate::sync::{Acked, Fetched, Lease, SyncHub};
 
 /// Paths of each kind the loss list shows before summing up the rest.
 const PATHS_SHOWN: usize = 6;
-
-/// How long the opening check runs out of sight before the sheet shows
-/// it. A clean worktree is removed without the sheet ever appearing, so
-/// this is long enough for a usual inspection to answer and short enough
-/// that a slow one still shows something happened.
-const REVEAL_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 
 actions!(
     remove_worktree,
@@ -86,6 +85,8 @@ pub fn init(cx: &mut App) {
 /// What a sheet asks of the shell.
 pub enum RemoveEvent {
     Dismissed,
+    /// The opening check needs the user: show the sheet.
+    Show,
     /// Keep processing replies while the user works elsewhere.
     Background,
     /// The worktree was removed, into `snapshot` when chasmd said it,
@@ -157,10 +158,11 @@ pub struct RemoveWorktree {
     stage: Stage,
     /// Set when the sheet merges the worktree before removing it.
     merge: Option<MergeFirst>,
+    /// Out of sight, processing replies; it starts so, for its opening
+    /// check.
     background: bool,
-    /// The opening check is running out of sight: the sheet shows once it
-    /// needs the user or `REVEAL_AFTER` passes, keeping the keys meanwhile.
-    held: bool,
+    /// Whether the sheet has been on screen.
+    seen: bool,
     focus: FocusHandle,
 }
 
@@ -209,12 +211,14 @@ impl RemoveWorktree {
         &self.worktree
     }
 
+    /// Starts the opening check out of sight: it emits
+    /// [`RemoveEvent::Show`] if it needs the user, else removes the
+    /// worktree.
     pub fn new(
         worktree: WorktreeRef,
         name: String,
         titles: HashMap<SessionId, String>,
         merge: Option<MergeFirst>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let hub = SyncHub::global(cx);
@@ -226,7 +230,6 @@ impl RemoveWorktree {
         let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
         cx.observe(index.cell(), |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
         let mut this = Self {
             removal_op: None,
             hub,
@@ -245,17 +248,17 @@ impl RemoveWorktree {
             unlock_error: None,
             stage: Stage::Unavailable(String::new()),
             merge,
-            background: false,
-            held: true,
+            background: true,
+            seen: false,
             focus,
         };
         this.check(cx);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(REVEAL_AFTER).await;
-            this.update(cx, |this, cx| this.reveal(cx)).ok();
-        })
-        .detach();
         this
+    }
+
+    /// Whether its opening check is still running.
+    pub fn opening(&self) -> bool {
+        self.first_check && matches!(self.stage, Stage::Checking(_))
     }
 
     /// Inspects the worktree again.
@@ -312,12 +315,9 @@ impl RemoveWorktree {
                 self.confirm(cx);
             }
         }
-        self.reveal(cx);
-    }
-
-    /// Shows the sheet held while the opening check ran.
-    fn reveal(&mut self, cx: &mut Context<Self>) {
-        self.held = false;
+        if first && !self.in_progress() {
+            cx.emit(RemoveEvent::Show);
+        }
         cx.notify();
     }
 
@@ -732,6 +732,7 @@ impl RemoveWorktree {
 
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.background = false;
+        self.seen = true;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -1274,7 +1275,15 @@ impl RemoveWorktree {
                 WorktreeOpState::Merging,
                 format!("Merging into {}", self.merging().unwrap_or("its base")),
             ),
+            Stage::Checking(_) if self.first_check => (
+                WorktreeOpState::Removing,
+                "Checking for work that exists only here".into(),
+            ),
             Stage::Checking(_) => (WorktreeOpState::Removing, "Checking it again".into()),
+            Stage::Review { error: None, .. } if !self.seen => (
+                WorktreeOpState::Review,
+                "Review it before it is removed".into(),
+            ),
             Stage::Removing(id) => (WorktreeOpState::Removing, self.removing_step(*id, cx)),
             Stage::Review { error: None, .. } => (
                 WorktreeOpState::Review,
@@ -1297,14 +1306,6 @@ impl Render for RemoveWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.background {
             return div().into_any_element();
-        }
-        if self.held {
-            // Nothing shows yet, but ⎋ still cancels.
-            return div()
-                .track_focus(&self.focus)
-                .key_context(KEY_CONTEXT)
-                .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
-                .into_any_element();
         }
         let review = match &self.stage {
             Stage::Review { inspection, .. } => Some((
@@ -1841,8 +1842,19 @@ mod tests {
             project: ProjectId("p".into()),
             path: "/w/a".into(),
         };
-        let (sheet, cx) = cx.add_window_view(|window, cx| {
-            RemoveWorktree::new(worktree, "a".into(), HashMap::new(), None, window, cx)
+        let (sheet, cx) = cx.add_window_view(|_, cx| {
+            RemoveWorktree::new(worktree, "a".into(), HashMap::new(), None, cx)
+        });
+        // As the shell does: shown when it asks to be.
+        cx.update(|window, cx| {
+            let view = sheet.clone();
+            window
+                .subscribe(&sheet, cx, move |_, e: &RemoveEvent, window, cx| {
+                    if matches!(e, RemoveEvent::Show) {
+                        view.update(cx, |v, cx| v.show(window, cx));
+                    }
+                })
+                .detach();
         });
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
@@ -2089,9 +2101,7 @@ mod tests {
         answer(inspection(serde_json::json!({})), cx);
         assert!(removal(&acted(cx)).is_some());
         assert!(!shown(cx));
-        cx.executor().advance_clock(REVEAL_AFTER * 2);
-        assert!(!shown(cx));
-        assert!(sheet.read_with(cx, |s, _| s.background));
+        assert!(sheet.read_with(cx, |s, _| s.background && !s.seen));
     }
 
     #[gpui::test]
@@ -2104,29 +2114,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_slow_check_shows_the_sheet_after_a_moment(cx: &mut TestAppContext) {
+    fn a_slow_check_stays_out_of_sight_and_leaves_the_keys(cx: &mut TestAppContext) {
         let (sheet, cx) = mount_checking(cx);
-        cx.executor().advance_clock(REVEAL_AFTER / 2);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
         assert!(!shown(cx));
-        cx.executor().advance_clock(REVEAL_AFTER);
-        assert!(shown(cx));
-        assert!(sheet.read_with(cx, |s, _| matches!(s.stage, Stage::Checking(_))));
-    }
-
-    #[gpui::test]
-    fn escape_cancels_the_check_before_the_sheet_shows(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_checking(cx);
-        let dismissed = std::rc::Rc::new(std::cell::Cell::new(false));
-        let seen = dismissed.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(&sheet, move |_, e: &RemoveEvent, _| {
-                seen.set(matches!(e, RemoveEvent::Dismissed))
-            })
-            .detach()
-        });
-        assert!(!shown(cx));
-        cx.simulate_keystrokes("escape");
-        assert!(dismissed.get());
+        let focused = cx.update(|window, cx| sheet.read(cx).focus.is_focused(window));
+        assert!(!focused);
+        let op = cx.update(|_, cx| sheet.read(cx).sidebar_op(cx));
+        assert_eq!(op.state, WorktreeOpState::Removing);
+        assert!(sheet.read_with(cx, |s, _| s.opening()));
     }
 
     #[gpui::test]
