@@ -115,9 +115,6 @@ fn reason(reason: &AttentionReason) -> String {
         }
         AttentionReason::SetupStopped { message: None } => "worktree setup interrupted".to_owned(),
         AttentionReason::TurnCompleted {} => "done".to_owned(),
-        AttentionReason::WatchFound { title, items, .. } => {
-            format!("watch found {items}: {}", one_line(title, 60))
-        }
     }
 }
 

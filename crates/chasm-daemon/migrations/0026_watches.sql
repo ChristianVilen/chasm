@@ -62,8 +62,7 @@ CREATE TABLE watch_findings (
   carried_by TEXT
 );
 CREATE INDEX watch_cards ON watch_findings(watch, id);
--- The newest finding the user has seen in the session.
-ALTER TABLE sessions ADD COLUMN seen_finding_id INTEGER NOT NULL DEFAULT 0;
--- The newest finding that existed when the user sent the prompt; null for
--- prompts that carry no findings.
+-- The newest finding the prompt carries findings up to: the newest when the
+-- user sent it, or for chasm's prompt about new findings when the latest
+-- arrived; null for prompts that carry no findings.
 ALTER TABLE prompts ADD COLUMN finding_cutoff INTEGER;

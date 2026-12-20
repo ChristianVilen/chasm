@@ -45,7 +45,8 @@
 //! transaction that dispatches the prompt, and owed again if its write
 //! fails. A message the user sent carries, the same way, the findings of
 //! the session's watches up to when it was sent
-//! ([`crate::watches::carry`]).
+//! ([`crate::watches::carry`]), as chasm's prompt about new findings
+//! ([`crate::watches::wake`]) carries those up to the newest it is for.
 //!
 //! Once a turn ends, the scheduler also asks the run for its context
 //! breakdown (`get_context_usage`), once per turn, before the next prompt
@@ -258,18 +259,21 @@ struct Queued {
     text: String,
     attachments: String,
     steer: bool,
-    /// The newest watch finding when the user sent it, for a prompt that
-    /// carries findings ([`crate::watches::carry`]).
+    /// chasm's prompt about new watch findings ([`crate::watches::wake`]).
+    wake: bool,
+    /// The newest watch finding when the user sent it, or when chasm last
+    /// moved its prompt about them, for a prompt that carries findings
+    /// ([`crate::watches::carry`]).
     finding_cutoff: Option<i64>,
 }
 
 fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
     let mut stmt = db.prepare_cached(
-        "SELECT seq, action_id, text, mode, attachments, goal, source IS NULL, finding_cutoff \
-         FROM prompts \
+        "SELECT seq, action_id, text, mode, attachments, goal, source IS NULL, finding_cutoff, \
+         source IS ?2 FROM prompts \
          WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
     )?;
-    let rows = stmt.query_map([session], |r| {
+    let rows = stmt.query_map(params![session, crate::watches::wake::source()], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
@@ -279,11 +283,12 @@ fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
             r.get::<_, bool>(5)?,
             r.get::<_, bool>(6)?,
             r.get::<_, Option<i64>>(7)?,
+            r.get::<_, bool>(8)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (seq, action, text, mode, attachments, goal, user, finding_cutoff) = row?;
+        let (seq, action, text, mode, attachments, goal, user, finding_cutoff, wake) = row?;
         if let Ok(action) = action.parse() {
             out.push(Queued {
                 goal,
@@ -292,8 +297,11 @@ fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
                 action,
                 text,
                 attachments,
-                steer: !goal && mode == "steer",
-                finding_cutoff: finding_cutoff.filter(|_| user && !goal),
+                // chasm's prompt about findings never steers a turn, even
+                // sent ahead of the queue.
+                steer: !goal && !wake && mode == "steer",
+                wake,
+                finding_cutoff: finding_cutoff.filter(|_| (user || wake) && !goal),
             });
         }
     }
@@ -362,6 +370,9 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         }
         let (queue, row) = {
             let db = shared.db();
+            if crate::watches::wake::drop_stale(&db, session).map_err(|e| e.to_string())? {
+                shared.engine().control_changed(session);
+            }
             let queue = queued(&db, session).map_err(|e| e.to_string())?;
             let row: Option<(String, Option<String>)> = db
                 .query_row(
@@ -1966,10 +1977,19 @@ fn commit(
         return Ok(Committed::No);
     };
     // A prompt's text and attachments never change, but another may have
-    // gone ahead of it, or it may be gone.
-    if (next.action, &next.text, &next.attachments)
-        != (prompt.action, &prompt.text, &prompt.attachments)
-    {
+    // gone ahead of it, or it may be gone. A later finding moves the
+    // cutoff of chasm's prompt about them.
+    if (
+        next.action,
+        &next.text,
+        &next.attachments,
+        next.finding_cutoff,
+    ) != (
+        prompt.action,
+        &prompt.text,
+        &prompt.attachments,
+        prompt.finding_cutoff,
+    ) {
         return Ok(Committed::Again);
     }
     if claude_mode_request(&tx, session, run)? != turn.mode_request {
@@ -2062,6 +2082,11 @@ fn commit(
     let owed_findings = crate::watches::carry::owed_ids(&tx, session, next.finding_cutoff)
         .map_err(|e| e.to_string())?;
     if owed_findings != findings {
+        return Ok(Committed::Again);
+    }
+    // chasm's prompt about findings that were carried meanwhile is dropped
+    // before the next look.
+    if next.wake && findings.is_empty() {
         return Ok(Committed::Again);
     }
     if carries_findings {
@@ -2296,8 +2321,10 @@ mod tests {
         assert_eq!(swept(&db), ["agy-ended", "agy-running", "claude"]);
     }
 
-    /// Only the user's own messages carry findings: never an agent's or
-    /// chasm's, nor a goal, nor one queued before prompts recorded a cutoff.
+    /// Only the user's own messages and chasm's prompt about findings carry
+    /// findings: never an agent's or chasm's other prompts, nor a goal,
+    /// nor one queued before prompts recorded a cutoff. The prompt about
+    /// findings never steers.
     #[test]
     fn only_the_user_s_queued_messages_carry_findings() {
         let dir = tempfile::tempdir().unwrap();
@@ -2323,9 +2350,13 @@ mod tests {
         queue("legacy", None, false, None);
         queue("agent", Some(r#"{"Chasm":{}}"#), false, Some(3));
         queue("/goal ship", None, true, Some(3));
+        queue("wake", Some(crate::watches::wake::source()), false, Some(4));
+        db.execute("UPDATE prompts SET mode = 'steer' WHERE text = 'wake'", [])
+            .unwrap();
         let cutoffs: Vec<(String, Option<i64>)> = (queued(&db, session).unwrap().into_iter())
             .map(|p| (p.text, p.finding_cutoff))
             .collect();
+        assert!(queued(&db, session).unwrap().iter().all(|p| !p.steer));
         assert_eq!(
             cutoffs,
             [
@@ -2333,6 +2364,7 @@ mod tests {
                 ("legacy".to_owned(), None),
                 ("agent".to_owned(), None),
                 ("/goal ship".to_owned(), None),
+                ("wake".to_owned(), Some(4)),
             ]
         );
     }

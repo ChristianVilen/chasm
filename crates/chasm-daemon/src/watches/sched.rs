@@ -8,7 +8,7 @@
 //! yet stopped, keeps it from being claimed again) and [`GLOBAL`] at once. A check is the watch's own: it needs no
 //! session, turn or prompt, so a busy parent never delays it.
 //!
-//! A check commits through [`store::finish`], which advances the watch to
+//! A check commits through [`store::finish_with`], which advances the watch to
 //! its next slot after the commit time, so slots missed while it ran, while
 //! the Mac slept or while chasmd was down collapse into one check. A watch
 //! paused, stopped or replaced while its check runs no longer holds the
@@ -45,6 +45,9 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn changed(&self, sessions: &[String]);
     /// Publishes what `claim` committed, read through `db`.
     fn committed(&self, db: &Connection, claim: &Claim, finished: &Finished);
+    /// Prompts the agent of `session` about the finding batch `tx` is
+    /// committing for its watch.
+    fn found(&self, tx: &Connection, session: &str);
     /// Wakes the deadline thread: a check ended, so another may start.
     fn wake(&self);
 }
@@ -326,7 +329,8 @@ fn commit<H: Host>(host: &H, claim: &Claim, outcome: Option<Outcome>, now: Now) 
     let mut db = host.db();
     // Read after the lock: a slot that passed while waiting for it is past.
     let at = now.get();
-    let finished = store::finish(&mut db, claim, outcome, at).or_else(|e| {
+    let found = |tx: &Connection, session: &str| host.found(tx, session);
+    let finished = store::finish_with(&mut db, claim, outcome, at, &found).or_else(|e| {
         eprintln!(
             "chasmd: watch {}: cannot commit its check: {e}",
             claim.watch
@@ -362,6 +366,17 @@ impl Host for Shared {
 
     fn committed(&self, db: &Connection, claim: &Claim, finished: &Finished) {
         crate::publish::publish_committed(self, db, claim, finished);
+        if let Finished::Committed {
+            session,
+            batch_id: Some(_),
+        } = finished
+        {
+            self.poke(session);
+        }
+    }
+
+    fn found(&self, tx: &Connection, session: &str) {
+        super::wake::found(self, tx, session);
     }
 
     fn wake(&self) {
@@ -480,6 +495,8 @@ mod tests {
         }
 
         fn changed(&self, _: &[String]) {}
+
+        fn found(&self, _: &Connection, _: &str) {}
 
         fn committed(&self, _: &Connection, _: &Claim, finished: &Finished) {
             self.committed.lock().unwrap().push(match finished {

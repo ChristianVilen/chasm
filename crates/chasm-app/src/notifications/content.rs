@@ -12,8 +12,6 @@ use std::collections::HashMap;
 use chasm_protocol::{AttentionReason, Key, PeekPreview, Row, SessionSummary};
 use chasm_ui::notify::Content;
 
-use crate::chat::matches_label;
-
 /// Characters of a title at most.
 const TITLE_CHARS: usize = 80;
 /// Characters of a body at most: about two lines of a banner.
@@ -100,16 +98,6 @@ fn body(row: &SessionSummary, reason: &AttentionReason, preview: Option<&PeekPre
         AttentionReason::SetupStopped { message: Some(m) } => with("Setup failed", Some(m)),
         AttentionReason::SetupStopped { message: None } => {
             "Setup interrupted: retry it to send its prompts".to_owned()
-        }
-        // What the watch found, never the agent's last reply.
-        AttentionReason::WatchFound {
-            title,
-            preview,
-            items,
-            ..
-        } => {
-            let lead = format!("{title} · {}", matches_label(*items as usize));
-            with(&lead, Some(preview))
         }
     }
 }
@@ -308,30 +296,6 @@ mod tests {
         assert_eq!(
             content(&session(&done), &rows, &done, Some(&empty)).body,
             "Finished"
-        );
-    }
-
-    #[test]
-    fn a_finding_banner_tells_what_the_watch_found_not_the_reply() {
-        let found = |items| AttentionReason::WatchFound {
-            watch: chasm_protocol::WatchId("w1".into()),
-            finding: chasm_protocol::FindingId(7),
-            title: "Tori".into(),
-            preview: "€70 · Vantaa · Pikler triangle with slide".into(),
-            items,
-        };
-        let rows = rows(Some("redis-auth"), Vec::new());
-        let peek = reply("Rotated the token.", false);
-        let shown = content(&session(&found(1)), &rows, &found(1), Some(&peek));
-        assert_eq!(shown.title, "Rotating the Cache Signing Key");
-        assert_eq!(
-            shown.body,
-            "Tori · 1 new match: €70 · Vantaa · Pikler triangle with slide"
-        );
-        let body = content(&session(&found(3)), &rows, &found(3), Some(&peek)).body;
-        assert_eq!(
-            body,
-            "Tori · 3 new matches: €70 · Vantaa · Pikler triangle with slide"
         );
     }
 

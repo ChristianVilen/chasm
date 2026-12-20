@@ -113,7 +113,6 @@ use crate::icons::{forget_spin_scope, spin_scope};
 use crate::style;
 use crate::sync::{Lease, SyncHub};
 use facts::Facts;
-pub(crate) use findings::matches_label;
 use markdown::MarkdownCache;
 pub(crate) use markdown::PromptDocs;
 use model::{ChatModel, Row, RowKey, Tail, diff};
@@ -1274,8 +1273,7 @@ impl ChatView {
     }
 
     /// Marks the session seen once its latest turn is over while the chat
-    /// is active in the key window, and its findings through the newest
-    /// card in view, whether or not a turn runs or has ended.
+    /// is active in the key window.
     fn mark_seen(&mut self, window: &Window, cx: &mut Context<Self>) {
         let key = window.is_window_active() && window.is_visible();
         let seen = (self.live_ref(cx))
@@ -1284,17 +1282,6 @@ impl ChatView {
         if let Some(turn) = seen {
             self.actions
                 .update(cx, |a, cx| a.mark_seen(session, turn, cx));
-        }
-        let shown = self.shown.finding.get();
-        let unseen = |through| {
-            (self.live_ref(cx)).is_some_and(|l| l.findings_seen.is_none_or(|s| s < through))
-        };
-        if key
-            && self.mode == Mode::Active
-            && let Some(through) = shown.filter(|t| unseen(*t))
-        {
-            self.actions
-                .update(cx, |a, cx| a.ack_findings(session, through, cx));
         }
     }
 
@@ -2208,9 +2195,6 @@ impl ChatView {
     }
 }
 
-/// A row painted: its index, where, and the finding card it is, if one.
-type Painted = (usize, gpui::Bounds<gpui::Pixels>, Option<FindingId>);
-
 /// The transcript's rows in view, from where the list painted them.
 #[derive(Default)]
 struct Shown {
@@ -2221,10 +2205,8 @@ struct Shown {
     new_seen: Cell<bool>,
     /// The first and last rows in view.
     rows: Cell<Option<(usize, usize)>>,
-    /// The rows painted so far this frame.
-    painted: std::cell::RefCell<Vec<Painted>>,
-    /// The newest finding card in view.
-    finding: Cell<Option<FindingId>>,
+    /// The rows painted so far this frame, and where.
+    painted: std::cell::RefCell<Vec<(usize, gpui::Bounds<gpui::Pixels>)>>,
 }
 
 impl Shown {
@@ -2238,24 +2220,21 @@ impl Shown {
     ) -> bool {
         let mut painted = self.painted.borrow_mut();
         let at = |pred: &dyn Fn(&gpui::Bounds<gpui::Pixels>) -> bool| {
-            new.is_some_and(|ix| painted.iter().any(|(i, b, _)| *i == ix && pred(b)))
+            new.is_some_and(|ix| painted.iter().any(|(i, b)| *i == ix && pred(b)))
         };
         let above = at(&|b| b.top() + height <= viewport.top());
         if at(&|b| b.top() + height > viewport.top() && b.top() < viewport.bottom()) {
             self.new_seen.set(true);
         }
-        painted.retain(|(_, b, _)| b.bottom() > viewport.top() && b.top() < viewport.bottom());
-        let finding = painted.iter().filter_map(|(_, _, f)| *f).max();
         let rows = painted
             .drain(..)
-            .fold(None, |acc: Option<(usize, usize)>, (ix, _, _)| {
+            .filter(|(_, b)| b.bottom() > viewport.top() && b.top() < viewport.bottom())
+            .fold(None, |acc: Option<(usize, usize)>, (ix, _)| {
                 Some(acc.map_or((ix, ix), |(a, b)| (a.min(ix), b.max(ix))))
             });
         let above = !self.new_seen.get()
             && (above || new.zip(rows).is_some_and(|(ix, (first, _))| ix < first));
-        (self.rows.replace(rows) != rows)
-            | (self.new_above.replace(above) != above)
-            | (self.finding.replace(finding) != finding)
+        (self.rows.replace(rows) != rows) | (self.new_above.replace(above) != above)
     }
 }
 
@@ -2263,17 +2242,13 @@ impl ChatView {
     /// Row `ix`'s element, noting when it is painted in view.
     fn noting_shown(&self, ix: usize, row: gpui::AnyElement) -> gpui::AnyElement {
         let shown = self.shown.clone();
-        let finding = match self.rows.get(ix).map(|r| &r.key) {
-            Some(RowKey::Finding(id)) => Some(*id),
-            _ => None,
-        };
         div()
             .w_full()
             .relative()
             .child(row)
             .child(
                 gpui::canvas(
-                    move |bounds, _, _| shown.painted.borrow_mut().push((ix, bounds, finding)),
+                    move |bounds, _, _| shown.painted.borrow_mut().push((ix, bounds)),
                     |_, _, _, _| {},
                 )
                 .absolute()

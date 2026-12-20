@@ -30,8 +30,8 @@ pub struct WatchRev(pub u32);
 pub struct WatchRunId(pub i64);
 
 /// A finding batch: one card. Grows across all watches and sessions, so it
-/// orders a session's findings, pages them and marks them seen; always
-/// read scoped by the owning session.
+/// orders a session's findings, pages them and bounds what a prompt
+/// carries; always read scoped by the owning session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FindingId(pub i64);
@@ -576,18 +576,6 @@ mod tests {
         });
         assert!(json.get("more").is_none() && json.get("ended").is_none());
         assert_eq!(json["id"], 7);
-    }
-
-    #[test]
-    fn a_finding_ranks_as_an_unread_completion() {
-        let reason = crate::AttentionReason::WatchFound {
-            watch: WatchId("w1".into()),
-            finding: FindingId(7),
-            title: "Tori".into(),
-            preview: "€70 · Vantaa".into(),
-            items: 1,
-        };
-        assert_eq!(reason.rank(), crate::AttentionRank::FinishedUnread);
     }
 
     #[test]

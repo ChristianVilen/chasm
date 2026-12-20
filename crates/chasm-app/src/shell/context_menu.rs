@@ -276,12 +276,6 @@ impl Shell {
                     match pick_ {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
                         menu::Pick::ActAll(sessions, op) => this.focus_act_all(sessions, op, cx),
-                        menu::Pick::ActEach(ops) => {
-                            this.chosen.clear();
-                            for (session, op) in ops {
-                                this.focus_act(session, op, cx);
-                            }
-                        }
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
                         menu::Pick::Sort(sort) => this.set_sidebar_sort(sort, cx),
                         menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),

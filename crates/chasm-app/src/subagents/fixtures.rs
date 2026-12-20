@@ -499,7 +499,6 @@ impl Scene {
             watches: Vec::new(),
             findings: Vec::new(),
             findings_older: false,
-            findings_seen: None,
             catalog: None,
             speed: Default::default(),
             secret: None,

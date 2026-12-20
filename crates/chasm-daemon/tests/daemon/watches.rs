@@ -1,7 +1,8 @@
 //! Background watches end to end, on a fake clock with a fake source and
-//! checking model: quiet checks leave no trace, a hit is one batch carried
-//! once, and stopping, archiving, a restart and a signed-out source end or
-//! pause checks as they should.
+//! checking model: quiet checks leave no trace, a hit is one batch whose
+//! prompt wakes the agent once, after any turn it is in, and stopping,
+//! archiving, a restart and a signed-out source end or pause checks as
+//! they should.
 
 use crate::support;
 
@@ -22,6 +23,10 @@ use support::wait_until;
 
 const EVERY_MS: u64 = 900_000;
 const BLOCK: &str = "<chasm-watch-findings>";
+/// What chasm's prompt about new findings asks of the agent.
+const TELL: &str = "Tell the user about them briefly.";
+/// The `prompts.source` of chasm's prompts about new findings.
+const WAKE: &str = r#"{"Chasm":{"reason":{"Watch":{}}}}"#;
 
 fn script(path: &Path, body: &str) {
     fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -243,8 +248,36 @@ fn count(live: &Live, sql: &str) -> i64 {
     live.env.db().query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
+fn received(live: &Live) -> String {
+    fs::read_to_string(live.fake.path().join("received-0")).unwrap_or_default()
+}
+
+fn wakes(live: &Live, status: &str) -> i64 {
+    live.env
+        .db()
+        .query_row(
+            "SELECT count(*) FROM prompts WHERE source = ?1 AND status = ?2",
+            [WAKE, status],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn send(app: &mut App, session: SessionId, text: &str) {
+    let sent = app.act(Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: text.into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+        no_report: true,
+    });
+    assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+}
+
 #[test]
-fn watches_check_quietly_then_report_one_batch_carried_once() {
+fn watches_check_quietly_then_wake_the_agent_once_per_batch() {
     let fakes = Fakes::new();
     let live = Live::with_vars(&["### respond"], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
     let mut app = App::new(&live);
@@ -302,8 +335,9 @@ fn watches_check_quietly_then_report_one_batch_carried_once() {
     assert!(live.timeline(&id).is_empty());
     assert!(live.live_state(&id).last_turn.is_none());
 
-    // Two hits in one check are one batch, a card in the chat, and the
-    // session is unread.
+    // Two hits in one check are one batch, a card in the chat, and a
+    // prompt that wakes the agent to tell the user about them. Its reply
+    // makes the session unread.
     fakes.set(&[("q", false), ("a", true), ("b", true)]);
     next_check(&live, &mut app, session);
     let found = findings(&mut app, session);
@@ -315,15 +349,30 @@ fn watches_check_quietly_then_report_one_batch_carried_once() {
         .collect();
     items.sort_unstable();
     assert_eq!(items, [("a", "listing a"), ("b", "listing b")]);
-    app.wait("the card and the unread finding", |app| {
+    wait_until("the agent hears of the batch", || {
+        received(&live).contains(TELL)
+    });
+    app.wait("the card and the unread reply", |app| {
         app.live(chat)
             .is_some_and(|l| l.findings.iter().map(|f| f.id).eq([batch.id]))
             && app.summary(index, session).is_some_and(|s| s.unseen)
             && app.raised.contains(&session)
     });
+    let heard = received(&live);
+    assert_eq!(heard.matches(BLOCK).count(), 1, "{heard}");
+    assert!(heard.find(BLOCK) < heard.find(TELL), "{heard}");
+    assert!(heard.contains("[tori:a] listing a"), "{heard}");
+    assert!(heard.contains("[tori:b] listing b"), "{heard}");
+    assert!(!heard.contains("[tori:q]"), "{heard}");
+    assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 1);
+    assert_eq!(wakes(&live, "dispatched"), 1);
+    let carried = "SELECT count(*) FROM watch_findings WHERE carried_by IS NOT NULL";
+    assert_eq!(count(&live, carried), 1);
+    wait_until("its turn's end", || {
+        live.live_state(&id).turn == chasm_model::TurnState::Idle {}
+    });
 
     // The same listings again are checked and silent.
-    let raised = app.raised.len();
     let calls = fakes.calls();
     let attempts = summary(&mut app, session).attempts;
     for _ in 0..3 {
@@ -337,36 +386,73 @@ fn watches_check_quietly_then_report_one_batch_carried_once() {
     );
     assert_eq!(fakes.calls(), calls + 3);
     assert_eq!(findings(&mut app, session), found);
-    assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 0);
+    assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 1);
 
-    // The user's reply carries the batch to the agent once.
-    let received = || fs::read_to_string(live.fake.path().join("received-0")).unwrap_or_default();
-    let send = |app: &mut App, text: &str| {
-        let sent = app.act(Action::Send {
-            attachments: Vec::new(),
-            session,
-            text: text.into(),
-            mode: SendMode::Queue,
-            consumes_draft_rev: None,
-            from: None,
-            no_report: true,
-        });
-        assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+    // The user's reply doesn't carry the batch again.
+    send(&mut app, session, "does a fold?");
+    wait_until("the reply", || received(&live).contains("does a fold?"));
+    assert_eq!(
+        received(&live).matches(BLOCK).count(),
+        1,
+        "{}",
+        received(&live)
+    );
+    assert_eq!(count(&live, carried), 1);
+}
+
+/// A batch found while the agent works waits for its turn to end, never
+/// steered into it, and a batch found meanwhile joins it in one prompt.
+#[test]
+fn a_busy_agent_hears_of_its_findings_after_its_turn_in_one_prompt() {
+    let fakes = Fakes::new();
+    let live = Live::with_vars(&["### respond"], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    start(&live, &mut app, &fakes, session);
+    wait_until("the first check", || {
+        summary(&mut app, session).last_ok_ms.is_some()
+    });
+    let busy = |live: &Live| {
+        matches!(
+            live.live_state(&id).turn,
+            chasm_model::TurnState::Running { .. }
+        )
     };
-    send(&mut app, "does a fold?");
-    // The session's actor published the checks before it took the reply.
-    assert_eq!(app.raised.len(), raised);
-    wait_until("the reply", || received().contains("does a fold?"));
-    let heard = received();
+    // The turn waits on an approval until the test gives it.
+    send(&mut app, session, "approval");
+    wait_until("the approval", || {
+        !live.live_state(&id).open_requests.is_empty()
+    });
+
+    fakes.set(&[("q", false), ("a", true)]);
+    next_check(&live, &mut app, session);
+    assert_eq!(wakes(&live, "queued"), 1);
+    fakes.set(&[("q", false), ("a", true), ("b", true)]);
+    next_check(&live, &mut app, session);
+    assert_eq!(findings(&mut app, session).len(), 2);
+    assert_eq!(wakes(&live, "queued"), 1);
+    assert!(busy(&live));
+    assert!(!received(&live).contains(BLOCK), "{}", received(&live));
+    let request = live.live_state(&id).open_requests[0].id.clone();
+    let approved = app.act(Action::Approve {
+        session,
+        request,
+        mode: None,
+        from: None,
+    });
+    assert!(matches!(approved, ActResult::Done { .. }), "{approved:?}");
+
+    wait_until("the agent hears of both", || received(&live).contains(TELL));
+    let heard = received(&live);
+    assert!(heard.find("approval") < heard.find(BLOCK), "{heard}");
     assert_eq!(heard.matches(BLOCK).count(), 1, "{heard}");
     assert!(heard.contains("[tori:a] listing a"), "{heard}");
     assert!(heard.contains("[tori:b] listing b"), "{heard}");
-    assert!(!heard.contains("[tori:q]"), "{heard}");
-    send(&mut app, "thanks");
-    wait_until("the next reply", || received().contains("thanks"));
-    assert_eq!(received().matches(BLOCK).count(), 1, "{}", received());
+    assert_eq!(wakes(&live, "dispatched"), 1);
+    assert_eq!(wakes(&live, "queued"), 0);
     let carried = "SELECT count(*) FROM watch_findings WHERE carried_by IS NOT NULL";
-    assert_eq!(count(&live, carried), 1);
+    assert_eq!(count(&live, carried), 2);
 }
 
 #[test]
@@ -406,6 +492,8 @@ fn watches_stop_when_stopped_or_their_session_is_archived() {
     assert_eq!(fakes.calls(), 2);
     assert_eq!(summary(&mut app, a).attempts, 1);
     assert_eq!(summary(&mut app, b).attempts, 1);
+    // Neither agent was prompted.
+    assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 0);
 }
 
 #[test]

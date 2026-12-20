@@ -799,13 +799,14 @@ fn forced(
 }
 
 /// Sets `session`'s queued prompts aside as stashed drafts, so that none
-/// is sent.
+/// is sent. chasm's prompt about watch findings is dropped instead: its
+/// text says nothing without the findings it carries.
 pub(crate) fn stash_queued(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO draft_stash (stash_id, session_id, text, attachments, stashed_at) \
          SELECT action_id, session_id, text, attachments, ?2 FROM prompts \
-         WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
-        params![session, now],
+         WHERE session_id = ?1 AND status = 'queued' AND source IS NOT ?3 ORDER BY seq",
+        params![session, now, crate::watches::wake::source()],
     )?;
     tx.execute(
         "DELETE FROM prompts WHERE session_id = ?1 AND status = 'queued'",

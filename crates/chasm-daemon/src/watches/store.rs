@@ -501,6 +501,18 @@ pub(crate) fn finish(
     outcome: Outcome,
     now: i64,
 ) -> rusqlite::Result<Finished> {
+    finish_with(db, claim, outcome, now, &|_, _| {})
+}
+
+/// [`finish`], calling `found` with the transaction and the watch's
+/// session when it writes a finding batch, before it commits.
+pub(crate) fn finish_with(
+    db: &mut Connection,
+    claim: &Claim,
+    outcome: Outcome,
+    now: i64,
+    found: &dyn Fn(&Connection, &str),
+) -> rusqlite::Result<Finished> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some((anchor, expires, attempts, failures, inconclusive, baseline_done)) = tx
         .query_row(
@@ -676,6 +688,9 @@ pub(crate) fn finish(
         }
     }
     trim_runs(&tx, &claim.watch)?;
+    if batch_id.is_some() {
+        found(&tx, &claim.session);
+    }
     tx.commit()?;
     Ok(Finished::Committed {
         session: claim.session.clone(),

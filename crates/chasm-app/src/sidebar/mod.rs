@@ -2112,18 +2112,12 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
     let Some(row) = row else {
         return (Icon::StatusIdle, GlyphTone::Faint);
     };
-    let cause = status_cause(row);
-    let finished = cause.is_some_and(|c| {
-        matches!(
-            c.reason,
-            AttentionReason::TurnCompleted {} | AttentionReason::WatchFound { .. }
-        )
-    });
-    // A finished turn, or a watch's finding, gives way to what follows it:
-    // a turn at work, subagents at work, or a prompt chasmd holds.
-    let follows = matches!(row.status, SessionStatus::Working {})
-        || !row.subagents.is_empty()
-        || (row.status == SessionStatus::Idle {} && row.queued > 0);
+    let cause = row.effective.as_ref().filter(|_| row.needs_attention());
+    let finished = cause.is_some_and(|c| matches!(c.reason, AttentionReason::TurnCompleted {}));
+    // A finished turn gives way to what follows it: subagents at work, or
+    // a prompt chasmd holds.
+    let follows =
+        !row.subagents.is_empty() || (row.status == SessionStatus::Idle {} && row.queued > 0);
     // Nothing runs in a session whose worktree is still being set up.
     match row.setup {
         Some(Setup::Running) => return (Icon::StatusRunning, GlyphTone::Run),
@@ -2148,9 +2142,7 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
             AttentionReason::SetupStopped { message: None } => {
                 (Icon::StatusStopped, GlyphTone::Wait)
             }
-            AttentionReason::TurnCompleted {} | AttentionReason::WatchFound { .. } => {
-                (Icon::StatusDone, GlyphTone::Done)
-            }
+            AttentionReason::TurnCompleted {} => (Icon::StatusDone, GlyphTone::Done),
         };
     }
     if row.last_turn_failed {
@@ -2507,13 +2499,13 @@ pub fn status_label(
         };
         return StatusLabel::plain(glyph, label.into(), color);
     }
-    let cause = status_cause(row);
+    let cause = row.effective.as_ref().filter(|_| row.needs_attention());
     // The subagents speak for the session unless the lead itself waits on
     // something else: an approval may be theirs, a finished turn is the
     // lead's past.
     let crew = live.or_else(|| row.crew().status()).filter(|crew| {
         cause.is_none_or(|c| match c.reason {
-            AttentionReason::TurnCompleted {} | AttentionReason::WatchFound { .. } => true,
+            AttentionReason::TurnCompleted {} => true,
             AttentionReason::Approval { .. } => crew.tone == crate::subagents::status::Tone::Wait,
             _ => false,
         })
@@ -2574,21 +2566,15 @@ pub fn status_label(
                 fixed("Setup interrupted", style::wait())
             }
             // Finished: the glyph says so; the label says what it does now.
-            AttentionReason::TurnCompleted {} | AttentionReason::WatchFound { .. } => lifecycle(),
+            AttentionReason::TurnCompleted {} => lifecycle(),
         },
     };
     StatusLabel::plain(glyph, label, color)
 }
 
-/// The cause the row's status shows. A watch's finding shows as an
-/// unread finished turn does.
-fn status_cause(row: &AgentRow) -> Option<&chasm_protocol::EffectiveAttention> {
-    row.effective.as_ref().filter(|_| row.needs_attention())
-}
-
 /// What an agent that needs the user waits on, in one line.
 pub(crate) fn detail(row: &AgentRow) -> Option<String> {
-    let cause = status_cause(row)?;
+    let cause = row.effective.as_ref().filter(|_| row.needs_attention())?;
     let request = || {
         row.open_request
             .as_deref()
@@ -2630,7 +2616,7 @@ pub(crate) fn detail(row: &AgentRow) -> Option<String> {
             crate::harness::short_name(row.harness)
         ),
         AttentionReason::RunLost { .. } => "The agent stopped unexpectedly".into(),
-        AttentionReason::TurnCompleted {} | AttentionReason::WatchFound { .. } => return None,
+        AttentionReason::TurnCompleted {} => return None,
     };
     Some(text)
 }
@@ -2856,59 +2842,6 @@ mod tests {
         assert_eq!(summary_text(summary(0, 0, &[], 1, false)), "1 terminal");
         assert_eq!(summary_text(summary(0, 0, &[], 0, false)), "no agents");
         assert_eq!(summary_text(summary(0, 0, &[], 0, true)), "no sessions");
-    }
-
-    #[test]
-    fn a_watch_finding_leaves_a_working_row_showing_its_work() {
-        let mut working = row(SessionStatus::Working {});
-        let before = (
-            agent_glyph(Some(&working)),
-            status_label(Some(&working), true, None).text,
-        );
-        working.effective = Some(finding());
-        assert_eq!(
-            (
-                agent_glyph(Some(&working)),
-                status_label(Some(&working), true, None).text
-            ),
-            before
-        );
-        assert_eq!(super::detail(&working), None);
-    }
-
-    #[test]
-    fn a_watch_finding_shows_the_row_done_as_an_unread_turn_does() {
-        let mut idle = row(SessionStatus::Idle {});
-        // Whether or not the turn before it is read.
-        for unseen in [true, false] {
-            idle.unseen = unseen;
-            idle.effective = Some(finding());
-            assert_eq!(agent_glyph(Some(&idle)), (Icon::StatusDone, style::done()));
-            assert_eq!(status_label(Some(&idle), true, None).text, "Idle");
-            assert_eq!(super::detail(&idle), None);
-        }
-        // A prompt chasmd holds follows it.
-        idle.queued = 1;
-        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusRunning);
-        // Once read, the agent is just idle.
-        idle.queued = 0;
-        idle.effective = None;
-        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusIdle);
-    }
-
-    fn finding() -> EffectiveAttention {
-        EffectiveAttention {
-            rank: AttentionRank::FinishedUnread,
-            reason: AttentionReason::WatchFound {
-                watch: chasm_protocol::WatchId("w".into()),
-                finding: chasm_protocol::FindingId(1),
-                title: "Tori".into(),
-                preview: "€70".into(),
-                items: 1,
-            },
-            cause_id: "watch-finding:1".into(),
-            cause_ms: 0,
-        }
     }
 
     #[test]

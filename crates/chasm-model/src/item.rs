@@ -364,6 +364,9 @@ pub enum ChasmSource {
     Report {
         session: SessionId,
     },
+    /// The session's background watches found something: the prompt
+    /// carries the findings for its agent to tell the user about.
+    Watch {},
 }
 
 impl PromptSource {

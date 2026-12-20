@@ -3,8 +3,9 @@
 //! A prompt the user sends records its **cutoff** ([`cutoff`]): the newest
 //! finding of the session's watches when it was sent, so a finding that
 //! arrives while the prompt waits in the queue can't change what “that one”
-//! refers to. Prompts chasm or another agent sends, goals and context
-//! commands record none and carry nothing.
+//! refers to. chasm's prompt about new findings ([`super::wake`]) records
+//! the newest finding when it last arrived. Other prompts chasm or another
+//! agent sends, goals and context commands record none and carry nothing.
 //!
 //! When such a prompt is dispatched ([`crate::scheduler`]), it carries every
 //! finding up to its cutoff that is still [`owed`], newest first, in one
@@ -16,7 +17,7 @@
 //! dispatches it ([`carried`]). A finding is owed again if that prompt's
 //! write fails or may not have reached the agent, as stopped-job notes are
 //! ([`crate::stop_job`]), or if the prompt goes back to the queue
-//! ([`restore`]). Whether the user has seen a finding doesn't matter here.
+//! ([`restore`]).
 
 use chasm_model::ActionId;
 use rusqlite::{Connection, params};

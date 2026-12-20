@@ -46,7 +46,6 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::PauseWatch { session, .. }
         | Action::ResumeWatch { session, .. }
         | Action::StopWatch { session, .. }
-        | Action::AckFindings { session, .. }
         | Action::SetDraft { session, .. }
         | Action::StashDraft { session, .. }
         | Action::RestoreStashed { session, .. }
@@ -198,7 +197,6 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         | Action::PauseWatch { .. }
         | Action::ResumeWatch { .. }
         | Action::StopWatch { .. }
-        | Action::AckFindings { .. }
         | Action::Approve { .. }
         | Action::ApproveAlways { .. }
         | Action::Deny { .. }

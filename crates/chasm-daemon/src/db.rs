@@ -788,10 +788,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(beat, ("s".into(), "check CI".into(), 60001, "s:r.1".into()));
-        let seen: i64 = conn
-            .query_row("SELECT seen_finding_id FROM sessions", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(seen, 0);
         let cutoff: Option<i64> = conn
             .query_row("SELECT finding_cutoff FROM prompts", [], |r| r.get(0))
             .unwrap();

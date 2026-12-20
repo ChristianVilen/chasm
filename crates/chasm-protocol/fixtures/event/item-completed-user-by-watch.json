@@ -1,0 +1,29 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "user:0193966b-a7a1-f0be-3511-65619a7721ee",
+      "scope": {
+        "Main": {}
+      },
+      "turn": {
+        "run": 1,
+        "n": 7
+      },
+      "status": "Complete",
+      "at_ms": 1764850049900,
+      "body": {
+        "UserMessage": {
+          "text": "This chat's background watches found the new matches listed above. Tell the user about them briefly.",
+          "action": "01JEB6Q9X1Y2Z3A4B5C6D7E8G4",
+          "source": {
+            "Chasm": {
+              "reason": {
+                "Watch": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

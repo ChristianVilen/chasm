@@ -122,11 +122,74 @@ fn still_active(db: &Connection, watch: &str) -> rusqlite::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use chasm_protocol::FindingId;
+    use chasm_model::SessionId;
+    use chasm_protocol::{FindingId, FindingItem, WatchKey};
+    use rusqlite::params;
 
     use super::*;
-    use crate::command::finding_fixtures::{db, finding, session, watch};
     use crate::command::{LIVE_FINDING_ITEMS, LIVE_FINDINGS, control};
+    use crate::watches::store::{self, Card};
+
+    /// A session stored in a fresh database.
+    fn session(db: &Connection) -> SessionId {
+        let id = SessionId(ulid::Ulid::generate());
+        crate::command::insert_session(
+            db,
+            id,
+            "default",
+            "/",
+            chasm_model::Harness::Claude,
+            false,
+            0,
+        )
+        .unwrap();
+        id
+    }
+
+    /// A watch of `session`.
+    fn watch(db: &Connection, session: SessionId) -> String {
+        let id = ulid::Ulid::generate().to_string();
+        store::insert_draft(db, &id, &session.to_string(), "{}", 0).unwrap();
+        id
+    }
+
+    /// A finding batch of `watch` at `at_ms` of four items and one more,
+    /// whose first item is `summary`.
+    fn finding(db: &Connection, watch: &str, at_ms: i64, summary: &str) -> FindingId {
+        let item = |id: &str, summary: &str| FindingItem {
+            key: WatchKey {
+                source: "tori".into(),
+                id: id.into(),
+            },
+            summary: summary.into(),
+            reason: "under the limit".into(),
+            link: None,
+        };
+        let card = Card {
+            title: "Pikler triangles".into(),
+            items: vec![
+                item("a", summary),
+                item("b", "b"),
+                item("c", "c"),
+                item("d", "d"),
+                item("e", "e"),
+            ],
+            ended: false,
+        };
+        db.execute(
+            "INSERT INTO watch_findings (watch, run_id, at_ms, body) VALUES (?1, \
+             (SELECT COALESCE(MAX(run_id), 0) + 1 FROM watch_findings), ?2, ?3)",
+            params![watch, at_ms, serde_json::to_string(&card).unwrap()],
+        )
+        .unwrap();
+        FindingId(db.last_insert_rowid())
+    }
+
+    fn db() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        (dir, db)
+    }
 
     fn page(
         db: &Connection,
@@ -190,23 +253,6 @@ mod tests {
             limit: 10,
         };
         assert_eq!(answer(&db, what).unwrap(), Err(FetchError::NotFound {}));
-    }
-
-    /// A latest finding whose card can't be read still draws attention.
-    #[test]
-    fn an_unreadable_card_still_counts_as_unread() {
-        let (_dir, db) = db();
-        let s = session(&db);
-        let w = watch(&db, s);
-        finding(&db, &w, 0, "readable");
-        let id = finding(&db, &w, 1, "mine");
-        db.execute("UPDATE watch_findings SET body = 'x' WHERE id = ?1", [id.0])
-            .unwrap();
-        let all = crate::command::index_controls(&db).unwrap();
-        let unread = all[&s.to_string()].unread_finding.clone().unwrap();
-        assert_eq!((unread.id, unread.preview.as_str()), (id, ""));
-        let alone = control(&db, &s.to_string()).unwrap().unread_finding;
-        assert_eq!(alone, Some(unread));
     }
 
     /// The live snapshot carries the latest findings oldest first, each

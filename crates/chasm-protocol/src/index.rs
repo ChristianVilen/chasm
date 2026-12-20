@@ -335,22 +335,12 @@ pub enum AttentionReason {
     },
     /// The latest turn completed.
     TurnCompleted {},
-    /// A watch found matches the user hasn't seen: `finding` is the latest
-    /// such batch, with `items` items. `title` is the watch's and `preview`
-    /// its first item's summary, both bounded.
-    WatchFound {
-        watch: crate::WatchId,
-        finding: crate::FindingId,
-        title: String,
-        preview: String,
-        items: u32,
-    },
 }
 
 impl AttentionReason {
     pub fn rank(&self) -> AttentionRank {
         match self {
-            Self::TurnCompleted {} | Self::WatchFound { .. } => AttentionRank::FinishedUnread,
+            Self::TurnCompleted {} => AttentionRank::FinishedUnread,
             _ => AttentionRank::NeedsYou,
         }
     }

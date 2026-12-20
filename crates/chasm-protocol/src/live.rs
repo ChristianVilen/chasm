@@ -230,9 +230,6 @@ pub struct LiveSnapshot {
     /// `FetchReq::WatchFindings` with `before` the first one's ID.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub findings_older: bool,
-    /// The newest finding the user has seen.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub findings_seen: Option<crate::FindingId>,
     /// What chasmd lists a prompt can name, for a session whose agent hasn't
     /// reported its commands (`state.commands` is empty): read off a run
     /// of the agent started only to list them, or off its files. `None`

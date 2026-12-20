@@ -1,7 +1,7 @@
-//! Watch finding cards in the transcript: where they show, paging older
-//! ones in, and marking them seen.
+//! Watch finding cards in the transcript: where they show and paging
+//! older ones in.
 
-use chasm_protocol::{Action, FetchBody, FetchReq, FindingId};
+use chasm_protocol::{FetchBody, FetchReq, FindingId};
 
 use super::*;
 use crate::chat::findings::tests::card;
@@ -45,16 +45,6 @@ fn keys(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<String> {
             })
             .collect()
     })
-}
-
-fn acks(cx: &mut VisualTestContext) -> Vec<i64> {
-    acted(cx)
-        .into_iter()
-        .filter_map(|a| match a {
-            Action::AckFindings { through, .. } => Some(through.0),
-            _ => None,
-        })
-        .collect()
 }
 
 #[gpui::test]
@@ -157,72 +147,6 @@ fn older_cards_page_in_while_the_transcript_reaches_them(cx: &mut TestAppContext
     assert_eq!(keys(&chats[0], cx), ["p1", "f8", "f9", "f10", "f11"]);
     // None remain: nothing more is asked.
     assert_eq!(asked(cx).len(), 1);
-}
-
-#[gpui::test]
-fn the_focused_chat_marks_shown_cards_seen_without_a_turn(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
-    let mut l = running_live();
-    l.findings = vec![card(1, 100, 1), card(2, 200, 1)];
-    l.findings_seen = Some(FindingId(1));
-    serve_live(cx, (1..=3).map(|n| (n, l.clone())).collect(), 0);
-    for n in 1..=3 {
-        serve_timeline(cx, n, vec![prompt(1, 10)]);
-    }
-    cx.update(|window, _| window.activate_window());
-    chats[0].update(cx, |_, cx| cx.notify());
-    find::tests::frames(cx);
-    // Only the active chat marks, through the newest card shown, while
-    // its turn still runs; no turn is marked seen.
-    assert_eq!(acks(cx), [2]);
-    assert!(
-        !acted(cx)
-            .iter()
-            .any(|a| matches!(a, Action::MarkSeen { .. }))
-    );
-    // Drawn again, it isn't marked again.
-    chats[0].update(cx, |_, cx| cx.notify());
-    find::tests::frames(cx);
-    assert_eq!(acks(cx), [2]);
-    // Once seen, a card that comes later is marked once shown.
-    l.findings_seen = Some(FindingId(2));
-    l.findings.push(card(5, 300, 1));
-    serve_live(cx, vec![(1, l)], 1);
-    find::tests::frames(cx);
-    assert_eq!(acks(cx), [2, 5]);
-}
-
-#[gpui::test]
-fn a_card_out_of_view_isnt_marked_seen_until_scrolled_to(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let replies = (1..=40)
-        .map(|n| at(reply(n, "a reply", ItemStatus::Complete), n as i64))
-        .collect();
-    serve_timeline(cx, 1, replies);
-    for n in 2..=3 {
-        serve_timeline(cx, n, Vec::new());
-    }
-    cx.update(|window, _| window.activate_window());
-    let chat = chats[0].clone();
-    chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
-    find::tests::frames(cx);
-    let mut l = live(2, "");
-    l.findings = vec![card(4, 100, 1)];
-    serve_live(cx, vec![(1, l)], 1);
-    find::tests::frames(cx);
-    assert!(keys(&chat, cx).contains(&"f4".to_owned()));
-    assert_eq!(acks(cx), Vec::<i64>::new());
-    chat.update(cx, |chat, cx| {
-        let last = chat.rows.len() - 1;
-        chat.list.scroll_to(gpui::ListOffset {
-            item_ix: last,
-            offset_in_item: px(0.),
-        });
-        cx.notify();
-    });
-    find::tests::frames(cx);
-    assert_eq!(acks(cx), [4]);
 }
 
 #[gpui::test]

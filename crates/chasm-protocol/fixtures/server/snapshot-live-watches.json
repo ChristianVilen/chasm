@@ -102,8 +102,7 @@
               "ended": true
             }
           ],
-          "findings_older": true,
-          "findings_seen": 12
+          "findings_older": true
         }
       }
     }

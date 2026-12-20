@@ -150,7 +150,6 @@ impl Publisher {
                 watches: Vec::new(),
                 findings: Vec::new(),
                 findings_older: false,
-                findings_seen: None,
                 speed: Default::default(),
                 secret: None,
                 mcp: Vec::new(),

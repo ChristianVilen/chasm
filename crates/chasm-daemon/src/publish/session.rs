@@ -666,8 +666,6 @@ impl SessionPub {
             watches: control.watches.clone(),
             findings: control.findings.clone(),
             findings_older: control.findings_older,
-            findings_seen: (control.findings_seen > 0)
-                .then_some(chasm_protocol::FindingId(control.findings_seen)),
             speed: control.speed.clone(),
             secret: self.secret.clone(),
             mcp: self.servers(live).to_vec(),
@@ -2101,7 +2099,6 @@ mod tests {
             watches: Vec::new(),
             findings: Vec::new(),
             findings_older: false,
-            findings_seen: None,
             speed: Default::default(),
             secret: None,
             mcp: Vec::new(),

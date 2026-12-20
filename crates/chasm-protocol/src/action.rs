@@ -277,13 +277,6 @@ pub enum Action {
         session: SessionId,
         watch: crate::WatchId,
     },
-    /// Marks `session`'s findings seen through `through`, one of its
-    /// findings shown to the user, never past it; marks only move forward.
-    /// Rejected as `NotFound` unless `through` is the session's.
-    AckFindings {
-        session: SessionId,
-        through: crate::FindingId,
-    },
     /// Approves the request. `mode`, for a request whose approval ends
     /// plan mode (Claude's `ExitPlanMode`), is the mode the agent carries
     /// the plan out in, and the session keeps for its later runs; without

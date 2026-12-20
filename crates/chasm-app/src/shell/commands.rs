@@ -457,7 +457,7 @@ impl Shell {
                     _ => None,
                 })
                 .and_then(crate::sidebar::menu::read_op)
-                .is_some_and(crate::actions::focus::FocusOp::marks_read),
+                == Some(crate::actions::focus::FocusOp::MarkRead),
         };
         let popups: Vec<String> = self.interaction.popups.keys().cloned().collect();
         let hints = self.keymap.for_hints(origin.terminal);

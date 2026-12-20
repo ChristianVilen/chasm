@@ -273,6 +273,10 @@ impl ChatView {
                     chasm_model::ChasmSource::Ci {} => {
                         (Icon::Agent, div().child("CI watch").into_any_element())
                     }
+                    chasm_model::ChasmSource::Watch {} => (
+                        Icon::Search,
+                        div().child("Watch findings").into_any_element(),
+                    ),
                     chasm_model::ChasmSource::Report { session } => (
                         Icon::Agent,
                         div()
