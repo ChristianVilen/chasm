@@ -7,7 +7,7 @@ Chasm is a native coding agent workspace with a built-in terminal multiplexer. I
 
 ![Chasm workspace showing projects and worktrees in the sidebar, an active agent chat, and tabs](../../assets/screenshots/overview.png)
 
-<p class="media-caption">Projects, worktrees, agent chats, and terminal tabs live together in one window, backed by the local daemon.</p>
+<p class="media-caption">Projects, worktrees, agent chats, and terminal tabs in one window.</p>
 
 ## Install Chasm
 

@@ -93,7 +93,7 @@ Each result shows the session title, harness, project and branch (or directory p
 
 ![Quick search overlay filtering past sessions with matching snippets](../../assets/screenshots/quick-search.png)
 
-<p class="media-caption">Quick search finds past sessions across harnesses and shows matching message snippets as you type.</p>
+<p class="media-caption">Search past sessions across harnesses with matching snippets as you type.</p>
 
 ### History browser
 
@@ -110,7 +110,7 @@ Right-click any session, or use the actions in the preview, to **Continue**, **F
 
 ![History browser showing filterable past sessions and a side-by-side conversation preview](../../assets/screenshots/history.png)
 
-<p class="media-caption">The History browser pairs a filterable session list with a live conversation preview and one-click resume or fork.</p>
+<p class="media-caption">Filter past sessions beside a live preview with one-click resume or fork.</p>
 
 :::tip[Hiding automated tool sessions]
 Sessions started by background tools like `consult-llm` are hidden from History automatically so they don't clutter your chats. If you use other tools that write session logs, you can list them under `history.hidden_sources` in `config.yaml`, and toggle hidden tool sessions back on anytime from the History harness filter.

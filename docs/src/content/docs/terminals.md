@@ -29,7 +29,7 @@ All layout actions work through tmux-style prefix keys (`Ctrl+F` by default), di
 
 ![Mixed split layout with an agent chat on the left and stacked terminal panes on the right](../../assets/screenshots/terminals-splits.png)
 
-<p class="media-caption">Mix agent chats and stacked GPU-accelerated terminals in any nested split layout within a worktree.</p>
+<p class="media-caption">Combine agent chats and stacked GPU terminals in any split layout.</p>
 
 ## Overlay popups
 
@@ -43,7 +43,7 @@ By default, each worktree gets its own popup shell. If you prefer a single share
 
 ![Floating popup shell overlay above a dimmed workspace](../../assets/screenshots/popup-shell.png)
 
-<p class="media-caption">The popup shell floats over your workspace and stays running in the background when hidden.</p>
+<p class="media-caption">The popup shell floats over your workspace and keeps running when hidden.</p>
 
 ### Custom command popups
 

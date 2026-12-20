@@ -15,7 +15,7 @@ You never have to memorize everything up front:
 
 ![Command palette filtering worktree actions with shortcuts shown beside each entry](../../assets/screenshots/command-palette.png)
 
-<p class="media-caption">The command palette fuzzy-searches every action and shows its active shortcut beside each result.</p>
+<p class="media-caption">Search every action and see its active shortcut beside each result.</p>
 
 ## How the prefix key works
 
@@ -28,7 +28,7 @@ Press and release the prefix key, then press the command key. Press the prefix k
 
 ![Prefix help card showing available prefix keys with inapplicable actions dimmed](../../assets/screenshots/prefix-help.png)
 
-<p class="media-caption">The prefix help card lists every prefix key and dims actions that don't apply to the current pane.</p>
+<p class="media-caption">The prefix help card lists all prefix keys and dims unavailable actions.</p>
 
 ### Two-key sequences and sticky modes
 

@@ -32,7 +32,7 @@ When an agent wants to run a shell command or edit files outside its current per
 
 ![Agent chat showing an inline command approval prompt and composer controls](../../assets/screenshots/approval.png)
 
-<p class="media-caption">Inline approval cards let you allow or deny commands without leaving the chat, with model and permission controls right below.</p>
+<p class="media-caption">Approve or deny commands inline, with model and mode controls right below.</p>
 
 ## Session tools
 
@@ -44,7 +44,7 @@ As you step through prompts, Chasm dims the later turns in the transcript and pr
 
 ![Rewind panel showing the prompt timeline, dimmed later turn, and chat, agent, and file impact preview](../../assets/screenshots/rewind.png)
 
-<p class="media-caption">Press Esc Esc while idle to step back through earlier prompts, previewing dimmed turns and affected files before confirming.</p>
+<p class="media-caption">Step back through earlier prompts and preview dimmed turns and file changes.</p>
 
 ### Fork
 
@@ -81,7 +81,7 @@ To give targeted feedback, click any line in the diff to add an inline comment. 
 
 ![Changes panel showing Branch, Uncommitted, and Turn diff scopes beside an agent chat](../../assets/screenshots/diff-review.png)
 
-<p class="media-caption">The Changes panel shows branch, uncommitted, and per-turn diffs side by side with the agent chat.</p>
+<p class="media-caption">Review branch, uncommitted, and per-turn diffs beside the agent chat.</p>
 
 ## Browser previews and annotations
 
