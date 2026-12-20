@@ -325,6 +325,9 @@ pub struct ChatView {
     markup_thought_plain: Rc<MarkupStyle>,
     /// The workspace and optional source listing used by the markup styles.
     links_for: Option<file_links::LinkContext>,
+    /// The image files inline code and words of replies cite, as the
+    /// markup styles link them.
+    cited_images: Option<file_links::CitedImages>,
     /// The text zoom the markup styles and row heights are for.
     zoom: f32,
     /// Content's mono family the markup styles are for.
@@ -788,6 +791,7 @@ impl ChatView {
             markup_thought: Rc::new(style::thought_markup(true, zoom)),
             markup_thought_plain: Rc::new(style::thought_markup(false, zoom)),
             links_for: None,
+            cited_images: None,
             zoom,
             mono: style::code_mono(),
             color_revision: style::ColorRevision::current(cx),

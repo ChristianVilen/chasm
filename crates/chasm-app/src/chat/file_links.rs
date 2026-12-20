@@ -231,6 +231,21 @@ pub(crate) fn is_image(path: &Path) -> bool {
         .is_some_and(|ext| IMAGE_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 
+/// Whether `text` may name an image file: somewhere it has an image
+/// file's extension after a dot.
+pub(super) fn may_name_image(text: &str) -> bool {
+    text.match_indices('.').any(|(at, _)| {
+        let rest = text.as_bytes()[at + 1..].iter();
+        let ext: Vec<u8> = rest
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .copied()
+            .collect();
+        IMAGE_EXTENSIONS
+            .iter()
+            .any(|e| e.as_bytes().eq_ignore_ascii_case(&ext))
+    })
+}
+
 /// Where the image file a link's `target` names would be, written as a
 /// path or a `file://` URL, which the chat's image viewer opens.
 fn image_target(
@@ -594,8 +609,9 @@ pub(crate) fn open_externally(path: &Path, cx: &mut gpui::App) {
 
 impl ChatView {
     /// The image files the viewer opens from `span`, each as the paths to
-    /// try in turn: the image it draws, then a PNG or JPEG its link names.
-    pub(super) fn span_images(&self, span: &markup::Span) -> Vec<Vec<PathBuf>> {
+    /// try in turn: the image it draws, then a PNG or JPEG its link names,
+    /// or, in a reply, the images its inline code or words cite.
+    pub(super) fn span_images(&self, span: &markup::Span, reply: bool) -> Vec<Vec<PathBuf>> {
         let key = self.links_for.as_ref();
         let drawn = (span.image.as_deref()).and_then(|src| {
             super::attachments::images::local::resolve(src, key.map(|k| k.cwd.as_path()))
@@ -605,7 +621,18 @@ impl ChatView {
             .and_then(|link| image_target(link, key.map(|k| &k.workspace)));
         let drawn = drawn.map(|path| vec![path]);
         let linked = linked.map(|(path, fallback)| std::iter::once(path).chain(fallback).collect());
-        drawn.into_iter().chain(linked).collect()
+        let cited: Vec<PathBuf> = (self.cited_images.as_ref())
+            .filter(|_| reply && span.link.is_none() && span.image.is_none())
+            .map(|cited| match span.style.code {
+                true => cited(&span.text, false).into_iter().collect(),
+                false => (file_links::candidates(&span.text).into_iter())
+                    .filter_map(|range| cited(&span.text[range], true))
+                    .collect(),
+            })
+            .unwrap_or_default();
+        (drawn.into_iter().chain(linked))
+            .chain(cited.into_iter().map(|path| vec![path]))
+            .collect()
     }
 
     /// The worktree the chat's session is in.
@@ -654,19 +681,23 @@ impl ChatView {
             (Some((w, _)), Some((root, inside)), _) if folder => {
                 let probe = PathProbe::global(cx).read(cx).probe();
                 let root = root.clone();
-                Some(self.file_links(
-                    w.clone(),
-                    inside.clone(),
-                    move |p| probe.listed(&root, p),
-                    cx,
-                ))
+                Some(Index {
+                    root: w.path.clone(),
+                    inside: inside.clone(),
+                    contains: Box::new(move |p| probe.listed(&root, p)),
+                })
             }
-            (Some((w, _)), Some((_, inside)), Some(paths)) => {
-                Some(self.file_links(w.clone(), inside.clone(), move |p| paths.contains(p), cx))
-            }
+            (Some((w, _)), Some((_, inside)), Some(paths)) => Some(Index {
+                root: w.path.clone(),
+                inside: inside.clone(),
+                contains: Box::new(move |p| paths.contains(p)),
+            }),
             _ => None,
         };
-        let links = probed_links(indexed, locator, cx.weak_entity());
+        let worktree = indexed.as_ref().and(worktree).map(|(w, _)| w.clone());
+        let cites = cites(indexed, locator);
+        self.cited_images = (cites.clone()).map(|c| cited_images(c, worktree.clone()));
+        let links = cites.map(|c| cited_links(c, worktree, cx.weak_entity()));
         let images = super::attachments::images::local::previews(
             self.links_for.as_ref().map(|k| k.cwd.clone()),
             cx.weak_entity(),
@@ -693,69 +724,6 @@ impl ChatView {
         prompt.image = Some(images);
         self.markup_prompt = Rc::new(prompt);
         true
-    }
-
-    fn file_links(
-        &self,
-        worktree: WorktreeRef,
-        inside: String,
-        contains: impl Fn(&str) -> bool + 'static,
-        cx: &mut Context<Self>,
-    ) -> FileLinks {
-        let me = cx.weak_entity();
-        Rc::new(move |text: &str, plain: bool| {
-            let cite = file_links::parse(text, plain)?;
-            let path = file_links::resolve(&cite.path, &worktree.path, &inside, &contains)?;
-            let line = cite.line;
-            if video::is_video_path(Path::new(&path)) {
-                let absolute = Path::new(&worktree.path).join(&path);
-                return Some(video_link(path.into(), absolute));
-            }
-            if line.is_none() && is_image(Path::new(&path)) {
-                let absolute = Path::new(&worktree.path).join(&path);
-                return Some(image_link(path.into(), absolute, None, me.clone()));
-            }
-            if line.is_none() && is_html(Path::new(&path)) {
-                let absolute = Path::new(&worktree.path).join(&path);
-                return Some(document_link(
-                    path.into(),
-                    absolute,
-                    None,
-                    None,
-                    Some(me.clone()),
-                ));
-            }
-            let shown: SharedString = match line {
-                Some(line) => format!("{path}:{line}").into(),
-                None => path.clone().into(),
-            };
-            let absolute = Path::new(&worktree.path).join(&path);
-            let menu = file_menu(me.clone(), vec![absolute], line);
-            let (me, worktree) = (me.clone(), worktree.clone());
-            let tip = edit_tip(&shown);
-            Some(Link::Action(Rc::new(LinkAction {
-                target: shown,
-                open: Box::new(move |window, cx| {
-                    if edit_click(window, cx) {
-                        let edit = EditFile {
-                            path: Path::new(&worktree.path).join(&path),
-                            worktree: Some(worktree.clone()),
-                            line,
-                        };
-                        me.update(cx, |_, cx| cx.emit(edit)).ok();
-                        return;
-                    }
-                    let open = OpenFile {
-                        worktree: worktree.clone(),
-                        path: path.clone(),
-                        line,
-                    };
-                    me.update(cx, |_, cx| cx.emit(open)).ok();
-                }),
-                tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
-                menu: Some(menu),
-            })))
-        })
     }
 }
 
@@ -803,37 +771,148 @@ impl Locator {
     }
 }
 
-/// Links inline code as `indexed` does, then, naming a regular file
-/// outside the index, as an explicit link to it does.
-fn probed_links(
-    indexed: Option<FileLinks>,
-    locator: Option<Locator>,
-    chat: WeakEntity<ChatView>,
-) -> Option<FileLinks> {
-    let Some(locator) = locator else {
-        return indexed;
-    };
+/// What inline code or a word of plain text cites.
+#[derive(Clone, Debug, PartialEq)]
+enum Cite {
+    /// A file in the worktree's index, relative to its root and
+    /// `/`-separated.
+    Indexed { path: String, line: Option<u32> },
+    /// A regular file outside the index.
+    Found { path: PathBuf, line: Option<u32> },
+}
+
+/// Finds what inline code or a word of plain text cites. Called with the
+/// text and whether it is a word of plain text.
+type Cites = Rc<dyn Fn(&str, bool) -> Option<Cite>>;
+
+/// Resolves the image file that inline code or a word of plain text cites,
+/// which the chat's image viewer shows when the citation is clicked.
+pub(super) type CitedImages = Rc<dyn Fn(&str, bool) -> Option<PathBuf>>;
+
+/// The worktree's files that citations resolve against.
+struct Index {
+    /// The worktree's root.
+    root: String,
+    /// The session directory, relative to the root.
+    inside: String,
+    /// Whether the index lists a path relative to the root.
+    contains: Box<dyn Fn(&str) -> bool>,
+}
+
+/// Cites files in the worktree's `indexed` files, then, outside the
+/// index, the regular files `locator` finds. Only inline code cites files
+/// outside the index.
+fn cites(indexed: Option<Index>, locator: Option<Locator>) -> Option<Cites> {
+    if indexed.is_none() && locator.is_none() {
+        return None;
+    }
     Some(Rc::new(move |text: &str, plain: bool| {
-        if let Some(link) = indexed.as_ref().and_then(|links| links(text, plain)) {
-            return Some(link);
+        if let Some(index) = &indexed
+            && let Some(cite) = file_links::parse(text, plain)
+            && let Some(path) =
+                file_links::resolve(&cite.path, &index.root, &index.inside, &index.contains)
+        {
+            let line = cite.line;
+            return Some(Cite::Indexed { path, line });
         }
         // A link's target with a fragment or a `file://` URL goes on to the
         // explicit link resolver, which opens a document at its fragment.
         if plain || text.contains('#') || text.starts_with("file://") {
             return None;
         }
-        let (path, line) = locator.find(text)?;
-        let target: SharedString = text.to_owned().into();
-        Some(if video::is_video_path(&path) {
-            video_link(target, path)
-        } else if line.is_none() && is_image(&path) {
-            image_link(target, path, None, chat.clone())
-        } else if line.is_none() && is_document(&path) {
-            document_link(target, path, None, None, Some(chat.clone()))
-        } else {
-            file_link(target, path, line, Some(chat.clone()))
-        })
+        let (path, line) = locator.as_ref()?.find(text)?;
+        Some(Cite::Found { path, line })
     }))
+}
+
+/// The image file `cites` finds, which opens in the image viewer.
+fn cited_images(cites: Cites, worktree: Option<WorktreeRef>) -> CitedImages {
+    Rc::new(move |text: &str, plain: bool| {
+        let path = match cites(text, plain)? {
+            Cite::Indexed { path, line: None } => Path::new(&worktree.as_ref()?.path).join(path),
+            Cite::Found { path, line: None } => path,
+            _ => return None,
+        };
+        is_image(&path).then_some(path)
+    })
+}
+
+/// Links what `cites` finds: a file in `worktree`'s index opens as cited,
+/// one outside it as an explicit link to it does.
+fn cited_links(
+    cites: Cites,
+    worktree: Option<WorktreeRef>,
+    chat: WeakEntity<ChatView>,
+) -> FileLinks {
+    Rc::new(move |text: &str, plain: bool| match cites(text, plain)? {
+        Cite::Indexed { path, line } => indexed_link(path, line, worktree.clone()?, &chat),
+        Cite::Found { path, line } => {
+            let target: SharedString = text.to_owned().into();
+            Some(if video::is_video_path(&path) {
+                video_link(target, path)
+            } else if line.is_none() && is_image(&path) {
+                image_link(target, path, None, chat.clone())
+            } else if line.is_none() && is_document(&path) {
+                document_link(target, path, None, None, Some(chat.clone()))
+            } else {
+                file_link(target, path, line, Some(chat.clone()))
+            })
+        }
+    })
+}
+
+/// Links the file at `path` in `worktree`'s index, at `line`.
+fn indexed_link(
+    path: String,
+    line: Option<u32>,
+    worktree: WorktreeRef,
+    me: &WeakEntity<ChatView>,
+) -> Option<Link> {
+    let absolute = Path::new(&worktree.path).join(&path);
+    if video::is_video_path(Path::new(&path)) {
+        return Some(video_link(path.into(), absolute));
+    }
+    if line.is_none() && is_image(Path::new(&path)) {
+        return Some(image_link(path.into(), absolute, None, me.clone()));
+    }
+    if line.is_none() && is_html(Path::new(&path)) {
+        return Some(document_link(
+            path.into(),
+            absolute,
+            None,
+            None,
+            Some(me.clone()),
+        ));
+    }
+    let shown: SharedString = match line {
+        Some(line) => format!("{path}:{line}").into(),
+        None => path.clone().into(),
+    };
+    let menu = file_menu(me.clone(), vec![absolute], line);
+    let me = me.clone();
+    let tip = edit_tip(&shown);
+    Some(Link::Action(Rc::new(LinkAction {
+        target: shown,
+        open: Box::new(move |window, cx| {
+            if edit_click(window, cx) {
+                let edit = EditFile {
+                    path: Path::new(&worktree.path).join(&path),
+                    worktree: Some(worktree.clone()),
+                    line,
+                };
+                me.update(cx, |_, cx| cx.emit(edit)).ok();
+                return;
+            }
+            let open = OpenFile {
+                worktree: worktree.clone(),
+                path: path.clone(),
+                line,
+            };
+            me.update(cx, |_, cx| cx.emit(open)).ok();
+        }),
+        tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
+        menu: Some(menu),
+    })))
 }
 
 #[cfg(test)]
@@ -1310,7 +1389,7 @@ mod tests {
             home: Some(home.clone()),
             probe: probe.clone(),
         };
-        let files = probed_links(None, Some(locator), chat.downgrade()).unwrap();
+        let files = cited_links(cites(None, Some(locator)).unwrap(), None, chat.downgrade());
         let absolute = markdown_path(&outside);
         let linked = [
             "~/shot.png",

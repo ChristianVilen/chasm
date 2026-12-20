@@ -578,7 +578,7 @@ impl ChatView {
 
     /// The images in the transcript, in order and each once: a prompt's
     /// attached images, then those its text shows or links to, and those
-    /// a reply shows or links to.
+    /// a reply shows, links to or cites in inline code or a word.
     fn transcript_images(&mut self, cx: &App) -> Vec<Shot> {
         enum Source {
             Sent(Attachment),
@@ -610,7 +610,9 @@ impl ChatView {
                         sources.push(Source::Prompt(text.to_owned()));
                     }
                 }
-                ItemBody::AssistantText { text, .. } if named(text) => {
+                ItemBody::AssistantText { text, .. }
+                    if named(text) || super::file_links::may_name_image(text) =>
+                {
                     sources.push(Source::Reply(id.clone(), text.clone()));
                 }
                 _ => {}
@@ -623,6 +625,7 @@ impl ChatView {
             }
         };
         for source in sources {
+            let reply = matches!(source, Source::Reply(..));
             let docs = match source {
                 Source::Sent(image) => {
                     add(Shot::Sent(image));
@@ -644,7 +647,7 @@ impl ChatView {
             }
             // A file that isn't there shows as its alt text.
             for span in found {
-                for mut paths in self.span_images(span) {
+                for mut paths in self.span_images(span, reply) {
                     paths.retain(|path| path.is_file());
                     if !paths.is_empty() {
                         add(Shot::File(paths));
@@ -2135,6 +2138,77 @@ mod tests {
         cx.simulate_keystrokes("escape");
         frames(cx);
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+    }
+
+    /// Image paths a reply writes as inline code join the transcript's
+    /// images in order, so the arrows go through them from one opened by
+    /// its link; a video, a missing file and other files don't.
+    #[gpui::test]
+    fn arrows_go_through_image_paths_in_inline_code(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, color) in [
+            ("a", [200, 40, 40]),
+            ("b", [40, 200, 40]),
+            ("c", [40, 40, 200]),
+        ] {
+            image::RgbImage::from_pixel(40, 30, image::Rgb(color))
+                .save(dir.path().join(format!("{name}.png")))
+                .unwrap();
+        }
+        std::fs::write(dir.path().join("flow.mp4"), b"").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"notes").unwrap();
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, vec![(1, live(1, ""))], 0);
+        let chat = chats[0].clone();
+        chat.update(cx, |chat, cx| {
+            let cwd = dir.path().display().to_string();
+            chat.facts = Some(facts(chasm_model::Harness::Codex, cwd));
+            chat.style_links(false, cx);
+        });
+        let at = |name: &str| dir.path().join(name).display().to_string();
+        let text = format!(
+            "- `{}`\n- `{}` (bug 1)\n- `{}`\n- `{}`\n- `{}`\n- `{}`\n\nAnd [c](c.png).",
+            at("b.png"),
+            at("a.png"),
+            at("gone.png"),
+            at("flow.mp4"),
+            at("notes.txt"),
+            at("c.png"),
+        );
+        let row = reply(1, &text, chasm_model::ItemStatus::Complete);
+        serve_timeline(cx, 1, vec![row]);
+        frames(cx);
+        cx.run_until_parked();
+        frames(cx);
+
+        let names = chat.update(cx, |chat, cx| {
+            let images = chat.transcript_images(cx);
+            (images.into_iter())
+                .map(|shot| match shot {
+                    super::Shot::File(paths) => paths[0].file_name().unwrap().to_owned(),
+                    super::Shot::Sent(_) => panic!("no attachments"),
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(names, ["b.png", "a.png", "c.png"]);
+
+        let link = chat.read_with(cx, |c, _| c.markup.file_links.clone().unwrap());
+        let Some(chasm_ui::inline_text::Link::Action(link)) = link(&at("a.png"), false) else {
+            panic!("a.png isn't linked");
+        };
+        cx.update(|window, cx| (link.open)(window, cx));
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "a.png");
+        assert_eq!(place(&chat, cx), Some((1, 3)));
+        assert!(cx.debug_bounds("image-place").is_some());
+        cx.simulate_keystrokes("right");
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "c.png");
+        assert_eq!(place(&chat, cx), Some((2, 3)));
+        cx.simulate_keystrokes("left left left");
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "b.png");
+        assert_eq!(place(&chat, cx), Some((0, 3)));
     }
 
     /// An image alone in the transcript shows no place, and the arrows
