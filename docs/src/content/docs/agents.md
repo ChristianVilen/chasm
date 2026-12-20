@@ -3,7 +3,7 @@ title: Agents
 description: Pick a harness, send prompts, rewind or fork chats, coordinate workers, and search session history.
 ---
 
-Chasm runs Claude Code, Codex, Antigravity, OpenCode, and Pi behind one chat view with shared worktree tools and a CLI. Each session runs in an isolated shim process, so agents stay separate and keep running if you restart the app.
+You can use Claude Code, Codex, Antigravity, OpenCode, and Pi in the same project. Start a new chat for each task or [hand off an existing chat](/agents/#handing-off-to-another-harness) to another agent.
 
 ## Harnesses and modes
 

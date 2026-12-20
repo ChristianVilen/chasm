@@ -1,11 +1,13 @@
 ---
 title: Keys
-description: Lookup reference for macOS and Linux shortcuts, prefix keys, composer keys, and custom bindings.
+description: Find keyboard shortcuts for macOS and Linux and change them in config.yaml.
 ---
 
-Chasm checks shortcuts in three layers: prefix keys (`Ctrl+F` on macOS, `Ctrl+Shift+Space` on Linux, followed by another key), direct keys (single chords), and composer keys (inside the chat text box). While the prefix is armed, the next key goes only to Chasm. Press the prefix key twice to send it through (`send-prefix`), or press `Esc` to cancel.
+Press `⌘/` on macOS or `Ctrl+Shift+I` on Linux to see your current shortcuts. To search for a command by name, press `⇧⌘P` or `Ctrl+Shift+P`.
 
-To look up your active bindings in the app, open the shortcut card (`⌘/` on macOS, `Ctrl+Shift+I` on Linux), press `<prefix> ?` for prefix help without disarming, or open the command palette (`⇧⌘P` / `Ctrl+Shift+P`, or `<prefix> :`). On macOS, the menu bar (File, Edit, View, Session, Window, Help) also displays your active direct keys.
+A [prefix shortcut](/keys/#prefix-keys) takes two steps. Press `Ctrl+F` on macOS or `Ctrl+Shift+Space` on Linux, release it, then press the shortcut. Try `?` for help. Press `Esc` to cancel or repeat the prefix to send it through to the focused pane.
+
+[Direct shortcuts](/keys/#direct-keys) work without a prefix and take priority over [composer shortcuts](/keys/#composer-keys) when you're typing a message.
 
 ## Rebinding keys
 
