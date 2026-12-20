@@ -30,5 +30,6 @@ mod stop;
 mod survival;
 mod sync;
 mod terminals;
+mod watch_carry;
 mod worktree_prs;
 mod worktrees;

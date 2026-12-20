@@ -43,7 +43,9 @@
 //! each command of the agent's that the user stopped since a prompt last
 //! told it so ([`crate::stop_job`]). The notes are marked carried in the
 //! transaction that dispatches the prompt, and owed again if its write
-//! fails.
+//! fails. A message the user sent carries, the same way, the findings of
+//! the session's watches up to when it was sent
+//! ([`crate::watches::carry`]).
 //!
 //! Once a turn ends, the scheduler also asks the run for its context
 //! breakdown (`get_context_usage`), once per turn, before the next prompt
@@ -256,11 +258,15 @@ struct Queued {
     text: String,
     attachments: String,
     steer: bool,
+    /// The newest watch finding when the user sent it, for a prompt that
+    /// carries findings ([`crate::watches::carry`]).
+    finding_cutoff: Option<i64>,
 }
 
 fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
     let mut stmt = db.prepare_cached(
-        "SELECT seq, action_id, text, mode, attachments, goal, source IS NULL FROM prompts \
+        "SELECT seq, action_id, text, mode, attachments, goal, source IS NULL, finding_cutoff \
+         FROM prompts \
          WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
     )?;
     let rows = stmt.query_map([session], |r| {
@@ -272,11 +278,12 @@ fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
             r.get::<_, String>(4)?,
             r.get::<_, bool>(5)?,
             r.get::<_, bool>(6)?,
+            r.get::<_, Option<i64>>(7)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (seq, action, text, mode, attachments, goal, user) = row?;
+        let (seq, action, text, mode, attachments, goal, user, finding_cutoff) = row?;
         if let Ok(action) = action.parse() {
             out.push(Queued {
                 goal,
@@ -286,6 +293,7 @@ fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
                 text,
                 attachments,
                 steer: !goal && mode == "steer",
+                finding_cutoff: finding_cutoff.filter(|_| user && !goal),
             });
         }
     }
@@ -1321,6 +1329,7 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
                     params![session, action],
                 )
                 .map_err(|e| e.to_string())?;
+                crate::watches::carry::restore(&tx, session, &action).map_err(|e| e.to_string())?;
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
@@ -1620,6 +1629,10 @@ struct Prepared {
     owed: Option<ActionId>,
     /// The notes of stopped commands it carries.
     notes: Vec<i64>,
+    /// The watch findings owed when it was prepared, carried or not.
+    findings: Vec<i64>,
+    /// Whether it carries them, shown or counted.
+    carries_findings: bool,
     /// A manual compaction: no prompt, so it carries nothing and its turn
     /// takes no checkpoint.
     compact: bool,
@@ -1697,6 +1710,8 @@ fn prepare(
             catch_up: None,
             owed: None,
             notes: vec![],
+            findings: vec![],
+            carries_findings: false,
             compact: true,
         }));
     }
@@ -1745,11 +1760,40 @@ fn prepare(
             catch_up: None,
             owed: None,
             notes: vec![],
+            findings: vec![],
+            carries_findings: false,
             compact: false,
         }));
     }
     let attachments = crate::attach::from_json(&prompt.attachments);
     let mut content = crate::attach::content(&shared.paths, &prompt.text, &attachments);
+    let attachment_bytes: u64 = attachments
+        .iter()
+        .filter_map(|a| {
+            a.sent()
+                .map(|(_, bytes)| bytes + crate::attach::note_bytes(a))
+        })
+        .sum();
+    let mut budget = carry_budget(attachment_bytes as usize, &prompt.text);
+    // The user's message carries the watch findings up to when it was
+    // sent, steer or not. A slash command, which must come first to be
+    // one, or a prompt with no room for them leaves them to the next.
+    let owed_findings = match prompt.finding_cutoff {
+        Some(cutoff) => {
+            crate::watches::carry::owed(&shared.db(), session, cutoff).map_err(|e| e.to_string())?
+        }
+        None => vec![],
+    };
+    let findings: Vec<i64> = owed_findings.iter().map(|f| f.id).collect();
+    let block = match prompt.text.trim_start().starts_with('/') {
+        true => None,
+        false => crate::watches::carry::render(&owed_findings, budget),
+    };
+    let carries_findings = block.is_some();
+    if let Some(text) = block {
+        budget = budget.saturating_sub(text.len());
+        content.insert(0, PromptContent::Text(text));
+    }
     // Commands the user stopped go ahead of the prompt, steer or not.
     let owed_notes = crate::stop_job::owed(&shared.db(), session).map_err(|e| e.to_string())?;
     if let Some(text) = crate::stop_job::note(&owed_notes) {
@@ -1765,19 +1809,11 @@ fn prepare(
     // A prompt too large to leave room for it goes without, and the next
     // one carries it.
     let mut catch_up = None;
-    if let Some(owed) = owed {
-        let carried: u64 = attachments
-            .iter()
-            .filter_map(|a| {
-                a.sent()
-                    .map(|(_, bytes)| bytes + crate::attach::note_bytes(a))
-            })
-            .sum();
-        let budget = carry_budget(carried as usize, &prompt.text);
-        if let Some(text) = crate::carry::render(shared, session, owed, budget)? {
-            content.insert(0, PromptContent::Text(text));
-            catch_up = Some(owed.action);
-        }
+    if let Some(owed) = owed
+        && let Some(text) = crate::carry::render(shared, session, owed, budget)?
+    {
+        content.insert(0, PromptContent::Text(text));
+        catch_up = Some(owed.action);
     }
     if clear {
         // The notes go with it, as the conversation they are for does; an
@@ -1802,6 +1838,8 @@ fn prepare(
             catch_up: None,
             owed: owed.map(|o| o.action),
             notes,
+            findings,
+            carries_findings,
             compact: false,
         }));
     }
@@ -1835,6 +1873,8 @@ fn prepare(
         catch_up,
         owed: owed.map(|o| o.action),
         notes,
+        findings,
+        carries_findings,
         compact: false,
     }))
 }
@@ -1881,6 +1921,8 @@ fn commit(
         catch_up,
         owed,
         notes,
+        findings,
+        carries_findings,
         compact,
     } = prepared;
     let mut db = shared.db();
@@ -2013,6 +2055,16 @@ fn commit(
     }
     if !notes.is_empty() {
         crate::stop_job::carried(&tx, &notes, next.action, next.seq).map_err(|e| e.to_string())?;
+    }
+    // The findings owed as they were, so none is carried twice nor missed.
+    let owed_findings = crate::watches::carry::owed_ids(&tx, session, next.finding_cutoff)
+        .map_err(|e| e.to_string())?;
+    if owed_findings != findings {
+        return Ok(Committed::Again);
+    }
+    if carries_findings {
+        crate::watches::carry::carried(&tx, &findings, next.action, next.seq)
+            .map_err(|e| e.to_string())?;
     }
     // It starts a turn: the turn before it ends here.
     if !turn.steer_only && !compact {
@@ -2240,5 +2292,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(swept(&db), ["agy-ended", "agy-running", "claude"]);
+    }
+
+    /// Only the user's own messages carry findings: never an agent's or
+    /// chasm's, nor a goal, nor one queued before prompts recorded a cutoff.
+    #[test]
+    fn only_the_user_s_queued_messages_carry_findings() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let session = "01JEB6Q8Z3M4N5P6Q7R8S9T001";
+        let queue = |text: &str, source: Option<&str>, goal: bool, cutoff: Option<i64>| {
+            db.execute(
+                "INSERT INTO prompts (action_id, session_id, text, attachments, mode, status, \
+                 queued_at, source, goal, finding_cutoff) \
+                 VALUES (?1, ?2, ?3, '[]', 'queue', 'queued', 0, ?4, ?5, ?6)",
+                params![
+                    ActionId(ulid::Ulid::generate()).to_string(),
+                    session,
+                    text,
+                    source,
+                    goal,
+                    cutoff
+                ],
+            )
+            .unwrap();
+        };
+        queue("user", None, false, Some(3));
+        queue("legacy", None, false, None);
+        queue("agent", Some(r#"{"Chasm":{}}"#), false, Some(3));
+        queue("/goal ship", None, true, Some(3));
+        let cutoffs: Vec<(String, Option<i64>)> = (queued(&db, session).unwrap().into_iter())
+            .map(|p| (p.text, p.finding_cutoff))
+            .collect();
+        assert_eq!(
+            cutoffs,
+            [
+                ("user".to_owned(), Some(3)),
+                ("legacy".to_owned(), None),
+                ("agent".to_owned(), None),
+                ("/goal ship".to_owned(), None),
+            ]
+        );
     }
 }

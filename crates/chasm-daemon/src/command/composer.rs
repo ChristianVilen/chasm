@@ -204,6 +204,12 @@ pub(super) fn decide(
                     }),
                 },
             )?;
+            // The user's own message carries the findings there are as it
+            // is sent; a context command carries none.
+            if from.is_none() && harness.context_command(text).is_none() {
+                let cutoff = crate::watches::carry::cutoff(tx, &session)?;
+                set_finding_cutoff(tx, action_id, cutoff)?;
+            }
             fx.poke = true;
             ActResult::Done {
                 created: None,
@@ -213,11 +219,19 @@ pub(super) fn decide(
         Action::Resend { session, intent_id } | Action::Discard { session, intent_id } => {
             let session = session.to_string();
             // Only prompts are sent again or discarded.
-            type Row = (String, Option<String>, String, String, Option<String>, bool);
+            type Row = (
+                String,
+                Option<String>,
+                String,
+                String,
+                Option<String>,
+                bool,
+                Option<i64>,
+            );
             let row: Option<Row> = tx
                 .query_row(
-                    "SELECT o.status, o.retired_by, p.text, p.attachments, p.source, p.goal \
-                     FROM outbox o JOIN prompts p ON p.intent_id = o.intent_id \
+                    "SELECT o.status, o.retired_by, p.text, p.attachments, p.source, p.goal, \
+                     p.finding_cutoff FROM outbox o JOIN prompts p ON p.intent_id = o.intent_id \
                      WHERE o.intent_id = ?1 AND o.session_id = ?2",
                     [intent_id, &session],
                     |r| {
@@ -228,11 +242,12 @@ pub(super) fn decide(
                             r.get(3)?,
                             r.get(4)?,
                             r.get(5)?,
+                            r.get(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((status, retired, text, attachments, from, goal)) = row else {
+            let Some((status, retired, text, attachments, from, goal, cutoff)) = row else {
                 return Ok(rejected(Rejection::NotFound {}));
             };
             if retired.is_some() || !matches!(status.as_str(), "uncertain" | "failed" | "unsent") {
@@ -267,6 +282,8 @@ pub(super) fn decide(
                         from: from.as_deref().and_then(crate::prompts::source),
                     },
                 )?;
+                // About the findings it was sent about.
+                set_finding_cutoff(tx, action_id, cutoff)?;
                 fx.poke = true;
             }
             done()
@@ -687,6 +704,20 @@ pub(super) fn queue_goal(
     tx.execute(
         "UPDATE prompts SET goal = 1 WHERE action_id = ?1",
         [action.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Records the newest finding there was when the user sent the prompt
+/// `action` ([`crate::watches::carry`]).
+fn set_finding_cutoff(
+    tx: &Connection,
+    action: ActionId,
+    cutoff: Option<i64>,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE prompts SET finding_cutoff = ?2 WHERE action_id = ?1",
+        params![action.to_string(), cutoff],
     )?;
     Ok(())
 }
