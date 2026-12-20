@@ -90,17 +90,27 @@ impl Conn {
         }
     }
 
-    fn label(self) -> &'static str {
+    /// The state in plain words, then what it means for the user, if
+    /// anything: shown quieter.
+    fn label(self) -> (&'static str, Option<&'static str>) {
         match self {
-            Self::Connecting => "Connecting to daemon…",
-            Self::Connected => "Daemon connected",
-            Self::Syncing => "Daemon syncing · read-only",
-            Self::Recovering => "Daemon recovering · read-only",
-            Self::Failed => "Daemon failed · restart it",
-            Self::Reconnecting => "Daemon disconnected · reconnecting… · read-only",
-            Self::Unavailable => "Daemon unavailable · read-only",
-            Self::Superseded => "Update installed · restart",
+            Self::Connecting => ("Connecting to chasmd…", None),
+            Self::Connected => ("chasmd connected", None),
+            Self::Syncing => ("Syncing with chasmd…", Some("Read-only")),
+            Self::Recovering => ("Recovering sessions…", Some("Read-only")),
+            Self::Failed => ("chasmd failed", Some("Restart chasmd")),
+            Self::Reconnecting => ("Reconnecting to chasmd…", Some("Read-only")),
+            Self::Unavailable => ("chasmd unavailable", Some("Read-only")),
+            Self::Superseded => ("Update installed", Some("Restart Chasm")),
         }
+    }
+
+    /// Whether the app is getting there on its own: a spinner, not a dot.
+    fn pending(self) -> bool {
+        matches!(
+            self,
+            Self::Connecting | Self::Syncing | Self::Recovering | Self::Reconnecting
+        )
     }
 
     fn tone(self) -> Rgba {
@@ -313,21 +323,45 @@ impl Render for StatusBar {
         #[cfg(test)]
         tests::RENDERS.with(|n| n.set(n.get() + 1));
         let s = &self.state;
+        let (state, note) = s.conn.label();
+        let glyph = if s.conn.pending() {
+            crate::icons::status_icon(
+                crate::icons::Icon::StatusRunning,
+                style::icon::I10,
+                s.conn.tone(),
+            )
+        } else {
+            div()
+                .size(style::r(7.))
+                .rounded_full()
+                .bg(s.conn.tone())
+                .into_any_element()
+        };
         let conn = div()
             .flex_none()
             .flex()
             .items_center()
             .gap(style::space::S7)
-            .text_color(match s.conn {
-                Conn::Connected => style::muted(),
-                other => other.tone(),
-            })
+            // The dot and the spinner share a box, so the words stay put.
             .child(crate::icons::beside_text(
-                div().size(style::r(7.)).rounded_full().bg(s.conn.tone()),
+                div()
+                    .size(style::icon::I10)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph),
                 style::ty::CAPTION,
                 cx,
             ))
-            .child(s.conn.label())
+            .child(
+                div()
+                    .text_color(match s.conn {
+                        Conn::Connected => style::muted(),
+                        other => other.tone(),
+                    })
+                    .child(state),
+            )
+            .children(note)
             .children(s.channel.as_ref().map(|c| {
                 div()
                     .text_color(style::faint())

@@ -23,6 +23,7 @@
 .status .conn.t-fail { color: var(--fail); } .status .conn.t-fail .ok { background: var(--fail); }
 .status .conn.t-accent { color: var(--accent); } .status .conn.t-accent .ok { background: var(--accent); }
 .status .conn.t-faint .ok { background: var(--faint); animation: blink 1s infinite; }
+.status .conn .note { color: var(--faint); }
 .status .channel { font: 10.5px var(--mono); color: var(--faint); }
 .status .skillwarn { display: inline-flex; align-items: center; gap: 4px; color: var(--wait); font-weight: 500; }
 .status .upd-btn { color: var(--accent); }
