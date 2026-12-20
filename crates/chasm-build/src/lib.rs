@@ -10,6 +10,11 @@
 
 #[cfg(test)]
 mod id;
+#[cfg(feature = "windows-icon")]
+mod windows_icon;
+
+#[cfg(feature = "windows-icon")]
+pub use windows_icon::embed_windows_icon;
 
 pub const BUILD_ID: &str = env!("CHASM_BUILD_ID");
 

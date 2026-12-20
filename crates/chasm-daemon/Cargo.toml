@@ -52,6 +52,9 @@ name = "chasmd"
 path = "src/bin/chasmd.rs"
 test = false
 
+[build-dependencies]
+chasm-build = { path = "../chasm-build", features = ["windows-icon"] }
+
 [dev-dependencies]
 chasm-client = { path = "../chasm-client" }
 chasm-fake = { path = "../chasm-fake" }

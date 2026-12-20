@@ -32,6 +32,9 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 unicode-width = "0.2"
 
+[build-dependencies]
+chasm-build = { path = "../chasm-build", features = ["windows-icon"] }
+
 [dev-dependencies]
 chasm-fake = { path = "../chasm-fake" }
 shlex.workspace = true

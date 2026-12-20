@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(chasm_webkit)");
+    chasm_build::embed_windows_icon(&["chasm-app"]);
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => {
             let path = "src/shell/browser/WebView.m";

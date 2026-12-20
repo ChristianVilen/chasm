@@ -19,6 +19,9 @@ memchr.workspace = true
 regex = "1"
 serde_json.workspace = true
 
+[build-dependencies]
+chasm-build = { path = "../chasm-build", features = ["windows-icon"] }
+
 [dev-dependencies]
 chasm-fake = { path = "../chasm-fake" }
 serde = { workspace = true, features = ["derive"] }

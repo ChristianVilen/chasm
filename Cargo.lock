@@ -1036,6 +1036,7 @@ dependencies = [
 name = "chasm-build"
 version = "0.1.5"
 dependencies = [
+ "embed-resource",
  "tempfile",
 ]
 

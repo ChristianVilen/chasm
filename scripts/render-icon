@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates the macOS and Linux icons from the app artwork.
+# Regenerates the macOS, Linux and Windows icons from the app artwork.
 set -euo pipefail
 
 usage() {
@@ -11,8 +11,10 @@ Renders every icon from assets/icon/chasm-mac.png, a 1024 px image whose
 (16 to 512 px at 1x and 2x), which scripts/assemble-bundle puts in every
 bundle. For the Linux hicolor icon theme it writes chasm-32.png to
 chasm-512.png, cropped to the tighter margin Linux icon themes use; the
-128 px one is also the X11 window icon. Run on macOS after editing the
-artwork. Bundling doesn't need it.
+128 px one is also the X11 window icon. For Windows it writes chasm.ico,
+16 to 256 px from the same crop, which Windows builds embed in the
+executables (assets/icon/chasm.rc). Run on macOS after editing the artwork.
+Building and bundling don't need it.
 USAGE
 }
 
@@ -44,3 +46,30 @@ for size in 32 48 64 128 256 512; do
   mv "$work/chasm-$size.png" "$icon/chasm-$size.png"
   echo "$icon/chasm-$size.png"
 done
+
+# The Windows icon holds a PNG frame for each size Explorer, the taskbar and
+# title bars ask for, in the Linux crop.
+frames=()
+for size in 16 24 32 48 64 256; do
+  sips -Z "$size" "$work/linux.png" --out "$work/ico-$size.png" >/dev/null
+  frames+=("$work/ico-$size.png")
+done
+python3 -I - "$work/chasm.ico" "${frames[@]}" <<'PY'
+import struct
+import sys
+
+out, *frames = sys.argv[1:]
+images = [open(path, "rb").read() for path in frames]
+header = struct.pack("<HHH", 0, 1, len(images))
+entries = b""
+offset = len(header) + 16 * len(images)
+for data in images:
+    width, height = struct.unpack(">II", data[16:24])
+    # The directory stores 256 as 0.
+    entries += struct.pack("<BBBBHHII", width % 256, height % 256, 0, 0, 1, 32, len(data), offset)
+    offset += len(data)
+with open(out, "wb") as f:
+    f.write(header + entries + b"".join(images))
+PY
+mv "$work/chasm.ico" "$icon/chasm.ico"
+echo "$icon/chasm.ico"

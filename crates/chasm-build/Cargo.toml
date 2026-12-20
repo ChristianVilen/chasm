@@ -8,6 +8,11 @@ license.workspace = true
 # The build ID every bundled binary reports, so a shim from another build
 # can be told apart from the running chasmd and UI.
 [dependencies]
+embed-resource = { version = "3.0.12", optional = true }
+
+[features]
+# `embed_windows_icon`, for the build scripts of the binaries users see.
+windows-icon = ["dep:embed-resource"]
 
 [dev-dependencies]
 tempfile.workspace = true
