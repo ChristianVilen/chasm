@@ -94,7 +94,7 @@ fn the_palette_lists_the_profile_s_watches_paused_ones_too(cx: &mut TestAppConte
     assert_eq!(listed[1].status, "Paused: a source is blocked");
     assert_eq!(listed[1].detail, "Paused: a source is blocked (sign in)");
     assert!(listed[1].warns);
-    assert_eq!(listed[0].status, "Active · every 15 minutes");
+    assert_eq!(listed[0].status, "Every 15 minutes");
     // Chosen, it opens the chat it checks for.
     let at = cx.debug_bounds("palette-watch-w2").unwrap().center();
     cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());

@@ -19,7 +19,29 @@ impl ChatView {
         };
         let tone = style::accent();
         let head = ui::card_head(Icon::Search, tone)
-            .child(ui::card_title().child(format!("{} · {}", card.title, matches_label(card))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_x(style::space::S8)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(style::strong())
+                            .child(card.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ty(style::ty::LABEL)
+                            .text_color(style::muted())
+                            .child(matches_label(card)),
+                    ),
+            )
             .child(
                 div()
                     .flex_none()
@@ -61,7 +83,7 @@ impl ChatView {
                     div().flex().child(
                         ui::text_button(
                             format!("finding-{}-more", id.0),
-                            format!("and {rest} more"),
+                            format!("Show {rest} more"),
                             true,
                         )
                         .debug_selector(move || format!("finding-{}-more", id.0))

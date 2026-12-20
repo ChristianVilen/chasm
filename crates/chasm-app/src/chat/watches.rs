@@ -202,58 +202,53 @@ pub(crate) fn every_words(every_ms: u64) -> String {
     }
 }
 
-/// The most checks in a day at `every_ms`.
-pub(crate) fn checks_per_day(every_ms: u64) -> u64 {
-    86_400_000_u64.div_ceil(every_ms.max(1))
-}
-
 /// `model` as the composer names it: "Haiku 5.5" for Claude's `haiku`,
 /// or its listed name among `options`, its harness's models.
 pub(crate) fn model_name(model: &WatchModel, options: &[ModelOption]) -> String {
     crate::subagents::model_name_in(&model.model, model.harness, options)
 }
 
-/// "Claude Code · Haiku 5.5".
-pub(crate) fn model_text(model: &WatchModel, options: &[ModelOption]) -> String {
-    format!(
-        "{} · {}",
-        model.harness.display_name(),
-        model_name(model, options)
-    )
+/// What a check of a watch with `trigger` reports: of a `judged` watch,
+/// only the items its rule matches.
+pub(crate) fn reports_text(trigger: WatchTrigger, judged: bool) -> &'static str {
+    match (trigger, judged) {
+        (WatchTrigger::New {}, true) => "New items that match",
+        (WatchTrigger::New {}, false) => "New items",
+        (WatchTrigger::FirstQualifying {}, true) => "Each matching item once, current ones too",
+        (WatchTrigger::FirstQualifying {}, false) => "Each item once, current ones too",
+        (WatchTrigger::Crossing {}, _) => "Items that start to match",
+        (WatchTrigger::Changed {}, true) => "Changes to items that match",
+        (WatchTrigger::Changed {}, false) => "Changes to items",
+    }
 }
 
-/// What alerts under `proposal`'s rule, as a sentence built from its
-/// trigger, lifetime and first scan rather than the agent's own words,
-/// so the user reviews what chasmd will do.
-pub(crate) fn match_sentence(proposal: &WatchProposal) -> String {
-    let judged = proposal.judged();
-    let what = match (proposal.trigger, judged) {
-        (WatchTrigger::New {}, true) => {
-            "Each item new to the watch, if it qualifies when first judged"
-        }
-        (WatchTrigger::New {}, false) => "Each item new to the watch",
-        (WatchTrigger::FirstQualifying {}, true) => {
-            "Each item the first time it qualifies, current ones included"
-        }
-        (WatchTrigger::FirstQualifying {}, false) => "Each item once, current ones included",
-        (WatchTrigger::Crossing {}, _) => {
-            "Each time an item goes from not qualifying to qualifying"
-        }
-        (WatchTrigger::Changed {}, true) => "Each time a known item changes, if it then qualifies",
-        (WatchTrigger::Changed {}, false) => "Each time a known item changes",
-    };
-    let first = match proposal.trigger {
-        WatchTrigger::FirstQualifying {} => None,
-        _ if proposal.seeds_complete => Some("compared with the earlier scan"),
-        _ => Some("from now on: the first check records what is there"),
-    };
-    let lifetime = match proposal.lifetime {
-        WatchLifetime::Once {} => "ends after the first check that finds any",
-        WatchLifetime::Ongoing {} => "keeps watching",
-    };
-    (std::iter::once(what).chain(first).chain([lifetime]))
+/// When a watch of `proposal` ends by itself: "After its first report, 20
+/// checks or 7 days".
+pub(crate) fn ends_text(proposal: &WatchProposal) -> String {
+    let mut after: Vec<String> = Vec::new();
+    if proposal.lifetime == (WatchLifetime::Once {}) {
+        after.push("its first report".into());
+    }
+    if let Some(max) = proposal.max_runs {
+        after.push(crate::fmt::plural(max as usize, "check", "checks"));
+    }
+    if let Some(ms) = proposal.expires_in_ms {
+        after.push(duration_words(ms));
+    }
+    match after.split_last() {
+        None => "When you stop it".into(),
+        Some((only, [])) => format!("After {only}"),
+        Some((last, rest)) => format!("After {} or {last}", rest.join(", ")),
+    }
+}
+
+/// A JSON pointer as the field it names: "/title" is "title",
+/// "/author/name" is "author.name".
+fn field_name(pointer: &str) -> String {
+    (pointer.strip_prefix('/').unwrap_or(pointer).split('/'))
+        .map(|part| part.replace("~1", "/").replace("~0", "~"))
         .collect::<Vec<_>>()
-        .join(" · ")
+        .join(".")
 }
 
 /// What of each record of `source` reaches the checking model, or with
@@ -265,7 +260,7 @@ fn record_part(source: &WatchSource, skip_link: bool) -> Option<String> {
     match source.output {
         WatchOutput::Text {} => Some("its whole output".into()),
         WatchOutput::Json {} if fields.is_empty() => Some(match link {
-            Some(_) => "each whole record but its link".into(),
+            Some(_) => "each whole record except its link".into(),
             None => "each whole record".into(),
         }),
         // An empty pointer is the whole record, its link included.
@@ -273,10 +268,11 @@ fn record_part(source: &WatchSource, skip_link: bool) -> Option<String> {
             Some("each whole record".into())
         }
         WatchOutput::Json {} => {
-            let kept: Vec<&str> = (fields.iter().map(String::as_str))
-                .filter(|f| Some(*f) != link)
+            let kept: Vec<String> = (fields.iter())
+                .filter(|f| Some(f.as_str()) != link)
+                .map(|f| field_name(f))
                 .collect();
-            (!kept.is_empty()).then(|| format!("each record's {}", kept.join(", ")))
+            (!kept.is_empty()).then(|| kept.join(", "))
         }
     }
 }
@@ -284,39 +280,39 @@ fn record_part(source: &WatchSource, skip_link: bool) -> Option<String> {
 /// What a watch without a model tracks of `source` under `trigger`:
 /// [`WatchTrigger::Changed`] compares each item's content; the others go
 /// by which items appear, told apart by their key. A source of one item
-/// counts only where it is first seen.
+/// reports only where it is first seen.
 fn tracks(trigger: WatchTrigger, source: &WatchSource) -> String {
     if trigger == (WatchTrigger::Changed {}) {
         return match record_part(source, true) {
-            Some(part) => format!("Tracks changes to {part}"),
-            None => "Compares nothing: the only field it names is its link".into(),
+            Some(part) => format!("Compares {part}"),
+            None => "Compares nothing: its only field is the link".into(),
         };
     }
     match (source.output, &source.key) {
-        (WatchOutput::Text {}, _) => {
-            "Tracks its output as one item: only its first sighting counts".into()
+        (WatchOutput::Text {}, _) | (WatchOutput::Json {}, WatchKeyRule::Constant { .. }) => {
+            "Counts as one item, so it reports at most once".into()
         }
-        (WatchOutput::Json {}, WatchKeyRule::Constant { .. }) => {
-            "Tracks its record as one item: only its first sighting counts".into()
+        (WatchOutput::Json {}, WatchKeyRule::Pointer { pointer }) if pointer.is_empty() => {
+            "Tells items apart by their whole value".into()
         }
         (WatchOutput::Json {}, WatchKeyRule::Pointer { pointer }) => {
-            format!("Tracks which records appear, told apart by {pointer}")
+            format!("Tells items apart by {}", field_name(pointer))
         }
     }
 }
 
-/// The items `proposal` skips: those it ignores and those an earlier
-/// scan already found, or `None` when there are neither.
+/// The items `proposal` already knows: those it ignores and those an
+/// earlier scan found, or `None` when there are neither.
 fn known_text(proposal: &WatchProposal) -> Option<String> {
     let counts = [
         (proposal.ignore.len(), "ignored"),
-        (proposal.seeds.len(), "already known"),
+        (proposal.seeds.len(), "already seen"),
     ];
     let parts: Vec<String> = (counts.into_iter())
         .filter(|(n, _)| *n > 0)
         .map(|(n, what)| format!("{} {what}", crate::fmt::plural(n, "item", "items")))
         .collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 fn stage_text(stage: WatchStage) -> &'static str {
@@ -387,20 +383,20 @@ pub(crate) fn resume_blocked(watch: &WatchSummary, now: i64) -> Option<&'static 
     }
 }
 
-/// When the next check is, for the popover: "checking now" while one
-/// runs, "due now" once its time has come.
-fn next_text(next: i64, now: i64, checking: bool) -> String {
+/// When the next check is, for the popover, and how far off: "Checking
+/// now" while one runs, "Due now" once its time has come.
+fn next_text(next: i64, now: i64, checking: bool) -> (String, Option<String>) {
     if checking {
-        return "checking now".into();
+        return ("Checking now".into(), None);
     }
     if next <= now {
-        return "due now".into();
+        return ("Due now".into(), None);
     }
-    match until(next, now) {
-        Some(left) if left == "now" => format!("next {} (in under a minute)", clock(next, now)),
-        Some(left) => format!("next {} ({left})", clock(next, now)),
-        None => format!("next {}", clock(next, now)),
-    }
+    let left = until(next, now).map(|left| match left.as_str() {
+        "now" => "in under a minute".into(),
+        _ => left,
+    });
+    (clock(next, now), left)
 }
 
 /// How a watch ended, as a sentence.
@@ -430,8 +426,9 @@ pub(crate) fn state_brief(state: &WatchState) -> String {
 pub(crate) fn palette_state(watch: &WatchSummary) -> (String, String, bool) {
     match &watch.state {
         WatchState::Active {} => {
-            let text = format!("Active · {}", every_words(watch.every_ms).to_lowercase());
-            (text.clone(), text, false)
+            let every = every_words(watch.every_ms);
+            let detail = format!("Active, {}", every.to_lowercase());
+            (every, detail, false)
         }
         WatchState::Paused { reason, .. } => {
             (pause_brief(reason), pause_text(reason), pause_warns(reason))
@@ -451,35 +448,35 @@ pub(crate) fn state_text(state: &WatchState) -> String {
     }
 }
 
-/// How a check went, as a line.
-pub(crate) fn outcome_text(run: &WatchRun) -> String {
+/// How a check went, and beside it how many results it read.
+pub(crate) fn outcome_text(run: &WatchRun) -> (String, Option<String>) {
     let Some(outcome) = &run.outcome else {
-        return "Checking…".into();
+        return ("Checking…".into(), None);
     };
-    let results = |n: u32| match n {
-        1 => "1 result".to_owned(),
-        n => format!("{n} results"),
-    };
+    let results = |n: u32| Some(crate::fmt::plural(n as usize, "result", "results"));
     match outcome {
         WatchRunOutcome::Ok {
-            records, baseline, ..
-        } if *baseline => format!("{}, recorded as the starting point", results(*records)),
+            records,
+            alerts: 0,
+            baseline: true,
+            ..
+        } => ("Starting point".into(), results(*records)),
         WatchRunOutcome::Ok {
             records, alerts: 0, ..
-        } => format!("{}, nothing reported", results(*records)),
+        } => ("Nothing to report".into(), results(*records)),
         WatchRunOutcome::Ok {
             records, alerts, ..
-        } => format!("{}, {alerts} reported", results(*records)),
+        } => (format!("{alerts} reported"), results(*records)),
         WatchRunOutcome::Inconclusive { records, unknown } => {
-            format!("{}, {unknown} uncertain", results(*records))
+            (format!("{unknown} uncertain"), results(*records))
         }
-        WatchRunOutcome::Blocked { reason } => format!("Blocked: {reason}"),
+        WatchRunOutcome::Blocked { reason } => (format!("Blocked: {reason}"), None),
         WatchRunOutcome::Failed { stage, reason } => {
-            format!("Failed {}: {reason}", stage_text(*stage))
+            (format!("Failed {}: {reason}", stage_text(*stage)), None)
         }
-        WatchRunOutcome::TimedOut { stage } => format!("Timed out {}", stage_text(*stage)),
-        WatchRunOutcome::Cancelled {} => "Cancelled".into(),
-        WatchRunOutcome::Interrupted {} => "Interrupted: chasmd stopped".into(),
+        WatchRunOutcome::TimedOut { stage } => (format!("Timed out {}", stage_text(*stage)), None),
+        WatchRunOutcome::Cancelled {} => ("Cancelled".into(), None),
+        WatchRunOutcome::Interrupted {} => ("Interrupted: chasmd stopped".into(), None),
     }
 }
 
@@ -569,6 +566,50 @@ fn marked(mark: Icon, text: impl Into<SharedString>, tone: gpui::Rgba) -> Div {
                 .child(icon(mark, style::icon::I12).text_color(tone)),
         )
         .child(div().min_w_0().child(text.into()))
+}
+
+/// The width of the label column of a group of facts.
+const LABEL_W: f32 = 60.;
+
+/// A fact's row: `label` in a narrow column, its `value` wrapping beside
+/// it in the text style of what holds the row.
+fn fact(label: &'static str, value: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_baseline()
+        .gap(style::space::S8)
+        .child(
+            div()
+                .flex_none()
+                .w(style::r(LABEL_W))
+                .text_color(style::faint())
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(value))
+}
+
+/// A fact's `value` with a quieter `note` after it.
+fn noted(value: impl Into<SharedString>, note: Option<String>) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .gap_x(style::space::S8)
+        .child(value.into())
+        .children(note.map(|note| {
+            div()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child(note)
+        }))
+}
+
+/// A heading over a group of rows.
+fn heading(text: &'static str) -> Div {
+    div()
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .child(text.to_uppercase())
 }
 
 impl ChatView {
@@ -755,35 +796,14 @@ impl ChatView {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap(style::space::S6)
+            .gap(style::space::S10)
             .px(style::space::S14)
-            .pb(style::space::S10);
-        let mut facts = vec![
-            every_words(watch.every_ms),
-            format!("up to {} checks/day", checks_per_day(watch.every_ms)),
-        ];
-        if let Some(max) = watch.max_runs {
-            facts.push(format!("at most {max} checks"));
-        }
-        if let Some(ms) = spec.and_then(|s| s.proposal.expires_in_ms) {
-            facts.push(format!("ends {} after it starts", duration_words(ms)));
-        }
+            .pb(style::space::S10)
+            .ty(style::ty::LABEL)
+            .text_color(style::text());
         let model = watch.model.as_ref();
         let options = model.map_or(&[][..], |m| self.watch_models(m.harness, cx));
-        // A watch without matches runs no model: there is none to miss.
-        match model {
-            Some(m) => facts.push(model_text(m, options)),
-            None if spec.is_some_and(|s| s.proposal.judged()) => {
-                facts.push("no model chosen".into());
-            }
-            None => {}
-        }
-        body = body.child(
-            div()
-                .ty(style::ty::LABEL)
-                .text_color(style::text())
-                .child(facts.join(" · ")),
-        );
+        let checks = fact("Checks", every_words(watch.every_ms));
         let can = self.can_act_on(id, cx);
         let session = self.session;
         let cancel = {
@@ -817,7 +837,9 @@ impl ChatView {
             } else {
                 ("Loading its sources…", "")
             };
-            body = body.child(line(text).text_color(style::faint()));
+            body = body
+                .child(checks)
+                .child(line(text).text_color(style::faint()));
             let foot = ui::card_foot(true)
                 .child(div().flex_1().min_w_0().truncate().child(note))
                 .child(cancel);
@@ -830,40 +852,80 @@ impl ChatView {
         };
         let proposal = &spec.proposal;
         let judged = proposal.judged();
-        body = body
-            .child(
+        if !proposal.brief.trim().is_empty() {
+            body = body.child(
                 div()
-                    .ty(style::ty::LABEL)
-                    .text_color(style::text())
-                    .debug_selector({
-                        let key = key.clone();
-                        move || format!("watch-setup-{key}-matches")
-                    })
-                    .child(match_sentence(proposal)),
+                    .text_color(style::muted())
+                    .child(proposal.brief.trim().to_owned()),
+            );
+        }
+        // What it does, a fact a row: what the user starts.
+        let mut facts = div().flex().flex_col().gap(style::space::S4).child(
+            fact("Reports", reports_text(proposal.trigger, judged)).debug_selector({
+                let key = key.clone();
+                move || format!("watch-setup-{key}-matches")
+            }),
+        );
+        if judged {
+            facts = facts.child(fact("Match", proposal.matches.trim().to_owned()));
+        }
+        facts = facts.child(checks).child(fact("Ends", ends_text(proposal)));
+        let named = model.map(|m| {
+            noted(
+                model_name(m, options),
+                Some(m.harness.display_name().to_owned()),
             )
-            .when(judged, |b| {
-                b.child(line(format!(
-                    "The agent's words: {}",
-                    proposal.matches.trim()
-                )))
-            })
-            .when(!proposal.brief.trim().is_empty(), |b| {
-                b.child(
-                    div()
-                        .ty(style::ty::LABEL)
-                        .text_color(style::muted())
-                        .child(proposal.brief.clone()),
-                )
-            });
-        // Every command it runs, as it runs, and what each sends the model.
+        });
         let to_model = model.map_or_else(
-            || "the checking model".to_owned(),
+            || "the model you choose".to_owned(),
             |m| model_name(m, options),
         );
+        if judged {
+            let wants = wants_model(spec);
+            let picker = wants.then(|| self.watch_model_picker(id, spec, can, cx));
+            let value = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(style::space::S8)
+                .children(named)
+                .children(picker);
+            // A button is taller than the label beside it.
+            let row = fact("Model", value);
+            facts = facts.child(match wants {
+                true => row.items_center(),
+                false => row,
+            });
+        } else {
+            let note = Some("Sends nothing to a model".to_owned());
+            facts = facts.child(fact("Model", noted("None", note)));
+        }
+        if let Some(known) = known_text(proposal) {
+            facts = facts.child(fact("Known", known).debug_selector({
+                let key = key.clone();
+                move || format!("watch-setup-{key}-known")
+            }));
+        }
+        if let Some(replaced) = &spec.replaces {
+            let title = (self.watch_list(cx).iter())
+                .find(|w| &w.id == replaced)
+                .map_or_else(|| "An earlier watch".to_owned(), |w| w.title.clone());
+            facts = facts.child(fact("Replaces", title));
+        }
+        body = body.child(facts);
+        for caveat in &proposal.caveats {
+            body = body.child(warning(caveat.clone(), style::wait()));
+        }
+        // Every command it runs, as it runs, and what each sends the model.
+        let mut commands = div()
+            .flex()
+            .flex_col()
+            .gap(style::space::S8)
+            .child(heading("Commands"));
         for (at, source) in proposal.sources.iter().enumerate() {
-            let sends = match judged {
+            let note = match judged {
                 true => format!(
-                    "Sends the brief, match rule and {} to {to_model}",
+                    "Sends {} to {to_model}",
                     record_part(source, false).unwrap_or_default()
                 ),
                 false => tracks(proposal.trigger, source),
@@ -871,9 +933,26 @@ impl ChatView {
             let block = div()
                 .flex()
                 .flex_col()
-                .gap(style::r(2.))
-                .pt(style::space::S4)
-                .child(line(format!("{} · {}", source.source, source.coverage)))
+                .gap(style::r(3.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_x(style::space::S8)
+                        .ty(style::ty::CAPTION)
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(style::text())
+                                .child(source.source.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(style::faint())
+                                .child(source.coverage.clone()),
+                        ),
+                )
                 .child(
                     div()
                         .px(style::space::S8)
@@ -888,26 +967,12 @@ impl ChatView {
                         })
                         .child(command_line(spec, at)),
                 )
-                .child(line(sends));
-            body = body.child(block);
+                .child(line(note));
+            commands = commands.child(block);
         }
-        if let Some(known) = known_text(proposal) {
-            body = body.child(line(known).text_color(style::muted()).debug_selector({
-                let key = key.clone();
-                move || format!("watch-setup-{key}-known")
-            }));
-        }
-        for caveat in &proposal.caveats {
-            body = body.child(warning(caveat.clone(), style::wait()));
-        }
+        body = body.child(commands);
         for problem in &spec.problems {
             body = body.child(warning(problem.clone(), style::fail()));
-        }
-        if wants_model(spec) {
-            body = body.child(self.watch_model_picker(id, spec, can, cx));
-        }
-        if spec.replaces.is_some() {
-            body = body.child(line("Starting it ends the watch it replaces."));
         }
         let blocked = start_blocked(spec);
         let rev = spec.rev;
@@ -978,7 +1043,7 @@ impl ChatView {
         let note = match (&blocked, recheck) {
             (Some(_), Recheck::StillBlocked) => "Still blocked: nothing changed",
             (Some(_), _) => "Fix the problems above to start it",
-            (None, _) => "Start runs these commands on its schedule",
+            (None, _) => "",
         };
         let foot = ui::card_foot(true)
             .child(div().flex_1().min_w_0().truncate().child(note))
@@ -1121,17 +1186,9 @@ impl ChatView {
             .offset_y(style::r(4.))
         });
         div()
-            .flex()
-            .items_center()
-            .gap(style::space::S8)
-            .pt(style::space::S4)
-            .child(
-                div()
-                    .relative()
-                    .child(toggle)
-                    .children(menu.map(|m| div().absolute().bottom_0().left_0().child(m))),
-            )
-            .child(line("Checks run with the model you choose"))
+            .relative()
+            .child(toggle)
+            .children(menu.map(|m| div().absolute().bottom_0().left_0().child(m)))
             .into_any_element()
     }
 
@@ -1423,11 +1480,24 @@ impl ChatView {
             .child(stop);
         let mut rest = Vec::new();
         if let WatchState::Paused { reason, since_ms } = &watch.state {
-            let text = format!("{} · since {}", pause_text(reason), clock(*since_ms, now));
-            rest.push(match pause_warns(reason) {
-                true => warning(text, style::wait()),
-                false => marked(Icon::Pause, text, style::text2()),
-            });
+            let mark = match pause_warns(reason) {
+                true => warning(pause_text(reason), style::wait()),
+                false => marked(Icon::Pause, pause_text(reason), style::text2()),
+            };
+            rest.push(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(style::space::S8)
+                    .child(mark.flex_1().min_w_0())
+                    .child(
+                        div()
+                            .flex_none()
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child(format!("since {}", clock(*since_ms, now))),
+                    ),
+            );
         }
         if let Some(why) = no_resume {
             rest.push(line(why).text_color(style::text()).debug_selector({
@@ -1435,64 +1505,75 @@ impl ChatView {
                 move || format!("watch-no-resume-{key}")
             }));
         }
-        if let Some(d) = detail.filter(|d| !d.spec.proposal.brief.trim().is_empty()) {
-            rest.push(
-                div()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::muted())
-                    .child(d.spec.proposal.brief.clone()),
-            );
-        }
-        let mut facts = vec![every_words(watch.every_ms)];
-        facts.push(watch.model.as_ref().map_or_else(
-            || "no model".into(),
-            |m| model_text(m, self.watch_models(m.harness, cx)),
-        ));
-        facts.push(match times.attempts {
-            1 => "1 check".into(),
-            n => format!("{n} checks"),
-        });
-        rest.push(line(facts.join(" · ")));
-        let at = |ms: Option<i64>| ms.map_or_else(|| "never".to_owned(), |ms| clock(ms, now));
-        let mut when = vec![
-            format!("Last check {}", at(times.last_attempt_ms)),
-            format!("last success {}", at(times.last_ok_ms)),
-        ];
+        let mut facts = div()
+            .flex()
+            .flex_col()
+            .gap(style::r(2.))
+            .py(style::r(2.))
+            .ty(style::ty::CAPTION)
+            .text_color(style::text());
         if !paused && let Some(next) = times.next_ms {
-            when.push(next_text(next, now, self.watches.checking(&watch.id)));
+            let (when, left) = next_text(next, now, self.watches.checking(&watch.id));
+            facts = facts.child(fact("Next", noted(when, left)));
         }
-        rest.push(line(when.join(" · ")));
+        let judged = watch.model.is_some();
+        facts = facts.child(fact("Reports", reports_text(watch.trigger, judged)));
+        let matches = detail
+            .map(|d| d.spec.proposal.matches.clone())
+            .filter(|m| !m.is_empty());
+        facts = facts.children(matches.map(|m| fact("Match", m)));
+        let done = match (times.attempts, watch.max_runs) {
+            (0, None) => None,
+            (n, None) => Some(format!("{n} so far")),
+            (n, Some(max)) => Some(format!("{n} of {max}")),
+        };
+        facts = facts.child(fact("Checks", noted(every_words(watch.every_ms), done)));
+        let name = watch.model.as_ref().map_or_else(
+            || "None".to_owned(),
+            |m| model_name(m, self.watch_models(m.harness, cx)),
+        );
+        facts = facts.child(fact("Model", name));
+        if watch.lifetime == (WatchLifetime::Once {}) {
+            facts = facts.child(fact("Ends", "After its first report"));
+        }
+        // While checks fail, when one last worked.
+        if times.failures > 0 {
+            let ok = (times.last_ok_ms).map_or_else(|| "Never".to_owned(), |ms| clock(ms, now));
+            facts = facts.child(fact("Last OK", ok));
+        }
+        if let Some(at) = watch.expires_ms {
+            facts = facts.child(fact("Expires", clock(at, now)));
+        }
+        rest.push(facts);
         match detail {
             None => rest.push(line("Loading its checks…").text_color(style::faint())),
             Some(d) if d.runs.is_empty() => {
                 rest.push(line("No check yet").text_color(style::faint()));
             }
             Some(d) => {
-                rest.push(
-                    div()
-                        .pt(style::r(2.))
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child("RECENT CHECKS"),
-                );
+                rest.push(heading("Recent checks").pt(style::r(2.)));
                 for run in d.runs.iter().take(SHOWN_RUNS) {
                     let tone = if outcome_failed(run) {
                         style::fail()
                     } else {
                         style::text2()
                     };
+                    let (outcome, results) = outcome_text(run);
                     rest.push(
                         div()
                             .flex()
+                            .items_start()
                             .gap(style::space::S8)
                             .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_color(style::faint())
+                                    .w(style::r(LABEL_W))
                                     .child(clock(run.started_ms, now)),
                             )
-                            .child(div().min_w_0().text_color(tone).child(outcome_text(run))),
+                            .child(div().flex_1().min_w_0().text_color(tone).child(outcome))
+                            .children(results.map(|n| div().flex_none().child(n))),
                     );
                 }
             }
@@ -1598,35 +1679,23 @@ pub(crate) mod tests {
         let mut source = detail(&s, vec![]).spec.proposal.sources.remove(0);
         let new = WatchTrigger::New {};
         let changed = WatchTrigger::Changed {};
-        assert_eq!(
-            tracks(new, &source),
-            "Tracks which records appear, told apart by /number"
-        );
-        assert_eq!(
-            tracks(changed, &source),
-            "Tracks changes to each record's /title, /state"
-        );
+        assert_eq!(tracks(new, &source), "Tells items apart by number");
+        assert_eq!(tracks(changed, &source), "Compares title, state");
         // Its link isn't compared.
         source.fields.push("/url".into());
-        assert_eq!(
-            tracks(changed, &source),
-            "Tracks changes to each record's /title, /state"
-        );
+        assert_eq!(tracks(changed, &source), "Compares title, state");
         source.fields = vec!["/url".into()];
         assert_eq!(
             tracks(changed, &source),
-            "Compares nothing: the only field it names is its link"
+            "Compares nothing: its only field is the link"
         );
         // The whole record by an empty pointer keeps its link.
         source.fields = vec!["".into(), "/title".into()];
-        assert_eq!(
-            tracks(changed, &source),
-            "Tracks changes to each whole record"
-        );
+        assert_eq!(tracks(changed, &source), "Compares each whole record");
         source.fields.clear();
         assert_eq!(
             tracks(changed, &source),
-            "Tracks changes to each whole record but its link"
+            "Compares each whole record except its link"
         );
         assert_eq!(
             record_part(&source, false).as_deref(),
@@ -1635,22 +1704,19 @@ pub(crate) mod tests {
         source.key = WatchKeyRule::Constant { key: "page".into() };
         assert_eq!(
             tracks(new, &source),
-            "Tracks its record as one item: only its first sighting counts"
+            "Counts as one item, so it reports at most once"
         );
         source.output = WatchOutput::Text {};
         source.link = None;
-        assert_eq!(
-            tracks(changed, &source),
-            "Tracks changes to its whole output"
-        );
+        assert_eq!(tracks(changed, &source), "Compares its whole output");
         assert_eq!(
             tracks(WatchTrigger::FirstQualifying {}, &source),
-            "Tracks its output as one item: only its first sighting counts"
+            "Counts as one item, so it reports at most once"
         );
     }
 
     #[test]
-    fn a_cadence_reads_in_words_with_its_checks_a_day() {
+    fn a_cadence_reads_in_words() {
         assert_eq!(every_words(900_000), "Every 15 minutes");
         assert_eq!(every_words(3_600_000), "Every hour");
         assert_eq!(every_words(90_000), "Every 90 seconds");
@@ -1658,10 +1724,6 @@ pub(crate) mod tests {
         assert_eq!(every_words(60_500), "Every 60.5 seconds");
         assert_eq!(duration_words(86_400_000), "1 day");
         assert_eq!(duration_words(7_200_000), "2 hours");
-        assert_eq!(checks_per_day(900_000), 96);
-        // A day holds a check that starts in its last part.
-        assert_eq!(checks_per_day(7 * 60_000), 206);
-        assert_eq!(checks_per_day(2 * 86_400_000), 1);
     }
 
     #[test]
@@ -1707,58 +1769,55 @@ pub(crate) mod tests {
         p.seeds = vec![seed.clone(), seed];
         assert_eq!(
             known_text(&p).as_deref(),
-            Some("1 item ignored · 2 items already known")
+            Some("1 item ignored, 2 items already seen")
         );
         p.ignore.clear();
-        assert_eq!(known_text(&p).as_deref(), Some("2 items already known"));
+        assert_eq!(known_text(&p).as_deref(), Some("2 items already seen"));
     }
 
     #[test]
-    fn the_match_sentence_follows_the_rule_not_the_agent_s_words() {
+    fn what_a_watch_reports_follows_its_trigger_and_whether_it_is_judged() {
+        let new = WatchTrigger::New {};
+        assert_eq!(reports_text(new, true), "New items that match");
+        assert_eq!(reports_text(new, false), "New items");
+        let first = WatchTrigger::FirstQualifying {};
+        assert_eq!(
+            reports_text(first, true),
+            "Each matching item once, current ones too"
+        );
+        assert_eq!(
+            reports_text(first, false),
+            "Each item once, current ones too"
+        );
+        let crossing = WatchTrigger::Crossing {};
+        assert_eq!(reports_text(crossing, true), "Items that start to match");
+        let changed = WatchTrigger::Changed {};
+        assert_eq!(reports_text(changed, true), "Changes to items that match");
+        assert_eq!(reports_text(changed, false), "Changes to items");
+    }
+
+    #[test]
+    fn a_watch_ends_at_its_first_report_or_a_limit_or_when_stopped() {
         let s = summary("w1", WatchState::Draft {});
         let mut p = detail(&s, vec![]).spec.proposal;
-        p.matches = "Anything at all".into();
-        assert_eq!(
-            match_sentence(&p),
-            "Each item new to the watch, if it qualifies when first judged · from now on: the \
-             first check records what is there · keeps watching"
-        );
-        p.seeds_complete = true;
-        assert_eq!(
-            match_sentence(&p),
-            "Each item new to the watch, if it qualifies when first judged · compared with the \
-             earlier scan · keeps watching"
-        );
-        p.trigger = WatchTrigger::FirstQualifying {};
+        assert_eq!(ends_text(&p), "When you stop it");
+        p.max_runs = Some(20);
+        assert_eq!(ends_text(&p), "After 20 checks");
+        p.expires_in_ms = Some(7 * 86_400_000);
+        assert_eq!(ends_text(&p), "After 20 checks or 7 days");
         p.lifetime = WatchLifetime::Once {};
-        assert_eq!(
-            match_sentence(&p),
-            "Each item the first time it qualifies, current ones included · ends after the \
-             first check that finds any"
-        );
-        p.trigger = WatchTrigger::Crossing {};
-        p.lifetime = WatchLifetime::Ongoing {};
-        p.seeds_complete = false;
-        assert_eq!(
-            match_sentence(&p),
-            "Each time an item goes from not qualifying to qualifying · from now on: the first \
-             check records what is there · keeps watching"
-        );
-        p.trigger = WatchTrigger::Changed {};
-        assert_eq!(
-            match_sentence(&p),
-            "Each time a known item changes, if it then qualifies · from now on: the first \
-             check records what is there · keeps watching"
-        );
-        // Without a model every record qualifies.
-        p.matches.clear();
-        assert_eq!(
-            match_sentence(&p),
-            "Each time a known item changes · from now on: the first check records what is \
-             there · keeps watching"
-        );
-        p.trigger = WatchTrigger::New {};
-        assert!(match_sentence(&p).starts_with("Each item new to the watch · "));
+        assert_eq!(ends_text(&p), "After its first report, 20 checks or 7 days");
+        p.max_runs = None;
+        p.expires_in_ms = None;
+        assert_eq!(ends_text(&p), "After its first report");
+    }
+
+    #[test]
+    fn a_pointer_reads_as_the_field_it_names() {
+        assert_eq!(field_name("/title"), "title");
+        assert_eq!(field_name("/author/name"), "author.name");
+        assert_eq!(field_name("/a~1b/c~0d"), "a/b.c~d");
+        assert_eq!(field_name("title"), "title");
     }
 
     #[test]
@@ -1822,11 +1881,15 @@ pub(crate) mod tests {
     #[test]
     fn the_next_check_says_when_it_is_due_or_running() {
         let now = 1_000_000;
-        assert_eq!(next_text(now, now, false), "due now");
-        assert_eq!(next_text(now - 5_000, now, false), "due now");
-        assert_eq!(next_text(now, now, true), "checking now");
-        assert!(next_text(now + 20_000, now, false).ends_with("(in under a minute)"));
-        assert!(next_text(now + 5 * 60_000, now, false).ends_with("(in 5 min)"));
+        let text = |next, checking| next_text(next, now, checking);
+        assert_eq!(text(now, false), ("Due now".into(), None));
+        assert_eq!(text(now - 5_000, false), ("Due now".into(), None));
+        assert_eq!(text(now, true), ("Checking now".into(), None));
+        assert_eq!(
+            text(now + 20_000, false).1.as_deref(),
+            Some("in under a minute")
+        );
+        assert_eq!(text(now + 5 * 60_000, false).1.as_deref(), Some("in 5 min"));
     }
 
     #[test]
@@ -1836,7 +1899,6 @@ pub(crate) mod tests {
             model: "haiku".into(),
         };
         assert_eq!(model_name(&haiku, &[]), "Haiku 5.5");
-        assert_eq!(model_text(&haiku, &[]), "Claude Code · Haiku 5.5");
     }
 
     #[test]
@@ -1887,20 +1949,32 @@ pub(crate) mod tests {
             finding: None,
             baseline,
         };
+        let results = Some("30 results".to_owned());
         assert_eq!(
             outcome_text(&run(ok(0, true))),
-            "30 results, recorded as the starting point"
+            ("Starting point".into(), results.clone())
         );
         assert_eq!(
             outcome_text(&run(ok(0, false))),
-            "30 results, nothing reported"
+            ("Nothing to report".into(), results.clone())
         );
-        assert_eq!(outcome_text(&run(ok(2, false))), "30 results, 2 reported");
+        assert_eq!(
+            outcome_text(&run(ok(2, false))),
+            ("2 reported".into(), results.clone())
+        );
+        // A first check that reports says so.
+        assert_eq!(
+            outcome_text(&run(ok(1, true))),
+            ("1 reported".into(), results)
+        );
         let failed = run(WatchRunOutcome::Failed {
             stage: WatchStage::Lookup {},
             reason: "exit 1".into(),
         });
-        assert_eq!(outcome_text(&failed), "Failed running a source: exit 1");
+        assert_eq!(
+            outcome_text(&failed),
+            ("Failed running a source: exit 1".into(), None)
+        );
         assert!(outcome_failed(&failed));
     }
 }
