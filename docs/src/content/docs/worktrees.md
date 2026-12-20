@@ -10,7 +10,7 @@ Git worktrees let you work on several branches of the same repository at once wi
 Chasm organizes your workspace as a two-level hierarchy:
 
 - **Projects** sit at the top level. A project is usually a git repository (or a plain folder if you are working outside git).
-- **Worktrees** sit inside each git project—the main checkout plus any linked worktrees you create.
+- **Worktrees** sit inside each git project: the main checkout plus any linked worktrees you create.
 
 Each worktree holds its own tabs, agents, and terminals, and displays its branch name, live agent status, and pull request status when a GitHub PR is open for that branch. You can drag projects and worktrees into any order you prefer, or switch the sidebar to sort worktrees by recent activity so branches that need your attention float to the top.
 
@@ -20,7 +20,7 @@ Open a new worktree from a project's menu or the command palette. You can:
 
 - **Start a new branch** from your repository's default base branch (or another branch you pick).
 - **Check out an existing local branch** into its own worktree.
-- **Skip naming the branch**—if you create a worktree along with an initial agent prompt and leave the branch name blank, Chasm generates a short branch name from your prompt automatically.
+- **Skip naming the branch:** if you create a worktree along with an initial agent prompt and leave the branch name blank, Chasm generates a short branch name from your prompt automatically.
 
 By default, new worktrees are created in a sibling directory named `<project>__worktrees/<branch-slug>` next to your main checkout (customizable in [Configuration](/configuration/#worktree-defaults)).
 
@@ -31,7 +31,7 @@ As Chasm creates the worktree, it runs through your repository's setup steps in 
 3. Runs your `post_create` hooks (such as installing dependencies).
 4. Opens any default pane layout configured for the project.
 
-If a step fails—for example, a dependency install fails while offline—Chasm keeps what succeeded and lets you retry from the failed step without starting over.
+If a step fails (for example, a dependency install fails while offline), Chasm keeps what succeeded and lets you retry from the failed step without starting over.
 
 ## Checking out pull requests
 
@@ -49,7 +49,7 @@ When a worktree's branch is ready to update or land, you can **Rebase** or **Mer
 - **Merge** rebases the branch onto its target branch (when needed), runs your repository's `pre_merge` hooks (such as tests or a merge gate), and fast-forwards the target branch. If a conflict would happen or a hook fails, nothing on the target branch changes.
 - **Merge and remove** runs the merge and immediately removes the worktree and its branch once the merge succeeds.
 
-Because multiple agents often finish work around the same time, Chasm **serializes merges targeting the same branch**. If two worktrees merge into `main` at once, they take turns cleanly—the second waits for the first to finish, rebases onto the updated `main`, runs its `pre_merge` checks, and then fast-forwards—preventing race conditions and broken merges.
+Because multiple agents often finish work around the same time, Chasm **serializes merges targeting the same branch**. If two worktrees merge into `main` at once, they take turns cleanly: the second waits for the first to finish, rebases onto the updated `main`, runs its `pre_merge` checks, and then fast-forwards, preventing race conditions and broken merges.
 
 Rebasing and merging are blocked while an agent in that worktree is actively running a turn, so git operations never collide with live edits.
 
@@ -78,7 +78,7 @@ If you want merged worktrees removed automatically without opening Cleanup, list
 
 ## 30-day snapshots
 
-Every time Chasm removes a worktree—whether manually, through bulk Cleanup, or automatically after a merge—it first saves a **snapshot** inside your git repository (stored as a git ref for **30 days**).
+Every time Chasm removes a worktree (whether manually, through bulk Cleanup, or automatically after a merge), it first saves a **snapshot** inside your git repository (stored as a git ref for **30 days**).
 
 A snapshot preserves:
 
@@ -88,7 +88,7 @@ A snapshot preserves:
 
 Ignored files (such as build artifacts and `node_modules`) are not stored in snapshots.
 
-To bring a removed worktree back, open **Recently removed** from the project's menu and choose the snapshot to restore. Chasm recreates the worktree with its commits, staged changes, and working files intact—putting it back on its original branch and path if free, or creating `<branch>-restored` otherwise. Restore skips `post_create` hooks so nothing alters your recovered files.
+To bring a removed worktree back, open **Recently removed** from the project's menu and choose the snapshot to restore. Chasm recreates the worktree with its commits, staged changes, and working files intact, putting it back on its original branch and path if free, or creating `<branch>-restored` otherwise. Restore skips `post_create` hooks so nothing alters your recovered files.
 
 ## Per-repo workflows with `.chasm.yaml`
 
@@ -142,7 +142,7 @@ See [Configuration](/configuration/#project-configuration-chasmyaml) for the ful
 
 ### Migrating from `.workmux.yaml`
 
-Chasm does not read `.workmux.yaml` directly—existing Workmux files stay inactive until you migrate them to `.chasm.yaml`. The structure is closely aligned:
+Chasm does not read `.workmux.yaml` directly. Existing Workmux files stay inactive until you migrate them to `.chasm.yaml`. The structure is closely aligned:
 
 - Wrap `main_branch`, `base_branch`, `files`, `panes`, and hooks under a top-level `worktree:` key, with `post_create`, `pre_merge`, and `pre_remove` nested under `worktree.hooks:`.
 - Replace Workmux pane splits (`horizontal` / `vertical`) with `right` / `down`, `percentage` with `percent`, and agent panes with `kind: agent` (terminal panes use `kind: terminal`).

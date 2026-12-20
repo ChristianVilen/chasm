@@ -8,7 +8,7 @@ Chasm uses two YAML configuration files:
 - **Personal settings** in `~/.config/chasm/config.yaml` (or `$XDG_CONFIG_HOME/chasm/config.yaml`, or the path in `CHASM_CONFIG`).
 - **Project settings** in `.chasm.yaml` inside a git repository.
 
-You can adjust most personal settings from the in-app **Settings** view—which writes directly back to `config.yaml`—or edit the YAML file by hand. Chasm watches `config.yaml` and reloads changes automatically as soon as you save.
+You can adjust most personal settings from the in-app **Settings** view (which writes directly back to `config.yaml`), or edit the YAML file by hand. Chasm watches `config.yaml` and reloads changes automatically as soon as you save.
 
 ## Starter `config.yaml`
 
@@ -174,7 +174,7 @@ power:
   keep_awake: while_working  # while_working (default) or off
 ```
 
-If you need separate accounts or credentials for work and personal repositories, configure `profiles` in `config.yaml`—see [Profiles and history](/profiles-and-history/) for details.
+If you need separate accounts or credentials for work and personal repositories, configure `profiles` in `config.yaml`. See [Profiles and history](/profiles-and-history/) for details.
 
 ## Worktree defaults
 

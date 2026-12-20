@@ -11,9 +11,9 @@ Session transcripts are stored locally and stay visible and searchable at all ti
 
 Before sending your first message in a new session, pick which harness to run from the agent selector in the composer. Once a conversation is underway, you can still change settings from the composer footer or the command palette:
 
-- **Model** — switch models mid-session without losing context.
-- **Permission mode** — choose how much autonomy the agent has (such as Default, Accept edits, Plan, Auto, or Bypass permissions, depending on the harness).
-- **Reasoning effort & speed** — adjust thinking effort and speed tiers where supported by the model.
+- **Model:** switch models mid-session without losing context.
+- **Permission mode:** choose how much autonomy the agent has (such as Default, Accept edits, Plan, Auto, or Bypass permissions, depending on the harness).
+- **Reasoning effort & speed:** adjust thinking effort and speed tiers where supported by the model.
 
 If you want to switch to a different harness mid-conversation, use **Hand over to…** from the session menu (or **Continue in another agent…** in the command palette). Chasm starts a new session with the target harness in the same worktree and passes along the conversation so far, leaving the original session intact.
 
@@ -21,10 +21,10 @@ If you want to switch to a different harness mid-conversation, use **Hand over t
 
 The composer supports a few shortcuts that work consistently across harnesses:
 
-- **Attachments & mentions** — drag and drop files, paste screenshots, or use the file picker to attach images and videos. Type `@` to reference files in the current worktree.
-- **Quoting replies** — highlight any text in an agent's reply and press `>` (or click the floating quote button) to drop it into your draft as a blockquote.
-- **Slash commands** — type `/` at the start of a prompt to access harness commands, skills, and Chasm's built-in commands like `/clear`, `/new`, `/compact`, `/merge`, `/rebase`, `/pr`, `/worktree`, and `/coordinator`.
-- **Notifications** — Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input.
+- **Attachments & mentions:** drag and drop files, paste screenshots, or use the file picker to attach images and videos. Type `@` to reference files in the current worktree.
+- **Quoting replies:** highlight any text in an agent's reply and press `>` (or click the floating quote button) to drop it into your draft as a blockquote.
+- **Slash commands:** type `/` at the start of a prompt to access harness commands, skills, and Chasm's built-in commands like `/clear`, `/new`, `/compact`, `/merge`, `/rebase`, `/pr`, `/worktree`, and `/coordinator`.
+- **Notifications:** Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input.
 
 ## Session tools
 
@@ -32,7 +32,7 @@ The composer supports a few shortcuts that work consistently across harnesses:
 
 Made a wrong turn or want to try a different approach? Open **Rewind…** from the Session menu or command palette to bring up a timeline of your earlier prompts above the composer.
 
-As you step through prompts, Chasm dims the later turns in the transcript and previews what rewinding to that point will affect—the conversation, running background tasks, and any files modified since. You can rewind just the conversation, or press `Tab` (or `Shift+Enter`) to restore the modified files back to how they were before that prompt.
+As you step through prompts, Chasm dims the later turns in the transcript and previews what rewinding to that point will affect: the conversation, running background tasks, and any files modified since. You can rewind just the conversation, or press `Tab` (or `Shift+Enter`) to restore the modified files back to how they were before that prompt.
 
 ### Fork
 
@@ -40,7 +40,7 @@ Use **Fork** from the Session menu or command palette to branch a conversation f
 
 ### Side chats
 
-When you have a quick tangent or question while an agent is working—or just don't want to pollute the main thread's context—type `/side <question>` (or `/btw <question>`) in the composer.
+When you have a quick tangent or question while an agent is working, or just don't want to pollute the main thread's context, type `/side <question>` (or `/btw <question>`) in the composer.
 
 Chasm opens a side chat right beside your main session so you can get an answer in parallel. Closing a side chat tucks it away without cluttering the sidebar, and you can reopen it later from the pane header or the **Reopen side chat** command.
 
@@ -59,13 +59,13 @@ Open the Changes panel (`Ctrl+F d` by default; see [Keyboard Shortcuts](/keyboar
 
 The panel shows a file tree alongside a syntax-highlighted diff (unified or side-by-side) across three scopes:
 
-- **Branch changes** — everything changed since the worktree's base branch
-- **Uncommitted changes** — working tree edits not yet committed
-- **Turn changes** — changes made during a single agent turn, with controls to step backward and forward through turns
+- **Branch changes:** everything changed since the worktree's base branch
+- **Uncommitted changes:** working tree edits not yet committed
+- **Turn changes:** changes made during a single agent turn, with controls to step backward and forward through turns
 
 Clicking a file link in a chat opens that file directly in the panel's read-only viewer at the cited line, and you can toggle straight to its diff if the branch modified it.
 
-To give targeted feedback, click any line in the diff to add an inline comment. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send comments** to deliver all of them to the agent as one structured prompt—queued automatically if the agent is still busy.
+To give targeted feedback, click any line in the diff to add an inline comment. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send comments** to deliver all of them to the agent as one structured prompt (queued automatically if the agent is still busy).
 
 ## Browser previews and annotations
 
@@ -78,7 +78,7 @@ To give visual feedback on what's rendered, click **Annotate** (or run **Annotat
 
 ## Multi-agent coordination
 
-Agents in Chasm aren't isolated to their own chat boxes. When you ask an agent to parallelize work—or invoke `/coordinator`—it can spin up worker agents in separate [worktrees](/worktrees/), send them tasks, and collect their results automatically as they finish.
+Agents in Chasm aren't isolated to their own chat boxes. When you ask an agent to parallelize work, or invoke `/coordinator`, it can spin up worker agents in separate [worktrees](/worktrees/), send them tasks, and collect their results automatically as they finish.
 
 Agents can also open [terminals](/terminals/) for dev servers or long-running tasks and launch browser previews beside your chat on their own, so you can watch builds or inspect a running app without setting up panes by hand.
 

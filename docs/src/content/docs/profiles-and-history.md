@@ -7,7 +7,7 @@ Chasm keeps your accounts cleanly separated with **profiles** and keeps every co
 
 ## Profiles
 
-If you use separate accounts for work and personal projects—or work across multiple clients—profiles let you isolate them inside a single Chasm installation. Each profile gets its own:
+If you use separate accounts for work and personal projects, or work across multiple clients, profiles let you isolate them inside a single Chasm installation. Each profile gets its own:
 
 - **Harness config directories** (`claude_dir`, `codex_dir`, `pi_dir`, and optionally `gh_config_dir`)
 - **Credentials and environment variables** (`env`)
@@ -48,7 +48,7 @@ profiles:
 
 A few important details about how profile isolation works:
 
-- **No credential bleed**: When profiles are configured, agents, terminals, and hooks only receive credentials from their profile's harness directories and `env`—never ambient credentials from elsewhere on your machine.
+- **No credential bleed**: When profiles are configured, agents, terminals, and hooks only receive credentials from their profile's harness directories and `env`, never ambient credentials from elsewhere on your machine.
 - **Sign in once per directory**: Chasm never creates missing harness config directories automatically, so a typo won't quietly look like a signed-out account. Sign in to each custom directory once before starting agents in that profile.
 - **Automatic project matching**: Any repository under a profile's `roots` is assigned to that profile automatically (when roots overlap, the deepest match wins). If you open a folder outside every profile's `roots`, Chasm asks which profile it belongs to.
 - **Per-profile harness toggles**: Set `codex: false`, `agy: false`, or `opencode: false` on a profile that doesn't have an account for that harness. (Because Antigravity shares a single login across profiles, turning `agy: false` keeps it out of profiles where you don't want it used.)
@@ -64,7 +64,7 @@ When you have two or more profiles configured, a profile button appears at the t
 
 ## Usage meters
 
-The right side of the bottom status bar shows live plan usage meters for the **active profile's** accounts—covering Claude Code, Codex, and Antigravity. When you switch profiles, the meters switch to that profile's accounts.
+The right side of the bottom status bar shows live plan usage meters for the **active profile's** accounts, covering Claude Code, Codex, and Antigravity. When you switch profiles, the meters switch to that profile's accounts.
 
 - **At a glance**: Each provider displays compact bars for its active rate-limit windows (such as 5-hour and weekly windows). Bars stay neutral while you're on pace, turn amber when usage is ahead of the time elapsed in the window, and turn red at 90% or above.
 - **Detailed tooltip**: Hover over any meter to see exact percentages, a tick mark showing how much of each window has passed, reset times, and a pace projection (either when you'll run out at your current rate or roughly how much allowance will remain at reset).
@@ -73,12 +73,12 @@ The right side of the bottom status bar shows live plan usage meters for the **a
 
 ## Session history & search
 
-In a terminal multiplexer, keeping past agent chats handy usually means leaving idle agent processes sitting in RAM—or closing them and hunting down session IDs later.
+In a terminal multiplexer, keeping past agent chats handy usually means leaving idle agent processes sitting in RAM, or closing them and hunting down session IDs later.
 
 Chasm treats sessions as first-class records instead:
 
 - **Stored locally in SQLite**: Transcripts are kept locally and indexed in a background full-text search index. Harness CLIs only run while you're actively using a session, so you can archive or close tabs freely without losing context or wasting memory.
-- **Chasm + external CLI sessions**: History indexes both Chasm sessions and conversations started directly in external CLIs—including Claude Code, Codex, Antigravity, Pi, and OpenCode—across your configured profiles.
+- **Chasm + external CLI sessions**: History indexes both Chasm sessions and conversations started directly in external CLIs (including Claude Code, Codex, Antigravity, Pi, and OpenCode) across your configured profiles.
 - **Scoped to your active profile**: Both Quick Search and the History browser default to the active profile so work and personal history stay separate. Click **All profiles** whenever you want to search across every profile at once.
 
 ### Quick Search
@@ -89,7 +89,7 @@ Each result shows the session title, harness, project and branch (or directory p
 
 - **Switch to it** if it's already a live Chasm session
 - **Restore it** if it was archived in Chasm
-- **Continue it in Chasm** if it came from an external CLI—resuming the conversation in its original directory (or opening it read-only if that directory no longer exists)
+- **Continue it in Chasm** if it came from an external CLI, resuming the conversation in its original directory (or opening it read-only if that directory no longer exists)
 
 ### History browser
 
@@ -102,10 +102,10 @@ The History view pairs a filterable session list with a side-by-side conversatio
 - **Project** (a specific project, or sessions outside your listed projects)
 - **Worktree state** (on a branch, or has a pull request)
 
-Right-click any session—or use the actions in the preview—to **Continue**, **Fork** into a fresh branch of the conversation (see [Agents](/agents/)), **Open worktree**, copy its session link, ID, or CLI resume command, **Reveal** its transcript file, or **Delete** it (moving the transcript files to the Trash after confirmation; `⌘⌫` on macOS or `Ctrl+Shift+Backspace` on Linux and Windows).
+Right-click any session, or use the actions in the preview, to **Continue**, **Fork** into a fresh branch of the conversation (see [Agents](/agents/)), **Open worktree**, copy its session link, ID, or CLI resume command, **Reveal** its transcript file, or **Delete** it (moving the transcript files to the Trash after confirmation; `⌘⌫` on macOS or `Ctrl+Shift+Backspace` on Linux and Windows).
 
 :::tip[Hiding automated tool sessions]
-Sessions started by background tools like `consult-llm` are hidden from History automatically so they don't clutter your chats. If you use other tools that write session logs, you can list them under `history.hidden_sources` in `config.yaml`—and toggle hidden tool sessions back on anytime from the History harness filter.
+Sessions started by background tools like `consult-llm` are hidden from History automatically so they don't clutter your chats. If you use other tools that write session logs, you can list them under `history.hidden_sources` in `config.yaml`, and toggle hidden tool sessions back on anytime from the History harness filter.
 :::
 
 ## Next steps

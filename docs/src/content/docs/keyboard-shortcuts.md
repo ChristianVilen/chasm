@@ -3,7 +3,7 @@ title: Keyboard Shortcuts
 description: Navigate Chasm without a mouse using tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and the command palette.
 ---
 
-Chasm is built to be driven entirely from the keyboard. **Prefix keys** (inspired by tmux) and **direct shortcuts** work side by side—use whichever fits your muscle memory, or customize both in [Configuration](/configuration/).
+Chasm is built to be driven entirely from the keyboard. **Prefix keys** (inspired by tmux) and **direct shortcuts** work side by side. Use whichever fits your muscle memory, or customize both in [Configuration](/configuration/).
 
 ## Finding any shortcut in the app
 
@@ -40,12 +40,12 @@ If you prefer direct shortcuts only, you can disable the prefix key by setting `
 | --- | --- | --- | --- |
 | Split terminal right | `v` (or `%`) | `⌘D` | `Ctrl+Shift+D` |
 | Split terminal down | `s` (or `"`) | `⇧⌘D` | `Ctrl+Shift+E` |
-| Split agent right | `a v` | `⌘\` | — |
-| Split agent down | `a s` | `⇧⌘\` | — |
+| Split agent right | `a v` | `⌘\` | - |
+| Split agent down | `a s` | `⇧⌘\` | - |
 | Focus pane (left/down/up/right) | `h` `j` `k` `l` (or arrows) | `⌃⌘H/J/K/L`, `⌃⌘Arrows`, `⌥⌘Arrows` | `Ctrl+Shift+H/J/K/L` |
 | Next / previous pane | `o` (next) | `⌥⌘]` / `⌥⌘[` | `Ctrl+Shift+PgDn` / `Ctrl+Shift+PgUp` |
-| Move / swap pane | `m` then `h`/`j`/`k`/`l` (or `{` / `}`) | `⌥⇧⌘Arrows` | — |
-| Resize pane | `r` then `h`/`j`/`k`/`l` (or arrows) | `⌃⇧⌘Arrows` | — |
+| Move / swap pane | `m` then `h`/`j`/`k`/`l` (or `{` / `}`) | `⌥⇧⌘Arrows` | - |
+| Resize pane | `r` then `h`/`j`/`k`/`l` (or arrows) | `⌃⇧⌘Arrows` | - |
 | Zoom / unzoom pane | `z` | `⌃⌘Z` or `⇧⌘↩` | `Ctrl+Shift+Enter` |
 | Close pane | `x` | `⌘W` | `Ctrl+Shift+W` |
 
@@ -57,15 +57,15 @@ Each worktree has its own strip of tabs (called windows in tmux terminology) tha
 | --- | --- | --- | --- |
 | New agent tab | `a c` (or `a a`) | `⌘T` | `Ctrl+Shift+T` |
 | New shell tab | `c` | `⌥⌘T` | `Ctrl+Shift+N` |
-| New agent / shell in… | `a i` / `⌃I` | `⌘I` / `⇧⌘I` | — |
+| New agent / shell in… | `a i` / `⌃I` | `⌘I` / `⇧⌘I` | - |
 | Next / previous tab | `n` / `b` | `⇧⌘]` / `⇧⌘[` (or `⌃⌘N` / `⌃⌘P`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
-| Jump to tab 1–9 | `1`–`9` | `⌘1`–`9` | — |
-| Last active tab | `Tab` | — | — |
+| Jump to tab 1–9 | `1`–`9` | `⌘1`–`9` | - |
+| Last active tab | `Tab` | - | - |
 | Choose window (switcher) | `w` | `⌘P` | `Ctrl+Shift+O` |
-| Rename tab | `,` | `⇧⌘R` | — |
-| Close tab | `q` (or `&`) | `⇧⌘W` | — |
-| Navigate back / forward | — | `⌘[` / `⌘]` | `Ctrl+PgUp` / `Ctrl+PgDn` |
-| Reopen side chat | — | `⇧⌘T` | — |
+| Rename tab | `,` | `⇧⌘R` | - |
+| Close tab | `q` (or `&`) | `⇧⌘W` | - |
+| Navigate back / forward | - | `⌘[` / `⌘]` | `Ctrl+PgUp` / `Ctrl+PgDn` |
+| Reopen side chat | - | `⇧⌘T` | - |
 
 ## Sidebar, worktrees, and projects
 
@@ -73,27 +73,27 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 
 | Action | Prefix | macOS | Linux / Windows |
 | --- | --- | --- | --- |
-| Jump to sidebar row 1–9 | — | `⌥⌘1`–`9` | *(bind in config)* |
-| Next / previous sidebar row | `)` / `(` | `⌥⌘J` / `⌥⌘K` | — |
+| Jump to sidebar row 1–9 | - | `⌥⌘1`–`9` | *(bind in config)* |
+| Next / previous sidebar row | `)` / `(` | `⌥⌘J` / `⌥⌘K` | - |
 | Next agent needing attention | `Space` | `⇧⌘A` | `Ctrl+Shift+A` |
-| New worktree (with agent) | `a n` | `⌘N` | — |
-| Switch project | `⌃J` | `⌘J` | — |
-| Last project | `⌃L` | — | — |
-| Focus on current project | `⌃O` | `⌥⌘F` | — |
-| Move project up / down | `m u` / `m d` | `⌥⇧⌘K` / `⌥⇧⌘J` | — |
+| New worktree (with agent) | `a n` | `⌘N` | - |
+| Switch project | `⌃J` | `⌘J` | - |
+| Last project | `⌃L` | - | - |
+| Focus on current project | `⌃O` | `⌥⌘F` | - |
+| Move project up / down | `m u` / `m d` | `⌥⇧⌘K` / `⌥⇧⌘J` | - |
 | Show / hide sidebar | `⌃S` | `⌃⌘S` | `Ctrl+Shift+X` |
 | Show / hide changes (diff) panel | `d` | `⌘B` | `Ctrl+Shift+B` |
-| Maximise changes panel | `⌃E` | `⇧⌘B` | — |
-| Open worktree in editor | `e` | `⌘O` | — |
-| Rename session | `$` | `⌃⌘R` | — |
-| Archive session | `⌃A` | `⌃⌘A` | — |
-| Remove / clean up worktrees | `⌃X` / `⌃W` | — | — |
+| Maximise changes panel | `⌃E` | `⇧⌘B` | - |
+| Open worktree in editor | `e` | `⌘O` | - |
+| Rename session | `$` | `⌃⌘R` | - |
+| Archive session | `⌃A` | `⌃⌘A` | - |
+| Remove / clean up worktrees | `⌃X` / `⌃W` | - | - |
 
 ## Popups
 
 Press `<prefix> p` to toggle a floating overlay terminal scoped to the current worktree. It stays alive in the background when you hide it, so you can pop it open for quick git commands or checks and dismiss it right back to your chat.
 
-You can also define custom popups (such as a fuzzy file picker or `lazygit`) and bind them to prefix or direct keys—see [Terminals](/terminals/) and [Configuration](/configuration/).
+You can also define custom popups (such as a fuzzy file picker or `lazygit`) and bind them to prefix or direct keys. See [Terminals](/terminals/) and [Configuration](/configuration/).
 
 ## Switching between agents and terminals
 
@@ -123,14 +123,14 @@ On macOS, you can also open the composer pickers directly: `⌥⌘A` (agent), `�
 | Action | Prefix | macOS | Linux / Windows |
 | --- | --- | --- | --- |
 | Command palette | `:` | `⇧⌘P` | `Ctrl+Shift+P` |
-| Search past sessions | — | `⌘K` | `Ctrl+Shift+S` |
-| Open history | — | `⌘Y` | `Ctrl+Shift+Y` |
-| Find in pane (next / prev) | — | `⌘F` (`⌘G` / `⇧⌘G`) | `Ctrl+Shift+F` (`Ctrl+Shift+G` / `Ctrl+Shift+R`) |
-| Switch profile / last profile | `⌃P` / — | `⇧⌘U` / `⇧⌘J` | — |
-| Select theme | `t` | — | — |
-| Annotate local browser preview | — | `⇧⌘M` | `Ctrl+Shift+M` |
-| Larger / smaller / reset text size | — | `⌘+` / `⌘-` / `⌘0` | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
+| Search past sessions | - | `⌘K` | `Ctrl+Shift+S` |
+| Open history | - | `⌘Y` | `Ctrl+Shift+Y` |
+| Find in pane (next / prev) | - | `⌘F` (`⌘G` / `⇧⌘G`) | `Ctrl+Shift+F` (`Ctrl+Shift+G` / `Ctrl+Shift+R`) |
+| Switch profile / last profile | `⌃P` / - | `⇧⌘U` / `⇧⌘J` | - |
+| Select theme | `t` | - | - |
+| Annotate local browser preview | - | `⇧⌘M` | `Ctrl+Shift+M` |
+| Larger / smaller / reset text size | - | `⌘+` / `⌘-` / `⌘0` | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
 | All shortcuts card | `?` | `⌘/` | `Ctrl+Shift+I` |
-| Settings | — | `⌘,` | — |
+| Settings | - | `⌘,` | - |
 
 See [Configuration](/configuration/) to rebind any prefix, direct, or composer shortcut, or to add custom popups and scripts.
