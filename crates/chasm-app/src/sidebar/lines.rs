@@ -365,6 +365,9 @@ pub(super) fn agent_line(
 /// past the number and the gap after it.
 pub(super) const GUIDE: f32 = 26.;
 
+/// The room a subagent row keeps after its time, inside its hover wash.
+const SUBAGENT_PAD: f32 = 2.;
+
 /// A session's subagents at work, a row each under its line along a
 /// rail: glyph, title, and how long it has worked, or "approve" while it
 /// waits on the user. A click shows the session with that subagent open,
@@ -416,7 +419,7 @@ pub(super) fn subagent_rows(row: &AgentRow, guide: f32, cx: &Ctx) -> Option<Div>
             .gap(style::r(7.))
             .h(style::r(20.))
             .pl(style::r(2.))
-            .pr(style::r(4.))
+            .pr(style::r(SUBAGENT_PAD))
             .rounded(style::radius::R4)
             .ty(style::ty::CAPTION)
             .text_color(style::muted())
@@ -451,6 +454,9 @@ pub(super) fn subagent_rows(row: &AgentRow, guide: f32, cx: &Ctx) -> Option<Div>
             .flex_col()
             .mt(style::r(3.))
             .ml(style::r(guide))
+            // Out over the line's padding by the rows' own, so a row's
+            // time ends where its line's does.
+            .mr(-style::r(SUBAGENT_PAD))
             .pl(style::r(9.))
             .border_l_1()
             .border_color(style::stripe())
