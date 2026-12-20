@@ -426,7 +426,7 @@ impl Shell {
                 }
             }
             Cmd::CleanUpWorktrees => {
-                self.pending_sheet = Some(PendingSheet::Cleanup(None));
+                self.pending_sheet = Some(PendingSheet::Cleanup(crate::cleanup::Scope::All));
                 cx.notify();
             }
             Cmd::SetUpGit => {

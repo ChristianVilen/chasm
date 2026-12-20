@@ -257,6 +257,8 @@ Every removal is bound to an **inspection token**: if files, `HEAD`, processes, 
 
 In the app, run `clean-up-worktrees` (prefix `Ctrl+W`) to inspect linked worktrees across the active profile's git projects, grouped by reason, with disk sizes and holds shown. Merged worktrees are preselected; removals run up to two at a time (one per project).
 
+To remove worktrees you pick yourself, choose their branch rows in the sidebar (Shift-click or ⌥-click) and right-click one for **Remove N worktrees…** (see [Acting on several sessions](/workspace/#acting-on-several-sessions)). The same sheet opens with only those worktrees. Every one without a hard hold is selected.
+
 From the CLI, use `chasm worktree clean`:
 
 ```sh

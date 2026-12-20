@@ -49,6 +49,8 @@ pub(super) struct SidebarInputs {
     pub selected: Option<Selection>,
     /// The sessions whose lines are chosen together.
     pub chosen: Vec<SessionId>,
+    /// The worktrees whose branch rows are chosen together.
+    pub chosen_worktrees: Vec<WorktreeRef>,
     pub worktree: Option<WorktreeRef>,
     pub can_act: bool,
     /// The shells' marks other than none.
@@ -723,6 +725,7 @@ impl Shell {
             loaded: self.loaded,
             selected: self.selected(),
             chosen: self.chosen.ids().to_vec(),
+            chosen_worktrees: self.chosen_worktrees.ids().to_vec(),
             worktree: self.shown_worktree().cloned(),
             can_act: self.hub.read(cx).state().can_act(),
             marks,
@@ -1083,6 +1086,7 @@ impl Rows {
             loaded: inputs.loaded,
             selected: inputs.selected,
             chosen: &inputs.chosen,
+            chosen_worktrees: &inputs.chosen_worktrees,
             worktree: inputs.worktree.as_ref(),
             can_act: inputs.can_act,
             mark: &mark,

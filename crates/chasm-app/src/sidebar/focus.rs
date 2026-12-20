@@ -1011,6 +1011,15 @@ impl<'a> FocusModel<'a> {
             .chain(&self.other)
     }
 
+    /// The worktrees whose branch rows show, in order: the cards of the
+    /// projects not folded.
+    pub fn shown_worktrees(&self) -> impl Iterator<Item = &WorktreeRef> {
+        (self.projects.iter())
+            .filter(|p| !p.folded)
+            .flat_map(|p| &p.cards)
+            .map(|c| &c.worktree)
+    }
+
     /// The snoozed sessions whose rows show, by their place in
     /// `snoozed`: every one while the group is open, else the one in
     /// view, if it is snoozed.

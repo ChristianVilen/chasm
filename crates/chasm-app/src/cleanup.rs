@@ -2,6 +2,9 @@
 //! by why they could go, the merged ones selected, each checked in full
 //! before it can be removed, and the removals paced one per project and
 //! two at a time.
+//!
+//! Opened for worktrees chosen together in the sidebar, it lists only
+//! those, each selected and checked unless something holds it.
 
 use crate::style::Pressable;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +38,18 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, Some("CleanupSheet")),
         KeyBinding::new("enter", Confirm, Some("CleanupSheet")),
     ]);
+}
+
+/// The worktrees the sheet lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Every project's candidates.
+    All,
+    /// One project's candidates.
+    Project(ProjectId),
+    /// These worktrees, chosen together in the sidebar: each is selected
+    /// unless something holds it.
+    Picked(Vec<WorktreeRef>),
 }
 
 /// Removals running at once, and in one project.
@@ -214,6 +229,9 @@ pub struct Cleanup {
     /// Project names, by ID.
     names: HashMap<ProjectId, String>,
     scope: Option<ProjectId>,
+    /// The worktrees chosen in the sidebar, in their order, when it lists
+    /// only those.
+    picked: Option<Vec<WorktreeRef>>,
     scope_open: bool,
     list: List,
     rows: Vec<Row>,
@@ -235,7 +253,7 @@ impl Focusable for Cleanup {
 
 impl Cleanup {
     pub fn new(
-        scope: Option<ProjectId>,
+        scope: Scope,
         names: HashMap<ProjectId, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -258,11 +276,12 @@ impl Cleanup {
                 Self::fetched,
             )
         }));
-        Self {
+        let mut sheet = Self {
             hub,
             index,
             names,
-            scope,
+            scope: None,
+            picked: None,
             scope_open: false,
             list,
             rows: Vec::new(),
@@ -271,16 +290,49 @@ impl Cleanup {
             run: None,
             error: None,
             focus,
-        }
+        };
+        sheet.set_scope(scope);
+        sheet
     }
 
     /// Shows the sheet again: for `scope`, unless removals still run.
-    pub fn show(&mut self, scope: Option<ProjectId>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
         if self.run.is_none() {
-            self.scope = scope;
+            self.set_scope(scope);
+            self.pump(cx);
         }
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    fn set_scope(&mut self, scope: Scope) {
+        (self.scope, self.picked) = match scope {
+            Scope::All => (None, None),
+            Scope::Project(p) => (Some(p), None),
+            Scope::Picked(worktrees) => (None, Some(worktrees)),
+        };
+        if self.picked.is_some() {
+            for row in &mut self.rows {
+                row.selected = false;
+            }
+            self.pick();
+        }
+    }
+
+    /// Selects the worktrees picked that nothing found holds.
+    fn pick(&mut self) {
+        let Some(picked) = &self.picked else { return };
+        for row in &mut self.rows {
+            if picked.contains(&row.c.worktree) {
+                row.selected = !row.held() && matches!(row.status, Status::Idle);
+            }
+        }
+    }
+
+    /// Whether `group` shows folded until opened: never for worktrees
+    /// picked, which all show.
+    fn folds(&self, group: Group) -> bool {
+        self.picked.is_none() && group.folds()
     }
 
     /// Removals are queued or running.
@@ -289,9 +341,10 @@ impl Cleanup {
     }
 
     fn in_scope(&self, row: &Row) -> bool {
-        self.scope
-            .as_ref()
-            .is_none_or(|p| *p == row.c.worktree.project)
+        match &self.picked {
+            Some(picked) => picked.contains(&row.c.worktree),
+            None => (self.scope.as_ref()).is_none_or(|p| *p == row.c.worktree.project),
+        }
     }
 
     fn shown(&self) -> impl Iterator<Item = (usize, &Row)> {
@@ -314,6 +367,7 @@ impl Cleanup {
                         .collect();
                     self.failed = failed.iter().map(|(p, e)| (name(p), e.clone())).collect();
                     self.list = List::Shown;
+                    self.pick();
                 }
                 Ok(_) => self.list = List::Failed("chasmd answered something else.".into()),
                 Err(e) => self.list = List::Failed(fetch_error(e)),
@@ -380,7 +434,7 @@ impl Cleanup {
         let mut busy: usize = self.rows.iter().map(pending).sum();
         let open = |this: &Self, r: &Row| {
             let g = r.group();
-            !g.folds() || this.open.contains(&g)
+            !this.folds(g) || this.open.contains(&g)
         };
         // Full checks: unheld rows of the open groups, the selected first.
         let mut inspect: Vec<usize> = self
@@ -459,14 +513,15 @@ impl Cleanup {
         if self.run.is_some() {
             return;
         }
-        let scope = self.scope.clone();
-        if group.folds() {
+        let rows: Vec<usize> = (self.shown())
+            .filter(|(_, r)| r.group() == group)
+            .map(|(i, _)| i)
+            .collect();
+        if self.folds(group) {
             if self.open.remove(&group) {
                 // What is selected is always in sight.
-                for row in self.rows.iter_mut().filter(|r| {
-                    scope.as_ref().is_none_or(|p| *p == r.c.worktree.project) && r.group() == group
-                }) {
-                    row.selected = false;
+                for i in rows {
+                    self.rows[i].selected = false;
                 }
             } else {
                 self.open.insert(group);
@@ -475,12 +530,11 @@ impl Cleanup {
             cx.notify();
             return;
         }
-        let rows = self.rows.iter_mut().filter(|r| {
-            scope.as_ref().is_none_or(|p| *p == r.c.worktree.project) && r.group() == group
-        });
-        let rows: Vec<&mut Row> = rows.collect();
-        let all = rows.iter().filter(|r| r.selectable()).all(|r| r.selected);
-        for row in rows {
+        let all = (rows.iter().map(|i| &self.rows[*i]))
+            .filter(|r| r.selectable())
+            .all(|r| r.selected);
+        for i in rows {
+            let row = &mut self.rows[i];
             if row.selectable() {
                 row.selected = !all;
                 row.touched = true;
@@ -733,10 +787,20 @@ impl Cleanup {
                 .child(SharedString::from(self.summary()))
                 .into_any_element();
         }
-        let candidates = self
-            .shown()
-            .filter(|(_, r)| !r.c.reasons.is_empty())
-            .count();
+        let listed = match &self.picked {
+            Some(_) => plural(self.shown().count(), "worktree", "worktrees"),
+            None => plural(
+                (self.shown())
+                    .filter(|(_, r)| !r.c.reasons.is_empty())
+                    .count(),
+                "candidate",
+                "candidates",
+            ),
+        };
+        let held = match &self.picked {
+            Some(_) => self.shown().filter(|(_, r)| r.held()).count(),
+            None => 0,
+        };
         let selected: Vec<&Row> = self.selected().map(|(_, r)| r).collect();
         let mut sized = 0u64;
         let mut partial = false;
@@ -755,8 +819,7 @@ impl Cleanup {
         }
         let linked: u64 = linked.values().sum();
         line.child(SharedString::from(format!(
-            "{} · {} selected{}",
-            plural(candidates, "candidate", "candidates"),
+            "{listed} · {} selected{}",
             selected.len(),
             if selected.is_empty() { "" } else { " ·" }
         )))
@@ -783,6 +846,15 @@ impl Cleanup {
                 )
             },
         )
+        .when(held > 0, |d| {
+            d.child(
+                div()
+                    .text_color(style::wait())
+                    .child(SharedString::from(format!(
+                        "{held} held: review each on its own"
+                    ))),
+            )
+        })
         .when(linked > 0, |d| {
             d.child(
                 div()
@@ -885,7 +957,7 @@ impl Cleanup {
             .filter(|r| r.selectable())
             .collect();
         let chosen = selectable.iter().filter(|r| r.selected).count();
-        let mark = if group.folds() {
+        let mark = if self.folds(group) {
             let open = self.open.contains(&group);
             icon(
                 if open {
@@ -911,7 +983,7 @@ impl Cleanup {
         };
         let hint = match group {
             Group::Held => Some("remove these one at a time, after a look"),
-            Group::Other => Some("not checked until you unfold it"),
+            Group::Other if self.picked.is_none() => Some("not checked until you unfold it"),
             _ => None,
         };
         let subtotal: u64 = rows
@@ -935,7 +1007,11 @@ impl Cleanup {
                     .ty(style::ty::LABEL)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::text())
-                    .child(SharedString::from(group.title())),
+                    .child(SharedString::from(match group {
+                        // Chosen by the user, they need no reason.
+                        Group::Other if self.picked.is_some() => "Worktrees".into(),
+                        group => group.title(),
+                    })),
             )
             .when(rows.len() >= 2, |d| {
                 d.child(
@@ -968,7 +1044,7 @@ impl Cleanup {
         let r = &self.rows[i];
         let held = r.held();
         let running = self.run.is_some();
-        let (subline, pr, after) = evidence(r);
+        let (subline, pr, after) = evidence(r, self.picked.is_some());
         let worktree = div()
             .flex_1()
             .min_w_0()
@@ -1302,7 +1378,9 @@ fn group_index(group: Group) -> usize {
 
 /// Where its commits live: text, the pull request to link by number, URL
 /// and colour, and text after it.
-fn evidence(r: &Row) -> (String, Option<(u64, String, gpui::Rgba)>, String) {
+/// Worktrees `picked` by the user need no reason: one without says
+/// nothing.
+fn evidence(r: &Row, picked: bool) -> (String, Option<(u64, String, gpui::Rgba)>, String) {
     let merge = r.c.merge.as_ref();
     let pr = merge.and_then(|m| m.pr.as_ref());
     let link = pr.map(|p| {
@@ -1335,6 +1413,7 @@ fn evidence(r: &Row) -> (String, Option<(u64, String, gpui::Rgba)>, String) {
         }),
         None => match pr {
             Some(p) => ("PR".into(), link, pr_state(p.state).into()),
+            None if picked => plain(String::new()),
             None => plain("no reason to remove it".into()),
         },
     }
@@ -1418,6 +1497,15 @@ fn long_ago(at_ms: i64) -> String {
 impl Cleanup {
     /// The sheet's title and the scope picker beside it.
     fn title_row(&self, cx: &mut Context<Self>) -> Div {
+        if self.picked.is_some() {
+            return div().flex().items_center().child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .ty(style::ty::BODY)
+                    .text_color(style::strong())
+                    .child("Remove worktrees"),
+            );
+        }
         div()
             .relative()
             .flex()
@@ -1531,7 +1619,7 @@ impl Cleanup {
                         continue;
                     }
                     body.push(self.group_header(group, &rows, cx));
-                    if group.folds() && !self.open.contains(&group) && self.run.is_none() {
+                    if self.folds(group) && !self.open.contains(&group) && self.run.is_none() {
                         continue;
                     }
                     for i in rows {
@@ -1729,20 +1817,19 @@ mod tests {
 
     /// The sheet over `rows` for `scope`, and the summaries it finished
     /// with.
-    fn mount<'a>(
-        scope: Option<&str>,
+    fn mount(
+        scope: Scope,
         rows: Vec<Row>,
-        cx: &'a mut TestAppContext,
+        cx: &mut TestAppContext,
     ) -> (
         Entity<Cleanup>,
         Rc<RefCell<Vec<String>>>,
-        &'a mut VisualTestContext,
+        &mut VisualTestContext,
     ) {
         cx.update(|cx| {
             SyncHub::init_offline(cx);
             init(cx);
         });
-        let scope = scope.map(|p| ProjectId(p.into()));
         let (sheet, cx) = cx.add_window_view(|window, cx| {
             let mut sheet = Cleanup::new(scope, HashMap::new(), window, cx);
             sheet.list = List::Shown;
@@ -1820,7 +1907,7 @@ mod tests {
     #[gpui::test]
     fn a_scoped_cleanup_removes_only_its_projects_selection(cx: &mut TestAppContext) {
         let rows = vec![row("b", "/w/b1", false), row("a", "/w/a1", true)];
-        let (sheet, _, cx) = mount(Some("a"), rows, cx);
+        let (sheet, _, cx) = mount(Scope::Project(ProjectId("a".into())), rows, cx);
         sheet.update(cx, |sheet, cx| sheet.start(cx));
         let sent = sent(cx);
         assert_eq!(sent.len(), 1, "{sent:?}");
@@ -1833,6 +1920,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn worktrees_picked_are_the_only_rows_and_go_unless_held(cx: &mut TestAppContext) {
+        let unpicked = row("a", "/w/a1", false);
+        let free = Row {
+            selected: false,
+            ..row("a", "/w/a2", false)
+        };
+        let mut held = Row {
+            selected: false,
+            inspection: Load::Idle,
+            ..row("b", "/w/b1", false)
+        };
+        held.c.holds = Some(vec![Hold::Changes {
+            changed: 2,
+            untracked: 0,
+        }]);
+        let (sheet, _, cx) = mount(Scope::All, vec![unpicked, free, held], cx);
+        let picked = vec![worktree("b", "/w/b1"), worktree("a", "/w/a2")];
+        sheet.update_in(cx, |sheet, window, cx| {
+            sheet.show(Scope::Picked(picked), window, cx)
+        });
+        let (shown, selected) = sheet.read_with(cx, |sheet, _| {
+            let paths = |rows: Vec<(usize, &Row)>| -> Vec<String> {
+                rows.iter()
+                    .map(|(_, r)| r.c.worktree.path.clone())
+                    .collect()
+            };
+            (
+                paths(sheet.shown().collect()),
+                paths(sheet.selected().collect()),
+            )
+        });
+        assert_eq!(shown, ["/w/a2", "/w/b1"]);
+        // Changes hold the one with them: it is listed, to review alone.
+        assert_eq!(selected, ["/w/a2"]);
+        assert!(sheet.read_with(cx, |sheet, _| sheet.ready()));
+        sheet.update(cx, |sheet, cx| sheet.start(cx));
+        let sent = sent(cx);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1, worktree("a", "/w/a2"));
+        assert_eq!(statuses(&sheet, cx), ["idle", "removing", "idle"]);
+    }
+
+    #[gpui::test]
     fn removals_go_one_per_project_two_at_a_time(cx: &mut TestAppContext) {
         let rows = vec![
             row("a", "/w/a1", false),
@@ -1840,7 +1970,7 @@ mod tests {
             row("b", "/w/b1", true),
             row("c", "/w/c1", false),
         ];
-        let (sheet, finished, cx) = mount(None, rows, cx);
+        let (sheet, finished, cx) = mount(Scope::All, rows, cx);
         sheet.update(cx, |sheet, cx| sheet.start(cx));
         let sends = |cx: &mut VisualTestContext| {
             (sent(cx).into_iter())

@@ -176,6 +176,20 @@ impl Shell {
             }
             MenuTarget::File(file) => Some(menu::file_menu(file)),
             MenuTarget::Image { image, file } => Some(menu::image_menu(image, file.as_ref())),
+            MenuTarget::Worktrees(worktrees) => {
+                let rows: Vec<(&WorktreeRef, menu::WorktreeKind)> = (worktrees.iter())
+                    .filter_map(|w| {
+                        let (_, group) = self.model.worktree(w)?;
+                        let kind = match () {
+                            _ if group.folder => menu::WorktreeKind::Folder,
+                            _ if group.main => menu::WorktreeKind::Main,
+                            _ => menu::WorktreeKind::Linked,
+                        };
+                        Some((w, kind))
+                    })
+                    .collect();
+                (!rows.is_empty()).then(|| menu::worktrees_menu(&rows, can_act))
+            }
             MenuTarget::Worktree(worktree) => {
                 let group = self.model.worktree(worktree).map(|(_, group)| group);
                 let kind = match group {
@@ -265,6 +279,12 @@ impl Shell {
                                 });
                             }
                         }
+                        menu::Pick::RemoveWorktrees(worktrees) => {
+                            this.chosen_worktrees.clear();
+                            this.pending_sheet = Some(PendingSheet::Cleanup(
+                                crate::cleanup::Scope::Picked(worktrees),
+                            ));
+                        }
                         menu::Pick::MergeAndRemove => {
                             if let Some(MenuTarget::Worktree(worktree)) = target {
                                 this.pending_sheet = Some(PendingSheet::Remove {
@@ -315,7 +335,9 @@ impl Shell {
                             this.pending_sheet = Some(PendingSheet::RecentlyRemoved(project));
                         }
                         menu::Pick::CleanUp(project) => {
-                            this.pending_sheet = Some(PendingSheet::Cleanup(Some(project)));
+                            this.pending_sheet = Some(PendingSheet::Cleanup(
+                                crate::cleanup::Scope::Project(project),
+                            ));
                         }
                         menu::Pick::SetUpGit(project) => this.set_up_git(&project, cx),
                         menu::Pick::NewAgent(project) => {
@@ -661,6 +683,101 @@ mod tests {
         });
         cx.run_until_parked();
         (shell, cx)
+    }
+
+    #[gpui::test]
+    fn branch_rows_chosen_together_open_one_removal_of_them_all(cx: &mut TestAppContext) {
+        let (shell, cx) = mount_quiet(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        cx.update(|_, cx| crate::cleanup::init(cx));
+        let w = |project: &str, path: &str| WorktreeRef {
+            project: ProjectId(project.into()),
+            path: path.into(),
+        };
+        let (main, topic) = (w("p", "/w/0"), w("p", "/topic"));
+        use crate::shell::tests::last_acted;
+        use crate::sidebar::ChooseBy;
+        let chosen = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| s.chosen_worktrees.ids().to_vec())
+        };
+        let click = |row: &'static str, keys: gpui::Modifiers, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(row).expect(row).center();
+            cx.simulate_click(at, keys);
+            cx.run_until_parked();
+        };
+        let alt = gpui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+
+        // ⌥ adds a row alone, then drops it.
+        click("worktree-/topic", alt, cx);
+        assert_eq!(chosen(cx), std::slice::from_ref(&topic));
+        click("worktree-/topic", alt, cx);
+        assert!(chosen(cx).is_empty());
+
+        // ⇧ chooses the rows listed from the last one toggled to the one
+        // clicked, in the sidebar's order.
+        let listed = shell.read_with(cx, |s, cx| s.listed_worktrees(cx));
+        assert_eq!(listed, [main.clone(), topic.clone()]);
+        click("worktree-/w/0", shift, cx);
+        assert_eq!(chosen(cx), [main.clone(), topic.clone()]);
+        // No click selected a worktree.
+        assert!(
+            last_acted(cx, |a| matches!(
+                a,
+                Action::Layout(LayoutAction::SelectWorktree { .. })
+            ))
+            .is_none()
+        );
+
+        // A session chosen lets go of the worktrees, and a worktree of the
+        // sessions.
+        let session = shell.read_with(cx, |s, _| s.model.agents().next().unwrap().id);
+        shell.update(cx, |s, cx| {
+            s.sidebar_event(SidebarEvent::Choose(session, ChooseBy::Toggle), cx)
+        });
+        assert!(chosen(cx).is_empty());
+        shell.read_with(cx, |s, _| assert!(!s.chosen.ids().is_empty()));
+        click("worktree-/topic", alt, cx);
+        shell.read_with(cx, |s, _| assert!(s.chosen.ids().is_empty()));
+        click("worktree-/w/0", alt, cx);
+
+        // A right click on one opens the menu of them all, in the
+        // sidebar's order; its removal skips the main checkout.
+        let at = cx.debug_bounds("worktree-/topic").unwrap().center();
+        cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let target = shell.read_with(cx, |s, _| s.menu.as_ref().map(|m| m.target.clone()));
+        assert_eq!(
+            target,
+            Some(MenuTarget::Worktrees(vec![main.clone(), topic.clone()]))
+        );
+        let remove = shell.update(cx, |s, cx| {
+            let items = s.menu_items(s.menu.as_ref().unwrap(), cx).unwrap();
+            items.last().unwrap().clone()
+        });
+        assert_eq!(remove.label.as_ref(), "Remove 1 of 2…");
+        assert_eq!(remove.detail.as_deref(), Some("skips 1 main checkout"));
+        assert_eq!(
+            remove.action,
+            Some(menu::Pick::RemoveWorktrees(vec![topic.clone()]))
+        );
+
+        // Picking it lets go of the rows and asks chasmd for the
+        // worktrees, to check each before it goes.
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert!(chosen(cx).is_empty());
+        assert!(shell.read_with(cx, |s, _| s.cleanup.is_some()));
+        assert!(hub.read_with(cx, |hub, _| {
+            (hub.asked().iter())
+                .any(|(_, r)| matches!(r, chasm_protocol::FetchReq::CleanupCandidates { .. }))
+        }));
     }
 
     fn launch_from_row(cx: &mut TestAppContext, button: Option<&'static str>, expected: Opens) {

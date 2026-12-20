@@ -273,8 +273,9 @@ enum PendingSheet {
     },
     RecentlyRemoved(ProjectId),
     Recover(ProjectId, Box<HistoryHit>),
-    /// Cleanup of the project's worktrees, else of every project's.
-    Cleanup(Option<ProjectId>),
+    /// Cleanup of every project's worktrees, one project's, or those
+    /// chosen in the sidebar.
+    Cleanup(crate::cleanup::Scope),
     /// Deleting a past session from History.
     DeleteHistory(Box<HistoryHit>),
     /// Closing `project`, after saying what that ends.
@@ -613,7 +614,10 @@ pub struct Shell {
     restoring: HashSet<SessionId>,
     /// The sessions whose lines are chosen together, for a menu that acts
     /// on them all; see [`chosen`].
-    chosen: chosen::Chosen,
+    chosen: chosen::Chosen<SessionId>,
+    /// The worktrees whose branch rows are chosen together, never along
+    /// with sessions; see [`chosen`].
+    chosen_worktrees: chosen::Chosen<WorktreeRef>,
     /// Focus to give back once rendered.
     refocus: Option<FocusHandle>,
     /// The sidebar and the layer turning its spinners, created by the
@@ -1015,6 +1019,7 @@ impl Shell {
             support_info: None,
             restoring: HashSet::new(),
             chosen: Default::default(),
+            chosen_worktrees: Default::default(),
             refocus: None,
             sidebar: None,
             peekable: Peekable::default(),
@@ -2086,11 +2091,17 @@ impl Shell {
         match event {
             SidebarEvent::Select(selection) => {
                 self.chosen.clear();
+                self.chosen_worktrees.clear();
                 self.show(selection, cx)
             }
             SidebarEvent::Choose(session, how) => self.choose(session, how, cx),
+            SidebarEvent::ChooseWorktree(worktree, how) => self.choose_worktree(worktree, how, cx),
             SidebarEvent::OpenSubagent(open) => self.open_subagent(open, cx),
-            SidebarEvent::SelectWorktree(worktree) => self.select_worktree(worktree, cx),
+            SidebarEvent::SelectWorktree(worktree) => {
+                self.chosen.clear();
+                self.chosen_worktrees.clear();
+                self.select_worktree(worktree, cx)
+            }
             SidebarEvent::NewAgentIn(worktree) => {
                 if self.model.worktree(&worktree).is_some() {
                     self.open_in(worktree, Opens::Agent, cx);
@@ -2191,6 +2202,9 @@ impl Shell {
                 // The lines chosen, as the sidebar lists them now.
                 let target = match target {
                     MenuTarget::Sessions(_) => MenuTarget::Sessions(self.chosen_listed(cx)),
+                    MenuTarget::Worktrees(_) => {
+                        MenuTarget::Worktrees(self.chosen_worktrees_listed(cx))
+                    }
                     target => target,
                 };
                 // The press that opens it closed it.

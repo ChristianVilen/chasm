@@ -158,6 +158,9 @@ pub enum SidebarEvent {
     Select(Selection),
     /// A ⇧- or ⌥-click on a session's line, which chooses it with others.
     Choose(SessionId, ChooseBy),
+    /// A ⇧- or ⌥-click on a worktree's branch row, which chooses it with
+    /// other worktrees.
+    ChooseWorktree(WorktreeRef, ChooseBy),
     /// A ⌘-click on a session's line: a mention of it in the composer
     /// typed into, else the shown chat's.
     Mention(SessionId),
@@ -288,6 +291,8 @@ pub struct Props<'a> {
     pub selected: Option<Selection>,
     /// The sessions whose lines are chosen together.
     pub chosen: &'a [SessionId],
+    /// The worktrees whose branch rows are chosen together.
+    pub chosen_worktrees: &'a [WorktreeRef],
     /// The worktree in view.
     pub worktree: Option<&'a WorktreeRef>,
     /// Shells can be created and closed.
@@ -1590,6 +1595,29 @@ pub(super) fn clicked(selection: Selection, event: &ClickEvent, cx: &App) -> Sid
     }
 }
 
+/// What a click on a worktree's branch row asks for: the worktree, or,
+/// with ⌘ (Ctrl off macOS) held, a mention of it in the composer when it
+/// is a git checkout (`git`); with ⇧ or ⌥ (Alt off macOS), choosing it
+/// with other worktrees.
+fn worktree_clicked(
+    worktree: &WorktreeRef,
+    git: bool,
+    event: &ClickEvent,
+    cx: &App,
+) -> SidebarEvent {
+    let keys = event.modifiers();
+    let worktree = worktree.clone();
+    if keys.secondary(cx) && git {
+        SidebarEvent::MentionWorktree(worktree)
+    } else if keys.shift {
+        SidebarEvent::ChooseWorktree(worktree, ChooseBy::Range)
+    } else if keys.alt {
+        SidebarEvent::ChooseWorktree(worktree, ChooseBy::Toggle)
+    } else {
+        SidebarEvent::SelectWorktree(worktree)
+    }
+}
+
 /// A right click on a session's row opens its menu there; on one of
 /// the lines chosen together, the menu that acts on them all.
 fn on_right_click(row: Stateful<Div>, id: SessionId, cx: &Ctx) -> Stateful<Div> {
@@ -1792,7 +1820,13 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let select = worktree.clone();
     let git = !group.folder;
     let more_target = menu::MenuTarget::Worktree(worktree.clone());
-    let menu_target = more_target.clone();
+    let chosen = cx.props.chosen_worktrees.contains(worktree);
+    // On one of the branch rows chosen together, the menu that acts on
+    // them all.
+    let menu_target = match chosen && cx.props.chosen_worktrees.len() > 1 {
+        true => menu::MenuTarget::Worktrees(cx.props.chosen_worktrees.to_vec()),
+        false => more_target.clone(),
+    };
     let launch = |id: &str, glyph, tip, event: SidebarEvent| {
         let on_event = cx.on_event.clone();
         let id = SharedString::from(format!("{id}-{}", group.path));
@@ -1862,14 +1896,10 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .pr(style::r(8.))
         .hover(|s| s.pr(style::r(strip_room)))
         .rounded(style::radius::R6)
+        .when(chosen, |d| d.bg(style::sel()))
         .cursor_pointer()
         .on_click(move |event: &ClickEvent, window, cx| {
-            let action = if git && event.modifiers().secondary(cx) {
-                SidebarEvent::MentionWorktree(select.clone())
-            } else {
-                SidebarEvent::SelectWorktree(select.clone())
-            };
-            on_select(action, window, cx)
+            on_select(worktree_clicked(&select, git, event, cx), window, cx)
         })
         .on_mouse_down(
             MouseButton::Right,

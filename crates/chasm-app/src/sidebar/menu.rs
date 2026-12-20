@@ -48,6 +48,8 @@ pub enum Pick {
     OpenIn(OpenIn),
     /// Asks to remove the menu's worktree.
     RemoveWorktree,
+    /// Asks to remove these worktrees, chosen together.
+    RemoveWorktrees(Vec<WorktreeRef>),
     /// Asks to merge the menu's worktree into its base, then remove it.
     MergeAndRemove,
     /// Rebases the menu's worktree onto its base.
@@ -152,6 +154,9 @@ pub enum MenuTarget {
     NeedsYou(ProjectId),
     /// A worktree's card or the header of an agent in it.
     Worktree(WorktreeRef),
+    /// The branch rows of worktrees chosen together, in the sidebar's
+    /// order.
+    Worktrees(Vec<WorktreeRef>),
     /// The branches a worktree can take as its base.
     Base(WorktreeRef),
     /// The harness in an agent's header.
@@ -878,6 +883,56 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         ),
     ]);
     items
+}
+
+/// The menu of worktrees chosen together, each with what it is: copying
+/// their paths, and removing those that can go. A main checkout or a
+/// folder project's folder can't, and the item says how many it skips.
+pub fn worktrees_menu(
+    worktrees: &[(&WorktreeRef, WorktreeKind)],
+    can_act: bool,
+) -> Vec<MenuItem<Pick>> {
+    let n = worktrees.len();
+    let paths: Vec<&str> = worktrees.iter().map(|(w, _)| w.path.as_str()).collect();
+    let linked: Vec<WorktreeRef> = (worktrees.iter())
+        .filter(|(_, kind)| *kind == WorktreeKind::Linked)
+        .map(|(w, _)| (*w).clone())
+        .collect();
+    let count = |kind| worktrees.iter().filter(|(_, k)| *k == kind).count();
+    let skipped: Vec<String> = [
+        (count(WorktreeKind::Main), "main checkout", "main checkouts"),
+        (
+            count(WorktreeKind::Folder),
+            "project folder",
+            "project folders",
+        ),
+    ]
+    .into_iter()
+    .filter(|(k, ..)| *k > 0)
+    .map(|(k, one, many)| crate::fmt::plural(k, one, many))
+    .collect();
+    let k = linked.len();
+    let label = match k == n {
+        true => format!("Remove {}…", crate::fmt::plural(k, "worktree", "worktrees")),
+        false => format!("Remove {k} of {n}…"),
+    };
+    let skips = (!skipped.is_empty()).then(|| format!("skips {}", skipped.join(", ")));
+    let pick = Pick::RemoveWorktrees(linked);
+    let remove = match (k, can_act) {
+        (0, _) => disabled(label, skips, pick),
+        (_, false) => disabled(label, Some("chasmd isn't available".into()), pick),
+        (_, true) => item(label, skips, pick),
+    };
+    vec![
+        heading(crate::fmt::plural(n, "worktree", "worktrees")),
+        item(
+            format!("Copy {n} paths"),
+            None,
+            Pick::Copy(paths.join("\n")),
+        ),
+        separator(),
+        marked(remove, Icon::Trash),
+    ]
 }
 
 /// "Open pull request" once the branch has one, else "Create pull
@@ -2375,6 +2430,49 @@ pub(crate) mod tests {
         assert!(shown(&items).contains(&"Wake".to_owned()));
         let wake = items.iter().find(|i| i.label.as_ref() == "Wake").unwrap();
         assert_eq!(wake.action, Some(Pick::Act(snoozed.id, FocusOp::Wake)));
+    }
+
+    #[test]
+    fn a_chosen_worktrees_menu_removes_the_linked_ones_and_says_what_it_skips() {
+        let w = |path: &str| WorktreeRef {
+            project: ProjectId("p".into()),
+            path: path.into(),
+        };
+        let (main, a, b) = (w("/p"), w("/p/a"), w("/p/b"));
+        let items = worktrees_menu(
+            &[
+                (&main, WorktreeKind::Main),
+                (&a, WorktreeKind::Linked),
+                (&b, WorktreeKind::Linked),
+            ],
+            true,
+        );
+        assert_eq!(items[0].label.as_ref(), "3 worktrees");
+        assert_eq!(items[1].action, Some(Pick::Copy("/p\n/p/a\n/p/b".into())));
+        let remove = items.last().unwrap();
+        assert_eq!(remove.label.as_ref(), "Remove 2 of 3…");
+        assert_eq!(remove.detail.as_deref(), Some("skips 1 main checkout"));
+        assert!(remove.enabled);
+        assert_eq!(
+            remove.action,
+            Some(Pick::RemoveWorktrees(vec![a.clone(), b.clone()]))
+        );
+
+        let all = worktrees_menu(
+            &[(&a, WorktreeKind::Linked), (&b, WorktreeKind::Linked)],
+            true,
+        );
+        let remove = all.last().unwrap();
+        assert_eq!(remove.label.as_ref(), "Remove 2 worktrees…");
+        assert_eq!(remove.detail, None);
+
+        let offline = worktrees_menu(
+            &[(&a, WorktreeKind::Linked), (&b, WorktreeKind::Linked)],
+            false,
+        );
+        assert!(!offline.last().unwrap().enabled);
+        let none = worktrees_menu(&[(&main, WorktreeKind::Main)], true);
+        assert!(!none.last().unwrap().enabled);
     }
 
     #[test]

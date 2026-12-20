@@ -1,34 +1,45 @@
-//! Sessions chosen together in the sidebar: ⇧-click chooses the lines from
-//! the last one chosen to the one clicked, ⌥-click (Alt-click off macOS)
-//! adds or drops one. A right click on a chosen line opens the menu that
-//! acts on them all. A plain click, Esc or acting on them lets go.
+//! Rows chosen together in the sidebar, session lines or worktrees' branch
+//! rows but never both: ⇧-click chooses the rows from the last one chosen
+//! to the one clicked, ⌥-click (Alt-click off macOS) adds or drops one.
+//! Choosing a row of one kind lets go of the other. A right click on a
+//! chosen row opens the menu that acts on them all. A plain click, Esc or
+//! acting on them lets go.
 
 use chasm_model::SessionId;
 
 use super::*;
 use crate::sidebar::{ChooseBy, focus::Stop};
 
-/// The sessions chosen, in the order they were, and where a range starts.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Chosen {
-    ids: Vec<SessionId>,
-    anchor: Option<SessionId>,
+/// The rows chosen, in the order they were, and where a range starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chosen<T> {
+    ids: Vec<T>,
+    anchor: Option<T>,
 }
 
-impl Chosen {
+impl<T> Default for Chosen<T> {
+    fn default() -> Self {
+        Self {
+            ids: Vec::new(),
+            anchor: None,
+        }
+    }
+}
+
+impl<T: Clone + PartialEq> Chosen<T> {
     /// Lets go of every one. Returns whether any was chosen.
     pub fn clear(&mut self) -> bool {
         self.anchor = None;
         !std::mem::take(&mut self.ids).is_empty()
     }
 
-    pub fn ids(&self) -> &[SessionId] {
+    pub fn ids(&self) -> &[T] {
         &self.ids
     }
 
-    /// Adds `id` or drops it. Starting a choice, the session shown
-    /// (`shown`) is chosen first, as its line is already highlighted.
-    pub fn toggle(&mut self, id: SessionId, shown: Option<SessionId>) {
+    /// Adds `id` or drops it. Starting a choice, the row shown (`shown`)
+    /// is chosen first, as it is already highlighted.
+    pub fn toggle(&mut self, id: T, shown: Option<T>) {
         if self.ids.is_empty()
             && let Some(shown) = shown
         {
@@ -38,18 +49,20 @@ impl Chosen {
             Some(at) => {
                 self.ids.remove(at);
             }
-            None => self.ids.push(id),
+            None => self.ids.push(id.clone()),
         }
         self.anchor = Some(id);
     }
 
-    /// Chooses the lines of `order` from the range's start to `id`, in
-    /// place of what was chosen: the start is the last line toggled, else
-    /// the session shown. Without a start in `order`, adds `id` alone.
-    pub fn extend(&mut self, id: SessionId, shown: Option<SessionId>, order: &[SessionId]) {
-        let anchor = self.anchor.or(shown).unwrap_or(id);
-        let at = |s: SessionId| order.iter().position(|o| *o == s);
-        match (at(anchor), at(id)) {
+    /// Chooses the rows of `order` from the range's start to `id`, in
+    /// place of what was chosen: the start is the last row toggled, else
+    /// the row shown. Without a start in `order`, adds `id` alone.
+    pub fn extend(&mut self, id: T, shown: Option<T>, order: &[T]) {
+        let anchor = (self.anchor.clone())
+            .or_else(|| shown.clone())
+            .unwrap_or_else(|| id.clone());
+        let at = |s: &T| order.iter().position(|o| o == s);
+        match (at(&anchor), at(&id)) {
             (Some(a), Some(b)) => {
                 self.ids = order[a.min(b)..=a.max(b)].to_vec();
                 self.anchor = Some(anchor);
@@ -59,10 +72,10 @@ impl Chosen {
     }
 
     /// Keeps those still listed in `order`, in its order.
-    pub fn listed(&self, order: &[SessionId]) -> Vec<SessionId> {
+    pub fn listed(&self, order: &[T]) -> Vec<T> {
         (order.iter())
             .filter(|id| self.ids.contains(id))
-            .copied()
+            .cloned()
             .collect()
     }
 }
@@ -82,6 +95,11 @@ impl Shell {
             .collect()
     }
 
+    /// The worktrees whose branch rows the sidebar shows, top to bottom.
+    pub(super) fn listed_worktrees(&self, cx: &App) -> Vec<WorktreeRef> {
+        self.focus_model(cx).shown_worktrees().cloned().collect()
+    }
+
     /// The sessions chosen that the sidebar still lists, in its order.
     pub(super) fn chosen_listed(&self, cx: &App) -> Vec<SessionId> {
         if self.chosen.ids().is_empty() {
@@ -90,8 +108,17 @@ impl Shell {
         self.chosen.listed(&self.listed_sessions(cx))
     }
 
+    /// The worktrees chosen that the sidebar still lists, in its order.
+    pub(super) fn chosen_worktrees_listed(&self, cx: &App) -> Vec<WorktreeRef> {
+        if self.chosen_worktrees.ids().is_empty() {
+            return Vec::new();
+        }
+        self.chosen_worktrees.listed(&self.listed_worktrees(cx))
+    }
+
     /// A ⇧- or ⌥-click on session `id`'s line.
     pub(super) fn choose(&mut self, id: SessionId, by: ChooseBy, cx: &mut Context<Self>) {
+        self.chosen_worktrees.clear();
         let shown = match self.selected() {
             Some(Selection::Agent(s)) => Some(s),
             _ => None,
@@ -106,9 +133,30 @@ impl Shell {
         cx.notify();
     }
 
-    /// Lets go of the lines chosen. Returns whether any was.
+    /// A ⇧- or ⌥-click on `worktree`'s branch row. A range starts at the
+    /// worktree in view; a toggle adds the row alone, as the worktree in
+    /// view isn't highlighted as a chosen row is.
+    pub(super) fn choose_worktree(
+        &mut self,
+        worktree: WorktreeRef,
+        by: ChooseBy,
+        cx: &mut Context<Self>,
+    ) {
+        self.chosen.clear();
+        match by {
+            ChooseBy::Toggle => self.chosen_worktrees.toggle(worktree, None),
+            ChooseBy::Range => {
+                let shown = self.shown_worktree().cloned();
+                let order = self.listed_worktrees(cx);
+                self.chosen_worktrees.extend(worktree, shown, &order);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Lets go of the rows chosen. Returns whether any was.
     pub(super) fn unchoose(&mut self, cx: &mut Context<Self>) -> bool {
-        let any = self.chosen.clear();
+        let any = self.chosen.clear() | self.chosen_worktrees.clear();
         if any {
             cx.notify();
         }

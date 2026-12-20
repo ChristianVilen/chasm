@@ -60,6 +60,17 @@ To act on several agents at once, choose their rows in the sidebar:
 
 Right-click a chosen row for a menu that acts on all of them: **Mark N as read**, **Snooze N until…** and **Archive N sessions**. Rows that can't be archived now, because they're working or waiting on you, are skipped, and the menu says how many. One **Undo** in the toast, or ⌘Z (Ctrl+Z on Linux) outside a text field, restores the whole batch.
 
+#### Several worktrees
+
+Branch rows, the row at the top of each worktree in the sidebar, can be chosen the same way:
+
+- Shift-click a branch row to choose the branch rows from the last one you chose (or the worktree shown) to the one clicked. A range can cross projects.
+- ⌥-click a branch row (Alt-click on Linux) to add it or take it out.
+
+You can choose sessions or worktrees, but not both: choosing a branch row clears any chosen sessions, and choosing a session clears any chosen branch rows. Right-click a chosen branch row for **Copy N paths** and **Remove N worktrees…**. The main checkout and a folder project's folder can't be removed, so they're skipped and the item says so, as in **Remove 2 of 3…**.
+
+**Remove N worktrees…** opens the cleanup sheet with only the worktrees you chose, each checked in full before anything is removed (see [Bulk cleanup](/worktrees/#bulk-cleanup)). Worktrees that nothing holds are selected. Those with local changes, unpushed commits, busy agents, running commands or outside processes are listed under **Held** and stay. Use **Review…** on a held row to remove it alone, after the usual checks. Every removed worktree can be restored from its snapshot, as with a single removal.
+
 A project heading's menu has **Archive finished sessions**, which archives every agent in the project whose last turn completed and that isn't working, waiting on you or snoozed. It's undone the same way.
 
 ### Sorting by activity
