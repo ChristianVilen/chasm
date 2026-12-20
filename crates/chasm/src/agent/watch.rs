@@ -489,16 +489,24 @@ mod tests {
 
     #[test]
     fn the_skill_s_example_is_a_proposal() {
-        let examples: Vec<WatchProposal> = (chasm_core::skill::WATCH.split("```json\n").skip(1))
-            .map(|block| serde_json::from_str(&block[..block.find("```").unwrap()]).unwrap())
+        let skill = chasm_core::skill::WATCH;
+        let blocks: Vec<&str> = (skill.split("```json\n").skip(1))
+            .map(|block| &block[..block.find("```").unwrap()])
             .collect();
-        assert_eq!(examples.len(), 2);
-        assert_eq!(examples[0].seeds.len(), 2);
-        assert!(examples[0].judged());
-        let text = &examples[1];
-        assert!(!text.judged() && text.model.is_none());
-        assert_eq!(text.trigger, WatchTrigger::Changed {});
-        assert_eq!(text.sources[0].output, chasm_protocol::WatchOutput::Text {});
+        assert_eq!(blocks.len(), 1);
+        let raw: serde_json::Value = serde_json::from_str(blocks[0]).unwrap();
+        let proposal: WatchProposal = serde_json::from_value(raw.clone()).unwrap();
+        assert!(proposal.judged() && !proposal.brief.trim().is_empty() && proposal.model.is_some());
+        // Catches misspelled or unknown fields that serde ignores.
+        assert_eq!(serde_json::to_value(&proposal).unwrap(), raw);
+        // Inline plain-text snippet deserializes as a text source.
+        let text = r#""output": {"Text": {}}, "key": {"Constant": {"key": "page"}}"#;
+        assert!(skill.contains(text));
+        let source: chasm_protocol::WatchSource = serde_json::from_str(&format!(
+            r#"{{"source": "status", "argv": ["curl"], {text}, "coverage": "the page"}}"#
+        ))
+        .unwrap();
+        assert_eq!(source.output, chasm_protocol::WatchOutput::Text {});
     }
 
     #[test]
