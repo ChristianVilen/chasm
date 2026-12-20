@@ -1,7 +1,7 @@
 //! A draft watch's setup card in the chat, which starts only the
 //! revision it shows and only without problems.
 
-use chasm_protocol::{Action, FetchBody, FetchReq, WatchRev, WatchState};
+use chasm_protocol::{Action, FetchBody, FetchReq, WatchKey, WatchRev, WatchSeed, WatchState};
 
 use super::*;
 use crate::chat::watches::tests::{detail, summary};
@@ -148,7 +148,6 @@ fn a_draft_starts_only_the_revision_shown_and_only_without_problems(cx: &mut Tes
             watch: Box::new(detail(&revised, vec![])),
         },
     );
-    click(cx, "watch-review-w1");
     click(cx, "watch-start-w1");
     assert_eq!(watch_actions(cx), ["confirm w1 2"]);
     // Started, its card goes.
@@ -159,6 +158,33 @@ fn a_draft_starts_only_the_revision_shown_and_only_without_problems(cx: &mut Tes
     serve_live(cx, vec![(1, l)], 3);
     find::tests::frames(cx);
     assert!(drawn(cx, "watch-setup-w1").is_none());
+}
+
+#[gpui::test]
+fn the_card_counts_known_and_ignored_items_without_a_toggle(cx: &mut TestAppContext) {
+    let (_, cx) = mounted(cx);
+    let draft = summary("w1", WatchState::Draft {});
+    let mut l = live(2, "");
+    l.watches = vec![draft.clone()];
+    serve_live(cx, vec![(1, l)], 1);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    let mut known = detail(&draft, vec![]);
+    let key = WatchKey {
+        source: "tori".into(),
+        id: "1".into(),
+    };
+    known.spec.proposal.ignore = vec![key.clone()];
+    known.spec.proposal.seeds = vec![WatchSeed { key, last: None }];
+    answer(
+        cx,
+        asked[0].0,
+        FetchBody::Watch {
+            watch: Box::new(known),
+        },
+    );
+    assert!(drawn(cx, "watch-setup-w1-known").is_some());
+    assert!(drawn(cx, "watch-review-w1").is_none());
 }
 
 #[gpui::test]
@@ -346,7 +372,7 @@ fn recheck(
 ) -> crate::chat::watches::Recheck {
     chat.read_with(cx, |chat, cx| {
         let rechecking = (chat.actions.read(cx)).rechecking(chat.session, &watch.id);
-        chat.watches.card_state(watch, rechecking).3
+        chat.watches.card_state(watch, rechecking).2
     })
 }
 

@@ -14,8 +14,8 @@ use std::time::Duration;
 use chasm_model::{Harness, ModelOption, file_name, short_paths};
 use chasm_protocol::{
     ActResult, Action, FetchBody, FetchReq, LiveSnapshot, Rejection, WatchDetail, WatchEnd,
-    WatchId, WatchKeyRule, WatchLifetime, WatchModel, WatchPause, WatchProposal, WatchRev,
-    WatchRun, WatchRunOutcome, WatchSpec, WatchStage, WatchState, WatchSummary, WatchTrigger,
+    WatchId, WatchLifetime, WatchModel, WatchPause, WatchProposal, WatchRev, WatchRun,
+    WatchRunOutcome, WatchSpec, WatchStage, WatchState, WatchSummary, WatchTrigger,
 };
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
@@ -50,8 +50,6 @@ pub(super) struct Watches {
     asking: HashMap<WatchId, WatchRev>,
     /// The watches whose latest fetch failed.
     failed: HashSet<WatchId>,
-    /// The setup cards whose sources show in full.
-    reviewing: HashSet<WatchId>,
     /// The popover is open.
     pub(super) menu: bool,
     /// The pointer is on the header's mark, which toggles the popover.
@@ -70,12 +68,8 @@ pub(super) struct Watches {
 impl Watches {
     /// What a draft's setup card shows, which its row's version follows:
     /// its revision's spec (1), its loading (0) or a failure (2), whether
-    /// its sources and its model menu show, and how Check again stands.
-    pub(super) fn card_state(
-        &self,
-        watch: &WatchSummary,
-        rechecking: bool,
-    ) -> (u8, bool, bool, Recheck) {
+    /// its model menu shows, and how Check again stands.
+    pub(super) fn card_state(&self, watch: &WatchSummary, rechecking: bool) -> (u8, bool, Recheck) {
         let shown = if self.spec_of(watch).is_some() {
             1
         } else if self.failed.contains(&watch.id) {
@@ -85,7 +79,6 @@ impl Watches {
         };
         (
             shown,
-            self.reviewing.contains(&watch.id),
             self.model_menu.as_ref() == Some(&watch.id),
             self.recheck(watch, rechecking),
         )
@@ -247,6 +240,20 @@ pub(crate) fn match_sentence(proposal: &WatchProposal) -> String {
     (std::iter::once(what).chain(first).chain([lifetime]))
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// The items `proposal` skips: those it ignores and those an earlier
+/// search already found, or `None` when there are neither.
+fn known_text(proposal: &WatchProposal) -> Option<String> {
+    let counts = [
+        (proposal.ignore.len(), "ignored"),
+        (proposal.seeds.len(), "already known"),
+    ];
+    let parts: Vec<String> = (counts.into_iter())
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{} {what}", crate::fmt::plural(n, "item", "items")))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn stage_text(stage: WatchStage) -> &'static str {
@@ -584,7 +591,6 @@ impl ChatView {
     pub(super) fn watches_changed(&mut self, cx: &mut Context<Self>) {
         let listed: Vec<WatchSummary> = self.watch_list(cx).to_vec();
         (self.watches.details).retain(|id, _| listed.iter().any(|w| &w.id == id));
-        (self.watches.reviewing).retain(|id| drafts(&listed).any(|w| &w.id == id));
         (self.watches.still_blocked)
             .retain(|id, rev| drafts(&listed).any(|w| &w.id == id && w.rev == *rev));
         if (self.watches.model_menu.as_ref())
@@ -686,7 +692,6 @@ impl ChatView {
         };
         let key = id.0.clone();
         let spec = self.watches.spec_of(watch);
-        let reviewing = self.watches.reviewing.contains(id);
         let pending = (self.actions.read(cx)).rechecking(self.session, id);
         let recheck = self.watches.recheck(watch, pending);
         let tone = style::accent();
@@ -809,7 +814,7 @@ impl ChatView {
                 ),
                 _ => format!("Sends the brief, match rule and each whole record to {to_model}"),
             };
-            let mut block = div()
+            let block = div()
                 .flex()
                 .flex_col()
                 .gap(style::r(2.))
@@ -830,37 +835,13 @@ impl ChatView {
                         .child(command_line(spec, at)),
                 )
                 .child(line(sends));
-            if reviewing {
-                let key_rule = match &source.key {
-                    WatchKeyRule::Pointer { pointer } => format!("key {pointer}"),
-                    WatchKeyRule::Constant { key } => format!("one item, key {key}"),
-                };
-                let mut found = vec![format!("records {}", source.records), key_rule];
-                if let Some(link) = &source.link {
-                    found.push(format!("link {link}"));
-                }
-                block = block.child(line(found.join(" · ")).text_color(style::muted()));
-                if let Some(Some(exe)) = spec.executables.get(at) {
-                    block = block.child(
-                        line(format!("SHA-256 {}", exe.sha256))
-                            .ty(style::ty::CAPTION.mono())
-                            .text_color(style::faint()),
-                    );
-                }
-            }
             body = body.child(block);
         }
-        if reviewing {
-            let mut more = Vec::new();
-            if !proposal.ignore.is_empty() {
-                more.push(format!("{} items ignored", proposal.ignore.len()));
-            }
-            if !proposal.seeds.is_empty() {
-                more.push(format!("{} items already known", proposal.seeds.len()));
-            }
-            if !more.is_empty() {
-                body = body.child(line(more.join(" · ")).text_color(style::muted()));
-            }
+        if let Some(known) = known_text(proposal) {
+            body = body.child(line(known).text_color(style::muted()).debug_selector({
+                let key = key.clone();
+                move || format!("watch-setup-{key}-known")
+            }));
         }
         for caveat in &proposal.caveats {
             body = body.child(warning(caveat.clone(), style::wait()));
@@ -940,37 +921,12 @@ impl ChatView {
                 }))
             })
         };
-        let review = {
-            let watch = id.clone();
-            let label = if reviewing {
-                "Hide details"
-            } else {
-                "Review sources"
-            };
-            ui::button(format!("watch-review-{key}"), label, Tone::Secondary, true)
-                .relative()
-                .children(crate::dev_control::maybe_target({
-                    let key = key.clone();
-                    move || format!("watch-review-{key}")
-                }))
-                .debug_selector({
-                    let key = key.clone();
-                    move || format!("watch-review-{key}")
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if !this.watches.reviewing.remove(&watch) {
-                        this.watches.reviewing.insert(watch.clone());
-                    }
-                    this.invalidate(cx);
-                }))
-        };
         let note = match (&blocked, recheck) {
             (Some(_), Recheck::StillBlocked) => "Still blocked: nothing changed",
             (Some(_), _) => "Fix the problems above to start it",
             (None, _) => "Start runs these commands on its schedule",
         };
         let foot = ui::card_foot(true)
-            .child(review)
             .child(div().flex_1().min_w_0().truncate().child(note))
             .child(cancel)
             .children(again)
@@ -1627,6 +1583,27 @@ pub(crate) mod tests {
             path: path.into(),
             sha256: "0".repeat(64),
         })]
+    }
+
+    #[test]
+    fn the_known_line_counts_ignored_and_known_items() {
+        let s = summary("w1", WatchState::Draft {});
+        let mut p = detail(&s, vec![]).spec.proposal;
+        assert_eq!(known_text(&p), None);
+        let key = chasm_protocol::WatchKey {
+            source: "tori".into(),
+            id: "1".into(),
+        };
+        p.ignore = vec![key.clone()];
+        assert_eq!(known_text(&p).as_deref(), Some("1 item ignored"));
+        let seed = chasm_protocol::WatchSeed { key, last: None };
+        p.seeds = vec![seed.clone(), seed];
+        assert_eq!(
+            known_text(&p).as_deref(),
+            Some("1 item ignored · 2 items already known")
+        );
+        p.ignore.clear();
+        assert_eq!(known_text(&p).as_deref(), Some("2 items already known"));
     }
 
     #[test]

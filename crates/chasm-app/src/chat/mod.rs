@@ -1948,11 +1948,8 @@ impl ChatView {
         // the transcript it was proposed.
         let drafts = watches::drafts(watches).map(|w| {
             let rechecking = self.actions.read(cx).rechecking(self.session, &w.id);
-            let (shown, reviewing, menu, recheck) = self.watches.card_state(w, rechecking);
-            (
-                w.created_ms,
-                model::watch_setup(w, shown, reviewing, menu, recheck),
-            )
+            let (shown, menu, recheck) = self.watches.card_state(w, rechecking);
+            (w.created_ms, model::watch_setup(w, shown, menu, recheck))
         });
         let extra = notices.chain(cards).chain(drafts);
         findings::place(&mut rows, extra, main_at, footer_at);
