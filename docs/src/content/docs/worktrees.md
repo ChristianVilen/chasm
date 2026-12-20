@@ -1,0 +1,150 @@
+---
+title: Worktrees
+description: Run parallel tasks in isolated git worktrees, check out pull requests, rebase and merge cleanly, and restore removed worktrees from 30-day snapshots.
+---
+
+Git worktrees let you work on several branches of the same repository at once without stashing or switching branches. Chasm is built around this workflow: every worktree gets its own card in the sidebar, its own [agent sessions](/agents/), and its own [terminal tabs](/terminals/).
+
+## Projects and worktrees in the sidebar
+
+Chasm organizes your workspace as a two-level hierarchy:
+
+- **Projects** sit at the top level. A project is usually a git repository (or a plain folder if you are working outside git).
+- **Worktrees** sit inside each git project—the main checkout plus any linked worktrees you create.
+
+Each worktree holds its own tabs, agents, and terminals, and displays its branch name, live agent status, and pull request status when a GitHub PR is open for that branch. You can drag projects and worktrees into any order you prefer, or switch the sidebar to sort worktrees by recent activity so branches that need your attention float to the top.
+
+## Creating a worktree
+
+Open a new worktree from a project's menu or the command palette. You can:
+
+- **Start a new branch** from your repository's default base branch (or another branch you pick).
+- **Check out an existing local branch** into its own worktree.
+- **Skip naming the branch**—if you create a worktree along with an initial agent prompt and leave the branch name blank, Chasm generates a short branch name from your prompt automatically.
+
+By default, new worktrees are created in a sibling directory named `<project>__worktrees/<branch-slug>` next to your main checkout (customizable in [Configuration](/configuration/#worktree-defaults)).
+
+As Chasm creates the worktree, it runs through your repository's setup steps in order:
+
+1. Creates the git worktree and branch.
+2. Copies or symlinks any files listed in `.chasm.yaml` (such as `.env` files or shared notes).
+3. Runs your `post_create` hooks (such as installing dependencies).
+4. Opens any default pane layout configured for the project.
+
+If a step fails—for example, a dependency install fails while offline—Chasm keeps what succeeded and lets you retry from the failed step without starting over.
+
+## Checking out pull requests
+
+When a project has a GitHub remote, you can open any open pull request directly in its own worktree:
+
+- If a worktree already has that PR's branch checked out, Chasm switches straight to it instead of creating a duplicate.
+- For PRs from a fork, Chasm automatically adds a `fork-<owner>` remote, fetches the branch, and sets up upstream tracking so you can push updates straight back to the PR.
+- If the fork's branch name collides with your default branch or an existing local branch, Chasm names the local branch `<owner>-<branch>`.
+
+## Serialized rebase and merge
+
+When a worktree's branch is ready to update or land, you can **Rebase** or **Merge** it directly from the worktree's menu or [keyboard shortcuts](/keyboard-shortcuts/).
+
+- **Rebase** replays your branch onto its base branch. If a conflict occurs, the rebase pauses in that worktree, names the conflicted files, and offers to open a terminal right there so you can resolve them.
+- **Merge** rebases the branch onto its target branch (when needed), runs your repository's `pre_merge` hooks (such as tests or a merge gate), and fast-forwards the target branch. If a conflict would happen or a hook fails, nothing on the target branch changes.
+- **Merge and remove** runs the merge and immediately removes the worktree and its branch once the merge succeeds.
+
+Because multiple agents often finish work around the same time, Chasm **serializes merges targeting the same branch**. If two worktrees merge into `main` at once, they take turns cleanly—the second waits for the first to finish, rebases onto the updated `main`, runs its `pre_merge` checks, and then fast-forwards—preventing race conditions and broken merges.
+
+Rebasing and merging are blocked while an agent in that worktree is actively running a turn, so git operations never collide with live edits.
+
+## Cleaning up worktrees
+
+### Removing a single worktree
+
+Before removing a worktree, Chasm inspects it for uncommitted changes, unpushed commits, and running processes:
+
+- **Clean worktrees** with nothing running are removed immediately.
+- **Worktrees with changes or active processes** open a confirmation sheet showing exactly what exists only in that worktree and what is still running there, letting you stop processes, keep or delete the local branch, or cancel.
+
+If a worktree contains large ignored directories like `target` or `node_modules`, Chasm moves the directory into an internal trash folder so the removal feels instant, then deletes the files in the background at low disk priority.
+
+### Bulk cleanup
+
+Open **Cleanup** from a project's menu (or across all projects) to review worktrees that are ready to retire. Chasm groups candidates by why they can be removed:
+
+- **PR merged** (preselected for removal along with their local branches)
+- **Nothing beyond base** (no commits ahead of the base branch)
+- **PR closed**
+- **Remote branch gone**
+- **Idle** (no activity for 14 days by default; adjustable via `worktree.cleanup.idle_after`)
+
+If you want merged worktrees removed automatically without opening Cleanup, list the project name under `worktree.remove_on_merge` in your [user configuration](/configuration/#worktree-defaults). Chasm will only auto-remove a merged worktree when nothing is holding it (no unmerged changes or running processes).
+
+## 30-day snapshots
+
+Every time Chasm removes a worktree—whether manually, through bulk Cleanup, or automatically after a merge—it first saves a **snapshot** inside your git repository (stored as a git ref for **30 days**).
+
+A snapshot preserves:
+
+- The worktree's `HEAD` commit (keeping its commits reachable even if the branch was deleted)
+- Staged changes in the git index
+- Unstaged modifications and untracked files
+
+Ignored files (such as build artifacts and `node_modules`) are not stored in snapshots.
+
+To bring a removed worktree back, open **Recently removed** from the project's menu and choose the snapshot to restore. Chasm recreates the worktree with its commits, staged changes, and working files intact—putting it back on its original branch and path if free, or creating `<branch>-restored` otherwise. Restore skips `post_create` hooks so nothing alters your recovered files.
+
+## Per-repo workflows with `.chasm.yaml`
+
+Commit a `.chasm.yaml` file in your repository root (or inside a monorepo package directory) to share worktree setup across everyone working in the repo. When you create a worktree from a subdirectory in a monorepo, Chasm looks upward for the nearest `.chasm.yaml` and scopes file copying, hooks, and working directories to that package.
+
+```yaml
+worktree:
+  main_branch: main
+  base_branch: main
+  rebase: true
+
+  files:
+    copy:
+      - .env.local
+    symlink:
+      - history
+      - AGENTS.md
+
+  hooks:
+    post_create:
+      - npm install
+    pre_merge:
+      - npm test
+    pre_remove:
+      - scripts/stop-dev-server || true
+
+  panes:
+    - kind: agent
+      focus: true
+    - kind: terminal
+      split: right
+      percent: 40
+      command: npm run dev
+
+ci:
+  notify_success: true
+```
+
+Hooks run in `bash -c` by default (customizable via `worktree.hook_shell`) with these environment variables set:
+
+| Variable | Description |
+| --- | --- |
+| `CHASM_HANDLE` | Worktree directory name (slug) |
+| `CHASM_WORKTREE` | Absolute path to the worktree |
+| `CHASM_PROJECT_ROOT` | Absolute path to the repository's main checkout |
+| `CHASM_CONFIG_DIR` | Directory containing the active `.chasm.yaml` |
+| `CHASM_BRANCH` | Current branch name (in `pre_merge` hooks) |
+| `CHASM_TARGET_BRANCH` | Target branch being merged into (in `pre_merge` hooks) |
+
+See [Configuration](/configuration/#project-configuration-chasmyaml) for the full list of `.chasm.yaml` options and how they combine with your personal defaults.
+
+### Migrating from `.workmux.yaml`
+
+Chasm does not read `.workmux.yaml` directly—existing Workmux files stay inactive until you migrate them to `.chasm.yaml`. The structure is closely aligned:
+
+- Wrap `main_branch`, `base_branch`, `files`, `panes`, and hooks under a top-level `worktree:` key, with `post_create`, `pre_merge`, and `pre_remove` nested under `worktree.hooks:`.
+- Replace Workmux pane splits (`horizontal` / `vertical`) with `right` / `down`, `percentage` with `percent`, and agent panes with `kind: agent` (terminal panes use `kind: terminal`).
+- Rename Workmux hook variables to Chasm's equivalents: `WM_HANDLE` / `WORKMUX_HANDLE` → `CHASM_HANDLE`, `WM_WORKTREE_PATH` → `CHASM_WORKTREE`, `WM_PROJECT_ROOT` → `CHASM_PROJECT_ROOT`, `WM_CONFIG_DIR` → `CHASM_CONFIG_DIR`, `WM_BRANCH` → `CHASM_BRANCH`, and `WM_TARGET_BRANCH` → `CHASM_TARGET_BRANCH`.
+- Personal path and naming preferences (`worktree_dir`, `worktree_naming`, `worktree_prefix`, `hook_shell`) belong in your personal `~/.config/chasm/config.yaml` rather than the repo's `.chasm.yaml`.

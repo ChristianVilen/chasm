@@ -1,0 +1,136 @@
+---
+title: Keyboard Shortcuts
+description: Navigate Chasm without a mouse using tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and the command palette.
+---
+
+Chasm is built to be driven entirely from the keyboard. **Prefix keys** (inspired by tmux) and **direct shortcuts** work side by side—use whichever fits your muscle memory, or customize both in [Configuration](/configuration/).
+
+## Finding any shortcut in the app
+
+You never have to memorize everything up front:
+
+- **All shortcuts card:** Press `⌘/` (macOS) or `Ctrl+Shift+I` (Linux/Windows) to open a live cheat sheet of your active bindings.
+- **Prefix help card:** Press `<prefix> ?` while the prefix is armed to see every prefix key (actions that don't apply to the current pane are dimmed).
+- **Command palette:** Press `⇧⌘P` (macOS), `Ctrl+Shift+P` (Linux/Windows), or `<prefix> :` to fuzzy-search every action and configured popup, with its shortcut shown right beside it.
+
+## How the prefix key works
+
+The default prefix key is:
+
+- **macOS:** `⌃F` (`Ctrl+F`)
+- **Linux & Windows:** `Ctrl+Shift+Space`
+
+Press and release the prefix key, then press the command key. Press the prefix key **twice** to send it through to the active terminal or editor (for example, `⌃F ⌃F` moves forward a character in an editor or sends `Ctrl+F` to a terminal app).
+
+### Two-key sequences and sticky modes
+
+A few prefix keys lead a two-key sequence:
+
+- **`a` for agents:** Bare keys act on shells (`c`, `v`, `s`); prefixing with `a` acts on agents (`a c` new agent tab, `a v` / `a s` agent splits, `a n` new worktree with agent, `a i` agent in…).
+- **`r` to resize (sticky):** Press `<prefix> r`, then tap `h`/`j`/`k`/`l` or arrow keys repeatedly to move dividers. Press any other key to exit resize mode.
+- **`m` to move/swap (sticky):** Press `<prefix> m`, then tap `h`/`j`/`k`/`l` (or arrows, `b`/`n`) to swap panes, or `u`/`d` to move the current project up or down in the sidebar.
+
+If you prefer direct shortcuts only, you can disable the prefix key by setting `keys.prefix_key: none` in [Configuration](/configuration/).
+
+> **Terminal passthrough:** On macOS, all direct shortcuts use `⌘` so they never conflict with terminal programs. On Linux and Windows, direct shortcuts use `Ctrl+Shift+…` (plus `Ctrl+Tab`, `Ctrl+PgUp/PgDn`, and `Ctrl+±/0`) so plain `Ctrl` and `Alt` chords go straight to your shell or editor.
+
+## Panes and splits
+
+| Action | Prefix | macOS | Linux / Windows |
+| --- | --- | --- | --- |
+| Split terminal right | `v` (or `%`) | `⌘D` | `Ctrl+Shift+D` |
+| Split terminal down | `s` (or `"`) | `⇧⌘D` | `Ctrl+Shift+E` |
+| Split agent right | `a v` | `⌘\` | — |
+| Split agent down | `a s` | `⇧⌘\` | — |
+| Focus pane (left/down/up/right) | `h` `j` `k` `l` (or arrows) | `⌃⌘H/J/K/L`, `⌃⌘Arrows`, `⌥⌘Arrows` | `Ctrl+Shift+H/J/K/L` |
+| Next / previous pane | `o` (next) | `⌥⌘]` / `⌥⌘[` | `Ctrl+Shift+PgDn` / `Ctrl+Shift+PgUp` |
+| Move / swap pane | `m` then `h`/`j`/`k`/`l` (or `{` / `}`) | `⌥⇧⌘Arrows` | — |
+| Resize pane | `r` then `h`/`j`/`k`/`l` (or arrows) | `⌃⇧⌘Arrows` | — |
+| Zoom / unzoom pane | `z` | `⌃⌘Z` or `⇧⌘↩` | `Ctrl+Shift+Enter` |
+| Close pane | `x` | `⌘W` | `Ctrl+Shift+W` |
+
+## Tabs (windows)
+
+Each worktree has its own strip of tabs (called windows in tmux terminology) that can hold agents, terminals, or mixed splits.
+
+| Action | Prefix | macOS | Linux / Windows |
+| --- | --- | --- | --- |
+| New agent tab | `a c` (or `a a`) | `⌘T` | `Ctrl+Shift+T` |
+| New shell tab | `c` | `⌥⌘T` | `Ctrl+Shift+N` |
+| New agent / shell in… | `a i` / `⌃I` | `⌘I` / `⇧⌘I` | — |
+| Next / previous tab | `n` / `b` | `⇧⌘]` / `⇧⌘[` (or `⌃⌘N` / `⌃⌘P`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Jump to tab 1–9 | `1`–`9` | `⌘1`–`9` | — |
+| Last active tab | `Tab` | — | — |
+| Choose window (switcher) | `w` | `⌘P` | `Ctrl+Shift+O` |
+| Rename tab | `,` | `⇧⌘R` | — |
+| Close tab | `q` (or `&`) | `⇧⌘W` | — |
+| Navigate back / forward | — | `⌘[` / `⌘]` | `Ctrl+PgUp` / `Ctrl+PgDn` |
+| Reopen side chat | — | `⇧⌘T` | — |
+
+## Sidebar, worktrees, and projects
+
+The first 9 visible rows in the sidebar display a small `1`–`9` badge so you can jump straight to an active agent or terminal across projects without touching the mouse.
+
+| Action | Prefix | macOS | Linux / Windows |
+| --- | --- | --- | --- |
+| Jump to sidebar row 1–9 | — | `⌥⌘1`–`9` | *(bind in config)* |
+| Next / previous sidebar row | `)` / `(` | `⌥⌘J` / `⌥⌘K` | — |
+| Next agent needing attention | `Space` | `⇧⌘A` | `Ctrl+Shift+A` |
+| New worktree (with agent) | `a n` | `⌘N` | — |
+| Switch project | `⌃J` | `⌘J` | — |
+| Last project | `⌃L` | — | — |
+| Focus on current project | `⌃O` | `⌥⌘F` | — |
+| Move project up / down | `m u` / `m d` | `⌥⇧⌘K` / `⌥⇧⌘J` | — |
+| Show / hide sidebar | `⌃S` | `⌃⌘S` | `Ctrl+Shift+X` |
+| Show / hide changes (diff) panel | `d` | `⌘B` | `Ctrl+Shift+B` |
+| Maximise changes panel | `⌃E` | `⇧⌘B` | — |
+| Open worktree in editor | `e` | `⌘O` | — |
+| Rename session | `$` | `⌃⌘R` | — |
+| Archive session | `⌃A` | `⌃⌘A` | — |
+| Remove / clean up worktrees | `⌃X` / `⌃W` | — | — |
+
+## Popups
+
+Press `<prefix> p` to toggle a floating overlay terminal scoped to the current worktree. It stays alive in the background when you hide it, so you can pop it open for quick git commands or checks and dismiss it right back to your chat.
+
+You can also define custom popups (such as a fuzzy file picker or `lazygit`) and bind them to prefix or direct keys—see [Terminals](/terminals/) and [Configuration](/configuration/).
+
+## Switching between agents and terminals
+
+A few fast patterns for bouncing between chats and shells:
+
+- **Within a split layout:** Use `<prefix> h/j/k/l` (or `⌃⌘H/J/K/L` on macOS, `Ctrl+Shift+H/J/K/L` on Linux/Windows) to move directly between an agent pane and a terminal split beside it, or `<prefix> o` to cycle panes.
+- **Across tabs in a worktree:** Use `<prefix> Tab` to flip between your last two tabs, or `⌘1`–`9` / `<prefix> 1`–`9` for direct tab jumps.
+- **Across worktrees and projects:** Use `⌥⌘1`–`9` (macOS) for numbered sidebar jumps, or `<prefix> Space` (`⇧⌘A` / `Ctrl+Shift+A`) to jump straight to the next agent waiting on your input or approval.
+
+## Chat composer
+
+| Action | Key |
+| --- | --- |
+| Send prompt (or steer a running turn) | `Enter` (or `⌘↩` on macOS, `Ctrl+Enter` on Linux/Windows) |
+| Queue follow-up while agent is running | `⌥Enter` (`Alt+Enter`) |
+| Stop running turn (when composer is empty) | `Esc` |
+| Cycle agent (before first message) / mode (after) | `⇧Tab` |
+| Increase / decrease reasoning effort | `⌥↑` / `⌥↓` (`Alt+Up` / `Alt+Down`) |
+| Stash draft | `⌘S` (macOS) / `Ctrl+S` (Linux/Windows) |
+| Recall previous / next prompt | `↑` / `↓` at the first / last line |
+| Slash commands / file mentions | `/` at start of prompt · `@` anywhere |
+
+On macOS, you can also open the composer pickers directly: `⌥⌘A` (agent), `⌥⌘O` (model), `⌥⌘U` (mode), and `⌥⌘E` (reasoning effort).
+
+## App, search, and profiles
+
+| Action | Prefix | macOS | Linux / Windows |
+| --- | --- | --- | --- |
+| Command palette | `:` | `⇧⌘P` | `Ctrl+Shift+P` |
+| Search past sessions | — | `⌘K` | `Ctrl+Shift+S` |
+| Open history | — | `⌘Y` | `Ctrl+Shift+Y` |
+| Find in pane (next / prev) | — | `⌘F` (`⌘G` / `⇧⌘G`) | `Ctrl+Shift+F` (`Ctrl+Shift+G` / `Ctrl+Shift+R`) |
+| Switch profile / last profile | `⌃P` / — | `⇧⌘U` / `⇧⌘J` | — |
+| Select theme | `t` | — | — |
+| Annotate local browser preview | — | `⇧⌘M` | `Ctrl+Shift+M` |
+| Larger / smaller / reset text size | — | `⌘+` / `⌘-` / `⌘0` | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
+| All shortcuts card | `?` | `⌘/` | `Ctrl+Shift+I` |
+| Settings | — | `⌘,` | — |
+
+See [Configuration](/configuration/) to rebind any prefix, direct, or composer shortcut, or to add custom popups and scripts.
