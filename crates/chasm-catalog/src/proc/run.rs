@@ -52,6 +52,9 @@ pub struct Run {
     pub stdout_eof: bool,
     /// [`Run::wait`] stops the child once stdout passes its cap.
     stop_at_cap: bool,
+    /// [`Run::wait`] kills what is left of the process group once the child
+    /// exits.
+    kill_group_at_exit: bool,
     stderr: Vec<u8>,
     stderr_truncated: bool,
     /// When reading lines: each stream's unfinished line, and the lines
@@ -205,6 +208,7 @@ impl Run {
             stdout: Vec::new(),
             stdout_truncated: false,
             stop_at_cap: false,
+            kill_group_at_exit: false,
             stdout_eof: false,
             stderr: Vec::new(),
             stderr_truncated: false,
@@ -277,6 +281,44 @@ impl Run {
         self.stop_at_cap = true;
     }
 
+    /// Makes [`Run::wait`] kill what is left of the child's process group,
+    /// such as a background descendant, once the child exits and its output
+    /// is read. The child is reaped only after, so its pid still names its
+    /// group when the group is killed.
+    pub fn kill_group_at_exit(&mut self) {
+        self.kill_group_at_exit = true;
+    }
+
+    /// The child's exit status, once it has exited, reaped. See
+    /// [`Run::kill_group_at_exit`].
+    fn exited(&mut self) -> io::Result<Option<ExitStatus>> {
+        if !self.kill_group_at_exit {
+            return self.child.try_wait();
+        }
+        #[cfg(unix)]
+        {
+            let pid = Pid::from_child(&self.child);
+            let exited = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            match waitid(WaitId::Pid(pid), exited) {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(rustix::io::Errno::INTR) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            }
+            self.drain()?;
+            let _ = kill_process_group(pid, Signal::KILL);
+            self.child.wait().map(Some)
+        }
+        #[cfg(windows)]
+        {
+            let Some(status) = self.child.try_wait()? else {
+                return Ok(None);
+            };
+            self.drain()?;
+            let _ = self.job.terminate();
+            Ok(Some(status))
+        }
+    }
+
     /// Waits for the child to exit, stopping its process group after
     /// `timeout` (see [`Run::terminate`]), or once stdout passes its cap
     /// if [`Run::stop_at_cap`] was called. Returns `None` when stopped.
@@ -290,7 +332,7 @@ impl Run {
     ) -> io::Result<Option<ExitStatus>> {
         let deadline = Instant::now().checked_add(timeout);
         let status = loop {
-            if let Some(status) = self.child.try_wait()? {
+            if let Some(status) = self.exited()? {
                 self.reaped = true;
                 break Some(status);
             }
@@ -594,6 +636,28 @@ mod tests {
         };
         // SAFETY: `t` is valid; the remaining time isn't wanted.
         unsafe { libc::nanosleep(&t, std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn a_descendant_left_at_exit_is_killed_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let descendant = dir.path().join("descendant");
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            r#"sleep 120 > /dev/null 2>&1 & echo $! > "$0"; echo done"#,
+        ])
+        .arg(&descendant);
+        let mut run = Run::spawn(&mut cmd, 1024).unwrap();
+        run.kill_group_at_exit();
+        assert!(run.wait(WAIT).unwrap().unwrap().success());
+        assert_eq!(run.stdout, b"done\n");
+        assert!(run.stdout_eof);
+        let pid = std::fs::read_to_string(&descendant).unwrap();
+        let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+        wait_until("the descendant to die", || {
+            rustix::process::test_kill_process(pid).is_err()
+        });
     }
 
     #[test]

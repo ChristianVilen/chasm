@@ -288,11 +288,17 @@ fn release_stale(db: &rusqlite::Connection) -> rusqlite::Result<usize> {
     )
 }
 
-/// The arguments of a `claude` call, after the program and before the
-/// message:
-/// no tools, hooks, MCP servers or slash commands, and no session kept.
-/// Only the user's settings are read, for the account's login.
+/// The arguments of a `claude` call for a title, after the program and
+/// before the message ([`claude_args`]).
 fn argv(model: &str) -> Vec<String> {
+    claude_args(model, INSTRUCTIONS)
+}
+
+/// The arguments of a `claude` call with `system_prompt`, after the
+/// program and before the message: no tools, hooks, MCP servers or slash
+/// commands, and no session kept. Only the user's settings are read, for
+/// the account's login.
+pub(crate) fn claude_args(model: &str, system_prompt: &str) -> Vec<String> {
     [
         "-p",
         "--model",
@@ -309,7 +315,7 @@ fn argv(model: &str) -> Vec<String> {
         "--settings",
         r#"{"disableAllHooks":true}"#,
         "--system-prompt",
-        INSTRUCTIONS,
+        system_prompt,
     ]
     .map(str::to_owned)
     .into()
@@ -335,6 +341,63 @@ fn call(
     env: &std::collections::BTreeMap<String, String>,
     dir: &Path,
 ) -> Result<String, String> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    match ask(program, args, env, dir, TIMEOUT, 64 << 10, &never, false) {
+        Ok(answer) => Ok(String::from_utf8_lossy(&answer.stdout).into_owned()),
+        Err(AskError::TimedOut) => Err(format!("no answer in {}s", TIMEOUT.as_secs())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A tool-less agent's answer ([`ask`]).
+pub(crate) struct Answer {
+    /// Its stdout, up to the cap.
+    pub stdout: Vec<u8>,
+    /// It went past the cap, so `stdout` is only its start.
+    pub truncated: bool,
+    /// It reached its end of file, so `stdout` is all of it up to the cap.
+    pub eof: bool,
+}
+
+/// Why [`ask`] has no answer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AskError {
+    /// The program didn't start.
+    Start(String),
+    /// It failed: its exit status and [`reason`].
+    Failed(String),
+    TimedOut,
+    /// `stop` was set.
+    Stopped,
+}
+
+impl std::fmt::Display for AskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AskError::Start(e) | AskError::Failed(e) => f.write_str(e),
+            AskError::TimedOut => f.write_str("no answer in time"),
+            AskError::Stopped => f.write_str("stopped"),
+        }
+    }
+}
+
+/// Runs `program`, a tool-less agent, with `args` and `env` only, in
+/// `dir`, with no stdin, in a process group of its own: its stdout, kept
+/// up to `cap` bytes, if it succeeded within `timeout`. The group is
+/// killed at the deadline, once `stop` is set, and if this thread unwinds.
+/// `strict` also stops it once its output passes `cap` and kills what is
+/// left of its group when it exits.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ask(
+    program: &str,
+    args: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+    dir: &Path,
+    timeout: Duration,
+    cap: usize,
+    stop: &std::sync::atomic::AtomicBool,
+    strict: bool,
+) -> Result<Answer, AskError> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -343,22 +406,43 @@ fn call(
         .current_dir(dir)
         .stdin(Stdio::null());
     chasm_core::spawn::reset_signal_mask(&mut command);
-    let mut run =
-        Run::spawn(&mut command, 64 << 10).map_err(|e| format!("cannot start {program}: {e}"))?;
-    match run.wait(TIMEOUT).map_err(|e| e.to_string())? {
-        Some(status) if status.success() => Ok(String::from_utf8_lossy(&run.stdout).into_owned()),
+    let mut run = Run::spawn(&mut command, cap)
+        .map_err(|e| AskError::Start(format!("cannot start {program}: {e}")))?;
+    if strict {
+        run.stop_at_cap();
+        run.kill_group_at_exit();
+    }
+    let status = run
+        .wait_until(timeout, stop)
+        .map_err(|e| AskError::Failed(e.to_string()))?;
+    match status {
+        Some(status) if status.success() => Ok(Answer {
+            stdout: std::mem::take(&mut run.stdout),
+            truncated: run.stdout_truncated,
+            eof: run.stdout_eof,
+        }),
         Some(status) => {
             let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
-            Err(format!("{status}: {}", reason(&run.log().text, &stdout)))
+            Err(AskError::Failed(format!(
+                "{status}: {}",
+                reason(&run.log().text, &stdout)
+            )))
         }
-        None => Err(format!("no answer in {}s", TIMEOUT.as_secs())),
+        None if stop.load(std::sync::atomic::Ordering::Acquire) => Err(AskError::Stopped),
+        // Stopped at the cap.
+        None if strict && run.stdout_truncated => Ok(Answer {
+            stdout: std::mem::take(&mut run.stdout),
+            truncated: true,
+            eof: false,
+        }),
+        None => Err(AskError::TimedOut),
     }
 }
 
 /// Why a call failed, from its output: the last line of its stderr, else
 /// of its stdout, where `claude -p` writes an error such as not being
 /// signed in. Cut to [`MAX_REASON`] characters.
-fn reason(stderr: &str, stdout: &str) -> String {
+pub(crate) fn reason(stderr: &str, stdout: &str) -> String {
     let last = |text: &str| {
         text.lines()
             .rev()
