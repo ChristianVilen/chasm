@@ -274,13 +274,19 @@ impl Render for DeleteHistory {
                     .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
             );
         }
+        let host_suffix = crate::hosts::HostRegistry::try_global(cx)
+            .and_then(|r| r.read(cx).host_suffix(self.hub.read(cx).host()));
+        let heading = match host_suffix {
+            Some(suffix) => format!("Delete this session {suffix}?"),
+            None => "Delete this session?".to_owned(),
+        };
         let name = crate::history_hit::title_text(&self.hit, cx);
         let body = self.body(cx);
         sheet(
             KEY_CONTEXT,
             &self.focus,
             window,
-            title("Delete this session?", "", cx),
+            title(&heading, "", cx),
             div()
                 .flex()
                 .flex_col()

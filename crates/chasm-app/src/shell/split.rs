@@ -1711,6 +1711,33 @@ impl Shell {
                 .ty(branch)
                 .child(SharedString::from(text))
         };
+        let host_badge = crate::hosts::HostRegistry::try_global(cx).and_then(|reg| {
+            let reg = reg.read(cx);
+            if !reg.is_multi_host() && self.host.id().is_local() {
+                return None;
+            }
+            let name = reg.host_display_name(self.host.id()).to_owned();
+            let color = if self.host.id().is_local() {
+                style::muted()
+            } else {
+                style::accent()
+            };
+            Some(
+                div()
+                    .id(SharedString::from(format!("header-host-{id}")))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S6)
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(color)
+                            .child(SharedString::from(name)),
+                    ),
+            )
+        });
         let place = agent
             .and_then(|a| self.model.place(a))
             .map(|(project, base, at)| {
@@ -1836,6 +1863,7 @@ impl Shell {
             .when_some(bypass, |m, b| m.child(sep()).child(b))
             .children(beats)
             .children(watches)
+            .when_some(host_badge, |m, h| m.child(with_sep(h, 0.)))
             .when_some(place, |m, p| m.child(with_sep(p, 10000.)))
             .children(stats)
             .children(pr);

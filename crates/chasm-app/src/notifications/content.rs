@@ -23,11 +23,25 @@ const SEPARATOR: &str = " · ";
 
 /// The banner for `row`, drawing attention for `reason`. `preview` is the
 /// session's peek ([`chasm_protocol::FetchReq::Peek`]), when it came.
+#[cfg(test)]
 pub fn content(
     row: &SessionSummary,
     rows: &HashMap<Key, Row>,
     reason: &AttentionReason,
     preview: Option<&PeekPreview>,
+) -> Content {
+    content_for_host(row, rows, reason, preview, None, None)
+}
+
+/// Same as [`content`], prepending `host_label` to the subtitle and scoping
+/// the notification thread when multi-host mode or a remote host is active.
+pub fn content_for_host(
+    row: &SessionSummary,
+    rows: &HashMap<Key, Row>,
+    reason: &AttentionReason,
+    preview: Option<&PeekPreview>,
+    host_label: Option<&str>,
+    host_thread_id: Option<&str>,
 ) -> Content {
     let project = project_name(row, rows);
     let title = row
@@ -37,6 +51,9 @@ pub fn content(
         .filter(|t| !t.is_empty())
         .map(|t| clip(t, TITLE_CHARS));
     let mut subtitle = Vec::new();
+    if let Some(host) = host_label.map(str::trim).filter(|h| !h.is_empty()) {
+        subtitle.push(host.to_owned());
+    }
     if title.is_some()
         && let Some(project) = &project
     {
@@ -44,14 +61,19 @@ pub fn content(
     }
     subtitle.extend(worktree_label(row, rows));
     subtitle.extend(profile_label(row, rows));
+    let thread_base = match &row.project {
+        Some(project) => format!("project:{}", project.0),
+        None => format!("session:{}", row.id),
+    };
+    let thread = match host_thread_id.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(id) => format!("host:{id}:{thread_base}"),
+        None => thread_base,
+    };
     Content {
         title: title.or(project).unwrap_or_else(|| "Chasm".to_owned()),
         subtitle: subtitle.join(SEPARATOR),
         body: body(row, reason, preview),
-        thread: match &row.project {
-            Some(project) => format!("project:{}", project.0),
-            None => format!("session:{}", row.id),
-        },
+        thread,
     }
 }
 

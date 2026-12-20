@@ -51,7 +51,10 @@ impl Shell {
             Selection::Agent(session) => match self.all.agent(session) {
                 None => self.hint("That agent is gone", cx),
                 Some(agent) if agent.archived() => self.hint("That agent is archived", cx),
-                Some(_) => self.show(target, cx),
+                Some(_) => {
+                    self.allow_mark_seen_for(session, cx);
+                    self.show(target, cx)
+                }
             },
             Selection::Terminal(id) => match self.all.shell(id) {
                 None => self.hint("That shell is gone", cx),

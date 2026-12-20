@@ -251,6 +251,14 @@ impl SyncState {
             return false;
         }
         self.explicitly_disconnected = disconnected;
+        if disconnected {
+            self.conn = ConnState::Disconnected;
+            self.daemon_ready = false;
+            self.edges.clear();
+            self.browsers.clear();
+            self.browser_calls.clear();
+            self.dirty.extend(self.store.handles().map(|h| (h, None)));
+        }
         self.status_changed = true;
         true
     }
@@ -456,6 +464,24 @@ impl SyncState {
     /// Applies one event. A [`Desync`] asks for the handle to be
     /// resubscribed; its last view stays meanwhile.
     pub fn apply(&mut self, event: Event) -> Option<Desync> {
+        // Ignore late transport/state events while the user has explicitly
+        // disconnected this host so a stale in-flight handshake cannot flip
+        // status back to connected, advance connection generation, or fire
+        // attention edges.
+        if self.explicitly_disconnected {
+            match event {
+                Event::State(_)
+                | Event::Welcome { .. }
+                | Event::IdentityChanged(_)
+                | Event::DaemonReady
+                | Event::ConnectFailed(_)
+                | Event::Attention { .. }
+                | Event::OpenBrowser(_)
+                | Event::BrowserCall { .. } => return None,
+                Event::Ack { .. } | Event::Fetched { .. } => {}
+                _ => return None,
+            }
+        }
         match &event {
             Event::State(state) if *state != self.conn => {
                 self.conn = state.clone();

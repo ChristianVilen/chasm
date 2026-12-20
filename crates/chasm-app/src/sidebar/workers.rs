@@ -340,7 +340,12 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     };
     let row = a.row;
     let selected = cx.props.selected.is_some_and(|s| l.shows(s));
-    let (glyph, color) = agent_glyph(row);
+    let (raw_glyph, raw_color) = agent_glyph(row);
+    let (glyph, color) = if cx.props.offline && raw_glyph == Icon::StatusRunning {
+        (Icon::StatusIdle, style::muted())
+    } else {
+        (raw_glyph, raw_color)
+    };
     let needs = row.is_some_and(|r| r.needs_attention() && r.needs_you);
     let shrinks = |mut d: Div, by: f32| {
         d.style().flex_shrink = Some(by);
@@ -396,7 +401,12 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
             Some((label.to_owned(), color))
         }
         // No tooltip: the card says it in full.
-        false => clock::slot(r, cx.now_ms).map(|slot| (slot.text, slot.color)),
+        false => if cx.props.offline {
+            cx.props.frozen_ms.and_then(|ms| clock::slot(r, ms))
+        } else {
+            clock::slot(r, cx.now_ms)
+        }
+        .map(|slot| (slot.text, slot.color)),
     });
     let group = SharedString::from(format!("ag-{}", a.id));
     let highlighted = selected || cx.props.chosen.contains(&a.id);

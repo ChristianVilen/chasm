@@ -30,6 +30,8 @@ pub enum CloseEvent {
 
 pub struct CloseProject {
     name: String,
+    /// Optional host label suffix shown in multi-host mode or on remote hosts.
+    host_suffix: Option<String>,
     /// What closing ends, a line each.
     ends: Vec<String>,
     focus: FocusHandle,
@@ -52,7 +54,17 @@ impl CloseProject {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { name, ends, focus }
+        Self {
+            name,
+            host_suffix: None,
+            ends,
+            focus,
+        }
+    }
+
+    pub fn with_host_suffix(mut self, suffix: Option<String>) -> Self {
+        self.host_suffix = suffix;
+        self
     }
 }
 
@@ -80,7 +92,15 @@ impl Render for CloseProject {
             KEY_CONTEXT,
             &self.focus,
             window,
-            title("Close", &self.name, cx),
+            title(
+                match &self.host_suffix {
+                    Some(suffix) => format!("Close {suffix}"),
+                    None => "Close".to_owned(),
+                }
+                .as_str(),
+                &self.name,
+                cx,
+            ),
             div()
                 .flex()
                 .flex_col()

@@ -37,6 +37,7 @@ use gpui::{
 };
 use policy::{Banner, Policy, SoundGate};
 
+use crate::hosts::{HostId, HostRegistry, Hosted, ServerId};
 use crate::shell::Root;
 use crate::sync::{AttentionEdge, AttentionEdges, Lease, SyncHub};
 use crate::workspace::Selection;
@@ -46,6 +47,44 @@ actions!(notifications, [EnableBanners, DisableBanners]);
 /// What a terminal's banner tags its terminal ID with, where an agent's
 /// has its session ID.
 const TERMINAL_TAG: &str = "terminal:";
+
+/// Prefix encoding a remote host alongside its native session/terminal ID.
+const HOST_TAG_PREFIX: &str = "host:";
+
+/// Encodes a host-qualified notification target into the platform tag's ID
+/// field. Local targets keep their legacy format so upgrades continue to work.
+pub(crate) fn encode_target_tag(target: &Hosted<Selection>) -> String {
+    match (&target.host, target.value) {
+        (HostId::Local, Selection::Agent(session)) => session.to_string(),
+        (HostId::Local, Selection::Terminal(terminal)) => format!("{TERMINAL_TAG}{terminal}"),
+        (HostId::Remote(server_id), Selection::Agent(session)) => {
+            format!("{HOST_TAG_PREFIX}{server_id}:session:{session}")
+        }
+        (HostId::Remote(server_id), Selection::Terminal(terminal)) => {
+            format!("{HOST_TAG_PREFIX}{server_id}:terminal:{terminal}")
+        }
+    }
+}
+
+/// Decodes a platform notification tag's ID field into a host-qualified target.
+pub(crate) fn decode_target_tag(raw: &str) -> Option<Hosted<Selection>> {
+    if let Some(rest) = raw.strip_prefix(HOST_TAG_PREFIX) {
+        let (srv, rest) = rest.split_once(':')?;
+        let server_id = ServerId::parse(srv).ok()?;
+        let selection = if let Some(session) = rest.strip_prefix("session:") {
+            session.parse().ok().map(Selection::Agent)?
+        } else {
+            let terminal = rest.strip_prefix("terminal:")?;
+            terminal.parse().ok().map(Selection::Terminal)?
+        };
+        return Some(Hosted::new(HostId::Remote(server_id), selection));
+    }
+    let selection = match raw.strip_prefix(TERMINAL_TAG) {
+        Some(terminal) => terminal.parse().ok().map(Selection::Terminal)?,
+        None => raw.parse().ok().map(Selection::Agent)?,
+    };
+    Some(Hosted::new(HostId::Local, selection))
+}
 
 /// The file whose presence turns banners on for the channel.
 const ENABLED_FILE: &str = "app-banners-enabled";
@@ -110,8 +149,9 @@ pub struct Notifier {
     shell: Option<WindowHandle<Root>>,
     /// Following what [`Self::shell`] shows and whether it's active.
     shell_watch: Vec<Subscription>,
-    /// A clicked banner's agent or shell, until the views can show it.
-    click: Option<Selection>,
+    /// A clicked banner's host-qualified agent or shell, until the views can
+    /// show it.
+    click: Option<Hosted<Selection>>,
     /// A banner was clicked before the window was there to bring forward.
     raise: Option<Option<String>>,
 }
@@ -362,10 +402,7 @@ impl Notifier {
         let rows = current_rows(&self.hub, &self.index, cx);
         let stale = self.posted.stale(rows, |leaf| seen.contains(&leaf));
         for leaf in stale {
-            let id = match leaf {
-                Selection::Agent(session) => session.to_string(),
-                Selection::Terminal(terminal) => format!("{TERMINAL_TAG}{terminal}"),
-            };
+            let id = encode_target_tag(&Hosted::new(self.hub.read(cx).host().clone(), leaf));
             if let Some(tag) = Tag::new(self.channel.clone(), id) {
                 eprintln!("chasm-app: banner dismissed for {leaf:?}");
                 notify::dismiss(cx, &tag);
@@ -373,12 +410,15 @@ impl Notifier {
         }
     }
 
-    /// The agents and shells the window shows now.
+    /// The agents and shells the active host currently shows in the window.
     fn visible_leaves(&self, cx: &App) -> Vec<Selection> {
-        self.shell
-            .and_then(|root| root.read(cx).ok())
-            .map(|root| root.shell().read(cx).visible_leaves())
-            .unwrap_or_default()
+        let Some(root) = self.shell.and_then(|root| root.read(cx).ok()) else {
+            return Vec::new();
+        };
+        if root.active_host() != self.hub.read(cx).host() {
+            return Vec::new();
+        }
+        root.active_shell().read(cx).visible_leaves()
     }
 
     /// The agents the window shows now.
@@ -491,7 +531,13 @@ impl Notifier {
             eprintln!("chasm-app: no banner for terminal {terminal}: it is shown");
             return;
         }
-        let Some(tag) = Tag::new(self.channel.clone(), format!("{TERMINAL_TAG}{terminal}")) else {
+        let Some(tag) = Tag::new(
+            self.channel.clone(),
+            encode_target_tag(&Hosted::new(
+                self.hub.read(cx).host().clone(),
+                Selection::Terminal(terminal),
+            )),
+        ) else {
             return;
         };
         let title = match title {
@@ -606,8 +652,31 @@ impl Notifier {
         {
             return;
         }
-        let shown = content::content(row, rows, &banner.reason, preview);
-        let Some(tag) = Tag::new(self.channel.clone(), banner.session.to_string()) else {
+        let host_id = self.hub.read(cx).host().clone();
+        let (host_label, host_thread_id) = match HostRegistry::try_global(cx) {
+            Some(reg) => {
+                let reg = reg.read(cx);
+                if reg.is_multi_host() || !host_id.is_local() {
+                    (
+                        Some(reg.host_display_name(&host_id).to_owned()),
+                        Some(host_id.to_string()),
+                    )
+                } else {
+                    (None, None)
+                }
+            }
+            None => (None, None),
+        };
+        let shown = content::content_for_host(
+            row,
+            rows,
+            &banner.reason,
+            preview,
+            host_label.as_deref(),
+            host_thread_id.as_deref(),
+        );
+        let tag_id = encode_target_tag(&Hosted::new(host_id, Selection::Agent(banner.session)));
+        let Some(tag) = Tag::new(self.channel.clone(), tag_id) else {
             return;
         };
         let outcome = notify::post(cx, &tag, &shown);
@@ -658,13 +727,21 @@ impl Notifier {
             );
             return;
         }
-        let target = match tag.session().strip_prefix(TERMINAL_TAG) {
-            Some(terminal) => terminal.parse().ok().map(Selection::Terminal),
-            None => tag.session().parse().ok().map(Selection::Agent),
-        };
-        let Some(target) = target else {
+        let Some(target) = decode_target_tag(tag.session()) else {
             return;
         };
+        // Ignore clicks targeting a forgotten remote host so they never
+        // mutate or focus a similarly named local session.
+        if !target.host.is_local()
+            && !HostRegistry::try_global(cx)
+                .is_some_and(|reg| reg.read(cx).entry(&target.host).is_some())
+        {
+            eprintln!(
+                "chasm-app: ignored banner for forgotten host {}",
+                target.host
+            );
+            return;
+        }
         eprintln!("chasm-app: banner clicked for {target:?}");
         self.click = Some(target);
         if let Some(shell) = self.shell {
@@ -680,10 +757,11 @@ impl Notifier {
         self.route_click(cx);
     }
 
-    /// Opens the clicked banner's agent once the window is there and chasmd
-    /// takes actions with both views current.
+    /// Opens the clicked banner's agent once the window is there and its
+    /// owning host can route it. Stale or forgotten remote targets never
+    /// fall back to local sessions.
     fn route_click(&mut self, cx: &mut Context<Self>) {
-        if self.shell.is_none() || self.click.is_none() || !self.can_route(cx) {
+        if self.shell.is_none() || self.click.is_none() || !self.can_route_click(cx) {
             return;
         }
         // After the window has followed the views that just changed.
@@ -692,7 +770,7 @@ impl Notifier {
             let Some((shell, target)) = this
                 .update(cx, |this, cx| {
                     let shell = this.shell?;
-                    this.can_route(cx).then_some(())?;
+                    this.can_route_click(cx).then_some(())?;
                     Some((shell, this.click.take()?))
                 })
                 .ok()
@@ -702,11 +780,31 @@ impl Notifier {
             };
             shell
                 .update(cx, |root, window, cx| {
-                    (root.shell().clone())
-                        .update(cx, |shell, cx| shell.open_from_banner(target, window, cx))
+                    if let Some(host_shell) = root.shell_for(&target.host).cloned() {
+                        root.activate_host(target.host.clone(), window, cx);
+                        host_shell.update(cx, |shell, cx| {
+                            shell.open_from_banner(target.value, window, cx)
+                        });
+                    } else {
+                        (root.shell().clone()).update(cx, |shell, cx| {
+                            shell.say("That server is no longer connected", cx)
+                        });
+                    }
                 })
                 .ok();
         });
+    }
+
+    fn can_route_click(&self, cx: &App) -> bool {
+        let Some(target) = &self.click else {
+            return false;
+        };
+        if target.host.is_local() {
+            return self.can_route(cx);
+        }
+        // Remote clicks only need the target host to still be registered (or
+        // safely dropped if forgotten); never block on the local hub.
+        HostRegistry::try_global(cx).is_some()
     }
 
     fn can_route(&self, cx: &App) -> bool {
@@ -949,5 +1047,151 @@ fn current_rows<'a>(
     match hub.read(cx).view(index) {
         Some((View::Index(rows), true)) => Some(rows),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    fn sid(n: u16) -> SessionId {
+        format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
+    }
+
+    fn tid(n: u16) -> TerminalId {
+        format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
+    }
+
+    #[test]
+    fn host_qualified_tags_round_trip_and_stay_disjoint_from_local() {
+        let local_agent = Hosted::new(HostId::Local, Selection::Agent(sid(1)));
+        let remote_agent = Hosted::new(
+            HostId::Remote(ServerId::parse("srv-build").unwrap()),
+            Selection::Agent(sid(1)),
+        );
+        let local_tag = encode_target_tag(&local_agent);
+        let remote_tag = encode_target_tag(&remote_agent);
+        assert_ne!(local_tag, remote_tag);
+        assert_eq!(decode_target_tag(&local_tag), Some(local_agent));
+        assert_eq!(decode_target_tag(&remote_tag), Some(remote_agent));
+
+        let local_term = Hosted::new(HostId::Local, Selection::Terminal(tid(2)));
+        let remote_term = Hosted::new(
+            HostId::Remote(ServerId::parse("srv-build").unwrap()),
+            Selection::Terminal(tid(2)),
+        );
+        assert_eq!(
+            decode_target_tag(&encode_target_tag(&local_term)),
+            Some(local_term)
+        );
+        assert_eq!(
+            decode_target_tag(&encode_target_tag(&remote_term)),
+            Some(remote_term)
+        );
+    }
+
+    #[test]
+    fn host_banner_subtitle_and_thread_scope_by_host() {
+        use chasm_protocol::{AttentionReason, SessionStatus, SessionSummary};
+        let row = SessionSummary {
+            parent: None,
+            side_chat_of: None,
+            profile: String::new(),
+            harness: chasm_model::Harness::Claude,
+            approvals: Default::default(),
+            model: None,
+            mode: None,
+            effort: None,
+            defaults: None,
+            run_approvals: None,
+            id: sid(9),
+            cwd: "/code/app".into(),
+            project: Some(chasm_protocol::ProjectId("p1".into())),
+            worktree: None,
+            title: Some("Fix CSV".into()),
+            status: SessionStatus::Blocked {},
+            clock: None,
+            effective_attention: None,
+            unseen: false,
+            completed: false,
+            last_turn_failed: false,
+            disposition: None,
+            stop: None,
+            draft_preview: None,
+            queued: 0,
+            background: None,
+            subagents: Vec::new(),
+            open_request: None,
+            open_request_ids: Vec::new(),
+            created_ms: 0,
+            last_activity_ms: 0,
+        };
+        let local = content::content(&row, &HashMap::new(), &AttentionReason::Question {}, None);
+        let remote = content::content_for_host(
+            &row,
+            &HashMap::new(),
+            &AttentionReason::Question {},
+            None,
+            Some("build"),
+            Some("remote:srv-1"),
+        );
+        assert_eq!(local.thread, "project:p1");
+        assert_eq!(remote.thread, "host:remote:srv-1:project:p1");
+        assert!(remote.subtitle.starts_with("build"));
+    }
+
+    #[gpui::test]
+    fn forgotten_host_notification_click_leaves_same_named_local_session_untouched(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{Root, sidebar_view};
+        use crate::sidebar::model::tests::session;
+        use chasm_ui::notify;
+
+        let (shell, cx) = sidebar_view::tests::mount(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(
+            chasm_core::channel::Channel::parse("test").unwrap(),
+            dir.path(),
+            0,
+        );
+        let root = cx.update(|window, cx| {
+            notify::init_for_tests(
+                cx,
+                notify::Status::Authorized {
+                    alerts: true,
+                    badges: false,
+                },
+            );
+            Notifier::init(&paths, cx);
+            window.window_handle().downcast::<Root>().unwrap()
+        });
+        cx.cx.update(|cx| Notifier::attach(root, cx));
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let ws = crate::shell::tests::workspace_events(cx, 0, vec![]);
+        hub.update(cx, |hub, cx| {
+            let h = hub.handle(&Topic::Index {}).unwrap();
+            let rows = [session(
+                1,
+                "/w",
+                None,
+                chasm_protocol::SessionStatus::New {},
+            )];
+            hub.apply_events(
+                sidebar_view::tests::index_events(h, true, 0, rows.into()),
+                cx,
+            );
+            hub.apply_events(ws, cx);
+        });
+        cx.run_until_parked();
+        let local_id = crate::sidebar::model::tests::id(1);
+        let forgotten_tag = encode_target_tag(&Hosted::new(
+            HostId::Remote(ServerId::parse("srv-gone").unwrap()),
+            Selection::Agent(local_id),
+        ));
+        let tag = Tag::new("test", forgotten_tag).unwrap();
+        cx.cx.update(|cx| Notifier::on_click(tag, None, cx));
+        cx.run_until_parked();
+        assert_eq!(shell.read_with(cx, |s, _| s.selected()), None);
     }
 }

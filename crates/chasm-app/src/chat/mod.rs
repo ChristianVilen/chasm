@@ -166,6 +166,11 @@ pub struct ChatView {
     picked: Vec<std::path::PathBuf>,
     hub: Entity<SyncHub>,
     actions: Entity<Actions>,
+    /// Connection generation last observed for remote read-ack suppression.
+    seen_connection: u64,
+    /// When a remote host reconnects while this chat is already open, hold
+    /// automatic `MarkSeen` until the user intentionally interacts with it.
+    suppress_auto_seen: bool,
     /// What the chat last showed of its session's actions; other changes
     /// to them leave it as it is.
     actions_shown: ChatShown,
@@ -501,6 +506,7 @@ pub use kept::KeptAnswers;
 pub use launch::{WorktreeChosen, WorktreeStarted};
 pub(crate) use message_link::TurnAt;
 pub use message_link::{MessageLinkCopied, QuoteCopied};
+pub(crate) use path_probe::PathProbe;
 pub use queued_edit::QueuedRemoved;
 pub use session_mention::ShowMentionedSession;
 pub use side_chat::SideChatRequested;
@@ -829,7 +835,11 @@ impl ChatView {
             let (found, current) = chasm_ui::find_bar::found_colors();
             s.set_found_colors(found, current)
         });
-        let workers = cx.new(|cx| workers::Workers::new(session, cx));
+        let seen_connection = hub.read(cx).state().connection();
+        let workers = {
+            let (hub, actions) = (hub.clone(), actions.clone());
+            cx.new(|cx| workers::Workers::new(session, hub, actions, cx))
+        };
         cx.subscribe(&workers, |_, _, _: &workers::Changed, cx| cx.notify())
             .detach();
         cx.subscribe(&workers, |_, _, show: &ShowSession, cx| {
@@ -846,6 +856,8 @@ impl ChatView {
             hub,
             actions_shown: actions.read(cx).chat_shown(session),
             actions,
+            seen_connection,
+            suppress_auto_seen: false,
             live_shown: None,
             provider_wait_timer: None,
             model_told: None,
@@ -1438,9 +1450,28 @@ impl ChatView {
         self.actions_shown = shown;
     }
 
+    /// Clears remote reconnect read-ack suppression after explicit user
+    /// navigation or interaction.
+    pub(crate) fn allow_mark_seen(&mut self) {
+        self.suppress_auto_seen = false;
+    }
+
     /// Marks the session seen once its latest turn is over while the chat
     /// is active in the key window.
     fn mark_seen(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (is_remote, conn) = {
+            let hub = self.hub.read(cx);
+            (!hub.host().is_local(), hub.state().connection())
+        };
+        if conn != self.seen_connection {
+            if is_remote && conn > self.seen_connection {
+                self.suppress_auto_seen = true;
+            }
+            self.seen_connection = conn;
+        }
+        if is_remote && self.suppress_auto_seen {
+            return;
+        }
         let key = window.is_window_active() && window.is_visible();
         let seen = (self.live_ref(cx))
             .and_then(|l| self.mode.seen_turn(key, &l.state.turn, l.state.last_turn));
@@ -2801,6 +2832,10 @@ impl Render for ChatView {
             .flex()
             .flex_col()
             .key_context(find::CHAT_CONTEXT)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.allow_mark_seen()),
+            )
             .on_action(cx.listener(Self::open_find))
             .on_action(cx.listener(Self::open_location_menu))
             .on_action(cx.listener(Self::open_base_menu))

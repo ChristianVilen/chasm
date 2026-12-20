@@ -2099,7 +2099,14 @@ impl Cleanup {
                     .font_weight(FontWeight::SEMIBOLD)
                     .ty(style::ty::BODY)
                     .text_color(style::strong())
-                    .child("Clean up worktrees"),
+                    .child(SharedString::from(
+                        match crate::hosts::HostRegistry::try_global(cx)
+                            .and_then(|r| r.read(cx).host_suffix(self.hub.read(cx).host()))
+                        {
+                            Some(suffix) => format!("Clean up worktrees {suffix}"),
+                            None => "Clean up worktrees".to_owned(),
+                        },
+                    )),
             )
             .child(
                 div()

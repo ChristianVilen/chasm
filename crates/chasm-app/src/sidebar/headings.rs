@@ -694,6 +694,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
     let on_select = cx.on_event.clone();
     let select = project.group.id.clone();
     let drag = ProjectDrag {
+        host: cx.props.host.clone(),
         project: project.group.id.clone(),
         name: SharedString::from(project.group.name.clone()),
     };
@@ -1018,15 +1019,29 @@ pub(crate) fn needs_text(n: usize) -> String {
 
 /// An agent of a folded project, which opens it.
 pub(super) fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
-    let (glyph, color) = agent_glyph(Some(agent));
+    let (raw_glyph, raw_color) = agent_glyph(Some(agent));
+    let (glyph, color) = if cx.props.offline && raw_glyph == Icon::StatusRunning {
+        (Icon::StatusIdle, style::muted())
+    } else {
+        (raw_glyph, raw_color)
+    };
     let selected = cx.props.selected == Some(Selection::Agent(agent.id));
     let on_select = cx.on_event.clone();
     let id = agent.id;
-    // Its turn's times as of the hover.
+    let offline = cx.props.offline;
+    let frozen_ms = cx.props.frozen_ms;
+    // Its turn's times as of the hover (frozen when offline).
     let row = agent.clone();
-    let tip = move || match super::clock::words(&row, super::now_ms()) {
-        Some(words) => format!("{} · {words}", row.title),
-        None => row.title.clone(),
+    let tip = move || {
+        let now = if offline {
+            frozen_ms
+        } else {
+            Some(super::now_ms())
+        };
+        match now.and_then(|now| super::clock::words(&row, now)) {
+            Some(words) => format!("{} · {words}", row.title),
+            None => row.title.clone(),
+        }
     };
     div()
         .id(SharedString::from(format!("pip-{id}")))

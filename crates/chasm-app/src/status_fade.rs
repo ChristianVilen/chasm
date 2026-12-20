@@ -302,8 +302,10 @@ mod tests {
         };
         clear();
         note_changes(&at("/a"), &at("/b"));
-        assert!(CHANGES.with_borrow(|c| c[&(HostId::Local, id(2))].tint.is_some()
-            && !c.contains_key(&(HostId::Local, id(1)))));
+        assert!(
+            CHANGES.with_borrow(|c| c[&(HostId::Local, id(2))].tint.is_some()
+                && !c.contains_key(&(HostId::Local, id(1))))
+        );
         // The same model again changes nothing.
         clear();
         note_changes(&after, &after);

@@ -37,7 +37,7 @@ use crate::workspace::Selection;
 
 /// The longest the sidebar goes without a redraw while nothing else
 /// changes it, so its other minute-grained times ("wakes in 2h") stay current.
-const CLOCK: Duration = Duration::from_secs(30);
+pub(super) const CLOCK: Duration = Duration::from_secs(30);
 
 /// What the sidebar shows of the shell besides its own hover and scroll.
 /// Equal inputs draw the same sidebar.
@@ -116,7 +116,7 @@ pub(super) struct SidebarOrder {
 }
 
 impl SidebarOrder {
-    fn sorting(&self) -> Sorting<'_> {
+    pub(super) fn sorting(&self) -> Sorting<'_> {
         match self.sort {
             SidebarSort::Manual => Sorting::Manual,
             SidebarSort::Activity => Sorting::Activity(self.held.as_deref()),
@@ -200,22 +200,22 @@ pub(super) struct Peekable {
 }
 
 /// What the sidebar lists is found from these.
-struct Sources {
-    model: Rc<SidebarModel>,
-    view: Option<WorkspaceView>,
-    folds: Folds,
-    worktree: Option<WorktreeRef>,
-    strays: crate::resources::StrayShape,
-    order: SidebarOrder,
-    snoozed_showing: Option<SessionId>,
-    busy: Vec<WorktreeRef>,
-    gone: Gone,
+pub(super) struct Sources {
+    pub model: Rc<SidebarModel>,
+    pub view: Option<WorkspaceView>,
+    pub folds: Folds,
+    pub worktree: Option<WorktreeRef>,
+    pub strays: crate::resources::StrayShape,
+    pub order: SidebarOrder,
+    pub snoozed_showing: Option<SessionId>,
+    pub busy: Vec<WorktreeRef>,
+    pub gone: Gone,
 }
 
 self_cell::self_cell!(
     /// The sidebar's lines as found from their [`Sources`], kept with them
     /// for the list's rows, which draw after the sidebar renders.
-    struct Listing {
+    pub(super) struct Listing {
         owner: Sources,
         #[covariant]
         dependent: FocusModel,
@@ -226,7 +226,7 @@ self_cell::self_cell!(
 /// worktrees with processes Chasm didn't start, order, snoozed session in
 /// view, and worktrees being set up, merged or removed that what the
 /// sidebar lists is found from.
-type ListKey = (
+pub(super) type ListKey = (
     u64,
     Folds,
     Option<WorktreeRef>,
@@ -237,12 +237,12 @@ type ListKey = (
 );
 
 /// What the sidebar lists, and the list's rows for it.
-struct Listed {
-    key: ListKey,
-    listing: Rc<Listing>,
-    keys: Vec<ItemKey>,
-    items: Rc<Vec<Item>>,
-    ghost: bool,
+pub(super) struct Listed {
+    pub key: ListKey,
+    pub listing: Rc<Listing>,
+    pub keys: Vec<ItemKey>,
+    pub items: Rc<Vec<Item>>,
+    pub ghost: bool,
 }
 
 /// The live rows taking over the afterimage's: see [`sidebar::Swap`].
@@ -258,18 +258,70 @@ struct Handover {
     gone: Vec<(usize, Item, gpui::Pixels)>,
 }
 
+/// Builds a [`Listed`] section snapshot from one [`Shell`]'s host-local
+/// state, or from its afterimage until that is in.
+pub(super) fn build_listed(key: ListKey, shell: &Shell, cx: &App) -> Listed {
+    let ghost = shell.ghost();
+    let view = match (ghost, shell.hub.read(cx).view(&shell.workspace)) {
+        (Some(ghost), _) => Some(ghost.view.clone()),
+        (None, Some((View::Workspace(view), _))) => Some(view.clone()),
+        _ => None,
+    };
+    let model = match ghost {
+        Some(ghost) => ghost.model.clone(),
+        None if shell.rows_wait() => Default::default(),
+        None => shell.model.clone(),
+    };
+    let sources = Sources {
+        model,
+        view,
+        folds: key.1.clone(),
+        worktree: key.2.clone(),
+        strays: key.3.clone(),
+        order: key.4.clone(),
+        snoozed_showing: key.5,
+        busy: key.6.clone(),
+        gone: shell.gone.clone(),
+    };
+    let listing = Listing::new(sources, |s| {
+        let shown = Presentation {
+            folds: Some(&s.folds),
+            selected: s.worktree.as_ref(),
+            showing: s.snoozed_showing.map(Selection::Agent),
+            strays: &s.strays.0,
+            busy: &s.busy,
+            removed: &s.strays.1,
+            order: s.view.as_ref().map_or(&[], |v| &v.sidebar_projects),
+            worktrees: None,
+            sorting: s.order.sorting(),
+            gone: Some(&s.gone),
+        };
+        FocusModel::build(&s.model, s.view.as_ref(), shown)
+    });
+    let (keys, items): (Vec<_>, Vec<_>) = sidebar::items(listing.borrow_dependent())
+        .into_iter()
+        .unzip();
+    Listed {
+        key,
+        listing: Rc::new(listing),
+        keys,
+        items: Rc::new(items),
+        ghost: ghost.is_some(),
+    }
+}
+
 /// How far past its ends the list lays rows out, so they are measured
 /// before they scroll into view.
-const OVERDRAW: f32 = 200.;
+pub(super) const OVERDRAW: f32 = 200.;
 
 /// How near the list's top or bottom a dragged project scrolls it, and
 /// how far each move of the pointer there does.
-const DRAG_EDGE: f32 = 28.;
-const DRAG_STEP: f32 = 14.;
+pub(super) const DRAG_EDGE: f32 = 28.;
+pub(super) const DRAG_STEP: f32 = 14.;
 
 /// The height a row not yet laid out counts for, so the list scrolls as
 /// far as its rows are likely to reach before they are measured.
-const ROW_HINT: f32 = 60.;
+pub(super) const ROW_HINT: f32 = 60.;
 
 pub(super) struct SidebarView {
     shell: WeakEntity<Shell>,
@@ -529,45 +581,12 @@ impl SidebarView {
         #[cfg(test)]
         tests::LISTINGS.with(|n| n.set(n.get() + 1));
         let ghost = shell.ghost();
-        let view = match (ghost, shell.hub.read(cx).view(&shell.workspace)) {
-            (Some(ghost), _) => Some(ghost.view.clone()),
-            (None, Some((View::Workspace(view), _))) => Some(view.clone()),
-            _ => None,
-        };
-        let model = match ghost {
-            Some(ghost) => ghost.model.clone(),
-            None if shell.rows_wait() => Default::default(),
-            None => shell.model.clone(),
-        };
-        let sources = Sources {
-            model,
-            view,
-            folds: key.1.clone(),
-            worktree: key.2.clone(),
-            strays: key.3.clone(),
-            order: key.4.clone(),
-            snoozed_showing: key.5,
-            busy: key.6.clone(),
-            gone: shell.gone.clone(),
-        };
-        let listing = Listing::new(sources, |s| {
-            let shown = Presentation {
-                folds: Some(&s.folds),
-                selected: s.worktree.as_ref(),
-                showing: s.snoozed_showing.map(Selection::Agent),
-                strays: &s.strays.0,
-                busy: &s.busy,
-                removed: &s.strays.1,
-                order: s.view.as_ref().map_or(&[], |v| &v.sidebar_projects),
-                worktrees: None,
-                sorting: s.order.sorting(),
-                gone: Some(&s.gone),
-            };
-            FocusModel::build(&s.model, s.view.as_ref(), shown)
-        });
-        let (keys, items): (Vec<_>, Vec<_>) = sidebar::items(listing.borrow_dependent())
-            .into_iter()
-            .unzip();
+        let Listed {
+            listing,
+            keys,
+            items,
+            ..
+        } = build_listed(key.clone(), shell, cx);
         let old = self.listed.as_ref().map_or(&[][..], |l| &l.keys[..]);
         let head = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
         let (old_rest, new_rest) = (&old[head..], &keys[head..]);
@@ -626,9 +645,9 @@ impl SidebarView {
         self.measured = None;
         self.listed = Some(Listed {
             key,
-            listing: Rc::new(listing),
+            listing,
             keys,
-            items: Rc::new(items),
+            items,
             ghost: ghost.is_some(),
         });
     }
@@ -805,7 +824,7 @@ impl Shell {
     }
 
     /// What the sidebar's listing is found from, as it is now.
-    fn list_key(&self, cx: &App) -> ListKey {
+    pub(super) fn list_key(&self, cx: &App) -> ListKey {
         (
             self.sidebar_rev,
             self.ghost().map_or(&self.folds, |g| &g.folds).clone(),
@@ -1301,6 +1320,10 @@ impl Rows {
             is: &h.is,
         });
         let props = sidebar::Props {
+            host: crate::hosts::HostId::Local,
+            offline: false,
+            frozen_ms: None,
+            cold_empty_message: None,
             loaded: inputs.loaded,
             selected: inputs.selected,
             chosen: &inputs.chosen,
@@ -1375,7 +1398,7 @@ impl Rows {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use chasm_core::channel::{Channel, ChannelPaths};
@@ -1399,9 +1422,7 @@ pub(super) mod tests {
 
     /// A shell in a window of its own, with no chasmd.
     /// A window past its launch, which fades things in on the real clock.
-    pub(in crate::shell) fn mount(
-        cx: &mut TestAppContext,
-    ) -> (Entity<Shell>, &mut VisualTestContext) {
+    pub(crate) fn mount(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
         let (shell, cx) = mount_launching(cx);
         shell.update(cx, |shell, cx| shell.end_launch_for_test(cx));
         cx.run_until_parked();
@@ -2701,7 +2722,7 @@ pub(super) mod tests {
 
     /// The Index's events, as chasmd sends them, for the view under
     /// `handle`: a snapshot of `rows` or a delta upserting them.
-    pub(in crate::shell) fn index_events(
+    pub(crate) fn index_events(
         handle: chasm_client::TopicHandle,
         snapshot: bool,
         seq: u64,

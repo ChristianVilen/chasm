@@ -158,7 +158,10 @@ impl Shell {
     /// Whether that changed.
     pub(super) fn sync_jobs_watch(&mut self, cx: &mut Context<Self>) -> bool {
         let mut want = chasm_client::JobsWatch::default();
-        if self.host_visible() {
+        // Keep local jobs sampling while the window is visible even when a
+        // remote host is active so the status bar's local memory readout
+        // stays current.
+        if self.host_visible() || (self.host.id().is_local() && self.window_visible) {
             want.ports = true;
             if let Some(open) = &self.processes {
                 match &open.scope {

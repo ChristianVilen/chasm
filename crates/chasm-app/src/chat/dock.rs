@@ -883,8 +883,34 @@ impl ChatView {
                         .gap(style::space::S6)
                         .children((words.into_iter()).map(|w| heading_part(w, mcp.clone(), tone)))
                 };
+                let host_tag = crate::hosts::HostRegistry::try_global(cx).and_then(|reg| {
+                    let reg = reg.read(cx);
+                    let host = self.hub.read(cx).host();
+                    if reg.is_multi_host() || !host.is_local() {
+                        Some((host.is_local(), reg.host_display_name(host).to_owned()))
+                    } else {
+                        None
+                    }
+                });
                 let heading = ui::card_head(Icon::StatusApproval, tone)
                     .child(title)
+                    .when_some(host_tag, |h, (is_local, name)| {
+                        h.child(
+                            div()
+                                .flex_none()
+                                .px(style::space::S6)
+                                .py(px(1.))
+                                .rounded(style::radius::R4)
+                                .bg(style::well())
+                                .ty(style::ty::CAPTION)
+                                .text_color(if is_local {
+                                    style::muted()
+                                } else {
+                                    style::accent()
+                                })
+                                .child(SharedString::from(format!("on {name}"))),
+                        )
+                    })
                     .children(asker.map(|agent| self.asker_link(&open.id, agent, cx)));
                 // The heading can wrap too. Scroll it with the input so
                 // even a shallow pane leaves every row of actions in view.
@@ -2805,6 +2831,26 @@ fn dock_row() -> Div {
         .max_w(style::column::MAX_WIDTH)
         .flex()
         .flex_col()
+}
+
+/// Renders an explanatory footer for an expired approval request instead of
+/// interactive Approve/Deny buttons that can no longer succeed.
+#[allow(dead_code)]
+pub(crate) fn expired_approval_foot(reason: &str) -> Div {
+    div()
+        .px(style::space::S14)
+        .py(style::space::S10)
+        .border_t_1()
+        .border_color(style::border())
+        .flex()
+        .items_center()
+        .gap(style::space::S8)
+        .ty(style::ty::CAPTION)
+        .text_color(style::wait())
+        .child(icon(Icon::Warn, style::icon::I13).text_color(style::wait()))
+        .child(SharedString::from(format!(
+            "This approval expired and can no longer be answered: {reason}"
+        )))
 }
 
 /// What the approval asks, after the tool name, and all of the input it

@@ -221,20 +221,34 @@ pub(super) fn agent_line(
     cx: &Ctx,
 ) -> Stateful<Div> {
     let row = a.row;
-    let (glyph, color) = agent_glyph(row);
+    let (raw_glyph, raw_color) = agent_glyph(row);
+    // While a remote host is offline, replace live spinners with a muted
+    // static state and freeze elapsed timers at the last-synced timestamp.
+    let (glyph, color) = if cx.props.offline && raw_glyph == Icon::StatusRunning {
+        (Icon::StatusIdle, style::muted())
+    } else {
+        (raw_glyph, raw_color)
+    };
     let cause = row.and_then(|r| r.effective.as_ref().filter(|_| r.needs_attention()));
     let title_text = model::agent_name(row);
     let group_name = SharedString::from(format!("ag-{}", a.id));
     let covered = |d: Div| covered(d, a, &group_name, cx);
-    let time = row.and_then(|r| clock::slot(r, cx.now_ms)).map(|slot| {
-        let label = time_slot(SharedString::from(format!("time-{}", a.id)), slot);
-        covered(or_archiving(
-            div().flex_none().child(label),
-            a,
-            style::ty::UI,
-            cx,
-        ))
-    });
+    let time = row
+        .and_then(|r| {
+            if cx.props.offline {
+                return cx.props.frozen_ms.and_then(|ms| clock::slot(r, ms));
+            }
+            clock::slot(r, cx.now_ms)
+        })
+        .map(|slot| {
+            let label = time_slot(SharedString::from(format!("time-{}", a.id)), slot);
+            covered(or_archiving(
+                div().flex_none().child(label),
+                a,
+                style::ty::UI,
+                cx,
+            ))
+        });
     let draft = row.is_some_and(|r| r.draft).then(|| {
         marker(
             SharedString::from(format!("draft-{}", a.id)),
@@ -459,6 +473,17 @@ pub(super) fn subagent_rows(row: &AgentRow, guide: f32, cx: &Ctx) -> Option<Div>
                     style::wait(),
                     style::ty::CAPTION,
                 )),
+            ),
+            false if cx.props.offline => (
+                Icon::StatusIdle,
+                style::muted(),
+                (s.started_ms).zip(cx.props.frozen_ms).map(|(ms, frozen)| {
+                    time_label(
+                        clock::run_time(frozen - ms),
+                        style::faint(),
+                        style::ty::CAPTION,
+                    )
+                }),
             ),
             false => (
                 Icon::StatusRunning,

@@ -55,6 +55,7 @@ mod menu_command_tests;
 mod menu_commands;
 pub(crate) mod merge;
 mod moving;
+mod multi_sidebar;
 mod navigation;
 mod open_branch;
 mod open_close;
@@ -87,7 +88,10 @@ mod step_message_tests;
 pub(crate) use setup::moves_to;
 mod side_chat;
 mod sidebar_toggle;
+#[cfg(not(test))]
 mod sidebar_view;
+#[cfg(test)]
+pub(crate) mod sidebar_view;
 mod split;
 #[cfg(test)]
 mod stats_tip_tests;
@@ -1289,6 +1293,27 @@ impl Shell {
         cx.notify();
     }
 
+    /// Clears reconnect read-ack suppression for `session`'s chat view after
+    /// explicit user navigation.
+    pub(crate) fn allow_mark_seen_for(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if let Some(chat) = self
+            .loose_chat
+            .as_ref()
+            .filter(|c| c.read(cx).session() == session)
+        {
+            chat.update(cx, |c, _| c.allow_mark_seen());
+        }
+        for slot in self.slots.values() {
+            if let Some(chat) = slot
+                .chat
+                .as_ref()
+                .filter(|c| c.read(cx).session() == session)
+            {
+                chat.update(cx, |c, _| c.allow_mark_seen());
+            }
+        }
+    }
+
     #[allow(dead_code)]
     pub(crate) fn host_id(&self) -> &HostId {
         self.host.id()
@@ -1367,10 +1392,19 @@ impl Shell {
             return;
         };
         let snapshot = hub.snapshots(&self.index);
+        let remote_synced = (current && self.host.id().remote_id().is_some())
+            .then(|| self.host.id().remote_id().cloned())
+            .flatten();
         let revision = hub.state().archive_revision();
         let reuse = self.loaded && self.archive_revision == revision;
         let model = SidebarModel::rebuild(rows.values(), reuse.then_some(&self.all.archived));
         self.archive_revision = revision;
+        if let Some(server_id) = remote_synced
+            && let Some(reg) = HostRegistry::try_global(cx)
+        {
+            let now_ms = sidebar::now_ms();
+            reg.update(cx, |r, _| r.note_synced_in_memory(&server_id, now_ms));
+        }
         // The model keeps only what the app shows or acts on: a change to
         // nothing else, as a terminal's last output time, draws nothing.
         let seen = (current, snapshot);
@@ -1514,6 +1548,17 @@ impl Shell {
     /// shows. A plan usage window's reset changes it too: it is refreshed
     /// then.
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        self.refresh_status_with_local(None, cx);
+    }
+
+    /// Refreshes the status bar. In multi-host mode, `local_override` supplies
+    /// `This Mac`'s live agent count and memory readout so the bar stays
+    /// scoped to the local machine even while viewing a remote host.
+    fn refresh_status_with_local(
+        &mut self,
+        local_override: Option<(Option<usize>, Option<crate::resources::StatusItem>)>,
+        cx: &mut Context<Self>,
+    ) {
         let now_ms = sidebar::now_ms();
         let hub = self.hub.read(cx);
         let daemon = match hub.view(&self.index) {
@@ -1526,7 +1571,11 @@ impl Shell {
         let usage = daemon.map_or(&[][..], |d| d.usage.as_slice());
         let worktree = self.selected_worktree();
         let jobs = crate::resources::Latest::get_for(self.host.id(), cx);
-        let state = status_bar::derive(&status_bar::Inputs {
+        let (override_live, override_resources) = match local_override {
+            Some((live, res)) => (Some(live), Some(res)),
+            None => (None, None),
+        };
+        let mut state = status_bar::derive(&status_bar::Inputs {
             sync: hub.state(),
             launching: self.unloaded(),
             channel: hub.channel(),
@@ -1543,6 +1592,12 @@ impl Shell {
             layout: &self.bar_layout,
             now_ms,
         });
+        if let Some(live) = override_live {
+            state.live = live;
+        }
+        if let Some(res) = override_resources {
+            state.resources = res;
+        }
         let reset = status_bar::next_reset(usage, now_ms);
         let model = self.loaded.then(|| self.model.clone());
         self.status_bar
@@ -1641,7 +1696,7 @@ impl Shell {
     }
 
     /// What the main area shows.
-    fn selected(&self) -> Option<Selection> {
+    pub(crate) fn selected(&self) -> Option<Selection> {
         self.loose.or(self.place.as_ref().map(|p| p.shows))
     }
 
@@ -3459,7 +3514,11 @@ impl Shell {
                 name,
                 ends,
             } => {
-                let view = cx.new(|cx| CloseProject::new(name, ends, window, cx));
+                let host_suffix = HostRegistry::try_global(cx)
+                    .and_then(|r| r.read(cx).host_suffix(self.host.id()));
+                let view = cx.new(|cx| {
+                    CloseProject::new(name, ends, window, cx).with_host_suffix(host_suffix)
+                });
                 let sub = cx.subscribe_in(&view, window, move |this, _, e: &CloseEvent, _, cx| {
                     this.sheet = None;
                     this.focus_selected = true;
@@ -4659,6 +4718,7 @@ impl Shell {
         let this = cx.entity().downgrade();
         tabs::render(
             tabs::Props {
+                host: self.host.id().clone(),
                 worktree: worktree.clone(),
                 tabs: tabs.unwrap_or_default(),
                 // A drag let go anywhere takes its indicator with it.
@@ -4987,6 +5047,17 @@ pub(crate) fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::
         .child(label.into())
 }
 
+/// Events bubbled from a per-host [`Shell`] up to [`Root`] for window-wide
+/// multi-host actions.
+#[derive(Clone, Debug)]
+pub(crate) enum WindowEvent {
+    StepLine { forward: bool },
+    NextAttention(Option<chasm_protocol::AttentionRank>),
+    OpenSearchHit { host: HostId, hit: Box<HistoryHit> },
+}
+
+impl gpui::EventEmitter<WindowEvent> for Shell {}
+
 /// The window's root view: the [`Shell`]'s frame, which holds its own
 /// pane as a cached view. GPUI renders the root on every frame, so a frame
 /// drawn for something outside the pane, as a spinner's tick or the
@@ -4994,6 +5065,13 @@ pub(crate) fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::
 pub struct Root {
     shells: std::collections::BTreeMap<HostId, Entity<Shell>>,
     active_host: HostId,
+    collapsed_hosts: std::collections::BTreeSet<HostId>,
+    multi_sidebar: Option<(Entity<multi_sidebar::MultiSidebar>, Entity<Spinners>)>,
+    while_away:
+        std::collections::BTreeMap<crate::hosts::ServerId, crate::sidebar::hosts::WhileAwaySummary>,
+    recovery: crate::reconnect::RecoveryTracker,
+    traversal: Option<(traversal::Key, HostId)>,
+    shell_subs: std::collections::BTreeMap<HostId, Subscription>,
     paths: ChannelPaths,
     _registry_sub: Subscription,
     _window_subs: Vec<Subscription>,
@@ -5009,11 +5087,28 @@ impl Root {
         let registry = HostRegistry::global(cx);
         let handles = registry.read(cx).handles();
         let mut shells = std::collections::BTreeMap::new();
+        let mut shell_subs = std::collections::BTreeMap::new();
         for handle in handles {
             let id = handle.id().clone();
             let active = id.is_local();
             let paths = paths.clone();
             let shell = cx.new(|cx| Shell::new_for_host(handle, paths, active, window, cx));
+            let sub = cx.subscribe_in(
+                &shell,
+                window,
+                |this, _, event: &WindowEvent, window, cx| match event {
+                    WindowEvent::StepLine { forward } => {
+                        this.step_line_across_hosts(*forward, window, cx)
+                    }
+                    WindowEvent::NextAttention(rank) => {
+                        this.next_attention_across_hosts(*rank, window, cx)
+                    }
+                    WindowEvent::OpenSearchHit { host, hit } => {
+                        this.open_search_hit(host.clone(), hit.clone(), window, cx)
+                    }
+                },
+            );
+            shell_subs.insert(id.clone(), sub);
             shells.insert(id, shell);
         }
         let registry_sub = cx.subscribe_in(
@@ -5027,6 +5122,22 @@ impl Root {
                         let paths = this.paths.clone();
                         let shell =
                             cx.new(|cx| Shell::new_for_host(handle, paths, false, window, cx));
+                        let sub = cx.subscribe_in(
+                            &shell,
+                            window,
+                            |this, _, event: &WindowEvent, window, cx| match event {
+                                WindowEvent::StepLine { forward } => {
+                                    this.step_line_across_hosts(*forward, window, cx)
+                                }
+                                WindowEvent::NextAttention(rank) => {
+                                    this.next_attention_across_hosts(*rank, window, cx)
+                                }
+                                WindowEvent::OpenSearchHit { host, hit } => {
+                                    this.open_search_hit(host.clone(), hit.clone(), window, cx)
+                                }
+                            },
+                        );
+                        this.shell_subs.insert(host_id.clone(), sub);
                         this.shells.insert(host_id.clone(), shell);
                         cx.notify();
                     }
@@ -5034,6 +5145,12 @@ impl Root {
                 HostChange::Removed(host_id) => {
                     if !host_id.is_local() {
                         this.shells.remove(host_id);
+                        this.shell_subs.remove(host_id);
+                        this.collapsed_hosts.remove(host_id);
+                        if let HostId::Remote(srv_id) = host_id {
+                            this.while_away.remove(srv_id);
+                            this.recovery.cancel(srv_id);
+                        }
                         crate::resources::Latest::remove_host(host_id, cx);
                         if &this.active_host == host_id {
                             this.activate_host(HostId::Local, window, cx);
@@ -5041,7 +5158,24 @@ impl Root {
                         cx.notify();
                     }
                 }
-                HostChange::Updated(_) | HostChange::Reconnected { .. } => cx.notify(),
+                HostChange::Updated(host_id) => {
+                    if let HostId::Remote(srv_id) = host_id
+                        && registry
+                            .read(cx)
+                            .entry(host_id)
+                            .and_then(|e| e.record())
+                            .is_some_and(|r| r.explicitly_disconnected)
+                    {
+                        this.recovery.cancel(srv_id);
+                    }
+                    cx.notify();
+                }
+                HostChange::Reconnected { host, connection } => {
+                    if let HostId::Remote(server_id) = host {
+                        this.begin_recovery(server_id.clone(), *connection, cx);
+                    }
+                    cx.notify();
+                }
             },
         );
         let window_subs = vec![
@@ -5064,9 +5198,523 @@ impl Root {
         Self {
             shells,
             active_host: HostId::Local,
+            collapsed_hosts: std::collections::BTreeSet::new(),
+            multi_sidebar: None,
+            while_away: std::collections::BTreeMap::new(),
+            recovery: crate::reconnect::RecoveryTracker::default(),
+            traversal: None,
+            shell_subs,
             paths,
             _registry_sub: registry_sub,
             _window_subs: window_subs,
+        }
+    }
+
+    fn open_search_hit(
+        &mut self,
+        host: HostId,
+        hit: Box<HistoryHit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shells.contains_key(&host) {
+            return;
+        }
+        self.collapsed_hosts.remove(&host);
+        self.activate_host(host.clone(), window, cx);
+        if let Some(shell) = self.shells.get(&host).cloned() {
+            shell.update(cx, |s, cx| {
+                s.continue_hit(&hit, None, window, cx);
+            });
+        }
+    }
+
+    pub(crate) fn all_shells(&self) -> Vec<Entity<Shell>> {
+        self.shells.values().cloned().collect()
+    }
+
+    pub(crate) fn is_host_collapsed(&self, host: &HostId) -> bool {
+        self.collapsed_hosts.contains(host)
+    }
+
+    pub(crate) fn collapsed_hosts(&self) -> &std::collections::BTreeSet<HostId> {
+        &self.collapsed_hosts
+    }
+
+    pub(crate) fn while_away_for(
+        &self,
+        id: &crate::hosts::ServerId,
+    ) -> Option<&crate::sidebar::hosts::WhileAwaySummary> {
+        self.while_away.get(id)
+    }
+
+    /// Starts (or restarts) reconnect catch-up for `server_id` without
+    /// stealing focus, replaying desktop notifications, or marking chats read.
+    fn begin_recovery(
+        &mut self,
+        server_id: crate::hosts::ServerId,
+        connection: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let host_id = HostId::Remote(server_id.clone());
+        let Some(registry) = HostRegistry::try_global(cx) else {
+            return;
+        };
+        let (handle, cursor, explicit) = {
+            let reg = registry.read(cx);
+            let Some(entry) = reg.entry(&host_id) else {
+                return;
+            };
+            let explicit = entry.record().is_some_and(|r| r.explicitly_disconnected);
+            let cursor = entry.record().map_or(0, |r| r.last_activity_seq);
+            (entry.handle(), cursor, explicit)
+        };
+        if explicit || handle.is_revoked() {
+            return;
+        }
+        let (generation, after_seq) = self.recovery.begin(server_id.clone(), connection, cursor);
+        self.fetch_recovery_page(server_id, handle, connection, generation, after_seq, cx);
+    }
+
+    fn fetch_recovery_page(
+        &self,
+        server_id: crate::hosts::ServerId,
+        handle: HostHandle,
+        connection: u64,
+        generation: u64,
+        after_seq: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        let req = chasm_protocol::FetchReq::ActivitySince {
+            after_seq,
+            limit: crate::reconnect::ACTIVITY_PAGE_LIMIT,
+        };
+        let hub = handle.hub().clone();
+        hub.update(cx, |hub, _| {
+            hub.fetch_then(req, this, move |root, _, body, cx| {
+                root.on_recovery_page(server_id, handle, connection, generation, body, cx);
+            });
+        });
+    }
+
+    fn on_recovery_page(
+        &mut self,
+        server_id: crate::hosts::ServerId,
+        handle: HostHandle,
+        connection: u64,
+        generation: u64,
+        body: Result<chasm_protocol::FetchBody, chasm_protocol::FetchError>,
+        cx: &mut Context<Self>,
+    ) {
+        if handle.is_revoked() || !self.recovery.is_current(&server_id, connection, generation) {
+            return;
+        }
+        let host_id = HostId::Remote(server_id.clone());
+        let explicit = HostRegistry::try_global(cx).is_some_and(|reg| {
+            reg.read(cx)
+                .entry(&host_id)
+                .and_then(|e| e.record())
+                .is_some_and(|r| r.explicitly_disconnected)
+        });
+        if explicit {
+            self.recovery.cancel(&server_id);
+            return;
+        }
+        let (rows, seq, truncated) = match body {
+            Ok(chasm_protocol::FetchBody::ActivitySince {
+                rows,
+                seq,
+                truncated,
+            }) => (rows, seq, truncated),
+            _ => {
+                // Still summarize current fresh attention requests even if the
+                // daemon doesn't return ActivitySince history.
+                self.finalize_recovery(server_id, generation, cx);
+                return;
+            }
+        };
+        let (next_cursor, more) = {
+            let Some(pending) = self
+                .recovery
+                .pending_mut(&server_id, connection, generation)
+            else {
+                return;
+            };
+            pending.absorb_page(&rows, seq, truncated, crate::reconnect::ACTIVITY_PAGE_LIMIT)
+        };
+        if more {
+            self.fetch_recovery_page(server_id, handle, connection, generation, next_cursor, cx);
+        } else {
+            self.finalize_recovery(server_id, generation, cx);
+        }
+    }
+
+    fn finalize_recovery(
+        &mut self,
+        server_id: crate::hosts::ServerId,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.recovery.finish(&server_id, generation) else {
+            return;
+        };
+        let host_id = HostId::Remote(server_id.clone());
+        let Some(shell_entity) = self.shells.get(&host_id) else {
+            return;
+        };
+        let model = shell_entity.read(cx).model.clone();
+        let existing = self.while_away.get(&server_id);
+        let summary = crate::reconnect::build_while_away_summary(
+            server_id.clone(),
+            &model,
+            existing,
+            &pending.rows,
+            pending.truncated,
+            &std::collections::BTreeMap::new(),
+            sidebar::now_ms(),
+        );
+        // Commit the activity cursor only after the summary is finalized so an
+        // interrupted multi-page fetch never silently drops earlier pages.
+        if let Some(reg) = HostRegistry::try_global(cx)
+            && let Err(err) = reg.update(cx, |r, _| {
+                r.set_activity_cursor_quiet(&server_id, pending.cursor)
+            })
+        {
+            let active = self.active_shell().clone();
+            active.update(cx, |s, cx| {
+                s.notice = Some(Notice::Failed(err));
+                cx.notify();
+            });
+        }
+        match summary {
+            Some(s) => {
+                self.while_away.insert(server_id, s);
+            }
+            None => {
+                self.while_away.remove(&server_id);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn handle_host_action(
+        &mut self,
+        action: crate::sidebar::hosts::HostAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::sidebar::hosts::HostAction;
+        match action {
+            HostAction::ToggleCollapse(host) => {
+                if !self.collapsed_hosts.remove(&host) {
+                    self.collapsed_hosts.insert(host);
+                }
+                cx.notify();
+            }
+            HostAction::NewAgent(host) => {
+                self.collapsed_hosts.remove(&host);
+                self.activate_host(host.clone(), window, cx);
+                if let Some(shell) = self.shells.get(&host).cloned() {
+                    shell.update(cx, |s, cx| s.new_agent(cx));
+                }
+            }
+            HostAction::Disconnect(server_id) => {
+                if let Some(reg) = HostRegistry::try_global(cx) {
+                    match reg.update(cx, |r, cx| r.disconnect_remote(&server_id, cx)) {
+                        Ok(()) => self.recovery.cancel(&server_id),
+                        Err(err) => {
+                            let active = self.active_shell().clone();
+                            active.update(cx, |s, cx| {
+                                s.notice = Some(Notice::Failed(err));
+                                cx.notify();
+                            });
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            HostAction::Reconnect(server_id) => {
+                if let Some(reg) = HostRegistry::try_global(cx)
+                    && let Err(err) = reg.update(cx, |r, cx| r.reconnect_remote(&server_id, cx))
+                {
+                    let active = self.active_shell().clone();
+                    active.update(cx, |s, cx| {
+                        s.notice = Some(Notice::Failed(err));
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            }
+            HostAction::Settings(server_id) => {
+                let name = HostRegistry::try_global(cx).map_or_else(
+                    || server_id.to_string(),
+                    |r| {
+                        r.read(cx)
+                            .host_display_name(&HostId::Remote(server_id.clone()))
+                            .to_owned()
+                    },
+                );
+                let active = self.active_shell().clone();
+                active.update(cx, |s, cx| {
+                    s.hint(format!("Server settings for {name}"), cx);
+                });
+            }
+            HostAction::ServerMenu(server_id, _at) => {
+                let name = HostRegistry::try_global(cx).map_or_else(
+                    || server_id.to_string(),
+                    |r| {
+                        r.read(cx)
+                            .host_display_name(&HostId::Remote(server_id.clone()))
+                            .to_owned()
+                    },
+                );
+                let active = self.active_shell().clone();
+                active.update(cx, |s, cx| {
+                    s.hint(format!("Manage {name} in Settings → Servers"), cx);
+                });
+            }
+            HostAction::OpenWhileAwayTarget { host, target } => {
+                self.collapsed_hosts.remove(&host);
+                self.open_selection(Hosted::new(host, target), window, cx);
+            }
+            HostAction::DismissWhileAway(server_id) => {
+                self.while_away.remove(&server_id);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn handle_hosted_sidebar_event(
+        &mut self,
+        host: HostId,
+        event: SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if host != self.active_host {
+            // Mentions stay strictly scoped within the active host.
+            if matches!(
+                event,
+                SidebarEvent::Mention(_) | SidebarEvent::MentionWorktree(_)
+            ) {
+                let active = self.active_shell().clone();
+                active.update(cx, |s, cx| {
+                    s.hint("Mentions stay within one host", cx);
+                });
+                return;
+            }
+            let switches = matches!(
+                event,
+                SidebarEvent::Select(_)
+                    | SidebarEvent::Choose(_, _)
+                    | SidebarEvent::SelectWorktree(_)
+                    | SidebarEvent::SelectProject(_)
+                    | SidebarEvent::FlipProject(_)
+                    | SidebarEvent::OpenChanges(_, _)
+                    | SidebarEvent::OpenSubagent(_)
+                    | SidebarEvent::OpenMenu(_, _)
+                    | SidebarEvent::NewAgentIn(_)
+                    | SidebarEvent::NewShell(_)
+                    | SidebarEvent::ShowWorktreeOp(_)
+            );
+            if switches {
+                self.collapsed_hosts.remove(&host);
+                for (other_host, other_shell) in &self.shells {
+                    if other_host != &host {
+                        other_shell.update(cx, |s, _| s.chosen.clear());
+                    }
+                }
+                self.activate_host(host.clone(), window, cx);
+            }
+        }
+        if let SidebarEvent::Select(Selection::Agent(id)) = &event {
+            self.traversal = None;
+            if let Some(shell) = self.shells.get(&host).cloned() {
+                shell.update(cx, |s, cx| s.allow_mark_seen_for(*id, cx));
+            }
+        }
+        let Some(shell) = self.shells.get(&host).cloned() else {
+            return;
+        };
+        shell.update(cx, |this, cx| match event {
+            SidebarEvent::OpenProject => this.open_project(window, cx),
+            SidebarEvent::SelectProject(project) => this.project_clicked(project, cx),
+            SidebarEvent::FlipProject(project) => this.project_flipped(project, cx),
+            SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
+            SidebarEvent::History => this.open_history(window, cx),
+            SidebarEvent::Settings => this.open_settings(window, cx),
+            SidebarEvent::OpenChanges(worktree, scope) => {
+                this.open_changes_at(worktree, scope, window, cx)
+            }
+            SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
+            SidebarEvent::HideSidebar => this.set_sidebar_hidden(true, window, cx),
+            SidebarEvent::Mention(session) => {
+                this.insert_mention(chasm_model::session_mention(session), window, cx)
+            }
+            SidebarEvent::MentionWorktree(worktree) => {
+                if let Some((project, group)) = this.model.worktree(&worktree) {
+                    let mention = chasm_model::WorktreeMention {
+                        project: project.name.clone(),
+                        branch: (!group.detached).then(|| group.label.clone()),
+                        path: worktree.path,
+                    };
+                    this.insert_mention(mention.text(), window, cx);
+                }
+            }
+            event => this.sidebar_event(event, cx),
+        });
+    }
+
+    pub(crate) fn handle_sidebar_global_event(
+        &mut self,
+        event: SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SidebarEvent::NextAttention(rank) => {
+                self.next_attention_across_hosts(Some(rank), window, cx);
+            }
+            other => self.handle_hosted_sidebar_event(self.active_host.clone(), other, window, cx),
+        }
+    }
+
+    pub(crate) fn step_line_across_hosts(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host_ids = HostRegistry::try_global(cx)
+            .map(|r| r.read(cx).host_ids())
+            .unwrap_or_else(|| vec![HostId::Local]);
+        let per_host: Vec<(HostId, bool, Vec<Selection>)> = host_ids
+            .into_iter()
+            .filter_map(|id| {
+                let shell = self.shells.get(&id)?;
+                let collapsed = self.collapsed_hosts.contains(&id);
+                let stops = shell
+                    .read(cx)
+                    .focus_model(cx)
+                    .stops()
+                    .map(|l| l.selection())
+                    .collect();
+                Some((id, collapsed, stops))
+            })
+            .collect();
+        let flat = multi_sidebar::flatten_visible_stops(&per_host);
+        if flat.is_empty() {
+            return;
+        }
+        let current_sel = self
+            .active_shell()
+            .read(cx)
+            .selected()
+            .map(|s| Hosted::new(self.active_host.clone(), s));
+        let at = current_sel
+            .as_ref()
+            .and_then(|cur| flat.iter().position(|stop| stop == cur));
+        let n = flat.len();
+        let next = match at {
+            Some(i) if forward => flat[(i + 1) % n].clone(),
+            Some(i) => flat[(i + n - 1) % n].clone(),
+            None if forward => flat[0].clone(),
+            None => flat[n - 1].clone(),
+        };
+        self.traversal = None;
+        self.open_selection(next, window, cx);
+    }
+
+    pub(crate) fn next_attention_across_hosts(
+        &mut self,
+        rank: Option<chasm_protocol::AttentionRank>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host_ids = HostRegistry::try_global(cx)
+            .map(|r| r.read(cx).host_ids())
+            .unwrap_or_else(|| vec![HostId::Local]);
+        let mut candidates: Vec<(traversal::Key, HostId, SessionId)> = Vec::new();
+        for host_id in host_ids {
+            let Some(shell) = self.shells.get(&host_id) else {
+                continue;
+            };
+            let s = shell.read(cx);
+            for agent in s.attention_agents() {
+                if rank.is_some_and(|r| !agent.effective.as_ref().is_some_and(|e| e.rank == r)) {
+                    continue;
+                }
+                if let Some(key) = traversal::Key::of(agent) {
+                    candidates.push((key, host_id.clone(), agent.id));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        if candidates.is_empty() {
+            self.traversal = None;
+            let active = self.active_shell().clone();
+            active.update(cx, |s, cx| {
+                s.hint(commands::NOTHING_NEEDS_YOU, cx);
+            });
+            return;
+        }
+        let current = self.traversal.as_ref();
+        let active_sel = self.active_shell().read(cx).selected();
+        let active_host = self.active_host.clone();
+        let next_ix = match current {
+            Some((cur_key, cur_host)) => candidates
+                .iter()
+                .position(|(k, h, _)| (k, h) > (cur_key, cur_host))
+                .unwrap_or(0),
+            None => {
+                let at = candidates.iter().position(|(_, ch, id)| {
+                    ch == &active_host && Some(Selection::Agent(*id)) == active_sel
+                });
+                match at {
+                    Some(i) => (i + 1) % candidates.len(),
+                    None => 0,
+                }
+            }
+        };
+        let (key, target_host, session) = candidates[next_ix].clone();
+        self.traversal = Some((key, target_host.clone()));
+        self.collapsed_hosts.remove(&target_host);
+        self.open_selection(
+            Hosted::new(target_host, Selection::Agent(session)),
+            window,
+            cx,
+        );
+    }
+
+    /// Removes a remote registration locally via `HostRegistry`, surfacing an
+    /// explicit refusal if unresolved `pending_launches` remain. Never stops
+    /// remote work or deletes server data.
+    #[allow(dead_code)]
+    pub(crate) fn forget_server(
+        &mut self,
+        server_id: &crate::hosts::ServerId,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(registry) = HostRegistry::try_global(cx) else {
+            return Err("Host registry unavailable".to_owned());
+        };
+        let result = registry.update(cx, |r, cx| r.remove_remote(server_id, cx));
+        match result {
+            Ok(_) => {
+                self.recovery.cancel(server_id);
+                self.while_away.remove(server_id);
+                cx.notify();
+                Ok(())
+            }
+            Err(err) => {
+                let active = self.active_shell().clone();
+                active.update(cx, |s, cx| {
+                    s.notice = Some(Notice::Failed(err.clone()));
+                    cx.notify();
+                });
+                Err(err)
+            }
         }
     }
 
@@ -5081,6 +5729,33 @@ impl Root {
     #[allow(dead_code)]
     pub fn shell_for(&self, host: &HostId) -> Option<&Entity<Shell>> {
         self.shells.get(host)
+    }
+
+    /// Switches to `target.host` and shows `target.value` on that host's shell.
+    /// When opening an agent chat explicitly, clears remote reconnect read-ack
+    /// suppression for that chat so intentional navigation marks it seen.
+    #[allow(dead_code)]
+    pub fn open_selection(
+        &mut self,
+        target: Hosted<Selection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.shells.contains_key(&target.host) {
+            return false;
+        }
+        self.activate_host(target.host.clone(), window, cx);
+        if let Some(shell) = self.shells.get(&target.host).cloned() {
+            shell.update(cx, |s, cx| {
+                s.show(target.value, cx);
+                if let Selection::Agent(id) = target.value {
+                    s.allow_mark_seen_for(id, cx);
+                }
+            });
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns the currently displayed host.
@@ -5119,26 +5794,6 @@ impl Root {
         cx.notify();
         true
     }
-
-    /// Switches to `target.host` and shows `target.value` on that host's shell.
-    #[allow(dead_code)]
-    pub fn open_selection(
-        &mut self,
-        target: Hosted<Selection>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.shells.contains_key(&target.host) {
-            return false;
-        }
-        self.activate_host(target.host.clone(), window, cx);
-        if let Some(shell) = self.shells.get(&target.host).cloned() {
-            shell.update(cx, |s, cx| s.show(target.value, cx));
-            true
-        } else {
-            false
-        }
-    }
 }
 
 impl Render for Root {
@@ -5146,10 +5801,48 @@ impl Render for Root {
         // Before anything lays out: the tokens, in rems, follow it.
         window.set_rem_size(chasm_ui::theme::rem(cx));
         chasm_ui::float::begin_frame(window);
-        let content = self
-            .active_shell()
-            .clone()
-            .update(cx, |shell, cx| shell.frame(window, cx));
+        let multi_host = self.shells.len() > 1;
+        // Read-only pre-pass across sibling shells before mutably borrowing
+        // `active_shell`, avoiding any re-entrant GPUI entity borrows.
+        let local_status_override = multi_host.then(|| {
+            let local_live = self.shell().read(cx).let_local_live();
+            let local_res = crate::resources::Latest::get_for(&HostId::Local, cx).map(|s| {
+                crate::resources::Latest::memory_for(&HostId::Local, cx).status(s.host.pressure)
+            });
+            (local_live, local_res)
+        });
+        let sidebar_override = if multi_host {
+            let root_entity = cx.entity();
+            let (ms, spinners) = match &self.multi_sidebar {
+                Some(pair) => pair.clone(),
+                None => {
+                    let ms = cx.new(|cx| multi_sidebar::MultiSidebar::new(&root_entity, cx));
+                    let scope = ms.read(cx).scope();
+                    let active_id = self.active_shell().entity_id();
+                    let spinners = cx.new(|_| Spinners::new(vec![scope, active_id]));
+                    self.multi_sidebar = Some((ms.clone(), spinners.clone()));
+                    (ms, spinners)
+                }
+            };
+            let stamp = multi_sidebar::build_stamp(self, cx);
+            let width = stamp.width;
+            let active_id = self.active_shell().entity_id();
+            let scope = ms.read(cx).scope();
+            spinners.update(cx, |s, _| s.set_scopes(vec![scope, active_id]));
+            let el = if ms.update(cx, |ms, cx| ms.changed(stamp, cx)) {
+                ms.into_any_element()
+            } else {
+                ms.cached(SidebarView::style(width)).into_any_element()
+            };
+            Some((el, spinners.into_any_element()))
+        } else {
+            self.multi_sidebar = None;
+            None
+        };
+        let active = self.active_shell().clone();
+        let content = active.update(cx, |shell, cx| {
+            shell.frame(window, sidebar_override, local_status_override, cx)
+        });
         titlebar::frame(content.into_any_element(), window)
     }
 }
@@ -5229,11 +5922,25 @@ impl Shell {
         }
     }
 
+    /// Live agent count on this host, or `None` until the index loads.
+    fn let_local_live(&self) -> Option<usize> {
+        self.loaded.then(|| self.model.agents().count())
+    }
+
     /// The window's frame: the sidebar, the pane, the spinners' layer and
     /// what covers them, after bringing the shell up to date with the
     /// window.
-    fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn frame(
+        &mut self,
+        window: &mut Window,
+        sidebar_override: Option<(AnyElement, AnyElement)>,
+        local_status_override: Option<(Option<usize>, Option<crate::resources::StatusItem>)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         self.restart_covered = self.restart_covers(cx);
+        if local_status_override.is_some() {
+            self.refresh_status_with_local(local_status_override, cx);
+        }
         self.open_pending_sheet(window, cx);
         self.open_edit_popup(window, cx);
         self.ask_place(window, cx);
@@ -5343,7 +6050,10 @@ impl Shell {
         let menu = (self.menu.as_ref())
             .zip(items.filter(|_| still))
             .map(|(open, items)| self.menu_overlay(open, items, cx));
-        let (sidebar, spinners) = self.sidebar_child(window, cx);
+        let (sidebar, spinners) = match sidebar_override {
+            Some(pair) => pair,
+            None => self.sidebar_child(window, cx),
+        };
         let resources = self.resource_overlays(window, cx);
         let github = self.github_popover(window, cx);
         let chats = self.visible_chats();
@@ -6194,7 +6904,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
     }
 
-    pub(super) fn workspace_events(
+    pub(crate) fn workspace_events(
         cx: &mut VisualTestContext,
         seq: u64,
         rows: Vec<Row>,

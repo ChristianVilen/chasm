@@ -761,6 +761,10 @@ impl Shell {
     /// Shows the sidebar line after or before the one showing the
     /// selection, wrapping, as a click on it does.
     fn step_line(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if crate::hosts::HostRegistry::try_global(cx).is_some_and(|r| r.read(cx).is_multi_host()) {
+            cx.emit(super::WindowEvent::StepLine { forward });
+            return;
+        }
         let next = {
             let focus = self.focus_model(cx);
             let lines: Vec<Selection> = focus.stops().map(|l| l.selection()).collect();
@@ -802,6 +806,10 @@ impl Shell {
     /// Shows the next agent that needs the user, as a click on its line
     /// does; with a `rank`, the next of those of that rank.
     pub(super) fn next_attention(&mut self, rank: Option<AttentionRank>, cx: &mut Context<Self>) {
+        if crate::hosts::HostRegistry::try_global(cx).is_some_and(|r| r.read(cx).is_multi_host()) {
+            cx.emit(super::WindowEvent::NextAttention(rank));
+            return;
+        }
         let shown = self.selected();
         // Showing it ends the cursor, as other navigation does; this one
         // is kept.
@@ -940,7 +948,28 @@ impl Shell {
         let hub = self.hub.clone();
         let model = self.all.clone();
         let profile = self.profile.clone().filter(|_| self.all.multi());
-        let entity = cx.new(|cx| SearchPalette::new(hub, model, profile, window, cx));
+        let my_host = self.host.id().clone();
+        let extra_sources: Vec<crate::search::SearchSource> =
+            crate::hosts::HostRegistry::try_global(cx)
+                .map(|reg| {
+                    let reg = reg.read(cx);
+                    if !reg.is_multi_host() {
+                        return Vec::new();
+                    }
+                    reg.handles()
+                        .into_iter()
+                        .filter(|h| h.id() != &my_host)
+                        .map(|h| crate::search::SearchSource {
+                            host: h.id().clone(),
+                            host_name: reg.host_display_name(h.id()).to_owned(),
+                            hub: h.hub().clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        let entity = cx.new(|cx| {
+            SearchPalette::new_with_sources(hub, model, profile, extra_sources, window, cx)
+        });
         let events = cx.subscribe_in(
             &entity,
             window,
@@ -948,12 +977,24 @@ impl Shell {
                 let Some(open) = this.chooser.take() else {
                     return;
                 };
-                let (SearchEvent::Chose(_, key) | SearchEvent::Dismissed(key)) = event;
+                let (SearchEvent::Chose(_, key)
+                | SearchEvent::ChoseHosted(_, key)
+                | SearchEvent::Dismissed(key)) = event;
                 if let Some(key) = key {
                     this.prefix.held = Some(Held::new(key, Modifiers::default()));
                 }
                 match event {
                     SearchEvent::Chose(hit, _) => this.continue_hit(hit, Some(palette), window, cx),
+                    SearchEvent::ChoseHosted(hosted, _) => {
+                        if &hosted.host == this.host.id() {
+                            this.continue_hit(&hosted.hit, Some(palette), window, cx);
+                        } else {
+                            cx.emit(super::WindowEvent::OpenSearchHit {
+                                host: hosted.host.clone(),
+                                hit: Box::new(hosted.hit.clone()),
+                            });
+                        }
+                    }
                     SearchEvent::Dismissed(_) => {
                         match open.restore.filter(|_| open.over == this.selected()) {
                             Some(handle) => this.refocus = Some(handle),

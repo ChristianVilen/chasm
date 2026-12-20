@@ -1472,12 +1472,18 @@ impl Render for RemoveWorktree {
                 "The worktree directory is deleted.".to_owned(),
             ),
         };
+        let host_suffix = crate::hosts::HostRegistry::try_global(cx)
+            .and_then(|r| r.read(cx).host_suffix(self.hub.read(cx).host()));
+        let heading_text = match host_suffix {
+            Some(suffix) => format!("{heading} {suffix}"),
+            None => heading.to_owned(),
+        };
         let done = self.merge.as_ref().and_then(|m| m.done.clone());
         sheet(
             KEY_CONTEXT,
             &self.focus,
             window,
-            title(heading, &self.name, cx),
+            title(&heading_text, &self.name, cx),
             div()
                 .flex()
                 .flex_col()

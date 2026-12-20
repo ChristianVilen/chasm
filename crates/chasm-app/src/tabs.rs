@@ -56,6 +56,8 @@ pub enum TabEvent {
 }
 
 pub struct Props {
+    /// Host owning these tabs; prevents cross-host drag-and-drop.
+    pub host: crate::hosts::HostId,
     /// The worktree whose tabs these are.
     pub worktree: WorktreeRef,
     pub tabs: Vec<Tab>,
@@ -119,7 +121,14 @@ pub fn render(
             .as_mut()
             .filter(|(id, _)| *id == tab.id)
             .and_then(|(_, e)| e.take());
-        let element = tab_element(tab, &props.worktree, editor, props.can_act, &on_event);
+        let element = tab_element(
+            tab,
+            &props.host,
+            &props.worktree,
+            editor,
+            props.can_act,
+            &on_event,
+        );
         tabs = tabs.child(drop_target(element, tab.id, &props, &on_event));
     }
     let anchor = Rc::new(std::cell::Cell::new(gpui::Point::default()));
@@ -233,9 +242,10 @@ fn drop_target(element: AnyElement, target: WindowId, props: &Props, on_event: &
     let now = props.drop.clone();
     let (on_over, on_drop) = (on_event.clone(), on_event.clone());
     let worktree = props.worktree.clone();
+    let host = props.host.clone();
     let windows: Rc<[WindowId]> = props.tabs.iter().map(|t| t.id).collect();
     let lands = Rc::new(move |drag: &TabDrag, after| {
-        (drag.worktree == worktree)
+        (drag.host == host && drag.worktree == worktree)
             .then(|| TabDropAt::settled(&worktree, &windows, drag.window, target, after))
     });
     // Where the drag would land on this tab, worked out from the drag and
@@ -289,6 +299,7 @@ fn drop_line(right: bool) -> Div {
 
 fn tab_element(
     tab: &Tab,
+    host: &crate::hosts::HostId,
     worktree: &WorktreeRef,
     editor: Option<AnyElement>,
     can_act: bool,
@@ -482,6 +493,7 @@ fn tab_element(
         // Dragged, it moves in the strip; not while its name is edited.
         .when(!renaming, |d| {
             let drag = TabDrag {
+                host: host.clone(),
                 worktree: worktree.clone(),
                 window: id,
                 name: SharedString::from(tab.name.clone()),
@@ -567,6 +579,7 @@ mod tests {
                 })
                 .collect();
             let props = Props {
+                host: crate::hosts::HostId::Local,
                 worktree: worktree(),
                 tabs,
                 drop: None,

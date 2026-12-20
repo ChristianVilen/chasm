@@ -581,8 +581,17 @@ impl HostEntry {
     pub fn display_name(&self) -> &str {
         match &self.record {
             Some(record) => &record.display_name,
-            None => "This machine",
+            None => local_display_name(),
         }
+    }
+}
+
+/// The platform-appropriate display name for the local machine.
+pub fn local_display_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "This Mac"
+    } else {
+        "This machine"
     }
 }
 
@@ -761,6 +770,69 @@ impl HostRegistry {
     #[allow(dead_code)]
     pub fn remote_count(&self) -> usize {
         self.remotes.len()
+    }
+
+    pub fn is_multi_host(&self) -> bool {
+        !self.remotes.is_empty()
+    }
+
+    pub fn host_display_name<'a>(&'a self, id: &'a HostId) -> &'a str {
+        if let Some(entry) = self.entry(id) {
+            entry.display_name()
+        } else {
+            match id {
+                HostId::Local => local_display_name(),
+                HostId::Remote(srv) => srv.as_str(),
+            }
+        }
+    }
+
+    /// Updates the persisted `last_activity_seq` without emitting a
+    /// `HostChange::Updated` redraw storm when only the cursor advanced.
+    pub fn set_activity_cursor_quiet(&mut self, id: &ServerId, seq: u64) -> Result<(), String> {
+        if !self.remotes.contains_key(id) {
+            return Err(format!("unknown server {id}"));
+        }
+        let candidate = self.candidate_records(
+            |_| true,
+            |rid, rec| {
+                if rid == id {
+                    rec.last_activity_seq = seq;
+                }
+            },
+        );
+        self.persist_records(&candidate)?;
+        if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut()) {
+            record.last_activity_seq = seq;
+        }
+        Ok(())
+    }
+
+    /// Records the latest fresh sync timestamp in memory without rewriting
+    /// `servers.json` on every delta; persisted on disconnect/reconnect.
+    pub fn note_synced_in_memory(&mut self, id: &ServerId, timestamp_ms: i64) {
+        if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut()) {
+            record.last_synced_ms = Some(timestamp_ms);
+        }
+    }
+
+    /// Returns `Some("on <host>")` when multi-host mode is active or `id` is
+    /// remote, and `None` in local-only mode so zero-remote UI stays unchanged.
+    #[allow(dead_code)]
+    pub fn host_suffix(&self, id: &HostId) -> Option<String> {
+        if self.is_multi_host() || !id.is_local() {
+            Some(format!("on {}", self.host_display_name(id)))
+        } else {
+            None
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn pending_launches_for(&self, id: &ServerId) -> &[PendingLaunch] {
+        self.remotes
+            .get(id)
+            .and_then(|e| e.record.as_ref())
+            .map_or(&[], |r| r.pending_launches.as_slice())
     }
 
     #[allow(dead_code)]
@@ -944,16 +1016,28 @@ impl HostRegistry {
     }
 
     /// Removes a remote registration, revoking its handle and pausing its
-    /// transport. Local entries cannot be removed. Persists before mutating
-    /// live state so a failed write never desynchronizes memory from disk.
+    /// transport. Local entries cannot be removed. Refuses while unresolved
+    /// `pending_launches` exist so uncertain remote launches can still be
+    /// reconciled after reconnect. Persists before mutating live state so a
+    /// failed write never desynchronizes memory from disk.
     #[allow(dead_code)]
     pub fn remove_remote(
         &mut self,
         id: &ServerId,
         cx: &mut Context<Self>,
     ) -> Result<Option<ServerRecord>, String> {
-        if !self.remotes.contains_key(id) {
+        let Some(entry) = self.remotes.get(id) else {
             return Ok(None);
+        };
+        if let Some(record) = &entry.record
+            && !record.pending_launches.is_empty()
+        {
+            let count = record.pending_launches.len();
+            let noun = if count == 1 { "launch" } else { "launches" };
+            return Err(format!(
+                "Can't forget {}: {count} pending {noun} must be resolved first.",
+                record.display_name
+            ));
         }
         let candidate = self.candidate_records(|r| r.id != *id, |_, _| {});
         self.persist_records(&candidate)?;
@@ -1476,12 +1560,16 @@ impl HostRegistry {
         }) else {
             return;
         };
+        let explicit = entry
+            .record
+            .as_ref()
+            .is_some_and(|r| r.explicitly_disconnected);
         let (status, connection) = {
             let hub = entry.hub().read(cx);
             (HostStatus::from_hub(hub), hub.state().connection())
         };
         let reconnected =
-            connection != entry.last_connection && connection > 0 && status.is_ready();
+            !explicit && connection != entry.last_connection && connection > 0 && status.is_ready();
         let status_changed = status != entry.last_status;
         entry.last_status = status;
         if reconnected {
@@ -2607,5 +2695,79 @@ mod tests {
                 assert_eq!(r.shell().entity_id(), r.active_shell().entity_id());
             });
         }
+    }
+
+    #[gpui::test]
+    fn remove_remote_refuses_while_pending_launches_exist_and_succeeds_after_resolution(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = cx.update(|cx| {
+            HostRegistry::init_with_connector(
+                "test".into(),
+                || Err(std::io::Error::other("offline")),
+                Some(dir.path()),
+                cx,
+            )
+        });
+        let srv_id = ServerId::parse("srv-guard").unwrap();
+        let mut rec = make_record("srv-guard", "Build", "build.local", "store-g", "stable");
+        let launch_id = LaunchRequestId(chasm_client::new_action_id());
+        rec.pending_launches.push(PendingLaunch {
+            request_id: launch_id,
+            project: "proj".into(),
+            branch: Some("feat/x".into()),
+            created_at_ms: 1000,
+            label: Some("CSV import".into()),
+        });
+        reg.update(cx, |r, cx| {
+            r.attach_remote_offline(rec, cx).unwrap();
+        });
+        let err = reg
+            .update(cx, |r, cx| r.remove_remote(&srv_id, cx))
+            .unwrap_err();
+        assert!(err.contains("pending launch"), "unexpected err: {err}");
+        assert_eq!(reg.read_with(cx, |r, _| r.remote_count()), 1);
+
+        reg.update(cx, |r, cx| {
+            r.resolve_pending_launch(&srv_id, launch_id, cx).unwrap();
+            assert!(r.remove_remote(&srv_id, cx).unwrap().is_some());
+        });
+        assert_eq!(reg.read_with(cx, |r, _| r.remote_count()), 0);
+    }
+
+    #[test]
+    fn explicit_disconnect_ignores_late_welcome_and_state_events() {
+        use crate::sync::state::SyncState;
+        use chasm_client::Event;
+        use chasm_protocol::DaemonPhase;
+
+        let mut state = SyncState::default();
+        assert!(state.set_explicitly_disconnected(true));
+        let conn_before = state.connection();
+        state.apply(Event::State(ConnState::Ready));
+        state.apply(crate::sync::state::tests::welcome(DaemonPhase::Ready {}));
+        state.apply(Event::DaemonReady);
+        assert_eq!(state.connection(), conn_before);
+        assert!(!state.connected());
+        assert!(!state.can_act());
+        assert!(state.explicitly_disconnected());
+    }
+
+    #[test]
+    fn local_display_name_matches_platform() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(local_display_name(), "This Mac");
+        } else {
+            assert_eq!(local_display_name(), "This machine");
+        }
+    }
+
+    #[gpui::test]
+    fn unknown_remote_host_display_name_never_falls_back_to_local(cx: &mut gpui::TestAppContext) {
+        let reg = cx.update(HostRegistry::init_offline);
+        let unknown = HostId::Remote(ServerId::parse("srv-missing").unwrap());
+        let name = reg.read_with(cx, |r, _| r.host_display_name(&unknown).to_owned());
+        assert_eq!(name, "srv-missing");
     }
 }

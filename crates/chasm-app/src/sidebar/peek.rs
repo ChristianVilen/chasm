@@ -370,6 +370,7 @@ pub type WorktreeCarded = Rc<dyn Fn(&WorktreeRef, &App) -> bool>;
 pub type WorkerCarded = Rc<dyn Fn(SessionId, &App) -> bool>;
 
 /// What the sidebar's lines need of the hover.
+#[derive(Clone)]
 pub struct Hooks {
     pub peek: WeakEntity<HoverPeek>,
     pub shown: Option<Shown>,
@@ -392,6 +393,7 @@ pub fn quiets<E: InteractiveElement>(el: E, hooks: &Hooks) -> E {
 }
 
 /// The card that shows.
+#[derive(Clone)]
 pub struct Shown {
     pub session: SessionId,
     pub preview: Preview,

@@ -10,6 +10,7 @@ mod emoji;
 pub mod focus;
 pub mod folds;
 mod headings;
+pub mod hosts;
 pub(crate) mod limit;
 mod lines;
 pub mod menu;
@@ -333,6 +334,14 @@ pub enum Mark {
 
 /// What the sidebar shows besides the model.
 pub struct Props<'a> {
+    pub host: crate::hosts::HostId,
+    /// True when rendering cached rows for an offline/disconnected host:
+    /// timers freeze and animated spinners become static muted glyphs.
+    pub offline: bool,
+    /// Frozen wall-clock timestamp used for offline elapsed times.
+    pub frozen_ms: Option<i64>,
+    /// Message shown when an offline host has no cached rows (cold launch).
+    pub cold_empty_message: Option<&'a str>,
     pub loaded: bool,
     pub selected: Option<Selection>,
     /// The sessions whose lines are chosen together.
@@ -680,6 +689,7 @@ pub fn item_showing(focus: &FocusModel, items: &[Item], target: &RevealTarget) -
 /// A project's heading while it is dragged to another place in the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectDrag {
+    pub host: crate::hosts::HostId,
     pub project: ProjectId,
     pub name: SharedString,
 }
@@ -688,6 +698,7 @@ pub struct ProjectDrag {
 /// project's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeDrag {
+    pub host: crate::hosts::HostId,
     pub worktree: WorktreeRef,
     pub name: SharedString,
 }
@@ -696,6 +707,7 @@ pub struct WorktreeDrag {
 /// tab strip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabDrag {
+    pub host: crate::hosts::HostId,
     pub worktree: WorktreeRef,
     pub window: WindowId,
     pub name: SharedString,
@@ -767,19 +779,25 @@ fn drop_target(
     let lands = Rc::new(lands);
     let lands_over = lands.clone();
     let now = cx.props.drop.cloned();
+    let host_over = cx.props.host.clone();
+    let host_drop = cx.props.host.clone();
     row.on_drag_move(
         move |event: &gpui::DragMoveEvent<ProjectDrag>, window, cx| {
             let at = event.event.position;
-            if !event.bounds.contains(&at) {
+            let drag = event.drag(cx);
+            if !event.bounds.contains(&at) || drag.host != host_over {
                 return;
             }
-            let to = lands_over(&event.drag(cx).project, place(event.bounds, at));
+            let to = lands_over(&drag.project, place(event.bounds, at));
             if now.as_ref() != Some(&to) {
                 on_over(SidebarEvent::DragOver(to), window, cx);
             }
         },
     )
     .on_drop(move |drag: &ProjectDrag, window, cx| {
+        if drag.host != host_drop {
+            return;
+        }
         // Before the row's project, as a drag too quick to be seen over
         // it lands.
         let fallback = lands(&drag.project, false);
@@ -802,6 +820,10 @@ fn reorder_target(row: Div, card: Option<&Card>, listed: Rc<[WorktreeRef]>, cx: 
     let tab_now = cx.props.tab_drop.cloned();
     let own = card.as_ref().map(|(w, ..)| w.clone());
     let over = card.clone();
+    let host_wt_over = cx.props.host.clone();
+    let host_tab_over = cx.props.host.clone();
+    let host_wt_drop = cx.props.host.clone();
+    let host_tab_drop = cx.props.host.clone();
     let lands = Rc::new(move |drag: &WorktreeDrag, after| {
         worktree_lands(over.as_ref()?, &listed, drag, after)
     });
@@ -810,10 +832,11 @@ fn reorder_target(row: Div, card: Option<&Card>, listed: Rc<[WorktreeRef]>, cx: 
         .on_drag_move(
             move |event: &gpui::DragMoveEvent<WorktreeDrag>, window, cx| {
                 let at = event.event.position;
-                if !event.bounds.contains(&at) {
+                let drag = event.drag(cx);
+                if !event.bounds.contains(&at) || drag.host != host_wt_over {
                     return;
                 }
-                let to = lands_over(event.drag(cx), at.y > event.bounds.center().y);
+                let to = lands_over(drag, at.y > event.bounds.center().y);
                 if worktree_now.as_ref() != Some(&to) {
                     on_worktree(SidebarEvent::DragWorktreeOver(to), window, cx);
                 }
@@ -821,8 +844,10 @@ fn reorder_target(row: Div, card: Option<&Card>, listed: Rc<[WorktreeRef]>, cx: 
         )
         .on_drag_move(move |event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
             // Its own card's lines say where it lands.
+            let drag = event.drag(cx);
             if !event.bounds.contains(&event.event.position)
-                || own.as_ref() == Some(&event.drag(cx).worktree)
+                || drag.host != host_tab_over
+                || own.as_ref() == Some(&drag.worktree)
                 || tab_now == Some(None)
             {
                 return;
@@ -835,7 +860,7 @@ fn reorder_target(row: Div, card: Option<&Card>, listed: Rc<[WorktreeRef]>, cx: 
     let (on_worktree, on_tab) = (cx.on_event.clone(), cx.on_event.clone());
     let project = worktree.project.clone();
     row.on_drop(move |drag: &WorktreeDrag, window, cx| {
-        if drag.worktree.project == project {
+        if drag.host == host_wt_drop && drag.worktree.project == project {
             // Before the card let go on, as a drag too quick to be seen
             // over it lands.
             let fallback = lands(drag, false);
@@ -847,7 +872,7 @@ fn reorder_target(row: Div, card: Option<&Card>, listed: Rc<[WorktreeRef]>, cx: 
         }
     })
     .on_drop(move |drag: &TabDrag, window, cx| {
-        if drag.worktree == worktree {
+        if drag.host == host_tab_drop && drag.worktree == worktree {
             on_tab(
                 SidebarEvent::DropTab(drag.worktree.clone(), drag.window, None),
                 window,
@@ -907,13 +932,14 @@ fn tab_ends(lines: &[Line]) -> Vec<TabEnds> {
 }
 
 /// What a drag of a tab's line carries.
-fn tab_drag(l: &Line, worktree: &WorktreeRef) -> Option<TabDrag> {
+fn tab_drag(host: &crate::hosts::HostId, l: &Line, worktree: &WorktreeRef) -> Option<TabDrag> {
     let name = match &l.kind {
         LineKind::Agent(a) => model::agent_name(a.row),
         LineKind::Window(w) => w.name.clone(),
         LineKind::Shell(_) => return None,
     };
     Some(TabDrag {
+        host: host.clone(),
         worktree: worktree.clone(),
         window: l.window()?,
         name: SharedString::from(name),
@@ -927,7 +953,7 @@ fn tab_drag_source(
     worktree: &WorktreeRef,
     cx: &Ctx,
 ) -> Stateful<Div> {
-    match tab_drag(l, worktree).filter(|_| !cx.props.by_activity) {
+    match tab_drag(&cx.props.host, l, worktree).filter(|_| !cx.props.by_activity) {
         Some(drag) => frame.on_drag(drag, |drag, _, _, cx| {
             cx.new(|_| DragChip(drag.name.clone()))
         }),
@@ -956,6 +982,8 @@ fn tab_target(
     let now = cx.props.tab_drop.cloned();
     let (on_over, on_drop) = (cx.on_event.clone(), cx.on_event.clone());
     let (over, dropped) = (worktree.clone(), worktree.clone());
+    let host_over = cx.props.host.clone();
+    let host_drop = cx.props.host.clone();
     let worktree = worktree.clone();
     let lands = Rc::new(move |drag: &TabDrag, after| {
         folds::TabDropAt::settled(&worktree, &windows, drag.window, target, after)
@@ -968,7 +996,7 @@ fn tab_target(
         .on_drag_move(move |event: &gpui::DragMoveEvent<TabDrag>, window, cx| {
             let at = event.event.position;
             let drag = event.drag(cx);
-            if !event.bounds.contains(&at) || drag.worktree != over {
+            if !event.bounds.contains(&at) || drag.host != host_over || drag.worktree != over {
                 return;
             }
             let after = at.y > event.bounds.center().y;
@@ -982,7 +1010,7 @@ fn tab_target(
             }
         })
         .on_drop(move |drag: &TabDrag, window, cx| {
-            if drag.worktree != dropped {
+            if drag.host != host_drop || drag.worktree != dropped {
                 return;
             }
             // Before its tab, as a drag too quick to be seen over it
@@ -1151,12 +1179,13 @@ fn items_after_heading(focus: &FocusModel, p: usize) -> Option<bool> {
     )
 }
 
-/// The sidebar around its scrolling `list` of [`item`]s: the top row
-/// and the search field over it, the undo toast and the History footer
-/// under it.
+/// Same chrome as [`render`], accepting pre-aggregated attention and
+/// archived counts for the multi-host sidebar.
 #[allow(clippy::too_many_arguments)]
-pub fn render(
-    focus: &FocusModel,
+pub fn render_multi(
+    attention: &focus::Summary,
+    archived: &model::Archived,
+    focused: bool,
     top: &TopRow,
     list: AnyElement,
     undo: Option<AnyElement>,
@@ -1176,15 +1205,45 @@ pub fn render(
         .bg(style::panel())
         .border_r_1()
         .border_color(style::border())
-        .child(top_row(top, focus.focused, rest, &on_event))
+        .child(top_row(top, focused, rest, &on_event))
         .child(search_field(&on_event, cx))
-        .children(attention_line(&focus.attention, &on_event, cx))
+        .children(attention_line(attention, &on_event, cx))
         .when(rest.attention_room, |d| {
             d.child(div().flex_none().h(style::r(ATTENTION_LINE)))
         })
         .child(list)
         .children(undo)
-        .child(footer(&focus.archived, sort, rest, &on_event))
+        .child(footer(archived, sort, rest, &on_event))
+}
+
+/// The sidebar around its scrolling `list` of [`item`]s: the top row
+/// and the search field over it, the undo toast and the History footer
+/// under it.
+#[allow(clippy::too_many_arguments)]
+pub fn render(
+    focus: &FocusModel,
+    top: &TopRow,
+    list: AnyElement,
+    undo: Option<AnyElement>,
+    on_event: OnEvent,
+    width: f32,
+    sort: SidebarSort,
+    rest: Rest,
+    cx: &gpui::App,
+) -> Stateful<Div> {
+    render_multi(
+        &focus.attention,
+        &focus.archived,
+        focus.focused,
+        top,
+        list,
+        undo,
+        on_event,
+        width,
+        sort,
+        rest,
+        cx,
+    )
 }
 
 /// What looks like a search field under the top row: it opens the search
@@ -1565,8 +1624,18 @@ pub fn item(
             row.child(body_part(edge).child(snoozed_row(focus, focus.snoozed[n], cx)))
         }
         // The main area says what the window waits for.
-        Item::Empty if !props.loaded => row,
-        Item::Empty => row.child(empty_state(props.can_act, props.open_key, &cx.on_event)),
+        Item::Empty if !props.loaded && props.cold_empty_message.is_none() => row,
+        Item::Empty => match props.cold_empty_message {
+            Some(msg) => row.child(
+                div()
+                    .px(style::r(14.))
+                    .py(style::r(14.))
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(SharedString::from(msg.to_owned())),
+            ),
+            None => row.child(empty_state(props.can_act, props.open_key, &cx.on_event)),
+        },
     };
     // A card answers drags of its own.
     match item {
@@ -2337,6 +2406,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let drag =
         (!group.main && !group.folder && !card.quiet() && !cx.props.by_activity).then(|| {
             WorktreeDrag {
+                host: cx.props.host.clone(),
                 worktree: worktree.clone(),
                 name: SharedString::from(group.label.clone()),
             }
@@ -3125,6 +3195,7 @@ mod tests {
         };
         let listed = [wt("/p"), wt("/p/b"), wt("/p/c"), wt("/p/d")];
         let drag = |path: &str| WorktreeDrag {
+            host: crate::hosts::HostId::Local,
             worktree: wt(path),
             name: path.to_owned().into(),
         };
