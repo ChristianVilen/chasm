@@ -91,6 +91,8 @@ pub enum Pick {
     SetBase(String),
     /// Sends `/pr` to the menu's worktree's agent, or starts one for it.
     CreatePullRequest,
+    /// Copies a remote worktree's result into a new local review worktree.
+    BringChangesBack,
     /// Lists the project's removed worktrees.
     RecentlyRemoved(ProjectId),
     /// Opens cleanup for the project's worktrees.
@@ -1117,6 +1119,9 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
     if kind == WorktreeKind::Folder {
         items.push(processes);
         return items;
+    }
+    if remote {
+        items.push(item("Bring changes back…", None, Pick::BringChangesBack));
     }
     let copy = match branch {
         Some(branch) => item("Copy branch name", None, Pick::Copy(branch.to_owned())),

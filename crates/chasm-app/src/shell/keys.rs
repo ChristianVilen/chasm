@@ -1145,7 +1145,10 @@ impl Shell {
                     this.close_page(cx);
                     cx.emit(super::WindowEvent::SwitchHost(server_id.clone()));
                 }
-                SettingsEvent::Close => this.close_page(cx),
+                SettingsEvent::Close => {
+                    this.close_page(cx);
+                    cx.emit(super::WindowEvent::SettingsClosed);
+                }
             },
         );
         window.focus(&view.focus_handle(cx), cx);
@@ -1333,6 +1336,12 @@ impl Shell {
                 }
                 ChangesEvent::EditAt(path, line, worktree) => {
                     this.edit_file(path.clone(), *line, Some(worktree), cx)
+                }
+                ChangesEvent::BringBack(worktree) => {
+                    this.pending_sheet = Some(super::PendingSheet::BringBack {
+                        worktree: worktree.clone(),
+                    });
+                    cx.notify();
                 }
             });
             Changes {
@@ -1678,11 +1687,14 @@ impl Shell {
     /// the keys again.
     pub(super) fn close_page(&mut self, cx: &mut Context<Self>) {
         if self.page_open() {
+            let had_settings = self.settings.take().is_some();
             self.history = None;
-            self.settings = None;
             self.diagnostics = None;
             self.archive = None;
             self.focus_selected = true;
+            if had_settings {
+                cx.emit(super::WindowEvent::ClearSettingsReturn);
+            }
             self.refresh_status(cx);
             cx.notify();
         }
@@ -1765,6 +1777,10 @@ impl Shell {
             cx.emit(super::WindowEvent::OpenRemoteProject(server_id));
             return;
         }
+        if let Target::CopyFromLocal(server_id) = target {
+            cx.emit(super::WindowEvent::CopyFromLocal(server_id));
+            return;
+        }
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; the layout can't change now.", cx);
         }
@@ -1780,6 +1796,7 @@ impl Shell {
             // The chooser makes the project, or does what its actions
             // do, before it ends.
             Target::OpenRemoteProject(_)
+            | Target::CopyFromLocal(_)
             | Target::Create { .. }
             | Target::Unusable(_)
             | Target::OpenFolder

@@ -463,6 +463,12 @@ impl Shell {
                                 this.create_pull_request_in(worktree, cx);
                             }
                         }
+                        menu::Pick::BringChangesBack => {
+                            if let Some(MenuTarget::Worktree(worktree)) = target {
+                                this.pending_sheet = Some(PendingSheet::BringBack { worktree });
+                                cx.notify();
+                            }
+                        }
                         menu::Pick::SetBase(base) => {
                             if let Some(MenuTarget::Base(worktree)) = target {
                                 this.set_base(worktree, base, cx);

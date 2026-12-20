@@ -117,6 +117,8 @@ pub enum Target {
     OpenFolder,
     /// Opens a remote server's project picker (never `Add server…`).
     OpenRemoteProject(crate::hosts::ServerId),
+    /// Copies a local Git repository from This Mac to the remote server.
+    CopyFromLocal(crate::hosts::ServerId),
     /// Opens the root sheet.
     AddRoot,
     /// Adds the directory as a project root.
@@ -133,7 +135,7 @@ impl Target {
     pub fn is_action(&self) -> bool {
         matches!(
             self,
-            Self::OpenFolder | Self::OpenRemoteProject(_) | Self::AddRoot
+            Self::OpenFolder | Self::OpenRemoteProject(_) | Self::CopyFromLocal(_) | Self::AddRoot
         )
     }
 }
@@ -988,6 +990,20 @@ pub(crate) fn action_rows_for(
     top
 }
 
+/// Separate action row in a remote server's project picker offering to copy a
+/// local Git repository from This Mac. Never assumes the active chat project
+/// and never adds `Add server…`.
+pub(crate) fn remote_copy_action(server_id: crate::hosts::ServerId, host_name: &str) -> Row {
+    Row {
+        target: Target::CopyFromLocal(server_id),
+        project: "More".to_owned(),
+        glyph: Some((Icon::Repo, style::GlyphTone::Faint)),
+        title: "Copy from This Mac…".into(),
+        path: format!("Choose a local Git repository to copy to {host_name}"),
+        ..Row::default()
+    }
+}
+
 /// Parent directory queried on a remote host for `BrowseDirectory`.
 fn remote_query_dir(trimmed: &str) -> &str {
     if trimmed.ends_with('/') {
@@ -1573,6 +1589,7 @@ fn makes_then(init: bool, opens: Opens) -> &'static str {
 
 /// What the project picker lists besides the registered projects.
 struct RemoteBrowse {
+    server_id: Option<crate::hosts::ServerId>,
     host_name: String,
     browse_req: Option<(FetchId, String)>,
     browsed: Option<RemoteBrowseCache>,
@@ -1869,6 +1886,7 @@ impl Chooser {
             hub,
             remote_servers,
             remote: is_remote.then_some(RemoteBrowse {
+                server_id: host.remote_id().cloned(),
                 host_name,
                 browse_req: None,
                 browsed: None,
@@ -2194,8 +2212,13 @@ impl Chooser {
                     false => Vec::new(),
                 };
                 rows.extend(listed);
-                let (top_actions, more_actions) =
+                let (top_actions, mut more_actions) =
                     action_rows_split(is_remote, home_only, &picker.remote_servers);
+                if let Some(remote) = &picker.remote
+                    && let Some(server_id) = &remote.server_id
+                {
+                    more_actions.push(remote_copy_action(server_id.clone(), &remote.host_name));
+                }
                 // Keep folder browsing visible above even a long project list,
                 // while remote servers always sit below local projects under More.
                 if self.mode == Mode::Projects(Opens::Project) && query.trim().is_empty() {
@@ -2764,6 +2787,7 @@ impl Chooser {
                 crate::dev_control::maybe_target(|| match &row.target {
                     Target::OpenFolder => "picker-open-folder".to_owned(),
                     Target::OpenRemoteProject(id) => format!("picker-open-remote-{id}"),
+                    Target::CopyFromLocal(id) => format!("picker-copy-from-local-{id}"),
                     Target::AddRoot => "picker-add-root".to_owned(),
                     Target::AddSuggestedRoot(_) => format!("picker-suggested-root-{at}"),
                     _ => format!("chooser-row-{at}"),
@@ -2884,6 +2908,7 @@ impl Render for Chooser {
             Some(Target::Unusable(_)) => (None, None),
             Some(Target::OpenFolder) => (Some("choose a folder"), None),
             Some(Target::OpenRemoteProject(_)) => (Some("open on server"), None),
+            Some(Target::CopyFromLocal(_)) => (Some("choose local project"), None),
             Some(Target::AddRoot) => (Some("add a project root"), None),
             Some(Target::AddSuggestedRoot(_)) => (Some("add as project root"), None),
             _ => (Some(enter), other),
@@ -4676,5 +4701,16 @@ mod offer_tests {
             )),
         );
         assert!(stale_rows.is_empty());
+    }
+
+    #[test]
+    fn remote_copy_action_is_separate_and_never_add_server() {
+        let srv = crate::hosts::ServerId::parse("srv-build").unwrap();
+        let row = remote_copy_action(srv.clone(), "build");
+        assert_eq!(row.project, "More");
+        assert_eq!(row.title, "Copy from This Mac…");
+        assert_eq!(row.target, Target::CopyFromLocal(srv));
+        assert!(row.target.is_action());
+        assert!(!row.title.to_lowercase().contains("add server"));
     }
 }

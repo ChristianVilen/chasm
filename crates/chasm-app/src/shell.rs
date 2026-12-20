@@ -375,6 +375,26 @@ enum PendingSheet {
         checked: Box<open_links::Checked>,
         changed: bool,
     },
+    /// Copy a local Git project from This Mac to a remote server.
+    CopyFromLocal {
+        server_id: crate::hosts::ServerId,
+        continuation: Option<Box<crate::transfer::UseCurrentFilesContext>>,
+    },
+    /// Send current local worktree files to a remote server for a new task.
+    UseCurrentFiles {
+        server_id: crate::hosts::ServerId,
+        prompt: String,
+        agent: chasm_protocol::LaunchAgent,
+        origin_session: SessionId,
+    },
+    /// Resume `Use current files` with a pre-built context (after seed copy).
+    UseCurrentFilesDirect {
+        context: Box<crate::transfer::UseCurrentFilesContext>,
+    },
+    /// Bring a remote worktree's changes back into a new local review worktree.
+    BringBack {
+        worktree: WorktreeRef,
+    },
 }
 
 /// A session menu open in the window.
@@ -3677,6 +3697,71 @@ impl Shell {
                 });
                 (view.into(), sub)
             }
+            PendingSheet::CopyFromLocal {
+                server_id,
+                continuation,
+            } => {
+                let Some(ctx) = self.build_seed_context(&server_id, continuation, cx) else {
+                    self.hint("Target server is no longer connected.", cx);
+                    return;
+                };
+                let data_dir = self.paths.data_dir.clone();
+                let view = cx
+                    .new(|cx| crate::transfer::TransferSheet::new_seed(ctx, data_dir, window, cx));
+                let sub = cx.subscribe_in(&view, window, Self::transfer_sheet_event);
+                (view.into(), sub)
+            }
+            PendingSheet::UseCurrentFiles {
+                server_id,
+                prompt,
+                agent,
+                origin_session,
+            } => {
+                let Some(ctx) = self.build_use_current_files_context(
+                    &server_id,
+                    prompt,
+                    agent,
+                    origin_session,
+                    cx,
+                ) else {
+                    self.hint(
+                        "Choose a local Git worktree before using current files on a server.",
+                        cx,
+                    );
+                    return;
+                };
+                let data_dir = self.paths.data_dir.clone();
+                let view = cx.new(|cx| {
+                    crate::transfer::TransferSheet::new_use_current_files(ctx, data_dir, window, cx)
+                });
+                let sub = cx.subscribe_in(&view, window, Self::transfer_sheet_event);
+                (view.into(), sub)
+            }
+            PendingSheet::UseCurrentFilesDirect { context } => {
+                let data_dir = self.paths.data_dir.clone();
+                let view = cx.new(|cx| {
+                    crate::transfer::TransferSheet::new_use_current_files(
+                        *context, data_dir, window, cx,
+                    )
+                });
+                let sub = cx.subscribe_in(&view, window, Self::transfer_sheet_event);
+                (view.into(), sub)
+            }
+            PendingSheet::BringBack { worktree } => {
+                let Some(ctx) = self.build_bring_back_context(&worktree, cx) else {
+                    self.hint(
+                        "Could not find a matching local Git project for this remote worktree.",
+                        cx,
+                    );
+                    return;
+                };
+                let data_dir = self.paths.data_dir.clone();
+                let view = cx.new(|cx| {
+                    crate::transfer::TransferSheet::new_bring_back(ctx, data_dir, window, cx)
+                });
+                let sub = cx.subscribe_in(&view, window, Self::transfer_sheet_event);
+                (view.into(), sub)
+            }
             pending @ (PendingSheet::RecentlyRemoved(_) | PendingSheet::Recover(..)) => {
                 let (project, hit) = match pending {
                     PendingSheet::RecentlyRemoved(project) => (project, None),
@@ -4652,6 +4737,246 @@ impl Shell {
         )
     }
 
+    /// Queues opening **Use current files** for `server_id` from the local
+    /// draft session `origin_session`.
+    pub(super) fn queue_use_current_files(
+        &mut self,
+        server_id: crate::hosts::ServerId,
+        prompt: String,
+        agent: chasm_protocol::LaunchAgent,
+        origin_session: SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_sheet = Some(PendingSheet::UseCurrentFiles {
+            server_id,
+            prompt,
+            agent,
+            origin_session,
+        });
+        cx.notify();
+    }
+
+    fn build_seed_context(
+        &self,
+        server_id: &crate::hosts::ServerId,
+        continuation: Option<Box<crate::transfer::UseCurrentFilesContext>>,
+        cx: &App,
+    ) -> Option<crate::transfer::SeedContext> {
+        let reg = HostRegistry::try_global(cx)?;
+        let reg = reg.read(cx);
+        let remote_entry = reg.entry(&HostId::Remote(server_id.clone()))?;
+        let rec = remote_entry.record()?;
+        let source_store_id = reg
+            .local()
+            .hub()
+            .read(cx)
+            .state()
+            .store_id()
+            .unwrap_or_default()
+            .to_owned();
+        let remote_default_root = remote_entry
+            .handle()
+            .hub()
+            .read(cx)
+            .repo_roots()
+            .first()
+            .map(|r| r.path.clone());
+        // Always read local Git projects from HostId::Local; never assume the
+        // project from the active chat.
+        let mut local_projects = Vec::new();
+        if let Some(index) = reg.local().hub().read(cx).index() {
+            for row in index.values() {
+                let Row::Project(proj) = row else {
+                    continue;
+                };
+                if proj.kind != ProjectKind::Git {
+                    continue;
+                }
+                let main_wt = index.values().find_map(|r| match r {
+                    Row::Worktree(w) if w.project == proj.id && w.main => Some(w),
+                    _ => None,
+                });
+                let main_root = main_wt
+                    .map(|w| w.path.clone())
+                    .unwrap_or_else(|| proj.root.clone());
+                let main_branch = main_wt.and_then(|w| w.branch.clone());
+                local_projects.push(crate::transfer::LocalGitProject {
+                    project: proj.id.clone(),
+                    name: proj.name.clone(),
+                    main_root,
+                    main_branch,
+                });
+            }
+        }
+        local_projects.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.main_root.cmp(&b.main_root))
+        });
+        Some(crate::transfer::SeedContext {
+            server_id: server_id.clone(),
+            host_name: remote_entry.display_name().to_owned(),
+            dest_store_id: rec.store_id.clone(),
+            dest_channel: rec.channel.clone(),
+            source_store_id,
+            remote_default_root,
+            local_projects,
+            continuation,
+        })
+    }
+
+    fn build_use_current_files_context(
+        &self,
+        server_id: &crate::hosts::ServerId,
+        prompt: String,
+        agent: chasm_protocol::LaunchAgent,
+        origin_session: SessionId,
+        cx: &App,
+    ) -> Option<crate::transfer::UseCurrentFilesContext> {
+        if !self.host.id().is_local() {
+            return None;
+        }
+        let reg = HostRegistry::try_global(cx)?;
+        let reg = reg.read(cx);
+        let remote_entry = reg.entry(&HostId::Remote(server_id.clone()))?;
+        let rec = remote_entry.record()?;
+        let source_store_id = self
+            .hub
+            .read(cx)
+            .state()
+            .store_id()
+            .unwrap_or_default()
+            .to_owned();
+        let wt = self.shown_worktree()?;
+        let (proj_group, wt_group) = self.model.worktree(wt)?;
+        if proj_group.kind != ProjectKind::Git {
+            return None;
+        }
+        let origin_url =
+            crate::transfer::origin::read_local_origin_url(std::path::Path::new(&wt.path));
+        Some(crate::transfer::UseCurrentFilesContext {
+            server_id: server_id.clone(),
+            host_name: remote_entry.display_name().to_owned(),
+            dest_store_id: rec.store_id.clone(),
+            dest_channel: rec.channel.clone(),
+            source_store_id,
+            local_project: proj_group.id.clone(),
+            local_project_name: proj_group.name.clone(),
+            local_worktree: wt.clone(),
+            local_branch: (!wt_group.detached).then(|| wt_group.label.clone()),
+            origin_url,
+            origin_session: Some(origin_session),
+            prompt,
+            agent,
+        })
+    }
+
+    fn build_bring_back_context(
+        &self,
+        worktree: &WorktreeRef,
+        cx: &App,
+    ) -> Option<crate::transfer::BringBackContext> {
+        let HostId::Remote(server_id) = self.host.id().clone() else {
+            return None;
+        };
+        let reg = HostRegistry::try_global(cx)?;
+        let reg = reg.read(cx);
+        let host_name = reg.host_display_name(self.host.id()).to_owned();
+        let (proj_group, wt_group) = self.model.worktree(worktree)?;
+        let origin = crate::transfer::TransferOriginStore::try_get(self.host.id(), worktree, cx);
+        let local_index = reg.local().hub().read(cx).index()?;
+        let (local_project, local_project_name) = origin
+            .as_ref()
+            .and_then(|o| o.local_project.as_ref())
+            .and_then(|pid| {
+                local_index.values().find_map(|r| match r {
+                    Row::Project(p) if p.id == *pid && p.kind == ProjectKind::Git => {
+                        Some((p.id.clone(), p.name.clone()))
+                    }
+                    _ => None,
+                })
+            })
+            .or_else(|| {
+                local_index.values().find_map(|r| match r {
+                    Row::Project(p) if p.name == proj_group.name && p.kind == ProjectKind::Git => {
+                        Some((p.id.clone(), p.name.clone()))
+                    }
+                    _ => None,
+                })
+            })?;
+        let remote_agent_working = wt_group
+            .agents
+            .iter()
+            .any(|a| matches!(a.status, chasm_protocol::SessionStatus::Working {}));
+        Some(crate::transfer::BringBackContext {
+            server_id,
+            host_name,
+            remote_project: proj_group.id.clone(),
+            remote_worktree: worktree.clone(),
+            remote_branch: (!wt_group.detached).then(|| wt_group.label.clone()),
+            remote_agent_working,
+            local_project,
+            local_project_name,
+            origin,
+        })
+    }
+
+    fn transfer_sheet_event(
+        &mut self,
+        _: &Entity<crate::transfer::TransferSheet>,
+        event: &crate::transfer::TransferSheetEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::transfer::TransferSheetEvent;
+        match event {
+            TransferSheetEvent::Close => {
+                self.sheet = None;
+                self.focus_selected = true;
+                cx.notify();
+            }
+            TransferSheetEvent::Toast(text) => {
+                self.toast(text.clone(), None, cx);
+            }
+            TransferSheetEvent::Banner(text) => {
+                self.notice = Some(Notice::Failed(text.clone()));
+                self.sheet = None;
+                self.focus_selected = true;
+                cx.notify();
+            }
+            TransferSheetEvent::LaunchSubmitted(_req_id) => {
+                self.sheet = None;
+                self.focus_selected = true;
+                cx.notify();
+            }
+            TransferSheetEvent::OpenRemoteProject { server_id, .. } => {
+                cx.emit(WindowEvent::SwitchHost(server_id.clone()));
+            }
+            TransferSheetEvent::OpenLocalWorktree(worktree) => {
+                cx.emit(WindowEvent::OpenLocalWorktree(worktree.clone()));
+            }
+            TransferSheetEvent::StartSeedCopy {
+                server_id,
+                continuation,
+            } => {
+                self.sheet = None;
+                self.pending_sheet = Some(PendingSheet::CopyFromLocal {
+                    server_id: server_id.clone(),
+                    continuation: continuation.clone(),
+                });
+                let _ = window;
+                cx.notify();
+            }
+            TransferSheetEvent::SeedFinishedForLaunch { context } => {
+                self.sheet = None;
+                self.pending_sheet = Some(PendingSheet::UseCurrentFilesDirect {
+                    context: context.clone(),
+                });
+                cx.notify();
+            }
+        }
+    }
+
     /// Whether a sheet, the popup or the chooser is open. Each takes the
     /// keys and the pointer, so nothing that opens another of them, or
     /// starts a rename, runs meanwhile.
@@ -5392,7 +5717,11 @@ pub(crate) enum WindowEvent {
     OpenSearchHit { host: HostId, hit: Box<HistoryHit> },
     SwitchHost(crate::hosts::ServerId),
     OpenRemoteProject(crate::hosts::ServerId),
+    CopyFromLocal(crate::hosts::ServerId),
+    OpenLocalWorktree(WorktreeRef),
     OpenSettings(SettingsRequest),
+    SettingsClosed,
+    ClearSettingsReturn,
     RefreshStatus,
 }
 
@@ -5405,6 +5734,8 @@ impl gpui::EventEmitter<WindowEvent> for Shell {}
 pub struct Root {
     shells: std::collections::BTreeMap<HostId, Entity<Shell>>,
     active_host: HostId,
+    /// Remote host to restore when Settings (opened against Local) closes via `esc`.
+    settings_return_host: Option<HostId>,
     collapsed_hosts: std::collections::BTreeSet<HostId>,
     multi_sidebar: Option<(Entity<multi_sidebar::MultiSidebar>, Entity<Spinners>)>,
     pending_scroll_to_host: Option<HostId>,
@@ -5427,6 +5758,12 @@ impl Root {
             chasm_ui::theme::sync_window(window, cx);
         })
         .detach();
+        if cx
+            .try_global::<crate::transfer::TransferOriginStore>()
+            .is_none()
+        {
+            crate::transfer::TransferOriginStore::init(&paths.data_dir, cx);
+        }
         let registry = HostRegistry::global(cx);
         let handles = registry.read(cx).handles();
         let mut shells = std::collections::BTreeMap::new();
@@ -5485,6 +5822,9 @@ impl Root {
                             this.while_away.remove(srv_id);
                             this.recovery.cancel(srv_id);
                         }
+                        crate::transfer::TransferOriginStore::update_if_present(cx, |store| {
+                            store.remove_host(host_id);
+                        });
                         crate::resources::Latest::remove_host(host_id, cx);
                         if &this.active_host == host_id {
                             this.activate_host(HostId::Local, window, cx);
@@ -5501,6 +5841,9 @@ impl Root {
                             this.while_away.remove(srv_id);
                             this.recovery.cancel(srv_id);
                         }
+                        crate::transfer::TransferOriginStore::update_if_present(cx, |store| {
+                            store.remove_host(host_id);
+                        });
                         crate::resources::Latest::remove_host(host_id, cx);
                         let paths = this.paths.clone();
                         let shell =
@@ -5563,11 +5906,17 @@ impl Root {
                         crate::remote_launch::LaunchEvent::Updated(_) => cx.notify(),
                         crate::remote_launch::LaunchEvent::Settled {
                             server_id,
+                            request_id,
                             session,
+                            worktree,
                             origin_host,
                             origin_session,
                             ..
                         } => {
+                            let target_host = HostId::Remote(server_id.clone());
+                            crate::transfer::TransferOriginStore::update_if_present(cx, |store| {
+                                store.settle_launch(*request_id, &target_host, worktree);
+                            });
                             let stay_put = match (origin_host, origin_session) {
                                 (Some(oh), Some(os)) => {
                                     let still_here = this.active_host == *oh
@@ -5597,6 +5946,7 @@ impl Root {
         Self {
             shells,
             active_host: HostId::Local,
+            settings_return_host: None,
             collapsed_hosts: std::collections::BTreeSet::new(),
             multi_sidebar: None,
             pending_scroll_to_host: None,
@@ -5644,8 +5994,40 @@ impl Root {
                 }
                 cx.notify();
             }
+            WindowEvent::CopyFromLocal(server_id) => {
+                if let Some(shell) = self.shells.get(&self.active_host).cloned() {
+                    let server_id = server_id.clone();
+                    shell.update(cx, |s, cx| {
+                        s.pending_sheet = Some(PendingSheet::CopyFromLocal {
+                            server_id,
+                            continuation: None,
+                        });
+                        cx.notify();
+                    });
+                }
+            }
+            WindowEvent::OpenLocalWorktree(worktree) => {
+                self.activate_host(HostId::Local, window, cx);
+                if let Some(local) = self.shells.get(&HostId::Local).cloned() {
+                    local.update(cx, |s, cx| {
+                        s.select_worktree(worktree.clone(), cx);
+                    });
+                }
+                cx.notify();
+            }
             WindowEvent::OpenSettings(req) => {
                 self.open_settings_on_local(req.clone(), window, cx);
+            }
+            WindowEvent::SettingsClosed => {
+                if self.active_host.is_local()
+                    && let Some(host) = self.settings_return_host.take()
+                    && self.shells.contains_key(&host)
+                {
+                    self.activate_host(host, window, cx);
+                }
+            }
+            WindowEvent::ClearSettingsReturn => {
+                self.settings_return_host = None;
             }
             WindowEvent::RefreshStatus => {
                 cx.notify();
@@ -5667,7 +6049,9 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let prev = (!self.active_host.is_local()).then(|| self.active_host.clone());
         self.activate_host(HostId::Local, window, cx);
+        self.settings_return_host = prev;
         let local = self.shell().clone();
         local.update(cx, |s, cx| match req {
             SettingsRequest::General => s.open_settings(window, cx),
@@ -6313,6 +6697,7 @@ impl Root {
         if self.active_host == host || !self.shells.contains_key(&host) {
             return false;
         }
+        self.settings_return_host = None;
         let prev = std::mem::replace(&mut self.active_host, host.clone());
         if let Some(old_shell) = self.shells.get(&prev).cloned() {
             old_shell.update(cx, |s, cx| s.set_active_host(false, window, cx));
@@ -8025,6 +8410,47 @@ pub(crate) mod tests {
             assert_eq!(root.active_host(), &HostId::Local);
             assert!(local_shell.read(cx).settings.is_some());
             assert!(remote_shell.read(cx).settings.is_none());
+        })
+        .unwrap();
+
+        // Closing Settings via esc (`SettingsClosed`) restores the remote host.
+        win.update(cx, |root, window, cx| {
+            root.handle_window_event(&super::WindowEvent::SettingsClosed, window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        win.read_with(cx, |root, _| {
+            assert_eq!(root.active_host(), &remote_id);
+        })
+        .unwrap();
+
+        // Opening Settings from remote and then explicitly switching via SwitchHost
+        // (e.g. clicking Done after adding a server) clears restore.
+        let sid2 = crate::hosts::ServerId::parse("srv-other").unwrap();
+        let remote2_id = HostId::Remote(sid2.clone());
+        let rec2 = crate::hosts::ServerRecord::new(
+            sid2.clone(),
+            "other",
+            "other.local",
+            "store-other",
+            "stable",
+        );
+        reg.update(cx, |r, cx| {
+            r.attach_remote_offline(rec2, cx).unwrap();
+        });
+        cx.run_until_parked();
+        win.update(cx, |_, window, cx| {
+            remote_shell.update(cx, |s, cx| s.open_settings(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        win.update(cx, |root, window, cx| {
+            root.handle_window_event(&super::WindowEvent::SwitchHost(sid2), window, cx);
+            root.handle_window_event(&super::WindowEvent::SettingsClosed, window, cx);
+        })
+        .unwrap();
+        win.read_with(cx, |root, _| {
+            assert_eq!(root.active_host(), &remote2_id);
         })
         .unwrap();
     }

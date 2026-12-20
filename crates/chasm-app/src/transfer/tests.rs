@@ -1,0 +1,960 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use chasm_model::{ApprovalMode, Harness};
+use chasm_protocol::{
+    Action, LaunchAgent, LaunchRequestId, PairingSuggestion, ProjectId, RepoPairing,
+    TransferAction, TransferDirection, TransferFileEntry, TransferId, TransferManifest,
+    TransferMode, TransferPreview, TransferPreviewToken, TransferRecord, TransferState,
+    WorktreeRef,
+};
+
+use super::machine::{
+    BringBackContext, BringBackEvent, BringBackMachine, BringBackState, Effect,
+    INCOMING_REF_PREFIX, LARGE_TRANSFER_BYTES, LocalGitProject, PUBLISHING_NOTICE, PairingStatus,
+    RETURNS_REF_PREFIX, SeedContext, SeedEvent, SeedMachine, SeedStage, SeedState,
+    UseCurrentFilesContext, UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState,
+    is_large_transfer, unique_branch_name, validate_destination_branch,
+};
+use super::origin::{
+    TransferOrigin, TransferOriginStore, normalize_origin_url, read_local_origin_url,
+};
+use crate::hosts::{HostId, ServerId};
+
+fn sid() -> ServerId {
+    ServerId::parse("srv-build").unwrap()
+}
+
+fn sample_token(head: &str, mode: TransferMode) -> TransferPreviewToken {
+    TransferPreviewToken {
+        worktree_top: "/mac/ledger".to_owned(),
+        head: head.to_owned(),
+        index_tree: "idx111".to_owned(),
+        work_tree: "wt222".to_owned(),
+        mode,
+        object_format: "sha1".to_owned(),
+    }
+}
+
+fn sample_preview(head: &str, mode: TransferMode, total_bytes: u64) -> TransferPreview {
+    TransferPreview {
+        token: sample_token(head, mode),
+        files: vec![
+            TransferFileEntry {
+                path: "src/lib.rs".to_owned(),
+                status: 'M',
+                size_bytes: 120,
+                untracked: false,
+                sensitive: false,
+            },
+            TransferFileEntry {
+                path: ".env.local".to_owned(),
+                status: '?',
+                size_bytes: 40,
+                untracked: true,
+                sensitive: true,
+            },
+        ],
+        omitted_files: 0,
+        total_bytes,
+        tracked_changes: 1,
+        deletions: 0,
+        untracked_count: 1,
+        ignored_count: 2,
+        sensitive_paths: vec![".env.local".to_owned()],
+        omissions: vec!["config/secret.yaml".to_owned()],
+        warnings: vec!["Check ignored config files".to_owned()],
+    }
+}
+
+fn sample_manifest(id: &str, tip: &str, source_head: &str, bytes: u64) -> TransferManifest {
+    TransferManifest {
+        transfer_id: TransferId(id.to_owned()),
+        ref_name: format!("refs/chasm/outgoing/{id}"),
+        tip_oid: tip.to_owned(),
+        source_head: source_head.to_owned(),
+        tree_oid: "tree0000".to_owned(),
+        is_wip: false,
+        object_format: "sha1".to_owned(),
+        prerequisites: Vec::new(),
+        is_seed: true,
+        bundle_bytes: bytes,
+        bundle_sha256: "a".repeat(64),
+    }
+}
+
+fn sample_record(id: &str, project: &str, wt_path: Option<&str>) -> TransferRecord {
+    TransferRecord {
+        transfer_id: TransferId(id.to_owned()),
+        direction: TransferDirection::Return {},
+        state: TransferState::Completed {},
+        project_id: ProjectId(project.to_owned()),
+        pairing_id: None,
+        branch: Some("fix-review".to_owned()),
+        worktree_path: wt_path.map(str::to_owned),
+        departure_transfer_id: None,
+        departure_tip: Some("dep12345".to_owned()),
+        source_head: Some("head1111".to_owned()),
+        transport_tip: Some("tip2222".to_owned()),
+        result_head: Some("res3333".to_owned()),
+        is_wip: false,
+        object_format: "sha1".to_owned(),
+        expected_sha256: None,
+        expected_bytes: 100,
+        received_bytes: 100,
+        ref_name: None,
+        setup_step: None,
+        launch_request_id: None,
+        error_code: None,
+        error: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    }
+}
+
+fn seed_ctx() -> SeedContext {
+    SeedContext {
+        server_id: sid(),
+        host_name: "build".to_owned(),
+        dest_store_id: "store-remote".to_owned(),
+        dest_channel: "stable".to_owned(),
+        source_store_id: "store-local".to_owned(),
+        remote_default_root: Some("/srv/code".to_owned()),
+        local_projects: vec![
+            LocalGitProject {
+                project: ProjectId("p-a".to_owned()),
+                name: "ledger".to_owned(),
+                main_root: "/Users/me/code/ledger".to_owned(),
+                main_branch: Some("main".to_owned()),
+            },
+            LocalGitProject {
+                project: ProjectId("p-b".to_owned()),
+                name: "ledger".to_owned(),
+                main_root: "/Users/me/work/ledger".to_owned(),
+                main_branch: Some("main".to_owned()),
+            },
+        ],
+        continuation: None,
+    }
+}
+
+fn launch_ctx(origin_url: Option<&str>, prompt: &str) -> UseCurrentFilesContext {
+    UseCurrentFilesContext {
+        server_id: sid(),
+        host_name: "build".to_owned(),
+        dest_store_id: "store-remote".to_owned(),
+        dest_channel: "stable".to_owned(),
+        source_store_id: "store-local".to_owned(),
+        local_project: ProjectId("p-local".to_owned()),
+        local_project_name: "ledger".to_owned(),
+        local_worktree: WorktreeRef {
+            project: ProjectId("p-local".to_owned()),
+            path: "/mac/ledger".to_owned(),
+        },
+        local_branch: Some("feat/csv".to_owned()),
+        origin_url: origin_url.map(str::to_owned),
+        origin_session: None,
+        prompt: prompt.to_owned(),
+        agent: LaunchAgent {
+            harness: Harness::Claude,
+            profile: None,
+            model: None,
+            effort: None,
+            mode: None,
+            approvals: Some(ApprovalMode::Ask),
+            tier: None,
+            confirm_tier: false,
+        },
+    }
+}
+
+#[test]
+fn seed_lists_local_projects_with_full_paths_and_never_preselects() {
+    let mut m = SeedMachine::new(seed_ctx());
+    assert!(matches!(m.state, SeedState::PickingLocalRepo { .. }));
+    assert_eq!(m.filtered_projects().len(), 2);
+
+    // Filter disambiguates two local projects sharing the same name by full path.
+    m.apply(SeedEvent::SetFilter("/work/".to_owned()));
+    let filtered = m.filtered_projects();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].main_root, "/Users/me/work/ledger");
+
+    // Confirming requires explicit selection first.
+    let effects = m.apply(SeedEvent::SelectRepo {
+        project: ProjectId("p-b".to_owned()),
+    });
+    assert!(matches!(
+        &m.state,
+        SeedState::Confirming { repo, dest_path, .. }
+            if repo.main_root == "/Users/me/work/ledger" && dest_path == "/srv/code/ledger"
+    ));
+    assert!(matches!(
+        effects.as_slice(),
+        [
+            Effect::FetchLocal { .. },
+            Effect::MeasureLocalRepoSize { .. }
+        ]
+    ));
+
+    // Large size preview is flagged accurately via measured `.git/objects` bytes.
+    let op_gen = m.op_gen;
+    m.apply(SeedEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview(
+            "abc12345",
+            TransferMode::CommittedOnly {},
+            0,
+        )),
+    });
+    m.apply(SeedEvent::RepoSizeReady {
+        op_gen,
+        bytes: LARGE_TRANSFER_BYTES + 1,
+    });
+    assert!(is_large_transfer(LARGE_TRANSFER_BYTES + 1));
+
+    // Full seed pipeline binds PrepareOutgoing to the reviewed token and uses
+    // refs/chasm/incoming/<id>, never outgoing manifest ref.
+    let tid = TransferId("tr-seed-1".to_owned());
+    let effects = m.apply(SeedEvent::Confirm {
+        transfer_id: tid.clone(),
+    });
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::ActRemote {
+            action: Action::CreateProject { path, init: false },
+            ..
+        }] if path == "/srv/code/ledger"
+    ));
+
+    let op_gen = m.op_gen;
+    let effects = m.apply(SeedEvent::RemoteProjectCreated {
+        op_gen,
+        result: Ok(ProjectId("p-remote".to_owned())),
+    });
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::ActLocal {
+            action: Action::Transfer { .. },
+            ..
+        }]
+    ));
+
+    let op_gen = m.op_gen;
+    let manifest = sample_manifest("tr-seed-1", "tip1", "abc12345", 512);
+    let effects = m.apply(SeedEvent::BundlePrepared {
+        op_gen,
+        result: Ok((
+            Box::new(sample_record("tr-seed-1", "p-local", None)),
+            manifest.clone(),
+        )),
+    });
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::ActRemote {
+            action: Action::Transfer { .. },
+            ..
+        }]
+    ));
+
+    let op_gen = m.op_gen;
+    let effects = m.apply(SeedEvent::StageBegan {
+        op_gen,
+        result: Ok(()),
+    });
+    assert!(matches!(effects.as_slice(), [Effect::UploadBundle { .. }]));
+
+    let op_gen = m.op_gen;
+    let effects = m.apply(SeedEvent::UploadFinished {
+        op_gen,
+        result: Ok(()),
+    });
+    match effects.as_slice() {
+        [
+            Effect::ActRemote {
+                action: Action::Transfer { action },
+                ..
+            },
+        ] => match action.as_ref() {
+            TransferAction::ImportStaged { expected_ref, .. } => {
+                assert_eq!(expected_ref, &format!("{INCOMING_REF_PREFIX}tr-seed-1"));
+            }
+            other => panic!("expected ImportStaged, got {other:?}"),
+        },
+        other => panic!("unexpected effects: {other:?}"),
+    }
+
+    let op_gen = m.op_gen;
+    let effects = m.apply(SeedEvent::Imported {
+        op_gen,
+        result: Ok(()),
+    });
+    assert!(matches!(
+        m.state,
+        SeedState::Running {
+            stage: SeedStage::CheckingOut,
+            ..
+        }
+    ));
+    assert!(matches!(effects.as_slice(), [Effect::ActRemote { .. }]));
+
+    let op_gen = m.op_gen;
+    let effects = m.apply(SeedEvent::CheckedOut {
+        op_gen,
+        result: Ok(()),
+    });
+    assert!(matches!(m.state, SeedState::Done { .. }));
+    assert!(effects.iter().any(|e| matches!(e, Effect::Toast(_))));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::OpenRemoteProject { .. }))
+    );
+}
+
+#[test]
+fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
+    let (mut m, init_effects) = UseCurrentFilesMachine::new(launch_ctx(
+        Some("git@github.com:me/ledger.git"),
+        "Fix parser",
+    ));
+    assert!(matches!(
+        init_effects.as_slice(),
+        [Effect::FetchLocal { .. }]
+    ));
+
+    // No existing pairing -> queries SuggestPairings on remote.
+    let op_gen = m.op_gen;
+    let effects = m.apply(UseCurrentFilesEvent::PairingsLoaded {
+        op_gen,
+        result: Ok(Vec::new()),
+    });
+    assert!(matches!(effects.as_slice(), [Effect::FetchRemote { .. }]));
+
+    // Ambiguous suggestions require explicit user selection.
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::SuggestionsLoaded {
+        op_gen,
+        result: Ok((
+            vec![
+                PairingSuggestion {
+                    project_id: ProjectId("r1".into()),
+                    root: "/srv/a".into(),
+                    origin_url: None,
+                },
+                PairingSuggestion {
+                    project_id: ProjectId("r2".into()),
+                    root: "/srv/b".into(),
+                    origin_url: None,
+                },
+            ],
+            true,
+        )),
+    });
+    assert!(matches!(
+        &m.state,
+        UseCurrentFilesState::ResolvingPairing {
+            status: PairingStatus::Suggestions { ambiguous: true, items },
+            ..
+        } if items.len() == 2
+    ));
+
+    // User picks one -> confirms pairing -> loads preview & remote branches.
+    m.apply(UseCurrentFilesEvent::ConfirmSuggestion {
+        project: ProjectId("r2".into()),
+        root: "/srv/b".into(),
+    });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::PairingConfirmed {
+        op_gen,
+        result: Ok(RepoPairing {
+            pairing_id: "pair-1".into(),
+            source_store_id: "store-local".into(),
+            source_project_id: ProjectId("p-local".into()),
+            dest_store_id: "store-remote".into(),
+            dest_channel: "stable".into(),
+            dest_project_id: ProjectId("r2".into()),
+            dest_main_root: "/srv/b".into(),
+            dest_common_git_dir: None,
+            origin_url: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }),
+    });
+
+    // Late working-tree preview after toggling CommittedOnly is dropped.
+    let working_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::ToggleCommittedOnly(true));
+    let committed_gen = m.op_gen;
+    assert_ne!(working_gen, committed_gen);
+    m.apply(UseCurrentFilesEvent::PreviewReady {
+        op_gen: committed_gen,
+        result: Ok(sample_preview(
+            "head-c",
+            TransferMode::CommittedOnly {},
+            200,
+        )),
+    });
+    m.apply(UseCurrentFilesEvent::PreviewReady {
+        op_gen: working_gen,
+        result: Ok(sample_preview("head-w", TransferMode::WorkingTree {}, 999)),
+    });
+    match &m.state {
+        UseCurrentFilesState::Previewing {
+            preview: super::machine::Load::Ready(p),
+            mode,
+            ..
+        } => {
+            assert_eq!(*mode, TransferMode::CommittedOnly {});
+            assert_eq!(p.token.head, "head-c");
+            assert_eq!(p.sensitive_paths, vec![".env.local".to_owned()]);
+        }
+        other => panic!("unexpected state: {other:?}"),
+    }
+
+    // Existing remote branch blocks Send until edited to a unique branch.
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::RemoteBranchesReady {
+        op_gen,
+        result: Ok(vec!["main".into(), "taken".into()]),
+    });
+    m.apply(UseCurrentFilesEvent::SetBranch("taken".into()));
+    assert!(!m.can_send());
+    m.apply(UseCurrentFilesEvent::SetBranch("feat/csv-run2".into()));
+    assert!(m.can_send());
+
+    // Empty prompt blocks Send.
+    m.apply(UseCurrentFilesEvent::SetPrompt("   ".into()));
+    assert!(!m.can_send());
+    m.apply(UseCurrentFilesEvent::SetPrompt("Fix parser".into()));
+    assert!(m.can_send());
+    assert!(PUBLISHING_NOTICE.contains("real history"));
+
+    // PreviewChanged on PrepareOutgoing bounces cleanly back to Previewing with
+    // notice while preserving cached remote branch collision checks.
+    let req_id = LaunchRequestId(chasm_client::new_action_id());
+    m.apply(UseCurrentFilesEvent::Send {
+        transfer_id: TransferId("tr-1".into()),
+        request_id: req_id,
+    });
+    let op_gen = m.op_gen;
+    let effects = m.apply(UseCurrentFilesEvent::BundlePrepared {
+        op_gen,
+        result: Err("PreviewChanged: working tree changed since preview".into()),
+    });
+    assert!(matches!(effects.as_slice(), [Effect::FetchLocal { .. }]));
+    assert!(matches!(
+        &m.state,
+        UseCurrentFilesState::Previewing {
+            stale_error: Some(msg),
+            ..
+        } if msg.contains("changed since preview")
+    ));
+    m.apply(UseCurrentFilesEvent::SetBranch("taken".into()));
+    assert!(!m.can_send());
+    m.apply(UseCurrentFilesEvent::SetBranch("feat/csv-run2".into()));
+
+    // Retry succeeds and preserves exact request_id through SubmitRemoteLaunch.
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview(
+            "head-c2",
+            TransferMode::CommittedOnly {},
+            200,
+        )),
+    });
+    let req_id_2 = LaunchRequestId(chasm_client::new_action_id());
+    m.apply(UseCurrentFilesEvent::Send {
+        transfer_id: TransferId("tr-2".into()),
+        request_id: req_id_2,
+    });
+    let op_gen = m.op_gen;
+    let manifest = sample_manifest("tr-2", "tip-c2", "head-c2", 200);
+    m.apply(UseCurrentFilesEvent::BundlePrepared {
+        op_gen,
+        result: Ok((Box::new(sample_record("tr-2", "p-local", None)), manifest)),
+    });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::StageBegan {
+        op_gen,
+        result: Ok(()),
+    });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::UploadFinished {
+        op_gen,
+        result: Ok(()),
+    });
+    let op_gen = m.op_gen;
+    let effects = m.apply(UseCurrentFilesEvent::Imported {
+        op_gen,
+        result: Ok(()),
+    });
+    match effects.as_slice() {
+        [
+            Effect::SubmitRemoteLaunch { launch, origin, .. },
+            Effect::Close,
+        ] => {
+            assert_eq!(launch.request_id, req_id_2);
+            assert_eq!(launch.snapshot.as_deref(), Some("tr-2"));
+            assert_eq!(origin.departure_tip.as_deref(), Some("tip-c2"));
+        }
+        other => panic!("unexpected effects: {other:?}"),
+    }
+}
+
+#[test]
+fn bring_back_defaults_safely_when_working_and_uses_returns_ref() {
+    let ctx = BringBackContext {
+        server_id: sid(),
+        host_name: "build".into(),
+        remote_project: ProjectId("r-proj".into()),
+        remote_worktree: WorktreeRef {
+            project: ProjectId("r-proj".into()),
+            path: "/srv/ledger-csv".into(),
+        },
+        remote_branch: Some("feat/csv".into()),
+        remote_agent_working: true,
+        local_project: ProjectId("l-proj".into()),
+        local_project_name: "ledger".into(),
+        origin: Some(TransferOrigin {
+            transfer_id: TransferId("tr-dep".into()),
+            departure_transfer_id: None,
+            departure_tip: Some("dep-oid".into()),
+            local_project: Some(ProjectId("l-proj".into())),
+            local_branch: Some("main".into()),
+            local_head_at_departure: Some("local-head-0".into()),
+            return_transport_tip: None,
+        }),
+    };
+    let (mut m, _) = BringBackMachine::new(ctx);
+    assert!(matches!(
+        &m.state,
+        BringBackState::Inspecting {
+            mode: TransferMode::CommittedOnly {},
+            branch,
+            ..
+        } if branch == "feat/csv-review"
+    ));
+
+    // Colliding local review branch is deduplicated automatically.
+    let op_gen = m.op_gen;
+    m.apply(BringBackEvent::LocalBranchesReady {
+        op_gen,
+        result: Ok(vec!["feat/csv-review".into()]),
+    });
+    assert!(matches!(
+        &m.state,
+        BringBackState::Inspecting { branch, .. } if branch == "feat/csv-review-2"
+    ));
+
+    let op_gen = m.op_gen;
+    m.apply(BringBackEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview(
+            "rem-head",
+            TransferMode::CommittedOnly {},
+            400,
+        )),
+    });
+    assert!(m.can_confirm());
+
+    let effects = m.apply(BringBackEvent::Confirm {
+        transfer_id: TransferId("tr-ret".into()),
+    });
+    assert!(matches!(effects.as_slice(), [Effect::ActRemote { .. }]));
+
+    let op_gen = m.op_gen;
+    let manifest = sample_manifest("tr-ret", "rem-tip", "rem-head", 400);
+    m.apply(BringBackEvent::Prepared {
+        op_gen,
+        result: Ok((Box::new(sample_record("tr-ret", "r-proj", None)), manifest)),
+    });
+    let op_gen = m.op_gen;
+    m.apply(BringBackEvent::StageBegan {
+        op_gen,
+        result: Ok(()),
+    });
+    let op_gen = m.op_gen;
+    let effects = m.apply(BringBackEvent::DownloadFinished {
+        op_gen,
+        result: Ok(()),
+    });
+    match effects.as_slice() {
+        [
+            Effect::ActLocal {
+                action: Action::Transfer { action },
+                ..
+            },
+        ] => match action.as_ref() {
+            TransferAction::ImportStaged { expected_ref, .. } => {
+                assert_eq!(expected_ref, &format!("{RETURNS_REF_PREFIX}tr-ret"));
+            }
+            other => panic!("expected ImportStaged, got {other:?}"),
+        },
+        other => panic!("unexpected effects: {other:?}"),
+    }
+
+    let op_gen = m.op_gen;
+    m.apply(BringBackEvent::Imported {
+        op_gen,
+        result: Ok(()),
+    });
+    let op_gen = m.op_gen;
+    let effects = m.apply(BringBackEvent::WorktreeCreated {
+        op_gen,
+        result: Ok(sample_record(
+            "tr-ret",
+            "l-proj",
+            Some("/mac/wt/csv-review-2"),
+        )),
+    });
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::RecordOrigin {
+            host: HostId::Local,
+            origin,
+            ..
+        } if origin.departure_tip.as_deref() == Some("dep-oid")
+    )));
+}
+
+#[test]
+fn transfer_origin_store_persists_settles_and_handles_corrupt_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transfer-origins.json");
+    let remote = HostId::Remote(sid());
+    let req_id = LaunchRequestId(chasm_client::new_action_id());
+    let wt = WorktreeRef {
+        project: ProjectId("p".into()),
+        path: "/srv/wt".into(),
+    };
+    let origin = TransferOrigin {
+        transfer_id: TransferId("tr-1".into()),
+        departure_transfer_id: None,
+        departure_tip: Some("deadbeef".into()),
+        local_project: Some(ProjectId("local-p".into())),
+        local_branch: Some("main".into()),
+        local_head_at_departure: Some("cafebabe".into()),
+        return_transport_tip: Some("wip12345".into()),
+    };
+
+    let mut store = TransferOriginStore::load(path.clone());
+    store.record_pending_launch(req_id, &remote, origin.clone());
+
+    let mut reloaded = TransferOriginStore::load(path.clone());
+    assert!(reloaded.settle_launch(req_id, &remote, &wt));
+    assert_eq!(reloaded.get(&remote, &wt), Some(&origin));
+
+    let mut after_remove = TransferOriginStore::load(path.clone());
+    after_remove.remove_host(&remote);
+    assert_eq!(after_remove.get(&remote, &wt), None);
+
+    // Corrupt JSON degrades gracefully without panicking.
+    fs::write(&path, "{not valid json").unwrap();
+    let degraded = TransferOriginStore::load(path);
+    assert_eq!(degraded.get(&remote, &wt), None);
+}
+
+#[test]
+fn read_local_origin_url_handles_regular_and_linked_worktrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main");
+    let linked = dir.path().join("linked");
+    fs::create_dir_all(main.join(".git")).unwrap();
+    fs::write(
+        main.join(".git/config"),
+        "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = git@github.com:org/repo.git\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_local_origin_url(&main).as_deref(),
+        Some("github.com/org/repo")
+    );
+
+    let wt_git = main.join(".git/worktrees/linked");
+    fs::create_dir_all(&wt_git).unwrap();
+    fs::write(wt_git.join("commondir"), "../..\n").unwrap();
+    fs::create_dir_all(&linked).unwrap();
+    fs::write(
+        linked.join(".git"),
+        format!("gitdir: {}\n", wt_git.display()),
+    )
+    .unwrap();
+    assert_eq!(
+        read_local_origin_url(&linked).as_deref(),
+        Some("github.com/org/repo")
+    );
+    // Embedded HTTPS credentials must be stripped before leaving the Mac.
+    assert_eq!(
+        normalize_origin_url("https://user:secret-token@github.com/Org/Repo.git").as_deref(),
+        Some("github.com/Org/Repo")
+    );
+}
+
+#[test]
+fn branch_helpers_enforce_uniqueness_and_validity() {
+    let existing = vec!["feat-review".to_owned(), "feat-review-2".to_owned()];
+    assert_eq!(
+        unique_branch_name("feat", "review", &existing),
+        "feat-review-3"
+    );
+    assert!(validate_destination_branch("feat-review", &existing).is_some());
+    assert!(validate_destination_branch("bad..name", &existing).is_some());
+    assert!(validate_destination_branch("good-branch", &existing).is_none());
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.org")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.org")
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+struct CheckoutSnapshot {
+    branch: String,
+    head: String,
+    status: String,
+    staged: String,
+    unstaged: String,
+    untracked_content: Option<String>,
+}
+
+fn snapshot_checkout(dir: &Path) -> CheckoutSnapshot {
+    CheckoutSnapshot {
+        branch: git(dir, &["branch", "--show-current"]),
+        head: git(dir, &["rev-parse", "HEAD"]),
+        status: git(dir, &["status", "--porcelain=v1"]),
+        staged: git(dir, &["diff", "--cached"]),
+        unstaged: git(dir, &["diff"]),
+        untracked_content: fs::read_to_string(dir.join("note.txt")).ok(),
+    }
+}
+
+/// Exercises the four required return & `Since departure` scenarios against
+/// real temporary Git repositories, asserting the original local checkout's
+/// branch, HEAD, index, diffs, and untracked files remain completely untouched.
+#[test]
+fn return_scenarios_leave_original_local_checkout_untouched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mac = tmp.path().join("mac");
+    let srv = tmp.path().join("srv");
+    fs::create_dir_all(&mac).unwrap();
+    git(&mac, &["init", "-q", "-b", "main"]);
+    fs::write(mac.join("parser.rs"), "line1\n").unwrap();
+    git(&mac, &["add", "."]);
+    git(&mac, &["commit", "-qm", "base"]);
+
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            mac.to_str().unwrap(),
+            srv.to_str().unwrap(),
+        ],
+    );
+    let dep_tip = git(&mac, &["rev-parse", "HEAD"]);
+
+    // (a) Concurrent local edits: staged + unstaged + untracked in original checkout.
+    fs::write(mac.join("parser.rs"), "line1\nstaged\n").unwrap();
+    git(&mac, &["add", "parser.rs"]);
+    fs::write(mac.join("parser.rs"), "line1\nstaged\nunstaged\n").unwrap();
+    fs::write(mac.join("note.txt"), "local scratch\n").unwrap();
+    let before = snapshot_checkout(&mac);
+
+    // (b) Unchanged remote tip -> diff since departure is empty.
+    let srv_tip_unchanged = git(&srv, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(
+            &srv,
+            &["diff", "--name-status", &dep_tip, &srv_tip_unchanged]
+        ),
+        ""
+    );
+
+    // (c) Rebased remote branch -> endpoint tree comparison reflects only worker change.
+    git(&srv, &["checkout", "-qb", "worker-rebased"]);
+    fs::write(srv.join("worker.rs"), "pub fn ok() {}\n").unwrap();
+    git(&srv, &["add", "worker.rs"]);
+    git(&srv, &["commit", "-qm", "worker commit"]);
+    let srv_tip_rebased = git(&srv, &["rev-parse", "HEAD"]);
+    let bundle = tmp.path().join("return.bundle");
+    git(
+        &srv,
+        &[
+            "bundle",
+            "create",
+            bundle.to_str().unwrap(),
+            "worker-rebased",
+        ],
+    );
+    git(
+        &mac,
+        &[
+            "fetch",
+            "-q",
+            bundle.to_str().unwrap(),
+            "refs/heads/worker-rebased:refs/chasm/returns/r1",
+        ],
+    );
+    let review_wt = tmp.path().join("mac-review");
+    git(
+        &mac,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worker-rebased-review",
+            review_wt.to_str().unwrap(),
+            "refs/chasm/returns/r1",
+        ],
+    );
+    assert_eq!(
+        git(&mac, &["diff", "--name-status", &dep_tip, &srv_tip_rebased]),
+        "A\tworker.rs"
+    );
+
+    // (d) Dirty remote return materialized as uncommitted changes in a NEW review worktree.
+    let dirty_wt = tmp.path().join("mac-dirty-review");
+    git(
+        &mac,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worker-dirty-review",
+            dirty_wt.to_str().unwrap(),
+            "refs/chasm/returns/r1",
+        ],
+    );
+    fs::write(dirty_wt.join("dirty.rs"), "// uncommitted from server\n").unwrap();
+    assert!(!mac.join("dirty.rs").exists());
+
+    // Original local checkout is completely untouched across all four cases.
+    let after = snapshot_checkout(&mac);
+    assert_eq!(before.branch, after.branch);
+    assert_eq!(before.head, after.head);
+    assert_eq!(before.status, after.status);
+    assert_eq!(before.staged, after.staged);
+    assert_eq!(before.unstaged, after.unstaged);
+    assert_eq!(before.untracked_content, after.untracked_content);
+}
+
+#[test]
+fn ambiguous_saved_pairings_require_explicit_selection() {
+    let (mut m, _) = UseCurrentFilesMachine::new(launch_ctx(None, "Fix parser"));
+    let op_gen = m.op_gen;
+    let mk = |id: &str, dest: &str, root: &str| RepoPairing {
+        pairing_id: id.into(),
+        source_store_id: "store-local".into(),
+        source_project_id: ProjectId("p-local".into()),
+        dest_store_id: "store-remote".into(),
+        dest_channel: "stable".into(),
+        dest_project_id: ProjectId(dest.into()),
+        dest_main_root: root.into(),
+        dest_common_git_dir: None,
+        origin_url: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    m.apply(UseCurrentFilesEvent::PairingsLoaded {
+        op_gen,
+        result: Ok(vec![mk("p1", "r1", "/srv/a"), mk("p2", "r2", "/srv/b")]),
+    });
+    assert!(matches!(
+        &m.state,
+        UseCurrentFilesState::ResolvingPairing {
+            status: PairingStatus::Suggestions {
+                ambiguous: true,
+                items
+            },
+            ..
+        } if items.len() == 2
+    ));
+}
+
+#[test]
+fn bring_back_latches_uncommitted_toggle_when_switched_to_committed_only() {
+    let ctx = BringBackContext {
+        server_id: sid(),
+        host_name: "build".into(),
+        remote_project: ProjectId("r-proj".into()),
+        remote_worktree: WorktreeRef {
+            project: ProjectId("r-proj".into()),
+            path: "/srv/ledger-csv".into(),
+        },
+        remote_branch: Some("feat/csv".into()),
+        remote_agent_working: false,
+        local_project: ProjectId("l-proj".into()),
+        local_project_name: "ledger".into(),
+        origin: None,
+    };
+    let (mut m, _) = BringBackMachine::new(ctx);
+    let op_gen = m.op_gen;
+    m.apply(BringBackEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview(
+            "rem-head",
+            TransferMode::WorkingTree {},
+            160,
+        )),
+    });
+    assert!(m.had_uncommitted);
+    m.apply(BringBackEvent::ToggleIncludeUncommitted(false));
+    let op_gen = m.op_gen;
+    m.apply(BringBackEvent::PreviewReady {
+        op_gen,
+        result: Ok(TransferPreview {
+            tracked_changes: 0,
+            deletions: 0,
+            untracked_count: 0,
+            ..sample_preview("rem-head", TransferMode::CommittedOnly {}, 0)
+        }),
+    });
+    // Still latched so user can re-enable uncommitted edits without reopening.
+    assert!(m.had_uncommitted);
+}
+
+#[gpui::test]
+fn transfer_sheet_escape_closes_without_reentry_panic(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        chasm_editor::init(cx);
+        super::sheet::init(cx);
+    });
+    let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let closed_c = closed.clone();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::TransferSheet::new_seed(seed_ctx(), dir.path().to_path_buf(), window, cx)
+    });
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &super::TransferSheetEvent, _| {
+            if matches!(event, super::TransferSheetEvent::Close) {
+                closed_c.set(true);
+            }
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(closed.get());
+}

@@ -82,6 +82,7 @@ mod themes;
 mod titlebar;
 mod toast;
 mod tooltip;
+mod transfer;
 mod updates;
 mod visits;
 mod window_state;

@@ -154,6 +154,7 @@ pub enum LaunchEvent {
         server_id: ServerId,
         request_id: LaunchRequestId,
         session: SessionId,
+        worktree: WorktreeRef,
         origin_host: Option<HostId>,
         origin_session: Option<SessionId>,
     },
@@ -970,7 +971,7 @@ impl RemoteLaunchCoordinator {
                         RemoteLaunchPhase::Accepted {
                             session,
                             prompt,
-                            worktree,
+                            worktree: worktree.clone(),
                             branch,
                         }
                     };
@@ -980,6 +981,7 @@ impl RemoteLaunchCoordinator {
                     server_id,
                     request_id,
                     session,
+                    worktree,
                     origin_host,
                     origin_session,
                 });

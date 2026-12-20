@@ -165,6 +165,17 @@ pub struct Pull {
     pub title: String,
 }
 
+/// Emitted when the user picks **Use current files** for a remote server from
+/// the new-agent composer location picker.
+#[derive(Clone, Debug)]
+pub struct UseCurrentFilesRequested {
+    pub server_id: crate::hosts::ServerId,
+    pub prompt: String,
+    pub agent: chasm_protocol::LaunchAgent,
+}
+
+impl EventEmitter<UseCurrentFilesRequested> for ChatView {}
+
 /// A selected destination for an unsent draft session, which may target a
 /// different host from the one holding the draft itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -377,6 +388,7 @@ struct NewWorktree {
 enum Pick {
     Worktree(WorktreeRef),
     CrossHost(CrossHostDestination),
+    UseCurrentFiles(crate::hosts::ServerId),
     NewWorktree,
     /// The picker of branches and pull requests, filtered by this.
     FromPicker(String),
@@ -1301,6 +1313,51 @@ impl ChatView {
                 self.launch.remote_error = (!issues.is_empty()).then(|| issues.join(" "));
                 self.launch.destination = Some(dest);
                 self.close_picker(window, cx);
+            }
+            Pick::UseCurrentFiles(server_id) => {
+                let has_attachments = self
+                    .actions
+                    .read(cx)
+                    .draft(self.session)
+                    .is_some_and(|d| !d.attachments().is_empty());
+                if has_attachments {
+                    self.launch.remote_error = Some(
+                        "Remove local attachments before sending current files to a server."
+                            .to_owned(),
+                    );
+                    self.close_picker(window, cx);
+                    cx.notify();
+                    return;
+                }
+                let prompt = self.editor.read(cx).text().to_owned();
+                let agent = self.facts.as_ref().map_or(
+                    chasm_protocol::LaunchAgent {
+                        harness: chasm_model::Harness::Claude,
+                        profile: None,
+                        model: None,
+                        effort: None,
+                        mode: None,
+                        approvals: Some(chasm_model::ApprovalMode::Ask),
+                        tier: None,
+                        confirm_tier: false,
+                    },
+                    |facts| chasm_protocol::LaunchAgent {
+                        harness: facts.harness,
+                        profile: None,
+                        model: facts.model.clone(),
+                        effort: facts.effort.clone(),
+                        mode: facts.mode,
+                        approvals: Some(facts.approvals),
+                        tier: None,
+                        confirm_tier: false,
+                    },
+                );
+                self.close_picker(window, cx);
+                cx.emit(UseCurrentFilesRequested {
+                    server_id,
+                    prompt,
+                    agent,
+                });
             }
             Pick::NewWorktree => {
                 new.pull = None;
@@ -2624,86 +2681,102 @@ fn cross_host_location_rows(
             if fit(&host_name) {
                 host_rows.push(PickRow::off(Icon::Branch, host_name.clone(), reason));
             }
-        } else if let Some(index) = index_rows {
-            let mut projects: Vec<&chasm_protocol::ProjectRow> = index
-                .values()
-                .filter_map(|r| match r {
-                    chasm_protocol::Row::Project(p) => Some(p),
-                    _ => None,
-                })
-                .collect();
-            projects.sort_by(|a, b| a.name.cmp(&b.name));
-            for proj in projects {
-                let mut wts: Vec<&chasm_protocol::WorktreeRow> = index
+        } else {
+            if is_remote
+                && current_host.is_local()
+                && let crate::hosts::HostId::Remote(server_id) = &host_id
+                && (query.is_empty() || fit(&format!("{host_name} use current files copy")))
+            {
+                host_rows.push(
+                    PickRow::new(
+                        Pick::UseCurrentFiles(server_id.clone()),
+                        Icon::Branch,
+                        "Use current files",
+                    )
+                    .detail("This Mac · optional file copy"),
+                );
+            }
+            if let Some(index) = index_rows {
+                let mut projects: Vec<&chasm_protocol::ProjectRow> = index
                     .values()
                     .filter_map(|r| match r {
-                        chasm_protocol::Row::Worktree(w) if w.project == proj.id => Some(w),
+                        chasm_protocol::Row::Project(p) => Some(p),
                         _ => None,
                     })
                     .collect();
-                wts.sort_by(|a, b| {
-                    (!a.main)
-                        .cmp(&(!b.main))
-                        .then_with(|| a.branch.cmp(&b.branch))
-                });
-                let main_branch = wts.iter().find(|w| w.main).and_then(|w| w.branch.clone());
-                if proj.kind == chasm_protocol::ProjectKind::Git
-                    && (query.is_empty()
-                        || fit(&format!(
-                            "{host_name} {} {} new worktree main",
-                            proj.name,
-                            main_branch.as_deref().unwrap_or("main")
-                        )))
-                {
-                    let label = match &main_branch {
-                        Some(b) => format!("From {b}"),
-                        None => "New worktree".to_owned(),
-                    };
-                    let dest = CrossHostDestination {
-                        host: host_id.clone(),
-                        host_name: host_name.clone(),
-                        project: proj.id.clone(),
-                        project_name: proj.name.clone(),
-                        target: CrossHostTarget::NewWorktree {
-                            start: None,
-                            base: main_branch.clone(),
-                            name: None,
-                        },
-                        validation: Vec::new(),
-                    };
-                    let detail = format!("{} · new worktree", proj.name);
-                    host_rows.push(
-                        PickRow::new(Pick::CrossHost(dest), Icon::Plus, label).detail(detail),
-                    );
-                }
-                for wt in wts {
-                    let branch = wt.branch.clone();
-                    let label = branch.clone().unwrap_or_else(|| "detached".to_owned());
-                    let haystack = format!("{host_name} {} {label} {}", proj.name, wt.path);
-                    if !fit(&haystack) {
-                        continue;
+                projects.sort_by(|a, b| a.name.cmp(&b.name));
+                for proj in projects {
+                    let mut wts: Vec<&chasm_protocol::WorktreeRow> = index
+                        .values()
+                        .filter_map(|r| match r {
+                            chasm_protocol::Row::Worktree(w) if w.project == proj.id => Some(w),
+                            _ => None,
+                        })
+                        .collect();
+                    wts.sort_by(|a, b| {
+                        (!a.main)
+                            .cmp(&(!b.main))
+                            .then_with(|| a.branch.cmp(&b.branch))
+                    });
+                    let main_branch = wts.iter().find(|w| w.main).and_then(|w| w.branch.clone());
+                    if proj.kind == chasm_protocol::ProjectKind::Git
+                        && (query.is_empty()
+                            || fit(&format!(
+                                "{host_name} {} {} new worktree main",
+                                proj.name,
+                                main_branch.as_deref().unwrap_or("main")
+                            )))
+                    {
+                        let label = match &main_branch {
+                            Some(b) => format!("From {b}"),
+                            None => "New worktree".to_owned(),
+                        };
+                        let dest = CrossHostDestination {
+                            host: host_id.clone(),
+                            host_name: host_name.clone(),
+                            project: proj.id.clone(),
+                            project_name: proj.name.clone(),
+                            target: CrossHostTarget::NewWorktree {
+                                start: None,
+                                base: main_branch.clone(),
+                                name: None,
+                            },
+                            validation: Vec::new(),
+                        };
+                        let detail = format!("{} · new worktree", proj.name);
+                        host_rows.push(
+                            PickRow::new(Pick::CrossHost(dest), Icon::Plus, label).detail(detail),
+                        );
                     }
-                    let dest = CrossHostDestination {
-                        host: host_id.clone(),
-                        host_name: host_name.clone(),
-                        project: proj.id.clone(),
-                        project_name: proj.name.clone(),
-                        target: CrossHostTarget::Existing {
-                            path: wt.path.clone(),
-                            branch: branch.clone(),
-                        },
-                        validation: Vec::new(),
-                    };
-                    let detail = if wt.main {
-                        format!("{} · main checkout", proj.name)
-                    } else {
-                        proj.name.clone()
-                    };
-                    host_rows.push(
-                        PickRow::new(Pick::CrossHost(dest), Icon::Branch, label)
-                            .mono()
-                            .detail(detail),
-                    );
+                    for wt in wts {
+                        let branch = wt.branch.clone();
+                        let label = branch.clone().unwrap_or_else(|| "detached".to_owned());
+                        let haystack = format!("{host_name} {} {label} {}", proj.name, wt.path);
+                        if !fit(&haystack) {
+                            continue;
+                        }
+                        let dest = CrossHostDestination {
+                            host: host_id.clone(),
+                            host_name: host_name.clone(),
+                            project: proj.id.clone(),
+                            project_name: proj.name.clone(),
+                            target: CrossHostTarget::Existing {
+                                path: wt.path.clone(),
+                                branch: branch.clone(),
+                            },
+                            validation: Vec::new(),
+                        };
+                        let detail = if wt.main {
+                            format!("{} · main checkout", proj.name)
+                        } else {
+                            proj.name.clone()
+                        };
+                        host_rows.push(
+                            PickRow::new(Pick::CrossHost(dest), Icon::Branch, label)
+                                .mono()
+                                .detail(detail),
+                        );
+                    }
                 }
             }
         }

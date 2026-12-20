@@ -184,6 +184,8 @@ pub enum ChangesEvent {
     Viewed(std::path::PathBuf),
     /// Open the file in view in the editor.
     Edit,
+    /// Open the **Bring changes back…** sheet for this remote worktree.
+    BringBack(WorktreeRef),
     /// Put this on the clipboard, and say so.
     Copy(String),
     /// Open the menu of a row of the timeline, where it was asked for.

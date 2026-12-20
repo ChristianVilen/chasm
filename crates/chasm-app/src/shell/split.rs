@@ -443,6 +443,21 @@ impl Shell {
         .detach();
         cx.subscribe(
             &chat,
+            move |this, chat, req: &chat::UseCurrentFilesRequested, cx| {
+                if still_selected(this, &chat) {
+                    this.queue_use_current_files(
+                        req.server_id.clone(),
+                        req.prompt.clone(),
+                        req.agent.clone(),
+                        session,
+                        cx,
+                    );
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &chat,
             move |this, chat, started: &chat::WorktreeStarted, cx| {
                 if still_selected(this, &chat) {
                     this.show(Selection::Agent(started.0), cx);

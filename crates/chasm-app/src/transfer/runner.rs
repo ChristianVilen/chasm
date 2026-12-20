@@ -1,0 +1,667 @@
+//! Effect executor for [`crate::transfer::machine`].
+//!
+//! Keeps blocking SSH bundle transfers (`upload_transfer_bundle` /
+//! `download_transfer_bundle`) and local `.git/objects` sizing on GPUI's
+//! background executor so the interactive command stream, local chats, and
+//! approvals stay responsive throughout.
+//!
+//! **Re-entry invariant:** [`run_effects`] never calls `WeakEntity::update`
+//! synchronously inside the caller's entity borrow. Immediate UI effects and
+//! synchronous dispatch errors are returned directly to the caller to handle
+//! with its own `&mut Context<V>`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use chasm_client::ssh::{SshConfig, download_transfer_bundle, upload_transfer_bundle};
+use chasm_protocol::{
+    ActResult, Action, Created, FetchBody, FetchReq, ProjectId, Rejection, TransferAction,
+    TransferCreated, TransferFetch, TransferFetchBody, TransferId, TransferManifest,
+    TransferRecord,
+};
+use gpui::{App, Context, Entity, WeakEntity};
+
+use crate::hosts::{HostId, HostRegistry, ServerId};
+use crate::remote_launch::RemoteLaunchCoordinator;
+use crate::sheet::fetch_error;
+use crate::transfer::machine::{Effect, local_staging_bundle_path};
+use crate::transfer::origin::TransferOriginStore;
+
+/// Result callback payload for asynchronous operations routed through
+/// [`run_effects`].
+pub(crate) enum RunnerReply {
+    Preview {
+        op_gen: u64,
+        result: Result<chasm_protocol::TransferPreview, String>,
+    },
+    RepoSize {
+        op_gen: u64,
+        bytes: u64,
+    },
+    Pairings {
+        op_gen: u64,
+        result: Result<Vec<chasm_protocol::RepoPairing>, String>,
+    },
+    Suggestions {
+        op_gen: u64,
+        result: Result<(Vec<chasm_protocol::PairingSuggestion>, bool), String>,
+    },
+    Branches {
+        op_gen: u64,
+        result: Result<Vec<String>, String>,
+    },
+    ProjectCreated {
+        op_gen: u64,
+        result: Result<ProjectId, String>,
+    },
+    PairingConfirmed {
+        op_gen: u64,
+        result: Result<chasm_protocol::RepoPairing, String>,
+    },
+    Prepared {
+        op_gen: u64,
+        result: Result<(Box<TransferRecord>, TransferManifest), String>,
+    },
+    Updated {
+        op_gen: u64,
+        result: Result<Box<TransferRecord>, String>,
+    },
+    BundleProgress {
+        op_gen: u64,
+        bytes: u64,
+    },
+    BundleFinished {
+        op_gen: u64,
+        result: Result<(), String>,
+    },
+}
+
+/// Immediate UI effects returned by [`run_effects`] for the caller to emit
+/// without re-entering its own GPUI borrow.
+pub(crate) enum UiEffect {
+    Reply(Box<RunnerReply>),
+    Toast(String),
+    Banner(String),
+    LaunchSubmitted(chasm_protocol::LaunchRequestId),
+    OpenRemoteProject {
+        server_id: ServerId,
+    },
+    SeedFinishedForLaunch {
+        context: Box<crate::transfer::machine::UseCurrentFilesContext>,
+    },
+    OpenLocalWorktree(chasm_protocol::WorktreeRef),
+    Close,
+}
+
+#[derive(Clone, Copy)]
+enum FetchKind {
+    Preview,
+    Pairings,
+    Suggestions,
+}
+
+impl FetchKind {
+    fn of(query: &TransferFetch) -> Self {
+        match query {
+            TransferFetch::ListPairings { .. } => Self::Pairings,
+            TransferFetch::SuggestPairings { .. } => Self::Suggestions,
+            _ => Self::Preview,
+        }
+    }
+
+    fn err(self, op_gen: u64, message: String) -> RunnerReply {
+        match self {
+            Self::Preview => RunnerReply::Preview {
+                op_gen,
+                result: Err(message),
+            },
+            Self::Pairings => RunnerReply::Pairings {
+                op_gen,
+                result: Err(message),
+            },
+            Self::Suggestions => RunnerReply::Suggestions {
+                op_gen,
+                result: Err(message),
+            },
+        }
+    }
+}
+
+/// Converts a daemon [`Rejection`] into user-facing text.
+pub(crate) fn rejection_text(reason: &Rejection) -> String {
+    match reason {
+        Rejection::NotFound {} => "Not found on the target host.".to_owned(),
+        Rejection::PayloadMismatch {} => {
+            "Transfer request conflicted with an existing record.".to_owned()
+        }
+        Rejection::CreateProjectFailed { message, .. } => message.clone(),
+        Rejection::Internal { message } => message.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Generates a fresh, safe transfer ID matching daemon validation rules.
+pub(crate) fn new_transfer_id() -> TransferId {
+    TransferId(format!("tr-{}", chasm_client::new_action_id().0))
+}
+
+fn host_hub(host: &HostId, cx: &App) -> Result<Entity<crate::sync::SyncHub>, String> {
+    let reg =
+        HostRegistry::try_global(cx).ok_or_else(|| "Host registry unavailable.".to_owned())?;
+    let entry = reg
+        .read(cx)
+        .entry(host)
+        .ok_or_else(|| "Target host is no longer registered.".to_owned())?;
+    Ok(entry.handle().hub().clone())
+}
+
+fn remote_ssh_config(server_id: &ServerId, cx: &App) -> Result<SshConfig, String> {
+    let reg =
+        HostRegistry::try_global(cx).ok_or_else(|| "Host registry unavailable.".to_owned())?;
+    let reg = reg.read(cx);
+    let rec = reg
+        .entry(&HostId::Remote(server_id.clone()))
+        .and_then(|e| e.record())
+        .ok_or_else(|| "Server is no longer registered.".to_owned())?;
+    Ok(rec.ssh_config())
+}
+
+/// Dispatches a list of pure state-machine [`Effect`]s for `view`.
+///
+/// Returns immediate [`UiEffect`]s instead of re-entering `view.update(cx, ...)`.
+pub(crate) fn run_effects<V: 'static>(
+    effects: Vec<Effect>,
+    local_data_dir: &Path,
+    view: WeakEntity<V>,
+    on_reply: fn(&mut V, RunnerReply, &mut Context<V>),
+    cancel_flag: &Arc<AtomicBool>,
+    cx: &mut Context<V>,
+) -> Vec<UiEffect> {
+    let mut immediate = Vec::new();
+    for effect in effects {
+        match effect {
+            Effect::FetchLocal { op_gen, query } => {
+                if let Some(reply) = dispatch_transfer_fetch(
+                    HostId::Local,
+                    op_gen,
+                    query,
+                    view.clone(),
+                    on_reply,
+                    cx,
+                ) {
+                    immediate.push(UiEffect::Reply(Box::new(reply)));
+                }
+            }
+            Effect::FetchRemote {
+                op_gen,
+                server_id,
+                query,
+            } => {
+                if let Some(reply) = dispatch_transfer_fetch(
+                    HostId::Remote(server_id),
+                    op_gen,
+                    query,
+                    view.clone(),
+                    on_reply,
+                    cx,
+                ) {
+                    immediate.push(UiEffect::Reply(Box::new(reply)));
+                }
+            }
+            Effect::MeasureLocalRepoSize { op_gen, path } => {
+                spawn_repo_size(path, op_gen, view.clone(), on_reply, cx);
+            }
+            Effect::FetchRemoteBranches {
+                op_gen,
+                server_id,
+                project,
+            } => {
+                if let Some(reply) = dispatch_branches_fetch(
+                    HostId::Remote(server_id),
+                    op_gen,
+                    project,
+                    view.clone(),
+                    on_reply,
+                    cx,
+                ) {
+                    immediate.push(UiEffect::Reply(Box::new(reply)));
+                }
+            }
+            Effect::FetchLocalBranches { op_gen, project } => {
+                if let Some(reply) = dispatch_branches_fetch(
+                    HostId::Local,
+                    op_gen,
+                    project,
+                    view.clone(),
+                    on_reply,
+                    cx,
+                ) {
+                    immediate.push(UiEffect::Reply(Box::new(reply)));
+                }
+            }
+            Effect::ActLocal { op_gen, action } => {
+                if let Some(reply) =
+                    dispatch_action(HostId::Local, op_gen, action, view.clone(), on_reply, cx)
+                {
+                    immediate.push(UiEffect::Reply(Box::new(reply)));
+                }
+            }
+            Effect::ActRemote {
+                op_gen,
+                server_id,
+                action,
+            } => {
+                if let Some(reply) = dispatch_action(
+                    HostId::Remote(server_id),
+                    op_gen,
+                    action,
+                    view.clone(),
+                    on_reply,
+                    cx,
+                ) {
+                    immediate.push(UiEffect::Reply(Box::new(reply)));
+                }
+            }
+            Effect::UploadBundle {
+                op_gen,
+                server_id,
+                transfer_id,
+                expected_bytes,
+                expected_sha256,
+                max_bytes,
+            } => {
+                let ssh = match remote_ssh_config(&server_id, cx) {
+                    Ok(cfg) => cfg,
+                    Err(e) => {
+                        immediate.push(UiEffect::Reply(Box::new(RunnerReply::BundleFinished {
+                            op_gen,
+                            result: Err(e),
+                        })));
+                        continue;
+                    }
+                };
+                let bundle_path = local_staging_bundle_path(local_data_dir, &transfer_id);
+                let tid = transfer_id.0;
+                spawn_bundle_io(
+                    op_gen,
+                    view.clone(),
+                    on_reply,
+                    cancel_flag.clone(),
+                    cx,
+                    move |on_progress| {
+                        upload_transfer_bundle(
+                            &ssh,
+                            &tid,
+                            &bundle_path,
+                            expected_bytes,
+                            &expected_sha256,
+                            max_bytes,
+                            on_progress,
+                        )
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                    },
+                );
+            }
+            Effect::DownloadBundle {
+                op_gen,
+                server_id,
+                transfer_id,
+                transfer_kind,
+                max_bytes,
+            } => {
+                let ssh = match remote_ssh_config(&server_id, cx) {
+                    Ok(cfg) => cfg,
+                    Err(e) => {
+                        immediate.push(UiEffect::Reply(Box::new(RunnerReply::BundleFinished {
+                            op_gen,
+                            result: Err(e),
+                        })));
+                        continue;
+                    }
+                };
+                let dest_path = local_staging_bundle_path(local_data_dir, &transfer_id);
+                let tid = transfer_id.0;
+                spawn_bundle_io(
+                    op_gen,
+                    view.clone(),
+                    on_reply,
+                    cancel_flag.clone(),
+                    cx,
+                    move |on_progress| {
+                        if let Some(parent) = dest_path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        download_transfer_bundle(
+                            &ssh,
+                            &tid,
+                            &transfer_kind,
+                            &dest_path,
+                            max_bytes,
+                            on_progress,
+                        )
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                    },
+                );
+            }
+            Effect::SubmitRemoteLaunch {
+                op_gen: _,
+                server_id,
+                launch,
+                origin_host,
+                origin_session,
+                label,
+                origin,
+            } => {
+                let request_id = launch.request_id;
+                let remote_host = HostId::Remote(server_id.clone());
+                TransferOriginStore::update_if_present(cx, |store| {
+                    store.record_pending_launch(request_id, &remote_host, origin);
+                });
+                let Some(coord) = RemoteLaunchCoordinator::try_global(cx) else {
+                    immediate.push(UiEffect::Banner(
+                        "Remote launch coordinator isn't available.".into(),
+                    ));
+                    continue;
+                };
+                let submit_res = coord.update(cx, |c, cx| {
+                    c.submit(
+                        server_id,
+                        *launch,
+                        origin_session.map(|s| (origin_host, s)),
+                        Some(label),
+                        cx,
+                    )
+                });
+                match submit_res {
+                    Ok(req_id) => immediate.push(UiEffect::LaunchSubmitted(req_id)),
+                    Err(err) => {
+                        TransferOriginStore::update_if_present(cx, |store| {
+                            store.drop_pending_launch(request_id);
+                        });
+                        immediate.push(UiEffect::Banner(err));
+                    }
+                }
+            }
+            Effect::RecordOrigin {
+                host,
+                worktree,
+                origin,
+            } => {
+                TransferOriginStore::update_if_present(cx, |store| {
+                    store.record(&host, &worktree, origin);
+                });
+            }
+            Effect::CancelTransfer { host, transfer_id } => {
+                cancel_flag.store(true, Ordering::Release);
+                if let Ok(hub) = host_hub(&host, cx) {
+                    hub.update(cx, |h, _| {
+                        let _ = h.act(Action::Transfer {
+                            action: Box::new(TransferAction::Cancel { transfer_id }),
+                        });
+                    });
+                }
+            }
+            Effect::Toast(text) => immediate.push(UiEffect::Toast(text)),
+            Effect::OpenRemoteProject { server_id, .. } => {
+                immediate.push(UiEffect::OpenRemoteProject { server_id });
+            }
+            Effect::SeedFinishedForLaunch { context } => {
+                immediate.push(UiEffect::SeedFinishedForLaunch { context });
+            }
+            Effect::OpenLocalWorktree(wt) => immediate.push(UiEffect::OpenLocalWorktree(wt)),
+            Effect::Close => immediate.push(UiEffect::Close),
+        }
+    }
+    immediate
+}
+
+fn dispatch_transfer_fetch<V: 'static>(
+    host: HostId,
+    op_gen: u64,
+    query: TransferFetch,
+    view: WeakEntity<V>,
+    on_reply: fn(&mut V, RunnerReply, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> Option<RunnerReply> {
+    let kind = FetchKind::of(&query);
+    let hub = match host_hub(&host, cx) {
+        Ok(h) => h,
+        Err(err) => return Some(kind.err(op_gen, err)),
+    };
+    let req = FetchReq::Transfer {
+        query: Box::new(query),
+    };
+    hub.update(cx, |h, _| {
+        h.fetch_then(req, view, move |v, _, res, cx| {
+            let reply = match res {
+                Ok(FetchBody::Transfer { body }) => match *body {
+                    TransferFetchBody::Preview { preview } => RunnerReply::Preview {
+                        op_gen,
+                        result: Ok(preview),
+                    },
+                    TransferFetchBody::Pairings { pairings } => RunnerReply::Pairings {
+                        op_gen,
+                        result: Ok(pairings),
+                    },
+                    TransferFetchBody::Suggestions {
+                        suggestions,
+                        ambiguous,
+                    } => RunnerReply::Suggestions {
+                        op_gen,
+                        result: Ok((suggestions, ambiguous)),
+                    },
+                    other => kind.err(op_gen, format!("Unexpected transfer response: {other:?}")),
+                },
+                Ok(other) => kind.err(op_gen, format!("Unexpected response: {other:?}")),
+                Err(e) => kind.err(op_gen, fetch_error(&e)),
+            };
+            on_reply(v, reply, cx);
+        });
+    });
+    None
+}
+
+fn dispatch_branches_fetch<V: 'static>(
+    host: HostId,
+    op_gen: u64,
+    project: ProjectId,
+    view: WeakEntity<V>,
+    on_reply: fn(&mut V, RunnerReply, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> Option<RunnerReply> {
+    let hub = match host_hub(&host, cx) {
+        Ok(h) => h,
+        Err(err) => {
+            return Some(RunnerReply::Branches {
+                op_gen,
+                result: Err(err),
+            });
+        }
+    };
+    let req = FetchReq::Branches { project };
+    hub.update(cx, |h, _| {
+        h.fetch_then(req, view, move |v, _, res, cx| {
+            let result = match res {
+                Ok(FetchBody::Branches { branches }) => Ok(branches),
+                Ok(other) => Err(format!("Unexpected branches response: {other:?}")),
+                Err(e) => Err(fetch_error(&e)),
+            };
+            on_reply(v, RunnerReply::Branches { op_gen, result }, cx);
+        });
+    });
+    None
+}
+
+fn dispatch_action<V: 'static>(
+    host: HostId,
+    op_gen: u64,
+    action: Action,
+    view: WeakEntity<V>,
+    on_reply: fn(&mut V, RunnerReply, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> Option<RunnerReply> {
+    let is_create_project = matches!(action, Action::CreateProject { .. });
+    let is_confirm_pairing = matches!(
+        &action,
+        Action::Transfer { action: inner } if matches!(**inner, TransferAction::ConfirmPairing { .. })
+    );
+    let is_prepare = matches!(
+        &action,
+        Action::Transfer { action: inner } if matches!(**inner, TransferAction::PrepareOutgoing { .. })
+    );
+    let mk_err = move |msg: String| {
+        if is_create_project {
+            RunnerReply::ProjectCreated {
+                op_gen,
+                result: Err(msg),
+            }
+        } else if is_confirm_pairing {
+            RunnerReply::PairingConfirmed {
+                op_gen,
+                result: Err(msg),
+            }
+        } else if is_prepare {
+            RunnerReply::Prepared {
+                op_gen,
+                result: Err(msg),
+            }
+        } else {
+            RunnerReply::Updated {
+                op_gen,
+                result: Err(msg),
+            }
+        }
+    };
+    let hub = match host_hub(&host, cx) {
+        Ok(h) => h,
+        Err(err) => return Some(mk_err(err)),
+    };
+    hub.update(cx, |h, _| {
+        h.act_then(action, view, move |v, _, res, cx| {
+            let reply = match res {
+                ActResult::Done { created, .. } => match created {
+                    Some(Created::Project { project, .. }) if is_create_project => {
+                        RunnerReply::ProjectCreated {
+                            op_gen,
+                            result: Ok(project),
+                        }
+                    }
+                    Some(Created::Transfer { result }) => match *result {
+                        TransferCreated::Pairing { pairing } => RunnerReply::PairingConfirmed {
+                            op_gen,
+                            result: Ok(pairing),
+                        },
+                        TransferCreated::Prepared { record, manifest } => RunnerReply::Prepared {
+                            op_gen,
+                            result: Ok((record, manifest)),
+                        },
+                        TransferCreated::Updated { record, .. } => RunnerReply::Updated {
+                            op_gen,
+                            result: Ok(record),
+                        },
+                        other => mk_err(format!("Unexpected transfer result: {other:?}")),
+                    },
+                    other => mk_err(format!("Unexpected action result: {other:?}")),
+                },
+                ActResult::Rejected { reason } => mk_err(rejection_text(&reason)),
+            };
+            on_reply(v, reply, cx);
+        });
+    });
+    None
+}
+
+fn spawn_bundle_io<V: 'static>(
+    op_gen: u64,
+    view: WeakEntity<V>,
+    on_reply: fn(&mut V, RunnerReply, &mut Context<V>),
+    cancel: Arc<AtomicBool>,
+    cx: &mut Context<V>,
+    run: impl FnOnce(&mut dyn FnMut(u64)) -> Result<(), String> + Send + 'static,
+) {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<u64>(4);
+    let view_prog = view.clone();
+    let work = cx.background_executor().spawn(async move {
+        let mut emit = |bytes: u64| {
+            let _ = tx.try_send(bytes);
+        };
+        run(&mut emit)
+    });
+    cx.spawn(async move |_, cx| {
+        loop {
+            while let Ok(bytes) = rx.try_recv() {
+                if !cancel.load(Ordering::Acquire) {
+                    let _ = view_prog.update(cx, |v, cx| {
+                        on_reply(v, RunnerReply::BundleProgress { op_gen, bytes }, cx);
+                    });
+                }
+            }
+            if work.is_ready() {
+                let result = work.await;
+                if !cancel.load(Ordering::Acquire) {
+                    let _ = view.update(cx, |v, cx| {
+                        on_reply(v, RunnerReply::BundleFinished { op_gen, result }, cx);
+                    });
+                }
+                break;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(80))
+                .await;
+        }
+    })
+    .detach();
+}
+
+/// Estimates a local Git repository's transfer size by summing `.git/objects`
+/// on a background thread (accurate for committed-only initial seed copies,
+/// where `TransferFetch::Preview` reports only working-tree diff bytes).
+fn spawn_repo_size<V: 'static>(
+    repo_root: PathBuf,
+    op_gen: u64,
+    view: WeakEntity<V>,
+    on_reply: fn(&mut V, RunnerReply, &mut Context<V>),
+    cx: &mut Context<V>,
+) {
+    let work = cx
+        .background_executor()
+        .spawn(async move { git_objects_size(&repo_root) });
+    cx.spawn(async move |_, cx| {
+        let bytes = work.await;
+        let _ = view.update(cx, |v, cx| {
+            on_reply(v, RunnerReply::RepoSize { op_gen, bytes }, cx);
+        });
+    })
+    .detach();
+}
+
+fn git_objects_size(repo_root: &Path) -> u64 {
+    let dot_git = repo_root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        return 0;
+    };
+    dir_size(&git_dir.join("objects"))
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            total = total.saturating_add(dir_size(&entry.path()));
+        }
+    }
+    total
+}
