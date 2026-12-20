@@ -62,8 +62,8 @@ fn summary(r: &Row<'_>) -> rusqlite::Result<Option<(WatchSummary, chasm_protocol
         },
         _ => WatchState::Draft {},
     };
-    // Only a started watch has an anchor, and a started watch's spec is
-    // the revision the user confirmed.
+    // Only a started watch has an anchor, and a started watch's proposal
+    // is the revision the user confirmed.
     let started = r.get::<_, Option<i64>>(7)?.is_some();
     let active = matches!(state, WatchState::Active {});
     let p = &spec.proposal;
@@ -158,8 +158,9 @@ pub(crate) fn detail(
     if rev.is_some_and(|rev| rev != spec.rev) {
         return Ok(None);
     }
-    // Runs exist only once a watch starts, and a started watch's spec is
-    // never revised: every run is of its revision.
+    // Runs exist only once a watch starts, and a started watch keeps its
+    // revision (resuming may pin its programs again, at the same one):
+    // every run is of its revision.
     let runs = db
         .prepare(
             "SELECT id, started_ms, ended_ms, result FROM watch_runs WHERE watch = ?1 \

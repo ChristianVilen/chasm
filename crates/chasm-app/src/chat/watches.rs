@@ -120,8 +120,19 @@ impl Watches {
     /// The spec of `watch`'s latest revision, once fetched.
     fn spec_of(&self, watch: &WatchSummary) -> Option<&WatchSpec> {
         (self.details.get(&watch.id))
+            .filter(|_| !self.resumed_since(watch))
             .map(|d| &d.spec)
             .filter(|s| s.rev == watch.rev)
+    }
+
+    /// Whether `watch` was resumed since its detail was fetched paused.
+    /// The user resuming it may pin its programs again at the same
+    /// revision, so the spec held may show them as they were.
+    fn resumed_since(&self, watch: &WatchSummary) -> bool {
+        (self.details.get(&watch.id)).is_some_and(|d| {
+            matches!(d.summary.state, WatchState::Paused { .. })
+                && matches!(watch.state, WatchState::Active {})
+        })
     }
 }
 
@@ -309,25 +320,18 @@ pub(crate) fn pause_warns(reason: &WatchPause) -> bool {
 }
 
 /// What to do instead of Resume when chasmd would refuse it for `watch`,
-/// paused for `reason`, whose spec is `spec`, if fetched: Resume takes a
-/// changed program as it is now, but one never found needs a new revision
-/// for the user to review, as a watch that remembers all it may needs a
-/// narrower one; an expired watch or one out of checks can't run.
+/// paused for `reason`: Resume takes a changed program as it is now, but a
+/// watch that remembers all it may needs a narrower one, and an expired
+/// watch or one out of checks can't run.
 pub(crate) fn resume_blocked(
     watch: &WatchSummary,
     reason: &WatchPause,
-    spec: Option<&WatchSpec>,
     now: i64,
 ) -> Option<&'static str> {
-    let unresolved = spec.is_some_and(|s| s.executables.iter().any(Option::is_none));
     match reason {
         WatchPause::KeyLimit { .. } => {
             Some("To keep watching, ask the agent to propose a narrower watch to review.")
         }
-        _ if unresolved => Some(
-            "Resume needs every program found. Ask the agent to propose the watch again to \
-             review it.",
-        ),
         _ if watch.expires_ms.is_some_and(|at| at <= now) => {
             Some("It has expired. Ask the agent to propose it again to keep watching.")
         }
@@ -570,12 +574,15 @@ impl ChatView {
                         chat.watches.failed.insert(id.clone());
                     }
                 }
-                // A revision listed since it was asked is asked for next.
+                // A revision listed since it was asked is asked for next, as
+                // is one resumed since.
                 let now = (chat.watch_list(cx).iter()).find(|w| w.id == id).cloned();
-                if let (Some(now), Some(asked)) = (now, asked)
-                    && now.rev > asked
-                {
-                    chat.want_watch(&now, false, cx);
+                if let Some(now) = now {
+                    if asked.is_some_and(|asked| now.rev > asked) {
+                        chat.want_watch(&now, false, cx);
+                    } else if chat.watches.resumed_since(&now) {
+                        chat.want_watch(&now, true, cx);
+                    }
                 }
                 chat.invalidate(cx);
             })
@@ -598,6 +605,12 @@ impl ChatView {
         }
         for draft in drafts(&listed) {
             self.want_watch(draft, false, cx);
+        }
+        let resumed: Vec<_> = (listed.iter())
+            .filter(|w| self.watches.resumed_since(w))
+            .collect();
+        for watch in resumed {
+            self.want_watch(watch, true, cx);
         }
         // Listed, the watch wanted opens the popover if it runs; a draft
         // shows its card instead.
@@ -623,6 +636,15 @@ impl ChatView {
     fn act_on_watch(&mut self, watch: &WatchId, action: Action, cx: &mut Context<Self>) {
         let busy = Busy::Watch(self.session, watch.clone());
         self.actions.update(cx, |a, cx| a.act(busy, action, cx));
+    }
+
+    /// The programs of `watch` as the detail held of it pins them.
+    #[cfg(test)]
+    pub(crate) fn held_executables(
+        &self,
+        watch: &WatchId,
+    ) -> Option<&[Option<chasm_protocol::WatchExecutable>]> {
+        (self.watches.details.get(watch)).map(|d| d.spec.executables.as_slice())
     }
 
     /// Whether the chat can act on `watch` now.
@@ -1338,12 +1360,7 @@ impl ChatView {
         let times = detail.map_or(watch, |d| &d.summary);
         let paused = matches!(watch.state, WatchState::Paused { .. });
         let no_resume = match &watch.state {
-            WatchState::Paused { reason, .. } => resume_blocked(
-                times,
-                reason,
-                detail.map(|d| &d.spec).filter(|s| s.rev == watch.rev),
-                now,
-            ),
+            WatchState::Paused { reason, .. } => resume_blocked(times, reason, now),
             _ => None,
         };
         let enabled = self.can_act_on(&watch.id, cx);
@@ -1679,43 +1696,39 @@ pub(crate) mod tests {
 
     #[test]
     fn resume_is_withheld_where_chasmd_would_refuse_it() {
-        let s = summary("w1", WatchState::Draft {});
-        let d = detail(&s, vec![]);
-        let changed = WatchPause::ExecutableChanged {
-            path: "/x/flea".into(),
+        let paused = |reason: WatchPause| {
+            let state = WatchState::Paused {
+                reason: reason.clone(),
+                since_ms: 0,
+            };
+            let mut watch = summary("w1", state);
+            watch.confirmed = Some(watch.rev);
+            (watch, reason)
         };
-        let blocked = |w: &WatchSummary, r: &WatchPause, spec| resume_blocked(w, r, spec, 1_000);
+        let blocked = |(w, r): &(WatchSummary, WatchPause)| resume_blocked(w, r, 1_000);
         // Resume pins a changed program again.
-        assert!(blocked(&s, &changed, None).is_none());
-        assert!(blocked(&s, &WatchPause::KeyLimit { limit: 10 }, None).is_some());
-        assert!(blocked(&s, &WatchPause::User {}, Some(&d.spec)).is_none());
-        let failures = WatchPause::Failures {
+        let changed = paused(WatchPause::ExecutableChanged {
+            path: "/x/flea".into(),
+        });
+        assert!(blocked(&changed).is_none());
+        assert!(blocked(&paused(WatchPause::KeyLimit { limit: 10 })).is_some());
+        let by_hand = paused(WatchPause::User {});
+        assert!(blocked(&by_hand).is_none());
+        let failures = paused(WatchPause::Failures {
             count: 3,
             last: "exit 1".into(),
-        };
-        assert!(blocked(&s, &failures, Some(&d.spec)).is_none());
-        // A program that isn't resolved can't be checked again either.
-        let mut unresolved = d.spec.clone();
-        unresolved.executables = vec![None];
-        assert!(blocked(&s, &failures, Some(&unresolved)).is_some());
+        });
+        assert!(blocked(&failures).is_none());
         // Nor can a watch past its end or out of checks.
-        let mut expired = s.clone();
-        expired.expires_ms = Some(1_000);
-        assert!(
-            blocked(&expired, &WatchPause::User {}, None)
-                .unwrap()
-                .contains("expired")
-        );
-        let mut spent = s.clone();
-        spent.max_runs = Some(3);
-        spent.attempts = 3;
-        assert!(
-            blocked(&spent, &WatchPause::User {}, None)
-                .unwrap()
-                .contains("all its checks")
-        );
-        spent.attempts = 2;
-        assert!(blocked(&spent, &WatchPause::User {}, None).is_none());
+        let mut expired = by_hand.clone();
+        expired.0.expires_ms = Some(1_000);
+        assert!(blocked(&expired).unwrap().contains("expired"));
+        let mut spent = by_hand.clone();
+        spent.0.max_runs = Some(3);
+        spent.0.attempts = 3;
+        assert!(blocked(&spent).unwrap().contains("all its checks"));
+        spent.0.attempts = 2;
+        assert!(blocked(&spent).is_none());
     }
 
     #[test]

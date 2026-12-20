@@ -282,3 +282,74 @@ fn a_changed_program_resumes_like_one_paused_by_hand(cx: &mut TestAppContext) {
     click(cx, "watch-resume-w2");
     assert_eq!(watch_actions(cx), ["resume w1", "resume w2"]);
 }
+
+/// Resuming may pin a watch's programs again at the same revision: a
+/// detail held from while it was paused, or arriving from then, is asked
+/// for again once the chat lists it running, whichever view resumed it.
+#[gpui::test]
+fn a_resumed_watch_s_detail_is_asked_for_again(cx: &mut TestAppContext) {
+    use crate::chat::watches::tests::detail;
+    let (shell, cx) = shown(cx);
+    let paused = watch(
+        0,
+        "w1",
+        WatchState::Paused {
+            reason: WatchPause::ExecutableChanged {
+                path: "/usr/local/bin/flea".into(),
+            },
+            since_ms: 0,
+        },
+    );
+    let active = watch(0, "w1", WatchState::Active {});
+    let list = |w: &WatchSummary, sub, cx: &mut VisualTestContext| {
+        let mut live = crate::chat::tests::live(2, "");
+        live.watches = vec![w.clone()];
+        serve_live(cx, 0, live, sub);
+    };
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let answer = |fetch, of: &WatchSummary, sha: &str, cx: &mut VisualTestContext| {
+        let mut d = detail(of, vec![]);
+        d.spec.executables[0].as_mut().unwrap().sha256 = sha.into();
+        hub.update(cx, |hub, cx| {
+            let body = FetchBody::Watch { watch: Box::new(d) };
+            hub.answer(fetch, Ok(body), cx)
+        });
+        cx.run_until_parked();
+    };
+    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
+    let held = |cx: &mut VisualTestContext| {
+        chat.read_with(cx, |chat, _| {
+            (chat.held_executables(&WatchId("w1".into())))
+                .map(|e| e[0].as_ref().unwrap().sha256.clone())
+        })
+    };
+    let mark = format!("header-watches-{}", id::<chasm_model::SessionId>(0));
+
+    // Held from while it was paused, with the popover since closed.
+    list(&paused, 1, cx);
+    click(cx, &mark);
+    let asked = watch_fetches(cx);
+    assert_eq!(asked.len(), 1);
+    answer(asked[0].0, &paused, "old", cx);
+    assert_eq!(held(cx).as_deref(), Some("old"));
+    chat.update(cx, |chat, cx| chat.set_watch_menu(false, cx));
+    list(&active, 2, cx);
+    let asked = watch_fetches(cx);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    answer(asked[1].0, &active, "new", cx);
+    assert_eq!(held(cx).as_deref(), Some("new"));
+
+    // On its way while it was paused, and answered as paused once it runs.
+    list(&paused, 3, cx);
+    click(cx, &mark);
+    let asked = watch_fetches(cx);
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    list(&active, 4, cx);
+    assert_eq!(watch_fetches(cx).len(), 3);
+    answer(asked[2].0, &paused, "old", cx);
+    let asked = watch_fetches(cx);
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    answer(asked[3].0, &active, "newer", cx);
+    assert_eq!(held(cx).as_deref(), Some("newer"));
+    assert_eq!(watch_fetches(cx).len(), 4);
+}

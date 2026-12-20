@@ -1,13 +1,14 @@
 -- Background watches (`crate::watches`): recurring checks of reviewed
 -- sources whose matches show in the session that owns the watch.
 --
--- `spec` is the JSON of the watch's revision (`WatchSpec`), immutable once
--- the watch leaves `draft`. `generation` grows on every pause, resume and
--- end, so a check claimed before one can't commit after it. `reason` is
--- JSON of why it is paused (`WatchPause`) or ended (`WatchEnd`), since
--- `state_ms`. `expires_ms` is fixed when it starts. `failures` counts
--- checks in a row that failed, `inconclusive` complete scans in a row that
--- found only uncertain candidates.
+-- `spec` is the JSON of the watch's revision (`WatchSpec`). Its proposal
+-- is fixed once the watch leaves `draft`; the user resuming it may pin its
+-- programs again, at the same revision. `generation` grows on every
+-- pause, resume and end, so a check claimed before one can't commit after
+-- it. `reason` is JSON of why it is paused (`WatchPause`) or ended
+-- (`WatchEnd`), since `state_ms`. `expires_ms` is fixed when it starts.
+-- `failures` counts checks in a row that failed, `inconclusive` complete
+-- scans in a row that found only uncertain candidates.
 CREATE TABLE watches (
   id TEXT PRIMARY KEY,
   session TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,

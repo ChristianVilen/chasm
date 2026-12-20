@@ -2,7 +2,7 @@
 //!
 //! [`prepare`] resolves what a check runs with from the watch's spec and its
 //! profile. [`check`] runs the spec's reviewed lookups, each its pinned
-//! program with literal arguments, no shell, no stdin and a clean
+//! program with literal arguments, no implicit shell, no stdin and a clean
 //! environment, in a process group of its own. It reads their records
 //! ([`observations`]) and, unless the scan is empty, asks one tool-less
 //! model to judge them. It returns a complete scan or why there is none; a

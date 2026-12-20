@@ -2,10 +2,12 @@
 //! whose results a fresh, tool-less agent judges against a brief. A match
 //! shows in the session as a finding card; nothing else of a check does.
 //!
-//! An agent proposes a watch as a draft. chasmd resolves it into an
-//! immutable revision ([`WatchSpec`]), and only the user, in the app,
-//! confirms a revision to start it. The model's reply schema, item memory
-//! and claim generations are chasmd's own and never on the wire.
+//! An agent proposes a watch as a draft. chasmd resolves it into a
+//! revision ([`WatchSpec`]), and only the user, in the app, confirms a
+//! revision to start it. Its proposal is fixed from then on; the user
+//! resuming it may pin its programs again, at the same revision. The
+//! model's reply schema, item memory and claim generations are chasmd's
+//! own and never on the wire.
 
 use chasm_model::{Harness, SessionId};
 use serde::{Deserialize, Serialize};
@@ -16,7 +18,8 @@ use serde::{Deserialize, Serialize};
 pub struct WatchId(pub String);
 
 /// A revision of a watch's spec, from 1, growing by one with each. A
-/// revision never changes once made.
+/// revision's proposal never changes once made; the user resuming a
+/// started watch may pin its programs again at the same revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WatchRev(pub u32);
@@ -72,8 +75,8 @@ pub enum WatchKeyRule {
     Constant { key: String },
 }
 
-/// One reviewed lookup: a program run with literal arguments, no shell,
-/// that prints JSON.
+/// One reviewed lookup: a program run with literal arguments, no implicit
+/// shell, that prints JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchSource {
     /// The namespace of its keys, such as `tori`. Sources may share one,
@@ -190,8 +193,9 @@ pub struct WatchProposal {
     pub caveats: Vec<String>,
 }
 
-/// One immutable revision of a watch: its proposal as chasmd resolved it,
-/// which is exactly what confirming it starts.
+/// One revision of a watch: its proposal as chasmd resolved it, which is
+/// exactly what confirming it starts. Its proposal never changes; the
+/// user resuming a started watch may pin its `executables` again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchSpec {
     pub rev: WatchRev,

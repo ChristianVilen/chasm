@@ -69,9 +69,9 @@ pub enum WatchCmd {
         #[arg(long)]
         agent: Option<String>,
     },
-    /// Resume a paused watch exactly as the user started it, keeping what
-    /// it remembers; it checks once right away. One the user paused only
-    /// they resume
+    /// Resume a paused watch as the user started it, keeping what it
+    /// remembers; it checks once right away. Refused while a program no
+    /// longer matches its pin: the user resumes that one in the app
     Resume {
         watch: String,
         #[arg(long)]

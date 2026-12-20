@@ -1,17 +1,18 @@
 //! Watch actions: proposing, revising, confirming, pausing, resuming and
 //! stopping a session's watches.
 //!
-//! An agent, or anyone, proposes a draft, and chasmd resolves it into an
-//! immutable revision: the session's profile, each source's program pinned
-//! by path and contents ([`crate::watches::pin`]), and the problems that
-//! keep it from starting. Only the app starts a draft, at the revision it
-//! showed the user, and only while its programs still match their pins and
-//! its session is still in the revision's profile. A started watch is never
-//! revised: resuming runs exactly the revision the user confirmed. An agent
-//! resumes it only while its programs match their pins; the user resuming
-//! it in the app takes its programs as they are now and pins them again. A
-//! changed recipe is a new draft that replaces it. A watch is reached only
-//! through its own session, so another session's watch ID is `NotFound`.
+//! An agent, or anyone, proposes a draft, and chasmd resolves it into a
+//! revision: the session's profile, each source's program pinned by path
+//! and contents ([`crate::watches::pin`]), and the problems that keep it
+//! from starting. Only the app starts a draft, at the revision it showed
+//! the user, and only while its programs still match their pins and its
+//! session is still in the revision's profile. A started watch's proposal
+//! is never revised: resuming runs the revision the user confirmed. An
+//! agent resumes it only while its programs match their pins; the user
+//! resuming it in the app takes its programs as they are now and pins them
+//! again, at the same revision. A changed recipe is a new draft that
+//! replaces it. A watch is reached only through its own session, so
+//! another session's watch ID is `NotFound`.
 //!
 //! Each action that finds its watch already as asked (pausing a paused
 //! one, stopping an ended one, confirming or resuming one already running
@@ -56,10 +57,12 @@ pub(super) enum Checked {
         spec: String,
         revised: Option<String>,
     },
-    /// The stored spec as it was checked, and its programs pinned as they
-    /// are now ([`pin::repin`]), or why they can't be.
+    /// The stored spec and generation as they were checked, and its
+    /// programs pinned as they are now ([`pin::repin`]), or why they can't
+    /// be.
     Pins {
         spec: String,
+        generation: i64,
         pins: Result<Vec<Option<WatchExecutable>>, String>,
     },
     /// Its session or watch wasn't there; deciding reads again.
@@ -117,6 +120,7 @@ pub(super) fn prepare<'a>(
                         parsed => Checked::Pins {
                             pins: parsed.and_then(|spec| pin::repin(&spec)),
                             spec: row.spec,
+                            generation: row.generation,
                         },
                     }
                 }
@@ -594,6 +598,7 @@ fn stop(tx: &Connection, session: SessionId, watch: &WatchId, now: i64) -> Decid
 struct Owned {
     state: String,
     spec: String,
+    generation: i64,
     reason: Option<String>,
     expires_ms: Option<i64>,
     attempts: u32,
@@ -612,7 +617,7 @@ impl Owned {
 /// `session`'s watch `watch`, if it is the session's.
 fn owned(db: &Connection, session: &str, watch: &WatchId) -> rusqlite::Result<Option<Owned>> {
     db.query_row(
-        "SELECT state, spec, reason, expires_ms, attempts FROM watches \
+        "SELECT state, spec, reason, expires_ms, attempts, generation FROM watches \
          WHERE id = ?1 AND session = ?2",
         [watch.0.as_str(), session],
         |r| {
@@ -622,6 +627,7 @@ fn owned(db: &Connection, session: &str, watch: &WatchId) -> rusqlite::Result<Op
                 reason: r.get(2)?,
                 expires_ms: r.get(3)?,
                 attempts: r.get(4)?,
+                generation: r.get(5)?,
             })
         },
     )
@@ -690,8 +696,20 @@ fn pins(
     from_app: bool,
 ) -> Result<Vec<Option<WatchExecutable>>, Rejection> {
     let now = match checked {
-        Checked::Pins { spec: seen, pins } if seen == row.spec => {
+        Checked::Pins {
+            spec: seen,
+            generation,
+            pins,
+        } if seen == row.spec && generation == row.generation => {
             pins.map_err(|reason| changed(spec.rev, reason))?
+        }
+        // A pause or resume since, even one that left the spec as it was,
+        // makes what was checked stale.
+        Checked::Pins { spec: seen, .. } if seen == row.spec => {
+            return Err(changed(
+                spec.rev,
+                "it was paused or resumed meanwhile; try again",
+            ));
         }
         _ => {
             return Err(changed(
@@ -970,16 +988,31 @@ mod tests {
         /// Prepares and decides `action` as chasmd does, from the app or
         /// not.
         fn act(&self, action: Action, from_app: bool) -> ActResult {
+            let checked = self.prepare(&action, from_app);
+            self.decide(action, from_app, checked)
+        }
+
+        /// What chasmd looks up for `action` before deciding it.
+        fn prepare(&self, action: &Action, from_app: bool) -> Result<Checked, Rejection> {
             // The fixture's lookup program stands in for the checking model.
             let judge = Some(self.flea().into());
-            let checked = prepare(
+            prepare(
                 || self.db.lock().unwrap(),
                 &self.config,
                 judge,
                 from_app,
-                &action,
+                action,
             )
-            .unwrap();
+            .unwrap()
+        }
+
+        /// Decides `action` on what was looked up for it.
+        fn decide(
+            &self,
+            action: Action,
+            from_app: bool,
+            checked: Result<Checked, Rejection>,
+        ) -> ActResult {
             let prepared = Prepared {
                 from_app,
                 kind: Prep::Watch(Box::new(checked)),
@@ -1189,6 +1222,31 @@ mod tests {
             false,
         );
         assert!(matches!(rejection(revised), Rejection::BadWatch { .. }));
+    }
+
+    /// A resume looked up before another resume and a pause doesn't start
+    /// the watch the user paused since, even with the same pins.
+    #[test]
+    fn a_resume_overtaken_by_a_pause_is_refused() {
+        let f = fixture();
+        let (watch, rev) = f.propose(proposal(&f.flea()));
+        assert_eq!(f.confirm(&watch, rev, true), done());
+        assert_eq!(f.simple(pause_of, &watch), done());
+        let stale = resume_of(f.session, watch.clone());
+        let checked = f.prepare(&stale, true);
+        assert_eq!(f.by_user(resume_of, &watch), done());
+        assert_eq!(f.by_user(pause_of, &watch), done());
+        let spec = f.spec(&watch);
+        let reason = rejection(f.decide(stale, true, checked));
+        assert!(
+            matches!(&reason, Rejection::WatchChanged { reason, .. } if reason.contains("paused or resumed")),
+            "{reason:?}"
+        );
+        assert_eq!(f.state(&watch), "paused");
+        assert_eq!(f.spec(&watch), spec);
+        // Looked up again, it resumes.
+        assert_eq!(f.by_user(resume_of, &watch), done());
+        assert_eq!(f.state(&watch), "active");
     }
 
     #[test]
@@ -1575,13 +1633,13 @@ mod tests {
             let (watch, _) = f.propose(p);
             let spec = f.spec(&watch);
             assert!(spec.executables[0].is_some(), "{:?}", spec.problems);
-            assert!(
-                spec.problems.iter().all(|p| !p.contains("runs")),
-                "{:?}",
-                spec.problems
-            );
+            assert!(spec.problems.is_empty(), "{:?}", spec.problems);
         }
-        // Many sources, arguments and fields are taken.
+    }
+
+    #[test]
+    fn many_sources_arguments_and_fields_are_taken() {
+        let f = fixture();
         let mut p = proposal(&f.flea());
         p.sources = vec![p.sources[0].clone(); 12];
         for (i, s) in p.sources.iter_mut().enumerate() {
@@ -1589,7 +1647,10 @@ mod tests {
             s.argv.extend((0..100).map(|i| i.to_string()));
             s.fields = (0..40).map(|i| format!("/f{i}")).collect();
         }
-        f.propose(p);
+        let (watch, _) = f.propose(p);
+        let spec = f.spec(&watch);
+        assert_eq!(spec.executables.len(), 12);
+        assert!(spec.problems.is_empty(), "{:?}", spec.problems);
     }
 
     #[test]

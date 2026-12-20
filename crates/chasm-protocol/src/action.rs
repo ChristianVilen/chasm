@@ -264,8 +264,10 @@ pub enum Action {
         watch: crate::WatchId,
     },
     /// Resumes a paused watch at its confirmed revision, keeping what it
-    /// remembers, and checks once right away. Rejected as `WatchChanged`
-    /// when a program no longer matches its pin.
+    /// remembers, and checks once right away. From an agent, rejected as
+    /// `WatchChanged` when a program no longer matches its pin; from the
+    /// app, its programs are pinned again as they are now, at the same
+    /// revision.
     ResumeWatch {
         session: SessionId,
         watch: crate::WatchId,
