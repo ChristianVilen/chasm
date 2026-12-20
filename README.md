@@ -17,7 +17,7 @@ It's built to replace tmux without breaking muscle memory. There are prefix-base
 - Keyboard-first! tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and a command palette. No mouse required.
 - Stores session transcripts in SQLite and starts each harness CLI on demand, so chats stay visible and searchable without keeping idle agent processes running in memory.
 - Keeps every agent and terminal running inside per-process shims under `chasmd`, so closing the window or restarting the daemon never interrupts active work.
-- Reads `.chasm.yaml` project settings and handles PR checkouts, serialized rebases, merges, and cleanup.
+- Reads `.chasm.yaml` project settings (or imports `.workmux.yaml`) and handles PR checkouts, serialized rebases, merges, and cleanup.
 - Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel.
 - Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, and sidebar.
 - Gives agents a `chasm` CLI to start workers in new worktrees, message each other, hand off across harnesses, and open terminals or browser previews.
